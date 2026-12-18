@@ -134,7 +134,7 @@ accounts, each with its own assignments. A subject is offered 2,000 sources at m
 - An upload carries the document's text, its media type (`text/plain` or
   `text/markdown`) and the reader's tags for it. Loom stores the tags after the three
   that mark the copy as its source's (`source-kind:design_doc`, `source:<name>`,
-  `source-id:<id>`), and they filter the library and a search as any document tag does.
+  `source-id:<id>`), and they filter the Documents list and a search as any document tag does.
   An upload with more than 32 tags, a tag over 64 characters or a tag that starts with
   `source:`, `source-id:` or `source-kind:` is refused: the document is counted
   `failed`, and the turn goes on.
@@ -362,7 +362,7 @@ many leading segments of its path, `path:<segment>`:
   On a source that already holds copies, a `path:` filter finds only the pages uploaded
   since the option was set.
 
-The tags filter a search and the library as any document tag does:
+The tags filter a search and the Documents list as any document tag does:
 
 ```bash
 loom call knowledge.search --namespace team-docs query="rotate a token" \

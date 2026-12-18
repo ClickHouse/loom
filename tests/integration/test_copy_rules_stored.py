@@ -713,9 +713,9 @@ def test_a_consent_by_an_owner_whose_access_is_a_token_claim_is_refused_with_the
     message = rule.refused(r, 403, "AUTH_INSUFFICIENT")
     assert r.json()["detail"]["reason"] == "owner_lost_access"
     assert message == (
-        "a scheduled run reads with its owner's grants: alice needs a viewer grant on "
-        f"{rule.org}/{rule.source} and a writer grant on {rule.org}/{rule.team}; access "
-        "from a token's claims or a role is not enough"
+        "a scheduled run reads with the grants of its owner: 'alice' needs a viewer grant on "
+        f"'{rule.org}/{rule.source}' and a writer grant on '{rule.org}/{rule.team}'; access "
+        "from the claims of a token or a role is not enough"
     )
     assert rule.stored() == stored and rule.listed()["schedule"] is None
 

@@ -194,12 +194,12 @@ function fromText(synced: SyncedFrom, notSyncing: boolean): string {
     .join(", ");
 }
 
-/** What a search reads: this library, or every place (how many once the places are known,
+/** What a search reads: this place, or every place (how many once the places are known,
  *  and how many it leaves out). */
 function hint(everywhere: boolean, waiting: boolean, places: number, notSearched: number, tagged: boolean): string {
   const known = everywhere && !waiting;
   const where = !everywhere
-    ? "this library"
+    ? "this place"
     : waiting
       ? "every place you read"
       : `${places} place${places === 1 ? "" : "s"}`;
@@ -639,7 +639,7 @@ export function LibraryPassages({
           {/* No claim of what it searches while the places could not be read. */}
           {!unavailable &&
             (knownAsOf
-              ? "Searches the passages this library held at the time set. "
+              ? "Searches the passages this place held at the time set. "
               : `${hint(everywhere, waiting, namespaces.length + 1, notSearched, !!sent.tagsEvery?.length)} `)}
           Each passage is cited by the revision it was read from and its place.
         </p>

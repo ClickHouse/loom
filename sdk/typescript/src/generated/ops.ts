@@ -16,6 +16,7 @@ export interface UserSummary {
   contact_email: string;
   grants: UserNamespaceGrant[];
   is_platform_admin: boolean;
+  is_org_admin?: boolean | null;
   last_active?: string | null;
   has_password_auth?: boolean;
 }
@@ -4751,29 +4752,6 @@ export interface CuratorStatusOutput {
   budget?: CuratorBudget | null;
   stewardship?: CuratorStewardship | null;
   drafts?: CuratorDrafts | null;
-}
-
-export interface DecisionChainInput {
-  org: string;
-  namespace: string;
-  memory_key: string;
-  direction?: "upstream" | "downstream" | "both";
-  max_hops?: number;
-}
-
-export interface ChainNodeRow {
-  memory_key: string;
-  hop: number;
-  relation: string;
-  direction: string;
-  via: string;
-  decision?: DecisionRow | null;
-}
-
-export interface DecisionChainOutput {
-  seed: string;
-  seed_decision?: DecisionRow | null;
-  nodes: ChainNodeRow[];
 }
 
 export interface DecisionOutcomeInput {
@@ -12632,7 +12610,7 @@ export interface MemoryCopyToInput {
   from_namespace: string;
   /** Source memory_key to copy. */
   memory_key: string;
-  /** Which agent's row to copy; '*' resolves to the most-recently-written row for the key (namespace-wide). */
+  /** Which agent's row to copy; '*' resolves to the most recently written row for the key under any agent, of from_user_id and from_session_id when named. */
   from_agent?: string;
   from_user_id?: string;
   from_session_id?: string;
@@ -14379,6 +14357,7 @@ export interface MemoryProposalDecision {
   reason?: string;
   code?: string;
   memory_id?: string;
+  self_accepted?: boolean;
   citation_check?: ProposalCitationCheck | null;
 }
 
@@ -15273,6 +15252,35 @@ export interface MemoryStatus {
 
 export interface MemoryStatusesOutput {
   rows?: MemoryStatus[];
+}
+
+export interface MemorySuggestionDecideInput {
+  org: string;
+  namespace: string;
+  ids: string[];
+  decision: "accept" | "reject";
+  user_id?: string;
+  approved_sha256?: Record<string, string>;
+  note?: string;
+}
+
+export interface SuggestionDecided {
+  id: string;
+  decided: boolean;
+  state?: string;
+  code?: string;
+  edge?: SuggestionEdge | null;
+  recorded_kind?: string;
+}
+
+export interface SuggestionEdge {
+  from_key: string;
+  to_key: string;
+  relation: string;
+}
+
+export interface MemorySuggestionDecideOutput {
+  results: SuggestionDecided[];
 }
 
 export interface MemorySuggestionsInput {
@@ -16794,6 +16802,7 @@ export interface NamespaceWorklistInput {
   kinds?: string[] | null;
   upstream_key?: string | null;
   count_only?: boolean;
+  fresh?: boolean;
 }
 
 export interface WorklistKind {
@@ -16806,6 +16815,7 @@ export interface WorklistKind {
   listing_role?: string;
   capped?: boolean;
   groups_total?: number | null;
+  open_conflicts?: number | null;
 }
 
 export interface WorklistItem {
@@ -17094,6 +17104,22 @@ export interface OpsProjectionFailuresRetryOutput {
   retried: number;
   resolved: number;
   abandoned?: number;
+}
+
+export interface OrgAdminChangeInput {
+  /** The org whose org admins change: the caller's own, unless a platform admin calls. */
+  org: string;
+  /** The account, by its subject as admin.users lists it, that becomes or stops being an org admin. */
+  subject: string;
+}
+
+export interface OrgAdminChangeOutput {
+  /** The org. */
+  org: string;
+  /** The account. */
+  subject: string;
+  /** Whether the account is an org admin of the org now. It carries the role from its next sign-in; a removal ends its tokens that carry it, on every server process  */
+  is_org_admin: boolean;
 }
 
 export interface OrgCreateInput {
@@ -17460,7 +17486,9 @@ export interface OrgUpdateInput {
   reissue_owner_claim?: boolean;
   /** `suspended`, which a token acting in the org cannot set (422), refuses every call and worker pass in it, deleting nothing; `active` serves it again. */
   state?: "active" | "suspended" | null;
-  /** A subject an owner claim made org admin: revoked, and its tokens that carry org_admin in this org and were issued before now end, so it signs in again as a writ */
+  /** An account of this org, by its subject, to make org admin: it carries org_admin from its next sign-in. Empty makes none. */
+  add_org_admin?: string;
+  /** An org admin's subject: revoked, the org's last one included, and its tokens that carry org_admin in this org and were issued before now end, so it signs in aga */
   remove_org_admin?: string;
 }
 
@@ -18372,6 +18400,7 @@ export interface RunCompleteOutput {
   run_id: string;
   status: "active" | "completed" | "failed" | "cancelled";
   duration_ms: number;
+  already_closed?: boolean;
   used_applied?: number;
   undelivered?: number;
   evidence_applied?: number;
@@ -18528,7 +18557,6 @@ export interface RunGetOutput {
   run?: RunRow | null;
   recalled?: number;
   recalled_keys?: string[];
-  memories_written?: string[];
   observations?: number;
   turns?: number;
   unpriced_turns?: number;
@@ -19177,6 +19205,7 @@ export interface SkillDecideInput {
   revision?: number;
   approved_sha256?: string;
   note?: string;
+  dry_run?: boolean;
 }
 
 export interface SkillDecideOutput {
@@ -19189,6 +19218,8 @@ export interface SkillDecideOutput {
   revision_state?: "" | "draft" | "published" | "rejected" | "superseded" | "withdrawn";
   published_revision?: number;
   operations?: SkillOperation[];
+  self_published?: boolean;
+  dry_run?: boolean;
 }
 
 export interface SkillDeleteInput {
@@ -19238,6 +19269,9 @@ export interface SkillForkOutput {
   operations?: SkillOperation[];
   current?: SkillCurrent | null;
   no_publisher?: string;
+  self_publish?: boolean;
+  publishers?: string[];
+  next?: string;
   forked_from?: SkillForkedFrom | null;
 }
 
@@ -19328,6 +19362,7 @@ export interface SkillGetOutput {
   open_draft?: SkillOpenDraft | null;
   operations?: SkillOperation[];
   no_publisher?: string;
+  self_publish?: boolean;
   forked?: boolean;
   forked_from?: SkillForkedFrom | null;
   evidence_count?: number;
@@ -19405,6 +19440,9 @@ export interface SkillSaveOutput {
   operations?: SkillOperation[];
   current?: SkillCurrent | null;
   no_publisher?: string;
+  self_publish?: boolean;
+  publishers?: string[];
+  next?: string;
 }
 
 export interface SkillUsageInput {
@@ -20685,7 +20723,6 @@ export type OpName =
   | "cost.summary"
   | "curator.opinions_request"
   | "curator.status"
-  | "decision.chain"
   | "decision.outcome"
   | "decision.pr_block"
   | "decision.precedents"
@@ -20924,6 +20961,7 @@ export type OpName =
   | "memory.set_from_messages"
   | "memory.stack"
   | "memory.statuses"
+  | "memory.suggestion_decide"
   | "memory.suggestions"
   | "memory.sweep_expired"
   | "memory.timeline"
@@ -20983,6 +21021,8 @@ export type OpName =
   | "ops.projection_failures.list"
   | "ops.projection_failures.resolve"
   | "ops.projection_failures.retry"
+  | "org.admin.add"
+  | "org.admin.remove"
   | "org.create"
   | "org.delete"
   | "org.domain.add"
@@ -21234,7 +21274,6 @@ export interface OpMap {
   "cost.summary": { input: CostSummaryInput; output: CostSummaryOutput };
   "curator.opinions_request": { input: CuratorOpinionsRequestInput; output: CuratorOpinionsRequestOutput };
   "curator.status": { input: CuratorStatusInput; output: CuratorStatusOutput };
-  "decision.chain": { input: DecisionChainInput; output: DecisionChainOutput };
   "decision.outcome": { input: DecisionOutcomeInput; output: DecisionOutcomeOutput };
   "decision.pr_block": { input: DecisionPrBlockInput; output: DecisionPrBlockOutput };
   "decision.precedents": { input: DecisionPrecedentsInput; output: DecisionPrecedentsOutput };
@@ -21473,6 +21512,7 @@ export interface OpMap {
   "memory.set_from_messages": { input: MemorySetFromMessagesInput; output: MemorySetFromMessagesOutput };
   "memory.stack": { input: MemoryStackInput; output: MemoryStackOutput };
   "memory.statuses": { input: MemoryStatusesInput; output: MemoryStatusesOutput };
+  "memory.suggestion_decide": { input: MemorySuggestionDecideInput; output: MemorySuggestionDecideOutput };
   "memory.suggestions": { input: MemorySuggestionsInput; output: MemorySuggestionsOutput };
   "memory.sweep_expired": { input: MemorySweepExpiredInput; output: MemorySweepExpiredOutput };
   "memory.timeline": { input: MemoryTimelineInput; output: MemoryTimelineOutput };
@@ -21532,6 +21572,8 @@ export interface OpMap {
   "ops.projection_failures.list": { input: OpsProjectionFailuresListInput; output: OpsProjectionFailuresListOutput };
   "ops.projection_failures.resolve": { input: OpsProjectionFailuresResolveInput; output: OpsProjectionFailuresResolveOutput };
   "ops.projection_failures.retry": { input: OpsProjectionFailuresRetryInput; output: OpsProjectionFailuresRetryOutput };
+  "org.admin.add": { input: OrgAdminChangeInput; output: OrgAdminChangeOutput };
+  "org.admin.remove": { input: OrgAdminChangeInput; output: OrgAdminChangeOutput };
   "org.create": { input: OrgCreateInput; output: OrgClaimed };
   "org.delete": { input: OrgDeleteInput; output: Org };
   "org.domain.add": { input: OrgDomainAddInput; output: OrgDomainAddOutput };
@@ -21783,7 +21825,6 @@ export const OPS: readonly OpSpec[] = [
   { name: "cost.summary", group: "cost", method: "summary", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true },
   { name: "curator.opinions_request", group: "curator", method: "opinionsRequest", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: false },
   { name: "curator.status", group: "curator", method: "status", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false },
-  { name: "decision.chain", group: "decision", method: "chain", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true },
   { name: "decision.outcome", group: "decision", method: "outcome", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false },
   { name: "decision.pr_block", group: "decision", method: "prBlock", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: true },
   { name: "decision.precedents", group: "decision", method: "precedents", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true, everyAgent: true, appliedFields: {"namespaces": ""} },
@@ -22022,6 +22063,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.set_from_messages", group: "memory", method: "setFromMessages", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 2700, audit: false, readOnly: false, appliedFields: {"source_class": ""} },
   { name: "memory.stack", group: "memory", method: "stack", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true },
   { name: "memory.statuses", group: "memory", method: "statuses", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true },
+  { name: "memory.suggestion_decide", group: "memory", method: "suggestionDecide", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
   { name: "memory.suggestions", group: "memory", method: "suggestions", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "memory.sweep_expired", group: "memory", method: "sweepExpired", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false },
   { name: "memory.timeline", group: "memory", method: "timeline", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 120, audit: false, readOnly: true },
@@ -22081,6 +22123,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "ops.projection_failures.list", group: "ops", method: "projectionFailuresList", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false },
   { name: "ops.projection_failures.resolve", group: "ops", method: "projectionFailuresResolve", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false },
   { name: "ops.projection_failures.retry", group: "ops", method: "projectionFailuresRetry", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
+  { name: "org.admin.add", group: "org", method: "adminAdd", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
+  { name: "org.admin.remove", group: "org", method: "adminRemove", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "org.create", group: "org", method: "create", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
   { name: "org.delete", group: "org", method: "delete", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
   { name: "org.domain.add", group: "org", method: "domainAdd", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
@@ -22144,7 +22188,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "session.brief_list", group: "session", method: "briefList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true, appliedFields: {"branch": "", "key_prefixes": "", "repo": "", "saved_within_days": "", "state": ""} },
   { name: "session.brief_save", group: "session", method: "briefSave", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "skill.check", group: "skill", method: "check", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true },
-  { name: "skill.decide", group: "skill", method: "decide", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 600, audit: false, readOnly: false },
+  { name: "skill.decide", group: "skill", method: "decide", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 600, audit: false, readOnly: false, appliedFields: {"dry_run": "dry_run"} },
   { name: "skill.delete", group: "skill", method: "delete", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 600, audit: false, readOnly: false },
   { name: "skill.fork", group: "skill", method: "fork", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "skill.get", group: "skill", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true, timeFields: ["known_as_of"], coverageField: "coverage" },

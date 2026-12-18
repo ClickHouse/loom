@@ -91,7 +91,7 @@ word's offset. A turn scored with no words is one span over its text. The spans 
 when the transcript is stored, so a new threshold applies to later uploads only.
 Reads serve them as `low_confidence_spans`, counted as the turns' ranges are; agent text
 prints them on a line after the passage, `loom docs cat --turns` under each turn, and the
-Library marks them in place with a hidden note for screen readers and a visible line under
+Documents page marks them in place with a hidden note for screen readers and a visible line under
 the text.
 
 ## Sources and items
@@ -264,7 +264,7 @@ failed marks read is served without marks, and `degraded` names `discussion_unre
 
 Participant emails go to the namespace's admins only (`authz.row_reach` with the admin
 role); anyone else reads `null`. The Python SDK's `knowledge.get(include_turns=True)`,
-`loom docs cat --turns` and the Library's turn list read the same op.
+`loom docs cat --turns` and the Documents page's turn list read the same op.
 
 ## Hits
 

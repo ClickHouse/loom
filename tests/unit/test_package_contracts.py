@@ -252,12 +252,19 @@ def _importers(root: Path, banned: tuple[str, ...]) -> list[str]:
     )
 
 
+# The one knowledge module that reads a container: a workspace export's ZIP, opened with
+# the standard library under bounds checked before each step, and never extracted
+# (docs/architecture/document-extraction.md, "The service boundary").
+_ARCHIVE_READER = "server/knowledge/app/archive_parts.py imports zipfile"
+
+
 def test_the_server_parses_no_original_and_the_extractor_reads_no_server_code() -> None:
     """Every original is parsed in an extractor service (extractor/loom_extractor/);
     the server reads only the artifact it returns. The knowledge plane also uses
-    no parser library of its own."""
+    no parser library of its own, apart from the workspace export's ZIP reader."""
     assert not _importers(SERVER, ("loom_extractor", "sqlglot", "pypdf"))
-    assert not _importers(SERVER / "knowledge", ("tomllib", "html.parser", "zipfile", "xml"))
+    knowledge = _importers(SERVER / "knowledge", ("tomllib", "html.parser", "zipfile", "xml"))
+    assert knowledge == [_ARCHIVE_READER]
     assert not _importers(ROOT / "extractor", ("server",))
 
 

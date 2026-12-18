@@ -64,6 +64,11 @@ MATURITIES: tuple[Maturity, ...] = get_args(Maturity)
 # name and over HTTP / the SDKs, so a hidden field is unlisted, not removed.
 MCP_HIDDEN: JsonDict = {"x-mcp-hidden": True}
 
+# An input field that carries an upstream credential: a password, token or secret. No op
+# whose input holds one is served over MCP (tests/unit/test_mcp_credential_ops_hidden.py).
+# The marker changes neither validation nor what the HTTP schema means.
+CREDENTIAL: JsonDict = {"x-loom-credential": True}
+
 # The `client_timeout_s` of an op that, under the Postgres storage authority, first
 # waits until no process can still be copying what it removes into ClickHouse
 # (`pg.wait_out`): 110 s for one wait with the server's defaults, 220 s for an
@@ -171,8 +176,8 @@ class Operation:
     retains_no_payload: bool = False
     # False: the replay cache keeps no answer of this idempotent op for a retry, which runs
     # it again (`gates.idempotency_check`). For an answer that must not outlive what it
-    # names in `loom.idempotency`, which is filed under the caller's org: a bundle's part,
-    # a transfer of another org's rows.
+    # names in `loom.idempotency`, which is filed under the org the call acted in: a
+    # bundle's part, a transfer of another org's rows.
     replays: bool = True
     # The per-attempt timeout, in seconds, the TypeScript and Python SDKs give this op while
     # its caller set none; 0 leaves their own default (60 s). Set it to the longest the

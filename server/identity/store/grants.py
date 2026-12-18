@@ -12,7 +12,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, Literal
 
-from server.core import ch_params, grant_cache
+from server.core import ch_params, grant_cache, pg_mirrors
 from server.core.datetimes import to_naive_utc
 from server.core.grant_sql import (
     GRANT_RANK_SQL,
@@ -100,63 +100,64 @@ async def pending_to_decide(
     Returns the window and, when it is full, the cursor the next window starts `after`."""
     ch = ch or _default_client()
     since_s, after_ns, after_subject = after or (0, "", "")
-    rows = await ch.query_all(
-        """
-        SELECT r.namespace AS namespace, n.kind AS kind, r.subject AS subject,
-               r.role AS role, r.status AS status, r.pending_role AS pending_role,
-               r.pending_since AS pending_since, r.granted_at AS granted_at,
-               r.has_admin AS has_admin, toUnixTimestamp(r.since) AS since_s
-        FROM (
-            SELECT namespace, own > 0 AS has_admin,
-                   req.1 AS subject, req.2 AS role, req.3 AS status,
-                   req.4 AS pending_role, req.5 AS pending_since, req.6 AS granted_at,
-                   ifNull(req.5, req.6) AS since
+    with pg_mirrors.reading(pg_mirrors.orgs([org])):
+        rows = await ch.query_all(
+            """
+            SELECT r.namespace AS namespace, n.kind AS kind, r.subject AS subject,
+                   r.role AS role, r.status AS status, r.pending_role AS pending_role,
+                   r.pending_since AS pending_since, r.granted_at AS granted_at,
+                   r.has_admin AS has_admin, toUnixTimestamp(r.since) AS since_s
             FROM (
-                SELECT namespace,
-                       countIf(role = 'admin' AND {live}) AS admins,
-                       countIf(role = 'admin' AND {live} AND subject IN {subs:Array(String)})
-                           AS own,
-                       groupArrayIf(
-                           (subject, role, ifNull(toString(status), 'active'), pending_role,
-                            pending_since, granted_at),
-                           revoked_at IS NULL
-                           AND (toString(status) = 'pending' OR pending_role IS NOT NULL)
-                           AND subject NOT IN {subs:Array(String)}
-                       ) AS requests
-                FROM loom.namespace_grants FINAL
+                SELECT namespace, own > 0 AS has_admin,
+                       req.1 AS subject, req.2 AS role, req.3 AS status,
+                       req.4 AS pending_role, req.5 AS pending_since, req.6 AS granted_at,
+                       ifNull(req.5, req.6) AS since
+                FROM (
+                    SELECT namespace,
+                           countIf(role = 'admin' AND {live}) AS admins,
+                           countIf(role = 'admin' AND {live} AND subject IN {subs:Array(String)})
+                               AS own,
+                           groupArrayIf(
+                               (subject, role, ifNull(toString(status), 'active'), pending_role,
+                                pending_since, granted_at),
+                               revoked_at IS NULL
+                               AND (toString(status) = 'pending' OR pending_role IS NOT NULL)
+                               AND subject NOT IN {subs:Array(String)}
+                           ) AS requests
+                    FROM loom.namespace_grants FINAL
+                    WHERE org = {org:String}
+                    GROUP BY namespace
+                    HAVING notEmpty(requests) AND (own > 0 OR (admins = 0 AND {without:Bool}))
+                )
+                ARRAY JOIN requests AS req
+            ) AS r
+            LEFT JOIN (
+                SELECT namespace, kind, active, classification
+                FROM loom.namespaces FINAL
                 WHERE org = {org:String}
-                GROUP BY namespace
-                HAVING notEmpty(requests) AND (own > 0 OR (admins = 0 AND {without:Bool}))
-            )
-            ARRAY JOIN requests AS req
-        ) AS r
-        LEFT JOIN (
-            SELECT namespace, kind, active, classification
-            FROM loom.namespaces FINAL
-            WHERE org = {org:String}
-        ) AS n ON n.namespace = r.namespace
-        WHERE (r.has_admin
-               OR (n.active AND n.classification != 'restricted'
-                   AND (NOT {named:Bool} OR r.namespace IN {claim:Array(String)})))
-          AND (NOT {paged:Bool}
-               OR (toUnixTimestamp(r.since), r.namespace, r.subject)
-                  < ({since_s:UInt32}, {after_ns:String}, {after_subject:String}))
-        ORDER BY since_s DESC, namespace DESC, subject DESC
-        LIMIT {lim:UInt32}
-        """.replace("{live}", LIVE_GRANT),
-        params={
-            "org": org,
-            "subs": subjects,
-            "without": claim != [],
-            "named": claim is not None,
-            "claim": claim or [],
-            "paged": after is not None,
-            "since_s": since_s,
-            "after_ns": after_ns,
-            "after_subject": after_subject,
-            "lim": int(limit),
-        },
-    )
+            ) AS n ON n.namespace = r.namespace
+            WHERE (r.has_admin
+                   OR (n.active AND n.classification != 'restricted'
+                       AND (NOT {named:Bool} OR r.namespace IN {claim:Array(String)})))
+              AND (NOT {paged:Bool}
+                   OR (toUnixTimestamp(r.since), r.namespace, r.subject)
+                      < ({since_s:UInt32}, {after_ns:String}, {after_subject:String}))
+            ORDER BY since_s DESC, namespace DESC, subject DESC
+            LIMIT {lim:UInt32}
+            """.replace("{live}", LIVE_GRANT),
+            params={
+                "org": org,
+                "subs": subjects,
+                "without": claim != [],
+                "named": claim is not None,
+                "claim": claim or [],
+                "paged": after is not None,
+                "since_s": since_s,
+                "after_ns": after_ns,
+                "after_subject": after_subject,
+                "lim": int(limit),
+            },
+        )
     cursor: PendingCursor | None = None
     if rows and len(rows) == limit:
         last = rows[-1]
@@ -288,19 +289,20 @@ async def people_page(
     """
     ch = ch or _default_client()
     at, sub = after if after is not None else (datetime(1970, 1, 1), "")
-    rows = await ch.query_all(
-        _PEOPLE_PAGE,
-        params={
-            "org": org,
-            "ns": namespace,
-            "first": after is None,
-            # UTC text, read back with toDateTime(…, 'UTC'): the driver binds a datetime
-            # in its own zone, and DateTime has no sub-second part.
-            "at": to_naive_utc(at).strftime("%Y-%m-%d %H:%M:%S"),
-            "sub": sub,
-            "lim": int(limit),
-        },
-    )
+    with pg_mirrors.reading(pg_mirrors.orgs([org])):
+        rows = await ch.query_all(
+            _PEOPLE_PAGE,
+            params={
+                "org": org,
+                "ns": namespace,
+                "first": after is None,
+                # UTC text, read back with toDateTime(…, 'UTC'): the driver binds a datetime
+                # in its own zone, and DateTime has no sub-second part.
+                "at": to_naive_utc(at).strftime("%Y-%m-%d %H:%M:%S"),
+                "sub": sub,
+                "lim": int(limit),
+            },
+        )
     return [GrantPerson.from_row(r) for r in rows]
 
 
@@ -329,20 +331,21 @@ async def member_count(
     `people_page` folds them; `shared` is the active grants to everyone, a group or an
     agent, whose members are not listed. A pending request alone is not counted."""
     ch = ch or _default_client()
-    row = await ch.query_one(
-        f"SELECT countIf(status = 'active' AND NOT ({_NOT_A_PERSON})) AS people, "
-        f"countIf(status = 'active' AND ({_SHARED_WIDER})) AS shared "
-        f"FROM ({_LINEAGE_PEOPLE})",
-        # The whole folded set: no keyset (`first`), no limit.
-        params={
-            "org": org,
-            "lineage": lineage,
-            "first": True,
-            "at": "1970-01-01 00:00:00",
-            "sub": "",
-            "lim": 2**32 - 1,
-        },
-    )
+    with pg_mirrors.reading(pg_mirrors.orgs([org])):
+        row = await ch.query_one(
+            f"SELECT countIf(status = 'active' AND NOT ({_NOT_A_PERSON})) AS people, "
+            f"countIf(status = 'active' AND ({_SHARED_WIDER})) AS shared "
+            f"FROM ({_LINEAGE_PEOPLE})",
+            # The whole folded set: no keyset (`first`), no limit.
+            params={
+                "org": org,
+                "lineage": lineage,
+                "first": True,
+                "at": "1970-01-01 00:00:00",
+                "sub": "",
+                "lim": 2**32 - 1,
+            },
+        )
     return (int(row["people"]), int(row["shared"])) if row else (0, 0)
 
 
@@ -534,31 +537,50 @@ async def held_by_another(
     return row is not None
 
 
-async def count_active_admins(
-    org: str,
-    namespace: str,
-    *,
-    excluding: Sequence[str] = (),
-    ch: _CHClient | None = None,
-) -> int:
-    """Live admin grants on (org, namespace), without those of the subjects in
-    `excluding`, compared whatever their case. A pending admin request is not an admin:
+async def count_active_admins(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:
+    """Live admin grants on (org, namespace). A pending admin request is not an admin:
     it neither keeps a namespace owned nor blocks an operator adopting an orphaned one."""
     ch = ch or _default_client()
-    live = LIVE_GRANT
-    params: dict[str, Any] = {"org": org, "ns": namespace}
-    if excluding:
-        live += " AND lower(subject) NOT IN {subs:Array(String)}"
-        params["subs"] = [s.lower() for s in excluding]
     row = await ch.query_one(
         """
         SELECT count() AS n FROM loom.namespace_grants FINAL
         WHERE org = {org:String} AND namespace = {ns:String}
           AND role = 'admin' AND {live}
+        """.replace("{live}", LIVE_GRANT),
+        params={"org": org, "ns": namespace},
+    )
+    return int((row or {}).get("n") or 0)
+
+
+async def active_admin_subjects(
+    org: str,
+    namespace: str,
+    *,
+    excluding: Sequence[str] = (),
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[str]:
+    """The subjects of at most `limit` live admin grants on (org, namespace), in name
+    order, without those of the subjects in `excluding`, compared whatever their case,
+    and without a service account's (`sa:`), which publishes nothing that needs a person.
+    A pending admin request is not an admin."""
+    ch = ch or _default_client()
+    live = LIVE_GRANT + " AND NOT startsWith(lower(subject), 'sa:')"
+    params: dict[str, Any] = {"org": org, "ns": namespace, "n": limit}
+    if excluding:
+        live += " AND lower(subject) NOT IN {subs:Array(String)}"
+        params["subs"] = [s.lower() for s in excluding]
+    rows = await ch.query_all(
+        """
+        SELECT subject FROM loom.namespace_grants FINAL
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND role = 'admin' AND {live}
+        ORDER BY subject
+        LIMIT {n:UInt32}
         """.replace("{live}", live),
         params=params,
     )
-    return int((row or {}).get("n") or 0)
+    return [str(r["subject"]) for r in rows]
 
 
 async def ranked_live_grants(

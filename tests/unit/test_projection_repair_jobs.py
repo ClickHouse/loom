@@ -427,7 +427,7 @@ async def test_a_run_s_writes_follow_its_renewed_lease(
 
     async def retry(failure: pf.ProjectionFailureRow, *, ch: Any) -> Any:
         await asyncio.sleep(1)  # past the claim's deadline
-        end = rmt_carry._lease_end()
+        end = rmt_carry.lease_end()
         assert end is not None
         left.append(end - time.monotonic())
         return _result(resolved=True)

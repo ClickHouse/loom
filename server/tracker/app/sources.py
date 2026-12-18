@@ -22,6 +22,7 @@ from server.auth import authz
 from server.auth.context import current_auth, current_caller
 from server.auth.grant_claims import accounts_change, to_its_end_within_claims
 from server.auth.single_user import acting_subject
+from server.core import pg, pg_registry
 from server.core.datetimes import utc_now
 from server.core.errors import (
     AuthInsufficientError,
@@ -81,22 +82,41 @@ def _serves_trackers(org: str) -> bool:
     return bool(settings.tracker_org) and str(org) == str(settings.tracker_org)
 
 
+# The directory columns a tracker namespace's listing reads.
+_DIRECTORY_COLUMNS = (
+    "namespace",
+    "visibility",
+    "join_policy",
+    "requires_approval",
+    "classification",
+    "kind",
+    "active",
+)
+
+
 async def _directory_rows(org: str, names: list[str]) -> dict[str, dict[str, Any]]:
-    """The loom.namespaces rows of the tracker namespaces, by name."""
+    """The loom.namespaces rows of the tracker namespaces, by name (under the Postgres
+    authority, the registry head's)."""
     if not names:
         return {}
     from server.core.ch import get_client
 
-    rows = await get_client().query_all(
-        """
-        SELECT namespace, toString(visibility) AS visibility, toString(join_policy) AS join_policy,
-               requires_approval, toString(classification) AS classification,
-               toString(kind) AS kind, active
-        FROM loom.namespaces FINAL
-        WHERE org = {org:String} AND namespace IN {names:Array(String)}
-        """,
-        params={"org": org, "names": names},
-    )
+    if pg.enabled():
+        rows = await pg_registry.select(
+            _DIRECTORY_COLUMNS, "org = $1 AND namespace = ANY($2::text[])", org, names
+        )
+    else:
+        rows = await get_client().query_all(
+            """
+            SELECT namespace, toString(visibility) AS visibility,
+                   toString(join_policy) AS join_policy,
+                   requires_approval, toString(classification) AS classification,
+                   toString(kind) AS kind, active
+            FROM loom.namespaces FINAL
+            WHERE org = {org:String} AND namespace IN {names:Array(String)}
+            """,
+            params={"org": org, "names": names},
+        )
     return {str(r.get("namespace") or ""): dict(r) for r in rows}
 
 
@@ -1117,7 +1137,12 @@ async def _admits(auth: AuthInfo, org: str, namespace: str, *, flagged: bool) ->
         return False
     if not restricted:
         return await authz.row_in_scope(org, namespace, Role.ADMIN, hides_answer=False)
-    return await _administers_restricted(auth, org, namespace)
+    administers = await _administers_restricted(auth, org, namespace)
+    if administers:
+        # Decided here and not by the gate, which notes what it admits: a stored answer
+        # of the call records this check too.
+        authz.note_admitted(auth, org, namespace, Role.ADMIN)
+    return administers
 
 
 async def _administers_restricted(auth: AuthInfo, org: str, namespace: str) -> bool:

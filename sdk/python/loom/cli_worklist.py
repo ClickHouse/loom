@@ -1,23 +1,30 @@
 """`loom worklist`: what waits for a person's decision in a namespace, by kind.
 
-  loom worklist --namespace team
+  loom worklist
+  loom worklist --namespace team -v
   loom worklist --namespace team --kind conflict --limit 20
   loom worklist --namespace team --kind proposal --window-days 7
   loom worklist --namespace team --kind upstream_changed
   loom worklist --namespace team --upstream runbooks/deploy
   loom worklist --namespace team --json
 
-Without `--kind` the command prints each kind `namespace.worklist` read for you, in the
-server's fixed order, on three lines: its name, how many things of it wait (`at least N`
-when the read stopped at a scan cap) and, for `upstream_changed`, on how many changed
-upstream keys, and the role and the operation that settle it; why its rows wait; and the
-command to run next. That is the command that reads one row of
-the kind, or `loom call <operation>` on its settling operation where no command reads
-one, to which `--help` adds the operation's fields. Nothing is listed.
+`--namespace` defaults to the token's first namespace, as `loom call` reads it.
+
+Without `--kind` the command prints each kind `namespace.worklist` read for you that has
+something waiting, in the server's fixed order, on three lines: its name, how many things
+of it wait (`at least N` when the read stopped at a scan cap) and, for `upstream_changed`,
+on how many changed upstream keys or, for `conflict`, in how many open conflicts, and the
+role and the operation that settle it; why its rows wait; and the command to run next.
+That is the command that reads one row of the kind (for `duplicate`, the listing that
+holds the ids its settling operation takes), or `loom call <operation>` on its settling
+operation where no command reads one, to which `--help` adds the operation's fields.
+Nothing is listed. The kinds with nothing waiting follow on one line,
+`nothing waiting:` and their names; `-v` prints them as the others, and `--kind` prints
+the kind it names either way.
 
 In a printed command `REF` stands for the first cell of a row as `--kind` lists it,
-`KIND` and `AGENT` for the row's target kind and the agent in its brackets, and `N` for
-its revision.
+`KIND` and `AGENT` for the row's target kind and the agent in its brackets, `SEEDER` for
+the producer a learning names after its reference, and `N` for its revision.
 
 A kind that was not read is printed under `not listed` with its cause and never with a
 number: `not shown to your role` names the role that lists it, and `could not be read`
@@ -86,8 +93,9 @@ UPSTREAM = "upstream_changed"
 _REMOVABLE = ("retired", "expired")
 
 # The command that reads one row of a kind: its words after the program, with `{ns}` for
-# the namespace, and what its header says about the placeholders besides REF. A kind
-# with no entry here names `loom call` on its settling op.
+# the namespace, and what its header says about the placeholders besides REF, or, for a
+# command that takes no REF, about what it lists. A kind with no entry here names
+# `loom call` on its settling op.
 READ_COMMANDS: Mapping[str, tuple[str, str]] = {
     "report": ("reports show REF --namespace {ns}", ""),
     "definition_dispute": ("definitions disputes --term REF --namespace {ns}", ""),
@@ -98,7 +106,20 @@ READ_COMMANDS: Mapping[str, tuple[str, str]] = {
         "; KIND: its target's kind, memory or document; a memory also takes `--agent AGENT`,"
         " the agent in its brackets",
     ),
+    "discussion_decision": ("review show REF --namespace {ns}", ""),
+    # No command reads one duplicate: the pairs list holds the ids and the canonical key
+    # memory.dedup_resolve takes, which a worklist row does not carry.
+    "duplicate": (
+        "call memory.dedup_list --namespace {ns}",
+        "it lists each duplicate under its canonical, with the ids and the canonical key"
+        " `memory.dedup_resolve` takes",
+    ),
     "proposal": ("proposals show REF --namespace {ns}", ""),
+    # Among the seeder's newest candidates, which the kind lists.
+    "learning": (
+        "learnings show REF --source-kind SEEDER --namespace {ns}",
+        "; SEEDER: its producer, the cell after REF",
+    ),
     "correction": ("corrections show REF --namespace {ns}", ""),
     "skill_draft": ("skill show {ns}/REF --revision N", "; N: its revision"),
     "suite_draft": ("suites show REF --namespace {ns}", ""),
@@ -127,7 +148,10 @@ def add_parser(sub: Any) -> None:
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    p.add_argument("--namespace", required=True, help="the namespace to read")
+    p.add_argument("--namespace", help="the namespace to read (default: the token's first)")
+    p.add_argument(
+        "-v", "--verbose", action="store_true", help="also print the kinds with nothing waiting"
+    )
     p.add_argument("--kind", metavar="K", help="also list this kind's rows")
     p.add_argument(
         "--upstream", metavar="KEY", help=f"list the {UPSTREAM} rows resting on this key"
@@ -182,13 +206,16 @@ def _kind_lines(
     kind: Mapping[str, Any], program: Sequence[str], namespace: str, session: Sequence[str]
 ) -> list[str]:
     """One kind: its name, its total and, under `upstream_changed`, on how many changed
-    upstream keys, who settles it with which operation, why its rows wait, then the
-    command that reads one of them or, with none, settles one."""
+    upstream keys or, under `conflict`, in how many open conflicts, who settles it with
+    which operation, why its rows wait, then the command that reads one of them or, with
+    none, settles one."""
     name, settle_op = _line(kind.get("kind")), str(kind.get("settle_op") or "")
     floor = "at least " if kind.get("capped") else ""
     total = f"{floor}{_line(kind.get('total', 0))} waiting"
     if kind.get("groups_total") is not None:
         total += f" on {floor}{_upstreams(kind['groups_total'])}"
+    if (opened := kind.get("open_conflicts")) is not None:
+        total += f" in {_line(opened)} conflict{'' if opened == 1 else 's'}"
     lines = [
         f"{name}: {total},"
         f" settled by {_line(kind.get('settle_role') or '-')} ({_line(settle_op or '-')})",
@@ -196,9 +223,10 @@ def _kind_lines(
     ]
     if read := READ_COMMANDS.get(str(kind.get("kind"))):
         words, more = read[0].split(), read[1]
+        said = f"REF: a row's first cell, listed with `--kind {name}`{more}"
         lines.append(
             f"  read one with `{_command_line(program, namespace, session, words)}`"
-            f" (REF: a row's first cell, listed with `--kind {name}`{more})"
+            f" ({said if 'REF' in read[0] else more})"
         )
     elif settle_op:
         words = ["call", settle_op, "--namespace", "{ns}"]
@@ -447,12 +475,17 @@ def render(
     program: Sequence[str],
     namespace: str,
     session: Sequence[str],
+    verbose: bool = False,
 ) -> str:
-    """The worklist as lines: every kind that was read, the kinds that were not, then
-    the rows of `kind` when one was named. `program`, `namespace` and `session` are the
-    words the printed commands start with, name and end with."""
+    """The worklist as lines: every kind that was read with something waiting, `kind`
+    and with `verbose` the others too, then the names of the rest, the kinds that were not
+    read, then the rows of `kind` when one was named. `program`, `namespace` and `session`
+    are the words the printed commands start with, name and end with."""
     kinds = _mappings(answer.get("kinds"))
-    lines = [line for k in kinds for line in _kind_lines(k, program, namespace, session)]
+    shown = [k for k in kinds if verbose or k.get("total") or (kind and k.get("kind") == kind)]
+    lines = [line for k in shown for line in _kind_lines(k, program, namespace, session)]
+    if idle := [_line(k.get("kind")) for k in kinds if k not in shown]:
+        lines.append(f"nothing waiting: {', '.join(idle)} (-v prints each)")
     not_listed = _mappings(answer.get("not_listed"))
     if not_listed:
         lines += ["not listed", *(_not_listed_line(k) for k in not_listed)]
@@ -467,10 +500,15 @@ def render(
 
 async def _call(
     args: argparse.Namespace, base_url: str | None, body: dict[str, Any]
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any], str]:
+    """The answer and the namespace it is of: `--namespace`, else the token's first."""
     async with _session(args, base_url) as agent:
+        if not args.namespace:
+            # As `loom call` reads it.
+            claims = agent.transport.token_claims()
+            agent.namespace = claims.namespaces[0] if claims and claims.namespaces else "local"
         answer: dict[str, Any] = await agent.call(OP, body)
-        return answer
+        return answer, agent.namespace
 
 
 def run(args: argparse.Namespace, base_url: str | None) -> int:
@@ -485,12 +523,13 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
         body["limit"] = args.limit
     if args.window_days is not None:
         body["window_days"] = args.window_days
-    answer = asyncio.run(_call(args, base_url, body))
+    answer, namespace = asyncio.run(_call(args, base_url, body))
     if args.json:
         print(json.dumps(answer, indent=2, default=str))
     else:
         program = args.command.split()[:-1]
-        print(render(answer, kind, program, args.namespace, cli_output.session_words(args)))
+        session = cli_output.session_words(args)
+        print(render(answer, kind, program, namespace, session, args.verbose))
         # Standard output holds the worklist alone: what the answer says about itself
         # follows it on standard error. With `--json` the answer holds it.
         sys.stdout.flush()

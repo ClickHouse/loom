@@ -1034,6 +1034,54 @@ async def test_a_widened_read_reads_bounds_and_heads_once_for_the_identity_it_se
     ]
 
 
+@pytest.mark.parametrize(
+    ("identity", "kept"),
+    [
+        (("*", "alice", "s1"), ("alice", "s1")),
+        # '-' and '*' open the axis, as before.
+        (("*", "-", "-"), (None, None)),
+        (("*", "*", "*"), (None, None)),
+    ],
+)
+async def test_a_read_under_any_agent_keeps_a_named_user_and_session(
+    monkeypatch: pytest.MonkeyPatch,
+    identity: tuple[str, str, str],
+    kept: tuple[str | None, str | None],
+) -> None:
+    """The `*` agent reads the newest holder of the key, of the user and the session
+    the read names, as memory.get does with no time field."""
+    _stub(monkeypatch, "none")
+    asked: list[tuple[str | None, str | None]] = []
+
+    async def _holders(*_a: Any, user_id: str | None, session_id: str | None, **_k: Any) -> Any:
+        asked.append((user_id, session_id))
+        return {}
+
+    monkeypatch.setattr(past_time.store, "holders_at", _holders)
+    await past_time.read_keys("o", "ns", identity, ["k"], INSTANTS)
+    assert asked == [kept]
+
+
+async def test_the_holders_statement_binds_the_user_and_the_session_it_is_given() -> None:
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+
+    sent: list[tuple[str, dict[str, Any]]] = []
+
+    class _CH:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[Any]:
+            sent.append((sql, params))
+            return []
+
+    for user, session in (("alice", "s1"), (None, None)):
+        await past_time.store.holders_at(
+            "o", "ns", ["k"], 1, user_id=user, session_id=session, scope=WHOLE_NAMESPACE, ch=_CH()
+        )
+    (named, named_params), (opened, _) = sent
+    assert "user_id = {uid:String}" in named and "session_id = {sid:String}" in named
+    assert (named_params["uid"], named_params["sid"]) == ("alice", "s1")
+    assert "user_id =" not in opened and "session_id =" not in opened
+
+
 async def test_bounds_and_heads_are_one_statement() -> None:
     """One statement answers the three: a row of the history's leg is a key's bounds, a
     row of the head's leg its head, and the row of the directory's leg the namespace's

@@ -16,6 +16,7 @@ from server.insights.api.models_ops import (
     OpsHealthCheck,
     OpsHealthInput,
     OpsHealthOutput,
+    OrgRead,
     ProjectionFailureListInput,
     ProjectionFailureListOutput,
     ProjectionFailureResolveInput,
@@ -25,6 +26,7 @@ from server.insights.api.models_ops import (
     ProjectionFailureRetryRow,
     ProjectionFailureRow,
 )
+from server.insights.app.incidents import org_whole_read
 from server.insights.store import ops as ops_store
 from server.knowledge.domain.session_refs import GAP_EXTRACTION_OFF, GAP_NO_EMBEDDER
 from server.memory.app.projection_failures import ABANDONED_SEP, TEXT_REASON
@@ -490,15 +492,45 @@ def _probe_error(check: str, e: Exception) -> str:
     return caller_text(e)
 
 
+def _not_counted(name: str, read: OrgRead) -> OpsHealthCheck:
+    """A whole-org count left out for a caller that does not read the org whole
+    (`not_permitted`), or whose reach could not be told (`unread`)."""
+    return OpsHealthCheck(
+        name=name,
+        status="warn",
+        detail=f"not counted for the whole org ({read})",
+        data={"read": read},
+        repair="name a namespace" if read == "not_permitted" else "retry",
+    )
+
+
 async def handle_ops_health(input: OpsHealthInput) -> OpsHealthOutput:
     """Run the deployment's self-checks (schema contracts, embedding stubs, ClickHouse parts,
-    op mix, procedure plane, workers) and report each as ok, warn or fail."""
+    op mix, procedure plane, workers) and report each as ok, warn or fail. With a
+    `namespace`, its counts are that namespace's: read only where the gate admits the
+    caller there, so a restricted namespace or a repository needs its own grant. With
+    none, they are the whole org's, counted only for a caller that reads the org whole
+    (`incidents.org_whole_read`): one that reads part of it could subtract the namespaces
+    it reads. Any other caller gets each as not counted (`_not_counted`), which `overall`
+    leaves out when the caller may not read the org (`not_permitted`), since its own reach
+    is no health problem, and counts as a warning when its reach could not be told
+    (`unread`), a read that failed."""
     import asyncio
 
+    from server.auth.authz import check_authorized
+    from server.auth.context import current_auth
     from server.core.ch import get_client
+    from server.core.errors import AuthInsufficientError
     from server.memory.app.snapshot_rows import persisted_columns
+    from server.operations.base import Role
     from server.workers.status import get_registry, shown_worker_row
 
+    if input.namespace:
+        try:
+            await check_authorized(current_auth(), Role.VIEWER, input.org, input.namespace)
+        except PermissionError as e:
+            raise AuthInsufficientError(str(e)) from e
+    counted: OrgRead = "read" if input.namespace else (await org_whole_read(input.org))[0]
     ch = get_client()
     checks: list[OpsHealthCheck] = []
 
@@ -541,95 +573,106 @@ async def handle_ops_health(input: OpsHealthInput) -> OpsHealthOutput:
         )
     )
 
-    try:
-        n_stubs = await ops_store.embedding_stub_count(input.org, input.namespace, ch=ch)
-        checks.append(
-            OpsHealthCheck(
-                name="embedding_stubs",
-                status="ok" if n_stubs == 0 else "warn",
-                detail=f"{n_stubs} memory embedding stubs pending",
-                data={"pending": n_stubs},
-                repair="check embedding_worker status or run a backfill pass" if n_stubs else "",
+    if counted != "read":
+        checks.append(_not_counted("embedding_stubs", counted))
+    else:
+        try:
+            n_stubs = await ops_store.embedding_stub_count(input.org, input.namespace, ch=ch)
+            checks.append(
+                OpsHealthCheck(
+                    name="embedding_stubs",
+                    status="ok" if n_stubs == 0 else "warn",
+                    detail=f"{n_stubs} memory embedding stubs pending",
+                    data={"pending": n_stubs},
+                    repair="check embedding_worker status or run a backfill pass"
+                    if n_stubs
+                    else "",
+                )
             )
-        )
-    except Exception as e:  # noqa: BLE001 — a failing probe is a fail check; the others still run
-        checks.append(
-            OpsHealthCheck(
-                name="embedding_stubs",
-                status="fail",
-                detail=_probe_error("embedding_stubs", e),
-                repair="check loom.memory_embeddings schema and worker logs",
+        except Exception as e:  # noqa: BLE001 — a failing probe is a fail check; the others still run
+            checks.append(
+                OpsHealthCheck(
+                    name="embedding_stubs",
+                    status="fail",
+                    detail=_probe_error("embedding_stubs", e),
+                    repair="check loom.memory_embeddings schema and worker logs",
+                )
             )
-        )
 
     checks.append(await _clickhouse_parts_check(ch))
     checks.extend(await session_search_checks(ch))
 
-    try:
-        from server.insights.app import op_mix as _op_mix
-        from server.settings import settings as _settings
+    if counted != "read":
+        checks.append(_not_counted("op_mix", counted))
+    else:
+        try:
+            from server.insights.app import op_mix as _op_mix
+            from server.settings import settings as _settings
 
-        mix = await _op_mix.op_mix(
-            ch,
-            org=input.org,
-            namespace=input.namespace,
-            window_days=_settings.ops_op_mix_window_days,
-        )
-        status, detail, repair = _op_mix.assess(
-            mix,
-            reads_per_write_warn=_settings.ops_op_mix_reads_per_write_warn,
-            update_share_warn=_settings.ops_op_mix_update_share_warn,
-            min_writes=_settings.ops_op_mix_min_writes,
-        )
-        checks.append(
-            OpsHealthCheck(
-                name="op_mix", status=status, detail=detail, data=mix.as_data(), repair=repair
+            mix = await _op_mix.op_mix(
+                ch,
+                org=input.org,
+                namespace=input.namespace,
+                window_days=_settings.ops_op_mix_window_days,
             )
-        )
-    except Exception as e:  # noqa: BLE001 — a failing probe is a fail check; the others still run
-        checks.append(
-            OpsHealthCheck(
-                name="op_mix",
-                status="fail",
-                detail=_probe_error("op_mix", e),
-                repair="check loom.agent_events (operation, success, agent columns)",
+            status, detail, repair = _op_mix.assess(
+                mix,
+                reads_per_write_warn=_settings.ops_op_mix_reads_per_write_warn,
+                update_share_warn=_settings.ops_op_mix_update_share_warn,
+                min_writes=_settings.ops_op_mix_min_writes,
             )
-        )
+            checks.append(
+                OpsHealthCheck(
+                    name="op_mix", status=status, detail=detail, data=mix.as_data(), repair=repair
+                )
+            )
+        except Exception as e:  # noqa: BLE001 — a failing probe is a fail check; the others still run
+            checks.append(
+                OpsHealthCheck(
+                    name="op_mix",
+                    status="fail",
+                    detail=_probe_error("op_mix", e),
+                    repair="check loom.agent_events (operation, success, agent columns)",
+                )
+            )
 
-    try:
-        from server.memory.app import procedure_plane_health as _pp
-        from server.settings import settings as _settings
+    if counted != "read":
+        checks.append(_not_counted("procedure_plane", counted))
+    else:
+        try:
+            from server.memory.app import procedure_plane_health as _pp
+            from server.settings import settings as _settings
 
-        plane = await _pp.procedure_plane(
-            ch,
-            org=input.org,
-            namespace=input.namespace,
-            window_days=_settings.ops_procedure_plane_window_days,
-        )
-        status, detail, repair = _pp.assess(
-            plane,
-            min_packs=_settings.ops_procedure_plane_min_packs,
-            retention_warn=_settings.ops_procedure_plane_retention_warn,
-            min_pairs=_settings.ops_procedure_plane_min_pairs,
-        )
-        checks.append(
-            OpsHealthCheck(
-                name="procedure_plane",
-                status=status,
-                detail=detail,
-                data=plane.as_data(),
-                repair=repair,
+            plane = await _pp.procedure_plane(
+                ch,
+                org=input.org,
+                namespace=input.namespace,
+                window_days=_settings.ops_procedure_plane_window_days,
             )
-        )
-    except Exception as e:  # noqa: BLE001 — a failing probe is a fail check; the others still run
-        checks.append(
-            OpsHealthCheck(
-                name="procedure_plane",
-                status="fail",
-                detail=_probe_error("procedure_plane", e),
-                repair="check loom.procedure_runs and agent_events out_procedure_keys",
+            status, detail, repair = _pp.assess(
+                plane,
+                min_packs=_settings.ops_procedure_plane_min_packs,
+                retention_warn=_settings.ops_procedure_plane_retention_warn,
+                min_pairs=_settings.ops_procedure_plane_min_pairs,
             )
-        )
+            checks.append(
+                OpsHealthCheck(
+                    name="procedure_plane",
+                    status=status,
+                    detail=detail,
+                    data=plane.as_data(),
+                    repair=repair,
+                )
+            )
+        except Exception as e:  # noqa: BLE001 — a failing probe is a fail check; the others still run
+            checks.append(
+                OpsHealthCheck(
+                    name="procedure_plane",
+                    status="fail",
+                    detail=_probe_error("procedure_plane", e),
+                    repair="check loom.procedure_runs and agent_events out_procedure_keys",
+                )
+            )
 
     # The registry is the process's, every org's passes in it: an org admin reads each
     # worker's error kind and its outcome's counts, never an error's text or a string
@@ -648,9 +691,11 @@ async def handle_ops_health(input: OpsHealthInput) -> OpsHealthOutput:
         )
     )
 
-    if any(c.status == "fail" for c in checks):
+    # A caller's own reach is no health problem: a count it may not read stays out.
+    graded = [c for c in checks if c.data.get("read") != "not_permitted"]
+    if any(c.status == "fail" for c in graded):
         overall: Literal["ok", "warn", "fail"] = "fail"
-    elif any(c.status == "warn" for c in checks):
+    elif any(c.status == "warn" for c in graded):
         overall = "warn"
     else:
         overall = "ok"

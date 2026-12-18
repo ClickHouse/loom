@@ -135,7 +135,6 @@ module ClickHouse
         "cost.summary" => OpSpec.new("cost.summary", "cost", "summary", true, true, "viewer", "stable", %w[org namespace from_date to_date group_by agent operation user_id traffic_class instance_label include_cache].freeze, %w[org from_date to_date].freeze),
         "curator.opinions_request" => OpSpec.new("curator.opinions_request", "curator", "opinions_request", true, false, "admin", "experimental", %w[org namespace memory_ids dry_run].freeze, %w[org namespace memory_ids].freeze),
         "curator.status" => OpSpec.new("curator.status", "curator", "status", true, false, "admin", "experimental", %w[org namespace sections limit memory_ids candidate_ids].freeze, %w[org namespace].freeze),
-        "decision.chain" => OpSpec.new("decision.chain", "decision", "chain", true, true, "viewer", "experimental", %w[org namespace memory_key direction max_hops].freeze, %w[org namespace memory_key].freeze),
         "decision.outcome" => OpSpec.new("decision.outcome", "decision", "outcome", false, false, "writer", "experimental", %w[org namespace memory_key realized_outcome success agent].freeze, %w[org namespace memory_key realized_outcome].freeze),
         "decision.pr_block" => OpSpec.new("decision.pr_block", "decision", "pr_block", true, true, "viewer", "experimental", %w[org namespace repo pr_number run_id branch pr_files pr_files_complete body namespaces].freeze, %w[org namespace].freeze),
         "decision.precedents" => OpSpec.new("decision.precedents", "decision", "precedents", true, true, "viewer", "experimental", %w[org namespace agent query category top_k with_outcome_only namespaces].freeze, %w[org namespace query].freeze),
@@ -374,6 +373,7 @@ module ClickHouse
         "memory.set_from_messages" => OpSpec.new("memory.set_from_messages", "memory", "set_from_messages", false, false, "writer", "stable", %w[org namespace agent user_id session_id run_id messages extra_tags source_class session_values changed_files count_user_corrections served_keys max_tokens judge_extraction record_schema memory_key observation_date llm_cache detect_updates last_messages extraction_instructions coverage_sweep agent_learnings proposed expire_offered_before pipeline_steps valid_at defer].freeze, %w[org namespace agent messages].freeze),
         "memory.stack" => OpSpec.new("memory.stack", "memory", "stack", true, true, "viewer", "experimental", %w[org namespace agent user_id session_id run_id token_budget pinned_limit recent_limit include_knowledge knowledge_top_k seed_query procedure_limit].freeze, %w[org namespace agent].freeze),
         "memory.statuses" => OpSpec.new("memory.statuses", "memory", "statuses", true, true, "viewer", "experimental", %w[org namespace memory_ids].freeze, %w[org namespace memory_ids].freeze),
+        "memory.suggestion_decide" => OpSpec.new("memory.suggestion_decide", "memory", "suggestion_decide", true, false, "writer", "experimental", %w[org namespace ids decision user_id approved_sha256 note].freeze, %w[org namespace ids decision].freeze),
         "memory.suggestions" => OpSpec.new("memory.suggestions", "memory", "suggestions", true, true, "viewer", "experimental", %w[org namespace mine since memory_keys workstream count_only limit cursor].freeze, %w[org namespace].freeze),
         "memory.sweep_expired" => OpSpec.new("memory.sweep_expired", "memory", "sweep_expired", true, false, "admin", "experimental", %w[org namespace limit dry_run].freeze, %w[org namespace].freeze),
         "memory.timeline" => OpSpec.new("memory.timeline", "memory", "timeline", true, true, "viewer", "experimental", %w[org namespace agent user_id session_id run_id entity tags memory_key_prefix since until top_k order].freeze, %w[org namespace agent].freeze),
@@ -424,7 +424,7 @@ module ClickHouse
         "namespace.tune" => OpSpec.new("namespace.tune", "namespace", "tune", true, true, "viewer", "experimental", %w[org namespace window_seconds sample_limit min_rows max_category_proposals max_ontology_proposals draft_entity_types].freeze, %w[org namespace].freeze),
         "namespace.tune_apply" => OpSpec.new("namespace.tune_apply", "namespace", "tune_apply", true, false, "writer", "experimental", %w[org namespace proposals min_rows max_category_proposals].freeze, %w[org namespace proposals].freeze),
         "namespace.validate" => OpSpec.new("namespace.validate", "namespace", "validate", true, true, "viewer", "stable", %w[org namespace sample_limit conflict_age_seconds confidence_floor embed_grace_seconds strict keys].freeze, %w[org namespace].freeze),
-        "namespace.worklist" => OpSpec.new("namespace.worklist", "namespace", "worklist", true, true, "viewer", "experimental", %w[org namespace window_days limit kinds upstream_key count_only].freeze, %w[org namespace].freeze),
+        "namespace.worklist" => OpSpec.new("namespace.worklist", "namespace", "worklist", true, true, "viewer", "experimental", %w[org namespace window_days limit kinds upstream_key count_only fresh].freeze, %w[org namespace].freeze),
         "observe.crystallize" => OpSpec.new("observe.crystallize", "observe", "crystallize", true, false, "writer", "stable", %w[org namespace agent user_id session_id max_observations].freeze, %w[org namespace agent].freeze),
         "observe.record" => OpSpec.new("observe.record", "observe", "record", true, false, "writer", "stable", %w[org namespace agent user_id session_id run_id tool_name tool_input tool_output file_paths error tags observation_date action_type metadata observed_at].freeze, %w[org namespace agent tool_name].freeze),
         "ops.capabilities" => OpSpec.new("ops.capabilities", "ops", "capabilities", true, true, "viewer", "stable", %w[org consumer].freeze, [].freeze),
@@ -433,6 +433,8 @@ module ClickHouse
         "ops.projection_failures.list" => OpSpec.new("ops.projection_failures.list", "ops", "projection_failures_list", true, false, "org_admin", "experimental", %w[org namespace projection status limit].freeze, %w[org].freeze),
         "ops.projection_failures.resolve" => OpSpec.new("ops.projection_failures.resolve", "ops", "projection_failures_resolve", true, false, "org_admin", "experimental", %w[org failure_ids].freeze, %w[org failure_ids].freeze),
         "ops.projection_failures.retry" => OpSpec.new("ops.projection_failures.retry", "ops", "projection_failures_retry", true, false, "org_admin", "experimental", %w[org namespace projection limit].freeze, %w[org].freeze),
+        "org.admin.add" => OpSpec.new("org.admin.add", "org", "admin_add", true, false, "org_admin", "experimental", %w[org subject].freeze, %w[org subject].freeze),
+        "org.admin.remove" => OpSpec.new("org.admin.remove", "org", "admin_remove", true, false, "org_admin", "experimental", %w[org subject].freeze, %w[org subject].freeze),
         "org.create" => OpSpec.new("org.create", "org", "create", true, false, "platform_admin", "experimental", %w[name display_name].freeze, %w[name].freeze),
         "org.delete" => OpSpec.new("org.delete", "org", "delete", true, false, "platform_admin", "experimental", %w[name immediate reason].freeze, %w[name].freeze),
         "org.domain.add" => OpSpec.new("org.domain.add", "org", "domain_add", true, false, "org_admin", "experimental", %w[org domain].freeze, %w[org domain].freeze),
@@ -451,7 +453,7 @@ module ClickHouse
         "org.sso.delete" => OpSpec.new("org.sso.delete", "org", "sso_delete", true, false, "org_admin", "experimental", %w[org connection_id].freeze, %w[org connection_id].freeze),
         "org.sso.get" => OpSpec.new("org.sso.get", "org", "sso_get", true, false, "org_admin", "experimental", %w[org].freeze, %w[org].freeze),
         "org.sso.set" => OpSpec.new("org.sso.set", "org", "sso_set", true, false, "org_admin", "experimental", %w[org connection_id issuer client_id client_secret email_domains jit_role admin_group enabled].freeze, %w[org].freeze),
-        "org.update" => OpSpec.new("org.update", "org", "update", true, false, "platform_admin", "experimental", %w[name version display_name reissue_owner_claim state remove_org_admin].freeze, %w[name version].freeze),
+        "org.update" => OpSpec.new("org.update", "org", "update", true, false, "platform_admin", "experimental", %w[name version display_name reissue_owner_claim state add_org_admin remove_org_admin].freeze, %w[name version].freeze),
         "policy.check" => OpSpec.new("policy.check", "policy", "check", true, true, "viewer", "stable", %w[org namespace operation agent user_id session_id args at rules].freeze, %w[org namespace operation].freeze),
         "policy.decisions" => OpSpec.new("policy.decisions", "policy", "decisions", true, true, "viewer", "experimental", %w[org namespace decision limit].freeze, %w[org namespace].freeze),
         "policy.delete" => OpSpec.new("policy.delete", "policy", "delete", true, false, "admin", "experimental", %w[org namespace policy_id removed_by].freeze, %w[org namespace policy_id].freeze),
@@ -496,7 +498,7 @@ module ClickHouse
         "session.brief_list" => OpSpec.new("session.brief_list", "session", "brief_list", true, true, "viewer", "experimental", %w[org namespace agent user_id session_id run_id project mine_only from_session limit key_prefixes state repo branch saved_within_days].freeze, %w[org namespace agent].freeze),
         "session.brief_save" => OpSpec.new("session.brief_save", "session", "brief_save", true, false, "writer", "experimental", %w[org namespace agent user_id session_id run_id brief_key project repo branch head_sha checkout trigger events sections event_cursor if_revision use_llm].freeze, %w[org namespace agent].freeze),
         "skill.check" => OpSpec.new("skill.check", "skill", "check", true, true, "viewer", "experimental", %w[org namespace files from_memories name description].freeze, %w[org namespace files].freeze),
-        "skill.decide" => OpSpec.new("skill.decide", "skill", "decide", true, false, "admin", "experimental", %w[org namespace name decision revision approved_sha256 note].freeze, %w[org namespace name decision].freeze),
+        "skill.decide" => OpSpec.new("skill.decide", "skill", "decide", true, false, "admin", "experimental", %w[org namespace name decision revision approved_sha256 note dry_run].freeze, %w[org namespace name decision].freeze),
         "skill.delete" => OpSpec.new("skill.delete", "skill", "delete", true, false, "admin", "experimental", %w[org namespace name revision].freeze, %w[org namespace name].freeze),
         "skill.fork" => OpSpec.new("skill.fork", "skill", "fork", true, false, "writer", "experimental", %w[org namespace from_namespace name expected_revision note].freeze, %w[org namespace from_namespace name].freeze),
         "skill.get" => OpSpec.new("skill.get", "skill", "get", true, true, "viewer", "experimental", %w[org namespace name kind include_files path revision history known_as_of include_evidence].freeze, %w[org namespace name].freeze),
@@ -631,6 +633,20 @@ module ClickHouse
         "ui.vitals",
         "working_memory.append",
         "working_memory.set",
+      ].freeze
+
+      # The reads whose agent defaults to every agent's rows: Client#call sends "*"
+      # there, not the bound agent, unless the input names one.
+      EVERY_AGENT_OPS = [
+        "conversation.threads",
+        "decision.precedents",
+        "memory.ask",
+        "memory.demonstrate",
+        "memory.extraction_status",
+        "memory.search",
+        "memory.search_trace",
+        "procedure.list",
+        "procedure.match",
       ].freeze
 
       # The `admin.*` operations.
@@ -1025,7 +1041,7 @@ module ClickHouse
         end
 
         # `code.repo.set_source` (admin, Idempotency-Key, experimental).
-        # A maintainer sets the trackers this repository reads (records of issues, PRs,
+        # A maintainer sets the trackers this repository reads (the registered records of its
         # Required: org, namespace, tracker_namespaces.
         def repo_set_source(body = nil, request_options: nil, **fields)
           call_op("code.repo.set_source", body, fields, request_options)
@@ -1454,12 +1470,6 @@ module ClickHouse
 
       # The `decision.*` operations.
       class DecisionOps < OpGroup
-        # `decision.chain` (viewer, read-only, experimental).
-        # Required: org, namespace, memory_key.
-        def chain(body = nil, request_options: nil, **fields)
-          call_op("decision.chain", body, fields, request_options)
-        end
-
         # `decision.outcome` (writer, experimental).
         # Required: org, namespace, memory_key, realized_outcome.
         def outcome(body = nil, request_options: nil, **fields)
@@ -3111,6 +3121,13 @@ module ClickHouse
           call_op("memory.statuses", body, fields, request_options)
         end
 
+        # `memory.suggestion_decide` (writer, Idempotency-Key, experimental).
+        # Accept or reject link and kind suggestions by id.
+        # Required: org, namespace, ids, decision.
+        def suggestion_decide(body = nil, request_options: nil, **fields)
+          call_op("memory.suggestion_decide", body, fields, request_options)
+        end
+
         # `memory.suggestions` (viewer, read-only, experimental).
         # Pending link and kind suggestions in the caller's read scope, newest first.
         # Required: org, namespace.
@@ -3514,6 +3531,18 @@ module ClickHouse
 
       # The `org.*` operations.
       class OrgOps < OpGroup
+        # `org.admin.add` (org_admin, Idempotency-Key, experimental).
+        # Required: org, subject.
+        def admin_add(body = nil, request_options: nil, **fields)
+          call_op("org.admin.add", body, fields, request_options)
+        end
+
+        # `org.admin.remove` (org_admin, Idempotency-Key, experimental).
+        # Required: org, subject.
+        def admin_remove(body = nil, request_options: nil, **fields)
+          call_op("org.admin.remove", body, fields, request_options)
+        end
+
         # `org.create` (platform_admin, Idempotency-Key, experimental).
         # Required: name.
         def create(body = nil, request_options: nil, **fields)

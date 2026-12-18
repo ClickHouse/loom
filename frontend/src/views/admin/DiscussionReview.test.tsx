@@ -10,7 +10,13 @@ import { SENSITIVE_LABEL } from "../../lib/format";
 import { urlParam, useStore } from "../../lib/state";
 import { queueRow } from "../../test/reviewQueue";
 import { COPY_LINK, REOPEN } from "../../components/DecisionReviewActions";
-import { ACTIONS_UNREAD, DiscussionReviewPanel, MARKED_CAPTION } from "./DiscussionReview";
+import {
+  ACTIONS_UNREAD,
+  DiscussionReviewPanel,
+  DiscussionReviewTab,
+  MARKED_CAPTION,
+  MEETINGS_UNAVAILABLE,
+} from "./DiscussionReview";
 
 // The Meetings and chat tab's list. These fail when a filter is applied here instead of
 // sent (the server's page, count and cursor would disagree with what shows), when a link's
@@ -359,5 +365,32 @@ describe("DiscussionReviewPanel", () => {
     expect(screen.queryByText("No meeting or Slack decisions wait for review.")).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     await screen.findByText("No meeting or Slack decisions wait for review.", {}, WAIT);
+  });
+});
+
+// Fails when the tab opens with the participant filter off for a caller who took part, or
+// shows a fleet mid-upgrade as a failed list.
+describe("DiscussionReviewTab", () => {
+  beforeEach(() => {
+    vi.mocked(listReviewQueue).mockReset();
+    act(() => {
+      useStore.setState({ identity: { org: "acme", namespace: "ns-a", agent: "loom-ui" } });
+    });
+  });
+  afterEach(() => cleanup());
+
+  it("reads the count first and opens on the caller's conversations when any wait", async () => {
+    answered({ total: 3, participant_items: 2 });
+    render(<DiscussionReviewTab />);
+    await waitFor(() => expect(listReviewQueue).toHaveBeenCalledTimes(2), WAIT);
+    expect(sent(0)).toEqual({ limit: 1 });
+    expect(sent(1)).toMatchObject({ participantMine: true });
+  });
+
+  it("says the tab waits for the fleet when a replica runs a build without the op", async () => {
+    vi.mocked(listReviewQueue).mockRejectedValueOnce(new ApiError({ status: 503, code: "OVERLOADED", message: "x" }));
+    render(<DiscussionReviewTab />);
+    await screen.findByText(MEETINGS_UNAVAILABLE, {}, WAIT);
+    expect(listReviewQueue).toHaveBeenCalledTimes(1);
   });
 });

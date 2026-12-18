@@ -718,7 +718,7 @@ def test_a_namespaces_readers_see_a_call_by_id(env: _Env) -> None:
             "n",
             "a",
             3600,
-            ops={"sets": (), "gets": (), "searches": (), "packs": ()},
+            ops={"sets": (), "gets": (), "searches": (), "packs": (), "reads": ()},
             limits=dict.fromkeys(("ttl", "large", "huge", "advisory", "clip", "episodic_chars"), 1),
             ch=ch,
         )
@@ -1421,7 +1421,7 @@ def test_the_rows_namespace_is_noted_only_by_a_check_that_passed() -> None:
         ("files_row", "server/code/app/draft_targets.py", "handle_code_draft_targets"): 1,
         ("files_row", "server/code/app/repo_scope.py", "readable_repository"): 1,
         ("files_row", "server/code/app/repo_scope.py", "requested_repository"): 1,
-        ("files_row", "server/erasure/app/handlers.py", "_authorize_status_read"): 3,
+        ("files_row", "server/erasure/app/handlers.py", "_authorize_status_read"): 1,
         ("files_row", "server/insights/app/audit.py", "handle_audit_list"): 1,
         ("files_row", "server/memory/app/apply_everywhere.py", "_resolve"): 1,
         ("files_row", "server/memory/app/blacklist.py", "handle_blacklist_remove"): 1,
@@ -1462,7 +1462,7 @@ _ASKS_THE_RULES = {
     ("server/memory/app/curation.py", "handle_memory_redact"): "memory.redact",
     ("server/memory/app/blacklist.py", "handle_blacklist_remove"): "blacklist.remove",
     ("server/memory/app/blacklist.py", "handle_blacklist_sweep"): "blacklist.sweep",
-    ("server/erasure/app/handlers.py", "handle_erasure_status"): "erasure.status",
+    ("server/erasure/app/handlers.py", "_erasure_status"): "erasure.status",
     ("server/memory/app/copy_ops.py", "handle_memory_copy_to"): "memory.copy_to",
     ("server/memory/app/copy_ops.py", "handle_memory_cross_promote"): "memory.cross_promote",
     ("server/insights/app/audit.py", "handle_audit_list"): "audit.list",
@@ -1491,7 +1491,7 @@ _FINDS_IT_FOR = {
         ("server/memory/app/decision_review.py", "handle_decision_review")
     },
     ("server/erasure/app/handlers.py", "_authorize_status_read"): {
-        ("server/erasure/app/handlers.py", "handle_erasure_status")
+        ("server/erasure/app/handlers.py", "_erasure_status")
     },
     # Notes the namespace only for the callers that pass `files_row`.
     (_REPO_SCOPE, "readable_repository"): {

@@ -845,7 +845,7 @@ Paginated listing of the documents of one namespace or several, for curation too
 | `cause` | `Literal['code', 'source', 'decision'] \| None` | `None` | With stale: only documents whose open mark has this cause: code (their code changed), source (a document they are built from changed) or decision (a decision they rest on changed). 422 cause_needs_stale without stale. |
 | `rests_on` | `str` | `''` | Only documents that rest on this decision: <namespace>/decision:<16 hex>, memory:<namespace>/decision:<16 hex>, or decision:<16 hex> in a list of one namespace without `repo`. |
 | `mine` | `bool` | `False` | Only documents you are responsible for, as stewardship.list's `mine` means it. |
-| `holds_hidden_text` | `bool` | `False` | Only documents holding text their original hid (white text, hidden runs, invisible PDF text): the Library's Holds hidden text. |
+| `holds_hidden_text` | `bool` | `False` | Only documents holding text their original hid (white text, hidden runs, invisible PDF text): the Documents page's Holds hidden text. |
 | `hidden_not_checked` | `bool` | `False` | Only DOCX, HTML and PDF documents whose latest extraction did not check for hidden text (loom docs recheck-hidden reads it). |
 | `deleted_only` | `bool` | `False` | List deleted documents still inside the 89-day restore window, newest deletion first (`deleted_at`), with why and by whom they were deleted and the decisions a restore brings back. |
 
@@ -944,7 +944,7 @@ Calculate over the live snapshots of ingested datasets with a typed plan: filter
 
 Register a read-only ClickHouse source: for definition drafts from its query log, or with `query_log` false for schema checks only.
 
-`POST /v1/knowledge.query_history.add` · MCP `loom_knowledge_query_history_add` · role `admin` · write · audited · not listed under the MCP `all` toolset
+`POST /v1/knowledge.query_history.add` · not served over MCP · role `admin` · write · audited
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -1338,7 +1338,7 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 
 Register a document source on a namespace, read with a shared credential, the caller's connected account, or a delegated Workspace crawl.
 
-`POST /v1/knowledge.source.add` · MCP `loom_knowledge_source_add` · role `writer` · write · audited · not listed under the MCP `all` toolset
+`POST /v1/knowledge.source.add` · not served over MCP · role `writer` · write · audited
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -1355,7 +1355,7 @@ Register a document source on a namespace, read with a shared credential, the ca
 | `credential` | `str` | `''` | The source's read-only credential (gdrive: a service account's JSON key, with the folders shared to the account read-only; linear: a read-only API key of an account that sees the projects; notion: an integration token with read content… |
 | `mine_decisions` | `bool` | `True` | Shared credential only: whether the sync worker mines the source's documents for decisions; false writes the documents and mines none. |
 | `repo` | `str` | `''` | Shared credential only: the repository the source's documents describe (a repository id, `owner/name` or a remote URL you read); each document is tagged with it, so the names it writes as code become anchors there. |
-| `members_notified` | `bool` | `False` | slack only: true says the person adding the source posted the notice (the dry run's `notice`) in each channel; required for a slack source unless dry_run, recorded in the audit log with the caller and time, and refused on MCP: a person… |
+| `members_notified` | `bool` | `False` | slack only: true says the person adding the source posted the notice (the dry run's `notice`) in each channel; required for a slack source unless dry_run, recorded in the audit log with the caller and time. |
 | `backfill_days` | `int \| None` | `None` | slack only: how many days before each channel is added its threads are also read, 0-365; default 30; fixed once the source is added, and used for channels added later. |
 | `retention` | `SourceRetentionInput \| None` | `None` | Shared credential only: retention in force before the source's first sync pass; default none. |
 | `rules` | `list[RuleInput] \| None` | `None` | Shared credential only: exclusion rules in force before the source's first sync pass, at most 20; a document rule is refused (a new source holds no document yet); default none. |
@@ -1582,7 +1582,7 @@ Enable provider sync hints for an existing source, or disable its setup.
 
 Activate the exact pending setup.
 
-`POST /v1/knowledge.source.push_confirm` · MCP `loom_knowledge_source_push_confirm` · role `admin` · write · audited · not listed under the MCP `all` toolset
+`POST /v1/knowledge.source.push_confirm` · not served over MCP · role `admin` · write · audited
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -1659,7 +1659,7 @@ Retire a registered document source: its registry row goes inactive and its cred
 
 Replace a registered document source's credential.
 
-`POST /v1/knowledge.source.rotate` · MCP `loom_knowledge_source_rotate` · role `admin` · write · audited · not listed under the MCP `all` toolset
+`POST /v1/knowledge.source.rotate` · not served over MCP · role `admin` · write · audited
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

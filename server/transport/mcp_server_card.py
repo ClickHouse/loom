@@ -23,8 +23,7 @@ _LISTING: dict[str, Any] = {
     "name": "io.github.ClickHouse/loom",
     "title": "ClickHouse Loom",
     "description": (
-        "Memory for coding agents, linked to your code: "
-        "a code index, documents, decisions and run history."
+        "The context plane for coding agents: memory, code and docs, flagged when code changes."
     ),
     "websiteUrl": "https://loom.clickhouse.com/docs/",
     "repository": {"url": "https://github.com/ClickHouse/loom", "source": "github"},

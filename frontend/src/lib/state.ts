@@ -11,6 +11,8 @@ import {
   setSavedNamespace,
 } from "../api";
 import { sameIdentity } from "./boot";
+import type { ReviewWork } from "../api/reviewWork";
+import { invalidateReviewWork, sharedReviewWork } from "./sharedReads";
 import { NAMESPACE_NAME, canReadNamespace, isCollectionName, withReached } from "./namespace";
 import { hasPlatformAdminClaim } from "./role";
 import { HANDOFF_QUERY_KEYS, readSessionHandoff, type SessionHandoffRef } from "./sessionHandoff";
@@ -89,7 +91,7 @@ export const ALL_VIEWS: View[] = [
  *  code, tests and the ledger); a view without an entry here uses its id as its path. */
 const CANONICAL_PATH: Partial<Record<View, string>> = {
   code: "repositories",
-  knowledge: "library",
+  knowledge: "documents",
   sessions: "conversations",
   sharing: "flow",
   browse: "spaces",
@@ -327,6 +329,17 @@ export function navigationHref(
   return qs ? `${want}?${qs}` : want;
 }
 
+/** `viewHref` for a link the browser may load (a new tab, another namespace's page):
+ *  Documents as `/library`, which every build serves and the page moves to `/documents`. */
+export function loadPath(v: View): string {
+  return v === "knowledge" ? "/library" : viewHref(v);
+}
+
+/** `navigationHref` with `loadPath`'s path. */
+export function loadHref(v: View, query?: Record<string, string>, namespace?: string): string {
+  return navigationHref(v, query, namespace).replace(viewHref(v), loadPath(v));
+}
+
 /** A new history entry for `v`. The entry being left first remembers the place (scroll,
  *  focus, the open memory) so Back can restore it; skipped for a no-op. */
 function pushView(v: View, opts: NavOptions = {}, remember = true): void {
@@ -518,15 +531,21 @@ function openedByUrl(v: View): Partial<AppState> {
   };
 }
 
-/** Resolve the current view from window.location.pathname. The bare root has none unless
- *  its query names one, by id or by path (`?view=memories`, `?view=admin/health`); a
- *  `?memory=` link opens on Memories. */
+/** Resolve the current view from window.location.pathname. A `/library` address first
+ *  moves to `/documents` with its query and hash, replacing its history entry. The bare
+ *  root has none unless its query names one, by id or by path (`?view=memories`,
+ *  `?view=admin/health`, `?view=library` for Documents); a `?memory=` link opens on
+ *  Memories. */
 export function pathnameView(): View | null {
   if (typeof window === "undefined") return null;
+  // Every link the server builds names `/library`, which every build serves: it is Documents.
+  if (/^\/library\/?$/.test(window.location.pathname))
+    patchEntry({}, `${viewHref("knowledge")}${window.location.search}${window.location.hash}`);
   const p = window.location.pathname;
   const m = p.match(/^\/(.+?)\/?$/);
   if (m) return pathToView(m[1]);
   const v = urlParam("view");
+  if (v === "library") return "knowledge";
   if (v) return ALL_VIEWS.find((x) => x === v) ?? pathToView(v);
   return urlParam("memory") ? "memories" : null;
 }
@@ -536,18 +555,16 @@ export function pathnameView(): View | null {
  *  sign-in link brought that it refused is "refused"; a first visit carries null. */
 export type GateReason = "expired" | "ended" | "refused" | null;
 
-/** One namespace's admin badge answer: its open conflicts, pending proposals, and skill
- *  and document drafts that wait (each null or absent when that count is unknown), whether
- *  it is over its LLM cap, and the agents new in the last 24 h. */
+/** One namespace's admin badge answer: the Review queue decisions waiting, whether it is
+ *  over its LLM cap, and the agents new in the last 24 h. */
 export interface AdminBadges {
-  conflicts: number | null;
-  proposals?: number | null;
-  skillDrafts?: number | null;
-  documentDrafts?: number | null;
+  /** The Review queue decisions the caller's role settles (`reviewBadge`); null or absent
+   *  when not known. */
+  review?: number | null;
+  /** Open conflicts the role decides wait: the Review queue entry warns. */
+  conflicts?: boolean;
   overCap: boolean;
   newAgents: number;
-  /** Upstream notes wait in the namespace: the Review queue entry's dot. */
-  upstreamFlagged?: boolean;
 }
 
 /** A speaker erasure started from a removal request: the request's namespace, the
@@ -687,6 +704,10 @@ export interface AppState {
   runsNeedYou: number | null;
   /** Review queue decisions made in this tab; the sidebar reads its badges again on each. */
   reviewDecisions: number;
+  /** The latest Review queue counts of each namespace (`org/namespace`), whoever read them
+   *  (`readReviewCounts`): the sidebar's badge and the page's tabs draw the same answer.
+   *  `failed` when that read failed. */
+  reviewWork: Record<string, ReviewWork | "failed">;
   inspect: (
     memoryKey: string | null,
     opts?: {
@@ -898,6 +919,7 @@ export const useStore = create<AppState>((set, get) => ({
   policiesOn: false,
   runsNeedYou: null,
   reviewDecisions: 0,
+  reviewWork: {},
   inspect: (inspectedMemoryKey, opts) => {
     const { identity, deniedNamespace } = get();
     // A memory opens in the namespace the page reads (the palette searches that one): a
@@ -971,6 +993,34 @@ export const useStore = create<AppState>((set, get) => ({
       return { sidebarCollapsed: next };
     }),
 }));
+
+/** Says a Review queue decision was made: the sidebar's badge and the queue's counts read
+ *  again now, with sequential consistency. */
+export function reviewDecided(): void {
+  invalidateReviewWork();
+  useStore.setState((s) => ({ reviewDecisions: s.reviewDecisions + 1 }));
+}
+
+/** The Review queue's counts for `id` (`sharedReviewWork`), kept in the store for the
+ *  namespace. An answer to a read asked before a later decision is dropped: the read after
+ *  that decision answers. */
+export function readReviewCounts(id: Pick<Identity, "org" | "namespace">): Promise<ReviewWork> {
+  const asked = useStore.getState().reviewDecisions;
+  const keep = (work: ReviewWork | "failed") => {
+    if (useStore.getState().reviewDecisions !== asked) return;
+    useStore.setState((s) => ({ reviewWork: { ...s.reviewWork, [`${id.org}/${id.namespace}`]: work } }));
+  };
+  return sharedReviewWork(id).then(
+    (work) => {
+      keep(work);
+      return work;
+    },
+    (e: unknown) => {
+      keep("failed");
+      throw e;
+    },
+  );
+}
 
 /** Save a namespace pick: in this browser, and as the server-side default, which steers the
  *  person's agent calls that name no namespace. A platform admin's pick becomes that default

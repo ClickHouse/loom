@@ -527,12 +527,12 @@ export async function listProposals(
 }
 
 /** POST /v1/memory.proposal_decide. `approvedSha256` names, per key, the hash served with
- *  the text the reviewer read, on either decision; `reason` is kept on each rejected fact.
- *  The answer holds one result per key. */
+ *  the text the reviewer read, or for a reopen the hash it was rejected with; `reason` is
+ *  kept on each rejected fact. The answer holds one result per key. */
 export async function decideProposals(
   id: Scope,
   keys: string[],
-  decision: "accept" | "reject",
+  decision: "accept" | "reject" | "reopen",
   approvedSha256: Record<string, string> = {},
   reason = "",
 ): Promise<{ decided: number; results: ProposalDecision[] }> {

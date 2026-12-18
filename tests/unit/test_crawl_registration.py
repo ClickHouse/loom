@@ -76,6 +76,38 @@ async def test_retained_metadata_is_exact_scoped_and_never_becomes_a_request_pri
         await authz.check_authorized(approval.claims, Role.ADMIN, "team", "shared-space")
 
 
+async def test_an_org_admin_token_of_every_org_approves_no_source(
+    world: Any,
+    key_view: list[str],
+) -> None:
+    """An org admin administers its own org: a token of `*` that holds org_admin is the
+    org admin of no org (`authz.org_admin_of`), though its claim admits it to the
+    namespace."""
+    state, _http = world
+    with pytest.raises(registration.Refused):
+        await _approval(state, org="*")
+
+
+async def test_a_stored_approval_an_org_admin_of_every_org_sealed_is_refused(
+    world: Any,
+    key_view: list[str],
+) -> None:
+    """A source a token of `*` holding org_admin registered on a build that admitted it
+    stays stored, but the check of its approval that every crawl turn and every read of its
+    indexed copy makes (`Approval.validate`) refuses it: the token is the org admin of no
+    org (`authz.org_admin_of`)."""
+    state, _http = world
+    _auth, registrant, original, _raw = await _approval(state)
+    await registration.load(original, _SCOPE, registrant=registrant).validate()
+    frame = json.loads(unseal(registration.PURPOSE, original))
+    frame["claims"]["org"] = "*"
+    encoded = seal(registration.PURPOSE, json.dumps(frame))
+    approval = registration.load(encoded, _SCOPE, registrant=registrant)
+    for fresh in (True, False):
+        with pytest.raises(registration.Refused):
+            await approval.validate(fresh=fresh)
+
+
 @pytest.mark.parametrize("field", ["org", "namespace", "source_id"])
 async def test_an_approval_copied_from_another_scope_fails_its_scope_check(
     world: Any,
@@ -124,12 +156,19 @@ async def test_namespace_demotion_refuses_retained_named_claim_using_fresh_real_
     world: Any,
     key_view: list[str],
 ) -> None:
+    """A demoted grant caps a retained claim that names the namespace. Only an org admin's
+    token its principal does not use itself, such as a third-party client's sign-in
+    session, is held to it: its own token administers every standard namespace of its org
+    (`authz.org_reach`)."""
     state, _http = world
-    _auth, registrant, encoded, _raw = await _approval(state)
+    _auth, registrant, encoded, _raw = await _approval(state, sid="client-session")
     approval = registration.load(encoded, _SCOPE, registrant=registrant)
     state.grant = Role.WRITER
     with pytest.raises(PermissionError):
         await approval.validate()
+    _auth, registrant, encoded, _raw = await _approval(state)
+    state.grant = Role.WRITER
+    await registration.load(encoded, _SCOPE, registrant=registrant).validate()
 
 
 async def test_flat_wildcard_org_role_keeps_existing_additive_claim_semantics(

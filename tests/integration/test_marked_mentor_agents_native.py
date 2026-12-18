@@ -100,6 +100,7 @@ def profile(client: CHClient, org: str) -> mentor.ProfileReads:
             "gets": mentor_app.GETS,
             "searches": mentor_app.SEARCHES,
             "packs": mentor_app.PACKS,
+            "reads": mentor_app.READS,
         },
         limits={
             "ttl": 3600,

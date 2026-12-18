@@ -95,7 +95,6 @@ const detail = (over: Partial<RunGetResponse> = {}): RunGetResponse => ({
   run: null,
   recalled: 0,
   recalled_keys: [],
-  memories_written: [],
   observations: 0,
   turns: 0,
   cost_usd: 0,
@@ -111,6 +110,12 @@ describe("hasNoMemoryActivity", () => {
     expect(hasNoMemoryActivity(row({ metadata: { implicit: true } }))).toBe(true);
     expect(hasNoMemoryActivity(row({ memories_used: ["k"] }))).toBe(false);
     expect(hasNoMemoryActivity(row({ memories_written: ["k"] }))).toBe(false);
+  });
+
+  // Fails when an open run, whose lists its close writes, is drawn as one that reported
+  // nothing: the default list holds every open run.
+  it("does not fold an open run", () => {
+    expect(hasNoMemoryActivity(row({ status: "active", metadata: { implicit: true } }))).toBe(false);
   });
 });
 
@@ -252,7 +257,7 @@ describe("Runs page", () => {
     });
     listRuns.mockResolvedValue([codex]);
     // run.get reads the run's memories live: one written after the close counts too.
-    getRun.mockResolvedValue(detail({ run: codex, memories_written: ["note_b", "note_late"] }));
+    getRun.mockResolvedValue(detail({ run: { ...codex, memories_written: ["note_b", "note_late"] } }));
     render(<Runs />);
     fireEvent.click(await screen.findByRole("button", { name: "fix the thing" }));
     const dialog = await screen.findByRole("dialog");
@@ -718,7 +723,7 @@ describe("Runs page", () => {
   // the list row holds what the run's close counted.
   it("judges whether a run wrote anything by run.get's live read", async () => {
     listRuns.mockResolvedValue([row()]);
-    getRun.mockResolvedValue(detail({ run: row(), memories_written: ["note_late"] }));
+    getRun.mockResolvedValue(detail({ run: row({ memories_written: ["note_late"] }) }));
     render(<Runs />);
     fireEvent.click(await screen.findByText("Show runs with no memory activity"));
     fireEvent.click(await screen.findByRole("button", { name: "ISSUE_TRIAGE issue_114194" }));

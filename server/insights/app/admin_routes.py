@@ -21,7 +21,13 @@ from server.auth import authz
 from server.auth.authz import unwielded_note
 from server.core import pg
 from server.core.ch import set_query_tag
-from server.core.errors import AuthInsufficientError, BackendUnavailableError, LoomServerError
+from server.core.errors import (
+    AuthInsufficientError,
+    BackendUnavailableError,
+    LoomServerError,
+    NamespaceNotFoundError,
+)
+from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
 from server.core.naming import RESERVED_REFUSED, is_reserved_name
 from server.core.paths import MIGRATIONS_DIR
@@ -1400,11 +1406,12 @@ async def admitted_orgs(info: AuthInfo | None, orgs: Iterable[str]) -> list[str]
 async def every_org_admits(info: AuthInfo | None) -> bool:
     """Whether every org of the namespace directory admits the subject the token acts for
     (`admitted_orgs`, whose verdict of each org this is); True with auth off, where there
-    is no subject to check. What names no org and holds for every org, the text of a
-    worker's pass and a namespace's rate limit, is served or set only where this passes.
-    The orgs are asked `_ORG_CHECKS_AT_ONCE` at a time, and none after one that refuses.
-    The first check that cannot be read raises its 503, and so does a directory that
-    cannot be read."""
+    is no subject to check. What holds for every org, the text of a worker's pass, a
+    namespace's rate limit, a subject's revocation and a bot whose tokens carry
+    `platform_admin`, is served, set, written or registered only where this passes. The
+    orgs are asked `_ORG_CHECKS_AT_ONCE` at a time, and none after one that refuses. The
+    first check that cannot be read raises its 503, and so does a directory that cannot
+    be read."""
     if info is None:
         return True
     try:
@@ -1545,6 +1552,17 @@ async def admin_namespace_adopt(
 
     info = await require_org_admin(request)
     await admit_org(info, input.org, "adopt a namespace in")
+    if info is not None and not authz.org_wide_admin(info, input.org):
+        # Adoption makes a namespace's admin: an org admin's own token only, never a
+        # delegated or impersonated one or a third-party client's session.
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": "AUTH_INSUFFICIENT",
+                "message": f"adopting a namespace of org {input.org!r} needs an org admin "
+                "of it signed in itself, or a platform admin",
+            },
+        )
     actor = info.subject if info is not None else (single_user_subject() or "dev-admin")
 
     from server.auth.sharing import is_collection
@@ -1554,12 +1572,8 @@ async def admin_namespace_adopt(
     from server.identity.app.restricted_access import note_restricted_access
 
     # One 404 for every refusal below, so the answer tells no names apart.
-    not_found = HTTPException(
-        status_code=404,
-        detail={
-            "code": "NAMESPACE_NOT_FOUND",
-            "message": f"{input.namespace!r} is not a namespace of org {input.org!r}",
-        },
+    not_found = NamespaceNotFoundError(
+        f"{quoted_name(input.namespace)} is not a namespace of org {quoted_name(input.org)}"
     )
     # A collection is never adopted (`adopt_namespace`); its name, which may carry
     # an end user's id, gets the same answer as a missing one.

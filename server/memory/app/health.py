@@ -15,7 +15,7 @@ unfinished that merged or closed since, and the coverage of the repositories the
 saved over the runs closed in the same window (`store_writes`, `health_store_writes`);
 `events_only` reports the out-of-date memories alone. It also reports the conflicted
 rows in the caller's read scope (`conflicted`): the count the session primer's conflicts
-line reads, and `total` beside the Review queue badge's `open_conflicts`, cached per read
+line reads, and `total` beside the Review queue's `open_conflicts`, cached per read
 scope for `settings.memory_conflicts_count_ttl_s`, and the weekly rate of user corrections
 (`user_corrections`, `user_corrections_ops.user_corrections_rate`), and, under
 `events_only` too, the memories resting on a memory that changed after they were written

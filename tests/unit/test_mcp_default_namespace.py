@@ -1191,7 +1191,7 @@ def test_an_assistant_read_in_an_org_another_cell_holds_answers_no_default(
     async def _elsewhere(self: Any, namespace: str, role: Role) -> bool:
         raise WrongCellError("o", cell="us-1")
 
-    monkeypatch.setattr(authz.CachedGate, "admits_without_platform_reach", _elsewhere)
+    monkeypatch.setattr(authz.CachedGate, "admits_without_reach", _elsewhere)
     _grants(monkeypatch, {})
     defaults = asyncio.run(mcp_identity._caller_defaults(_platform_admin(), assistant=True))
     assert defaults is not None and (defaults["namespace"], defaults["readable"]) == ("", [])
@@ -1288,7 +1288,7 @@ def test_a_subject_check_that_cannot_be_read_is_a_retry_for_a_platform_admin(
     _inputs["saved"] = "team"
     gate = CachedGate(_platform_admin(), "o")
     with pytest.raises(BackendUnavailableError):
-        asyncio.run(gate.admits_without_platform_reach("team", Role.WRITER))
+        asyncio.run(gate.admits_without_reach("team", Role.WRITER))
     # The first subject check is the real token's, before the role is lowered.
     assert Role.PLATFORM_ADMIN in checked[0].roles
     with pytest.raises(BackendUnavailableError):
@@ -1315,7 +1315,7 @@ def test_a_search_home_the_gate_cannot_answer_stays_on_the_default(
         raise OverloadedError("the collection tree read was shed")
 
     monkeypatch.setattr(fanout, "resolve_fanout", _fanout)
-    monkeypatch.setattr(CachedGate, "admits_without_platform_reach", _shed)
+    monkeypatch.setattr(CachedGate, "admits_without_reach", _shed)
     token = dataclasses.replace(
         _platform_admin(), subject="alice@example.com", namespaces=("alice", "team")
     )
@@ -1324,6 +1324,37 @@ def test_a_search_home_the_gate_cannot_answer_stays_on_the_default(
     arguments = {"namespace_scope": "all_mine", "org": "o", "namespace": "team"}
     asyncio.run(mcp_call._address_home(arguments, token))
     assert arguments["namespace"] == "team"
+
+
+def test_an_org_admins_search_home_stands_only_where_it_reads_without_its_reach(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An org admin's own reach opens every standard namespace of its org, so its search
+    home, as a platform admin's, stands only where the gate admits it without that reach
+    (a claim capped at a revoked grant); a writer's pick asks no gate."""
+    import dataclasses
+
+    from server.auth.authz import CachedGate
+
+    asked: list[str] = []
+
+    async def _refused(self: Any, namespace: str, required_role: Role) -> bool:
+        asked.append(namespace)
+        return False
+
+    monkeypatch.setattr(CachedGate, "admits_without_reach", _refused)
+    admin = AuthInfo(
+        subject="alice@example.com",
+        org="o",
+        namespaces=("alice", "team"),
+        roles=(Role.ORG_ADMIN,),
+        is_service_account=False,
+    )
+    assert asyncio.run(home.search_home(admin, "o", ["alice", "team"], "team")) == "team"
+    assert asked == ["alice"]
+    writer = dataclasses.replace(admin, roles=(Role.WRITER,))
+    assert asyncio.run(home.search_home(writer, "o", ["alice", "team"], "team")) == "alice"
+    assert asked == ["alice"]
 
 
 @pytest.mark.parametrize("role", [Role.WRITER, Role.PLATFORM_ADMIN])
@@ -1537,3 +1568,217 @@ def test_a_platform_admins_default_never_waits_on_the_repository_registry(
     grant_cache.clear()
     monkeypatch.setattr(repo_registry, "registered", _down)
     assert asyncio.run(home.default_namespace(_platform_admin(), "o")) == default
+
+
+_LISTED = [f"ns-{i:03d}" for i in range(100)]
+
+
+def _delegated(names: list[str], role: Role, saves_to: str = "") -> AuthInfo:
+    """A token `carol` delegated: her live grants are the ceiling of each name it lists."""
+    return AuthInfo(
+        subject="sa:ci-ab12cd",
+        org="o",
+        namespaces=tuple(names),
+        roles=(role,),
+        is_service_account=True,
+        creator="carol",
+        saves_to=saves_to,
+    )
+
+
+def _gate_asks(monkeypatch: pytest.MonkeyPatch, ranks: dict[str, int]) -> list[tuple[str, Role]]:
+    """`carol` holds `ranks` and her account is active. Returns every ask the gate of a
+    token she delegated gets (`CachedGate.admits`), in order."""
+    import server.auth.delegation as delegation
+    from server.auth import authz
+
+    async def _active(org: str, creator: str) -> bool:
+        return True
+
+    asks: list[tuple[str, Role]] = []
+    admits = authz.CachedGate.admits
+
+    async def _recorded(gate: Any, namespace: str, role: Role) -> bool:
+        asks.append((namespace, role))
+        return await admits(gate, namespace, role)
+
+    monkeypatch.setattr(delegation, "creator_account_active", _active)
+    monkeypatch.setattr(authz.CachedGate, "admits", _recorded)
+    _grants(monkeypatch, {}, others={"carol": ranks})
+    return asks
+
+
+def test_a_delegated_token_that_writes_its_saved_namespace_asks_the_gate_about_that_one(
+    _inputs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A list token that may write the namespace it saves to lands there on two asks, the
+    write and the read of that one, however many names it lists."""
+    asks = _gate_asks(monkeypatch, dict.fromkeys(_LISTED, 2))
+    token = _delegated(_LISTED, Role.WRITER, saves_to=_LISTED[0])
+    assert asyncio.run(home.default_and_readable(token, "o")) == (_LISTED[0], [])
+    assert asks == [(_LISTED[0], Role.WRITER), (_LISTED[0], Role.VIEWER)]
+
+
+def test_a_read_only_list_token_is_asked_once_per_name_and_once_more(
+    _inputs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A list token that writes nowhere is asked for the write of each name once, though
+    the claims and the creator's ranked grants both name it, then for the read of the
+    first, which is its default."""
+    asks = _gate_asks(monkeypatch, dict.fromkeys(_LISTED, 1))
+    _inputs["rows"] = list(_LISTED)
+    token = _delegated(_LISTED, Role.VIEWER)
+    assert asyncio.run(home.default_and_readable(token, "o")) == (_LISTED[0], [])
+    assert asks == [*((ns, Role.WRITER) for ns in _LISTED), (_LISTED[0], Role.VIEWER)]
+
+
+@pytest.mark.parametrize(
+    ("reads", "answer"),
+    [([], ("", [])), ([_LISTED[-1]], (_LISTED[-1], []))],
+    ids=["refused on every name", "reads its last name alone"],
+)
+def test_a_delegated_token_is_asked_at_most_twice_per_candidate(
+    _inputs, monkeypatch: pytest.MonkeyPatch, reads: list[str], answer: tuple[str, list[str]]
+) -> None:
+    """The most a default asks is the write of each name, then the read of each. A list
+    token the gate refuses on every name has no default and no name to list; one that
+    reads its last name alone lands there. Each name is asked once per role, though the
+    claims and the fallback both name it and the names are listed once more when there
+    is no default."""
+    asks = _gate_asks(monkeypatch, {ns: int(ns in reads) for ns in _LISTED})
+    _inputs["rows"] = list(reads)
+    token = _delegated(_LISTED, Role.WRITER)
+    assert asyncio.run(home.default_and_readable(token, "o")) == answer
+    assert asks == [(ns, role) for role in (Role.WRITER, Role.VIEWER) for ns in _LISTED]
+
+
+def test_a_delegated_token_is_never_asked_about_a_name_outside_its_candidates(
+    _inputs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A delegated token's candidates are the names its claim lists and, under `*`, the
+    namespaces its creator holds a live grant on. The creator's saved pick and ranked
+    grants outside them are refused without an ask, so no default lands there."""
+    asks = _gate_asks(monkeypatch, {"team": 2, "docs": 2, "gone": 0})
+    _inputs["kinds"].update(dict.fromkeys(["team", "docs", "gone"], "memory"))
+    _inputs["saved"] = "docs"
+    _inputs["rows"] = ["docs", "team"]
+    assert asyncio.run(home.default_and_readable(_delegated(["team"], Role.WRITER), "o")) == (
+        "team",
+        [],
+    )
+    assert asks == [("team", Role.WRITER), ("team", Role.VIEWER)]
+    # Under `*`, a saved pick whose grant is no longer live is no candidate either.
+    asks.clear()
+    _inputs["saved"] = "gone"
+    assert asyncio.run(home.default_and_readable(_delegated(["*"], Role.WRITER), "o")) == (
+        "docs",
+        [],
+    )
+    assert asks == [("docs", Role.WRITER), ("docs", Role.VIEWER)]
+
+
+def test_a_namespace_the_gate_admits_outside_the_candidates_is_neither_picked_nor_listed(
+    _inputs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The gate counts the personal namespace being given to a person as theirs before
+    its grant exists, so it admits there a `*` token the person delegated to themself.
+    A person is given one only while they hold no live grant (`_provisioned`), so the
+    token has no candidate and the namespace is outside them: their saved pick of it is
+    not picked, and the token has no default and no name to list."""
+    from server.auth import authz
+
+    async def _being_given(*_a: Any, **_k: Any) -> str:
+        return "carol"
+
+    _gate_asks(monkeypatch, {})
+    monkeypatch.setattr(home, "_provisioned", _being_given)
+    _inputs["kinds"].update({"carol": "memory"})
+    _inputs["saved"] = "carol"
+    token = AuthInfo(
+        subject="carol",
+        org="o",
+        namespaces=("*",),
+        roles=(Role.WRITER,),
+        is_service_account=False,
+        creator="carol",
+    )
+    gate = authz.CachedGate(token, "o", provisioned="carol")
+    assert asyncio.run(gate.admits("carol", Role.WRITER))
+    assert asyncio.run(home.default_and_readable(token, "o")) == ("", [])
+
+
+def _shed_collections(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The collection tree cannot be read: the gate answers a collection with a retry."""
+    from server.auth import sharing
+    from server.core.errors import OverloadedError
+
+    async def _shed(org: str) -> sharing.Tree:
+        raise OverloadedError("too many queries")
+
+    monkeypatch.setattr(sharing, "load_tree", _shed)
+
+
+def test_a_retry_for_a_namespace_the_pick_never_reaches_does_not_fail_the_default(
+    _inputs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The token saves to `team` and may write it, so the pick ends there and never asks
+    about the collection it also lists: the unreadable collection tree fails no default."""
+    asks = _gate_asks(monkeypatch, {"team": 2, "col-x": 1})
+    _shed_collections(monkeypatch)
+    _inputs["kinds"].update({"team": "memory"})
+    token = _delegated(["col-x", "team"], Role.WRITER, saves_to="team")
+    assert asyncio.run(home.default_and_readable(token, "o")) == ("team", [])
+    assert asks == [("team", Role.WRITER), ("team", Role.VIEWER)]
+
+
+def test_a_retry_for_a_collection_the_claim_lists_is_raised_on_the_assistant_toolset(
+    _inputs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A call on the assistant toolset that names no namespace reads from the first claim
+    the token names and may read, so every named claim is asked for the read before the
+    pick. The token that saves to `team` and may write it is asked about the collection
+    it lists first: the retry the gate answers is raised."""
+    from server.core.errors import OverloadedError
+
+    asks = _gate_asks(monkeypatch, {"team": 2, "col-x": 1})
+    _shed_collections(monkeypatch)
+    _inputs["kinds"].update({"team": "memory"})
+    token = _delegated(["col-x", "team"], Role.WRITER, saves_to="team")
+    with pytest.raises(OverloadedError):
+        asyncio.run(home.default_and_readable(token, "o", assistant=True))
+    assert asks == [("col-x", Role.VIEWER)]
+
+
+@pytest.mark.parametrize(
+    "assistant", [False, True], ids=["another toolset", "the assistant toolset"]
+)
+def test_a_retry_for_a_collection_the_creator_holds_a_grant_on_does_not_fail_the_default(
+    _inputs, monkeypatch: pytest.MonkeyPatch, assistant: bool
+) -> None:
+    """Under `*` a collection the token's creator holds a grant on is a candidate. No
+    write step asks about a collection and the pick ends at the first namespace the
+    token may write, so the unreadable collection tree fails no default. The assistant
+    toolset asks first about the claims the token names, and `*` names none."""
+    asks = _gate_asks(monkeypatch, {"col-x": 1, "team": 2})
+    _shed_collections(monkeypatch)
+    _inputs["kinds"].update({"team": "memory"})
+    _inputs["rows"] = ["col-x", "team"]
+    token = _delegated(["*"], Role.WRITER)
+    assert asyncio.run(home.default_and_readable(token, "o", assistant=assistant)) == ("team", [])
+    assert asks == [("team", Role.WRITER), ("team", Role.VIEWER)]
+
+
+def test_a_retry_for_a_namespace_the_pick_reaches_is_raised(
+    _inputs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The token writes nowhere, so the pick asks for the read of the collection it lists
+    first: the retry the gate answers reaches the transport, never another namespace."""
+    from server.core.errors import OverloadedError
+
+    asks = _gate_asks(monkeypatch, {"team": 1, "col-x": 1})
+    _shed_collections(monkeypatch)
+    _inputs["kinds"].update({"team": "memory"})
+    token = _delegated(["col-x", "team"], Role.VIEWER)
+    with pytest.raises(OverloadedError):
+        asyncio.run(home.default_and_readable(token, "o"))
+    assert asks == [("team", Role.WRITER), ("col-x", Role.VIEWER)]

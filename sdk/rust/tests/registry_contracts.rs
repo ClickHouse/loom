@@ -3663,6 +3663,19 @@ fn memory_suggestions() {
     );
 }
 #[test]
+fn memory_suggestion_decide() {
+    let value: clickhouse_loom::MemorySuggestionDecideInput = serde_json::from_str(
+        "{\"org\":\"sample\",\"namespace\":\"sample\",\"ids\":[],\"decision\":\"accept\"}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::MemorySuggestionDecideOutput =
+        serde_json::from_str("{\"results\":[]}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
 fn memory_consolidate() {
     let value: clickhouse_loom::MemoryConsolidateInput =
         serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"agent\":\"sample\"}")
@@ -9209,24 +9222,6 @@ fn decision_precedents() {
     );
 }
 #[test]
-fn decision_chain() {
-    let value: clickhouse_loom::DecisionChainInput = serde_json::from_str(
-        "{\"org\":\"sample\",\"namespace\":\"sample\",\"memory_key\":\"sample\"}",
-    )
-    .unwrap();
-    let encoded = serde_json::to_value(value).unwrap();
-    assert!(encoded.is_object());
-    let value: clickhouse_loom::DecisionChainOutput =
-        serde_json::from_str("{\"seed\":\"sample\",\"nodes\":[]}").unwrap();
-    let encoded = serde_json::to_value(value).unwrap();
-    assert!(encoded.is_object());
-    assert_eq!(
-        encoded["seed_decision"],
-        serde_json::from_str::<serde_json::Value>("null").unwrap(),
-        "decision.chain:seed_decision"
-    );
-}
-#[test]
 fn decision_outcome() {
     let value: clickhouse_loom::DecisionOutcomeInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"memory_key\":\"sample\",\"realized_outcome\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
@@ -11368,6 +11363,30 @@ fn org_delete() {
     );
 }
 #[test]
+fn org_admin_add() {
+    let value: clickhouse_loom::OrgAdminChangeInput =
+        serde_json::from_str("{\"org\":\"sample\",\"subject\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::OrgAdminChangeOutput =
+        serde_json::from_str("{\"org\":\"sample\",\"subject\":\"sample\",\"is_org_admin\":false}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
+fn org_admin_remove() {
+    let value: clickhouse_loom::OrgAdminRemoveInput =
+        serde_json::from_str("{\"org\":\"sample\",\"subject\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::OrgAdminChangeOutput =
+        serde_json::from_str("{\"org\":\"sample\",\"subject\":\"sample\",\"is_org_admin\":false}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
 fn org_set_model_calls() {
     let value: clickhouse_loom::OrgSetModelCallsInput =
         serde_json::from_str("{\"org\":\"sample\",\"enabled\":false}").unwrap();
@@ -12806,6 +12825,11 @@ fn run_complete() {
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
+        encoded["already_closed"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "run.complete:already_closed"
+    );
+    assert_eq!(
         encoded["used_applied"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "run.complete:used_applied"
@@ -12978,11 +13002,6 @@ fn run_get() {
         encoded["recalled_keys"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "run.get:recalled_keys"
-    );
-    assert_eq!(
-        encoded["memories_written"],
-        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
-        "run.get:memories_written"
     );
     assert_eq!(
         encoded["observations"],
@@ -19403,6 +19422,11 @@ fn skill_get() {
         "skill.get:no_publisher"
     );
     assert_eq!(
+        encoded["self_publish"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "skill.get:self_publish"
+    );
+    assert_eq!(
         encoded["forked"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "skill.get:forked"
@@ -19518,6 +19542,21 @@ fn skill_save() {
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "skill.save:no_publisher"
     );
+    assert_eq!(
+        encoded["self_publish"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "skill.save:self_publish"
+    );
+    assert_eq!(
+        encoded["publishers"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "skill.save:publishers"
+    );
+    assert_eq!(
+        encoded["next"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "skill.save:next"
+    );
 }
 #[test]
 fn skill_fork() {
@@ -19584,6 +19623,21 @@ fn skill_fork() {
         "skill.fork:no_publisher"
     );
     assert_eq!(
+        encoded["self_publish"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "skill.fork:self_publish"
+    );
+    assert_eq!(
+        encoded["publishers"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "skill.fork:publishers"
+    );
+    assert_eq!(
+        encoded["next"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "skill.fork:next"
+    );
+    assert_eq!(
         encoded["forked_from"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "skill.fork:forked_from"
@@ -19634,6 +19688,16 @@ fn skill_decide() {
         encoded["operations"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "skill.decide:operations"
+    );
+    assert_eq!(
+        encoded["self_published"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "skill.decide:self_published"
+    );
+    assert_eq!(
+        encoded["dry_run"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "skill.decide:dry_run"
     );
 }
 #[test]

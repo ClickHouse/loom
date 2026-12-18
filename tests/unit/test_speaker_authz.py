@@ -76,6 +76,34 @@ async def test_the_view_holds_the_hidden_and_readable_namespaces(
     assert platform == OrgWideView(hidden=frozenset({"r"}), readable=None)
 
 
+async def test_a_read_view_leaves_out_the_repositories_and_an_erasures_view_keeps_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A preview, a status and a list read; an erasure deletes what the person wrote in a
+    repository and reads none of it. An unread registry admits no read by the view."""
+    from unittest.mock import AsyncMock
+
+    async def _hidden(org: str) -> list[str]:
+        return ["r"]
+
+    async def _readable(auth: AuthInfo, org: str) -> list[str]:
+        return []
+
+    repositories = AsyncMock(return_value=["code-closed"])
+    monkeypatch.setattr(auth_context, "restricted_namespaces_hidden_from", _hidden)
+    monkeypatch.setattr(auth_context, "repositories_hidden", repositories)
+    monkeypatch.setattr(sharing, "readable", _readable)
+    admin = _auth(Role.ORG_ADMIN)
+    read = await speaker_authz.org_wide_view(admin, "acme")
+    assert read is not None and read.hidden == {"r", "code-closed"}
+    erasing = await speaker_authz.org_wide_view(admin, "acme", erasing=True)
+    assert erasing is not None and erasing.hidden == {"r"}
+    repositories.return_value = ["*"]
+    assert await speaker_authz.org_wide_view(admin, "acme") is None
+    assert await speaker_authz.org_wide_view(admin, "acme", erasing=True) == erasing
+    assert [c.args for c in repositories.await_args_list] == [(admin, "acme")] * 2
+
+
 # ---- saga_visible: who reads a speaker saga in erasure.status and erasure.list ----
 
 

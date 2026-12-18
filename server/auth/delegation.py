@@ -23,8 +23,10 @@ from server.auth import authz
 from server.auth import jwt as jwt_mod
 from server.auth.fail_closed import note_unreadable, unreadable
 from server.auth.jwt import AuthInfo, AuthorizationClaims, TokenError
+from server.core import pg_mirrors
 from server.core.errors import LOC_SEGMENT_CHARS, cut_text
 from server.core.grant_sql import GRANT_RANK_SQL, LIVE_GRANT
+from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
 from server.core.ttl_cache import TtlCache
 from server.observability.metrics import record_auth_refusal
@@ -339,7 +341,8 @@ async def _allowed_roles(
         if allowed is None or (want is not None and want > allowed):
             if ns not in requested:
                 continue
-            raise _refuse(f"cannot delegate {want.name.lower() if want else 'access'} on {ns}")
+            asked_for = want.name.lower() if want else "access"
+            raise _refuse(f"cannot delegate {asked_for} on {quoted_name(ns)}")
         if scoped and want is None and ceiling_role(parent, org, ns, write=True) is None:
             # The parent can't write here, so neither can the child: say viewer.
             allowed = min(allowed, Role.VIEWER)
@@ -483,24 +486,25 @@ async def _creator_account(org: str, creator: str) -> _Account:
     started = time.monotonic()
     try:
         subjects = await subject_aliases(org, creator)
-        row = await get_client().query_one(
-            f"""
-            SELECT o.owned AS owned, o.owned_live AS owned_live,
-                   g.granted AS granted, g.best_rank AS best_rank
-            FROM (
-                SELECT count() AS owned, countIf(active = 1) AS owned_live
-                FROM loom.namespaces FINAL
-                WHERE org = {{org:String}} AND lower(owner_email) IN {{subs:Array(String)}}
-            ) AS o
-            CROSS JOIN (
-                SELECT countIf(status = 'active') AS granted,
-                       maxIf({GRANT_RANK_SQL}, {LIVE_GRANT}) AS best_rank
-                FROM loom.namespace_grants FINAL
-                WHERE org = {{org:String}} AND lower(subject) IN {{subs:Array(String)}}
-            ) AS g
-            """,
-            params={"org": org, "subs": lowered(subjects)},
-        )
+        with pg_mirrors.reading(pg_mirrors.orgs([org])):
+            row = await get_client().query_one(
+                f"""
+                SELECT o.owned AS owned, o.owned_live AS owned_live,
+                       g.granted AS granted, g.best_rank AS best_rank
+                FROM (
+                    SELECT count() AS owned, countIf(active = 1) AS owned_live
+                    FROM loom.namespaces FINAL
+                    WHERE org = {{org:String}} AND lower(owner_email) IN {{subs:Array(String)}}
+                ) AS o
+                CROSS JOIN (
+                    SELECT countIf(status = 'active') AS granted,
+                           maxIf({GRANT_RANK_SQL}, {LIVE_GRANT}) AS best_rank
+                    FROM loom.namespace_grants FINAL
+                    WHERE org = {{org:String}} AND lower(subject) IN {{subs:Array(String)}}
+                ) AS g
+                """,
+                params={"org": org, "subs": lowered(subjects)},
+            )
     except Exception as e:  # noqa: BLE001 — an unreadable account counts as disabled (closed)
         log.warning(
             "account lookup failed for %s/%s: %s", log_value(org), log_value(creator), log_value(e)

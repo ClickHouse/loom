@@ -169,7 +169,6 @@ OpName = Literal[
     "cost.summary",
     "curator.opinions_request",
     "curator.status",
-    "decision.chain",
     "decision.outcome",
     "decision.pr_block",
     "decision.precedents",
@@ -408,6 +407,7 @@ OpName = Literal[
     "memory.set_from_messages",
     "memory.stack",
     "memory.statuses",
+    "memory.suggestion_decide",
     "memory.suggestions",
     "memory.sweep_expired",
     "memory.timeline",
@@ -467,6 +467,8 @@ OpName = Literal[
     "ops.projection_failures.list",
     "ops.projection_failures.resolve",
     "ops.projection_failures.retry",
+    "org.admin.add",
+    "org.admin.remove",
     "org.create",
     "org.delete",
     "org.domain.add",
@@ -718,7 +720,6 @@ OP_NAMES: tuple[str, ...] = (
     "cost.summary",
     "curator.opinions_request",
     "curator.status",
-    "decision.chain",
     "decision.outcome",
     "decision.pr_block",
     "decision.precedents",
@@ -957,6 +958,7 @@ OP_NAMES: tuple[str, ...] = (
     "memory.set_from_messages",
     "memory.stack",
     "memory.statuses",
+    "memory.suggestion_decide",
     "memory.suggestions",
     "memory.sweep_expired",
     "memory.timeline",
@@ -1016,6 +1018,8 @@ OP_NAMES: tuple[str, ...] = (
     "ops.projection_failures.list",
     "ops.projection_failures.resolve",
     "ops.projection_failures.retry",
+    "org.admin.add",
+    "org.admin.remove",
     "org.create",
     "org.delete",
     "org.domain.add",
@@ -2612,18 +2616,6 @@ OPS: dict[str, OpSpec] = {
         1500,
         False,
         False,
-    ),
-    "decision.chain": OpSpec(
-        "decision.chain",
-        "DecisionChainInput",
-        "DecisionChainBody",
-        "DecisionChainOutput",
-        True,
-        "viewer",
-        "experimental",
-        500,
-        False,
-        True,
     ),
     "decision.outcome": OpSpec(
         "decision.outcome",
@@ -5495,6 +5487,18 @@ OPS: dict[str, OpSpec] = {
         False,
         True,
     ),
+    "memory.suggestion_decide": OpSpec(
+        "memory.suggestion_decide",
+        "MemorySuggestionDecideInput",
+        "MemorySuggestionDecideBody",
+        "MemorySuggestionDecideOutput",
+        True,
+        "writer",
+        "experimental",
+        3000,
+        True,
+        False,
+    ),
     "memory.suggestions": OpSpec(
         "memory.suggestions",
         "MemorySuggestionsInput",
@@ -6200,6 +6204,30 @@ OPS: dict[str, OpSpec] = {
         "org_admin",
         "experimental",
         3000,
+        True,
+        False,
+    ),
+    "org.admin.add": OpSpec(
+        "org.admin.add",
+        "OrgAdminChangeInput",
+        "OrgAdminChangeBody",
+        "OrgAdminChangeOutput",
+        True,
+        "org_admin",
+        "experimental",
+        300,
+        True,
+        False,
+    ),
+    "org.admin.remove": OpSpec(
+        "org.admin.remove",
+        "OrgAdminChangeInput",
+        "OrgAdminChangeBody",
+        "OrgAdminChangeOutput",
+        True,
+        "org_admin",
+        "experimental",
+        400,
         True,
         False,
     ),
@@ -7922,6 +7950,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "saved_within_days": "",
         "state": "",
     },
+    "skill.decide": {"dry_run": "dry_run"},
     "task.counts": {"question_namespaces": ""},
     "task.list": {"for_me": ""},
 }
@@ -7966,6 +7995,7 @@ class UserSummary(TypedDict, total=False):
     contact_email: Required[str]
     grants: Required[list["UserNamespaceGrant"]]
     is_platform_admin: Required[bool]
+    is_org_admin: NotRequired[Optional[bool]]
     last_active: NotRequired[Optional[str]]
     has_password_auth: NotRequired[bool]
 
@@ -11396,7 +11426,7 @@ class CodeRepoPrDecisionsEffects(TypedDict, total=False):
 
 
 class CodeRepoSetSourceInput(TypedDict, total=False):
-    "A maintainer sets the trackers this repository reads (records of issues, PRs,"
+    "A maintainer sets the trackers this repository reads (the registered records of its"
 
     org: Required[str]
     namespace: Required[str]
@@ -11404,7 +11434,7 @@ class CodeRepoSetSourceInput(TypedDict, total=False):
 
 
 class CodeRepoSetSourceBody(TypedDict, total=False):
-    "A maintainer sets the trackers this repository reads (records of issues, PRs,"
+    "A maintainer sets the trackers this repository reads (the registered records of its"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -14555,37 +14585,6 @@ class CuratorDraftEvidence(TypedDict, total=False):
     reason: NotRequired[str]
     passage: NotRequired[str]
     quote_spans: NotRequired[list[list[int]]]
-
-
-class DecisionChainInput(TypedDict, total=False):
-    org: Required[str]
-    namespace: Required[str]
-    memory_key: Required[str]
-    direction: NotRequired[Literal["upstream", "downstream", "both"]]
-    max_hops: NotRequired[int]
-
-
-class DecisionChainBody(TypedDict, total=False):
-    org: NotRequired[str]
-    namespace: NotRequired[str]
-    memory_key: Required[str]
-    direction: NotRequired[Literal["upstream", "downstream", "both"]]
-    max_hops: NotRequired[int]
-
-
-class DecisionChainOutput(TypedDict, total=False):
-    seed: Required[str]
-    seed_decision: NotRequired[Optional["DecisionRow"]]
-    nodes: Required[list["ChainNodeRow"]]
-
-
-class ChainNodeRow(TypedDict, total=False):
-    memory_key: Required[str]
-    hop: Required[int]
-    relation: Required[str]
-    direction: Required[str]
-    via: Required[str]
-    decision: NotRequired[Optional["DecisionRow"]]
 
 
 class DecisionOutcomeInput(TypedDict, total=False):
@@ -27226,6 +27225,7 @@ class MemoryProposalDecision(TypedDict, total=False):
     reason: NotRequired[str]
     code: NotRequired[str]
     memory_id: NotRequired[str]
+    self_accepted: NotRequired[bool]
     citation_check: NotRequired[Optional["ProposalCitationCheck"]]
 
 
@@ -28648,6 +28648,49 @@ class MemoryStatus(TypedDict, total=False):
     memory_id: Required[str]
     status: Required[str]
     superseded_by: NotRequired[str]
+
+
+class MemorySuggestionDecideInput(TypedDict, total=False):
+    "Accept or reject link and kind suggestions by id."
+
+    org: Required[str]
+    namespace: Required[str]
+    ids: Required[list[str]]
+    decision: Required[Literal["accept", "reject"]]
+    user_id: NotRequired[str]
+    approved_sha256: NotRequired[dict[str, str]]
+    note: NotRequired[str]
+
+
+class MemorySuggestionDecideBody(TypedDict, total=False):
+    "Accept or reject link and kind suggestions by id."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    ids: Required[list[str]]
+    decision: Required[Literal["accept", "reject"]]
+    user_id: NotRequired[str]
+    approved_sha256: NotRequired[dict[str, str]]
+    note: NotRequired[str]
+
+
+class MemorySuggestionDecideOutput(TypedDict, total=False):
+    results: Required[list["SuggestionDecided"]]
+
+
+class SuggestionDecided(TypedDict, total=False):
+    id: Required[str]
+    decided: Required[bool]
+    state: NotRequired[str]
+    code: NotRequired[str]
+    edge: NotRequired[Optional["SuggestionEdge"]]
+    recorded_kind: NotRequired[str]
+
+
+class SuggestionEdge(TypedDict, total=False):
+    from_key: Required[str]
+    to_key: Required[str]
+    relation: Required[str]
 
 
 class MemorySuggestionsInput(TypedDict, total=False):
@@ -30817,6 +30860,7 @@ class NamespaceWorklistInput(TypedDict, total=False):
     kinds: NotRequired[Optional[list[str]]]
     upstream_key: NotRequired[Optional[str]]
     count_only: NotRequired[bool]
+    fresh: NotRequired[bool]
 
 
 class NamespaceWorklistBody(TypedDict, total=False):
@@ -30829,6 +30873,7 @@ class NamespaceWorklistBody(TypedDict, total=False):
     kinds: NotRequired[Optional[list[str]]]
     upstream_key: NotRequired[Optional[str]]
     count_only: NotRequired[bool]
+    fresh: NotRequired[bool]
 
 
 class NamespaceWorklistOutput(TypedDict, total=False):
@@ -30860,6 +30905,7 @@ class WorklistKind(TypedDict, total=False):
     listing_role: NotRequired[str]
     capped: NotRequired[bool]
     groups_total: NotRequired[Optional[int]]
+    open_conflicts: NotRequired[Optional[int]]
 
 
 class WorklistItem(TypedDict, total=False):
@@ -31215,6 +31261,22 @@ class ProjectionFailureRetryRow(TypedDict, total=False):
     abandoned: NotRequired[bool]
     reason: NotRequired[str]
     error: NotRequired[str]
+
+
+class OrgAdminChangeInput(TypedDict, total=False):
+    org: Required[str]
+    subject: Required[str]
+
+
+class OrgAdminChangeBody(TypedDict, total=False):
+    org: NotRequired[str]
+    subject: Required[str]
+
+
+class OrgAdminChangeOutput(TypedDict, total=False):
+    org: Required[str]
+    subject: Required[str]
+    is_org_admin: Required[bool]
 
 
 class OrgCreateInput(TypedDict, total=False):
@@ -31597,6 +31659,7 @@ class OrgUpdateInput(TypedDict, total=False):
     display_name: NotRequired[Optional[str]]
     reissue_owner_claim: NotRequired[bool]
     state: NotRequired[Optional[Literal["active", "suspended"]]]
+    add_org_admin: NotRequired[str]
     remove_org_admin: NotRequired[str]
 
 
@@ -31606,6 +31669,7 @@ class OrgUpdateBody(TypedDict, total=False):
     display_name: NotRequired[Optional[str]]
     reissue_owner_claim: NotRequired[bool]
     state: NotRequired[Optional[Literal["active", "suspended"]]]
+    add_org_admin: NotRequired[str]
     remove_org_admin: NotRequired[str]
 
 
@@ -32970,6 +33034,7 @@ class RunCompleteOutput(TypedDict, total=False):
     run_id: Required[str]
     status: Required[Literal["active", "completed", "failed", "cancelled"]]
     duration_ms: Required[int]
+    already_closed: NotRequired[bool]
     used_applied: NotRequired[int]
     undelivered: NotRequired[int]
     evidence_applied: NotRequired[int]
@@ -33004,7 +33069,6 @@ class RunGetOutput(TypedDict, total=False):
     run: NotRequired[Optional["RunRow"]]
     recalled: NotRequired[int]
     recalled_keys: NotRequired[list[str]]
-    memories_written: NotRequired[list[str]]
     observations: NotRequired[int]
     turns: NotRequired[int]
     unpriced_turns: NotRequired[int]
@@ -34088,6 +34152,7 @@ class SkillDecideInput(TypedDict, total=False):
     revision: NotRequired[int]
     approved_sha256: NotRequired[str]
     note: NotRequired[str]
+    dry_run: NotRequired[bool]
 
 
 class SkillDecideBody(TypedDict, total=False):
@@ -34100,6 +34165,7 @@ class SkillDecideBody(TypedDict, total=False):
     revision: NotRequired[int]
     approved_sha256: NotRequired[str]
     note: NotRequired[str]
+    dry_run: NotRequired[bool]
 
 
 class SkillDecideOutput(TypedDict, total=False):
@@ -34114,6 +34180,8 @@ class SkillDecideOutput(TypedDict, total=False):
     ]
     published_revision: NotRequired[int]
     operations: NotRequired[list["SkillOperation"]]
+    self_published: NotRequired[bool]
+    dry_run: NotRequired[bool]
 
 
 class SkillDeleteInput(TypedDict, total=False):
@@ -34177,6 +34245,9 @@ class SkillForkOutput(TypedDict, total=False):
     operations: NotRequired[list["SkillOperation"]]
     current: NotRequired[Optional["SkillCurrent"]]
     no_publisher: NotRequired[str]
+    self_publish: NotRequired[bool]
+    publishers: NotRequired[list[str]]
+    next: NotRequired[str]
     forked_from: NotRequired[Optional["SkillForkedFrom"]]
 
 
@@ -34251,6 +34322,7 @@ class SkillGetOutput(TypedDict, total=False):
     open_draft: NotRequired[Optional["SkillOpenDraft"]]
     operations: NotRequired[list["SkillOperation"]]
     no_publisher: NotRequired[str]
+    self_publish: NotRequired[bool]
     forked: NotRequired[bool]
     forked_from: NotRequired[Optional["SkillForkedFrom"]]
     evidence_count: NotRequired[int]
@@ -34411,6 +34483,9 @@ class SkillSaveOutput(TypedDict, total=False):
     operations: NotRequired[list["SkillOperation"]]
     current: NotRequired[Optional["SkillCurrent"]]
     no_publisher: NotRequired[str]
+    self_publish: NotRequired[bool]
+    publishers: NotRequired[list[str]]
+    next: NotRequired[str]
 
 
 class SkillUsageInput(TypedDict, total=False):

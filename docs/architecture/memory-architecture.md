@@ -133,7 +133,9 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
 8. **Non-embedded rows stop here.** A type in `NON_SEARCHABLE_TYPES` (`episodic`,
    `profile`) or a `high`-sensitivity row gets one insert and no embedding row
    (`server/memory/domain/memory_types.py`, `is_embedded`). No embedding row means no search leg sees
-   it. A `proposed=true` row is stamped `proposed` with `requires_review` before this
+   it, except the profile leg of `loom_search`, which reads the profile rows themselves
+   and skips a `high` one
+   (`server/memory/app/profile_search.py`). A `proposed=true` row is stamped `proposed` with `requires_review` before this
    insert (`_stamp_lifecycle`), as an embedded row is before its dual write, so a proposal
    of any type or sensitivity waits for review. A successful ClickHouse insert requires
    the same acknowledged hash-only audit receipt as an embedded insert. Receipt failure
@@ -158,7 +160,10 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
       when the peer's `valid_at` is later than the new row's or its standing is above
       the new row's ([standing](#standing-of-a-retiring-row));
     - peer at or above `LOOM_DUPLICATE_THRESHOLD` with the same content words, unless
-      each side states a value the other lacks (`values_differ`): `duplicate`;
+      each side states a value the other lacks (`values_differ`) or the two sides state
+      different negations (`merge_guard.negations`: every negation word counts as one
+      "not", a form of stop or quit as that word), compared with an "(updated from …)"
+      aside dropped and again on the main clauses: `duplicate`;
     - any other close peer: `conflict`.
 
     A `decision` row (`KEY_IDENTIFIED_TYPES`) is identified by its key: a close peer in
@@ -240,9 +245,7 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     matches its vector row by the distiller's tags and the `observed` class). An event
     joins no cluster (`_LIVE_VECTORS`, `_PEER_ROWS_SQL`), so the resolver never judges,
     flags or retires one. A release makes no model call but runs on the resolver's passes,
-    so it waits where a judgement waits: with the resolver off or its model's key missing,
-    and for a namespace the queue reads leave out
-    ([the conflict resolver](#the-conflict-resolver)).
+    so it waits where a judgement waits ([the conflict resolver](#the-conflict-resolver)).
 
     A capture's adoption of an idea its writer floated
     ([adoption](../features/memory/extraction.md#a-users-decision-adopts-a-stored-idea))
@@ -295,10 +298,12 @@ An embedding provider implements both methods in the `Embedder` protocol; writes
 substitute a query vector when a document batch is malformed or unavailable.
 
 **Embedding stubs.** `memory.set` embeds before it inserts, so an embed failure fails the
-call and writes nothing. Writers that store a memory without its vector (`memory.promote` on
-an embed failure, `namespace.rollback`, `memory.copy_to`, `memory.cross_promote`, a copy
-rule's run, `namespace.restore`) write a stub in the same call: `embedding_dim = 0` and a
-zero vector. Under the Postgres authority a restore batch its request did not publish is
+call and writes nothing; `memory.copy_to` and `memory.cross_promote` embed the copy the same
+way, from the texts `memory.set` embeds, and store it with its search document, so a search
+finds a copy once the call answers. A `high` copy and an `episodic` or `profile` one get no
+search document, as from `memory.set`. Writers that store a memory without its vector
+(`memory.promote` on an embed failure, `namespace.rollback`, a copy rule's run,
+`namespace.restore`) write a stub in the same call: `embedding_dim = 0` and a zero vector. Under the Postgres authority a restore batch its request did not publish is
 queued by the delivery worker when it publishes the batch. The orphan scan of
 `embedding_worker` queues a memory whose key holds no live embedding row, such as a write
 that stopped before its stub, once the memory is older than
@@ -1850,8 +1855,9 @@ vectors, or the cosine reaches the larger of `similarity_threshold + 0.05` and 0
 summary carries the union of its sources' entities. A mark the entity extractor leaves on
 a row (`_none_`, `_parse_failed_`) is no entity: it joins no rows and reaches no summary,
 so a summary of marked rows is read by the extractor. A summary that lost a date, quantity,
-identifier, name or negation one of its sources carried is refused, whichever rule formed
-the cluster: nothing is written, the drop is `refused_lossy`, and the run is recorded as
+identifier or name one of its sources carried, or holds fewer of a negation than one of them
+(every negation word counts as one "not", a form of stop or quit as that word), is refused,
+whichever rule formed the cluster: nothing is written, the drop is `refused_lossy`, and the run is recorded as
 `failed` with what was lost, by kind and count, in `failure_reason`. It writes `memory_belief_sources` lineage
 (`support_type='derived_from'`) from the summary to its merged rows, tombstones the
 merged keys and logs to `loom.consolidation_runs`. A suppression memory never merges with
@@ -3348,6 +3354,24 @@ its next attempt, or `dead`. Attempt rows hold event ids and counters only, so a
 that deletes an event while a pass is in flight leaves nothing a later pass can send. An
 outbox insert that fails never fails the write. During a rolling upgrade an N-1 replica
 writes no outbox rows ([rule 22](rolling-upgrades.md#the-rules)).
+
+Under the Postgres authority neither table is read or written: `announce` enqueues one job
+of kind `webhook` per (event, webhook) at its event id in one transaction
+(`server/memory/store/pg_webhook_jobs.py`), its webhook the fairness and serial key, its
+key, actor and request id under its user, and a `memory.erased` event in namespace `''` with
+the webhook's namespace in its payload, so no erasure of that namespace reaches it. The
+worker fails in one statement each the open events of removed webhooks and those past their
+secret and delivery deadlines, deletes the jobs enqueued 3 days ago, then claims the oldest
+due event of each webhook it can send to (`jobs.claim_keys`, which reads no other webhook's
+events), at most `memory_webhook_max_posts_per_pass`, under the lease above. Each webhook is
+served in turn: its event is renewed if it waited for a slot (one an erasure took meanwhile
+is not sent), checked, POSTed, and ended in one statement that saves its counted attempts
+and last HTTP status in the job's summary; then the webhook's next event is claimed, up to
+`memory_webhook_posts_per_webhook`. A cooldown, a check or write that fails, or the budget's
+end counts no attempt and ends the webhook's turn; after the last two the event keeps its
+lease and goes again once it ends. `webhook.deliveries` reads the jobs. The first boot
+copies the events of the last 3 days not delivered, with their newest attempt, and empties
+both tables (`server/memory/app/webhook_boot.py`).
 [Change webhooks](../features/memory/writing.md#change-webhooks) has the caller's view.
 
 ## Invariants

@@ -240,8 +240,10 @@ GENERIC_SQL_EXCLUSIONS = {
         ("_mark_sql", "INSERT INTO", "{unconfirmed.TABLE}"): 1,
         ("delete_markers", "DELETE FROM", "{unconfirmed.TABLE}"): 1,
     },
+    # The boot copy into one of the two Postgres calibration tables.
+    "server/memory/store/pg_calibration.py": {("copy", "INSERT INTO", "{table}"): 1},
     # The secret reseal over its fixed list of sealed Postgres columns.
-    "server/cli/secrets.py": {("reseal_postgres", "UPDATE", "{table}"): 1},
+    "server/cli/secrets.py": {("_reseal_pg_table", "UPDATE", "{table}"): 1},
     # Each index table, emptied when a re-embedding publishes.
     "server/insights/store/provider_index.py": {("truncate", "TRUNCATE TABLE", "loom.{table}"): 1},
     "server/core/schema/table_rebuild.py": {
@@ -258,6 +260,14 @@ GENERIC_SQL_EXCLUSIONS = {
     },
     # On chDB, the old table a boot stopped after its exchange left.
     "server/core/schema/block_columns.py": {("apply", "DROP TABLE", "loom.{twin}"): 1},
+    # A security mirror's twin, made from the live table less the columns the mirror leaves
+    # out, filled from the head and exchanged for it by `loom reconcile` and, for the
+    # repository registry, by the first Postgres-mode boot.
+    "server/core/pg_mirrors.py": {
+        ("rebuild", "ALTER TABLE", "{twin}"): 1,
+        ("rebuild", "CREATE TABLE", "{twin}"): 1,
+        ("rebuild", "DROP TABLE IF EXISTS", "{twin}"): 2,
+    },
     "server/erasure/store/mutations.py": {
         ("run_mutation", "ALTER TABLE", "{table}"): 1,
         ("submit_mutation", "ALTER TABLE", "{table}"): 1,
@@ -295,7 +305,9 @@ GENERIC_SQL_EXCLUSIONS = {
     # tables; the suites step, the Postgres regression-suite tables (`suites.PG_TABLES`); a
     # learnings page deletes by key from one of the two learnings tables; the document
     # catalog step, its two tables a page at a time (`_delete_pages`); a user erasure's
-    # batch, its originals' catalog rows (`_CATALOG`, loom.document_catalog).
+    # batch, its originals' catalog rows (`_CATALOG`, loom.document_catalog); the
+    # document-source registry's retirement, push setup delete and mirror forget, each on
+    # its own table.
     "server/erasure/store/steps_pg.py": {
         ("_delete_worker_metadata", "DELETE FROM", "{table}"): 1,
         ("delete_pg_suites_by_namespace", "DELETE FROM", "{table}"): 1,
@@ -303,6 +315,9 @@ GENERIC_SQL_EXCLUSIONS = {
         ("_delete_pages", "DELETE FROM", "{table}"): 1,
         ("delete_user_catalog_rows", "DELETE FROM", "{_CATALOG}"): 1,
         ("delete_catalog_rows_naming", "DELETE FROM", "{_CATALOG}"): 1,
+        ("retire_pg_sources_by_namespace", "UPDATE", "{_SOURCES}"): 1,
+        ("delete_pg_source_push_by_namespace", "DELETE FROM", "{_PUSH}"): 1,
+        ("forget_pg_knowledge_mirrors_by_namespace", "UPDATE", "{_MIRRORS}"): 1,
     },
     # An erasure page's or a decision purge's memories, in a fixed list of memory tables
     # (`FOLLOWERS`).
@@ -417,6 +432,25 @@ GENERIC_SQL_EXCLUSIONS = {
         ("copy_catalog", "INSERT INTO", "{CATALOG}"): 1,
         ("copy_uploaders", "INSERT INTO", "{UPLOADERS}"): 1,
     },
+    # The document-source registry, its push setups and the mirrors under the Postgres
+    # authority, each module's statements on its own `TABLE`.
+    "server/knowledge/store/pg_sources.py": {
+        ("", "INSERT INTO", "{TABLE}"): 1,
+        ("copy", "INSERT INTO", "{TABLE}"): 1,
+        ("erase_connected_owner", "DELETE FROM", "{TABLE}"): 1,
+        ("erase_worker_accounts", "DELETE FROM", "{TABLE}"): 1,
+        ("erase_worker_owner", "DELETE FROM", "{TABLE}"): 1,
+        ("invalidate_crawl_approvals", "UPDATE", "{TABLE}"): 1,
+        ("reseal_crawl_approval", "UPDATE", "{TABLE}"): 1,
+    },
+    "server/knowledge/store/pg_source_push.py": {
+        ("put", "INSERT INTO", "{TABLE}"): 1,
+        ("copy", "INSERT INTO", "{TABLE}"): 1,
+    },
+    "server/knowledge/store/pg_knowledge_mirrors.py": {
+        ("write", "INSERT INTO", "{TABLE}"): 1,
+        ("copy", "INSERT INTO", "{TABLE}"): 1,
+    },
     "server/knowledge/store/chunks.py": {
         ("_record_supersessions", "INSERT INTO", "{SUPERSESSIONS_TABLE}"): 1
     },
@@ -493,6 +527,13 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/memory/store/graph_projections.py": {("KeeperLayout", "INSERT INTO", "{TABLE}"): 1},
     "server/memory/store/lifecycle.py": {("_tombstone_where", "ALTER TABLE", "{table}"): 1},
     "server/memory/store/redaction.py": {("delete_by_key", "ALTER TABLE", "{table}"): 1},
+    # loom.shared's rows and its rebuild twin, and the shared-scope vectors.
+    "server/memory/store/pg_shared.py": {
+        ("_delete_counted", "DELETE FROM", "{table}"): 1,
+        ("unpartition_start", "DROP TABLE IF EXISTS", "loom.{TWIN}"): 1,
+        ("unpartition_finish", "DROP TABLE", "loom.{TWIN}"): 1,
+        ("unpartition", "DROP TABLE IF EXISTS", "loom.{TWIN}"): 1,
+    },
     "server/memory/store/term_freq.py": {("_delete", "ALTER TABLE", "{table}"): 1},
     "server/memory/store/webhooks.py": {("mark_dead", "INSERT INTO", "{ATTEMPTS}"): 1},
     "server/storage/retention_overrides.py": {

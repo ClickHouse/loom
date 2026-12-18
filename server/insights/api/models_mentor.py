@@ -39,7 +39,8 @@ class MentorHint(BaseModel):
     ops: list[str] = Field(default_factory=list)
     # The counts the rule fired on — checkable, never a value. For a hint about one key or
     # one key prefix, also the name `mentor.brief` read from the request ledger for this
-    # brief; for `tracker_unused`, also the names of the tracker org's sources.
+    # brief, given only while a live row of the namespace holds the key, or a numbered key
+    # under the prefix; for `tracker_unused`, also the names of the tracker org's sources.
     evidence: dict[str, Any] = Field(default_factory=dict)
     # The plane of the first of the hint's ops that has one (a `planes` name), null when none
     # does.
@@ -61,7 +62,10 @@ class MentorPlane(BaseModel):
 
 class MentorAdoption(BaseModel):
     # Sessions in the window where a hint of this code reached this agent,
-    # and how many of those went on to call one of the hinted ops.
+    # and how many of those went on to call one of the hinted ops: a later call of one
+    # that is filed in the request ledger under the same namespace, agent and client-named
+    # session. A call filed under another namespace is not counted: a `code.*` call is
+    # filed under the code namespace it names, and `code.repos` under none.
     code: str
     shown_sessions: int = 0
     followed_sessions: int = 0
@@ -114,7 +118,9 @@ class MentorBriefOutput(BaseModel):
     # a coding-agent plugin's reads of a repository's rows (`repo:<id>/test-cost/pytest`,
     # `repo:<id>/command-flags/shell`, `repo:<id>/command-cost/shell`). With authentication
     # off no subject is recorded, and the `code.*` calls made over MCP in those code
-    # namespaces count.
+    # namespaces count. The searches, gets and packs those subjects made across agents in
+    # this namespace, filed under `*` (or `-`), are not counted here: `writes_never_read`
+    # alone adds them to the agent's reads.
     usage: dict[str, int] = Field(default_factory=dict)
     # Every plane the mentor knows, with this agent's calls to it (the sum of its ops' `usage`
     # counts) and whether it is available.
@@ -127,7 +133,9 @@ class MentorBriefOutput(BaseModel):
     # Per hint code, sessions it was shown in and followed in, most shown first; a code
     # told only to a caller that reads a repository is listed only for such a caller; empty
     # when no hint reached the agent or the read failed. Those codes are
-    # `code_index_unused`, `search_abstain_code` and `search_identifier_query`.
+    # `code_index_unused`, `search_abstain_code` and `search_identifier_query`. A session
+    # followed a hint when a later call of a hinted op is filed in the request ledger under
+    # the brief's namespace and agent and that session.
     adoption: list[MentorAdoption] = Field(default_factory=list)
     # The agent's use of Loom in the window, one rung each, weakest claim first: from a call
     # made to a graded run. Empty for no agent in particular; a rung whose read failed has no

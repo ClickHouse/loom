@@ -43,8 +43,9 @@ the standing rule it sets aside, nor the other way round. Each write is judged:
 
 - A canonical-form match is a **merge**: nothing is written.
 - Cosine at or above the duplicate threshold, with the same content words (most
-  regular plurals and tenses count as the word) and no differing values, is a
-  **duplicate**; a value update falls through to the conflict check.
+  regular plurals and tenses count as the word), no differing values and the same
+  negations on both sides ("doesn't", "does not" and "never" count as the same
+  negation), is a **duplicate**; a value update or a negation falls through to the conflict check.
 - Cosine at or above the conflict threshold with a different value is a **conflict**:
   the new row and each peer get `status='conflicted'` and are cross-linked through
   `conflict_with`.
@@ -308,9 +309,10 @@ memory that [rests on it](../../concepts/memory.md#when-what-a-fact-rests-on-cha
 reads `superseded`, naming the kept row as its successor. `memory.restore` serves the peer
 again at any time, recorded as an [Undo](#undo) that the conflict resolver honours while
 the row holds that value. The row a `contract` tombstones is an ordinary tombstone, which
-`memory.restore` revives within 14 days. A locked memory is never retired: a `revise` or
-`contract` that would supersede or tombstone one answers 423 `LOCKED` and changes
-nothing, and `allow` still settles the pair.
+`memory.restore` revives within 14 days, `active` unless a peer still in conflict lists
+it back. A locked memory is never retired: a `revise` or `contract` that would supersede
+or tombstone one answers 423 `LOCKED` and changes nothing, and `allow` still settles the
+pair.
 
 A resolve decides a row that `conflicts.list` shows. On a row that is not flagged, or on
 a proposal awaiting review, it answers `resolved: false` and changes nothing. A resolve
@@ -391,6 +393,14 @@ settles a marked conflict between rows under the same two keys replaces it with 
 exception by key. `conflicts.allowlist_remove` with the two keys withdraws it. Erasing
 the namespace removes it; erasing a user's data leaves it and its two digests, which
 name no user.
+
+Under the Postgres authority the allowlist is a Postgres table, and every conflict check
+reads it there, so a pair allowed on one replica is read by the next write on any other.
+An allow or a remove is one transaction, and a remove deletes the pair. While an erasure
+of the namespace deletes a page of its rows, an allow or a remove there answers 503 and
+writes nothing. The table holds a pair whose org, namespace and two keys take at most
+2,560 bytes in UTF-8, within Postgres's index entry limit; an allow of a longer pair
+answers 422 and writes nothing.
 
 ### What an exception binds
 
@@ -549,8 +559,8 @@ to that namespace's queue.
 A row flagged for restating a replaced value says so: "This memory restates the replaced
 value of `<key>`", with the row that replaced it as side B, and two decisions. **Both
 still hold** (`allow`) returns the row to `active` and allows the pair at the two texts;
-**Remove this restatement** (`contract`) tombstones it. Neither writes the row that
-replaced the value. A restater that also awaits another decision keeps the usual three
+**Remove this restatement** (`contract`) tombstones it, after a confirm. Neither writes
+the row that replaced the value. A restater that also awaits another decision keeps the usual three
 decisions against that peer, with the restatement as a note: deciding the row clears
 both flags. A restater whose `conflict_with` the reader's scope cut
 (`conflict_with_hidden`), and that no listed row names back, shows the note with no
@@ -734,6 +744,10 @@ duplicate's slot, `memory.list` skips duplicates, and `memory.get` names the can
 | `memory.consolidate_apply`         | writer | Write the clusters chosen from a `memory.consolidate` `dry_run`, each as previewed and named by its `cluster_hash`; no LLM call.                                                                          |
 
 `keep_both` only clears the duplicate's tag, so a later write can flag the pair again.
+`memory.restore` brings back the side that `keep_canonical` or `keep_duplicate` deleted,
+within 14 days. A restored duplicate is a duplicate of its canonical again, back in
+`memory.dedup_list`, while the canonical is served. Once the canonical is gone, it comes
+back `active`.
 `memory.consolidate` makes one LLM call per cluster, skips rows younger than
 `min_age_seconds` (default one hour), and records lineage ([history and provenance](./history-and-provenance.md#lineage)).
 A `dry_run` call makes the same LLM call per cluster, writes no memory and records no
@@ -763,7 +777,7 @@ holds at most 50 clusters, and each is answered with a `status`:
 | `applied`         | none, or `members_left_live`                                               | The summary is stored at `canonical_key` and the keys in `retired_keys` are retired. With `members_left_live`, a member changed while the summary was written and stays beside it.                      |
 | `already_applied` | none                                                                       | An earlier call stored this summary and the members are gone. Nothing is written, so a resend after a lost answer is safe.                                                                              |
 | `skipped`         | `changed`                                                                  | The hash does not verify (an edited text, key or member, or a preview made for another namespace, agent or user), or a member was edited, deleted, pinned, locked, put under review or labelled `high`. |
-| `skipped`         | `unsafe_merge`                                                             | The previewed text drops a date, quantity, identifier, name or negation a member states now.                                                                                                            |
+| `skipped`         | `unsafe_merge`                                                             | The previewed text drops a date, quantity, identifier or name a member states now, or holds fewer of a negation than a member (every negation word counts as "not", a stop or quit form as that word).  |
 | `skipped`         | `checks_required`                                                          | A required regression suite covers one of the cluster's keys.                                                                                                                                           |
 | `skipped`         | `not_reached`                                                              | The call starts no cluster after 30 seconds. Send these clusters again.                                                                                                                                 |
 | `failed`          | `blacklisted`, `key_taken`, `embed_failed`, `forgotten`, `checks_required` | The summary could not be written. The members stay as they were and a `failed` run records the reason.                                                                                                  |
@@ -796,13 +810,13 @@ it would replace (`refused` with `held`). It does not pass conflict surfacing, d
 detection or the pinned-peer check: the copy is a proposal, and the administrator who
 accepts it judges it against what the namespace holds.
 
-| Field          | Values                                                                             |
-| -------------- | ---------------------------------------------------------------------------------- |
-| `pattern`      | Up to 4,096 characters.                                                            |
-| `pattern_type` | `substring` (default, case-sensitive) or `regex`.                                  |
-| `scope`        | `namespace` (default), `org` (needs org admin) or `global` (needs platform admin). |
-| `reason`       | Stored on the pattern and returned with every refusal.                             |
-| `sweep`        | Also tombstone the live rows the pattern already matches.                          |
+| Field          | Values                                                                                                                      |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `pattern`      | Up to 4,096 characters.                                                                                                     |
+| `pattern_type` | `substring` (default, any case: a stored value's ASCII letters, plain text's every letter) or `regex` (matched as written). |
+| `scope`        | `namespace` (default), `org` (needs org admin) or `global` (needs platform admin).                                          |
+| `reason`       | Stored on the pattern and returned with every refusal.                                                                      |
+| `sweep`        | Also tombstone the live rows the pattern already matches.                                                                   |
 
 On `memory.set`, `memory.update` and the bulk and extraction paths, a pattern is matched
 against the value as stored, which is its JSON text, not the text the writer sent. A
@@ -813,7 +827,10 @@ does not match there, and `caf\u00e9` does; a JSON request body escapes that bac
 (`"pattern": "caf\\u00e9"`). A regex is matched against the same text: it escapes the
 backslash (a lone `\u` is refused as an invalid pattern; write `caf\\u00e9`),
 and it anchors the start of a string value on the quote (`^"secret`, not `^secret`). A
-substring pattern is case-sensitive; a regex takes `(?i)`.
+substring pattern matches ASCII letters in any case: `User prefers` refuses `user prefers
+tabs` too. A non-ASCII letter is matched by its escape, which differs between cases:
+the substring `caf\u00e9` refuses `café` but not `CAFÉ`. A regex matches as written;
+`(?i)` makes it ignore case.
 
 `observe.record` and `decision.record` check other text. An observation's narrative holds
 a string tool input, output or error as sent and any other value as its JSON text, and a
@@ -882,8 +899,10 @@ manages patterns. The add form's
 and after each add) or as **Regular expression** (`regex`), and each listed pattern names
 its type in the same words. The patterns Settings suggests are regular expressions, and
 choosing one sets that type. Two notes under the form state the matching rule above: text
-matches wherever it appears, capitals included; a regular expression is RE2 syntax of at
-most 256 characters; and a pattern is matched against the value as stored, its JSON text.
+matches wherever it appears, in any case (in a stored value its ASCII letters, in plain
+text every letter); a regular expression is RE2
+syntax of at most 256 characters and matches as written, so `(?i)` makes it ignore case;
+and a pattern is matched against the value as stored, its JSON text.
 Each pattern's **Delete matches** runs the sweep. Refusing is not erasing: to remove a
 person's data, use [erasure](./retention-and-erasure.md#erasure).
 
@@ -933,8 +952,8 @@ See the [configuration reference](../../reference/configuration.md#conflict-dete
 - **`conflicts.resolve` is admin**, but for a workload trust's agent on its own
   namespace. Any other writer settles its own contradiction with `memory.update` on the
   peer the `next` hint names.
-- **A pattern matches values, not keys**, and a substring pattern is case-sensitive. On
-  `memory.set`, `memory.update` and the bulk and extraction paths it reads the value's
-  stored JSON text, so a non-ASCII character, a quote or a line break in the value is
-  matched by its escape there. An observation's string tool fields and a decision's
+- **A pattern matches values, not keys**, a substring pattern in any case (in a stored
+  value its ASCII letters, in plain text every letter) and a regex as written. On `memory.set`, `memory.update` and the bulk and extraction paths it reads the
+  value's stored JSON text, so a non-ASCII character, a quote or a line break in the value
+  is matched by its escape there. An observation's string tool fields and a decision's
   fields are matched as plain text ([the blacklist](#refusal-the-blacklist)).

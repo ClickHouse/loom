@@ -767,6 +767,30 @@ def test_listing_every_namespace_needs_an_org_admin(org_view: dict[str, Any]) ->
         _list(namespaces=["*"])
 
 
+def test_an_org_admin_token_of_every_org_lists_no_hold_across_namespaces(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An org admin's token whose org is `*` holds no org-wide view (`authz.org_wide_admin`):
+    the gate gives its role no reach past its claim and grants, so a list of every
+    namespace's holds is refused before any read."""
+    from server.auth import context as auth_context
+    from server.auth.jwt import AuthInfo
+    from server.core.errors import AuthInsufficientError
+    from server.operations.base import Role
+
+    star = AuthInfo(
+        subject="ops", org="*", namespaces=("*",), roles=(Role.ORG_ADMIN,), is_service_account=False
+    )
+
+    async def unread(org: str) -> Any:
+        raise AssertionError("refused before any read")
+
+    monkeypatch.setattr(auth_context, "current_auth", lambda: star)
+    monkeypatch.setattr(auth_context, "every_namespace_scope", unread)
+    with pytest.raises(AuthInsufficientError):
+        _list(namespaces=["*"])
+
+
 def test_star_lists_alone(org_view: dict[str, Any]) -> None:
     with pytest.raises(ValidationError):
         _list(namespaces=["*", NS])

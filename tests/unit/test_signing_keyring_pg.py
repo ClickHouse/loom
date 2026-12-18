@@ -20,7 +20,7 @@ from server.auth import keyring, pg_keyring
 from server.cli import doctor, signing_keys
 from server.cli import secrets as secrets_cli
 from server.cli.app import main
-from server.core import leases, mode_steps, pg
+from server.core import leases, mode_steps, pg, pg_code_repos
 from server.core.secrets_at_rest import seal, unseal
 from server.observability import problems
 from server.observability.problems import HealthState
@@ -84,8 +84,8 @@ class _Postgres:
         self._call("listing")
         return sorted(self.rows.values(), key=lambda r: r["activate_at"])
 
-    async def now(self) -> datetime:
-        self._call("now")
+    async def store_now(self) -> datetime:
+        self._call("store_now")
         return self.clock
 
     async def record_root(self, kid: str, record: str, *, force: bool) -> None:
@@ -169,7 +169,7 @@ def postgres(monkeypatch: pytest.MonkeyPatch) -> _Postgres:
     monkeypatch.setattr(settings, "jwt_secret", ROOT_SECRET)
     monkeypatch.setattr(leases, "take", _always_held)
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    for name in ("get", "listing", "now", "record_root", "insert", "retire", "root_record"):
+    for name in ("get", "listing", "store_now", "record_root", "insert", "retire", "root_record"):
         monkeypatch.setattr(pg_keyring, name, getattr(fake, name))
     monkeypatch.setattr(pg_keyring, "rows", fake.rows_)
     keyring._reset_for_tests()
@@ -339,6 +339,13 @@ def test_record_root_runs_once_the_copy_is_done(
     assert keyring.records_root(postgres.rows["default"]["sealed_key"], ROOT_SECRET)
 
 
+@pytest.mark.parametrize(
+    "pending, named, other",
+    [
+        ("table_copied:signing_keys", "the signing keys", "refresh grants"),
+        ("table_copied:oauth_state", "the sessions' refresh grants", "signing keys"),
+    ],
+)
 @pytest.mark.parametrize("dry_run, check", [(True, False), (False, True), (False, False)])
 def test_reseal_refuses_while_the_copy_is_pending_naming_a_later_publish(
     postgres: _Postgres,
@@ -346,16 +353,26 @@ def test_reseal_refuses_while_the_copy_is_pending_naming_a_later_publish(
     capsys: pytest.CaptureFixture[str],
     dry_run: bool,
     check: bool,
+    pending: str,
+    named: str,
+    other: str,
 ) -> None:
     """The full-stop upgrade's publish hook runs `reseal --dry-run` before any process of
-    the new build has copied the keyring: it fails there, saying why."""
-    _copy(monkeypatch, done=False)
+    the new build has copied the keyring and the sessions' refresh grants, the keyring
+    first: it fails there, naming the copy still pending."""
+
+    async def require_passed(step: str) -> None:
+        assert step in ("table_copied:signing_keys", "table_copied:oauth_state")
+        if step == pending:
+            raise mode_steps.StepOpen(step)
+
+    monkeypatch.setattr(mode_steps, "require_passed", require_passed)
     monkeypatch.setattr(settings, "jwt_secret_previous", "p" * 40)
     monkeypatch.setattr(secrets_cli, "run_connected", lambda go, **_: asyncio.run(go(_Recorder())))
     assert secrets_cli._cmd_reseal(argparse.Namespace(dry_run=dry_run, check=check)) == 1
     err = capsys.readouterr().err
-    assert "not yet copied into Postgres" in err and "loom migrate" not in err
-    assert "publish a root change with a later upgrade" in err
+    assert f"{named} are not yet copied into Postgres" in err and other not in err
+    assert "loom migrate" not in err and "publish a root change with a later upgrade" in err
     assert postgres.calls == []
 
 
@@ -419,6 +436,8 @@ async def test_reseal_all_skips_the_clickhouse_signing_keys_under_postgres(
         return None
 
     monkeypatch.setattr(secrets_cli, "_refuse_pending_model_change", no_pending)
+    # The repository registry's head was copied, as a boot leaves it.
+    monkeypatch.setattr(mode_steps, "_passed", {pg_code_repos.STEP})
     ch = _Recorder(strict=False)
     counts, lost, _ = await secrets_cli.reseal_all(ch, dry_run=True)
     assert counts == {} and lost == {}
@@ -578,7 +597,7 @@ async def test_under_clickhouse_only_the_statements_are_mains(
     def no_postgres(*_: Any, **__: Any) -> Any:
         raise AssertionError("a Postgres statement under ClickHouse-only")
 
-    for name in ("rows", "get", "listing", "now", "record_root", "insert", "retire", "kids"):
+    for name in ("rows", "get", "listing", "store_now", "record_root", "insert", "retire", "kids"):
         monkeypatch.setattr(pg_keyring, name, no_postgres)
     monkeypatch.setattr(mode_steps, "require_passed", no_postgres)
     monkeypatch.setattr(pg, "enabled", lambda: False)

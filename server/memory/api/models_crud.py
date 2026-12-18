@@ -568,8 +568,9 @@ class MemorySetInput(_Identity):
     # committing to a key.
     dry_run: bool = False
     # A proposal (`status='proposed'`) is served to a read that passes `include_proposed`,
-    # and live only once a human administrator who is not its proposer accepts it
-    # (`memory.proposal_decide`). `memory.proposals` lists it with the graded
+    # and live only once a human administrator accepts it (`memory.proposal_decide`):
+    # its proposer only on their own call, where the namespace's `review_policy` is
+    # `off`. `memory.proposals` lists it with the graded
     # runs that used it; under an owner-set `auto` policy, `run.grade` rejects
     # it once its failed graded runs reach `reject_after_fails` (0 = never),
     # and no policy accepts it. A proposal never retires, supersedes or
@@ -732,10 +733,12 @@ class MemoryDeleteOutput(BaseModel):
     # number that no row carries.
     version: int
     # False when no live row of this key exists for the caller's user under any agent or
-    # session — already deleted, or never written.
+    # session (under the `*` agent with a session named, in that session) — already
+    # deleted, or never written.
     found: bool = True
     # When nothing was deleted, why, and the user_id the key is live under when the call
-    # named no user; "" when a row was deleted.
+    # named no user (under the `*` agent with a session named, in that session); "" when a
+    # row was deleted.
     next: str = ""
     # Consolidated summaries built from this row (tag `src:<key>`): retired
     # when none of their sources survive, else downgraded to `conflicted`.
@@ -762,7 +765,8 @@ class MemoryDeleteVersionOutput(BaseModel):
 
 
 class MemoryRestoreInput(_Identity):
-    """Reverse automatic retirement when no deletion or erasure refusal blocks the value."""
+    """Reverse automatic retirement when no deletion or erasure refusal blocks the value.
+    An `agent` of `*` answers 422: name the agent the row was written under."""
 
     # The key to restore, under this exact identity (no namespace-wide fallback).
     memory_key: str

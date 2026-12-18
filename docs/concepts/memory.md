@@ -331,9 +331,10 @@ A searchable `memory.set` runs these checks in order:
    - under `newest_wins`, a peer that states the same subject and predicate with a
      different object → `refines`: the peer is retired, unless its `valid_at` is later
      than the new row's, which answers `conflict`;
-   - cosine at or above the duplicate threshold with the same content words and no
-     differing value (a number, time, amount or unit; "27:10" / "26:30") →
-     `duplicate`;
+   - cosine at or above the duplicate threshold with the same content words, no
+     differing value (a number, time, amount or unit; "27:10" / "26:30") and the same
+     negations ("supports resumable uploads" / "does not support resumable uploads"
+     differ; "doesn't" and "does not" count as the same negation) → `duplicate`;
    - cosine at or above the conflict threshold but different → `conflict`, both rows
      `conflicted`;
    - no close peer → `clear`.
@@ -348,8 +349,12 @@ carries `conflict_verdict`, up to five `peers`, and a `next` hint.
 - **Thresholds.** With `LOOM_ADAPTIVE_THRESHOLDS` on and a real embedder, the conflict
   and duplicate thresholds come from the embedder's own similarity distribution at boot
   (`server/memory/app/embedder_calibration.py`). The scalars `LOOM_CONFLICT_THRESHOLD`
-  (0.85) and `LOOM_DUPLICATE_THRESHOLD` (0.97) are the fallback. A namespace or memory
-  type can pin its own; `calibration.get` reports which is in force.
+  (0.85) and `LOOM_DUPLICATE_THRESHOLD` (0.97) are the fallback. A namespace's
+  `conflict_threshold`, and a duplicate threshold stored on its row, outrank calibration
+  and the scalars, and a memory type's `dedup_threshold` outranks the namespace's
+  `conflict_threshold`, calibration and `LOOM_CONFLICT_THRESHOLD` for the conflict
+  threshold; `calibration.get` reports what calibration or the scalars give a namespace
+  and which tier set it.
 - **The conflict resolver.** Cosine says two statements are about the same thing, not
   whether they agree. A leader-only worker judges each write with a close peer after it
   lands, one LLM call per row: it retires the older row of an update it is sure of under
@@ -398,7 +403,7 @@ stateDiagram-v2
     active --> superseded: newer write (newest_wins, refines, conflict resolver)
     superseded --> active: memory.restore
     active --> tombstoned: memory.delete, blacklist sweep, expiry
-    tombstoned --> active: memory.restore (automatic retirement, no refusal)
+    tombstoned --> active: memory.restore (automatic delete, no refusal), back at the status before the delete
 ```
 
 Every arrow is a new version; the old one stays in `loom.memory_versions`.

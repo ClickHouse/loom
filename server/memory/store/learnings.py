@@ -146,6 +146,67 @@ async def open_curator_draft_rows(
         )
 
 
+# What a learning that waits is, for the worklist's count and list: a pending candidate of
+# a seeder `excluded` does not name. The worklist names the curator, whose drafted answers
+# wait as a kind of their own, and below admin the seeders of the private candidates, as
+# `learnings.list` leaves them out.
+_OPEN_LEARNING_SQL = (
+    "org = {org:String} AND namespace = {ns:String} "
+    "AND source_kind NOT IN {excluded:Array(String)} AND status = 'pending'"
+)
+
+
+async def open_learnings(
+    org: str,
+    namespace: str,
+    *,
+    excluded: Sequence[str],
+    limit: int,
+    ch: _CHClient | None = None,
+) -> int:
+    """The namespace's pending candidates of the seeders `excluded` does not name
+    (`_OPEN_LEARNING_SQL`), counted up to `limit`."""
+    if pg.enabled():
+        return await pg_learnings.open_learnings(org, namespace, excluded=excluded, limit=limit)
+    row = await (ch or _default_client()).query_one(
+        f"""
+        SELECT count() AS n FROM (
+            SELECT 1 FROM loom.learnings_queue FINAL
+            WHERE {_OPEN_LEARNING_SQL}
+            LIMIT {{lim:UInt32}}
+        )
+        """,
+        params={"org": org, "ns": namespace, "excluded": list(excluded), "lim": int(limit)},
+    )
+    return int(row["n"]) if row else 0
+
+
+async def open_learning_rows(
+    org: str,
+    namespace: str,
+    *,
+    excluded: Sequence[str],
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The rows `open_learnings` counts, the newest proposed first as `learnings.list`
+    lists them, at most `limit`: each with its candidate id, key, agent, seeder and the
+    time it was proposed. No proposed value leaves the statement."""
+    if pg.enabled():
+        return await pg_learnings.open_learning_rows(org, namespace, excluded=excluded, limit=limit)
+    return await (ch or _default_client()).query_all(
+        f"""
+        SELECT toString(candidate_id) AS candidate_id, memory_key, agent, source_kind,
+               proposed_at
+        FROM loom.learnings_queue FINAL
+        WHERE {_OPEN_LEARNING_SQL}
+        ORDER BY proposed_at DESC, candidate_id DESC
+        LIMIT {{lim:UInt32}}
+        """,
+        params={"org": org, "ns": namespace, "excluded": list(excluded), "lim": int(limit)},
+    )
+
+
 # A decided draft is rewritten when its row is rejected and its reason is the reserved
 # prefix and the id of the fact that replaced it, the rule of `curator.rewritten_fact`:
 # the statement binds the prefix and holds no copy of it. The reason is compared in the
