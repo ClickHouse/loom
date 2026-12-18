@@ -478,13 +478,17 @@ async def test_a_stored_value_the_blacklist_now_refuses_is_not_confirmed(monkeyp
     async def refused(**_kw: Any) -> Any:
         return NS(pattern_id="p1", scope="org")
 
-    async def insert(*_a: Any, **_kw: Any) -> int:
-        raise AssertionError("a refused value is not written again")
+    inserted: list[Any] = []
+
+    async def insert(*a: Any, **_kw: Any) -> int:
+        inserted.append(a)
+        return 0
 
     monkeypatch.setattr(blacklist_guard, "find_match", refused)
     monkeypatch.setattr(memory_repo, "insert_versions_over_heads", insert)
     await bulk_set._bulk_confirm(None, _input(entry), state)
-    assert state.confirmed_rows == []
+    # A refused value is not written again.
+    assert (inserted, state.confirmed_rows) == ([], [])
 
 
 async def test_a_busy_blacklist_matcher_leaves_the_repeat_due_and_the_batch_answers(
@@ -506,8 +510,11 @@ async def test_a_busy_blacklist_matcher_leaves_the_repeat_due_and_the_batch_answ
     async def busy(**_kw: Any) -> Any:
         raise OverloadedError("the blacklist's regex threads stayed busy")
 
-    async def insert(*_a: Any, **_kw: Any) -> int:
-        raise AssertionError("an unchecked value is not written again")
+    inserted: list[Any] = []
+
+    async def insert(*a: Any, **_kw: Any) -> int:
+        inserted.append(a)
+        return 0
 
     monkeypatch.setattr(blacklist_guard, "find_match", busy)
     monkeypatch.setattr(memory_repo, "insert_versions_over_heads", insert)
@@ -515,7 +522,8 @@ async def test_a_busy_blacklist_matcher_leaves_the_repeat_due_and_the_batch_answ
         await bulk_set._bulk_confirm(None, _input(entry), state)
         noted = degradations.current()
     assert any("recheck_unconfirmed" in note for note in noted)
-    assert state.confirmed_rows == []
+    # An unchecked value is not written again.
+    assert (inserted, state.confirmed_rows) == ([], [])
 
 
 async def test_a_restatement_that_changes_the_rows_scope_confirms_nothing(monkeypatch) -> None:

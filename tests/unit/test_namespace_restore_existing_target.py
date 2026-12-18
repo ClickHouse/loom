@@ -10,6 +10,7 @@ import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -714,12 +715,13 @@ async def test_a_restore_refusal_carries_the_hash_of_a_high_row(wire, monkeypatc
 def _rollout_restore(
     wire: Any, monkeypatch: pytest.MonkeyPatch, *, existing: bool, redacted: bool
 ) -> tuple[_CH, NamespaceRestoreInput, list[int], list[dict[str, Any]]]:
-    """An administrator's Postgres restore, one memory per batch, of an untimed memory and
-    then one with a recheck time (`redacted`: a redacted one), while a live process runs
-    a build below the recheck migration. Returns the client, the input, the batches
-    committed and the audit rows."""
+    """An administrator's restore whose memories take the Postgres path, one memory per
+    batch, of an untimed memory and then one with a recheck time (`redacted`: a redacted
+    one), while a live process runs a build below the recheck migration. Returns the
+    client, the input, the batches committed and the audit rows."""
     from server.core import instances, pg
     from server.identity.api.models import _SnapshotMemoryRow
+    from server.memory.app import snapshot_rows as memory_snapshot
     from server.memory.app import suite_holds
     from server.memory.domain import recheck
     from server.memory.store import pg_memory, pg_publish
@@ -750,7 +752,10 @@ def _rollout_restore(
         audited.append(subject)
         return ""
 
-    monkeypatch.setattr(pg, "enabled", lambda: True)
+    # The memory rows take the Postgres path; the directory row and the grant stay on the
+    # client, whose inserts the test reads, as the registry's own reads would need a
+    # Postgres.
+    monkeypatch.setattr(memory_snapshot, "pg", SimpleNamespace(enabled=lambda: True))
     monkeypatch.setattr(pg, "bump_policy", _none)
     monkeypatch.setattr(settings, "pg_restore_batch_rows", 1)
     monkeypatch.setattr(pg_publish, "_recheck_kept_everywhere", False)
