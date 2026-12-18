@@ -58,14 +58,14 @@ a requirement, a hypothesis (open), an experiment (planned or done) or a decisio
 A link suggestion joins a new memory and another memory of the prompt, new or stored, by
 one of six relations:
 
-| Relation       | Reads as   | From                                              | To                                       |
-| -------------- | ---------- | ------------------------------------------------- | ---------------------------------------- |
-| `depends_on`   | rests on   | a requirement, hypothesis, experiment or decision | a requirement, hypothesis or decision    |
-| `derived_from` | comes from | a requirement or decision                         | any memory                               |
-| `supports`     | supports   | any memory                                        | a hypothesis                             |
-| `refutes`      | refutes    | any memory                                        | a hypothesis                             |
-| `tests`        | tests      | an experiment                                     | a hypothesis                             |
-| `supersedes`   | replaces   | a new decision a person decided                   | a stored decision recorded as a decision |
+| Relation       | Reads as   | From                                              | To                                                        |
+| -------------- | ---------- | ------------------------------------------------- | --------------------------------------------------------- |
+| `depends_on`   | rests on   | a requirement, hypothesis, experiment or decision | a requirement, hypothesis or decision                     |
+| `derived_from` | comes from | a requirement or decision                         | any memory                                                |
+| `supports`     | supports   | any memory                                        | a hypothesis                                              |
+| `refutes`      | refutes    | any memory                                        | a hypothesis                                              |
+| `tests`        | tests      | an experiment                                     | a hypothesis                                              |
+| `supersedes`   | replaces   | a new decision a person decided                   | a stored decision under a decision key (`decision:<hex>`) |
 
 A memory's kind is its stored kind, else the kind the same reply suggests for it, else a
 kind suggested for it that waits for review. A planned experiment has no outcome yet, so
@@ -78,7 +78,9 @@ hypothesis gets a `refuted` note
 `supersedes` is suggested only when the new decision's text says the older one is
 replaced or no longer chosen. Its new end is a decided decision: not a proposal, and not
 one the assistant alone stated that no person attested. Its other end is a stored decision
-under a decision key, as `decision.record` writes one: the only kind an accept can retire.
+under a decision key, as `decision.record` writes one: the only decision an accept can
+retire. It is a team decision or the new decision's writer's own, since an accept retires
+it as that writer.
 
 Each link quotes the new memory's own words, which the reviewer reads, and every
 suggestion carries a reason of at most 200 characters and who said the new memory: the
@@ -112,6 +114,8 @@ you" only in that person's own session).
   decision's writer's own, whatever their source: a decision the capture extracted
   replaces one `decision.record` wrote, since the acceptor read both and chose. An older
   decision of another person or session, or a pinned or locked one, stays live, and the
+  suggestion stays pending. An accept retires only the older decision the suggestion
+  shows: while its key holds another live decision, nothing at that key retires and the
   suggestion stays pending. One call retires older decisions behind at most two new
   decisions; the other `supersedes` links answer `write_failed` and are accepted when
   sent again. An accept that failed after the older decision left stays listed, and

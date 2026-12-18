@@ -283,7 +283,7 @@ async def test_the_new_decision_ranks_as_stored_with_no_read_of_it(
         assert _skipped(result) == {_D: ("not_permitted", ds._OUTRANKED)}
 
 
-async def test_a_retirement_a_person_decided_reads_no_standing(
+async def test_a_retirement_a_person_chose_reads_no_standing(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # A person read both decisions and chose the retirement (an accepted suggestion): a row
@@ -302,11 +302,50 @@ async def test_a_retirement_a_person_decided_reads_no_standing(
     world.locked = {"locked-f"}
     extracted = {**_NEW_ROW, "source_class": "extracted"}
     result = await ds.supersede_keys(
-        _asked(_D, _E, _F), new_key=_NEW, new_row=extracted, follows=[], person_decided=True
+        _asked(_D, _E, _F),
+        new_key=_NEW,
+        new_row=extracted,
+        follows=[],
+        chosen={"trusted-d", "pinned-e", "locked-f"},
     )
     assert world.retired == ["trusted-d"] and world.kept == []
     assert result.superseded_keys == [_D] and world.closed == [([_D], "superseded")]
     assert _skipped(result) == dict.fromkeys([_E, _F], ("not_permitted", ds._PINNED_OR_LOCKED))
+
+
+@pytest.mark.parametrize("chosen", ["team-d", "other-d"])
+async def test_a_chosen_retirement_leaves_a_key_with_another_live_decision_whole(
+    world: _World, chosen: str
+) -> None:
+    # A team decision replaces the one a person was shown at _D, where another person's
+    # decision stands too. Fails when the team row retires anyway (whichever was shown)
+    # while the key answers not_permitted, its record open and no edge written.
+    world.rows = [_row("team-d", _D), _row("other-d", _D, user="u2")]
+    result = await ds.supersede_keys(
+        _asked(_D, user_id="-", session_id="-"),
+        new_key=_NEW,
+        new_row=_NEW_ROW,
+        follows=[],
+        chosen={chosen},
+    )
+    assert world.retired == [] and world.closed == []
+    assert _skipped(result) == {_D: ("not_permitted", ds._OTHERS)}
+
+
+async def test_a_chosen_retirement_retires_only_the_rows_shown(world: _World) -> None:
+    # The caller's own row at _E was not shown beside the team row chosen there: neither
+    # retires. _F holds only the row chosen, which retires and closes its record.
+    world.rows = [
+        _row("team-e", _E),
+        _row("own-e", _E, user="u1"),
+        _row("team-f", _F),
+    ]
+    result = await ds.supersede_keys(
+        _asked(_E, _F), new_key=_NEW, new_row=_NEW_ROW, follows=[], chosen={"team-e", "team-f"}
+    )
+    assert world.retired == ["team-f"] and world.closed == [([_F], "superseded")]
+    assert result.superseded_keys == [_F]
+    assert _skipped(result) == {_E: ("not_permitted", ds._UNCHOSEN)}
 
 
 async def test_a_decision_stored_as_a_proposal_supersedes_nothing(

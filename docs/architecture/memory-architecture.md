@@ -800,7 +800,7 @@ the writer's own namespace (`apply_refines(by_decision=True)`, recorded as
 read scope covers, so its decision names them. A token narrowed below the namespace
 also retires the rows of the capture's writer outside that scope, which it was not
 shown. A pin, a lock or a definition still refuses it. An accepted `supersedes`
-suggestion does not ask either (`decision_supersede.supersede_keys(person_decided=True)`,
+suggestion does not ask either (`decision_supersede.supersede_keys(chosen=...)`,
 [link suggestions](#link-suggestions)): the card showed the acceptor both decisions.
 
 - **The order** is the trust rank term's (`memory/domain/standing.py`, from
@@ -3313,15 +3313,17 @@ as `memory.link` does and the kind as a version of the row, as the acceptor. An 
 its write, once per new decision, with the new decision's writer as the caller and its row
 as the successor; the edge is written only for the decisions it retired. A call retires
 behind at most two new decisions (`SUPERSEDE_CALLS`, which the op's latency budget prices),
-and the links of any other answer `write_failed`. The older decision's standing is not
-read (`person_decided`): the new decision is most often a capture's `extracted` row, which
-stands below the `asserted` row `decision.record` wrote, and the retirement is the
-acceptor's choice after reading both, as a keep in review retires the rows it was shown
-([standing](#standing-of-a-retiring-row)). A pin, a lock, and a decision of another person
-or session still stay live, and the suggestion stays pending. An older decision already
-behind the new one still binds the suggestion: an accept that failed after the retirement
-is sent again, `supersede_keys` answers the key as superseded and closes its record, and
-the edge is written.
+and the links of any other answer `write_failed`. Only the older decisions the accepted
+suggestions show retire (`chosen`): a key that holds any other live decision retires
+nothing. Their standing is not read: the new decision is most often a capture's
+`extracted` row, which stands below the `asserted` row `decision.record` wrote, and the
+retirement is the acceptor's choice after reading both, as a keep in review retires the
+rows it was shown ([standing](#standing-of-a-retiring-row)). A pin, a lock, and a decision
+of another person or session still stay live, and the suggestion stays pending; the pass
+suggests no older decision the new decision's writer may not retire. An older decision
+already behind the new one still binds the suggestion: an accept that failed after the
+retirement is sent again, `supersede_keys` answers the key as superseded and closes its
+record, and the edge is written.
 
 The flow has three tables ([storage layout](storage-layout.md)):
 

@@ -27,9 +27,9 @@ link_suggestions: a coding capture that writes no suggestion job (`imported`,
 the prompt for its readers (`audience`), a suggestion the reply's validation leaves out
 (`shape`, `bad_ref`, `kind`, `has_kind`, `two_kinds`, `status`, `self_link`,
 `no_new_end`, `relation`, `planned_outcome`, `direction`, `not_decision_key`,
-`undecided`, `quote`, `ungrounded`, `no_reason`, `duplicate`, `row_cap`, `reply_cap`), and
-one the pass's filters leave out (`blacklisted`, `forgotten`, `rejected_before`,
-`accepted_before`, `edge_exists`).
+`not_retirable`, `undecided`, `quote`, `ungrounded`, `no_reason`, `duplicate`, `row_cap`,
+`reply_cap`), and one the pass's filters leave out (`blacklisted`, `forgotten`,
+`rejected_before`, `accepted_before`, `edge_exists`).
 """
 
 from __future__ import annotations

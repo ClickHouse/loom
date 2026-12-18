@@ -24,11 +24,11 @@ import numpy as np
 from server.core.hashing import sha256_text, sha256_value
 from server.memory.domain import prompt_fence
 from server.memory.domain.decision_extract import MIN_SPAN_CHARS, document_span
-from server.memory.domain.decision_schema import is_decision_key
+from server.memory.domain.decision_schema import is_decision_key, may_retire
 from server.memory.domain.decision_statement import collapse_ws
 from server.memory.domain.extraction_policy import with_policy
 from server.memory.domain.fact_scope import BRANCH_PREFIX, LINEAGE_PREFIX, REPO_PREFIX
-from server.memory.domain.memory_stage import said_by_of
+from server.memory.domain.memory_stage import MemoryStage, said_by_of
 from server.memory.domain.memory_types import KIND_TYPES
 from server.memory.domain.session_brief_render import one_line
 from server.memory.domain.workstream import WORK_TAG_PREFIX
@@ -354,7 +354,9 @@ class PromptRow:
     user_id: str
     session_id: str  # with user_id, who may read the row
     held: bool  # new rows only: a capture-review proposal not yet kept
-    stage: str  # decisions only: `memory_stage.row_stage`, else ""
+    # Decisions only: who decided it (`memory_stage.row_stage`); an assistant-only capture
+    # is "undecided" even when `status` reads decided. "" for any other row.
+    stage: MemoryStage
 
     @property
     def is_new(self) -> bool:
@@ -554,14 +556,16 @@ def _kind_and_status(row: PromptRow, suggested: Mapping[str, tuple[str, str]]) -
 
 def _supersedes_drop(a: PromptRow, b: PromptRow) -> str:
     """Why a `supersedes` link from `a` to `b` is left out, "" when it is kept: only a new
-    decision a person decided replaces a stored decision at a decision key, the one pair an
-    accept retires as `decision.record(supersedes=...)` does. Both ends are decisions as
-    stored: the accept reads the stored rows' kind and stage, so a kind only suggested
-    retires nothing."""
+    decision a person decided replaces a stored decision at a decision key that its writer
+    may retire, the one pair an accept retires as `decision.record(supersedes=...)` does.
+    Both ends are decisions as stored: the accept reads the stored rows' kind and stage, so
+    a kind only suggested retires nothing."""
     if not a.is_new or b.is_new or a.kind != "decision" or b.kind != "decision":
         return "direction"
     if not is_decision_key(b.key):
         return "not_decision_key"
+    if not may_retire(b.user_id, b.session_id, a.user_id, a.session_id):
+        return "not_retirable"
     return "" if a.stage == "decided" else "undecided"
 
 

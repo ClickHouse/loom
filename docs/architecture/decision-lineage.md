@@ -696,13 +696,15 @@ authority bounds what retires.
   or a lock holds as it does against every retirement across keys
   (`lock.refuses_cross_key_retirement`), and a row that outranks the new decision goes to
   review beside it, unless a person who read both accepted a suggestion that the new
-  decision replaces it (`person_decided`,
+  decision replaces it (`chosen`,
   [link suggestions](memory-architecture.md#link-suggestions)). The rows that may retire
   do even when another writer's row keeps the key live; the key is then answered
-  `not_permitted`. A new decision the namespace's review rule stored as a proposal reads
-  and retires nothing and answers every decision key it names other than its own
-  `not_permitted`: no read serves it until a person accepts it, and a decision it named
-  would otherwise stop being served with no successor served in its place.
+  `not_permitted`. An accepted suggestion retires only the rows its acceptor was shown,
+  and nothing at a key that holds any other live decision. A new decision the
+  namespace's review rule stored as a proposal reads and retires nothing and answers
+  every decision key it names other than its own `not_permitted`: no read serves it
+  until a person accepts it, and a decision it named would otherwise stop being served
+  with no successor served in its place.
 - **The record**: once no row of a key stands, its record closes `superseded`
   (`tombstone_kind_records(status="superseded")`), not deleted. That close counts
   only rows in a live status as writers; a delete's close counts a superseded row as

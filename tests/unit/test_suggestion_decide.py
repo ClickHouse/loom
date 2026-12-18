@@ -10,7 +10,7 @@ the others decided. Every decided version blanks the reason and the quote."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -148,7 +148,9 @@ class World:
     sequential: dict[str, bool] = field(default_factory=dict)
     # The decision keys a supersede leaves live, with why; any other key named retires.
     kept: dict[str, str] = field(default_factory=dict)
-    supersedes: list[tuple[Supersession, str, dict[str, Any], bool]] = field(default_factory=list)
+    supersedes: list[tuple[Supersession, str, dict[str, Any], Collection[str] | None]] = field(
+        default_factory=list
+    )
     followed: list[tuple[str, str, str]] = field(default_factory=list)
 
     def add(self, *rows: MemoryRow) -> None:
@@ -259,14 +261,14 @@ class World:
         new_key: str,
         new_row: dict[str, Any],
         follows: list[Follow],
-        person_decided: bool = False,
+        chosen: Collection[str] | None = None,
     ) -> SupersedeResult:
         """As `decision_supersede.supersede_keys` answers: the rows of each key named leave
         `superseded` behind `new_row` unless `kept` names the key, and a key whose rows
         already did answers as superseded; a new key in `fail` raises after its rows
         retired."""
         self.calls.append(("supersede_keys", [new_key, *input.supersedes]))
-        self.supersedes.append((input, new_key, new_row, person_decided))
+        self.supersedes.append((input, new_key, new_row, chosen))
         retired = [k for k in input.supersedes if k not in self.kept]
         winner = str(new_row["memory_id"])
         for mid, h in self.heads.items():
@@ -1050,7 +1052,7 @@ async def test_supersedes_accept_retires_through_supersede_keys(world: World) ->
         ("supersede_keys", [other.memory_key, its_old.memory_key]),
         ("link_edge", ["supersedes"]),
     ]
-    (asked, new_key, new_row, person_decided), _ = world.supersedes
+    (asked, new_key, new_row, chosen), _ = world.supersedes
     # As the new decision's writer, in the caller's namespace.
     assert asked == Supersession(
         org=ORG,
@@ -1065,8 +1067,9 @@ async def test_supersedes_accept_retires_through_supersede_keys(world: World) ->
         "m-1",
         new.source_class,
     )
-    # The acceptor read both decisions and chose: no row outranks that choice.
-    assert person_decided
+    # The acceptor read both decisions and chose: only the older decisions the cards showed
+    # retire, and no row outranks that choice.
+    assert chosen == {"m-2", "m-3"}
     assert world.followed == [
         ("memory.suggestion_decide", "m-1", "-"),
         ("memory.suggestion_decide", "m-1", "-"),

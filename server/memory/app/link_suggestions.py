@@ -179,10 +179,10 @@ def _bound(row: MemoryRow, sha: str) -> bool:
 
 
 def _target_bound(r: Mapping[str, Any], memory: MemoryRow, target: MemoryRow) -> bool:
-    """`_bound` for a link's target, which the older decision of a `supersedes` link also is
-    once it retired behind the new one at its revision: an accept that failed after the
-    retirement leaves it so, and the same accept sent again closes its record and writes
-    the edge."""
+    """Whether a link's target still binds its suggestion: as `_bound`, or, for
+    `supersedes`, the older decision already superseded behind this suggestion's new
+    decision at the bound revision. An accept that failed after the retirement leaves it
+    so, and the same accept sent again closes the record and writes the edge."""
     if r["relation"] == domain.SUPERSEDES and target.status == SUPERSEDED_STATUS:
         return (
             target.superseded_by == memory.memory_id and target.content_sha256 == r["target_sha256"]
@@ -756,10 +756,10 @@ async def _link(
             acc.recheck[to_key].append(r["id"])
 
 
-# New decisions one call retires older decisions behind, each in one `supersede_keys` call
-# of about 25 sequential statements, as memory.suggestion_decide's budget prices them. The
-# `supersedes` links of any other new decision answer `write_failed`, and the same ids sent
-# again take them.
+# At most this many new decisions retire older ones in one call: each costs one
+# `supersede_keys` call of about 25 sequential statements, which memory.suggestion_decide's
+# budget prices. The links of any further new decision answer `write_failed` and are taken
+# when sent again.
 SUPERSEDE_CALLS: Final = 2  # not a setting: the op's budget prices it
 
 
@@ -776,20 +776,19 @@ async def _supersede(
     new decision no longer decided, or an older one no longer a decision, answers
     `row_changed`, and the links of a new decision past the first `SUPERSEDE_CALLS`
     `write_failed`."""
-    news: dict[str, MemoryRow] = {}
-    named: defaultdict[str, list[tuple[str, Mapping[str, Any]]]] = defaultdict(list)
+    # Each new decision, with the older decisions its accepted links name and those links.
+    by_new: dict[str, tuple[MemoryRow, list[tuple[MemoryRow, Mapping[str, Any]]]]] = {}
     for r, new, old in group:
         assert old is not None  # `_code` answers not_found without it
         decided = new.memory_type == "decision" and memory_stage.row_stage(new) == "decided"
         if decided and old.memory_type == "decision":
-            news[new.memory_id] = new
-            named[new.memory_id].append((old.memory_key, r))
+            by_new.setdefault(new.memory_id, (new, []))[1].append((old, r))
         else:
             call.stale(r)
     retired: list[Mapping[str, Any]] = []
-    for n, (mid, olds) in enumerate(named.items()):
-        if n < SUPERSEDE_CALLS:
-            retired += await _retire_behind(call, news[mid], olds)
+    for i, (new, olds) in enumerate(by_new.values()):
+        if i < SUPERSEDE_CALLS:
+            retired += await _retire_behind(call, new, olds)
         else:
             for _, r in olds:
                 call.undecided(r, "write_failed")
@@ -798,14 +797,15 @@ async def _supersede(
 
 
 async def _retire_behind(
-    call: _Call, new: MemoryRow, olds: Sequence[tuple[str, Mapping[str, Any]]]
+    call: _Call, new: MemoryRow, olds: Sequence[tuple[MemoryRow, Mapping[str, Any]]]
 ) -> list[Mapping[str, Any]]:
-    """The suggestions of `olds` (each older decision's key with its suggestion) whose
-    decision retired behind the decision `new`, in one `supersede_keys` call as `new`'s
-    writer. The acceptor read both decisions and chose, so the older one's standing is not
-    read (`person_decided`). One left live answers `not_permitted` (another person's or
-    session's, pinned or locked) or `not_found` (none the caller can read), and a failed
-    call `write_failed` for every one."""
+    """The suggestions of `olds` (each older decision with its suggestion) whose decision
+    retired behind the decision `new`, in one `supersede_keys` call as `new`'s writer. The
+    acceptor read both decisions and chose (`chosen`): only the older decisions the cards
+    showed retire, whatever their standing. One left live answers `not_permitted` (another
+    person's or session's, pinned or locked, or its key holds another live decision) or
+    `not_found` (none the caller can read), and a failed call `write_failed` for every
+    one."""
     follows: list[Follow] = []
     try:
         res = await decision_supersede.supersede_keys(
@@ -815,12 +815,12 @@ async def _retire_behind(
                 agent=new.agent,
                 user_id=new.user_id,
                 session_id=new.session_id,
-                supersedes=[key for key, _ in olds],
+                supersedes=[old.memory_key for old, _ in olds],
             ),
             new_key=new.memory_key,
             new_row=new.model_dump(),
             follows=follows,
-            person_decided=True,
+            chosen={old.memory_id for old, _ in olds},
         )
     except Exception as e:  # noqa: BLE001 — the other decisions' retirements still stand
         log.warning(
@@ -843,12 +843,13 @@ async def _retire_behind(
         )
     why = {skipped.key: skipped.reason for skipped in res.skipped}
     retired: list[Mapping[str, Any]] = []
-    for key, r in olds:
-        if key in res.superseded_keys:
+    for old, r in olds:
+        if old.memory_key in res.superseded_keys:
             retired.append(r)
         else:
             # `unknown`: no live decision the caller can read, which never says one exists.
-            call.undecided(r, "not_permitted" if why.get(key) == "not_permitted" else "not_found")
+            code = "not_permitted" if why.get(old.memory_key) == "not_permitted" else "not_found"
+            call.undecided(r, code)
     return retired
 
 

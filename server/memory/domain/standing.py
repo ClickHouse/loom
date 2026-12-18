@@ -37,7 +37,7 @@ ATTESTED: Final = 1.0
 # The successor standing of a person's own decision: a writer's keep in review of the
 # rows it was shown it replaces (`conflicts.apply_refines(by_decision=True)`), or an
 # accepted suggestion that one decision replaces another
-# (`decision_supersede.supersede_keys(person_decided=True)`). No row outranks it.
+# (`decision_supersede.supersede_keys(chosen=...)`). No row outranks it.
 DECIDED: Final = math.inf
 
 DERIVED: Final = "derived"

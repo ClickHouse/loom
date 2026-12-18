@@ -4,13 +4,14 @@ decision their successor. Same-key supersession's steps
 team rows and the caller's own rows retire; another person's row, a pinned or locked one,
 or one that outranks the new row is reported and stays live, and a new decision stored as
 a proposal retires nothing. A retirement a person chose after reading both decisions (an
-accepted `supersedes` suggestion) reads no standing: no row outranks that choice. The same
-call sent again answers a key whose rows already left behind its decision as superseded,
-so a call that failed after rows retired closes their records when it is sent again."""
+accepted `supersedes` suggestion) retires only the rows they read, and reads no standing:
+no row outranks that choice. The same call sent again answers a key whose rows already
+left behind its decision as superseded, so a call that failed after rows retired closes
+their records when it is sent again."""
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -21,7 +22,6 @@ from server.core.errors import (
     BackendUnavailableError,
     IdentityIncompleteError,
 )
-from server.core.naming import named
 from server.identity.app.request_scope import request_scope
 from server.memory.api.models_decision import SupersedeSkipped
 from server.memory.app import key_supersession
@@ -36,7 +36,7 @@ from server.memory.app.auto_resolution import (
     settle_retirements,
 )
 from server.memory.domain import lock, standing
-from server.memory.domain.decision_schema import SCHEMA_NAME, is_decision_key
+from server.memory.domain.decision_schema import SCHEMA_NAME, is_decision_key, may_retire
 from server.memory.domain.temporal_sql import LIVE_STATUSES, PROPOSED_STATUS
 from server.memory.store import MemoryRow, next_version, tombstone_kind_records
 
@@ -54,6 +54,7 @@ _AWAITS_REVIEW = (
 )
 _UNKNOWN = "no live decision you can read at this key in {namespace}"
 _SAME = "this is the key this call records"
+_UNCHOSEN = "another live decision at this key was not chosen; a key retires whole or not at all"
 
 
 @dataclass(frozen=True)
@@ -90,13 +91,6 @@ class _Tracker(RetirementTracker):
         return refused
 
 
-def _may_retire(row: Mapping[str, Any], user_id: str, session_id: str) -> bool:
-    """A team row, or one of the caller's own: its user, in no session or the caller's."""
-    user, session = named(str(row["user_id"])), named(str(row["session_id"]))
-    team = user is None and session is None
-    return team or (user == named(user_id) and session in (None, named(session_id)))
-
-
 def named_keys(supersedes: Iterable[str], new_key: str) -> list[str]:
     """The decision keys of `supersedes` other than `new_key`, stripped, each once, in
     order: the keys a call reads and may retire."""
@@ -110,7 +104,7 @@ async def supersede_keys(
     new_key: str,
     new_row: Mapping[str, Any],
     follows: list[Follow],
-    person_decided: bool = False,
+    chosen: Collection[str] | None = None,
 ) -> SupersedeResult:
     """Retire the live decision rows of `input.supersedes` the caller may retire behind
     `new_row`, the row of the decision `new_key` this call wrote (as stored, so it ranks
@@ -121,10 +115,16 @@ async def supersede_keys(
     BackendUnavailableError before any record closes. A key outside the caller's read
     scope answers as one that holds no live decision. A new row the namespace's review
     rule stored as a proposal retires nothing: each decision key named other than its own
-    answers `not_permitted`. `person_decided`: a person read both decisions and chose the
-    retirement, so no row outranks `new_row` (`standing.DECIDED`, as
-    `conflicts.apply_refines(by_decision=True)`); a pin, a lock or another person's row
-    still stays live."""
+    answers `not_permitted`. `chosen`: the memory ids of the older decisions a person read
+    beside the new one and chose to retire (an accepted suggestion). Only they retire, and
+    a key that holds any other live decision retires nothing and answers `not_permitted`;
+    no row outranks that choice (`standing.DECIDED`, as
+    `conflicts.apply_refines(by_decision=True)`), while a pin, a lock or another person's
+    row still stays live."""
+
+    def retirable(r: Mapping[str, Any]) -> bool:
+        return may_retire(str(r["user_id"]), str(r["session_id"]), input.user_id, input.session_id)
+
     new_memory_id = str(new_row["memory_id"])
     keys = list(dict.fromkeys(k.strip() for k in input.supersedes))
     wanted = named_keys(keys, new_key)
@@ -135,17 +135,26 @@ async def supersede_keys(
     rows = [] if proposal else await _decision_rows(input, wanted, new_memory_id)
     done = {r["memory_key"] for r in rows if r["status"] == "superseded"}
     live = [r for r in rows if r["status"] != "superseded"]
+    # A person chose only the rows they read: a key holding any other live row retires
+    # none of them rather than leaving the key half retired.
+    unchosen = (
+        set()
+        if chosen is None
+        else {r["memory_key"] for r in live if str(r["memory_id"]) not in chosen}
+    )
     planned = [
         {**key_supersession.victim(r, new_memory_id), "superseded_by_key": new_key}
         for r in live
-        if _may_retire(r, input.user_id, input.session_id) and not r.get("pinned")
+        if r["memory_key"] not in unchosen and retirable(r) and not r.get("pinned")
     ]
-    retired, held, outranked = await _retire(input, planned, new_row, follows, person_decided)
+    retired, held, outranked = await _retire(
+        input, planned, new_row, follows, person_decided=chosen is not None
+    )
     superseded: list[str] = []
     skipped: list[SupersedeSkipped] = []
     for key in keys:
         at = [r for r in live if r["memory_key"] == key]
-        mine = [r for r in at if _may_retire(r, input.user_id, input.session_id)]
+        mine = [r for r in at if retirable(r)]
         ids = {str(r["memory_id"]) for r in mine}
         if key == new_key:
             skipped.append(SupersedeSkipped(key=key, reason="same_key", message=_SAME))
@@ -157,6 +166,8 @@ async def supersede_keys(
             skipped.append(_not_permitted(key, _OUTRANKED))
         elif len(mine) < len(at):
             skipped.append(_not_permitted(key, _OTHERS))
+        elif key in unchosen:
+            skipped.append(_not_permitted(key, _UNCHOSEN))
         elif ids & retired or key in done:
             superseded.append(key)
         else:  # nothing live, or every row retired since the read
