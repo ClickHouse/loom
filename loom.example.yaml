@@ -3677,7 +3677,8 @@ settings:
   # --- document extraction ---
 
   # Seconds one call to an extractor may take as a whole: reading its capabilities, or
-  # sending the original and reading its artifact. [restart]
+  # sending the original and reading its artifact. A call given a deadline of its own (a
+  # transcription's, from the media's length bound) takes that instead. [restart]
   # document_extractor_timeout_s: 180.0
 
   # Bytes of an extractor's response the server reads; a larger artifact is refused.

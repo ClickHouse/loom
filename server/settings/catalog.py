@@ -3071,7 +3071,8 @@ class KnowledgeSettings(BaseModel):
     # it elsewhere, an http(s) base URL. Empty and unrouted: the format is not extracted.
     document_extractor_url: str = ""
     # JSON {format or media type: http(s) base URL}: per-format extractor services, over
-    # LOOM_DOCUMENT_EXTRACTOR_URL; docs/reference/extractor-contract.md has the routing.
+    # LOOM_DOCUMENT_EXTRACTOR_URL, which `audio` and `video` (a transcriber's formats)
+    # never fall back to; docs/reference/extractor-contract.md has the routing.
     document_extractors_json: Annotated[str, JsonObject] = "{}"
     # The bearer token the server sends an extractor service, which checks it, unless
     # LOOM_DOCUMENT_EXTRACTOR_TOKENS_JSON holds one for that service's URL.
@@ -3080,7 +3081,8 @@ class KnowledgeSettings(BaseModel):
     # another's. Each URL must be one an extractor URL setting names.
     document_extractor_tokens_json: Annotated[str, JsonObject] = "{}"
     # Seconds one call to an extractor may take as a whole: reading its capabilities, or
-    # sending the original and reading its artifact.
+    # sending the original and reading its artifact. A call given a deadline of its own
+    # (a transcription's, from the media's length bound) takes that instead.
     document_extractor_timeout_s: float = Field(default=180.0, gt=0)
     # Bytes of an extractor's response the server reads; a larger artifact is refused.
     document_extractor_max_artifact_bytes: int = Field(default=64 * 1024 * 1024, ge=1024)
@@ -3353,8 +3355,8 @@ class KnowledgeSettings(BaseModel):
             routed = route_key(key)
             if not routed:  # a typo would leave the format on the default URL
                 raise ValueError(
-                    f"LOOM_DOCUMENT_EXTRACTORS_JSON {key[:64]!r} is neither a document format "
-                    "nor a media type that names one"
+                    f"LOOM_DOCUMENT_EXTRACTORS_JSON {key[:64]!r} is neither a document format, "
+                    "a media format nor a media type that names one"
                 )
             if routed in seen:  # two spellings of one media type: one would be dropped
                 raise ValueError(

@@ -1148,10 +1148,10 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
 | `LOOM_DOCUMENT_EXTRACTOR_URL` | `str` | *(unset)* |  | The extractor service a format goes to unless LOOM_DOCUMENT_EXTRACTORS_JSON routes it elsewhere, an http(s) base URL. Empty and unrouted: the format is not extracted. |
-| `LOOM_DOCUMENT_EXTRACTORS_JSON` | `str` | *(unset)* |  | JSON {format or media type: http(s) base URL}: per-format extractor services, over LOOM_DOCUMENT_EXTRACTOR_URL; docs/reference/extractor-contract.md has the routing. |
+| `LOOM_DOCUMENT_EXTRACTORS_JSON` | `str` | *(unset)* |  | JSON {format or media type: http(s) base URL}: per-format extractor services, over LOOM_DOCUMENT_EXTRACTOR_URL, which `audio` and `video` (a transcriber's formats) never fall back to; docs/reference/extractor-contract.md has the routing. |
 | `LOOM_DOCUMENT_EXTRACTOR_TOKEN` | `str` | *(unset)* |  | The bearer token the server sends an extractor service, which checks it, unless LOOM_DOCUMENT_EXTRACTOR_TOKENS_JSON holds one for that service's URL. |
 | `LOOM_DOCUMENT_EXTRACTOR_TOKENS_JSON` | `str` | *(unset)* |  | JSON {base URL: bearer token}: each extractor service's own token, so none holds another's. Each URL must be one an extractor URL setting names. |
-| `LOOM_DOCUMENT_EXTRACTOR_TIMEOUT_S` | `float` | `180.0` |  | Seconds one call to an extractor may take as a whole: reading its capabilities, or sending the original and reading its artifact. |
+| `LOOM_DOCUMENT_EXTRACTOR_TIMEOUT_S` | `float` | `180.0` |  | Seconds one call to an extractor may take as a whole: reading its capabilities, or sending the original and reading its artifact. A call given a deadline of its own (a transcription's, from the media's length bound) takes that instead. |
 | `LOOM_DOCUMENT_EXTRACTOR_MAX_ARTIFACT_BYTES` | `int` | `67108864` |  | Bytes of an extractor's response the server reads; a larger artifact is refused. |
 
 ### Document sources

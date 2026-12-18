@@ -550,8 +550,16 @@ characters. A block it cut is marked (`attrs.keys_truncated`, `attrs.section_tru
 The reference extractor started with `LOOM_EXTRACTOR_STT=on` (the image target `stt`) transcribes speech instead of
 parsing documents: it declares the formats `audio` and `video` alone, each with a `media` block of what its
 transcripts hold, and answers with an artifact of no blocks whose `transcript` is in the transcript upload form
-([the contract](../reference/extractor-contract.md#the-transcriber)). The Loom server routes neither format, so it reads
-no format from a transcriber's capabilities. The document mode never loads the decoder or a model runtime.
+([the contract](../reference/extractor-contract.md#the-transcriber)). The document mode never loads the decoder or a model
+runtime.
+
+**The server's side.** The extraction client sends audio and video only to a route that names them, never to
+`LOOM_DOCUMENT_EXTRACTOR_URL`, streams the media with its size under a deadline of the call's own, and checks the
+transcript before anything reads it: the upload parser's form and bounds, speaker labels that name no one, no field that
+names a person, a title, a start or a link, and losses it counts again itself
+([what the server checks](../reference/extractor-contract.md#what-the-server-checks)). Nothing in the server calls a
+transcriber: an uploaded audio file is read by its name as any other file, and the reference extractor refuses it as
+`unsupported_format`.
 
 **A job.** The service spools the body into a directory of its own under `LOOM_EXTRACTOR_STT_WORK_DIR` (mode 0700, the
 file 0600, refused as `too_large` past `LOOM_EXTRACTOR_STT_MAX_BYTES`), then runs three children, each in its own
@@ -1059,7 +1067,8 @@ runs alone (`LOOM_EXTRACTOR_CONCURRENCY` 1, the default) ([deployment](../operat
 | The artifact               | `server/knowledge/domain/extract/artifact.py` (`Artifact`, `Block`, `Locator`, `Coverage`)      |
 | Checks on a response       | `server/knowledge/domain/extract/validate.py` (`parse_artifact`)                                |
 | Format routing             | `server/core/document_formats.py` (`format_of`)                                                 |
-| Calls to extractors        | `server/knowledge/app/extractors.py` (`extract`, `available_formats`)                           |
+| Calls to extractors        | `server/knowledge/app/extractors.py` (`extract`, `available_formats`, `media_route`)            |
+| Transcript checks          | `server/knowledge/domain/media.py` (`checked_transcript`, `request_options`)                    |
 | Structural chunks          | `server/knowledge/domain/extract/structural.py` (`chunk_artifact`)                              |
 | Dataset schemas and typing | `server/knowledge/domain/datasets.py` (`infer`, `typed_rows`)                                   |
 | Dataset publish, approval  | `server/knowledge/app/datasets.py`, rows in `server/knowledge/store/datasets.py`                |

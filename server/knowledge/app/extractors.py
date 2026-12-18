@@ -3,7 +3,9 @@ server parses no original itself: each format goes to the service
 LOOM_DOCUMENT_EXTRACTORS_JSON routes it to, else LOOM_DOCUMENT_EXTRACTOR_URL,
 and is extracted only if that service's capabilities declare it. There is no
 in-process fallback: a format with no service that declares it raises
-ExtractorUnavailable.
+ExtractorUnavailable. Audio and video go only to a route of their own, a
+transcriber whose capabilities declare what its transcripts hold (`media_route`),
+and are streamed to it with their size.
 
 What a service returns is untrusted: a call is bounded in time as a whole,
 its response in size while it is read, and `parse_artifact` checks the
@@ -22,14 +24,19 @@ import json
 import logging
 import re
 import time
-from collections.abc import Mapping
-from dataclasses import dataclass
+from collections.abc import AsyncIterable, AsyncIterator, Mapping
+from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
 import httpx
 
 from server.core.ch import set_query_tag
-from server.core.document_formats import format_of_media_type, media_type_of
+from server.core.document_formats import (
+    MEDIA_FORMATS,
+    format_of_media_type,
+    media_format_of,
+    media_type_of,
+)
 from server.knowledge.domain import hidden_text
 from server.knowledge.domain.extract import (
     KNOWN_FORMATS,
@@ -40,6 +47,7 @@ from server.knowledge.domain.extract import (
     parse_artifact,
     refuse_past_source,
 )
+from server.knowledge.domain.media import MediaCapabilities, media_capabilities_of
 from server.observability import degradations
 from server.settings import settings
 
@@ -57,6 +65,10 @@ _UNAVAILABLE_CODES = frozenset({"format_unavailable"})
 # The 4xx answers that say nothing about the source: a refused credential (also a
 # proxy's), a request timed out on the way, too many requests.
 _UNAVAILABLE_4XX = frozenset({401, 403, 407, 408, 429})
+# The wait a 429 asks for in Retry-After, in whole seconds, clamped to these bounds; the
+# default when it names none (or an HTTP date, which is not read).
+_BUSY_WAIT_S = 30.0  # not a setting: a transcriber's own hint
+_BUSY_MIN_S, _BUSY_MAX_S = 1, 300  # not a setting: bounds on a service's hint
 
 
 class ExtractorUnavailable(Exception):
@@ -64,6 +76,19 @@ class ExtractorUnavailable(Exception):
     none declares it, or the service is unreachable, slow past the timeout,
     refuses the server's token, answers out of contract or fails. Retrying
     later may succeed."""
+
+
+class ExtractorBusy(ExtractorUnavailable):
+    """The service answered 429: every slot it has is taken (a transcriber runs one long
+    job a slot). `retry_after_s` is the wait it asked for."""
+
+    def __init__(self, message: str, retry_after_s: float) -> None:
+        super().__init__(message)
+        self.retry_after_s = retry_after_s
+
+
+class SourceSizeMismatch(Exception):
+    """A streamed source gave more or fewer bytes than the size it was sent with."""
 
 
 class FormatUnavailable(ExtractorUnavailable):
@@ -77,8 +102,9 @@ class FormatUnavailable(ExtractorUnavailable):
 class ExtractionFailed(Exception):
     """This source cannot be extracted. `code` is the contract's (e.g.
     `format_mismatch`, `encoding`, `corrupt`, `too_large`, `timeout`,
-    `resource_limit`, `unsupported_format`, `invalid_option`), or
-    `invalid_artifact` for a response that breaks the contract."""
+    `resource_limit`, `unsupported_format`, `invalid_option`; a transcriber's
+    `too_long`, `no_speech`), or `invalid_artifact` for a response that breaks
+    the contract."""
 
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
@@ -93,18 +119,28 @@ class Capabilities:
     # `hidden_text: true`: its DOCX, HTML and PDF artifacts say in
     # `attrs.hidden_checked` whether they checked the whole file for hidden text.
     hidden_text: bool = False
+    # What each audio or video format it declares delivers; such a format is in `formats`.
+    media: Mapping[str, MediaCapabilities] = field(default_factory=dict)
 
 
 _declared: dict[str, tuple[float, Capabilities]] = {}
 
 
+def _format_named_by(media_type: str) -> str:
+    """The format a media type names, a document's, `audio` or `video`; '' for none."""
+    return format_of_media_type(media_type) or media_format_of("", media_type)
+
+
 def endpoint_for(fmt: str, media_type: str = "") -> str:
     """The base URL of the service `fmt` goes to, or '' when none is set. A
-    media type's route applies only to a source of that media type's format."""
+    media type's route applies only to a source of that media type's format.
+    Audio and video take only a route of their own, never
+    LOOM_DOCUMENT_EXTRACTOR_URL: a document extractor transcribes nothing."""
     routes = settings.document_extractor_routes()
     media = media_type_of(media_type)
-    by_media = routes.get(media) if format_of_media_type(media) == fmt else None
-    return (routes.get(fmt) or by_media or settings.document_extractor_url).rstrip("/")
+    by_media = routes.get(media) if _format_named_by(media) == fmt else None
+    default = "" if fmt in MEDIA_FORMATS else settings.document_extractor_url
+    return (routes.get(fmt) or by_media or default).rstrip("/")
 
 
 def _token(url: str) -> str:
@@ -115,10 +151,12 @@ def _token(url: str) -> str:
 transport: httpx.AsyncBaseTransport | None = None
 
 
-def _client(url: str) -> httpx.AsyncClient:
+def _client(url: str, timeout_s: float) -> httpx.AsyncClient:
+    """A client for the service at `url`. `timeout_s` bounds each read too: a
+    transcriber sends nothing until its whole job is done."""
     token = _token(url)
     return httpx.AsyncClient(
-        timeout=settings.document_extractor_timeout_s,
+        timeout=timeout_s,
         # Uncompressed: the size bounds count the bytes the server holds.
         headers={"Accept-Encoding": "identity"}
         | ({"Authorization": f"Bearer {token}"} if token else {}),
@@ -162,13 +200,20 @@ def _capabilities(data: bytes) -> Capabilities:
         raise ValueError("max_bytes is not a positive integer")
     extractor = d.get("extractor")
     name = extractor.get("name") if isinstance(extractor, dict) else None
+    entries = [f for f in formats if isinstance(f, dict)]
+    documents = [f["format"] for f in entries if f.get("format") in KNOWN_FORMATS]
+    # A media format is declared only with every capability a call needs read.
+    media = {
+        f["format"]: caps
+        for f in entries
+        if f.get("format") in MEDIA_FORMATS and (caps := media_capabilities_of(f)) is not None
+    }
     return Capabilities(
         name=name[:100] if isinstance(name, str) else "",
-        formats=frozenset(
-            f["format"] for f in formats if isinstance(f, dict) and f.get("format") in KNOWN_FORMATS
-        ),
+        formats=frozenset([*documents, *media]),
         max_bytes=max_bytes,
         hidden_text=d.get("hidden_text") is True,
+        media=media,
     )
 
 
@@ -180,7 +225,7 @@ async def capabilities(url: str) -> Capabilities:
     try:
         async with (
             asyncio.timeout(settings.document_extractor_timeout_s),
-            _client(url) as client,
+            _client(url, settings.document_extractor_timeout_s) as client,
             client.stream("GET", f"{url}/v1/capabilities") as r,
         ):
             _uncompressed(r)
@@ -203,12 +248,12 @@ async def capabilities(url: str) -> Capabilities:
 
 def _endpoints(fmt: str) -> list[str]:
     """Every service a source of `fmt` can go to: its format's own route alone
-    when it has one, else the default URL and the route of each media type
-    that names `fmt`."""
+    when it has one, else the default URL (never for audio or video) and the
+    route of each media type that names `fmt`."""
     routes = settings.document_extractor_routes()
     if fmt in routes:  # a format's own route hides its media types', as in endpoint_for
         return [routes[fmt].rstrip("/")]
-    by_media = [url for key, url in routes.items() if format_of_media_type(key) == fmt]
+    by_media = [url for key, url in routes.items() if _format_named_by(key) == fmt]
     return list(dict.fromkeys(u.rstrip("/") for u in [endpoint_for(fmt), *by_media] if u))
 
 
@@ -379,6 +424,40 @@ async def capabilities_refresh_loop() -> None:
         await asyncio.sleep(_CAPABILITIES_TTL_S)
 
 
+async def media_route(fmt: str, media_type: str = "") -> MediaCapabilities | None:
+    """What the route an audio or video source of `fmt` (and `media_type`, routed as
+    `extract` routes it) goes to declares for the format; None when no route is set
+    or it does not declare the format. ExtractorUnavailable when its capabilities
+    could not be read."""
+    url = endpoint_for(fmt, media_type)
+    if not url:
+        return None
+    return (await capabilities(url)).media.get(fmt)
+
+
+def _retry_after(header: str | None) -> float:
+    """The seconds a 429's Retry-After asks for (`_BUSY_WAIT_S` and its bounds)."""
+    text = (header or "").strip()
+    if not (text.isascii() and text.isdigit()):
+        return _BUSY_WAIT_S
+    # A longer run of digits is past the bound: it is not converted.
+    seconds = int(text) if len(text) <= 9 else _BUSY_MAX_S
+    return float(min(max(seconds, _BUSY_MIN_S), _BUSY_MAX_S))
+
+
+async def _sized(chunks: AsyncIterable[bytes], size: int) -> AsyncIterator[bytes]:
+    """`chunks` as they are sent; SourceSizeMismatch once they pass `size` bytes, or end
+    short of it, so the service never reads a body its Content-Length misstated."""
+    sent = 0
+    async for chunk in chunks:
+        sent += len(chunk)
+        if sent > size:
+            raise SourceSizeMismatch(f"the source gave more than its {size} bytes")
+        yield chunk
+    if sent != size:
+        raise SourceSizeMismatch(f"the source gave {sent} of its {size} bytes")
+
+
 def _refusal(status: int, data: bytes) -> ExtractionFailed | ExtractorUnavailable:
     try:
         err = json.loads(data)["error"]
@@ -396,44 +475,67 @@ def _refusal(status: int, data: bytes) -> ExtractionFailed | ExtractorUnavailabl
 
 
 async def extract(
-    data: bytes,
+    data: bytes | AsyncIterable[bytes],
     *,
+    size: int | None = None,
     name: str,
     media_type: str = "",
     declared_format: str = "",
     options: Mapping[str, str] | None = None,
+    timeout_s: float | None = None,
 ) -> Artifact:
     """The artifact of one original, extracted by the service its format goes
-    to and checked. ExtractionFailed: the source cannot be extracted (refused by
-    name here or by the service, or answered with an artifact out of contract).
-    ExtractorUnavailable: no service could take it now."""
-    try:
-        fmt = format_of(name, media_type, declared_format)
-    except ValueError as e:
-        raise ExtractionFailed("unsupported_format", str(e)) from e
+    to and checked. `data` is the original's bytes, or a stream of them sent as
+    it is read with its `size` as the Content-Length (SourceSizeMismatch when it
+    gives more or fewer). An audio or video source is read as such only when
+    `declared_format` names it. `timeout_s` bounds the call in place of
+    LOOM_DOCUMENT_EXTRACTOR_TIMEOUT_S. ExtractionFailed: the source cannot be
+    extracted (refused by name here or by the service, or answered with an
+    artifact out of contract). ExtractorUnavailable: no service could take it
+    now; ExtractorBusy when it answered 429."""
+    if isinstance(data, bytes):
+        if size is not None and size != len(data):
+            raise ValueError(f"size {size} is not the {len(data)} bytes given")
+        size = len(data)
+    elif size is None:
+        raise ValueError("a stream is sent with its size")
+    if declared_format in MEDIA_FORMATS:
+        fmt = declared_format
+    else:
+        try:
+            fmt = format_of(name, media_type, declared_format)
+        except ValueError as e:
+            raise ExtractionFailed("unsupported_format", str(e)) from e
     url = endpoint_for(fmt, media_type)
     if not url:
         raise FormatUnavailable(f"no extractor is configured for {fmt}")
     caps = await capabilities(url)
     if fmt not in caps.formats:
         raise FormatUnavailable(f"the extractor for {fmt} does not declare it")
-    if len(data) > caps.max_bytes:
+    if size > caps.max_bytes:
         raise ExtractionFailed("too_large", f"the source is over the extractor's {caps.max_bytes}")
     params = {**(options or {}), "format": fmt, "name": name}
     cap = settings.document_extractor_max_artifact_bytes
+    timeout = timeout_s or settings.document_extractor_timeout_s
     try:
         async with (
-            asyncio.timeout(settings.document_extractor_timeout_s),
-            _client(url) as client,
+            asyncio.timeout(timeout),
+            _client(url, timeout) as client,
             client.stream(
                 "POST",
                 f"{url}/v1/extract",
                 params=params,
-                content=data,
-                headers={"Content-Type": "application/octet-stream"},
+                content=data if isinstance(data, bytes) else _sized(data, size),
+                headers={
+                    "Content-Type": "application/octet-stream",
+                    "Content-Length": str(size),
+                },
             ) as r,
         ):
             _uncompressed(r)
+            if r.status_code == 429:  # before the unavailable 4xx: the wait is the answer
+                wait = _retry_after(r.headers.get("retry-after"))
+                raise ExtractorBusy(f"the extractor is busy; it asks for {wait:g} s", wait)
             # The status first: only an artifact is read up to the artifact bound, and a
             # proxy's long error page is not mistaken for one.
             if 400 <= r.status_code < 500 and r.status_code not in _UNAVAILABLE_4XX:
@@ -453,7 +555,7 @@ async def extract(
         raise ExtractionFailed("resource_limit", str(e)) from e
     try:
         # Off the event loop: decoding and checking up to the artifact bound takes a while.
-        return await asyncio.to_thread(_checked, body, fmt, cap, len(data))
+        return await asyncio.to_thread(_checked, body, fmt, cap, size)
     except InvalidArtifact as e:
         raise ExtractionFailed("invalid_artifact", str(e)) from e
 

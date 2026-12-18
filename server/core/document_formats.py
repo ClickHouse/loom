@@ -1,10 +1,11 @@
 """Document formats and the format a source is read as, from what the caller says
 about it: a declared format, else the file name's extension, else its media type,
 else `text`. A file of a server format (a transcript upload) is converted by the
-server; every other format is sent to an extractor service. The settings check
-extractor routes against these names, so they live in `core`. The server reads no
-byte of the original to decide; the extractor checks the content and refuses a name
-that claims another format (`format_mismatch`).
+server; every other format is sent to an extractor service. Audio and video are
+named apart (`media_format_of`): they go to a transcriber, and `format_of` never
+reads them. The settings check extractor routes against these names, so they live
+in `core`. The server reads no byte of the original to decide; the extractor checks
+the content and refuses a name that claims another format (`format_mismatch`).
 
 Pure and I/O-free.
 """
@@ -57,6 +58,36 @@ _SERVER_MEDIA_TYPES = {"text/vtt": "transcript"}
 # A transcript in Loom's JSON form: a name whose last extension alone says only `json`.
 TRANSCRIPT_JSON_SUFFIX = ".transcript.json"
 
+# Audio and video: sent only to a transcriber, by a route of their own.
+MEDIA_FORMATS = ("audio", "video")
+_MEDIA_EXTENSIONS = {
+    "mp3": "audio",
+    "m4a": "audio",
+    "aac": "audio",
+    "oga": "audio",
+    "ogg": "audio",
+    "opus": "audio",
+    "wav": "audio",
+    "flac": "audio",
+    "weba": "audio",
+    "mp4": "video",
+    "m4v": "video",
+    "mov": "video",
+    "webm": "video",
+}
+_MEDIA_MEDIA_TYPES = {
+    "audio/mpeg": "audio",
+    "audio/mp4": "audio",
+    "audio/x-m4a": "audio",
+    "audio/ogg": "audio",
+    "audio/wav": "audio",
+    "audio/webm": "audio",
+    "audio/flac": "audio",
+    "video/mp4": "video",
+    "video/webm": "video",
+    "video/quicktime": "video",
+}
+
 # Legacy binary Office formats: not supported, refused by name before any call.
 _LEGACY = {"doc", "xls", "ppt"}
 
@@ -79,8 +110,10 @@ _MEDIA_TYPES = {
 
 def names_of(fmt: str) -> tuple[list[str], list[str]]:
     """The file extensions and media types that name `fmt`, sorted."""
-    exts = sorted(e for e, f in (_EXTENSIONS | _SERVER_EXTENSIONS).items() if f == fmt)
-    media = sorted(m for m, f in (_MEDIA_TYPES | _SERVER_MEDIA_TYPES).items() if f == fmt)
+    extensions = _EXTENSIONS | _SERVER_EXTENSIONS | _MEDIA_EXTENSIONS
+    media_types = _MEDIA_TYPES | _SERVER_MEDIA_TYPES | _MEDIA_MEDIA_TYPES
+    exts = sorted(e for e, f in extensions.items() if f == fmt)
+    media = sorted(m for m, f in media_types.items() if f == fmt)
     return exts, media
 
 
@@ -96,18 +129,25 @@ def media_type_of(media_type: str) -> str:
 
 
 def route_key(key: str) -> str:
-    """An extractor route's key as routing matches it: a format name as given,
-    a media type without its parameters and lowercased; '' when it is neither
-    a known format nor a media type that names one."""
-    if key in KNOWN_FORMATS:
+    """An extractor route's key as routing matches it: a format name (a document's,
+    `audio` or `video`) as given, a media type without its parameters and lowercased;
+    '' when it is neither such a format nor a media type that names one."""
+    if key in KNOWN_FORMATS or key in MEDIA_FORMATS:
         return key
     media = media_type_of(key)
-    return media if media in _MEDIA_TYPES else ""
+    return media if media in _MEDIA_TYPES or media in _MEDIA_MEDIA_TYPES else ""
 
 
 def format_of_media_type(media_type: str) -> str:
     """The format a media type names, or '' for one that names none."""
     return _MEDIA_TYPES.get(media_type_of(media_type), "")
+
+
+def media_format_of(name: str, media_type: str = "") -> str:
+    """`audio` or `video` when `name`'s extension, else its media type, names one;
+    '' when neither does."""
+    ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+    return _MEDIA_EXTENSIONS.get(ext) or _MEDIA_MEDIA_TYPES.get(media_type_of(media_type), "")
 
 
 def format_of(name: str, media_type: str = "", declared: str = "") -> str:

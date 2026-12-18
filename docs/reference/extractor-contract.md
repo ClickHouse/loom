@@ -7,14 +7,14 @@ the server reads a response, is in [document extraction](../architecture/documen
 
 ## Configuring the server
 
-| Setting                                      | Meaning                                                                                                                                                                                                                                           |
-| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `LOOM_DOCUMENT_EXTRACTOR_URL`                | the base URL a format goes to when no route names it                                                                                                                                                                                              |
-| `LOOM_DOCUMENT_EXTRACTORS_JSON`              | `{format or media type: base URL}`; a format's key wins over its media type's (which applies to that media type's format only), either over the URL above; a key that names no format, or a second spelling of one media type, is refused at load |
-| `LOOM_DOCUMENT_EXTRACTOR_TOKEN`              | the bearer token sent to a service with none of its own below                                                                                                                                                                                     |
-| `LOOM_DOCUMENT_EXTRACTOR_TOKENS_JSON`        | `{base URL: token}`: a service's own token, so no service holds the token another accepts; each URL must be one the two settings above name                                                                                                       |
-| `LOOM_DOCUMENT_EXTRACTOR_TIMEOUT_S`          | seconds one call may take as a whole: reading the capabilities, or sending the original and reading the response                                                                                                                                  |
-| `LOOM_DOCUMENT_EXTRACTOR_MAX_ARTIFACT_BYTES` | the largest response the server reads; a longer one is refused as `resource_limit`                                                                                                                                                                |
+| Setting                                      | Meaning                                                                                                                                                                                                                                                                                         |
+| -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LOOM_DOCUMENT_EXTRACTOR_URL`                | the base URL a format goes to when no route names it                                                                                                                                                                                                                                            |
+| `LOOM_DOCUMENT_EXTRACTORS_JSON`              | `{format or media type: base URL}`; a format's key wins over its media type's (which applies to that media type's format only), either over the URL above, which `audio` and `video` never fall back to; a key that names no format, or a second spelling of one media type, is refused at load |
+| `LOOM_DOCUMENT_EXTRACTOR_TOKEN`              | the bearer token sent to a service with none of its own below                                                                                                                                                                                                                                   |
+| `LOOM_DOCUMENT_EXTRACTOR_TOKENS_JSON`        | `{base URL: token}`: a service's own token, so no service holds the token another accepts; each URL must be one the two settings above name                                                                                                                                                     |
+| `LOOM_DOCUMENT_EXTRACTOR_TIMEOUT_S`          | seconds one call may take as a whole: reading the capabilities, or sending the original and reading the response; a transcription call takes its own deadline instead                                                                                                                           |
+| `LOOM_DOCUMENT_EXTRACTOR_MAX_ARTIFACT_BYTES` | the largest response the server reads; a longer one is refused as `resource_limit`                                                                                                                                                                                                              |
 
 The format names are `markdown`, `html`, `text`, `sql`, `toml`, `pdf`, `docx`, `pptx`, `xlsx`, `csv` and `parquet`. For
 example, to send PDFs to an operator's own service and everything else to the reference extractor:
@@ -22,6 +22,14 @@ example, to send PDFs to an operator's own service and everything else to the re
 ```bash
 LOOM_DOCUMENT_EXTRACTOR_URL=http://extractor:8790
 LOOM_DOCUMENT_EXTRACTORS_JSON='{"pdf": "http://pdf-extractor:8080"}'
+```
+
+Audio and video go only to a [transcriber](#the-transcriber) named by a route of their own: the keys `audio` and
+`video`, or a media type that names one (`audio/mpeg`, `audio/mp4`, `audio/x-m4a`, `audio/ogg`, `audio/wav`,
+`audio/webm`, `audio/flac`, `video/mp4`, `video/webm`, `video/quicktime`). With no such route, nothing is transcribed:
+
+```bash
+LOOM_DOCUMENT_EXTRACTORS_JSON='{"audio": "http://transcriber:8790", "video": "http://transcriber:8790"}'
 ```
 
 ## Endpoints
@@ -211,8 +219,7 @@ decides is in [document extraction](../architecture/document-extraction.md#hidde
 
 The reference extractor started with `LOOM_EXTRACTOR_STT=on` (the image target `stt`) is a transcriber: it serves the
 same endpoints for the formats `audio` and `video` alone, and turns speech into a transcript with speakers and word
-times. The Loom server routes only the formats listed under [configuring the server](#configuring-the-server), so it
-reads no format from a transcriber's capabilities. How the transcriber runs a job is in
+times. How the transcriber runs a job is in
 [document extraction](../architecture/document-extraction.md#the-transcriber).
 
 Each format in its capabilities carries a `media` block of what its transcripts hold:
@@ -277,3 +284,24 @@ and `extracted` are both the decoded length rounded up. `coverage.lost` names wh
 | `422` `resource_limit`     | decoding or the model reached its CPU or memory limit                                |
 | `429` `busy`               | every job slot is taken; `Retry-After` gives the seconds to wait before trying again |
 | `503` `timeout`            | the job ran past its deadline                                                        |
+
+### What the server checks
+
+The server takes `audio` or `video` as declared only when the format's `media` block is whole: each field above within
+its bounds (`max_media_seconds` from 1 to 172,800, a `backend` of `local` or `openai_compatible`, at least one language)
+and `max_media_seconds` among its options, so a call can carry the bound in force. A transcriber whose formats carry no
+`media` block declares neither.
+
+A call streams the media with its size as `Content-Length` and sends only the options the format lists. It is bounded by
+its own deadline, the longest media it takes times `deadline_factor` plus 300 seconds, in place of
+`LOOM_DOCUMENT_EXTRACTOR_TIMEOUT_S`, because a transcriber answers only once the whole job is done. A `429` is read as a
+busy transcriber, not a failed call, and the whole seconds `Retry-After` names, from 1 to 300, or 30 when it names none,
+as the wait before the next try. A `503` is the transcriber being unavailable, so the media is tried again later.
+
+The artifact is refused as `invalid_artifact` unless `transcript` is an object, `blocks` is empty, there are no
+`tables`, `coverage.unit` is `seconds` and `coverage.lost` names only the losses above. The transcript is then read by
+the [transcript upload](../guides/transcript-uploads.md) parser and its bounds, and held to what a transcriber can know:
+each speaker is `Speaker N` (1 to 9999), or empty, and labelled only on a call that diarized; no turn carries a
+`speaker_email`; there are no `participants`, `title`, `started_at` or `recording_link`, which only the upload or the
+source sets; and no turn ends more than a second past `coverage.total`. The server counts the losses again from the
+transcript itself, so a loss a transcriber leaves out of `coverage.lost` is still reported.
