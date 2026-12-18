@@ -254,13 +254,15 @@ async def test_a_pending_ledger_write_survives_garbage_collection(monkeypatch, r
 
 
 class _Trace:
-    """A trace that keeps the agent, user and session each leaf's statement is bound to."""
+    """A trace that keeps the agent, user and session each leaf's statement is bound to,
+    and the list of recorded labels a breadth leaf reads the marked calls under."""
 
     def __init__(self) -> None:
         self.bound: list[dict[str, Any]] = []
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None):
-        self.bound.append({k: v for k, v in (params or {}).items() if k in _PINS.values()})
+        kept = {*_PINS.values(), "p_recorded"}
+        self.bound.append({k: v for k, v in (params or {}).items() if k in kept})
         return [{"protected_history": 0, "n": 0}]
 
 
@@ -320,13 +322,16 @@ async def test_a_dry_run_reads_the_agent_user_and_session_the_gate_reads(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("sent", ["", "bot"], ids=["empty", "named"])
 @pytest.mark.parametrize("key", list(_PINS))
 async def test_a_dry_run_binds_a_breadth_leaf_to_the_label_the_transports_gate_binds(
-    monkeypatch, rules, key
+    monkeypatch, rules, key, sent
 ):
     """A `breadth_within` leaf keyed by agent, user or session counts the exposure rows,
     which hold an empty user or session as `-`: `policy.check` sent an empty label binds
-    the leaf to `-`, as the transports' gate does for a search that sends it empty."""
+    the leaf to `-`, as the transports' gate does for a search that sends it empty, and
+    reads the marked calls recorded under the empty label and under `-`. Sent a named
+    label, both bind the leaf to it and read the marked calls recorded under it alone."""
     from types import SimpleNamespace
 
     from server.core import ch as ch_core
@@ -359,7 +364,7 @@ async def test_a_dry_run_binds_a_breadth_leaf_to_the_label_the_transports_gate_b
     monkeypatch.setattr(ch_core, "get_client", lambda: trace)
     monkeypatch.setattr(events, "get_emitter", lambda: SimpleNamespace(flush_now=flush_now))
     search = OPERATIONS_BY_NAME["memory.search"]
-    labels = {_FIELDS[key]: ""}
+    labels = {_FIELDS[key]: sent}
     target = gates.Target(
         org="acme", namespace="team", named_namespace="team", register_namespace="team"
     )
@@ -375,7 +380,8 @@ async def test_a_dry_run_binds_a_breadth_leaf_to_the_label_the_transports_gate_b
         PolicyCheckInput(org="acme", namespace="team", operation="memory.search", **labels)
     )
     judged, dry = trace.bound
-    assert judged == {_PINS[key]: "-"}
+    recorded = ["", "-"] if sent == "" else [sent]
+    assert judged == {_PINS[key]: sent or "-", "p_recorded": recorded}
     assert dry == judged
 
 
@@ -390,3 +396,14 @@ async def _drain() -> None:
 
     await asyncio.sleep(0)
     await asyncio.sleep(0)
+
+
+@pytest.mark.parametrize("mode", ["off", "shadow", "enforce"])
+def test_health_says_the_policy_mode(monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+    """The dashboard lists Policies only while the deployment checks rules: it reads the
+    mode from `GET /v1/health`, which every signed-in page already asks for."""
+    from server.settings import settings
+    from tests.unit._health_client import health_client
+
+    monkeypatch.setattr(settings, "policy_mode", mode)
+    assert health_client(monkeypatch).get("/v1/health").json()["policy_mode"] == mode

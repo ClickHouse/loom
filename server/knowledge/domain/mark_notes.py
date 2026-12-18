@@ -833,7 +833,7 @@ REFUSALS: dict[str, str] = {
     "review_required": (
         "{op} refused: agent changes to published documents in {ns} need a person's review; "
         "only text edits can be held as drafts. Leave it and tell the user; a person can do "
-        "it in the Library. Don't do it yourself another way."
+        "it on the Documents page. Don't do it yourself another way."
     ),
     # An agent token, or any call not over HTTP, setting protection or protected prefixes
     # (403).
@@ -845,7 +845,7 @@ REFUSALS: dict[str, str] = {
     # The same, publishing or rejecting a document draft.
     "draft_person_only": (
         "Document drafts are published or rejected by a person. Tell the user; a person can "
-        "do it in the Library. Don't do it yourself another way."
+        "do it on the Documents page. Don't do it yourself another way."
     ),
     # A publish whose approved_sha256 is not the hash of the draft's title and text (409).
     "approved_sha256": (
@@ -877,20 +877,20 @@ REFUSALS: dict[str, str] = {
         "{ns}'s review settings changed while this write was prepared; nothing was written. "
         "Send it again."
     ),
-    # An agent's text write held as a draft (200 outcome draft); `{link}` opens it in the
-    # Library.
+    # An agent's text write held as a draft (200 outcome draft); `{link}` opens it on the
+    # Documents page.
     "draft_stored": (
         "Held as a draft for review; readers still get revision {revision}. Your next write "
         "to this document must build on this draft (expected_draft_sha256: {hash}). A person "
-        "with writer role on {ns} publishes it in the Library: tell the user a draft waits: "
-        "{link}."
+        "with writer role on {ns} publishes it on the Documents page: tell the user a draft "
+        "waits: {link}."
     ),
     # `draft_stored` of a new document's draft, with nothing live at its address.
     "draft_stored_new": (
         "Held as a draft for review; readers find no document at {uri} yet. Your next write "
         "to this document must build on this draft (expected_draft_sha256: {hash}). A person "
-        "with writer role on {ns} publishes it in the Library: tell the user a draft waits: "
-        "{link}."
+        "with writer role on {ns} publishes it on the Documents page: tell the user a draft "
+        "waits: {link}."
     ),
     "draft_stored_replaces": " Publishing creates {uri} and marks {old_uri} replaced.",
     "draft_stored_source": " The next sync overwrites a published edit; fix it in {source_name}.",

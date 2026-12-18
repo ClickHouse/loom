@@ -931,8 +931,9 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
         # session protection, body checks, validation, authorization, namespace rate
         # tier, what an admitted call leaves, read scope and policy, idempotency replay,
         # then the handler. Nothing after a gate runs when it refuses; a replay is served
-        # only to an admitted caller, and that of a call by a row's id only to one who
-        # holds the op's role on the namespace it records.
+        # only to an admitted caller who holds each role its stored answer records, and
+        # that of a call by a row's id only to one who also holds the op's role on the
+        # namespace it records.
         call = _HttpCall(request_id=_begin_request(op, request, response))
         request_id = call.request_id
 
@@ -1063,6 +1064,7 @@ def _mentor_headers(
             namespace=present(tenant["namespace"]) or "",
             agent=tenant["agent"] or "-",
             user_id=tenant["user_id"] or "-",
+            scope_completes=gates.scope_completes,
         )
         set_hint_context(hint[0] if hint else "")
         if hint is not None:

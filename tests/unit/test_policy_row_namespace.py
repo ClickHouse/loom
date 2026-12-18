@@ -13,7 +13,8 @@ a case says otherwise.
 The agent, user and session a rule's leaves over the event trace are bound to, and the
 ones its decision row carries, are those of the call's ledger row, for a call judged
 before its handler and for one judged in it; a `breadth_within` leaf is bound to those of
-the call's validated input, which the exposure rows it counts carry. A sweep with a
+the call's validated input, which the exposure rows it counts carry, and reads the marked
+calls recorded under those and under the ledger row's. A sweep with a
 namespace's pattern is judged by that namespace's rules, and so is a status read of a
 namespace's or a session's erasure sent with no token."""
 
@@ -1120,8 +1121,11 @@ def test_a_breadth_leaf_keeps_the_labels_of_the_calls_input(
     `memory.search` before its handler, is bound to another label than the exposure row
     of that search carries: the one of its validated input, `*` for a search that names
     no agent, where the call's ledger row is filed under `-`. A leaf bound to the ledger
-    row's label would count no exposure row of such a caller. Fails also when the
-    decision row carries another agent, user or session than the call's ledger row."""
+    row's label would count no exposure row of such a caller. Fails also when the leaf
+    reads the marked calls under another set of labels than the exposure row's and the
+    ledger row's, sorted: `*` and `-` for a search that names no agent, one label where
+    the two are equal; or when the decision row carries another agent, user or session
+    than the call's ledger row."""
     breadth = {"op": "breadth_within", "within": "1h", "cmp": "gte", "value": 0, "key": key}
     rules.stored[("o", "n")] = [_rule(breadth)]
     body = {**_SEARCH, **sent}
@@ -1136,6 +1140,8 @@ def test_a_breadth_leaf_keeps_the_labels_of_the_calls_input(
     row = served.row()
     filed = (row.agent, row.user_id, row.session_id)
     assert tuple(decision[k] for k in _LABELS) == filed == tuple(sent.get(k, "-") for k in _LABELS)
+    both = ["*", "-"] if key == "agent" and not sent else [exposed[column]]
+    assert pin["p_recorded"] == sorted({exposed[column], getattr(row, column)}) == both
 
 
 @pytest.mark.parametrize("transport", _TRANSPORTS)
@@ -1159,6 +1165,32 @@ def test_the_leaves_of_a_call_judged_before_its_handler_read_the_labels_its_row_
         "bot",
         _SENT[column],
     )
+    (decision,) = rules.decisions
+    assert tuple(decision[k] for k in _LABELS) == ("bot", "u7", "s9")
+    row = served.row()
+    assert (row.namespace, row.agent, row.user_id, row.session_id) == ("n", "bot", "u7", "s9")
+
+
+@pytest.mark.parametrize("transport", _TRANSPORTS)
+@pytest.mark.parametrize("key", sorted(_PIN_OF))
+def test_a_breadth_leaf_reads_the_marked_calls_under_the_label_sent_to_an_op_that_declares_none(
+    served: _Served, rules: _Rules, transport: str, key: str
+) -> None:
+    """Fails when a `breadth_within` leaf keyed by agent, user or session, read before the
+    handler for `blacklist.add`, whose input declares no agent, user or session, counts
+    the exposure rows under another label than `-`, or reads the marked calls under
+    another pair of labels than `-` and the one the call sent, which its ledger row is
+    filed under; or when the decision row carries others than the ledger row."""
+    breadth = {"op": "breadth_within", "within": "1h", "cmp": "gte", "value": 0, "key": key}
+    rules.stored[("o", "n")] = [_rule(breadth)]
+    op = "blacklist.add"
+    _is_refusal(served.send(transport, op, {**_ADD, **_SENT}), op, transport)
+    assert served.reached == []
+    parameter, column = _PIN_OF[key]
+    (pin,) = rules.pins()
+    assert (pin["p_org"], pin["p_ns"], pin[parameter]) == ("o", "n", "-")
+    assert {"p_agent", "p_user", "p_session"} & set(pin) == {parameter}
+    assert pin["p_recorded"] == ["-", _SENT[column]]
     (decision,) = rules.decisions
     assert tuple(decision[k] for k in _LABELS) == ("bot", "u7", "s9")
     row = served.row()

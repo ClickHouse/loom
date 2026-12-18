@@ -65,7 +65,7 @@ import {
 import { arriveAt, readPlace, restorePlace } from "./lib/place";
 import { useKeyboard } from "./lib/hooks";
 import { NetworkProgress } from "./components/NetworkProgress";
-import { Sidebar } from "./layout/Sidebar";
+import { Sidebar, policiesChecked } from "./layout/Sidebar";
 import { Header } from "./layout/Header";
 import { MobileNav } from "./layout/MobileNav";
 import { ToastViewport, toast, toastError } from "./components/Toast";
@@ -128,7 +128,6 @@ const Suites = lazy(() => VIEW_LOADERS["admin:suites"]().then((m) => ({ default:
 const LegalHolds = lazy(() => VIEW_LOADERS["admin:legal_holds"]().then((m) => ({ default: m.LegalHolds })));
 const Audit = lazy(() => VIEW_LOADERS["admin:activity"]().then((m) => ({ default: m.Audit })));
 const Spending = lazy(() => VIEW_LOADERS["admin:usage"]().then((m) => ({ default: m.Spending })));
-const Agents = lazy(() => VIEW_LOADERS["admin:agents"]().then((m) => ({ default: m.Agents })));
 const AdminUsersView = lazy(() => VIEW_LOADERS["admin:users"]().then((m) => ({ default: m.Users })));
 const Orgs = lazy(() => VIEW_LOADERS["admin:orgs"]().then((m) => ({ default: m.Orgs })));
 const DeploymentSettings = lazy(() =>
@@ -225,9 +224,10 @@ export default function App() {
     sharedHealth()
       .then((h) => {
         buildRef.current = typeof h?.build_commit === "string" ? h.build_commit : "";
+        useStore.setState({ policiesOn: policiesChecked(h) });
       })
       .catch(() => {
-        /* unknown build */
+        /* unknown build; Policies stays unlisted, and its address still opens it */
       });
   }, [authed]);
   useEffect(() => {
@@ -852,7 +852,7 @@ export function ViewSwitch({ view }: { view: ReturnType<typeof useStore.getState
     case "admin:review_queue":
       return <ReviewQueue />; // Conflicts + Learnings merged
     case "admin:health":
-      return <Health />; // Workers + Consolidations merged
+      return <Health />;
     case "admin:guardrails":
       return <Blacklist />; // file unchanged, just relabelled
     case "admin:policies":
@@ -865,8 +865,6 @@ export function ViewSwitch({ view }: { view: ReturnType<typeof useStore.getState
       return <Audit />; // file unchanged, just relabelled
     case "admin:usage":
       return <Spending />; // file unchanged, just relabelled
-    case "admin:agents":
-      return <Agents />;
     case "admin:users":
       return <AdminUsersView />;
     case "admin:orgs":

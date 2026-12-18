@@ -25,7 +25,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import JSONResponse
 
-from server.auth import scim
+from server.auth import authz, scim
 from server.auth.bearer import bearer_token
 from server.auth.gateway import is_end_user
 from server.auth.grant_claims import group_change
@@ -47,7 +47,6 @@ from server.core.ch import get_client, own_write_reads, set_query_tag
 from server.core.principals import USER, is_principal_id
 from server.observability import audit
 from server.observability.metrics import record_auth_refusal
-from server.operations.base import Role
 
 GROUP_SCHEMA = "urn:ietf:params:scim:schemas:core:2.0:Group"
 # The path Entra and Okta send to remove one member: members[value eq "<id>"].
@@ -102,8 +101,12 @@ async def _caller(request: Request) -> _Caller:
     except TokenError as e:
         record_auth_refusal(e, transport="scim")
         raise ScimError(401, message) from None
-    if not (auth.has_role(Role.ORG_ADMIN) and auth.org not in ("", "*")) or is_end_user(auth):
-        refused = PermissionError("groups are pushed with a token of one org's admin")
+    # Groups decide who holds a group's grants: only an org admin's token its principal
+    # uses itself pushes them (`authz.org_reach`), as only one changes who administers it.
+    if not authz.org_reach(auth, auth.org) or is_end_user(auth):
+        refused = PermissionError(
+            "groups are pushed with a token of one org's admin signed in itself"
+        )
         record_auth_refusal(refused, transport="scim")
         raise ScimError(403, str(refused))
     return _Caller(org=auth.org, actor=auth.subject)

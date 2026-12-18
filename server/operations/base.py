@@ -64,6 +64,11 @@ MATURITIES: tuple[Maturity, ...] = get_args(Maturity)
 # name and over HTTP / the SDKs, so a hidden field is unlisted, not removed.
 MCP_HIDDEN: JsonDict = {"x-mcp-hidden": True}
 
+# An input field that carries an upstream credential: a password, token or secret. No op
+# whose input holds one is served over MCP (tests/unit/test_mcp_credential_ops_hidden.py).
+# The marker changes neither validation nor what the HTTP schema means.
+CREDENTIAL: JsonDict = {"x-loom-credential": True}
+
 # The `client_timeout_s` of an op that, under the Postgres storage authority, first
 # waits until no process can still be copying what it removes into ClickHouse
 # (`pg.wait_out`): 110 s for one wait with the server's defaults, 220 s for an
@@ -107,13 +112,16 @@ class Operation:
     # can resolve (memory.verify by id, erasure.request by scope, erasure.list
     # by caller role); the handler enforces its own rules. Role check still runs.
     skip_namespace_authz: bool = False
-    # The op reads facts about the DEPLOYMENT (its build, its op registry, its
-    # incidents) and no namespace's memory; an org-wide read it also answers
-    # (ops.incidents' request counts, and its failing sources, which name namespaces and
-    # sources) is authorized by its handler. A scoped token — whose authority is
-    # per-namespace and which the transport would otherwise refuse with
-    # IDENTITY_INCOMPLETE for want of a namespace — passes the role gate with its best
-    # per-namespace role, in its own org only.
+    # The gate has no namespace to check a scoped token (one with a role map) on, and
+    # the op's handler decides: either the op reads facts about the DEPLOYMENT or the
+    # org (its build, its op registry, its incidents, an org-wide read its handler
+    # authorizes), or only its handler can authorize the namespaces it names (a copy's
+    # two ends, a repository group's members, a collection created, a namespace
+    # registered, restored into, joined or left). A scoped token, which the gate would
+    # otherwise refuse with IDENTITY_INCOMPLETE for want of a namespace, passes the gate
+    # on its best per-namespace role, in its own org only, and the handler acts for it
+    # only on a namespace its map reaches (docs/architecture/security.md, "Operations
+    # whose handler checks the namespaces").
     deployment_scoped: bool = False
     # The op is addressed only by an org-wide id (memory_id, erasure_id,
     # pattern_id) and its handler authorizes the row's scope, before the read
@@ -168,8 +176,8 @@ class Operation:
     retains_no_payload: bool = False
     # False: the replay cache keeps no answer of this idempotent op for a retry, which runs
     # it again (`gates.idempotency_check`). For an answer that must not outlive what it
-    # names in `loom.idempotency`, which is filed under the caller's org: a bundle's part,
-    # a transfer of another org's rows.
+    # names in `loom.idempotency`, which is filed under the org the call acted in: a
+    # bundle's part, a transfer of another org's rows.
     replays: bool = True
     # The per-attempt timeout, in seconds, the TypeScript and Python SDKs give this op while
     # its caller set none; 0 leaves their own default (60 s). Set it to the longest the

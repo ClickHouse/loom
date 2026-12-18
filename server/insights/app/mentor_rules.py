@@ -10,7 +10,9 @@ thresholds each rule compares against, live here with the rules.
 
 from __future__ import annotations
 
+import hashlib
 import re
+import secrets
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -29,11 +31,16 @@ PROFILE_MAX_HINTS = 8
 LARGE_VALUE_CHARS = 4000
 HUGE_VALUE_CHARS = 20000
 SET_CHURN_PER_SESSION = 5
-# The key names one session's state counts sets of. `set_churn` answers when one key
-# reaches SET_CHURN_PER_SESSION, and a session that churns sets a few keys over and over,
-# so 256 names are far more than the rule needs.
+# The keys one session's state counts sets of, each held as a digest (`_set_key_digest`)
+# and never as its text. `set_churn` answers when one key reaches SET_CHURN_PER_SESSION,
+# and a session that churns sets a few keys over and over, so 256 keys are far more than
+# the rule needs.
 # not a setting: bounds memory; a key first set past it only goes without `set_churn`
 SET_KEYS_MAX = 256
+# Keys the digests: drawn once per process and written nowhere, so a digest means nothing
+# outside the process that made it. The state is per process and never stored, so no two
+# processes need to agree on a digest.
+_SET_KEY_SALT = secrets.token_bytes(16)
 # Profile rule thresholds.
 KEY_ONLY_MIN_GETS = 50
 KEY_ONLY_RATIO = 5.0
@@ -81,6 +88,8 @@ SETS = (
     "memory.set_from_messages",
 )
 PACKS = ("context.pack", "loom_activate", "memory.stack", "memory.brief")
+# Every read `writes_never_read` weighs against the writes.
+READS = (*RECALLS, *GETS, *PACKS)
 HISTORY_OPS = ("code.blame_range", "code.history", "code.symbol_history")
 
 # The plane an op belongs to, for `mentor.brief`'s planes table and the
@@ -425,7 +434,7 @@ def _rules_identity(c: _Ctx) -> None:
             "agent_unnamed",
             "info",
             f"{c.sets} writes under the anonymous agent name {_quoted(c.agent or '-')}: name "
-            "the agent (SDK agent=, MCP clientInfo.name, the X-Loom-Agent of a bot) so the "
+            "the agent (the request's agent field: SDK agent=, MCP clientInfo.name) so the "
             "mentor, the cost views and provenance can tell this caller from every other "
             "unnamed one.",
             ("memory.set",),
@@ -446,9 +455,12 @@ def _rules_reading(c: _Ctx) -> None:
             gets=gets,
             recalls=recalls,
         )
-    reads = recalls + gets + packs
+    # The agent's reads across agents are filed outside its rows (`every_agent_reads`):
+    # where they were not read, the agent's reads are not known and the rule stays quiet.
+    reads = recalls + gets + packs + c.fact("every_agent_reads")
     if (
-        sets >= WRITES_NEVER_READ_MIN_SETS
+        "every_agent_reads" in c.facts
+        and sets >= WRITES_NEVER_READ_MIN_SETS
         and c.sessions >= 2
         and reads < WRITES_NEVER_READ_SHARE * sets
     ):
@@ -887,17 +899,26 @@ def _value_chars(arguments: dict[str, Any]) -> int:
 _Call = tuple[str, str] | None
 
 
+def _set_key_digest(memory_key: str) -> bytes:
+    """What a session's state counts the sets of `memory_key` under. Two keys of one
+    session that share a digest would share a count: one advisory sentence."""
+    return hashlib.blake2b(
+        memory_key.encode("utf-8", "surrogatepass"), digest_size=8, key=_SET_KEY_SALT
+    ).digest()
+
+
 def _rule_set_churn(
     op: str, args: dict[str, Any], res: dict[str, Any], facts: dict[str, Any], st: dict[str, Any]
 ) -> _Call:
     key = str(args.get("memory_key") or "")
     if op not in SETS or not key:
         return None
-    held = st["set_keys"]
-    if key not in held and len(held) >= SET_KEYS_MAX:
+    held = st["set_counts"]
+    digest = _set_key_digest(key)
+    if digest not in held and len(held) >= SET_KEYS_MAX:
         return None
-    n = held.get(key, 0) + 1
-    held[key] = n
+    n = held.get(digest, 0) + 1
+    held[digest] = n
     if n < SET_CHURN_PER_SESSION:
         return None
     return (
@@ -967,7 +988,8 @@ def _rule_set_issue_reference(
 def _rule_get_miss(
     op: str, args: dict[str, Any], res: dict[str, Any], facts: dict[str, Any], st: dict[str, Any]
 ) -> _Call:
-    if op != "memory.get" or not _get_missed(res):
+    # A miss whose `next` names the user the key is live under says how to read it.
+    if op != "memory.get" or not _get_missed(res) or res.get("next"):
         return None
     return (
         "get_miss",
@@ -1077,9 +1099,12 @@ CALL_RULES: tuple[Callable[..., _Call], ...] = (
 )
 # Per-call hint codes and the ops that count as following them (the profile
 # codes carry their own `ops`); read by mentor.brief's adoption, and by `call_hint`
-# for a call narrowed to one user or session: an entry lists every op a sentence of
-# its code names that the read scope list refuses to a token narrowed to one user or
-# session (`honours_read_scope`).
+# for a call narrowed to one user or session, which is told a code only when each op of
+# its entry is served to it. Such a call is handed no profile fact, and an entry lists
+# every op the sentence its code tells with no profile fact names, since the caller is
+# asked about each: one the read scope list refuses to a token narrowed to one user or
+# session (`honours_read_scope`), or one the caller's own scope does not complete on,
+# holds the hint back.
 CALL_HINT_OPS: dict[str, tuple[str, ...]] = {
     "get_miss": ("memory.search", "memory.list", "search.query"),
     "search_identifier_query": ("code.symbol", "code.callers", "code.grep", "code.search"),
@@ -1109,6 +1134,10 @@ CALL_HINT_OPS: dict[str, tuple[str, ...]] = {
     ),
 }
 
+# The per-call codes whose advice moves the call's text to where every reader of the
+# namespace reads it. `call_hint` tells one to no call narrowed to one user or session.
+NAMESPACE_WIDE_ADVICE = frozenset({"set_large_value"})
+
 # The hint codes a rule tells only on a repository count above none. `mentor.brief` lists
 # one among the codes shown to the agent only for a caller whose own count is above none.
 REPO_COUNT_CODES = frozenset(
@@ -1120,6 +1149,7 @@ __all__ = [
     "CALL_HINT_OPS",
     "CALL_RULES",
     "HINT_CHARS",
+    "NAMESPACE_WIDE_ADVICE",
     "PLANES",
     "REPO_COUNT_CODES",
     "Hint",

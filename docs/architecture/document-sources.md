@@ -10,7 +10,9 @@ in [document extraction](document-extraction.md). Optional provider notification
 request the same sync path; [source push](source-push.md) describes their setup,
 authentication and lifecycle. A remote MCP server is read by the
 [source worker](mcp-source-worker.md), which holds its credential; the
-[worker boundary](mcp-source-worker-boundary.md) states what crosses to Loom.
+[worker boundary](mcp-source-worker-boundary.md) states what crosses to Loom. What a
+source's reader can prove, the read mode that follows and how stale each of its clocks
+may get is its [source contract](source-contract.md).
 
 ## What changes
 
@@ -41,7 +43,9 @@ A source ends with its namespace: `code.repo.remove`, `namespace.delete`,
 `collection.delete` and a namespace erasure each retire the namespace's sources under
 its source lease, clearing their credentials, as `code.repo.remove` does today, so no
 source outlives its namespace with a sealed credential or writes back what an erasure
-took. A worker source registration goes inactive with its config and items unchanged,
+took. `code.repo.remove` also writes the repository's own `loom.code_repos` row inactive
+with its fetch token cleared, so a removed repository keeps no sealed token either.
+A worker source registration goes inactive with its config and items unchanged,
 its credentials cleared, as are a crawl row's selected addresses, approval and
 registrant, and its copies queued for retirement like a mirrored source's: they carry
 the sync worker's actor and the source's `source-id` tag, which mirror retirement finds
@@ -137,7 +141,7 @@ a marker lost, or a pass cut inside a turn after the marker was cleared, the req
 stays in the sync state and the poll pass serves it. An erasure of the namespace purges
 the markers with the table's other rows.
 
-On the dashboard, the Library's Sources button opens the sources of the namespace or
+On the dashboard, the Documents page's Sources button opens the sources of the namespace or
 collection in view; the repository card keeps its own.
 
 ### A file a required suite holds
@@ -750,8 +754,8 @@ burst, one per two seconds per namespace; 200 and 20 per org), so a fleet of age
 each poll one namespace is bounded by the org and never by one agent's readers. A claim
 names no namespace, so its handler draws the poll's buckets before it reads anything.
 An agent's claim draws the namespace bucket on the agent's own namespace. The claim of
-a subject that is no agent's draws it on a slot per subject, `source-worker:<subject>`,
-a name no namespace can have, so one worker's polls spend no other's. The other three
+a subject that is no agent's draws a slot of the caller's own in its place, keyed on
+the token's org and subject, so one worker's polls spend no other's. The other three
 ops are drawn by the transport, as for any op that names a namespace.
 
 ### Removing an assigned source
@@ -1204,8 +1208,8 @@ Three bounds decide how an org with thousands of assigned sources behaves:
   (below). Every read of an
   agent's `claim` names its caller's home namespace; it still reads the whole index
   granule those rows are in, which the org's other sources share. The `claim` of a
-  subject that is no agent's reads the org's registry rows once and draws the
-  namespace tier on a slot of its own per subject.
+  subject that is no agent's reads the org's registry rows once and draws a slot of
+  the caller's own where the namespace tier would be.
 - **Sources that expire together are retired a page of the queue a pass.** The scan
   queues what it reaches in its 15 seconds, each expiry under its namespace's source
   lease, and the queue then retires 40 entries. An entry queued behind the queue's
@@ -2032,7 +2036,9 @@ History predicates cannot use a marked call's outcome or projected arguments. A
 potentially matching marked event in a rule's identity, operation and time scope makes
 that leaf unknown before success or argument filters run. This includes an unresolved
 argument reference and a negated condition. Breadth rules check marked participation
-under the same principal pin because marked reads write no exposure row. The compiler
+because marked reads write no exposure row: a leaf keyed by `actor` under the same
+principal pin, and a leaf keyed by agent, user or session under the label the judged
+call's exposure rows carry and the label its ledger row is filed under. The compiler
 reads coarse participation and the ordinary aggregate in one statement. Protected
 unknown carries one fixed reason and no count or timestamp; every affected enforcing
 operation refuses, reads included. Shadow rules retain their non-enforcing behavior.
@@ -2372,9 +2378,10 @@ by the five-statement proof above and records it with the marker in one statemen
 the process serves (`server/knowledge/app/latch_boot.py`); a marked boot sends nothing to
 ClickHouse. An eraser sets the marker as it clears `set_at`, so no boot copies a KeeperMap
 latch back over an erasure. A Postgres restore takes back a latch set after its point, which
-no other store keeps: `loom reconcile --restored postgres --apply` sets it again while
-ClickHouse holds a live mirror (one in `loom.knowledge_mirrors` not written `deleted`), and
-a process with its switch on sets it again at its boot
+no other store keeps: `loom reconcile --restored postgres --apply` sets it again while a
+mirror is live (one in `loom.knowledge_mirrors` not written `deleted`) or ClickHouse holds a
+document under a mirror's name, which the restore did not take back with the registry, and a
+process with its switch on sets it again at its boot
 ([backup and recovery](../operations/backup-and-recovery.md#restoring-one-store)).
 
 ### The permission list
@@ -2712,7 +2719,8 @@ naming each, and an update refuses each added one. A real `add`, and an update t
 channels to add, needs `members_notified: true`, the caller's statement that the notice
 `notice_text` builds was posted in each channel; without it the call answers the notice
 (`detail.notice`) and writes nothing, even when every channel it names is already held,
-so the dashboard's check can carry the mining switch the notice describes. MCP refuses
+so the dashboard's check can carry the mining switch the notice describes. MCP serves no
+`knowledge.source.add`, since its input can carry a credential, and refuses an update's
 `members_notified: true` before any handler runs (`Operation.person_fields`), so every
 recorded statement came over HTTP; the audit row records it with the SHA-256 of the
 notice, never the text. A confirmed call whose notice cannot be built, because the
@@ -2968,15 +2976,15 @@ requests. That design has to answer what this page found:
   rollback](#rolling-upgrades)), and `loom doctor`'s line for the oldest listing start
   of each mirrored source (for a platform admin; a connected owner reads the listing
   state as a code with `loom call knowledge.source.inspect`).
-- **Dashboard.** The Library's Sources section: paste many links, a preview of what each
+- **Dashboard.** The Documents page's Sources section: paste many links, a preview of what each
   resolves to and which could not be read, Check, Add, edit items, who reads a source's
   copies in the words of its `access_rule` (Add waits for a check that states one), and
   each source's last sync (a mirrored source's status code only). Its add dialog picks
   the destination among the place in view and the collections the person writes, says
   who can see the pick from `grants.list` on it and on each collection above it, sends
   every call to the pick, and reads that audience again before Add, adding nothing when
-  it changed or could not be read. A person's own Library, which holds no source, opens
-  the dialog with no pick, after one `knowledge.source.list` on that place for whether
+  it changed or could not be read. On a person's **My files**, which hold no source, Add
+  a source opens the dialog with no pick, after one `knowledge.source.list` on that place for whether
   the deployment adds sources. The dialog's New collection sends `collection.create` and
   picks what it answers; the first `grants.list` and `knowledge.source.list` on that
   collection are read again while they are refused or name no grant. It calls
@@ -2988,7 +2996,7 @@ requests. That design has to answer what this page found:
   reads who connected such a source on its card and in its details, and the Permissions
   row of a source no person owns. An assigned source whose copies are
   withheld says so on its row, with how many, since when and when they are deleted; the
-  Library's Sources button carries a warning mark while a source of the place is
+  Documents page's Sources button carries a warning mark while a source of the place is
   withheld, and `?sources=open` opens the section. The subject that assigned a source
   edits its items and its document limit from the row's Edit assignment, which saves
   only an assignment the preview answered.
@@ -3058,10 +3066,10 @@ deletes it, and a registration names its account, so `loom reconcile` queues the
 of a registration whose account is absent and deletes its rows, and keeps one whose
 account exists. After a Postgres restore it is the directory's deleted user and the
 owner's revocation, the inputs of the deletion itself: the reconcile deletes that owner's
-worker accounts, challenges and reader links again by the same cutoff rule, and asks no
-worker. After a ClickHouse restore a row that names no owner or no account refuses the
-reconcile, and `loom restore-cleanup`, which has no second store, refuses any row that
-names an owner
+worker accounts, challenges, reader links and worker source rows, which the registry, a
+Postgres table, brought back too, again by the same cutoff rule, and asks no worker.
+After a ClickHouse restore a row that names no owner or no account refuses the reconcile,
+and `loom restore-cleanup`, which has no second store, refuses any row that names an owner
 ([backup and recovery](../operations/backup-and-recovery.md#connected-account-authority-after-a-restore)).
 Native rows go because the cleanup deletes every connected row. Local completion precedes
 bounded
@@ -3085,8 +3093,10 @@ machinery (heads under the Postgres authority, deliveries, originals, the blob s
 applies unchanged. Each new table is placed in [storage layout](storage-layout.md) by
 its placement rule, in the pull request that adds it: `loom.knowledge_mirrors` and
 `loom.connected_accounts` are registrations read by key, so they follow
-`knowledge_sources` to Postgres in wave 3; the listing and members rows are read by the
-mirror legs beside the lists in `loom.documents`, so they stay in ClickHouse. An
+`knowledge_sources` to Postgres in wave 3 (under the Postgres authority the registry, its
+push setup and the mirrors are Postgres tables, [storage
+layout](storage-layout.md#the-postgres-tables)); the listing and members rows are read
+by the mirror legs beside the lists in `loom.documents`, so they stay in ClickHouse. An
 implementing pull request that needs another table (for a stopped source's cleanup, or a
 crawl's exclusions) adds it with its placement and erasure classification.
 
@@ -3436,8 +3446,8 @@ Each implementing pull request lists its own; these pin the model:
     update; a lost config written back.
   - The turn's status table, its `next_due_at`, and the workspace check after an older
     build's rewrite of the row.
-  - MCP refusing `members_notified: true` and `optout_reaction` before the handler
-    (`tests/unit/test_hidden_op_says_why.py`).
+  - MCP refusing every `add`, and an update's `members_notified: true` and
+    `optout_reaction`, before the handler (`tests/unit/test_hidden_op_says_why.py`).
 - Unit: governance on a Slack source (`tests/unit/test_knowledge_source_slack_gate.py`,
   `tests/unit/test_knowledge_source_slack_optout.py`, `tests/unit/test_slack_rule_meta.py`,
   `tests/unit/test_slack_speaker_suppression.py`, `tests/unit/test_slack_release.py`):

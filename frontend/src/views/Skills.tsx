@@ -62,7 +62,7 @@ import { roleOnNamespace, useNamespaceRoleRead, type NamespaceRoleRead } from ".
 import { oneOf } from "../lib/oneOf";
 import { isOpAbsent } from "../lib/opAbsent";
 import { focusViewHeading, readBackLabel } from "../lib/place";
-import { setViewParam, urlParam, useIdentity, useStore } from "../lib/state";
+import { reviewDecided, setViewParam, urlParam, useIdentity, useStore } from "../lib/state";
 import { RUNS_SERVED_THIS } from "../lib/runsWords";
 import { PageLink } from "../components/PageLink";
 import { useLastPageFocus } from "../lib/useLastPageFocus";
@@ -980,9 +980,15 @@ function SkillPage({ address }: { address: string }) {
                 {noPublisher ? (
                   <span className="block text-xs text-text-muted">{noPublisher}</span>
                 ) : (
-                  detail.state === "unpublished" && (
+                  // The open draft shown waits; a draft sent back, or one a newer
+                  // revision replaced, waits for nothing.
+                  detail.state === "unpublished" &&
+                  detail.revision_state === "draft" &&
+                  detail.open_draft?.revision === revision && (
                     <span className="block text-xs text-text-muted">
-                      Waits for an administrator other than its author, signed in as a person.
+                      {detail.self_publish
+                        ? "Waits to be published. You can publish it."
+                        : "Waits for an administrator, signed in as a person, to publish it."}
                     </span>
                   )
                 )}
@@ -1181,9 +1187,8 @@ function SkillPage({ address }: { address: string }) {
               onDecided={() => {
                 setToDecision(true);
                 setRefused(null);
-                // The sidebar's Review queue badge counts the drafts that wait: it reads
-                // again now, as after a decision in the queue.
-                useStore.setState((s) => ({ reviewDecisions: s.reviewDecisions + 1 }));
+                // The Review queue's counts hold the drafts that wait: they are read again.
+                reviewDecided();
                 readAgain();
               }}
               onRefused={(e) => {

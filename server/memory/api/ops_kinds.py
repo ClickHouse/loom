@@ -1,10 +1,14 @@
 """Operations over the wire models in `server.memory.api.models_kinds`: the record ops of
 the kinds of development knowledge other than a decision (`decision.record`), and
-`memory.set_aside`, which sets a row of any of the four kinds aside."""
+`memory.set_aside`, which sets a row of any of the four kinds aside; and `memory.chain`
+(`server.memory.api.models_chain`), which reads the typed path through a row."""
 
 from __future__ import annotations
 
+from server.memory.api.models_chain import MemoryChainInput, MemoryChainOutput
 from server.memory.api.models_kinds import (
+    ExperimentRecordInput,
+    ExperimentRecordOutput,
     HypothesisRecordInput,
     HypothesisRecordOutput,
     MemorySetAsideInput,
@@ -12,7 +16,9 @@ from server.memory.api.models_kinds import (
     RequirementRecordInput,
     RequirementRecordOutput,
 )
+from server.memory.app.chain import handle_memory_chain
 from server.memory.app.kind_records import (
+    handle_experiment_record,
     handle_hypothesis_record,
     handle_memory_set_aside,
     handle_requirement_record,
@@ -45,6 +51,18 @@ requirement_record = Operation(
     session_content=True,
 )
 
+experiment_record = Operation(
+    name="experiment.record",
+    maturity="experimental",
+    input_model=ExperimentRecordInput,
+    output_model=ExperimentRecordOutput,
+    handler=handle_experiment_record,
+    idempotent=True,
+    required_role=Role.WRITER,
+    audit=True,
+    session_content=True,
+)
+
 memory_set_aside = Operation(
     name="memory.set_aside",
     maturity="experimental",
@@ -57,4 +75,21 @@ memory_set_aside = Operation(
     audit=True,
 )
 
-OPERATIONS: list[Operation] = [hypothesis_record, requirement_record, memory_set_aside]
+memory_chain = Operation(
+    name="memory.chain",
+    maturity="experimental",
+    input_model=MemoryChainInput,
+    output_model=MemoryChainOutput,
+    handler=handle_memory_chain,
+    idempotent=True,
+    required_role=Role.VIEWER,
+    audit=False,
+)
+
+OPERATIONS: list[Operation] = [
+    hypothesis_record,
+    requirement_record,
+    experiment_record,
+    memory_set_aside,
+    memory_chain,
+]

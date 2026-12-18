@@ -41,6 +41,7 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
+from server.core.listed_names import quoted_name
 from server.erasure.domain.scopes import HOLD_WAITS_MIGRATION
 from server.knowledge.api.models_legal_holds import (
     HeldDocument,
@@ -209,6 +210,18 @@ async def held_documents(
         return {}
     presence = await _presence(org, namespace, uris) if held.has_sources() else {}
     return _covered(held, uris, presence)
+
+
+async def erasure_owed(org: str, namespaces: Sequence[str], uris: Sequence[str]) -> set[str]:
+    """The ones of `uris` an erasure waits on in any of `namespaces`: a hold covered the
+    document when the erasure ran, and the release leg runs the erasure's steps for it
+    once no hold keeps it, so a hold released since still owes it. One read of the
+    waiting rows by address (`loom.erasure_hold_waits`, a ClickHouse table under either
+    authority), whatever the number of namespaces. HoldsUnreadable on a failed read."""
+    try:
+        return set(await store.waiting_erasure_of(org, list(namespaces), list(uris)))
+    except Exception as e:  # an unread wait means the erasure is owed
+        raise HoldsUnreadable(type(e).__name__) from e
 
 
 async def assert_not_held(
@@ -430,10 +443,10 @@ def _over_message(said: _Said, admin: bool) -> str:
 def refused_in_move(
     e: LegalHoldError | HoldsUnreadableError, doc: DocumentRow, *, named: int, moved: list[str]
 ) -> LegalHoldError | HoldsUnreadableError:
-    """A move's refusal met under the claims of one of its `named` documents (`doc`), by a
-    hold placed, or the holds unread, since the call's check: it refused `doc` alone, and
-    the call's other documents moved on and stay moved. Worded so, with the call's
-    documents that moved in `moved`."""
+    """A move's refusal of one of its `named` documents (`doc`) alone: met under its claims,
+    by a hold placed, or the holds unread, since the call's check, or by waiting erasures
+    that could not be read. The call's other documents moved on and stay moved. Worded so,
+    with the call's documents that moved in `moved`."""
     if isinstance(e, HoldsUnreadableError):
         words = (
             unreadable_message("move")
@@ -1334,14 +1347,18 @@ class _ListScope:
 
 async def _org_wide_scope(org: str) -> _ListScope:
     """Every namespace of `org` the caller's org-wide view may read: less the restricted
-    namespaces it holds no grant for and the collections it may not read."""
+    namespaces it holds no grant for, the repositories an org admin's reach does not cover
+    and the collections it may not read."""
     auth = auth_context.current_auth()
     if auth is not None and not authz.org_wide_admin(auth, org):
-        raise AuthInsufficientError("Listing legal holds across namespaces needs an org admin")
+        raise AuthInsufficientError(
+            "Listing legal holds across namespaces needs an org admin of org "
+            f"{quoted_name(org)} signed in itself, or a platform admin"
+        )
     scope = await auth_context.every_namespace_scope(org)
     if not scope.accessible:
         raise AuthInsufficientError(
-            "Loom couldn't check which namespaces are restricted, so it can't list legal "
+            "Loom couldn't check which namespaces it may read, so it can't list legal "
             "holds across the organization. Try again, or list one namespace.",
             reason="classification_unavailable",
         )
@@ -1357,8 +1374,8 @@ async def _org_wide_scope(org: str) -> _ListScope:
 
 async def org_view_partial(org: str) -> bool:
     """Whether the caller's org-wide view leaves namespaces out: a restricted namespace it
-    holds no grant and claim for, or a collection it may not read. True when the view
-    cannot be classified."""
+    holds no grant and claim for, a repository an org admin's reach does not cover, or a
+    collection it may not read. True when the view cannot be classified."""
     scope = await auth_context.every_namespace_scope(org)
     return True if not scope.accessible else await _view_partial(org, scope.params)
 
@@ -1507,7 +1524,7 @@ async def handle_knowledge_legal_hold_get(
     page = rows[: input.limit]
     uris = [str(r["source_uri"]) for r in page]
     causes = await store.deferred_causes(org, ns, [address_sha256(u) for u in uris])
-    erasures = await store.waiting_erasure_of(org, ns, uris)
+    erasures = await store.waiting_erasure_of(org, [ns], uris)
     others = [h for h in await _active_or_503(org, ns) if h.hold_no != no]
     try:
         also = await held_documents(org, ns, uris, held=held_set_of(others))

@@ -2,7 +2,8 @@
 op's role on the namespace that held the row when the answer was stored. Any other repeat
 of the key runs as a call with no key: its handler answers, as for an id no namespace
 holds where the caller does not reach the row. An op that names its namespace is decided
-by the role gate, before the stored answer is read.
+by the role gate, before the stored answer is read, and then on the checks its answer
+records (`tests/unit/test_replay_handler_checks.py`).
 
 The cases run on the transports of `tests.unit.test_restricted_access_row_by_id`: probe
 ops behind the real router and MCP dispatch, the real role gate, `gates.admitted`,
@@ -581,17 +582,23 @@ def test_a_note_of_another_org_stores_no_answer(monkeypatch: pytest.MonkeyPatch)
 
 
 @_TRANSPORTS
-def test_an_op_that_names_its_namespace_records_nothing_its_handler_noted(
+def test_an_op_that_names_its_namespace_records_its_handlers_check_and_no_row_namespace(
     served: _Served, monkeypatch: pytest.MonkeyPatch, transport: str
 ) -> None:
     """Fails when the stored answer of an op that names its namespace, which the role gate
-    checks, records a namespace a check inside its handler noted, or when its repeat is
-    decided by a check of that namespace: under a token that no longer names the noted
-    namespace the repeat is still the stored body, and the handler ran once."""
+    checks, records as the row's namespace one a check inside its handler noted: it
+    records that check among the checks of its handler instead, so under a token that no
+    longer names the noted namespace, with no grant there, the repeat runs the handler
+    again, which answers."""
     key = f"key-{transport}"
     assert _answer(served, served.noting, _BY_KEY, transport, key) == (_FOUND, False)
     assert list(served.env.wired.recorded.values()) == [""]
+    assert list(served.env.wired.checks.values()) == [{"home": "VIEWER"}]
     assert served.reach == ["home"]  # the handler's own check
-    _sign_in(served.env, monkeypatch, dataclasses.replace(_token(), namespaces=("n", "sealed")))
     assert _answer(served, served.noting, _BY_KEY, transport, key) == (_FOUND, True)
-    assert served.reach == ["home"]
+    assert served.reach == ["home", "home"]  # the recorded check, asked again
+    _sign_in(served.env, monkeypatch, dataclasses.replace(_token(), namespaces=("n", "sealed")))
+    served.no_grant.add("home")
+    assert _answer(served, served.noting, _BY_KEY, transport, key) == (_MISSING, False)
+    # The recorded check, which refuses, then the handler's own.
+    assert served.reach == ["home", "home", "home", "home"]

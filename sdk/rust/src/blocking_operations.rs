@@ -1208,6 +1208,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::MemorySuggestionsOutput>, crate::CallFailure> {
         self.call("memory.suggestions", &request, options)
     }
+    /// Call `memory.suggestion_decide`.
+    pub fn memory_suggestion_decide(
+        &self,
+        request: crate::MemorySuggestionDecideInput,
+    ) -> Result<crate::MemorySuggestionDecideOutput, crate::Error> {
+        self.memory_suggestion_decide_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `memory.suggestion_decide` with per-request options and metadata.
+    pub fn memory_suggestion_decide_with_options(
+        &self,
+        request: crate::MemorySuggestionDecideInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::MemorySuggestionDecideOutput>, crate::CallFailure> {
+        self.call("memory.suggestion_decide", &request, options)
+    }
     /// Call `memory.consolidate`.
     pub fn memory_consolidate(
         &self,
@@ -4152,23 +4169,6 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::DecisionPrecedentsOutput>, crate::CallFailure> {
         self.call("decision.precedents", &request, options)
     }
-    /// Call `decision.chain`.
-    pub fn decision_chain(
-        &self,
-        request: crate::DecisionChainInput,
-    ) -> Result<crate::DecisionChainOutput, crate::Error> {
-        self.decision_chain_with_options(request, crate::CallOptions::default())
-            .map(|result| result.data)
-            .map_err(|failure| failure.error)
-    }
-    /// Call `decision.chain` with per-request options and metadata.
-    pub fn decision_chain_with_options(
-        &self,
-        request: crate::DecisionChainInput,
-        options: crate::CallOptions,
-    ) -> Result<crate::CallResult<crate::DecisionChainOutput>, crate::CallFailure> {
-        self.call("decision.chain", &request, options)
-    }
     /// Call `decision.outcome`.
     pub fn decision_outcome(
         &self,
@@ -4271,6 +4271,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::RequirementRecordOutput>, crate::CallFailure> {
         self.call("requirement.record", &request, options)
     }
+    /// Call `experiment.record`.
+    pub fn experiment_record(
+        &self,
+        request: crate::ExperimentRecordInput,
+    ) -> Result<crate::ExperimentRecordOutput, crate::Error> {
+        self.experiment_record_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `experiment.record` with per-request options and metadata.
+    pub fn experiment_record_with_options(
+        &self,
+        request: crate::ExperimentRecordInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::ExperimentRecordOutput>, crate::CallFailure> {
+        self.call("experiment.record", &request, options)
+    }
     /// Call `memory.set_aside`.
     pub fn memory_set_aside(
         &self,
@@ -4287,6 +4304,23 @@ impl crate::blocking::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::MemorySetAsideOutput>, crate::CallFailure> {
         self.call("memory.set_aside", &request, options)
+    }
+    /// Call `memory.chain`.
+    pub fn memory_chain(
+        &self,
+        request: crate::MemoryChainInput,
+    ) -> Result<crate::MemoryChainOutput, crate::Error> {
+        self.memory_chain_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `memory.chain` with per-request options and metadata.
+    pub fn memory_chain_with_options(
+        &self,
+        request: crate::MemoryChainInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::MemoryChainOutput>, crate::CallFailure> {
+        self.call("memory.chain", &request, options)
     }
     /// Call `memory.demonstrate`.
     pub fn memory_demonstrate(
@@ -5506,6 +5540,40 @@ impl crate::blocking::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::Org>, crate::CallFailure> {
         self.call("org.delete", &request, options)
+    }
+    /// Call `org.admin.add`.
+    pub fn org_admin_add(
+        &self,
+        request: crate::OrgAdminChangeInput,
+    ) -> Result<crate::OrgAdminChangeOutput, crate::Error> {
+        self.org_admin_add_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.admin.add` with per-request options and metadata.
+    pub fn org_admin_add_with_options(
+        &self,
+        request: crate::OrgAdminChangeInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OrgAdminChangeOutput>, crate::CallFailure> {
+        self.call("org.admin.add", &request, options)
+    }
+    /// Call `org.admin.remove`.
+    pub fn org_admin_remove(
+        &self,
+        request: crate::OrgAdminRemoveInput,
+    ) -> Result<crate::OrgAdminChangeOutput, crate::Error> {
+        self.org_admin_remove_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.admin.remove` with per-request options and metadata.
+    pub fn org_admin_remove_with_options(
+        &self,
+        request: crate::OrgAdminRemoveInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OrgAdminChangeOutput>, crate::CallFailure> {
+        self.call("org.admin.remove", &request, options)
     }
     /// Call `org.set_model_calls`.
     pub fn org_set_model_calls(

@@ -659,9 +659,9 @@ to null on the wire, so an SDK decodes the answer of a build that predates them:
 | `knowledge.update_metadata`         | `updated` when the title, description or tags changed or `reindex` rewrote the chunks; else `unchanged`; with a guard, `conflict`                                       |
 | each `knowledge.bulk_add` entry     | `published`; `unchanged` for an entry `replace` skipped or a guarded one the document holds; `conflict`; `refused` (with `refused.code`) for one a required suite holds |
 
-### From the Library
+### From the Documents page
 
-The dashboard guards every Library write of one document through one helper,
+The dashboard guards every write of one document on the Documents page through one helper,
 `frontend/src/lib/guardedWrite.ts`, and shows every conflict with one component,
 `frontend/src/components/WriteConflictNotice.tsx`:
 
@@ -777,8 +777,11 @@ caller who cannot read a part's trunk code namespace, its commits, author, place
 former place are emptied and `change_readable` is false. A mark's first and latest
 commit and author are served only when the caller reads every repository of its parts,
 since they may name either one. A repository is named to such a caller as the document
-declares it (its `loom-repo:` value or tag), else as "a repository you cannot read",
-never by its stored id (`declared_label`). A non-reader's check views are built only for
+declares it (its `loom-repo:` value or tag); under the default of a namespace, by the
+name the administrator used for it when the code registry holds that name for the
+repository (`repo_scope.shown_reference`), else as "this namespace's default repository";
+and in every other case as "a repository you cannot read", never by its stored id
+(`declared_label`). A non-reader's check views are built only for
 the repositories the document's open code marks or tracking sections name, so a
 repository named only by the parse record's scope is not disclosed
 (`test_non_reader_check_views_only_for_marked_or_tracked_repositories`). A decision part
@@ -916,7 +919,13 @@ Only the judge reads that list; the parse still links them.
 text write carries them from the row it replaces (`carry_sticky`), a metadata edit
 rewrites the whole row, and a delete keeps them on the deleted version, so a restore or a
 new document at the address is judged as protected. A move carries the moved document's,
-or, when it has none, those of the deleted document it lands on. Only `update_metadata`
+or, when it has none, those of the deleted document it lands on. No document moves from
+or to an address an erasure waits on
+([erasures and legal holds](legal-holds.md#erasures-and-legal-holds)), so a move carries
+no name the release leg still rewrites. A repository file
+written under a new repository id carries its former document's sticky columns the same
+way, unless the former document was under legal hold when the pass read the
+namespace's holds, or an erasure still waits on it. Only `update_metadata`
 `protected` changes them (`protection.protection_fields`), as a person over HTTP;
 removing takes the protector or an administrator of the namespace.
 
@@ -1143,7 +1152,7 @@ the reminder's `document_drafts_pending` and `namespace.list_mine`'s
 `open_document_drafts` count the same set (`drafts.waiting_counts`), and like
 `knowledge.list` leave out the drafts at a copy of an assigned source nobody verified
 within the bound (`copy_freshness.withheld`).
-Over MCP, `knowledge.draft_decide` answers that a person decides drafts in the Library;
+Over MCP, `knowledge.draft_decide` answers that a person decides drafts on the Documents page;
 a person also decides one with `loom docs publish | reject`
 ([feature](../features/living-documents.md#reviewing-drafts)).
 
@@ -1585,7 +1594,8 @@ statement binds is cut to what one form field carries.
 
 **Keeping a document out.** `knowledge.update_metadata check: false` stores
 `loom.documents.check_off`, a sticky column every text write, mirror pass and sync
-carries from the row it replaces (`documents.carry_sticky`); `loom-check: false`
+carries from the row it replaces (`documents.carry_sticky`), and a repository file
+written under a new repository id from its former document; `loom-check: false`
 frontmatter is the record's `fm_check = 0`. The three content rules leave out a document
 with either; the anchor and link rules never do.
 

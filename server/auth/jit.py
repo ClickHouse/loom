@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.auth import login
 from server.auth.directory import directory
-from server.core import leases, write_deadline
+from server.core import leases, pg, pg_registry, write_deadline
 from server.core.ch import get_client
 from server.core.naming import SSO_NAMESPACE_PREFIX
 
@@ -43,6 +43,15 @@ async def registry_row(org: str, namespace: str) -> dict[str, Any] | None:
     that landed (a concurrent first sign-in may have just written it)."""
     from server.core.ch import own_write_reads
 
+    if pg.enabled():
+        head = await pg_registry.row(org, namespace, ("active", "contact_email", "password_hash"))
+        if head is None:
+            return None
+        return {
+            "active": head["active"],
+            "contact_email": head["contact_email"],
+            "sso": not head["password_hash"],
+        }
     with own_write_reads():
         row = await get_client().query_one(
             """
@@ -62,6 +71,23 @@ async def accounts_naming(org: str, ident: str) -> list[dict[str, Any]]:
     write that landed."""
     from server.core.ch import own_write_reads
 
+    if pg.enabled():
+        rows = await pg_registry.select(
+            ("namespace", "owner_email", "active", "tags", "password_hash"),
+            "org = $1 AND contact_email = $2",
+            org,
+            ident,
+        )
+        return [
+            {
+                "namespace": r["namespace"],
+                "owner": r["owner_email"],
+                "active": r["active"],
+                "tags": r["tags"],
+                "sso": not r["password_hash"],
+            }
+            for r in rows
+        ]
     with own_write_reads():
         rows = await get_client().query_all(
             """
@@ -233,6 +259,7 @@ async def finish_unfinished_account(email: str, *, org: str = "", platform_org: 
         raise login.SignInUnavailable from e
 
 
+@pg_registry.landing()
 async def _provision_jit(
     org: str,
     ident: str,

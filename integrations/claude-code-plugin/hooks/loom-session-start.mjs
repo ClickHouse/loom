@@ -114,6 +114,7 @@ import {
   opensConversation,
   ownsMcpEntry,
   primerBundleBudget,
+  primerPackText,
   recallFollows,
   refusedStartOutput,
   scopedEndedAnswered,
@@ -291,7 +292,7 @@ async function main() {
       token = created;
     } else {
       if (refusal) process.stdout.write(refusedStartOutput(refusal, { systemMessage: ownsMcpEntry() }));
-      else if (firstSessionNotice) process.stdout.write(`${firstSessionNotice}\n`);
+      else if (firstSessionNotice) process.stdout.write(sessionStartOutput(`${firstSessionNotice}\n`));
       scheduleExit(0);
       return;
     }
@@ -486,7 +487,7 @@ async function main() {
     // The tag is for a memory save: a session that lists no memory tool is not told
     // it, nor one whose connection the header binds, where the server adds it.
     repo: memory && !codeIndex?.bound ? scope.repo : null,
-    rendered: result && typeof result.rendered === "string" ? result.rendered : "",
+    rendered: primerPackText(result),
     codeBlock: codeIndex?.text || "",
     bundle: codeIndex?.bundle || "",
     lines: [tasks.line, briefsLine, collectionsText, memory && switches ? SWITCHES_LINE : "", askedLine, runLine],

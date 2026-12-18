@@ -94,8 +94,9 @@ class MemoryConsolidateOutput(BaseModel):
     # status='failed' and its cause in `failure_reason`.
     clusters_failed: int = 0
     # Of the failed clusters, those the merge guard refused because the merged
-    # text lost a date, quantity, identifier, name or negation one source
-    # carried; the sources stay as they were.
+    # text lost a date, quantity, identifier or name one source carried, or holds
+    # fewer of a negation than one source (every negation word counts as one "not", a
+    # form of stop or quit as that word); the sources stay as they were.
     clusters_refused_lossy: int = 0
     # Clusters left as they are because a required regression suite covers one of their
     # keys: left out before the merge model is asked (recorded with status='skipped'), or
@@ -434,8 +435,9 @@ class MemoryHealthOutput(BaseModel):
     # Summed value length of the live rows and its chars/4 token estimate.
     footprint: MemoryHealthFootprint = Field(default_factory=MemoryHealthFootprint)
     # Live conflicted rows in the caller's read scope, restatements of a replaced value
-    # included: the count the session primer's conflicts line and the Review queue badge
-    # read, cached per read scope for `LOOM_MEMORY_CONFLICTS_COUNT_TTL_S`. Null when the
+    # included: the count the session primer's conflicts line reads, and `total` beside the
+    # Review queue's `open_conflicts`, cached per read scope for
+    # `LOOM_MEMORY_CONFLICTS_COUNT_TTL_S`. Null when the
     # count could not be read, or from a server that does not report it.
     conflicted: int | None = None
     # Where the coding agents saved, over the sessions closed in the last

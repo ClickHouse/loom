@@ -62,8 +62,9 @@ def _state_ts_page_segments() -> set[str]:
 def test_page_segments_are_the_frontend_views() -> None:
     from server.identity.app.dashboard_routes import PAGE_SEGMENTS
 
-    # `assistant` and `help` are no views: bookmarked addresses the dashboard answers.
-    assert _state_ts_page_segments() | {"assistant", "help"} == set(PAGE_SEGMENTS)
+    # `assistant`, `help` and `library` are no views: bookmarked addresses the dashboard
+    # answers.
+    assert _state_ts_page_segments() | {"assistant", "help", "library"} == set(PAGE_SEGMENTS)
 
 
 def test_no_api_route_uses_a_page_segment() -> None:
@@ -138,6 +139,9 @@ def test_get_routes_still_answer_json(client, path: str, statuses: tuple[int, ..
         "/memories/",
         "/memories/m-1",
         "/copy-rules",
+        "/documents?collection=col-q3",
+        # every link the server builds names it: the page moves it to /documents
+        "/library?collection=col-q3",
         "/admin/review_queue",
         "/settings?tab=tokens",
         # where a source worker profile's authorization server sends the browser back

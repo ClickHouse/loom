@@ -17,6 +17,7 @@ restricted, so only the token decides. CH-free.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from datetime import datetime
 from typing import Any
@@ -59,6 +60,9 @@ PRINCIPALS: dict[str, AuthInfo] = {
     "org_admin": _flat(Role.ORG_ADMIN),
     "org_admin_other_org": _flat(Role.ORG_ADMIN, org="other"),
     "org_admin_wildcard_org": _flat(Role.ORG_ADMIN, org="*"),
+    "org_admin_wildcard_org_and_claim": _flat(Role.ORG_ADMIN, org="*", namespaces=("*",)),
+    # A third-party client's session of an org admin: its claim and grants, no org-wide view.
+    "org_admin_client_session": dataclasses.replace(_flat(Role.ORG_ADMIN), session_id="client"),
     "platform_admin": _flat(Role.PLATFORM_ADMIN, org="other"),
     # Flat ORG_ADMIN, but its authority is the per-namespace map: admin on A.
     "scoped": AuthInfo(
@@ -79,6 +83,7 @@ SCOPES: dict[str, tuple[str, str]] = {
     "ns_other": ("namespace", "B"),
     "user_id": ("user_id", "u1"),
     "ns_list": ("namespace_list", '["A"]'),
+    "ns_list_other": ("namespace_list", '["B"]'),
 }
 
 
@@ -214,28 +219,106 @@ async def _list(ch: _ListCH) -> str:
 
 
 # A namespace erasure needs admin on the target; user_id and namespace_list
-# need the org-wide view (a flat ORG_ADMIN of this org or of every org, or a
+# need the org-wide view (a flat ORG_ADMIN on a token of this org, never of `*`, or a
 # PLATFORM_ADMIN). An empty subject is checked like any other principal.
 REQUEST: dict[str, dict[str, str]] = {
-    "admin": {"ns_own": "ok", "ns_other": "403", "user_id": "403", "ns_list": "403"},
-    "empty_subject": {"ns_own": "403", "ns_other": "403", "user_id": "403", "ns_list": "403"},
-    "org_admin": {"ns_own": "ok", "ns_other": "ok", "user_id": "ok", "ns_list": "ok"},
-    "org_admin_other_org": {"ns_own": "403", "ns_other": "403", "user_id": "403", "ns_list": "403"},
-    "org_admin_wildcard_org": {"ns_own": "ok", "ns_other": "ok", "user_id": "ok", "ns_list": "ok"},
-    "platform_admin": {"ns_own": "ok", "ns_other": "ok", "user_id": "ok", "ns_list": "ok"},
-    "scoped": {"ns_own": "ok", "ns_other": "403", "user_id": "403", "ns_list": "403"},
-    "viewer": {"ns_own": "403", "ns_other": "403", "user_id": "403", "ns_list": "403"},
-    "wildcard_viewer": {"ns_own": "403", "ns_other": "403", "user_id": "403", "ns_list": "403"},
-    "writer": {"ns_own": "403", "ns_other": "403", "user_id": "403", "ns_list": "403"},
+    "admin": {
+        "ns_own": "ok",
+        "ns_other": "403",
+        "user_id": "403",
+        "ns_list": "403",
+        "ns_list_other": "403",
+    },
+    "empty_subject": {
+        "ns_own": "403",
+        "ns_other": "403",
+        "user_id": "403",
+        "ns_list": "403",
+        "ns_list_other": "403",
+    },
+    "org_admin": {
+        "ns_own": "ok",
+        "ns_other": "ok",
+        "user_id": "ok",
+        "ns_list": "ok",
+        "ns_list_other": "ok",
+    },
+    "org_admin_client_session": {
+        "ns_own": "ok",
+        "ns_other": "403",
+        "user_id": "403",
+        "ns_list": "403",
+        "ns_list_other": "403",
+    },
+    "org_admin_other_org": {
+        "ns_own": "403",
+        "ns_other": "403",
+        "user_id": "403",
+        "ns_list": "403",
+        "ns_list_other": "403",
+    },
+    "org_admin_wildcard_org": {
+        "ns_own": "ok",
+        "ns_other": "403",
+        "user_id": "403",
+        "ns_list": "403",
+        "ns_list_other": "403",
+    },
+    # Its claim makes it admin of every namespace, and it holds no org-wide view.
+    "org_admin_wildcard_org_and_claim": {
+        "ns_own": "ok",
+        "ns_other": "ok",
+        "user_id": "403",
+        "ns_list": "403",
+        "ns_list_other": "403",
+    },
+    "platform_admin": {
+        "ns_own": "ok",
+        "ns_other": "ok",
+        "user_id": "ok",
+        "ns_list": "ok",
+        "ns_list_other": "ok",
+    },
+    "scoped": {
+        "ns_own": "ok",
+        "ns_other": "403",
+        "user_id": "403",
+        "ns_list": "403",
+        "ns_list_other": "403",
+    },
+    "viewer": {
+        "ns_own": "403",
+        "ns_other": "403",
+        "user_id": "403",
+        "ns_list": "403",
+        "ns_list_other": "403",
+    },
+    "wildcard_viewer": {
+        "ns_own": "403",
+        "ns_other": "403",
+        "user_id": "403",
+        "ns_list": "403",
+        "ns_list_other": "403",
+    },
+    "writer": {
+        "ns_own": "403",
+        "ns_other": "403",
+        "user_id": "403",
+        "ns_list": "403",
+        "ns_list_other": "403",
+    },
 }
 # A namespace export is checked against the namespace; a subject export needs
-# the org-wide view. A platform admin, of any org, reaches every standard namespace.
+# the org-wide view. A platform admin, of any org, reaches every standard namespace, and
+# an org admin every one of its own org (`authz.org_reach`), never on a token of `*`.
 EXPORT: dict[str, dict[str, str]] = {
     "admin": {"ns_own": "ok", "ns_other": "403", "user_id": "403"},
     "empty_subject": {"ns_own": "403", "ns_other": "403", "user_id": "403"},
-    "org_admin": {"ns_own": "ok", "ns_other": "403", "user_id": "ok"},
+    "org_admin": {"ns_own": "ok", "ns_other": "ok", "user_id": "ok"},
+    "org_admin_client_session": {"ns_own": "ok", "ns_other": "403", "user_id": "403"},
     "org_admin_other_org": {"ns_own": "403", "ns_other": "403", "user_id": "403"},
-    "org_admin_wildcard_org": {"ns_own": "ok", "ns_other": "403", "user_id": "ok"},
+    "org_admin_wildcard_org": {"ns_own": "ok", "ns_other": "403", "user_id": "403"},
+    "org_admin_wildcard_org_and_claim": {"ns_own": "ok", "ns_other": "ok", "user_id": "403"},
     "platform_admin": {"ns_own": "ok", "ns_other": "ok", "user_id": "ok"},
     "scoped": {"ns_own": "ok", "ns_other": "403", "user_id": "403"},
     "viewer": {"ns_own": "403", "ns_other": "403", "user_id": "403"},
@@ -244,34 +327,94 @@ EXPORT: dict[str, dict[str, str]] = {
 }
 # A namespace saga needs VIEWER on its namespace; a user_id saga names the
 # erased user, so it needs the org-wide view from a token of its org; a
-# namespace list needs flat membership of the saga's org. A refusal is
+# namespace list needs flat membership of the saga's org and, without the
+# org-wide view or a `*` claim, every name one the token reads. A refusal is
 # found=False.
 STATUS: dict[str, dict[str, str]] = {
-    "admin": {"ns_own": "ok", "ns_other": "hidden", "user_id": "hidden", "ns_list": "ok"},
-    "empty_subject": {"ns_own": "ok", "ns_other": "hidden", "user_id": "hidden", "ns_list": "ok"},
-    "org_admin": {"ns_own": "ok", "ns_other": "hidden", "user_id": "ok", "ns_list": "ok"},
+    "admin": {
+        "ns_own": "ok",
+        "ns_other": "hidden",
+        "user_id": "hidden",
+        "ns_list": "ok",
+        "ns_list_other": "hidden",
+    },
+    "empty_subject": {
+        "ns_own": "ok",
+        "ns_other": "hidden",
+        "user_id": "hidden",
+        "ns_list": "ok",
+        "ns_list_other": "hidden",
+    },
+    "org_admin": {
+        "ns_own": "ok",
+        "ns_other": "ok",
+        "user_id": "ok",
+        "ns_list": "ok",
+        "ns_list_other": "ok",
+    },
+    "org_admin_client_session": {
+        "ns_own": "ok",
+        "ns_other": "hidden",
+        "user_id": "hidden",
+        "ns_list": "ok",
+        "ns_list_other": "hidden",
+    },
     "org_admin_other_org": {
         "ns_own": "hidden",
         "ns_other": "hidden",
         "user_id": "hidden",
         "ns_list": "hidden",
+        "ns_list_other": "hidden",
     },
     "org_admin_wildcard_org": {
         "ns_own": "ok",
         "ns_other": "hidden",
-        "user_id": "ok",
+        "user_id": "hidden",
         "ns_list": "ok",
+        "ns_list_other": "hidden",
+    },
+    "org_admin_wildcard_org_and_claim": {
+        "ns_own": "ok",
+        "ns_other": "ok",
+        "user_id": "hidden",
+        "ns_list": "ok",
+        "ns_list_other": "ok",
     },
     "platform_admin": {
         "ns_own": "ok",
         "ns_other": "ok",
         "user_id": "hidden",
         "ns_list": "hidden",
+        "ns_list_other": "hidden",
     },
-    "scoped": {"ns_own": "ok", "ns_other": "hidden", "user_id": "hidden", "ns_list": "hidden"},
-    "viewer": {"ns_own": "ok", "ns_other": "hidden", "user_id": "hidden", "ns_list": "ok"},
-    "wildcard_viewer": {"ns_own": "ok", "ns_other": "ok", "user_id": "hidden", "ns_list": "ok"},
-    "writer": {"ns_own": "ok", "ns_other": "hidden", "user_id": "hidden", "ns_list": "ok"},
+    "scoped": {
+        "ns_own": "ok",
+        "ns_other": "hidden",
+        "user_id": "hidden",
+        "ns_list": "hidden",
+        "ns_list_other": "hidden",
+    },
+    "viewer": {
+        "ns_own": "ok",
+        "ns_other": "hidden",
+        "user_id": "hidden",
+        "ns_list": "ok",
+        "ns_list_other": "hidden",
+    },
+    "wildcard_viewer": {
+        "ns_own": "ok",
+        "ns_other": "ok",
+        "user_id": "hidden",
+        "ns_list": "ok",
+        "ns_list_other": "ok",
+    },
+    "writer": {
+        "ns_own": "ok",
+        "ns_other": "hidden",
+        "user_id": "hidden",
+        "ns_list": "ok",
+        "ns_list_other": "hidden",
+    },
 }
 # The org-wide view is a flat ORG_ADMIN of this org or a PLATFORM_ADMIN; a
 # wildcard flat token sees every namespace saga; everyone else, their own.
@@ -279,8 +422,10 @@ LIST: dict[str, str] = {
     "admin": "ns:['A']",
     "empty_subject": "ns:['A']",
     "org_admin": "org",
+    "org_admin_client_session": "ns:['A']",
     "org_admin_other_org": "ns:['A']",
-    "org_admin_wildcard_org": "org",
+    "org_admin_wildcard_org": "ns:['A']",
+    "org_admin_wildcard_org_and_claim": "ns:*",
     "platform_admin": "org",
     "scoped": "ns:['A']",
     "viewer": "ns:['A']",
@@ -298,7 +443,7 @@ async def test_erasure_request_matrix(world: Any, who: str) -> None:
 @pytest.mark.parametrize("who", sorted(PRINCIPALS))
 async def test_erasure_export_matrix(world: Any, who: str) -> None:
     set_current_auth(PRINCIPALS[who])
-    scopes = [s for s in SCOPES if s != "ns_list"]
+    scopes = [s for s in SCOPES if not s.startswith("ns_list")]
     assert {s: await _export(s) for s in scopes} == EXPORT[who]
 
 

@@ -6,6 +6,7 @@ import {
   HEALTH_WARNING,
   installApi,
   MIN_TARGET_PX,
+  NAMESPACE,
   queuePage,
   queueRow,
   repoGroupsFixture,
@@ -51,10 +52,10 @@ for (const width of [1400, 375]) {
           value: {
             name: "Triage a failed job",
             situation: "A scheduled job fails",
-            steps: ["Open the runbook in Library", "Check the error"],
+            steps: ["Open the runbook in Documents", "Check the error"],
             graph: {
               nodes: [
-                { id: "runbook", text: "Open the runbook in Library", tool: "knowledge.get" },
+                { id: "runbook", text: "Open the runbook in Documents", tool: "knowledge.get" },
                 { id: "escalate", text: "Escalate to the owner" },
               ],
               edges: [{ src: "runbook", dst: "escalate", condition: "The error is unfamiliar" }],
@@ -67,7 +68,7 @@ for (const width of [1400, 375]) {
     await page.locator("[data-memory-open]").first().click();
     const drawer = page.getByRole("dialog");
     await expect(drawer.getByRole("heading", { name: "Triage a failed job" })).toBeVisible();
-    await expect(drawer.getByText("Start Open the runbook in Library", { exact: true })).toBeVisible();
+    await expect(drawer.getByText("Start Open the runbook in Documents", { exact: true })).toBeVisible();
     await expect(drawer.getByText("The error is unfamiliar", { exact: true })).toBeVisible();
     await expect(drawer.getByText("3 of 5 summarized runs succeeded.")).toBeVisible();
     expect(await violations(page)).toEqual([]);
@@ -94,6 +95,70 @@ for (const width of [1400, 375]) {
     await page.waitForTimeout(300); // the rows' entry animation
     expect(await violations(page)).toEqual([]);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  });
+}
+
+// A pair of duplicate memories with its texts open: the key is the row's disclosure, and the
+// row keeps Keep both and its menu in the window. At 375 px the screen is a touch screen, so
+// the key's touch target is measured.
+for (const width of [1400, 375]) {
+  test.describe(`${width} px`, () => {
+    test.use({ viewport: { width, height: 900 }, hasTouch: width === 375, isMobile: width === 375 });
+    test(`the review queue's Duplicates tab with a pair's texts open at ${width} px`, async ({ page }) => {
+      await installApi(page);
+      await page.route("**/v1/memory.dedup_list", (r) =>
+        r.fulfill({
+          json: {
+            clusters: [
+              {
+                canonical_id: "mem-canonical",
+                canonical_key: "profile/home_city",
+                canonical_agent: "claude-code",
+                dup_count: 1,
+                duplicates: [{ memory_id: "mem-duplicate", memory_key: "profile/user_city", agent: "cursor" }],
+              },
+            ],
+          },
+        }),
+      );
+      await page.route("**/v1/knowledge.dedup_list", (r) => r.fulfill({ json: { doc_clusters: [] } }));
+      await page.route("**/v1/memory.get_by_id", (r) => {
+        const { memory_id } = r.request().postDataJSON() as { memory_id: string };
+        const canonical = memory_id === "mem-canonical";
+        return r.fulfill({
+          json: {
+            found: true,
+            memory_id,
+            namespace: NAMESPACE,
+            memory_key: canonical ? "profile/home_city" : "profile/user_city",
+            value: canonical ? "Lives in Berlin" : "The user lives in Berlin, Germany, near the Spree",
+            version: 1,
+            pinned: false,
+            created_at: null,
+          },
+        });
+      });
+      await page.goto("/admin/review_queue?tab=duplicates");
+      const key = page.getByRole("button", { name: "profile/user_city", exact: true });
+      if (width === 375) expect((await boxOf(key)).height).toBeGreaterThanOrEqual(MIN_TARGET_PX);
+      await key.click();
+      await expect(key).toHaveAttribute("aria-expanded", "true");
+      await expect(page.getByText("Lives in Berlin", { exact: true })).toBeVisible();
+      await expect(page.getByText("The user lives in Berlin, Germany, near the Spree")).toBeVisible();
+      for (const name of ["Keep both: profile/user_city", "Actions for profile/user_city"])
+        await expect(page.getByRole("button", { name, exact: true })).toBeInViewport({ ratio: 1 });
+      await page.waitForTimeout(300); // the rows' entry animation
+      expect(await violations(page)).toEqual([]);
+      expect(
+        await page.evaluate(() => {
+          const main = document.getElementById("main");
+          return Math.max(
+            document.documentElement.scrollWidth - window.innerWidth,
+            main ? main.scrollWidth - main.clientWidth : 0,
+          );
+        }),
+      ).toBeLessThanOrEqual(0);
+    });
   });
 }
 
@@ -569,7 +634,7 @@ test.describe("open overlays", () => {
             },
           });
         });
-        await page.goto("/library");
+        await page.goto("/documents");
         await page.getByRole("button", { name: "Preview Runbook 0: lane 0 recovery", exact: true }).click();
         const dialog = page.getByRole("dialog");
         await expect(dialog.getByText(m.at)).toBeVisible();
@@ -628,7 +693,7 @@ test.describe("open overlays", () => {
         },
       };
       await page.route("**/v1/knowledge.search", (route) => route.fulfill({ json: { results: [hit] } }));
-      await page.goto("/library");
+      await page.goto("/documents");
       await expect(page.locator("main [data-doc-row]").first()).toBeVisible();
       await page.getByRole("button", { name: "Find a passage" }).click();
       const panel = page.getByRole("region", { name: "Find a passage" });
@@ -645,7 +710,7 @@ test.describe("open overlays", () => {
     // Under 1280 px, where the select lists the places (the tree's own scan is in
     // library-tree.spec.ts).
     await page.setViewportSize({ width: 1100, height: 900 });
-    await open(page, "/library");
+    await open(page, "/documents");
     await page.getByRole("button", { name: "Show the documents of" }).click();
     await expect(page.locator("[cui-select-item]").first()).toBeVisible();
     expect(await violations(page)).toEqual([]);

@@ -838,7 +838,9 @@ def test_an_erased_writer_is_named_as_no_one() -> None:
 def test_every_refusal_formats_and_names_no_person_tool() -> None:
     for key, template in mark_notes.REFUSALS.items():
         assert "loom docs" not in template, key
-        assert template.replace("in the Library", "").count("Library") == 0, key
+        # A person's tool is named once, as "on the Documents page", and by no other wording.
+        rest = template.replace("on the Documents page", "", 1)
+        assert "Documents page" not in rest and "in Documents" not in rest, key
         assert _filled(template).endswith("."), key
     with pytest.raises(KeyError):
         mark_notes.refusal_text("mirrored_from_repository", uri="u")

@@ -80,7 +80,7 @@ def provenance(monkeypatch: pytest.MonkeyPatch) -> Any:
         reach: Callable[[str], Reach] = everyone,
     ) -> Any:
         async def _row(*_a: Any, **_k: Any) -> Any:
-            return SimpleNamespace(source_trace=trace)
+            return SimpleNamespace(source_trace=trace, source_resource_id="")
 
         async def _reach(org: str, namespaces: list[str]) -> Reach:
             return reach(*namespaces)

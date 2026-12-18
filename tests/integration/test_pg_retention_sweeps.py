@@ -118,6 +118,8 @@ async def test_expired_rows_go_across_passes_and_live_ones_stay(
             "swept_delete_checks": 0,
             "expired_delete_checks": 0,
             "swept_conversation_threads_jobs": 0,
+            "swept_conversation_states_jobs": 0,
+            "swept_shared_jobs": 0,
         }
         assert await admin.fetchval("SELECT count(*) FROM loom.idempotency") == 10
         assert await admin.fetchval("SELECT count(*) FROM loom.memory_deliveries") == 0
@@ -365,6 +367,14 @@ async def test_concurrent_sweepers_delete_no_live_row_and_a_skipped_row_goes_at_
 ) -> None:
     import asyncpg
 
+    from server.knowledge.app import state_retention, thread_retention
+
+    async def no_round(*_: Any, **__: Any) -> thread_retention.Expired:
+        return thread_retention.Expired()
+
+    # The message heads' round reads ClickHouse, whose client this file never connects;
+    # there is no head here to delete.
+    monkeypatch.setattr(state_retention, "walk", no_round)
     # A connection per gathered pass: under a smaller pool cap the passes would queue and
     # one could find the table already swept by the others.
     async with _authority(monkeypatch, pg_pool_max_size=4) as (dsn, admin):

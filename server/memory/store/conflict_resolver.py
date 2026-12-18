@@ -30,6 +30,7 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
+from server.core import pg_registry
 from server.core.naming import SENTINEL, is_anonymous_user, session_spellings
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.domain import fact_scope, memory_stage
@@ -160,10 +161,13 @@ async def queued_namespaces(
     `conflicted` rows, the queue would read: the pairs the worker checks against their
     cost caps. A superset (any version counts): an extra pair is only checked."""
     ch = ch or _default_client()
-    sql = _queued_pairs(_OWED)
-    if recheck:
-        sql += f" UNION DISTINCT {_queued_pairs(_UNJUDGED)}"
-    rows = await ch.query_all(sql, {"capped": [], "max_age": int(max_age_days)})
+    params: dict[str, Any] = {"capped": [], "max_age": int(max_age_days)}
+    with pg_registry.skipping() as registry:  # an org owing a registry delivery waits
+        left_out = await registry.term(params)
+        sql = _queued_pairs(_OWED + left_out)
+        if recheck:
+            sql += f" UNION DISTINCT {_queued_pairs(_UNJUDGED + left_out)}"
+        rows = await ch.query_all(sql, params)
     return [(str(r["org"]), str(r["namespace"])) for r in rows]
 
 
@@ -181,7 +185,7 @@ async def owed_rows(
     cap a busy namespace may never drain, and its latest writes are the ones a read
     needs judged. None of a namespace in `capped`, none older than `max_age_days`."""
     ch = ch or _default_client()
-    params = {
+    params: dict[str, Any] = {
         "lim": int(limit),
         "capped": _capped(capped),
         "seed": int(seed),
@@ -189,7 +193,9 @@ async def owed_rows(
     }
     if held:
         params["held"] = list(held)
-    return await ch.query_all(_in_turns(_OWED, newest_first=True, held=bool(held)), params)
+    with pg_registry.skipping() as registry:  # an org owing a registry delivery waits
+        where = _OWED + await registry.term(params)
+        return await ch.query_all(_in_turns(where, newest_first=True, held=bool(held)), params)
 
 
 async def unjudged_conflicted_rows(
@@ -204,10 +210,12 @@ async def unjudged_conflicted_rows(
     older build's judge), and conflicted distilled events an older build judged, in turns
     across namespaces as `owed_rows`; none of a namespace in `capped`."""
     ch = ch or _default_client()
-    params = {"lim": int(limit), "capped": _capped(capped), "seed": int(seed)}
+    params: dict[str, Any] = {"lim": int(limit), "capped": _capped(capped), "seed": int(seed)}
     if held:
         params["held"] = list(held)
-    return await ch.query_all(_in_turns(_UNJUDGED, held=bool(held)), params)
+    with pg_registry.skipping() as registry:  # an org owing a registry delivery waits
+        where = _UNJUDGED + await registry.term(params)
+        return await ch.query_all(_in_turns(where, held=bool(held)), params)
 
 
 async def under_erasure(org: str, *, ch: _CHClient | None = None) -> bool:
@@ -220,6 +228,16 @@ async def under_erasure(org: str, *, ch: _CHClient | None = None) -> bool:
         {"org": org},
     )
     return bool(rows and int(rows[0]["n"]))
+
+
+async def erasing_orgs(*, ch: _CHClient | None = None) -> list[str]:
+    """The orgs `under_erasure` finds erasing, read once for a pass that leaves them out."""
+    ch = ch or _default_client()
+    rows = await ch.query_all(
+        f"SELECT DISTINCT org FROM ({ERASING_ORGS_SQL}) SETTINGS select_sequential_consistency = 1",
+        {},
+    )
+    return sorted(str(r["org"]) for r in rows)
 
 
 def _same_write(row: Mapping[str, Any], judged: Mapping[str, Any]) -> bool:
@@ -727,6 +745,7 @@ __all__ = [
     "asserted_versions",
     "cluster_peers",
     "dead_flags",
+    "erasing_orgs",
     "event_flags",
     "key_identity",
     "owed_rows",

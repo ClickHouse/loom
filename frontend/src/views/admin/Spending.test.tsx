@@ -23,6 +23,7 @@ vi.mock("../../api", async (importOriginal) => {
     reregisterNamespace: vi.fn(),
     listMine: vi.fn(async () => []),
     getAgentSpend: vi.fn(async () => ({ rows: [], total_cost_usd: 0, total_turns: 0, unpriced_turns: 0 })),
+    listConnectedAgents: vi.fn(async () => ({ rows: [] })),
   };
 });
 
@@ -519,5 +520,42 @@ describe("Spending totals", () => {
     vi.mocked(api.getBudgetStatus).mockResolvedValue(budget("team-a", 0.25, 5, "namespace"));
     render(<Spending />);
     expect(await screen.findByText(COST_CAP_EFFECT, { exact: false })).toHaveTextContent(COST_CAP_EFFECT);
+  });
+});
+
+// Fails if the clients that write to Loom are a page of their own again, if the address does
+// not open the tab it names, or if a tab another page left there stays.
+describe("Usage tabs", () => {
+  beforeEach(() => {
+    vi.mocked(api.getBudgetStatus).mockResolvedValue(budget("team-a", 0, 1, "global"));
+  });
+  afterEach(() => window.history.replaceState(null, "", "/"));
+
+  it("opens on Spend, beside Clients, and reads no client until Clients is picked", async () => {
+    window.history.replaceState(null, "", "/admin/usage");
+    render(<Spending />);
+    const tabs = screen.getByRole("tablist", { name: "Usage" });
+    expect([...tabs.querySelectorAll('[role="tab"]')].map((t) => t.textContent)).toEqual(["Spend", "Clients"]);
+    expect(screen.getByRole("tab", { name: "Spend" })).toHaveAttribute("aria-selected", "true");
+    expect(api.listConnectedAgents).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("tab", { name: "Clients" }));
+    expect(await screen.findByText("No client has written in this window")).toBeInTheDocument();
+    expect(new URLSearchParams(window.location.search).get("tab")).toBe("clients");
+    await userEvent.click(screen.getByRole("tab", { name: "Spend" }));
+    expect(new URLSearchParams(window.location.search).get("tab")).toBeNull();
+  });
+
+  it("opens the Clients tab the address names", async () => {
+    window.history.replaceState(null, "", "/admin/usage?tab=clients");
+    render(<Spending />);
+    expect(screen.getByRole("tab", { name: "Clients" })).toHaveAttribute("aria-selected", "true");
+    expect(await screen.findByText("No client has written in this window")).toBeInTheDocument();
+  });
+
+  it("drops a tab another page left in the address as it opens", async () => {
+    window.history.replaceState(null, "", "/admin/usage?tab=reports");
+    render(<Spending />);
+    expect(screen.getByRole("tab", { name: "Spend" })).toHaveAttribute("aria-selected", "true");
+    await waitFor(() => expect(new URLSearchParams(window.location.search).get("tab")).toBeNull());
   });
 });

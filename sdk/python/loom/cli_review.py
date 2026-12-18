@@ -95,7 +95,7 @@ if TYPE_CHECKING:
 OP = "memory.get_by_id"
 REVIEW = "decision.review"
 # Read for a correction's current fields, which memory.get_by_id does not serve.
-CHAIN = "decision.chain"
+CHAIN = "memory.chain"
 QUEUE = "decision.review_queue"
 # The actions that send a review; those naming the text they review take its hash.
 REVIEWS = ("confirm", "correct", "reject", "withdraw")
@@ -708,10 +708,10 @@ async def _asked(args: argparse.Namespace, base_url: str | None, body: dict[str,
 
 async def _current_fields(agent: Agent, answer: Mapping[str, Any]) -> Mapping[str, Any] | None:
     """The decision's outcome, reasoning and alternatives as its record holds them (the
-    decision.chain seed); None when they could not be read."""
+    memory.chain seed); None when they could not be read."""
     body = {"namespace": answer.get("namespace"), "memory_key": answer.get("memory_key")}
     try:
-        chain = await agent.call(CHAIN, {**body, "direction": "upstream", "max_hops": 1})
+        chain = await agent.call(CHAIN, {**body, "direction": "why", "depth": 1})
     except LoomError:
         return None
     seed = chain.get("seed_decision")

@@ -112,6 +112,41 @@ async def test_subject_export_drops_unreadable_restricted_rows(exports) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_subject_export_leaves_out_a_repository_an_org_admins_reach_does_not_cover(
+    exports, monkeypatch
+) -> None:
+    """An org admin signed in itself reads the org by its reach, which covers no
+    repository: its user export leaves out a repository's rows unless its claim, a grant
+    or org-wide readability admits it there. A `*` claim reads it."""
+    import server.code.domain.index.repos as repos
+    from tests.unit.code_fixtures import repo_config
+
+    closed = repo_config(org=ORG, namespace="code-closed", repo="acme/closed")
+    monkeypatch.setattr(repos, "config_entries", lambda: [closed])
+    monkeypatch.setattr(
+        repos, "config_entry", lambda o, ns: closed if (o, ns) == (ORG, "code-closed") else None
+    )
+
+    async def _mem(org, scope_type, scope_value, *, include_tombstoned, limit, shown):
+        rows = [{"namespace": STD, "value": "ok"}, {"namespace": "code-closed", "value": "X"}]
+        kept = [r for r in rows if _visible(shown, r["namespace"])][:limit]
+        return kept, len(kept), False
+
+    monkeypatch.setattr(h, "_export_memory", _mem)
+    export = ErasureExportInput(org=ORG, scope_type="user_id", scope_value="u1", requester="ops@x")
+    set_current_auth(_admin("ops", role=Role.ORG_ADMIN))
+    out = await h.handle_erasure_export(export)
+    assert [r["namespace"] for r in out.memory.rows] == [STD]
+    exports[(ORG, "code-closed", "ops@x")] = Role.VIEWER  # a grant admits it
+    set_current_auth(_admin("ops", "code-closed", role=Role.ORG_ADMIN))
+    out = await h.handle_erasure_export(export)
+    assert [r["namespace"] for r in out.memory.rows] == [STD, "code-closed"]
+    set_current_auth(_admin("*", role=Role.ORG_ADMIN))
+    out = await h.handle_erasure_export(export)
+    assert [r["namespace"] for r in out.memory.rows] == [STD, "code-closed"]
+
+
+@pytest.mark.asyncio
 async def test_a_subject_export_needs_org_admin_like_the_erasure(exports) -> None:
     """erasure.request refuses a user_id erasure to a namespace ADMIN; exporting everything
     held about that user across the org is refused to the same caller."""
@@ -122,6 +157,46 @@ async def test_a_subject_export_needs_org_admin_like_the_erasure(exports) -> Non
         await h.handle_erasure_export(
             ErasureExportInput(org=ORG, scope_type="user_id", scope_value="u1", requester="ops@x")
         )
+
+
+@pytest.mark.asyncio
+async def test_an_export_of_dash_reads_its_audit_rows_as_an_org_wide_read_shows_them(
+    exports, monkeypatch
+) -> None:
+    """An export of `-` reads the org's own audit rows, where the erasures that span
+    namespaces file theirs: it leaves out what an org-wide read hides from the caller, the
+    restricted namespaces the restricted gate does not admit it to and the collections it
+    cannot read; a platform admin reads every collection. Another namespace's export is
+    read as the namespace's own."""
+    from unittest.mock import AsyncMock
+
+    from server.auth import sharing
+
+    read: list[Shown] = []
+
+    async def _audit(org, scope_type, scope_value, *, limit, shown):
+        read.append(shown)
+        return [], 0, False
+
+    monkeypatch.setattr(h, "_export_audit_log", _audit)
+    monkeypatch.setattr(sharing, "readable", AsyncMock(return_value=["col-team"]))
+    platform = AuthInfo(
+        subject="root", org=ORG, namespaces=("*",), roles=(Role.PLATFORM_ADMIN,),
+        is_service_account=False,
+    )  # fmt: skip
+    for auth, scope_value, shown in (
+        (_admin("*", role=Role.ORG_ADMIN), "-", Shown(hidden=(PRIV,), collections=("col-team",))),
+        (_admin("*"), "-", Shown(hidden=(PRIV,), collections=("col-team",))),
+        (platform, "-", Shown(hidden=(PRIV,))),
+        (_admin("*", role=Role.ORG_ADMIN), STD, Shown()),
+    ):
+        set_current_auth(auth)
+        await h.handle_erasure_export(
+            ErasureExportInput(
+                org=ORG, scope_type="namespace", scope_value=scope_value, requester="ops@x"
+            )
+        )
+        assert read.pop() == shown, (auth.subject, auth.roles, scope_value)
 
 
 @pytest.mark.asyncio

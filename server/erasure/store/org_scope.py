@@ -23,7 +23,7 @@ from collections.abc import Sequence
 from typing import Any, Literal
 from urllib.parse import quote
 
-from server.core import ch_names, object_store, pg, pg_mirrors
+from server.core import ch_names, object_store, pg, pg_code_repos, pg_mirrors
 from server.core.cell_ch import databases
 from server.core.ch import sequential_reads
 from server.core.repo_base import _CHClient, _default_client
@@ -169,6 +169,11 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
         "loom.knowledge_schema_checks",
         tuple((c, "text") for c in ("namespace", "target_kind", "target_key", "agent")),
     ),
+    Batch("loom.document_catalog", (("namespace", "text"), ("sha256", "text"))),
+    Batch(
+        "loom.document_uploaders",
+        tuple((c, "text") for c in ("user_id", "namespace", "sha256", "location")),
+    ),
     Batch(
         "loom.knowledge_datasets",
         (
@@ -181,6 +186,7 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     # Before the mirrored heads: a mirror send claimed before this batch raises the org's
     # quiet time by its lease left, so the ClickHouse delete comes after it can land.
     Batch("loom.mirror_deliveries", (("seq", "bigint"),), leased=True),
+    Batch("loom.namespaces", (("namespace", "text"),)),
     Batch("loom.mcp_worker_enrollment_challenges", (("nonce", "uuid"),)),
     # Only the accounts no worker can be asked about are left: the job deleted each other
     # one once its worker confirmed the token gone (`org_delete._revoked`).
@@ -231,6 +237,13 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     Batch("loom.org_admins", (("subject", "text"),)),
     Batch("loom.org_oidc_connections", (("connection_id", "uuid"),)),
     Batch("loom.org_token_issuers", (("issuer", "text"),)),
+    # The org's tokens and bots: no token of a deleted org verifies, as its writes are refused.
+    Batch("loom.service_accounts", (("name", "text"),)),
+    Batch("loom.machine_identities", (("name", "text"),)),
+    # The org's sessions' refresh grants: a deleted org's session refreshes nothing.
+    Batch("loom.oauth_state", (("record_type", "text"), ("id", "text"))),
+    # The org's invitations: no link of a deleted org admits anyone.
+    Batch("loom.namespace_invites", (("namespace", "text"), ("invite_id", "text"))),
     Batch("loom.graph_inflight", (("namespace", "text"), ("token", "uuid"))),
     Batch("loom.graph_writes", (("namespace", "text"),)),
     Batch("loom.org_scan_slots", (("slot", "integer"),)),
@@ -301,6 +314,33 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     ),
     # Left behind, the recount would count the deleted org again each interval.
     Batch("loom.org_usage_counts", (("unit", "text"), ("shard", "smallint"))),
+    # Appended, never inserted: a stopped deletion resumes at the index of its table.
+    Batch(
+        "loom.code_coverage_watches",
+        (("namespace", "text"), ("commit_sha", "text"), ("inbox", "text")),
+    ),
+    Batch(
+        "loom.conflict_allowlist",
+        (("namespace", "text"), ("memory_key_a", "text"), ("memory_key_b", "text")),
+    ),
+    Batch("loom.namespace_calibration", (("namespace", "text"),)),
+    Batch(
+        "loom.conversation_states",
+        (("namespace", "text"), ("thread_id", "text"), ("agent", "text"), ("msg_id", "text")),
+    ),
+    Batch("loom.conversation_marks", (("namespace", "text"),)),
+    # A mirrored head, after `loom.mirror_deliveries` as the others.
+    Batch("loom.code_repos", (("namespace", "text"),)),
+    Batch("loom.shared_current", (("namespace", "text"), ("memory_key", "text"))),
+    # Emptied by its heads' cascade above: its batch finds nothing.
+    Batch(
+        "loom.shared_sources",
+        tuple((c, "text") for c in ("user_id", "namespace", "memory_key", "entry")),
+    ),
+    # The document-source registry, with no ClickHouse mirror.
+    Batch("loom.knowledge_sources", (("namespace", "text"), ("name", "text"))),
+    Batch("loom.knowledge_source_push", (("namespace", "text"), ("source_id", "text"))),
+    Batch("loom.knowledge_mirrors", (("namespace", "text"), ("mirror", "text"))),
 )
 
 # The org-keyed Postgres tables whose rows stay, and why.
@@ -319,8 +359,13 @@ PG_ORG_KEPT: dict[str, str] = {
     ),
     "loom.erased_memories": "deletion evidence, no content; swept to its window.",
     "loom.erased_documents": "deletion evidence, no content; swept to its window.",
+    "loom.erased_messages": "deletion evidence, no content; goes with its erasure_ledger row.",
     "loom.authority_mover_scopes": "counts and hashes, truncated at the authority switch.",
     "loom.org_deletions": "the deletion's own record, kept with the tombstone.",
+    "loom.code_repos_changes": (
+        "the repository registry's last change number per org, no content; kept so a "
+        "process that reads after the deletion still drops the org's entries."
+    ),
 }
 
 # Published to loom.audit_log by the job itself, then counted with the batches.
@@ -424,10 +469,17 @@ def _owned(org: str) -> Any:
 
 
 async def delete_objects(org: str) -> None:
-    """Every original of `org` in the document bucket; none with no bucket."""
+    """Every original of `org` in the document bucket and, under the Postgres authority,
+    every part of its compiler-tier uploads there; none with no bucket."""
     if settings.document_s3_bucket:
         await object_store.delete_under(
             settings.document_s3_bucket, [bucket_prefix(org)], _owned(org)
+        )
+    if bucket := object_store.scip_bucket():
+        await object_store.delete_under(
+            bucket,
+            [object_store.scip_org_prefix(org)],
+            lambda key: object_store.in_scip_scope(key, org),
         )
 
 
@@ -438,6 +490,35 @@ async def object_residue(org: str) -> int:
         return 0
     page = await object_store.list_page(bucket, bucket_prefix(org))
     return sum(1 for o in page.objects if _owned(org)(o.key))
+
+
+async def part_residue(org: str) -> int:
+    """The compiler-tier upload parts of `org` on the first listing page under its prefix;
+    none outside the Postgres authority, which keeps them in ClickHouse."""
+    bucket = object_store.scip_bucket()
+    if not bucket:
+        return 0
+    page = await object_store.list_page(bucket, object_store.scip_org_prefix(org))
+    return sum(1 for o in page.objects if object_store.in_scip_scope(o.key, org))
+
+
+def _next_keys(batch: Batch, after: Sequence[str] | None) -> str:
+    """The query of the keys of the next rows of one org ($1, at most $2) in `batch`'s
+    table, past the key `after` ($3...), in key order. Postgres estimates a row comparison
+    by its first column alone, so past a cursor in the org's last namespace it expects
+    almost no row. On most tables that is harmless: the primary key gives the order, and
+    the low estimate keeps the delete's join to index lookups. The journal is partitioned
+    by time, and there the planner would sort every row of the org left, on each batch.
+    Its cursor is a subquery's row instead, past which the planner expects a third of the
+    rows and merges the partitions' keys from the cursor on."""
+    cols = ", ".join(k for k, _ in batch.keys)
+    past = ""
+    if after is not None:
+        cursor = ", ".join(f"${n + 3}::text::{t}" for n, (_, t) in enumerate(batch.keys))
+        if batch.table == "loom.memory_journal":
+            cursor = f"SELECT {cursor}"
+        past = f" AND ({cols}) > ({cursor})"
+    return f"SELECT {cols} FROM {batch.table} WHERE org = $1{past} ORDER BY org, {cols} LIMIT $2"
 
 
 def _batch_sql(batch: Batch, after: Sequence[str] | None) -> str:
@@ -452,19 +533,11 @@ def _batch_sql(batch: Batch, after: Sequence[str] | None) -> str:
             f"WITH gone AS (DELETE FROM {batch.table} WHERE org = $1 AND $2 > 0 RETURNING 1) "
             "SELECT count(*) AS n, NULL::float8 AS left_s, NULL::text[] AS last FROM gone"
         )
-    cols = ", ".join(keys)
-    past = ""
-    if after is not None:
-        casts = ", ".join(f"${n + 3}::text::{t}" for n, (_, t) in enumerate(batch.keys))
-        past = f" AND ({cols}) > ({casts})"
     last = (
         f"(SELECT ARRAY[{', '.join(f'{k}::text' for k in keys)}] FROM batch "
         f"ORDER BY {', '.join(f'{k} DESC' for k in keys)} LIMIT 1)"
     )
-    pick = (
-        f"batch AS (SELECT {cols} FROM {batch.table} WHERE org = $1{past} "
-        f"ORDER BY org, {cols} LIMIT $2)"
-    )
+    pick = f"batch AS ({_next_keys(batch, after)})"
     joined = " AND ".join(f"d.{k} = b.{k}" for k in keys)
     if batch.table == "loom.memory_deliveries":
         bound = f"${len(keys) + 3 if after is not None else 3}"
@@ -507,9 +580,22 @@ async def delete_pg_batch(
     lease a removed delivery had left (None for none), and the last key deleted, the next
     batch's `after` (None once none was)."""
     args: list[Any] = [org, limit, *(after or [])]
+    if batch.table == "loom.memory_journal":
+        # A partition drop copies a late-stamped row of any org forward under a share lock
+        # on it, in key order (`pg_journal._lock_late`). The batch locks its own rows first,
+        # in that order: a copy under way commits before the delete reads, so it is in this
+        # batch or past it, and a later one waits for this commit and copies nothing. No
+        # marker lock is needed: the deliveries and unconfirmed batches ran before this one,
+        # so the drop's other copies find nothing of the org. The count keeps the keys on
+        # the server.
+        lock = f"SELECT count(*) FROM ({_next_keys(batch, after)} FOR UPDATE) k"
+        await conn.execute(lock, *args)
     if batch.table == "loom.memory_deliveries":
         args.append(pg.insert_bound_s())
     row = await conn.fetchrow(_batch_sql(batch, after), *args)
+    if row["n"] and batch.table == pg_code_repos.TABLE:
+        # Marked, so every process drops the org's entries and tokens at its next read.
+        await pg_code_repos.mark(conn, org)
     left = None if row["left_s"] is None else float(row["left_s"])
     last = None if row["last"] is None else [str(v) for v in row["last"]]
     return int(row["n"]), left, last

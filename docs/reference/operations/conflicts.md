@@ -36,8 +36,8 @@ Revoke an allow decision; the pair will re-flag on future writes.
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `memory_key_a` | `str` | required | One key of the allowed pair; the order of the two keys does not matter. |
 | `memory_key_b` | `str` | required | The other key of the pair. |
-| `removed_by` | `str` | `''` | Who revoked it; appended with `reason` to the pair's stored reason. |
-| `reason` | `str` | `''` | Why; appended to the pair's stored reason. |
+| `removed_by` | `str` | `''` | Who revoked it, kept only under the ClickHouse authority: appended with `reason` to the removed row's reason, which no read serves. |
+| `reason` | `str` | `''` | Why, kept only under the ClickHouse authority, as `removed_by` is. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -84,7 +84,8 @@ List unresolved conflicts: memories flagged as contradicting another, each with 
 | --- | --- | --- |
 | `rows` | `list[_ConflictRow]` | Conflicted memories, newest version first, without a row whose listed version was gone before its value was read; empty on a `count_only` or `keys_only` call. |
 | `next_before_version` | `int \| None` | The version of the last row the page listed, in `rows` or left out: pass it as `before_version` for the next page; null on the last page. |
-| `total` | `int \| None` | The live conflicted count for the namespace; set on a count_only call. |
+| `total` | `int \| None` | The live conflicted rows of the namespace; set on a count_only call. |
+| `open_conflicts` | `int \| None` | The open conflicts in the same scope, as a person decides them: two conflicted rows that name each other count once, and a conflicted row no other names back counts once; set on a count_only call. |
 | `proposals` | `int \| None` | The pending proposals in the same scope, from the same read; set on a count_only call. |
 | `backlog` | `ConflictBacklog \| None` | Row-based backlog split, present on `count_only`; reciprocal links are not pairs. |
 | `keys` | `list[str] \| None` | The conflicted memory keys of the namespace; set on a keys_only call. |
@@ -133,7 +134,8 @@ Settle a conflict for one `memory_id`: `revise` keeps it and supersedes the peer
 | `decision` | `Literal['revise', 'contract', 'allow', 'confirm']` | The decision, echoed. |
 | `affected_memory_ids` | `list[str]` | Every memory id this call superseded, tombstoned or reactivated; empty for an allow of two definitions and for a confirm, which change no memory. |
 | `resolved_at` | `datetime \| None` | When the resolve ran (UTC); null when nothing was resolved. |
-| `total` | `int \| None` | The namespace's conflicted count under the caller's read scope, counted after the writes; null when nothing was resolved or the count failed, and for an allow of two definitions or a confirm. |
+| `total` | `int \| None` | The namespace's conflicted rows under the caller's read scope, counted after the writes; null when nothing was resolved or the count failed, and for an allow of two definitions or a confirm. |
+| `open_conflicts` | `int \| None` | The open conflicts as `conflicts.list` counts them in `open_conflicts`, from the same count; null when `total` is. |
 | `ignored_args` | `list[str]` | The request fields this call did not use: `resolved_by` on an `allow` or a `confirm`, and the two approved hashes on a resolve that is neither an allow of two definitions nor a confirm. |
 
 <!-- prettier-ignore-end -->

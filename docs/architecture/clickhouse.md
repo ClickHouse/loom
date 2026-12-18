@@ -289,7 +289,7 @@ These tables stay committed:
 | `MergeTree`                                        | Append-only logs: `events`, `agent_events`, `audit_log`, `conversations`, `task_events`, `entity_edges`, traces                                                                                                                                                                   | Rows are facts about a moment.                                                        |
 | `SummingMergeTree`                                 | Counters: `entity_degree`, `memory_usage_totals`, `memory_served_daily`, `code_unit_signal`                                                                                                                                                                                       | A counter is an INSERT of a delta, never a read-modify-write.                         |
 | `AggregatingMergeTree`                             | Non-additive rollups: `memory_term_freq`, `memory_spelling_freq`, `chunk_term_freq`, `code_term_freq`, `session_term_freq`, `agent_cost_rollup_daily`, `memory_exposure_breadth_hourly`, `query_nodes`, `namespace_write_marks`, `subject_last_seen`, `loom_telemetry.sli_minute` | Partial aggregate states (a distinct count cannot be summed), finished with `-Merge`. |
-| `KeeperMap`                                        | `task_leases` and the migration lock `loom._migration_lock` (and, outside the Postgres authority, `agent_run_claims`, `oauth_signin_state`, the `workers_supervisor` lease, the claims and the compiler-tier `scip_entry:*` keys)                                                 | Linearizable compare-and-swap across processes.                                       |
+| `KeeperMap`                                        | the migration lock `loom._migration_lock` (and, outside the Postgres authority, `task_leases`, `agent_run_claims`, `oauth_signin_state`, the `workers_supervisor` lease, the claims and the compiler-tier `scip_entry:*` keys)                                                    | Linearizable compare-and-swap across processes.                                       |
 
 **One `keeper_map_path_prefix` per deployment.** The KeeperMap paths are fixed in the
 migrations (`/loom/migration_lock`, `/loom/instances`, `/loom/task_leases`,
@@ -2351,6 +2351,16 @@ versions.
   beside it, with a lightweight `DELETE FROM` whose predicate names the slot or, under
   the Postgres authority, a delete of the row (`delete_chunk_vector_build_row`).
 
+- **The upgrade to the Postgres authority** drops the `session_refresh` partition of
+  `loom.oauth_state` once, after the boot's one-time step `table_copied:oauth_state` has
+  moved the live refresh grants to Postgres and checked that every row landed
+  (`server/auth/oauth_store.py`). The table is `PARTITION BY record_type`, so the drop is a
+  metadata change that rewrites no part, and it carries `max_partition_size_to_drop = 0`.
+  The grants hold sealed upstream refresh tokens; the drop leaves no copy of them in
+  ClickHouse, where no build reads them again. The step is recorded passed only after the
+  drop, so a boot that stopped between the two runs the drop again, on a partition that is
+  already gone.
+
 - **`skill.delete`** removes the text an administrator asked to remove with one
   `ALTER TABLE loom.skills DELETE`, scoped to one org, namespace and name, for the rows
   below the `delete` row it wrote first (`server/identity/store/skills.py`). The statement
@@ -2550,6 +2560,15 @@ versions.
   candidate review lease. An invalidated model attempt instead removes only its own
   candidate versions through a lightweight `DELETE FROM`, bounded by the claim version,
   so it cannot remove a later review decision.
+- **The suggestion scrub of a redaction** (`memory.redact`) deletes every version of a
+  link or kind suggestion bound to the redacted revision at either end that still holds
+  a reason or a quote (`link_suggestions.purge_redacted_text`), with an
+  `ALTER TABLE loom.memory_suggestions DELETE` waited for on every replica
+  (`mutations_sync = 2`). A refreshed suggestion's earlier pending versions and a decided
+  one's keep the text until a merge or their TTL, and a blank newest version written
+  over them hides them from `FINAL` reads without removing them. The count before it
+  reads without `FINAL`, so it sees those versions, and a second run, a retried
+  redaction's, counts none and sends nothing. The redaction raises when it fails.
 - **Orphaned vector retirement** deletes cache versions below the caller's cutoff by
   the complete vector sort key, across all creation partitions. A missing authoritative
   source or matching erasure policy cannot be represented by a newly inserted marker:
@@ -2574,7 +2593,13 @@ versions.
   has committed, its clear submits `ALTER TABLE … DELETE WHERE 1` with
   `mutations_sync = 0` and does not wait for it, since no path of that authority reads
   the table again (`loom.knowledge_uploads`, step `queue_carried:knowledge_uploads`;
-  `loom.memory_extraction_queue`, step `queue_carried:memory_extraction_queue`).
+  `loom.memory_extraction_queue`, step `queue_carried:memory_extraction_queue`;
+  `loom.memory_webhook_outbox` and `loom.memory_webhook_attempts`, step
+  `queue_carried:memory_webhook_outbox`; `loom.code_coverage_watches`, step
+  `queue_carried:code_coverage_watches`). The step
+  `queue_carried:memory_projection_failures` submits its delete of
+  `loom.memory_projection_failures` the same way, sparing the namespaces and users of an
+  unfinished erasure, whose own step deletes their rows.
 - **Provider lock recovery** takes over one `loom._migration_lock` Keeper key with a
   conditional `UPDATE` under strict mode, once the key expired and the previous
   owner's participant counts as stopped (retired, or no heartbeat for its
@@ -2593,6 +2618,10 @@ versions.
   deletes the ones left behind. No begin sends a KeeperMap statement: the first boot copies
   the claims the KeeperMap holds and then empties it with
   `TRUNCATE TABLE IF EXISTS loom.agent_run_claims`, also a Keeper key drop.
+- **Task leases** (`loom.task_leases`, KeeperMap) are compare-and-set updates of one task's
+  key, Keeper operations, not MergeTree mutations. Under the Postgres authority a lease is
+  the task row's own columns: the first boot copies the tasks and then empties the KeeperMap
+  with `TRUNCATE TABLE IF EXISTS loom.task_leases`, also a Keeper key drop.
 - **Sign-in state** (`loom.oauth_signin_state`, KeeperMap) holds each code, device
   grant, finished IdP round trip and session's current refresh token. A value changes
   only by a strict-mode compare-and-set: an `INSERT` for a new key, otherwise an
@@ -2830,6 +2859,11 @@ adds `select_sequential_consistency = 1` where it matters:
   authority](storage-authority.md#search)); only an empty pool re-runs it that way.
 - **A `facts.traverse` of a namespace whose graph was written** within the same window
   walks under `sequential_reads()` and is not kept in the walk memo.
+- **Conversation reads under the Postgres authority** (a thread, the thread list, a
+  session search) of a namespace where a tombstone publication landed within the same
+  window run under `sequential_reads()`
+  ([conversation state](storage-layout.md#conversation-state)); `conversation.compact`
+  reads its window that way always.
 
 The scope is a context variable, so spawned tasks inherit it.
 
@@ -2851,16 +2885,22 @@ state is Postgres's, and the boot's copy is the one sequential read of the Click
 table left), the audit verifier's walk (a window it closes holds every row Postgres
 published before the pass;
 [audit](../features/observability/audit.md#the-verifier-worker)), a knowledge delete's
-read after a restore and, under the Postgres authority, three more: the read that drops
+read after a restore and, under the Postgres authority, four more: the read that drops
 a knowledge head ClickHouse no longer holds, the erasure's read of the document ids it
-refuses afterwards ([storage authority](storage-authority.md#knowledge-documents)) and
-the originals sweep's ClickHouse read after its read of the unpublished commits
-([knowledge](../features/knowledge.md#replacing-editing-and-deleting)). They hold
-exactly on Cloud and a single server. A self-hosted replicated cluster must send every
-Loom process to one replica; `loom doctor`'s `replica_consistency` line warns while
+refuses afterwards ([storage authority](storage-authority.md#knowledge-documents)), the
+originals sweep's ClickHouse read after its read of the unpublished commits
+([knowledge](../features/knowledge.md#replacing-editing-and-deleting)) and a
+conversation read in a namespace whose message state publication landed within the
+read-your-writes window
+([conversation state](storage-layout.md#conversation-state)). They hold exactly on
+Cloud and a single server. A self-hosted replicated cluster must send every Loom
+process to one replica; `loom doctor`'s `replica_consistency` line warns while
 `loom.tasks`, `loom.task_events`, `loom.document_blobs`, `loom.blob_uploads`,
-`loom.documents`, `loom.skills` or `loom.audit_log`, and under the ClickHouse authority
-`loom.auth_attempts`, `loom.signing_keys` or `loom.chunk_vector_state`, has more than one.
+`loom.documents`, `loom.skills` or `loom.audit_log`, under the ClickHouse authority
+`loom.auth_attempts`, `loom.signing_keys` or `loom.chunk_vector_state`, and under the
+Postgres authority `loom.conversation_states`, has more than one. A save's tombstone
+check does not rest on this: on such a cluster it asks every replica and refuses the save
+when one does not answer.
 
 **Keeper reads.** The Keeper keys that carry state between replicas (the namespace write
 keys, graph projections and writes, claims and leases) are read through each replica's own

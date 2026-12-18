@@ -210,7 +210,10 @@ describe("Header", () => {
     localStorage.setItem("loom_token_v1", `${b64({ alg: "HS256" })}.${b64({ org: "*", sub: "ada" })}.sig`);
     try {
       render(<Header />);
-      expect(screen.getByLabelText("Search Loom")).toHaveAttribute("placeholder", "Search profile, memories, library…");
+      expect(screen.getByLabelText("Search Loom")).toHaveAttribute(
+        "placeholder",
+        "Search profile, memories, documents…",
+      );
     } finally {
       localStorage.removeItem("loom_token_v1");
     }
@@ -315,6 +318,21 @@ it("names the account menu after the signed-in subject and org", async () => {
   const menu = await screen.findByRole("menu", { name: "Signed in as w@example.com, org dev" });
   expect(screen.getByText("Signed in as").closest("[aria-hidden='true']")).not.toBeNull();
   expect(menu).toContainElement(screen.getByRole("menuitem", { name: "Settings" }));
+});
+
+// The menu names the admin role the token wields: a platform_admin it does not wield names none.
+it.each([
+  [["org_admin"], undefined, ", Org admin"],
+  [["platform_admin"], undefined, ", Platform admin"],
+  [["platform_admin"], ["writer"], ""],
+])("names the admin role of %j (wielded %j) in the account menu", async (roles, wielded, said) => {
+  listMine.mockResolvedValue(jwtOnly);
+  useStore.setState({
+    whoami: { authenticated: true, subject: "w@example.com", org: "dev", roles, wielded_roles: wielded },
+  });
+  render(<Header />);
+  await userEvent.click(screen.getByRole("button", { name: "Account: w@example.com" }));
+  await screen.findByRole("menu", { name: `Signed in as w@example.com, org dev${said}` });
 });
 
 // With auth off nobody signs in: the menu says the page acts as the single user, and has

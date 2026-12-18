@@ -62,8 +62,12 @@ client = Loom::Client.new(namespace: "user-42") # an argument wins over the conf
 
 An argument to `Client.new` wins over `Loom.configure`, which wins over the environment.
 `Client.new` raises `ArgumentError` for a `base_url` that is no http(s) URL with a host,
-and for one with an `@` after its host, which is written `%40`; the message does not
-repeat the value.
+for one with `user:password@` before its host, and for one with an `@` after its host,
+which is written `%40`; the message does not repeat the value. It raises `ArgumentError`
+too for an `api_key` (the argument, the configured key, `LOOM_API_KEY` or `~/.loom/token`)
+that holds a character outside printable ASCII once it is stripped, such as a line break
+or a tab inside it, or a byte order mark at the start of the token file; the message
+holds no part of the key.
 
 ### Tokens
 
@@ -81,7 +85,11 @@ client = Loom::Client.new(token_provider: ->(refused) { MyVault.loom_token(renew
 The credential, first found wins: `token_provider:`, `api_key:`, the configured
 `token_provider`, the configured `api_key`, `LOOM_API_KEY`, then the first line of
 `~/.loom/token` (what `loom mint-token --save` writes). Passing both `api_key:` and
-`token_provider:` raises `ArgumentError`. A stored `loom login` session is not read yet.
+`token_provider:` raises `ArgumentError`. A provider's token is sent stripped. One that
+then holds a character outside printable ASCII is not sent: the call raises
+`ArgumentError`, which names the provider by its `label`, or as the token provider when
+it has none, and holds no part of the token. A stored `loom login` session is not read
+yet.
 
 ### Session protection
 
@@ -165,7 +173,10 @@ unless the client declares [session protection](#session-protection).
 
 - The fields are keywords. The bound `org`, `namespace` and `agent` are sent with every
   call, and a keyword of the same name overrides one for that call:
-  `client.memory.set(memory_key: "k", value: "v", namespace: "user-42")`.
+  `client.memory.set(memory_key: "k", value: "v", namespace: "user-42")`. A read whose
+  `agent` defaults to every agent's rows (`memory.search`, `memory.ask`,
+  `Generated::EVERY_AGENT_OPS`) is sent `"*"` there, not the bound agent, unless the call
+  names one.
 - A keyword the op does not take raises `ArgumentError` before anything is sent, with the
   nearest field name. A `nil` keyword is left out; to send an explicit `null`, pass a Hash
   body first: `client.memory.set({ "ttl_seconds" => nil }, memory_key: "k", value: "v")`.
@@ -175,7 +186,10 @@ unless the client declares [session protection](#session-protection).
 - `request_options:` takes `idempotency_key:` (your own key, for a job that may run twice),
   `retry_policy:` (fields set over the client's policy for this call) and
   `automatic_capture:` (the application sends this call on its own; see
-  [Session protection](#session-protection)).
+  [Session protection](#session-protection)). An `idempotency_key` is sent as its text.
+  One that is not printable ASCII, or that has a space at either end, raises
+  `ArgumentError` before anything is sent, with a message that holds no part of the key;
+  `client.call` does the same.
 - `Loom::Generated::OPS` holds every op's spec: idempotency, read-only, role, maturity,
   its fields and the required ones. `client.call("some.op", { ... })` calls an op this
   version of the gem does not know yet. An op name is a String of two or more parts joined
@@ -223,12 +237,12 @@ A page's rows are its `rows`, else its `results`. Reading stops when a page has 
 
 The typed memory calls of the first version of the gem remain:
 
-| Call                                                     | Answers                                                                                               |
-| -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `set(key, value, memory_type: nil, tags: nil)`           | `memory_id`, `version`, `content_sha256`, `status`, `noop`                                            |
-| `get(key)`                                               | `found`, `memory_id`, `value`, `memory_type`, `version`, `tags`                                       |
-| `search(query, top_k: nil, memory_type: nil, tags: nil)` | `results`: hits with `memory_key`, `content_excerpt`, `similarity`; `degraded`: one note per fallback |
-| `delete(key)`                                            | `found`, `tombstoned`, `version`                                                                      |
+| Call                                                                 | Answers                                                                                               |
+| -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `set(key, value, memory_type: nil, tags: nil)`                       | `memory_id`, `version`, `content_sha256`, `status`, `noop`                                            |
+| `get(key)`                                                           | `found`, `memory_id`, `value`, `memory_type`, `version`, `tags`                                       |
+| `search(query, top_k: nil, memory_type: nil, tags: nil, agent: nil)` | `results`: hits with `memory_key`, `content_excerpt`, `similarity`; `degraded`: one note per fallback |
+| `delete(key)`                                                        | `found`, `tombstoned`, `version`                                                                      |
 
 `value` is plain text or any Hash, Array or scalar. A missing key is not an error: `get`
 answers with `found` false.
@@ -281,7 +295,10 @@ Not carried over yet: pacing on the `X-RateLimit-*` headers before a `429` arriv
 per-call timeout, and a stored `loom login` session (`~/.loom/credentials`).
 
 The client does not follow redirects, so a memory body and token never go to another
-origin: a `3xx` answer raises a `Loom::Error`.
+origin: a `3xx` answer raises a `Loom::Error`. For status 301, 302, 303, 307 or 308 it is
+`Loom::Error` itself with that status, not retryable, and its message is one fixed
+sentence that names `base_url`: no code, category, retry or wait is read from the
+answer's body, and no part of the body or of the `Location` header is in the error.
 
 ## Logging
 

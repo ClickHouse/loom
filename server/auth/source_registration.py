@@ -72,11 +72,7 @@ async def current_permit(scope: Scope, *, fresh: bool = True) -> AdminPermit:
     caches, as an indexed read does."""
     scope.check()
     auth = current_auth()
-    if (
-        not isinstance(auth, AuthInfo)
-        or not auth.has_role(Role.ORG_ADMIN)
-        or not authz.may_act_in_org(auth, scope.org)
-    ):
+    if not isinstance(auth, AuthInfo) or not authz.org_admin_of(auth, scope.org):
         raise Refused()
     registrant = await aliases.canonical_subject(scope.org, auth.subject)
     metadata = _CLAIMS.validate_json(json.dumps(dataclasses.asdict(auth)), strict=True)
@@ -93,7 +89,7 @@ async def capture(auth: AuthInfo, scope: Scope) -> tuple[str, str]:
     if auth.signing_authority is None or not auth.signing_authority.current():
         raise Refused()
     await authz.check_authorized(auth, Role.ADMIN, scope.org, scope.namespace)
-    if not auth.has_role(Role.ORG_ADMIN) or current_auth() is not auth:
+    if not authz.org_admin_of(auth, scope.org) or current_auth() is not auth:
         raise Refused()
     registrant = await aliases.canonical_subject(scope.org, auth.subject)
     frame = {
@@ -212,8 +208,7 @@ class Approval:
             or not claims.signing_authority.current()
             or claims.issued_at is None
             or claims.issued_at > _now() + settings.jwt_leeway_seconds
-            or not claims.has_role(Role.ORG_ADMIN)
-            or not authz.may_act_in_org(claims, scope.org)
+            or not authz.org_admin_of(claims, scope.org)
             or claims.expires_at is not None
             and _now() > claims.expires_at + settings.jwt_leeway_seconds
             or not await tenancy.is_held(scope.org)

@@ -176,6 +176,17 @@ def test_resolution_order_matches_the_hooks(tmp_path: Path) -> None:
     assert dc.intended_namespace(tmp_path, {"LOOM_NAMESPACE": "x"}, {}) == "x"
     assert dc.intended_namespace(tmp_path, {}, {"namespaces": ["*", "coding"]}) == "coding"
     assert dc.intended_namespace(tmp_path, {}, {}) == "coding"
+    # A personal-first token lists its team first and saves to its own namespace.
+    personal_first = {"namespaces": ["team", "u-me"], "saves_to": "u-me"}
+    assert dc.intended_namespace(tmp_path, {}, personal_first) == "u-me"
+    assert dc.intended_namespace(tmp_path, {"LOOM_NAMESPACE": "x"}, personal_first) == "x"
+    assert dc.intended_namespace(tmp_path, {}, {**personal_first, "saves_to": 7}) == "team"
+    # A blank value is unset: the next source answers, as in the hooks.
+    assert dc.intended_namespace(tmp_path, {"LOOM_NAMESPACE": "  "}, personal_first) == "u-me"
+    (tmp_path / ".loom" / "config.json").write_text(json.dumps({"namespace": "ns-cfg"}))
+    assert dc.intended_namespace(tmp_path, {}, personal_first) == "ns-cfg"
+    (tmp_path / ".loom" / "config.json").write_text(json.dumps({"namespace": "  "}))
+    assert dc.intended_namespace(tmp_path, {}, personal_first) == "u-me"
     (tmp_path / ".loom" / "token").unlink()
     assert _client.resolve_token(None, tmp_path, {}) == ("", "none")
 

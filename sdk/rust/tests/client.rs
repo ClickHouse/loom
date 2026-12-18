@@ -1073,6 +1073,74 @@ async fn base_path_is_preserved_and_redirects_are_not_followed() {
     );
 }
 
+#[tokio::test]
+async fn a_redirect_is_named_in_a_fixed_sentence_and_sent_once() {
+    const SENTENCE: &str = "the server answered a redirect, which the client does not follow: \
+                            set base_url to the address it redirects to";
+    // A page, an error body that names a code, a category, a retry and a wait, a
+    // plain detail, and nothing.
+    let bodies = [
+        "moved to https://other.example/x",
+        r#"{"detail":{"message":"word-a","code":"RATE_LIMITED","category":"capacity","retryable":true,"retry_after_s":9}}"#,
+        r#"{"detail":"word-a"}"#,
+        "",
+    ];
+    for status in [301, 302, 303, 307, 308] {
+        for body in bodies {
+            // A second request would be answered 200: a resent write returns no error.
+            let server = Server::new(vec![
+                response(
+                    status,
+                    body,
+                    "Location: https://other.example/x\r\nRetry-After: 7\r\nX-Request-Id: key-1\r\n",
+                ),
+                response(200, "{}", ""),
+            ]);
+            let error = match server.client().set(SetRequest::new("key", "word-b")).await {
+                Err(Error::Api(error)) => error,
+                other => panic!("status {status}, body {body:?}: {other:?}"),
+            };
+            assert_eq!(error.status, status);
+            assert_eq!(error.code, "HTTP_ERROR");
+            assert_eq!(error.message, SENTENCE);
+            assert_eq!(error.category, None);
+            assert_eq!(error.retryable, Some(false));
+            assert_eq!(
+                (error.category(), error.retryable()),
+                (ErrorCategory::Input, false)
+            );
+            assert_eq!(error.retry_after_s, None);
+            assert_eq!(error.retry_after, None);
+            assert_eq!(error.detail, Value::Null);
+            assert_eq!(error.request_id.as_deref(), Some("key-1"));
+            let shown = format!("{error} {error:?}");
+            for part in ["word-a", "moved", "other.example", "RATE_LIMITED"] {
+                assert!(!shown.contains(part), "status {status}: {shown}");
+            }
+            assert_eq!(server.request().await.line, "POST /v1/memory.set HTTP/1.1");
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_answer_that_is_no_redirect_keeps_its_body() {
+    for status in [300, 400] {
+        let server = Server::new(vec![response(
+            status,
+            r#"{"detail":{"message":"word-a","code":"VALIDATION","retryable":true}}"#,
+            "",
+        )]);
+        let error = match server.client().get("key").await {
+            Err(Error::Api(error)) => error,
+            other => panic!("status {status}: {other:?}"),
+        };
+        assert_eq!(
+            (error.code.as_str(), error.message.as_str(), error.retryable),
+            ("VALIDATION", "word-a", Some(true))
+        );
+    }
+}
+
 #[test]
 fn bound_run_ids_are_validated_before_calls() {
     for run_id in ["private\nrun", "private\rrun", "private\0run"] {

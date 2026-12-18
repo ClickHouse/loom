@@ -441,27 +441,46 @@ def test_a_slack_add_needs_the_namespace_admin(control_plane_url: str) -> None:
     assert out.json()["detail"]["code"] == "AUTH_INSUFFICIENT"
 
 
-def test_the_attestation_is_refused_on_mcp(control_plane_url: str) -> None:
-    org = unique_org("kslack")
+def _loom_op(control_plane_url: str, org: str, op: str, arguments: dict[str, Any]) -> Any:
+    """The `structuredContent` of an MCP `loom_op` call of `op`, refused as an error."""
     rpc = {
         "jsonrpc": "2.0",
         "id": 1,
         "method": "tools/call",
-        "params": {
-            "name": "loom_op",
-            "arguments": {
-                "op": "knowledge.source.add",
-                "arguments": _slack_add(org, members_notified=True),
-            },
-        },
+        "params": {"name": "loom_op", "arguments": {"op": op, "arguments": arguments}},
     }
     headers = {**_slack_token(org, ["admin", "writer"]), "Accept": "application/json"}
     out = httpx.post(f"{control_plane_url}/mcp", json=rpc, headers=headers, timeout=30.0)
     assert out.status_code == 200, out.text
     result = out.json()["result"]
     assert result["isError"] is True
-    assert result["structuredContent"]["code"] == "OP_NOT_ON_MCP"
-    assert result["structuredContent"]["fields"] == ["members_notified"]
+    return result["structuredContent"]
+
+
+def test_an_add_is_refused_on_mcp_and_so_is_an_updates_attestation(
+    control_plane_url: str,
+) -> None:
+    """An add carries the source's credential, so MCP runs none, and an update that says
+    members were told is refused for the field; HTTP stores nothing from either."""
+    org = unique_org("kslack")
+    added = _loom_op(
+        control_plane_url, org, "knowledge.source.add", _slack_add(org, members_notified=True)
+    )
+    assert added["code"] == "OP_NOT_ON_MCP" and "fields" not in added
+    assert added["instead"].startswith("this operation takes a credential")
+    update = {
+        "org": org,
+        "namespace": "notes",
+        "name": "eng-slack",
+        "add_links": ["https://acme.slack.com/archives/C0123ABCE"],
+        "members_notified": True,
+    }
+    updated = _loom_op(control_plane_url, org, "knowledge.source.update", update)
+    assert updated["code"] == "OP_NOT_ON_MCP"
+    assert updated["fields"] == ["members_notified"]
+    listed = _post(control_plane_url, "knowledge.source.list", {"org": org, "namespace": "notes"})
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["sources"] == []
 
 
 def test_read_again_is_an_option_of_a_slack_source(control_plane_url: str, tenant: Any) -> None:

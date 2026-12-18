@@ -93,11 +93,15 @@ M_RECS = "FROM loom.memory_records"
 M_SHAPES = "AS json_prefix"
 # The hot read key's live value length.
 M_HOTCHARS = "AS hot_key_chars"
+# Whether a live row has a numbered key under the shared prefix.
+M_LIVEPREFIX = "AS live_prefix"
 # Reliance: what run.complete credited, and whether reads answered.
 M_RELY = "AS credited_keys"
 M_MISS = "AS keys_asked"
 # The `code.*` calls of the agent's subjects in the caller's readable code namespaces.
 M_CODE_CALLS = "startsWith(operation, 'code.')"
+# The reads the agent's subjects filed under every agent (`*`, `-`).
+M_EVERY_AGENT_READS = "agent IN ('', '-', '*')"
 
 
 def _usage(**ops: int) -> list[dict[str, Any]]:
@@ -134,6 +138,7 @@ def _store(usage: list[dict[str, Any]], sessions: int, **facts: Any) -> dict[str
         "episodic_blobs": 0,
         "hot_key_chars": 0,
         "code_calls": [],
+        "every_agent_reads": 0,
         "credited_keys": 0,
         "credited_chunk_keys": 0,
         "credited_unresolvable": 0,
@@ -186,10 +191,12 @@ def _store(usage: list[dict[str, Any]], sessions: int, **facts: Any) -> dict[str
             }
         ],
         M_HOTCHARS: [{"hot_key_chars": f["hot_key_chars"]}],
+        M_LIVEPREFIX: [{"live_prefix": 1}],
         M_RELY: [
             {k: f[k] for k in ("credited_keys", "credited_chunk_keys", "credited_unresolvable")}
         ],
         M_MISS: [{"keys_asked": f["keys_asked"], "keys_missed": f["keys_missed"]}],
+        M_EVERY_AGENT_READS: [{"n": f["every_agent_reads"]}],
     }
 
 
@@ -541,27 +548,34 @@ def _ledger_call(operation: str, key: str = "", **args: str) -> str:
     )
 
 
+class _LocalLedger:
+    """A client that runs each statement by clickhouse-local over the ledger's two tables
+    holding these calls (inserts)."""
+
+    def __init__(self, rows: list[str]) -> None:
+        self.rows = rows
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+        tables = [ddl("agent_events"), ddl("agent_events_private")]
+        return run([*tables, *self.rows], sql, params)
+
+    async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+        found = await self.query_all(sql, params)
+        return found[0] if found else None
+
+
 def _ledger_reads(rows: list[str], sets: tuple[str, ...] = ()) -> Any:
     """The profile reads of `claude-code` over those calls, run by clickhouse-local."""
     from server.insights.store import mentor as store
-
-    class _Local:
-        async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> Any:
-            tables = [ddl("agent_events"), ddl("agent_events_private")]
-            return run([*tables, *rows], sql, params)
-
-        async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
-            found = await self.query_all(sql, params)
-            return found[0] if found else None
 
     return store.ProfileReads(
         "o",
         "ns",
         "claude-code",
         7 * 86400,
-        ops={"sets": sets, "gets": mentor_rules.GETS, "searches": (), "packs": ()},
+        ops={"sets": sets, "gets": mentor_rules.GETS, "searches": (), "packs": (), "reads": ()},
         limits=dict.fromkeys(("ttl", "large", "huge", "advisory", "clip", "episodic_chars"), 1),
-        ch=_Local(),
+        ch=_LocalLedger(rows),
     )
 
 
@@ -602,6 +616,116 @@ def test_a_hooks_reads_of_its_rows_are_not_among_the_agents_exact_key_reads() ->
     usage, facts, codes = profile(hook_keys="no/such/key")
     assert usage["memory.get"] == 55 and facts == {"keys_asked": 60, "keys_missed": 53}
     assert {"recall_by_key_only", "reads_miss"} <= codes
+
+
+def _calls(
+    n: int, agent: str, subject: str, operation: str, namespace: str = "ns", args: str = "map()"
+) -> str:
+    """`n` calls `subject` made under `agent` in four named sessions, as one insert."""
+    return (
+        "INSERT INTO loom.agent_events (org, namespace, agent, subject, session_id, operation, "
+        f"kind, success, args, request_id, ts) SELECT 'o', '{namespace}', '{agent}', "
+        f"'{subject}', concat('s', toString(number % 4)), '{operation}', 'request', 1, {args}, "
+        f"generateUUIDv4(), now() FROM numbers({n})"
+    )
+
+
+def _read_on_ledger(
+    monkeypatch: pytest.MonkeyPatch, *rows: str
+) -> tuple[dict[str, int], dict[str, Any], set[str]]:
+    """Agent `a`'s calls, its reads of every agent and its outcomes over these calls, run
+    by clickhouse-local, and the codes of the hints they fire."""
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _LocalLedger(list(rows)))
+    read = m._Read("o", "ns", "a", 7 * 86400)
+
+    async def steps() -> None:
+        await read.usage_by_op()
+        await read.every_agent_reads()
+        await read.outcomes()
+
+    asyncio.run(steps())
+    hints = mentor_rules.evaluate_rules(read.usage, read.sessions, read.facts, agent="a")
+    return read.usage, read.facts, {h.code for h in hints}
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_an_agents_reads_of_every_agent_count_as_its_reads_of_its_writes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A client bound to an agent that searches with `agent: "*"` (the SDKs' `Agent`, MCP's
+    cross-agent reads) files each search under `*`. Run by clickhouse-local, the searches
+    its subject made there count for `writes_never_read`; another subject's do not, nor do
+    writes under `*`, another agent's reads or reads in another namespace. `usage` stays
+    the agent's own calls."""
+    writes = _calls(40, "a", "user:ana", "memory.set")
+    noise = (
+        _calls(5, "*", "user:ana", "memory.set"),
+        _calls(5, "b", "user:ana", "memory.search"),
+        _calls(5, "*", "user:ana", "memory.search", namespace="other"),
+    )
+    usage, facts, codes = _read_on_ledger(
+        monkeypatch, writes, *noise, _calls(10, "*", "user:ana", "memory.search")
+    )
+    assert usage == {"memory.set": 40} and facts["every_agent_reads"] == 10
+    assert "writes_never_read" not in codes
+    usage, facts, codes = _read_on_ledger(
+        monkeypatch, writes, *noise, _calls(10, "*", "user:bo", "memory.search")
+    )
+    assert facts["every_agent_reads"] == 0 and "writes_never_read" in codes
+    # With authentication off no subject is recorded: the reads that carry none count.
+    _, facts, codes = _read_on_ledger(
+        monkeypatch, _calls(40, "a", "", "memory.set"), _calls(10, "-", "", "memory.get")
+    )
+    assert facts["every_agent_reads"] == 10 and "writes_never_read" not in codes
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_an_agents_searches_across_agents_leave_its_abstain_share_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`search_abstains` weighs the agent's abstentions against its own searches, both from
+    its own rows: 5 of its 10 searches abstained, whatever its 30 searches under `*` did."""
+    abstained = _calls(5, "a", "user:ana", "memory.search", args="map('out_abstain', 'true')")
+    answered = _calls(5, "a", "user:ana", "memory.search")
+    across = _calls(30, "*", "user:ana", "memory.search")
+    usage, facts, codes = _read_on_ledger(monkeypatch, abstained, answered, across)
+    assert usage == {"memory.search": 10} and facts["abstains"] == 5
+    assert facts["every_agent_reads"] == 30 and "search_abstains" in codes
+
+
+def test_the_reads_of_every_agent_feed_writes_never_read_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The count of the reads the agent's subjects filed under `*` or `-` is a fact only
+    `writes_never_read` reads. The agent `-` holds those rows as its own and sends no such
+    read. When the read fails, `skipped` names it and `writes_never_read` is not told; the
+    usage and the other hints stand."""
+
+    def told(answer: Any, agent: str = "a") -> tuple[mentor_rules.MentorProfile, _CH]:
+        m.reset_cache()
+        store = _store(_usage(memory__set=40), 4)
+        store[M_EVERY_AGENT_READS] = answer
+        ch = _wire(monkeypatch, store)
+        p = _profile(agent=agent)
+        assert p is not None
+        return p, ch
+
+    p, ch = told([{"n": 10}])
+    assert p.usage == {"memory.set": 40} and p.facts["every_agent_reads"] == 10
+    assert "writes_never_read" not in _codes(p)
+    sql = next(s for s in ch.sqls if M_EVERY_AGENT_READS in s)
+    params = ch.params[ch.sqls.index(sql)]
+    assert "subject IN (SELECT DISTINCT subject FROM " in sql and "ORDER BY subject LIMIT 8)" in sql
+    assert params["reads"] == list(mentor_rules.READS) and params["agent"] == "a"
+    none_read, _ = told([{"n": 0}])
+    assert {"writes_never_read", "no_session_pack"} <= _codes(none_read)
+    p, ch = told([{"n": 10}], agent="-")
+    assert p.facts["every_agent_reads"] == 0 and "writes_never_read" in _codes(p)
+    assert not any(M_EVERY_AGENT_READS in s for s in ch.sqls)
+    p, _ = told(OSError("down"))
+    assert "every_agent_reads: OSError" in p.skipped and "every_agent_reads" not in p.facts
+    assert p.usage == none_read.usage
+    assert _codes(p) == _codes(none_read) - {"writes_never_read"}
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -1039,6 +1163,13 @@ def test_the_dashboard_and_the_assistant_get_no_call_hint() -> None:
     assert _call("memory.get", {"memory_key": "deploy_window"}, miss, session="loud") is not None
 
 
+def test_get_miss_says_nothing_when_the_answer_names_the_user_that_holds_the_key() -> None:
+    """A miss whose answer names the user the key is live under is no "no row at that
+    key": the answer's own `next` says how to read it."""
+    held = {"found": False, "next": "No live, unexpired row of this key without a user_id; ..."}
+    assert _call("memory.get", {"memory_key": "deploy_window"}, held, session="held") is None
+
+
 def test_get_miss_fires_once_per_session() -> None:
     hint = _call("memory.get", {"memory_key": "deploy_window"}, {"found": False})
     # the hint points at the call's own key, never a copy the clip could change
@@ -1128,19 +1259,20 @@ def test_a_caller_with_no_session_is_counted_under_its_org_namespace_and_agent()
         assert hint is not None and hint[0] == "get_miss"
 
 
-def test_a_sessions_entry_holds_a_bounded_number_of_key_names() -> None:
+def test_a_sessions_state_counts_the_sets_of_a_bounded_number_of_keys() -> None:
     """A key the session set before its entry was full keeps its count and reaches
-    `set_churn`; a key first set once the entry is full is not held or counted."""
+    `set_churn`; a key first set once the entry is full is not counted."""
     stored = {"memory_id": "1"}
     hot = {"memory_key": "hot", "value": "v"}
     assert _call("memory.set", hot, stored) is None
     for i in range(mentor_rules.SET_KEYS_MAX + 10):
         assert _call("memory.set", {"memory_key": f"k{i}", "value": "v"}, stored) is None
-    held = m._session("o", "ns", "-", "s1")["set_keys"]
-    assert len(held) == mentor_rules.SET_KEYS_MAX and "hot" in held
+    held = m._session("o", "ns", "", "-", "s1")["set_counts"]
+    digest = mentor_rules._set_key_digest
+    assert len(held) == mentor_rules.SET_KEYS_MAX and digest("hot") in held
     late = {"memory_key": "late", "value": "v"}
     assert [_call("memory.set", late, stored) for _ in range(6)] == [None] * 6
-    assert len(held) == mentor_rules.SET_KEYS_MAX and "late" not in held
+    assert len(held) == mentor_rules.SET_KEYS_MAX and digest("late") not in held
     assert [_call("memory.set", hot, stored) for _ in range(3)] == [None] * 3
     churn = _call("memory.set", hot, stored)
     assert churn is not None and churn[0] == "set_churn" and "5 times" in churn[1]
@@ -1520,8 +1652,11 @@ def test_a_sessions_hints_are_counted_for_each_user_of_a_namespace(
         assert misses == ["get_miss", "get_miss", None, None]
     finally:
         ledger.set_hint_context("")
-    assert m._session("o", "ns", "u1", "s1")["set_keys"] == {"hot": 5}
-    assert m._session("o", "ns", "u2", "s1")["set_keys"] == {"hot": 1}
+    digest = mentor_rules._set_key_digest("hot")
+    # The caller of a state's address: the pinned token's actor, none for a body's user.
+    callers = {u: f"process:sa:{u}" if way == "token" else "" for u in ("u1", "u2")}
+    assert m._session("o", "ns", callers["u1"], "u1", "s1")["set_counts"] == {digest: 5}
+    assert m._session("o", "ns", callers["u2"], "u2", "s1")["set_counts"] == {digest: 1}
 
 
 @_transports
@@ -2886,7 +3021,13 @@ def test_every_profile_ledger_read_leaves_the_inspectors_out() -> None:
         "ns",
         "a",
         3600,
-        ops={"sets": m.SETS, "gets": m.GETS, "searches": m.SEARCHES, "packs": m.PACKS},
+        ops={
+            "sets": m.SETS,
+            "gets": m.GETS,
+            "searches": m.SEARCHES,
+            "packs": m.PACKS,
+            "reads": m.READS,
+        },
         limits={"ttl": 60, "large": 1, "huge": 2, "advisory": 3, "clip": 4, "episodic_chars": 5},
         ch=ch,
     )
@@ -3052,7 +3193,10 @@ _ECHOES: dict[str, Callable[[str], str]] = {
         {"tracker_tagged_sets": 12, "tracker_sources": [v, v + "-ci", v + "-qa"]},
     ),
     "set_churn": lambda v: _call_rule_hint(
-        mentor_rules._rule_set_churn, "memory.set", {"memory_key": v}, st={"set_keys": {v: 9}}
+        mentor_rules._rule_set_churn,
+        "memory.set",
+        {"memory_key": v},
+        st={"set_counts": {mentor_rules._set_key_digest(v): 9}},
     ),
     "search_identifier_query": lambda v: _call_rule_hint(
         mentor_rules._rule_search_identifier,

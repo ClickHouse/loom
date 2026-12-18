@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import difflib
 import re
+import textwrap
 from collections.abc import Set
 from typing import Any
 
@@ -65,12 +66,23 @@ def _stray(args: dict[str, Any], reads: frozenset[str]) -> list[str]:
 
 
 def _purpose(op: Any) -> str:
+    """The catalog's line for an op: the first sentence of its MCP description, which is
+    written for an agent, else of its input model's docstring, else of its handler's."""
     from server.transport.mcp_descriptions import TOOL_DESCRIPTIONS
 
-    text = str(TOOL_DESCRIPTIONS.get(op.name) or op.input_model.__doc__ or "").strip()
-    text = re.sub(r"^(WHAT:|\*\*[^*]+\*\*\s*[—-]?)\s*", "", text)
-    first = re.split(r"(?<=[.!?])\s|\n", text, maxsplit=1)[0]
-    return first[:140]
+    text = TOOL_DESCRIPTIONS.get(op.name, "")
+    if not text:
+        for doc in (op.input_model.__doc__, op.handler.__doc__):
+            if doc and doc.strip():
+                # A docstring's line breaks wrap its first paragraph, where a description's
+                # end a section: the paragraph is read as one line.
+                text = " ".join(re.split(r"\n\s*\n", doc.strip())[0].split())
+                break
+    text = re.sub(r"^(WHAT:|\*\*[^*]+\*\*\s*[—-]?)\s*", "", text.strip())
+    # A sentence ends at . ! or ? and a space, never after "e.g." or "i.e.".
+    first = re.split(r"(?<![eE]\.g\.)(?<![iI]\.e\.)(?<=[.!?])\s|\n", text, maxsplit=1)[0]
+    # A sentence past 140 characters ends at its last whole word that fits, marked cut.
+    return textwrap.shorten(first, 140, placeholder="…", break_on_hyphens=False)
 
 
 def _required(op: Any) -> list[str]:
@@ -279,6 +291,24 @@ def catalog(
 
 _NO_WORKAROUND = "Don't look for another route, token or credential to do it yourself"
 
+# The opening of the refusal of an op whose input can carry an upstream credential: no
+# route takes a secret from a chat. Each op's row goes on with where the user sets it.
+_CREDENTIAL_INPUT = (
+    "this operation takes a credential (a password, token or secret), and a credential "
+    "never passes through a chat"
+)
+
+
+def _credential_instead(where: str) -> str:
+    """The refusal of a credential op: the shared opening, then who sets it and where."""
+    return f"{_CREDENTIAL_INPUT}; {where}. Tell the user. {_NO_WORKAROUND}"
+
+
+# One text for the three tracker ops: the Trackers list takes the credential.
+_TRACKER_CREDENTIAL = _credential_instead(
+    "the user enters it under Trackers on the dashboard's Repositories page"
+)
+
 # What an agent does instead of an op hidden from MCP. A model that reaches
 # for one ("write two facts in one call", a locked key) would otherwise read
 # "no op reachable" plus look-alikes and guess: a help call, a grep of the
@@ -289,7 +319,7 @@ _COPY_RULE_PERSON = (
 )
 # It names no reading op: a read-only connection routes no admin op, so none would reach.
 _LEGAL_HOLD_PERSON = (
-    "only a namespace admin changes or releases a legal hold, on the Legal holds page or "
+    "only a namespace admin changes or releases a legal hold, on the Holds and erasures page or "
     "with loom holds: tell the user"
 )
 # One text for both group edits: a maintainer makes them outside the chat.
@@ -310,8 +340,8 @@ _INSTEAD: dict[str, str] = {
         "locked. Don't look for another route, token or credential to unlock it yourself"
     ),
     "knowledge.draft_decide": (
-        "this needs the user: a person publishes or rejects document drafts in the "
-        f"Library. {_NO_WORKAROUND}"
+        "this needs the user: a person publishes or rejects document drafts on the "
+        f"Documents page. {_NO_WORKAROUND}"
     ),
     "memory.copy_rule.set": _COPY_RULE_PERSON,
     "memory.copy_rule.delete": _COPY_RULE_PERSON,
@@ -326,8 +356,9 @@ _INSTEAD: dict[str, str] = {
     ),
     "knowledge.source.set_retention": (
         "only a namespace admin changes a source's retention, with `loom sources retention` "
-        "(the SDK CLI), and cancels a pending deletion there or in the dashboard's Library → "
-        "Sources: tell the user, and read the retention with knowledge.source.inspect"
+        "(the SDK CLI), and cancels a pending deletion there or under Sources on the "
+        "dashboard's Documents page: tell the user, and read the retention with "
+        "knowledge.source.inspect"
     ),
     "knowledge.source.set_rules": (
         "only a person adds or removes a source's exclusion rules, in the dashboard (Privacy "
@@ -335,8 +366,37 @@ _INSTEAD: dict[str, str] = {
         "the user, and read the counts with knowledge.source.inspect"
     ),
     "erasure.suppressions_remove": (
-        "a namespace admin removes a words-kept-out entry on the Erasures page, under Words "
-        "kept out after erasures, or with `loom erasure suppressions remove`: tell the user"
+        "a namespace admin removes a words-kept-out entry on the Erasures tab of Holds and "
+        "erasures, under Words kept out after erasures, or with `loom erasure suppressions "
+        "remove`: tell the user"
+    ),
+    # Where the user sets each credential: no row names an op an agent could try instead.
+    "knowledge.source.add": _credential_instead(
+        "the user adds the source with Add a source under Sources on the dashboard's "
+        "Documents page, or with `loom knowledge source add --credential-file`, which reads "
+        "the credential from a file or standard input"
+    ),
+    "knowledge.source.rotate": _credential_instead(
+        "the user replaces it with Rotate credential on the source's row under Sources on "
+        "the dashboard's Documents page, or with `loom knowledge source rotate "
+        "--credential-file`"
+    ),
+    "knowledge.source.push_confirm": _credential_instead(
+        "the user confirms the setup in the source's Push notifications under Sources on the "
+        "dashboard's Documents page, or with `loom knowledge source push confirm`, which "
+        "reads a signing secret from --signing-secret-file"
+    ),
+    "knowledge.query_history.add": _credential_instead(
+        "the user connects the source under Query history on the dashboard's Documents "
+        "page, or with `loom knowledge query-history add`, which reads the password from "
+        "standard input or from the variable --password-env names"
+    ),
+    "tracker.source.add": _TRACKER_CREDENTIAL,
+    "tracker.source.inspect": _TRACKER_CREDENTIAL,
+    "tracker.source.rotate": _TRACKER_CREDENTIAL,
+    # The dashboard sets no sign-in connection.
+    "org.sso.set": _credential_instead(
+        "an org admin sets the org's sign-in secret through the API or an SDK"
     ),
     "memory.search": "call loom_search (memory, profile, knowledge and conversations in one call)",
     "memory.recall": "call conversation.search with phrase or thread_id, or loom_search",
@@ -409,8 +469,8 @@ _READ_ONLY_CONNECTION = (
 _PERSON_FIELD_INSTEAD = {
     "members_notified": (
         "A person confirms that channel members were told, in the dashboard or with "
-        "`loom knowledge source add --members-notified`. Show the person the notice from a "
-        f"dry run (members_notified false) and ask them. {_NO_WORKAROUND}"
+        "`loom knowledge source update --members-notified`. Show the person the notice the "
+        f"same update answers without members_notified and ask them. {_NO_WORKAROUND}"
     ),
     "optout_reaction": (
         "A person sets the opt-out reaction, in the dashboard (Privacy and retention… → "

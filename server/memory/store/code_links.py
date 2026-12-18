@@ -12,7 +12,7 @@ from datetime import datetime
 from typing import Any, cast, get_origin, get_type_hints
 
 from server.code.domain.anchor_rows import FollowRow
-from server.core import pg
+from server.core import pg, pg_registry
 from server.core.ch_params import chunks, fitting
 from server.core.datetimes import naive_utc_now
 from server.core.final_reads import keyed_by_index
@@ -615,24 +615,38 @@ def _pg_head(row: Mapping[str, Any]) -> dict[str, Any]:
     return head
 
 
+# What a hit's code state reads of its memory's head: the identity, the id, and what its
+# links and a person's hold are judged by. No `value`.
+_SERVED_HEADS = """
+SELECT namespace, agent, user_id, session_id, memory_key, toString(memory_id) AS mid,
+       tags, files, toString(content_sha256) AS sha,
+       pinned, lock_mode, lock_until, verified_by, verified_sha256
+FROM loom.memory FINAL
+"""
+
+
 async def served_heads(
     org: str,
-    keys: Sequence[tuple[str, str]],
+    idents: Sequence[tuple[str, str, str, str, str]],
     *,
     scope: ReadFilters,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The served memories stored under these (namespace, memory_key) pairs that lie
-    inside the read scope `scope`, every identity inside it holding one."""
-    if not keys:
+    """The served memories at these (namespace, agent, user_id, session_id, memory_key)
+    that lie inside the read scope `scope`, in `_SERVED_HEADS`' columns: read by the
+    identity, the table's sort key, a slice of the list at a time."""
+    if not idents:
         return []
-    params: dict[str, Any] = {"org": org, "keys": sorted(set(keys))}
-    return await (ch or _default_client()).query_all(
-        _HEADS + "WHERE org = {org:String} AND (namespace, memory_key) "
-        "IN {keys:Array(Tuple(String, String))} "
+    params: dict[str, Any] = {"org": org, "idents": sorted(set(idents))}
+    return await query_all_sliced(
+        ch or _default_client(),
+        _SERVED_HEADS + "WHERE org = {org:String} "
+        "AND (namespace, agent, user_id, session_id, memory_key) "
+        "IN {idents:Array(Tuple(String, String, String, String, String))} "
         "AND tombstoned_at IS NULL AND status IN ('active', 'conflicted')"
         + scope_and(scope, params),
-        params=params,
+        params,
+        "idents",
     )
 
 
@@ -957,13 +971,21 @@ async def code_change_policies(
     """namespace -> its `code_change_policy` as stored ('' = the default)."""
     if not namespaces:
         return {}
-    rows = await (ch or _default_client()).query_all(
-        """
-        SELECT namespace, code_change_policy FROM loom.namespaces FINAL
-        WHERE org = {org:String} AND namespace IN {nss:Array(String)}
-        """,
-        params={"org": org, "nss": sorted(set(namespaces))},
-    )
+    if pg.enabled():
+        rows = await pg_registry.select(
+            ("namespace", "code_change_policy"),
+            "org = $1 AND namespace = ANY($2::text[])",
+            org,
+            sorted(set(namespaces)),
+        )
+    else:
+        rows = await (ch or _default_client()).query_all(
+            """
+            SELECT namespace, code_change_policy FROM loom.namespaces FINAL
+            WHERE org = {org:String} AND namespace IN {nss:Array(String)}
+            """,
+            params={"org": org, "nss": sorted(set(namespaces))},
+        )
     return {str(r["namespace"]): str(r["code_change_policy"] or "") for r in rows}
 
 

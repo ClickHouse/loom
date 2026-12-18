@@ -23,7 +23,7 @@ log = logging.getLogger(__name__)
 # How much of an error body is read, and for how long: a local server's 404 (a missing model
 # or a wrong path) and a refusal's error fields are at its start.
 _ERROR_BODY_BYTES = 4096
-_ERROR_BODY_S = 5.0
+_ERROR_BODY_S = 5.0  # not a setting: the call's timeout bounds each read, not a trickled body
 
 
 def anthropic_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -251,7 +251,8 @@ async def _not_served(response: httpx.Response, url: str, model: str) -> Assista
             model,
         )
         return AssistantUpstreamError(
-            "the model server does not serve the configured model LOOM_ASSISTANT_MODEL"
+            "the model server does not serve the configured model LOOM_ASSISTANT_MODEL",
+            configuration=True,
         )
     log.warning(
         "the model server answered 404 at %s: is the base URL's path its "
@@ -259,7 +260,8 @@ async def _not_served(response: httpx.Response, url: str, model: str) -> Assista
         _shown(url),
     )
     return AssistantUpstreamError(
-        "the path of LOOM_LOCAL_LLM_BASE_URL serves no Chat Completions endpoint"
+        "the path of LOOM_LOCAL_LLM_BASE_URL serves no Chat Completions endpoint",
+        configuration=True,
     )
 
 

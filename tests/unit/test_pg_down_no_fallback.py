@@ -125,6 +125,7 @@ BODIES: dict[str, tuple[str, dict[str, Any]]] = {
     "memory.provenance": ("memory.provenance", _KEY),
     "memory.evidence": ("memory.evidence", _KEY),
     "memory.related": ("memory.related", _KEY),
+    "memory.chain": ("memory.chain", _KEY),
     "memory.changes": ("memory.changes", {**_IDENT, "since": "2020-01-01T00:00:00Z"}),
     "memory.list": ("memory.list", _IDENT),
     "memory.definitions.disputes": ("memory.definitions.disputes", _IDENT),
@@ -339,6 +340,8 @@ EXEMPT: dict[str, str] = {
             "memory.outcome_run",
             "memory.reindex",
             "memory.resolve_orphan_duplicates",
+            # Its ids name suggestions, which the test's ClickHouse does not hold.
+            "memory.suggestion_decide",
             "memory.sweep_expired",
         ),
         _NO_ROW_FOUND,

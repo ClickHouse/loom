@@ -120,6 +120,8 @@ import { useAbortableEffect, useMounted } from "../lib/hooks";
 import { ALL_DOCUMENTS, linkedAll, placeQuery } from "../lib/libraryPlace";
 import { isRefusal, listAcross, MAX_PLACES_READ, type PlaceFailure } from "../lib/libraryAcross";
 import { AddDocumentDialog } from "../flows/AddDocumentDialog";
+import { useKnowledgeFormatsRead } from "../flows/FileIngest";
+import { fileKinds } from "../lib/fileIngest";
 import { LibraryCollections, treeOrder, useReadableCollections } from "./LibraryCollections";
 import { useCollectionSharing } from "./CollectionSharing";
 import { MoveDocumentsDialog, type MovePlace } from "../flows/MoveDocumentsDialog";
@@ -284,7 +286,7 @@ async function findDocument(
 
 /** What an open of a document no longer in the namespace says. */
 function sayGone(uri: string): void {
-  toast(`${uri} is no longer in this library`, "info");
+  toast(`${uri} is no longer here`, "info");
 }
 
 /** What the browser tab names: the collection shown, else the namespace shown (`shelf`), else
@@ -333,14 +335,19 @@ const RESTORE_REFUSED: Record<Exclude<RestoreRefusal, "purged">, string> = {
   revision_mismatch: "it changed since it was deleted",
   not_restorable: "an erasure reached it, or no delete retired it",
   expired: "the delete is too old to undo",
+  moved: "a move took it to another place; restore it from that place's Recently deleted, or move it back",
 };
 
-/** The toast of a restore that left `label` deleted. */
+/** The toast of a restore that left `label` deleted; `movedTo` names the place a move took
+ *  it to, its one restore point, when the caller reads it. */
 function restoreRefusedText(
   label: string,
   r: { reason: RestoreRefusal; purge_cause?: string; purged_at?: string | null },
+  movedTo = "",
 ): string {
   if (r.reason === "purged") return purgedText(label, r.purge_cause, r.purged_at);
+  if (r.reason === "moved" && movedTo)
+    return `${label} was not restored: it was moved to ${movedTo}; restore it from ${movedTo}'s Recently deleted, or move it back`;
   return `${label} was not restored: ${RESTORE_REFUSED[r.reason]}`;
 }
 
@@ -571,7 +578,7 @@ export function Documents() {
   const [deletedFor, setDeletedFor] = useState<string | null>(null);
   const placeKey = `${identity.org}/${identity.namespace}`;
   const deletedView = !all && deletedFor === placeKey;
-  // The Possibly stale, Mine to act on and property filters and Hide replaced, which the
+  // The Possibly stale, Assigned to me and property filters and Hide replaced, which the
   // server reads over every page.
   const [living, setLiving] = useState<LivingFilter>(NO_FILTER);
   const livingOn = living.stale || living.mine || propertyFiltered(living);
@@ -683,7 +690,7 @@ export function Documents() {
       icon="calendar-with-time"
       type={datesInForce ? "secondary" : "ghost"}
       label={datesInForce ? "Dates, some in force" : "Dates"}
-      tooltip="Document dates, and the library as recorded at another time"
+      tooltip="Document dates, and the documents as recorded at another time"
       className="shrink-0"
       aria-expanded={datesOpen}
       aria-controls={datesOpen ? DATES_PANEL_ID : undefined}
@@ -1332,7 +1339,7 @@ export function Documents() {
         );
         reloadAfterWrite();
       } else {
-        toast(restoreRefusedText(label, r), "info");
+        toast(restoreRefusedText(label, r, r.moved_to ? placeLabel(r.moved_to) : ""), "info");
       }
     } catch (e) {
       // Refused for now (another write holds the source, or a delivery may still land, which
@@ -1416,8 +1423,9 @@ export function Documents() {
         return;
       }
       setPreviewDoc(d);
-      // A document with a marked section opens on its text, where the callouts are.
-      setShowText(!!d?.stale_sections?.length);
+      // A document with a marked section opens on its text, where the callouts are, and so
+      // does one with no original file, whose text is all it holds.
+      setShowText(!!d?.stale_sections?.length || !r.has_blob);
       setPreviewFile(blob);
     } finally {
       if (opened === openSeq.current) setPreviewLoading(false);
@@ -1954,8 +1962,8 @@ export function Documents() {
   const pastPanel = !!then || !!pastDoc;
   // The open marks of the document as it is now, each above its section in the text.
   const previewMarks = (!pastPanel && previewDoc?.found && previewDoc.stale_sections) || [];
-  // A marked document with no stored file shows its text where the file would be.
-  const textInPlace = previewMarks.length > 0 && !!previewEntry && !previewEntry.has_blob;
+  // A document with no stored file shows its text where the file would be, once it is read.
+  const textInPlace = !previewLoading && !!previewEntry && !previewEntry.has_blob;
   // A linked mark's callout, once the document's text shows it.
   useEffect(() => {
     const id = linkedMark.current;
@@ -2419,7 +2427,10 @@ export function Documents() {
       />
     </Suspense>
   );
-  const emptyDropAllowed = !!shown && !across && writeReason === null;
+  // The kinds of file the empty Library offers to take, read only while it offers them.
+  const emptyFormats = useKnowledgeFormatsRead(identity, emptyLibrary && !repository && !knownReadOnly && !noneToRead);
+  const kinds = fileKinds(emptyFormats.formats);
+  const emptyDropAllowed = !!shown && !across && writeReason === null && kinds !== "";
   const emptyAdd = (
     <Unavailable reason={writeReason}>
       <Button type="primary" htmlType="button" iconLeft="plus" onClick={() => setAddOpen(true)}>
@@ -2456,7 +2467,7 @@ export function Documents() {
   if (noPlace && trunk.loading) {
     return libraryPage(
       <PageContainer>
-        <PageHeader title="Library">
+        <PageHeader title="Documents">
           <ScopeBadge kind="namespace" value={picked.namespace} />
         </PageHeader>
         {listSkeleton}
@@ -2494,11 +2505,11 @@ export function Documents() {
     const where = picked.namespace
       ? `${picked.namespace} holds no documents. `
       : picking
-        ? "Collections are shared document libraries. "
+        ? "A collection groups documents and is what you share. "
         : "Your token reaches no namespace yet. ";
     const page = (
       <PageContainer>
-        <PageHeader title="Library">
+        <PageHeader title="Documents">
           <ScopeBadge kind="namespace" value={picked.namespace} />
         </PageHeader>
         {picker}
@@ -2537,13 +2548,14 @@ export function Documents() {
     return libraryPage(
       <PageContainer>
         <PageHeader
-          title={repository ? `Documents in ${repository}` : "Library"}
+          title={repository ? `Documents in ${repository}` : "Documents"}
           tab={repository || placeTitle(shown, repeated, ownShelf && !resolving ? picked.namespace : null)}
         />
         <Suspense fallback={<Loading label="Loading the deleted documents" />}>
           <RecentlyDeleted
             place={{ org: identity.org, namespace: identity.namespace }}
             placeName={repository || placeLabel(identity.namespace)}
+            placeLabel={placeLabel}
             writeReason={writeReason}
             restores={!repository}
             onBack={() => setDeletedFor(null)}
@@ -2557,7 +2569,7 @@ export function Documents() {
   return libraryPage(
     <PageContainer>
       <PageHeader
-        title={repository ? `Documents in ${repository}` : "Library"}
+        title={repository ? `Documents in ${repository}` : "Documents"}
         description={collection === null ? "Browse documents and find the passages your agents can cite." : undefined}
         tab={
           all
@@ -2630,7 +2642,8 @@ export function Documents() {
                 room for it; a phone has it under the toolbar. */}
             {!phone && datesButton}
             {share.button}
-            {/* The empty state's own Add is the one primary while it shows. */}
+            {/* The empty state's own Add is the one primary while it shows. "Add" beside the
+                title Documents says enough, and at 1400 px the title row has no room for more. */}
             {!emptyLibrary && !resolving && !repository && (
               <Unavailable reason={writeReason}>
                 <Button
@@ -2640,8 +2653,7 @@ export function Documents() {
                   aria-label="Add document"
                   onClick={() => setAddOpen(true)}
                 >
-                  <span className="sm:hidden">Add</span>
-                  <span className="hidden sm:inline">Add document</span>
+                  Add
                 </Button>
               </Unavailable>
             )}
@@ -2656,8 +2668,8 @@ export function Documents() {
       </PageHeader>
       {picker}
       {seesGaps && !resolving && !all && <KnowledgeGaps org={identity.org} namespace={identity.namespace} />}
-      {/* One line: who can see the collection shown, the library's figures once they are read,
-          what the library is behind the tip. A phone, with the place picker above the list, has
+      {/* One line: who can see the collection shown, the page's figures once they are read,
+          what documents are behind the tip. A phone, with the place picker above the list, has
           room for who can see it only: the bar's count says how many are shown. */}
       <div
         className={`mb-4 min-h-6 flex-wrap items-center gap-x-3 gap-y-1 text-sm text-text-muted tabular ${headerCollection ? "flex" : "hidden sm:flex"}`}
@@ -2685,8 +2697,8 @@ export function Documents() {
           <IconButton
             icon="info-in-circle"
             size="xs"
-            label="About the library"
-            tooltip="Reference docs your agents can read. Memories are what the agent remembered; the library is what you gave it to read."
+            label="About documents"
+            tooltip="Documents are files and pages; a collection groups them and is what you share. Memories are what an agent remembered; documents are what you gave it to read."
           />
         </span>
         {/* Its negative margin keeps the line the height of its text. */}
@@ -2745,7 +2757,7 @@ export function Documents() {
                     label: "Move to…",
                     icon: "arrow-right",
                     reason: selectedPlaces.length > 1 ? "Move to… takes documents from one place at a time." : null,
-                    onClick: () => moveSelection(),
+                    onClick: moveSelection,
                   },
                   {
                     label: docsText("ui.review.protect_selected"),
@@ -2775,7 +2787,7 @@ export function Documents() {
             placeholder={
               phone || besideTree ? "Search, or tag:specs" : "Search title, filename, description, or tag (tag:specs)"
             }
-            aria-label="Search library"
+            aria-label="Search documents"
           />
         </ListToolbarSearch>
         {queryTags.length > 0 && (
@@ -3027,7 +3039,7 @@ export function Documents() {
                 ? "This collection is empty"
                 : repository
                   ? `No documents in ${repository} yet`
-                  : "Your library is empty"
+                  : "No documents yet"
           }
           // Nobody adds a document to a trunk here: it says where they come from, the same for
           // a reader and a maintainer.
@@ -3038,11 +3050,13 @@ export function Documents() {
                 ? "Nothing has been added to the places you read yet. Open a collection you write to add documents there."
                 : knownReadOnly
                   ? "Nothing has been added yet. Its members who write can add documents."
-                  : all
-                    ? `Upload a PDF, Word, slide deck, spreadsheet, Markdown or text file to ${placeLabel(identity.namespace)}, or open a collection and add it there: the server extracts each, and your agents search them.`
-                    : folderTree
-                      ? "Upload a PDF, Word, slide deck, spreadsheet, Markdown or text file, or a folder of them: the server extracts each, your agents search them, and you can download the originals back any time."
-                      : "Upload a PDF, Word, slide deck, spreadsheet, Markdown or text file: the server extracts it, your agents search it, and you can download the original back any time."
+                  : kinds === ""
+                    ? "This deployment reads no document files yet: add a document by pasting its text, and your agents search it. An operator of this deployment can turn file reading on."
+                    : all
+                      ? `Upload a ${kinds ?? "document"} file to ${placeLabel(identity.namespace)}, or open a collection and add it there: the server extracts each, and your agents search them.`
+                      : folderTree
+                        ? `Upload a ${kinds ?? "document"} file, or a folder of them: the server extracts each, your agents search them, and you can download the originals back any time.`
+                        : `Upload a ${kinds ?? "document"} file: the server extracts it, your agents search it, and you can download the original back any time.`
           }
           // One Add, unavailable with why to a role that cannot add or is still loading, so it
           // keeps its focus as the role resolves.
@@ -3373,32 +3387,6 @@ export function Documents() {
               </div>
             </div>
           )}
-          {!previewLoading && !previewFile && previewEntry && !previewEntry.has_blob && (
-            <div className="absolute inset-0 grid place-items-center px-8 text-center">
-              <div className="max-w-md">
-                <Icon name="document" size="xl" aria-hidden="true" className="mx-auto mb-3" />
-                <div className="text-sm font-medium text-text">No original file preserved</div>
-                <div className="text-xs text-text-muted mt-2">
-                  This document was added as text (or uploaded before file preservation was enabled).
-                  <strong>Download text (.md)</strong> above saves its text as Markdown; re-upload it to attach an
-                  original file.
-                </div>
-                {!repository && (
-                  <Unavailable reason={previewReason}>
-                    <Button
-                      type="secondary"
-                      htmlType="button"
-                      iconLeft="refresh"
-                      className="mt-4"
-                      onClick={() => replaceFromPreview(previewEntry)}
-                    >
-                      Re-upload
-                    </Button>
-                  </Unavailable>
-                )}
-              </div>
-            </div>
-          )}
           {!previewLoading && previewEntry?.has_blob && !previewFile && (
             <div className="absolute inset-0 grid place-items-center px-8 text-center">
               <div className="max-w-md">
@@ -3471,6 +3459,11 @@ export function Documents() {
           {showText && previewDoc && !previewDoc.found && (
             <div className="text-xs text-text-muted px-1 pb-4">
               Document not found — it may have been deleted in another tab.
+            </div>
+          )}
+          {showText && !previewLoading && previewEntry && !previewDoc && !pastPanel && (
+            <div className="text-xs text-text-muted px-1 pb-4">
+              The text could not be read; open the document again.
             </div>
           )}
           {previewEntry && previewDoc?.found && !pastPanel && (

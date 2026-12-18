@@ -8,6 +8,7 @@ extraction preamble are imported lazily inside each fn.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import math
 from collections.abc import Callable
 
@@ -137,7 +138,8 @@ def _org_key(key: str) -> str:
     return f"{org}\0{key}" if org else ""
 
 
-# Each answer the LLM gave, by org and text; a miss calls the LLM again.
+# Each answer the LLM gave, by org and a digest of the text, so a key's size does not
+# follow the query's; a miss calls the LLM again.
 _QUERY_ENTITY_CACHE: TtlCache[str, list[list[str]]] = TtlCache(
     math.inf, name="memory.query_entities", maxsize=2048
 )
@@ -161,7 +163,8 @@ async def extract_query_triples_llm(
     """
     if not query or not query.strip():
         return []
-    key = _org_key("TRIPLES:" + query.strip().lower())
+    asked = query.strip().lower().encode("utf-8", "surrogatepass")
+    key = _org_key("TRIPLES:" + hashlib.blake2b(asked, digest_size=16).hexdigest())
     cached = _QUERY_ENTITY_CACHE.get(key) if key else None
     if cached is not None:
         return [tuple(t) for t in cached]  # type: ignore[misc]

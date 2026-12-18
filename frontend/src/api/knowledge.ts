@@ -89,6 +89,9 @@ export interface KnowledgeEntry {
   deleted_source?: string;
   /** Who deleted, moved or excluded it, answered to the namespace's writers. */
   deleted_by?: string;
+  /** With `moved`: the namespace it went to, where it is restored or moved back from, when
+   *  the caller reads it. */
+  moved_to?: string;
   /** Decisions the cascade retired for it, and those a restore now brings back (by
    *  `decisions_restorable_until`, their memory ids in `decisions_restorable_ids`). */
   decisions_retired?: number;
@@ -429,7 +432,10 @@ export interface DocumentRulesOut {
   document_repo: string;
   /** That repository's owner/name, for a caller who reads it. */
   document_repo_name?: string;
-  /** The repository as the administrator wrote it (a URL as host/owner/name). */
+  /**
+   * The name the administrator used for the repository, when the code registry holds
+   * that name for it; "" otherwise.
+   */
   document_repo_ref?: string;
   document_auto_anchors: boolean;
   protected_prefixes: ProtectedPrefix[];
@@ -677,7 +683,14 @@ export async function deleteKnowledge(
   });
 }
 
-export type RestoreRefusal = "not_found" | "live" | "revision_mismatch" | "not_restorable" | "expired" | "purged";
+export type RestoreRefusal =
+  | "not_found"
+  | "live"
+  | "revision_mismatch"
+  | "not_restorable"
+  | "expired"
+  | "purged"
+  | "moved";
 
 /** What deleted a document for good for privacy (`knowledge.restore`'s `purge_cause`). */
 export type PurgeCause = "retention" | "store_deleted" | "rule" | "channel_change" | "optout" | "erasure";
@@ -697,6 +710,8 @@ export type KnowledgeRestoreResult = {
   /** With reason `purged`: when it was purged, or when it was removed while its purge is
    *  still to run (UTC). */
   purged_at?: string | null;
+  /** With reason `moved`: the namespace it went to, when the caller reads it; "" otherwise. */
+  moved_to?: string;
 } & ({ restored: true; reason: "" } | { restored: false; reason: RestoreRefusal });
 
 /** Undo a delete: the deleted revision and its chunks are live again, never what an

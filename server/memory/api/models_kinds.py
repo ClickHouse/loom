@@ -6,14 +6,16 @@ decision while it is set aside. The state is read from the row's own tags
 reads its kind items' tags in one statement.
 
 Its own module, imported by every model that serves it, as `models_trust` is. It also holds
-the models of the record ops (`hypothesis.record`, `requirement.record`) and of
-`memory.set_aside`, whose operations are in `ops_kinds`.
+the models of the record ops (`hypothesis.record`, `requirement.record`,
+`experiment.record`) and of `memory.set_aside`, whose operations are in `ops_kinds`, and a
+hypothesis's assessment as `memory.chain` serves it (`KindAssessment`).
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import asdict
+from datetime import datetime
 from typing import Annotated, Any, Literal
 
 from pydantic import (
@@ -28,7 +30,7 @@ from server.core.naming import SENTINEL
 from server.memory.api.models_common import IdentityName
 from server.memory.api.models_upstream import NotLive, SettledNote
 from server.memory.domain import record_kinds
-from server.memory.domain.record_kinds import Kind, SetAsideReason
+from server.memory.domain.record_kinds import Kind, Outcome, SetAsideReason
 from server.memory.domain.sensitivity import Sensitivity
 
 
@@ -113,6 +115,22 @@ class StatusSet(BaseModel):
     status_on: str = ""
 
 
+class KindAssessment(BaseModel):
+    # experiment: an experiment's evidence edge; writer: the hypothesis writer's stated
+    # status.
+    source: Literal["experiment", "writer"]
+    # The experiment's key; '' for the writer.
+    memory_key: str = ""
+    # The evidence relation: supports, validates, refutes or tests; '' for the writer.
+    relation: str = ""
+    # What it says: supported, refuted, open, or none for tests.
+    outcome: Literal["supported", "refuted", "open", "none"]
+    # The edge's author, or the record's writer.
+    by: str = ""
+    # When it was declared or stated.
+    at: datetime
+
+
 # Text a record op takes, stored stripped; whitespace alone in a needed field answers 422
 # before any write.
 _Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
@@ -120,6 +138,8 @@ _Sentences = Annotated[str, StringConstraints(strip_whitespace=True, min_length=
 _Rationale = Annotated[str, StringConstraints(strip_whitespace=True, max_length=4000)]
 _Line = Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)]
 _Condition = Annotated[str, StringConstraints(strip_whitespace=True, max_length=1000)]
+_Paragraph = Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)]
+_Ref = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
 
 
 class KindRecordInput(BaseModel):
@@ -132,8 +152,8 @@ class KindRecordInput(BaseModel):
     session_id: IdentityName = Field(default=SENTINEL)
     # The run this was recorded in (run.begin); `-` for none.
     run_id: str = Field(default=SENTINEL)
-    # The row's key; '' derives it from the name: the kind's prefix (req: or hyp:) and the
-    # name's words joined by -.
+    # The row's key; '' derives it from the name: the kind's prefix (req:, hyp: or exp:)
+    # and the name's words joined by -.
     memory_key: str = Field(default="", max_length=256)
     # A short name, the row's title.
     name: _Name
@@ -172,6 +192,29 @@ class RequirementRecordInput(KindRecordInput):
     derived_from: list[str] = Field(default_factory=list, max_length=20)
 
 
+class TestedHypothesis(BaseModel):
+    # The hypothesis's key.
+    key: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1024)]
+    # supports, refutes or inconclusive; written as a supports, refutes or tests edge.
+    outcome: Outcome
+
+
+class ExperimentRecordInput(KindRecordInput):
+    # What was tried.
+    tried: _Sentences
+    # The conditions it ran under: data, load, versions.
+    conditions: _Paragraph = ""
+    # What happened; '' while planned.
+    result: _Rationale = ""
+    # planned or done.
+    status: Literal["planned", "done"]
+    # The hypotheses it tests, each with its outcome; a planned experiment takes only
+    # inconclusive.
+    tests: list[TestedHypothesis] = Field(default_factory=list, max_length=20)
+    # Links, run ids or file paths behind the result.
+    evidence_refs: list[_Ref] = Field(default_factory=list, max_length=20)
+
+
 class KindRecordOutput(BaseModel):
     # The row's key: the one sent, or the one derived from the name.
     memory_key: str
@@ -182,8 +225,8 @@ class KindRecordOutput(BaseModel):
     # True when the writer's own active record at the key existed and is now superseded by
     # this one.
     superseded_prior: bool = False
-    # How many edges this call wrote besides its depends_on and derived_from edges: 0 for a
-    # requirement or a hypothesis, which write no other edge.
+    # How many edges this call wrote besides its depends_on and derived_from edges: an
+    # experiment's edges to the hypotheses it tests; 0 for a requirement or a hypothesis.
     edges_written: int = 0
     # The depends_on and derived_from keys now linked.
     depends_on_linked: list[str] = Field(default_factory=list)
@@ -219,6 +262,11 @@ class HypothesisRecordOutput(KindRecordOutput):
 
 class RequirementRecordOutput(KindRecordOutput):
     pass
+
+
+class ExperimentRecordOutput(KindRecordOutput):
+    # Tested keys with no live row you can read; no edge was written for them.
+    tests_missing: list[str] = Field(default_factory=list)
 
 
 class MemorySetAsideInput(BaseModel):

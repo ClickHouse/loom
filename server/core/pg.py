@@ -381,6 +381,11 @@ def unstorable(val: Any) -> bool:
     return False
 
 
+def storable(values: Sequence[str]) -> list[str]:
+    """`values` less those no row can hold, for a statement that matches them."""
+    return [v for v in values if not unstorable(v)]
+
+
 def refuse_unstorable(values: Mapping[str, Any]) -> None:
     """ValidationError (422) naming, in its message and `field`, the first field of
     `values` that holds text Postgres cannot store, before any statement."""
@@ -418,6 +423,54 @@ def restore_text(val: Any) -> Any:
     if isinstance(val, dict):
         return {k: restore_text(v) for k, v in val.items()}
     return val
+
+
+# Postgres refuses a btree entry over 2,704 bytes; a key whose text columns stay within this
+# bound leaves room for the entry's headers.
+KEY_MAX_BYTES = 2560  # not a setting: Postgres's btree entry limit fixes it
+
+
+def unstorable_key(parts: Sequence[str]) -> bool:
+    """Whether Postgres cannot store or index a key of these text columns: a NUL or a lone
+    surrogate in one of them, or more than `KEY_MAX_BYTES` in all. No row holds such a
+    key."""
+    return unstorable(parts) or sum(len(p.encode()) for p in parts) > KEY_MAX_BYTES
+
+
+# What `escape_text` rewrites, and what `unescape_text` reads back.
+_UNSTORABLE_CHAR = re.compile("[\x00\x01\ud800-\udfff]")
+_ESCAPE = re.compile("\x01(\x01|0|u[0-9a-f]{4})")
+
+
+def _escaped(m: re.Match[str]) -> str:
+    c = m.group(0)
+    if c == "\x01":
+        return "\x01\x01"
+    if c == "\x00":
+        return "\x010"
+    return f"\x01u{ord(c):04x}"
+
+
+def _unescaped(m: re.Match[str]) -> str:
+    code = m.group(1)
+    if code == "\x01":
+        return "\x01"
+    if code == "0":
+        return "\x00"
+    return chr(int(code[1:], 16))
+
+
+def escape_text(val: str) -> str:
+    """`val` as Postgres can store it, for a table that must keep any text: \\x01 doubled, a
+    NUL as \\x01 then `0`, a lone surrogate as \\x01 then `u` and its four lowercase hex
+    digits. Text holding none of the three, all real text, is returned as it is.
+    `unescape_text` reverses it."""
+    return _UNSTORABLE_CHAR.sub(_escaped, val)
+
+
+def unescape_text(val: str) -> str:
+    """The text `escape_text` stored as `val`."""
+    return _ESCAPE.sub(_unescaped, val) if "\x01" in val else val
 
 
 async def init_connection(conn: Any) -> None:
@@ -1646,6 +1699,30 @@ async def fetchval(sql: str, *args: Any) -> Any:
     return row[0] if row else None
 
 
+# The skip scan: one probe of an index led by `org` per distinct org, each the next org past
+# the last, so it reads a row per org however many rows each holds.
+_SKIP_SCAN = """
+WITH RECURSIVE o(org) AS (
+    (SELECT org FROM {table} WHERE org IS NOT NULL ORDER BY org LIMIT 1)
+    UNION ALL
+    SELECT n.org FROM o, LATERAL (
+        SELECT t.org FROM {table} t WHERE t.org > o.org ORDER BY t.org LIMIT 1
+    ) n
+)
+SELECT org FROM o
+"""
+
+
+def skip_scan_sql(table: str) -> str:
+    """The statement reading every distinct org of `table` (`schema.name`), in order."""
+    schema, _, name = table.partition(".")
+    return _SKIP_SCAN.format(table=f"{_quote(schema)}.{_quote(name)}")
+
+
+def _quote(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
 async def table_stats(tables: Sequence[str]) -> list[Any]:
     """Vacuum statistics of these `loom` tables: dead rows counted since the statistics
     last started, the row estimate vacuum and analyse leave (-1 before either ran), the
@@ -1766,6 +1843,43 @@ async def wait_out(leases_left_s: list[float]) -> None:
     if wait > 0:
         log.info("waiting %.0f s for the publishers of removed deliveries to stop", wait)
         await asyncio.sleep(wait)
+
+
+# Waits for rows a send pass holds before `delete_unsent` fails, to be run again: a pass
+# that takes them again after each wait is one whose sends ClickHouse does not answer.
+UNSENT_WAITS = 3  # not a setting: the caller's next run is the next try
+
+
+async def delete_unsent(
+    delete: str,
+    left: str,
+    args: Sequence[Any],
+    *,
+    on_empty: Callable[[Any], Awaitable[None]] | None = None,
+) -> int:
+    """Delete an outbox's rows no send can still land, then wait out the sends of the rows
+    left and delete again, until none is left. `delete` takes `args` and the insert bound
+    and returns the rows it deleted; `left` takes `args` and returns `n`, the rows left,
+    and `left_s`, the seconds until the latest send of them can start. Nothing is kept
+    between statements, so a delete cut off runs again and still waits for each send.
+    `on_empty(conn)` runs in the transaction that finds no row left. The rows deleted;
+    RuntimeError when a pass still holds rows after UNSENT_WAITS waits."""
+    removed = 0
+    for waits in range(UNSENT_WAITS + 1):
+        async with transaction() as conn:
+            await bound_lock_waits(conn)
+            removed += int(await conn.fetchval(delete, *args, insert_bound_s()))
+            rows_left = await conn.fetchrow(left, *args)
+            if not rows_left["n"] and on_empty is not None:
+                await on_empty(conn)
+        if not rows_left["n"]:
+            return removed
+        if waits < UNSENT_WAITS:
+            # A row left with no send time committed after the delete's snapshot, and the
+            # next delete takes it.
+            left_s = rows_left["left_s"]
+            await wait_out([] if left_s is None else [float(left_s)])
+    raise RuntimeError("the send pass still holds rows this delete must remove; retry")
 
 
 async def retry_lock_waits[T](

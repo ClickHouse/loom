@@ -28,7 +28,7 @@ import {
   ownsToken,
   storedToken,
 } from "../api";
-import { countSkillDrafts } from "../api/skillDrafts";
+import { readReviewWork, type ReviewWork } from "../api/reviewWork";
 import { readUpstreamProbe, type UpstreamProbe } from "../api/upstreamProbe";
 import { isRecord } from "./guards";
 
@@ -91,8 +91,9 @@ export function sharedHealth(): Promise<Record<string, unknown> | null> {
     const headers = ownsToken(storedToken()) ? authHeader() : {};
     const r = await fetch("/v1/health", { headers, signal: boundedSignal() });
     // `ok` is absent on some hand-rolled responses (tests); only an explicit
-    // failure status is a miss.
-    if (typeof r.ok === "boolean" && !r.ok) return null;
+    // failure status is a miss. A 503 says only that ClickHouse does not answer: its body
+    // carries every other field.
+    if (typeof r.ok === "boolean" && !r.ok && r.status !== 503) return null;
     const body: unknown = await r.json();
     return isRecord(body) ? body : null;
   });
@@ -107,19 +108,44 @@ export function sharedBudgetStatus(id: Pick<Identity, "org" | "namespace">): Pro
   );
 }
 
-/** How many skill drafts wait in the namespace (null when the server answers no count),
- *  once per 25 s for every asker: the sidebar's Review queue badge and the Review queue
- *  page's first tab ask for the same number. `fresh` drops the answer held, for the read
- *  after a decision. A static import: an on-demand chunk that 404s after a redeploy
- *  would reload the page from the sidebar's timer (staleChunk.ts), with nobody clicking. */
-export function sharedSkillDraftCount(id: Pick<Identity, "org" | "namespace">, fresh = false): Promise<number | null> {
-  const key = `skill_drafts:${id.org}/${id.namespace}`;
-  if (fresh) invalidateShared(key);
-  return shared(key, 25_000, () => countSkillDrafts({ org: id.org, namespace: id.namespace }));
+// The namespaces whose counts were read since the last decision; null before any. The next
+// read of any other namespace asks `fresh`, so one that fails, or one of another namespace,
+// leaves it asked.
+let readSinceDecision: Set<string> | null = null;
+
+/** Forgets the Review queue's counts after a decision (`reviewDecided`): the next asker
+ *  counts again, with sequential consistency, and the others share that answer. */
+export function invalidateReviewWork(): void {
+  invalidateShared("review_work:");
+  readSinceDecision = new Set();
 }
 
-/** The namespace's Review queue counts (`countReview`), once per 25 s for every asker: the
- *  Review queue page and the sidebar's badge ask for them on the same load. `fresh` counts
+/** Tests: forget the counts, and the decision that leaves the next read fresh. */
+export function resetReviewWork(): void {
+  invalidateShared("review_work:");
+  readSinceDecision = null;
+}
+
+/** What waits in the namespace's Review queue, by kind (`readReviewWork`), once per 25 s
+ *  for every asker: the sidebar's badge and the Review queue's tabs read the same answer.
+ *  A static import: an on-demand chunk that 404s after a redeploy would reload the page
+ *  from the sidebar's timer (staleChunk.ts), with nobody clicking. */
+export function sharedReviewWork(id: Pick<Identity, "org" | "namespace">): Promise<ReviewWork> {
+  const scope = `${id.org}/${id.namespace}`;
+  return shared(`review_work:${scope}`, 25_000, async () => {
+    // A decision made while this read runs leaves the next read fresh.
+    const since = readSinceDecision;
+    const work = await readReviewWork(
+      { org: id.org, namespace: id.namespace },
+      { fresh: !!since && !since.has(scope) },
+    );
+    since?.add(scope);
+    return work;
+  });
+}
+
+/** The namespace's conflict counts (`countReview`), once per 25 s for every asker: the
+ *  Conflicts tab reads them, and reads them again after each decision. `fresh` counts
  *  now instead of answering from the replica's cache, and drops the answer held; an asker
  *  that does not ask fresh takes the newest answer held, fresh or not. */
 export function sharedReviewCount(id: Pick<Identity, "org" | "namespace">, fresh = false): Promise<ReviewCounts> {
@@ -132,8 +158,8 @@ export function sharedReviewCount(id: Pick<Identity, "org" | "namespace">, fresh
 // answered: where it holds none, no surface reads what rests on a memory.
 const upstreamEdges = new Map<string, boolean | null>();
 
-/** The namespace's upstream counts (`readUpstreamProbe`), once per 25 s for every asker: the
- *  sidebar's Review queue dot and the Review queue's Upstream changes tab ask the same. */
+/** The namespace's upstream counts (`readUpstreamProbe`), once per 25 s for every asker. The
+ *  sidebar reads it for whether the namespace holds a watched edge (`knownUpstreamEdges`). */
 export function sharedUpstreamProbe(id: Pick<Identity, "org" | "namespace">): Promise<UpstreamProbe> {
   const scope = `${id.org}/${id.namespace}`;
   return shared(`upstream_probe:${scope}`, 25_000, async () => {

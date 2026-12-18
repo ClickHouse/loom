@@ -266,8 +266,17 @@ type CategoryEntry = wire.CategoryEntry
 // CategoryHit is a model used by Loom operations.
 type CategoryHit = wire.CategoryHit
 
-// ChainNodeRow is a model used by Loom operations.
-type ChainNodeRow = wire.ChainNodeRow
+// ChainEdge is a model used by Loom operations.
+type ChainEdge = wire.ChainEdge
+
+// ChainNode is a model used by Loom operations.
+type ChainNode = wire.ChainNode
+
+// ChainRow is a model used by Loom operations.
+type ChainRow = wire.ChainRow
+
+// ChainSuggestion is a model used by Loom operations.
+type ChainSuggestion = wire.ChainSuggestion
 
 // ChangedFile is a model used by Loom operations.
 type ChangedFile = wire.ChangedFile
@@ -1397,12 +1406,6 @@ type DatasetOut = wire.DatasetOut
 // DatasetRejectedOut is a model used by Loom operations.
 type DatasetRejectedOut = wire.DatasetRejectedOut
 
-// DecisionChainInput is the request to decision.chain.
-type DecisionChainInput = wire.DecisionChainInput
-
-// DecisionChainOutput is the response from decision.chain.
-type DecisionChainOutput = wire.DecisionChainOutput
-
 // DecisionChangeOut is a model used by Loom operations.
 type DecisionChangeOut = wire.DecisionChangeOut
 
@@ -1657,6 +1660,12 @@ type EvidenceDigest = wire.EvidenceDigest
 
 // EvidenceEdge is a model used by Loom operations.
 type EvidenceEdge = wire.EvidenceEdge
+
+// ExperimentRecordInput is the request to experiment.record.
+type ExperimentRecordInput = wire.ExperimentRecordInput
+
+// ExperimentRecordOutput is the response from experiment.record.
+type ExperimentRecordOutput = wire.ExperimentRecordOutput
 
 // ExposureSummaryInput is a model used by Loom operations.
 type ExposureSummaryInput = wire.ExposureSummaryInput
@@ -2092,6 +2101,9 @@ type KeepCallArguments = wire.KeepCallArguments
 
 // KeptOldEdge is a model used by Loom operations.
 type KeptOldEdge = wire.KeptOldEdge
+
+// KindAssessment is a model used by Loom operations.
+type KindAssessment = wire.KindAssessment
 
 // KindCoverage is a model used by Loom operations.
 type KindCoverage = wire.KindCoverage
@@ -2975,6 +2987,12 @@ type MemoryBulkSetInput = wire.MemoryBulkSetInput
 // MemoryBulkSetOutput is the response from memory.bulk_set.
 type MemoryBulkSetOutput = wire.MemoryBulkSetOutput
 
+// MemoryChainInput is the request to memory.chain.
+type MemoryChainInput = wire.MemoryChainInput
+
+// MemoryChainOutput is the response from memory.chain.
+type MemoryChainOutput = wire.MemoryChainOutput
+
 // MemoryChange is a model used by Loom operations.
 type MemoryChange = wire.MemoryChange
 
@@ -3518,6 +3536,12 @@ type MemoryStatusesInput = wire.MemoryStatusesInput
 // MemoryStatusesOutput is the response from memory.statuses.
 type MemoryStatusesOutput = wire.MemoryStatusesOutput
 
+// MemorySuggestionDecideInput is the request to memory.suggestion_decide.
+type MemorySuggestionDecideInput = wire.MemorySuggestionDecideInput
+
+// MemorySuggestionDecideOutput is the response from memory.suggestion_decide.
+type MemorySuggestionDecideOutput = wire.MemorySuggestionDecideOutput
+
 // MemorySuggestionsInput is the request to memory.suggestions.
 type MemorySuggestionsInput = wire.MemorySuggestionsInput
 
@@ -3949,6 +3973,24 @@ type OpsProjectionFailuresRetryOutput = wire.OpsProjectionFailuresRetryOutput
 
 // Org is a model used by Loom operations.
 type Org = wire.Org
+
+// OrgAdminAddInput is the request to org.admin.add.
+type OrgAdminAddInput = wire.OrgAdminAddInput
+
+// OrgAdminAddOutput is the response from org.admin.add.
+type OrgAdminAddOutput = wire.OrgAdminAddOutput
+
+// OrgAdminChangeInput is a model used by Loom operations.
+type OrgAdminChangeInput = wire.OrgAdminChangeInput
+
+// OrgAdminChangeOutput is a model used by Loom operations.
+type OrgAdminChangeOutput = wire.OrgAdminChangeOutput
+
+// OrgAdminRemoveInput is the request to org.admin.remove.
+type OrgAdminRemoveInput = wire.OrgAdminRemoveInput
+
+// OrgAdminRemoveOutput is the response from org.admin.remove.
+type OrgAdminRemoveOutput = wire.OrgAdminRemoveOutput
 
 // OrgClaimed is a model used by Loom operations.
 type OrgClaimed = wire.OrgClaimed
@@ -5144,6 +5186,12 @@ type SuccessorRef = wire.SuccessorRef
 // Suggestion is a model used by Loom operations.
 type Suggestion = wire.Suggestion
 
+// SuggestionDecided is a model used by Loom operations.
+type SuggestionDecided = wire.SuggestionDecided
+
+// SuggestionEdge is a model used by Loom operations.
+type SuggestionEdge = wire.SuggestionEdge
+
 // SuiteCase is a model used by Loom operations.
 type SuiteCase = wire.SuiteCase
 
@@ -5332,6 +5380,9 @@ type TaxonomyCommunity = wire.TaxonomyCommunity
 
 // TaxonomyEntry is a model used by Loom operations.
 type TaxonomyEntry = wire.TaxonomyEntry
+
+// TestedHypothesis is a model used by Loom operations.
+type TestedHypothesis = wire.TestedHypothesis
 
 // TextOwner is a model used by Loom operations.
 type TextOwner = wire.TextOwner
@@ -5825,6 +5876,7 @@ type Client struct {
 	Decision         DecisionService
 	Entity           EntityService
 	Erasure          ErasureService
+	Experiment       ExperimentService
 	ExtractionPolicy ExtractionPolicyService
 	Facts            FactsService
 	Grants           GrantsService
@@ -5882,6 +5934,7 @@ func (c *Client) initServices() {
 	c.Decision = DecisionService{client: c.clientTransport}
 	c.Entity = EntityService{client: c.clientTransport}
 	c.Erasure = ErasureService{client: c.clientTransport}
+	c.Experiment = ExperimentService{client: c.clientTransport}
 	c.ExtractionPolicy = ExtractionPolicyService{client: c.clientTransport}
 	c.Facts = FactsService{client: c.clientTransport}
 	c.Grants = GrantsService{client: c.clientTransport}
@@ -5971,6 +6024,9 @@ type EntityService struct{ client *clientTransport }
 
 // ErasureService provides the operations on Client.Erasure.
 type ErasureService struct{ client *clientTransport }
+
+// ExperimentService provides the operations on Client.Experiment.
+type ExperimentService struct{ client *clientTransport }
 
 // ExtractionPolicyService provides the operations on Client.ExtractionPolicy.
 type ExtractionPolicyService struct{ client *clientTransport }
@@ -7718,8 +7774,8 @@ func (s ConversationService) SetLogging(ctx context.Context, enabled bool, opts 
 // Use WithInput to supply additional request fields.
 func (s ConversationService) Threads(ctx context.Context, opts ...Option[ConversationThreadsInput]) (*ConversationThreadsOutput, error) {
 	in := applyOptions(opts)
-	if in.Agent == nil && s.client.identity.Agent != "" {
-		in.Agent = Ptr(s.client.identity.Agent)
+	if in.Agent == nil {
+		in.Agent = Ptr("*")
 	}
 	if in.Namespace == "" {
 		in.Namespace = s.client.identity.Namespace
@@ -7854,20 +7910,6 @@ func (s CuratorService) Status(ctx context.Context, opts ...Option[CuratorStatus
 	return callOperation[CuratorStatusOutput](s.client, ctx, "curator.status", in)
 }
 
-// Chain calls decision.chain.
-// Use WithInput to supply additional request fields.
-func (s DecisionService) Chain(ctx context.Context, memoryKey string, opts ...Option[DecisionChainInput]) (*DecisionChainOutput, error) {
-	in := applyOptions(opts)
-	in.MemoryKey = memoryKey
-	if in.Namespace == "" {
-		in.Namespace = s.client.identity.Namespace
-	}
-	if in.Org == "" {
-		in.Org = s.client.identity.Org
-	}
-	return callOperation[DecisionChainOutput](s.client, ctx, "decision.chain", in)
-}
-
 // Outcome calls decision.outcome.
 func (s DecisionService) Outcome(ctx context.Context, in DecisionOutcomeInput) (*DecisionOutcomeOutput, error) {
 	if in.Agent == nil && s.client.identity.Agent != "" {
@@ -7900,8 +7942,8 @@ func (s DecisionService) PrBlock(ctx context.Context, opts ...Option[DecisionPrB
 func (s DecisionService) Precedents(ctx context.Context, query string, opts ...Option[DecisionPrecedentsInput]) (*DecisionPrecedentsOutput, error) {
 	in := applyOptions(opts)
 	in.Query = query
-	if in.Agent == nil && s.client.identity.Agent != "" {
-		in.Agent = Ptr(s.client.identity.Agent)
+	if in.Agent == nil {
+		in.Agent = Ptr("*")
 	}
 	if in.Namespace == "" {
 		in.Namespace = s.client.identity.Namespace
@@ -8044,6 +8086,20 @@ func (s ErasureService) SuppressionsRemove(ctx context.Context, entryID string, 
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[ErasureSuppressionsRemoveOutput](s.client, ctx, "erasure.suppressions_remove", in)
+}
+
+// Record calls experiment.record.
+func (s ExperimentService) Record(ctx context.Context, in ExperimentRecordInput) (*ExperimentRecordOutput, error) {
+	if in.Agent == "" {
+		in.Agent = s.client.identity.Agent
+	}
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[ExperimentRecordOutput](s.client, ctx, "experiment.record", in)
 }
 
 // Clear calls extraction_policy.clear.
@@ -9861,8 +9917,8 @@ func (s MemoryService) ApplyEverywhere(ctx context.Context, opts ...Option[Memor
 func (s MemoryService) Ask(ctx context.Context, query string, opts ...Option[MemoryAskInput]) (*MemoryAskOutput, error) {
 	in := applyOptions(opts)
 	in.Query = query
-	if in.Agent == nil && s.client.identity.Agent != "" {
-		in.Agent = Ptr(s.client.identity.Agent)
+	if in.Agent == nil {
+		in.Agent = Ptr("*")
 	}
 	if in.Namespace == "" {
 		in.Namespace = s.client.identity.Namespace
@@ -9957,6 +10013,20 @@ func (s MemoryService) BulkSet(ctx context.Context, in MemoryBulkSetInput) (*Mem
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[MemoryBulkSetOutput](s.client, ctx, "memory.bulk_set", in)
+}
+
+// Chain calls memory.chain.
+// Use WithInput to supply additional request fields.
+func (s MemoryService) Chain(ctx context.Context, memoryKey string, opts ...Option[MemoryChainInput]) (*MemoryChainOutput, error) {
+	in := applyOptions(opts)
+	in.MemoryKey = memoryKey
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[MemoryChainOutput](s.client, ctx, "memory.chain", in)
 }
 
 // Changes calls memory.changes.
@@ -10181,8 +10251,8 @@ func (s MemoryService) DeleteVersion(ctx context.Context, in MemoryDeleteVersion
 func (s MemoryService) Demonstrate(ctx context.Context, query string, opts ...Option[MemoryDemonstrateInput]) (*MemoryDemonstrateOutput, error) {
 	in := applyOptions(opts)
 	in.Query = query
-	if in.Agent == nil && s.client.identity.Agent != "" {
-		in.Agent = Ptr(s.client.identity.Agent)
+	if in.Agent == nil {
+		in.Agent = Ptr("*")
 	}
 	if in.Namespace == "" {
 		in.Namespace = s.client.identity.Namespace
@@ -10281,8 +10351,8 @@ func (s MemoryService) ExtractionRetryMine(ctx context.Context, in MemoryExtract
 // Use WithInput to supply additional request fields.
 func (s MemoryService) ExtractionStatus(ctx context.Context, opts ...Option[MemoryExtractionStatusInput]) (*MemoryExtractionStatusOutput, error) {
 	in := applyOptions(opts)
-	if in.Agent == nil && s.client.identity.Agent != "" {
-		in.Agent = Ptr(s.client.identity.Agent)
+	if in.Agent == nil {
+		in.Agent = Ptr("*")
 	}
 	if in.Namespace == "" {
 		in.Namespace = s.client.identity.Namespace
@@ -10323,8 +10393,8 @@ func (s MemoryService) ForFile(ctx context.Context, path string, opts ...Option[
 func (s MemoryService) Get(ctx context.Context, memoryKey string, opts ...Option[MemoryGetInput]) (*MemoryGetOutput, error) {
 	in := applyOptions(opts)
 	in.MemoryKey = memoryKey
-	if in.Agent == "" {
-		in.Agent = s.client.identity.Agent
+	if in.Agent == nil && s.client.identity.Agent != "" {
+		in.Agent = Ptr(s.client.identity.Agent)
 	}
 	if in.Namespace == "" {
 		in.Namespace = s.client.identity.Namespace
@@ -10834,8 +10904,8 @@ func (s MemoryService) Restore(ctx context.Context, memoryKey string, opts ...Op
 func (s MemoryService) Search(ctx context.Context, query string, opts ...Option[MemorySearchInput]) (*MemorySearchOutput, error) {
 	in := applyOptions(opts)
 	in.Query = query
-	if in.Agent == nil && s.client.identity.Agent != "" {
-		in.Agent = Ptr(s.client.identity.Agent)
+	if in.Agent == nil {
+		in.Agent = Ptr("*")
 	}
 	if in.Namespace == "" {
 		in.Namespace = s.client.identity.Namespace
@@ -10851,8 +10921,8 @@ func (s MemoryService) Search(ctx context.Context, query string, opts ...Option[
 func (s MemoryService) SearchTrace(ctx context.Context, query string, opts ...Option[MemorySearchTraceInput]) (*MemorySearchTraceOutput, error) {
 	in := applyOptions(opts)
 	in.Query = query
-	if in.Agent == nil && s.client.identity.Agent != "" {
-		in.Agent = Ptr(s.client.identity.Agent)
+	if in.Agent == nil {
+		in.Agent = Ptr("*")
 	}
 	if in.Namespace == "" {
 		in.Namespace = s.client.identity.Namespace
@@ -10949,6 +11019,17 @@ func (s MemoryService) Statuses(ctx context.Context, in MemoryStatusesInput) (*M
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[MemoryStatusesOutput](s.client, ctx, "memory.statuses", in)
+}
+
+// SuggestionDecide calls memory.suggestion_decide.
+func (s MemoryService) SuggestionDecide(ctx context.Context, in MemorySuggestionDecideInput) (*MemorySuggestionDecideOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[MemorySuggestionDecideOutput](s.client, ctx, "memory.suggestion_decide", in)
 }
 
 // Suggestions calls memory.suggestions.
@@ -11735,6 +11816,28 @@ func (s OpsService) ProjectionFailuresRetry(ctx context.Context, opts ...Option[
 	return callOperation[OpsProjectionFailuresRetryOutput](s.client, ctx, "ops.projection_failures.retry", in)
 }
 
+// AdminAdd calls org.admin.add.
+// Use WithInput to supply additional request fields.
+func (s OrgService) AdminAdd(ctx context.Context, subject string, opts ...Option[OrgAdminAddInput]) (*OrgAdminAddOutput, error) {
+	in := applyOptions(opts)
+	in.Subject = subject
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[OrgAdminAddOutput](s.client, ctx, "org.admin.add", in)
+}
+
+// AdminRemove calls org.admin.remove.
+// Use WithInput to supply additional request fields.
+func (s OrgService) AdminRemove(ctx context.Context, subject string, opts ...Option[OrgAdminRemoveInput]) (*OrgAdminRemoveOutput, error) {
+	in := applyOptions(opts)
+	in.Subject = subject
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[OrgAdminRemoveOutput](s.client, ctx, "org.admin.remove", in)
+}
+
 // Create calls org.create.
 // Use WithInput to supply additional request fields.
 func (s OrgService) Create(ctx context.Context, name string, opts ...Option[OrgCreateInput]) (*OrgCreateOutput, error) {
@@ -12036,8 +12139,8 @@ func (s ProcedureService) Fork(ctx context.Context, in ProcedureForkInput) (*Pro
 // Use WithInput to supply additional request fields.
 func (s ProcedureService) List(ctx context.Context, opts ...Option[ProcedureListInput]) (*ProcedureListOutput, error) {
 	in := applyOptions(opts)
-	if in.Agent == nil && s.client.identity.Agent != "" {
-		in.Agent = Ptr(s.client.identity.Agent)
+	if in.Agent == nil {
+		in.Agent = Ptr("*")
 	}
 	if in.Namespace == "" {
 		in.Namespace = s.client.identity.Namespace
@@ -12070,8 +12173,8 @@ func (s ProcedureService) Locate(ctx context.Context, memoryKey string, opts ...
 func (s ProcedureService) Match(ctx context.Context, situation string, opts ...Option[ProcedureMatchInput]) (*ProcedureMatchOutput, error) {
 	in := applyOptions(opts)
 	in.Situation = situation
-	if in.Agent == nil && s.client.identity.Agent != "" {
-		in.Agent = Ptr(s.client.identity.Agent)
+	if in.Agent == nil {
+		in.Agent = Ptr("*")
 	}
 	if in.Namespace == "" {
 		in.Namespace = s.client.identity.Namespace
@@ -13559,7 +13662,6 @@ var operationPolicies = map[string]operationPolicy{
 	"cost.summary":                           {idempotent: true, readOnly: true},
 	"curator.opinions_request":               {idempotent: true, readOnly: false},
 	"curator.status":                         {idempotent: true, readOnly: false},
-	"decision.chain":                         {idempotent: true, readOnly: true},
 	"decision.outcome":                       {idempotent: false, readOnly: false},
 	"decision.pr_block":                      {idempotent: true, readOnly: true},
 	"decision.precedents":                    {idempotent: true, readOnly: true},
@@ -13575,6 +13677,7 @@ var operationPolicies = map[string]operationPolicy{
 	"erasure.status":                         {idempotent: true, readOnly: true},
 	"erasure.suppressions_list":              {idempotent: true, readOnly: false},
 	"erasure.suppressions_remove":            {idempotent: true, readOnly: false},
+	"experiment.record":                      {idempotent: true, readOnly: false},
 	"extraction_policy.clear":                {idempotent: true, readOnly: false},
 	"extraction_policy.get":                  {idempotent: true, readOnly: true},
 	"extraction_policy.set":                  {idempotent: true, readOnly: false},
@@ -13725,6 +13828,7 @@ var operationPolicies = map[string]operationPolicy{
 	"memory.brief":                           {idempotent: true, readOnly: true},
 	"memory.bulk_get":                        {idempotent: true, readOnly: true},
 	"memory.bulk_set":                        {idempotent: true, readOnly: false},
+	"memory.chain":                           {idempotent: true, readOnly: true},
 	"memory.changes":                         {idempotent: true, readOnly: true},
 	"memory.clear":                           {idempotent: true, readOnly: false},
 	"memory.consolidate":                     {idempotent: false, readOnly: false},
@@ -13796,6 +13900,7 @@ var operationPolicies = map[string]operationPolicy{
 	"memory.set_from_messages":               {idempotent: false, readOnly: false},
 	"memory.stack":                           {idempotent: true, readOnly: true},
 	"memory.statuses":                        {idempotent: true, readOnly: true},
+	"memory.suggestion_decide":               {idempotent: true, readOnly: false},
 	"memory.suggestions":                     {idempotent: true, readOnly: true},
 	"memory.sweep_expired":                   {idempotent: true, readOnly: false},
 	"memory.timeline":                        {idempotent: true, readOnly: true},
@@ -13855,6 +13960,8 @@ var operationPolicies = map[string]operationPolicy{
 	"ops.projection_failures.list":           {idempotent: true, readOnly: false},
 	"ops.projection_failures.resolve":        {idempotent: true, readOnly: false},
 	"ops.projection_failures.retry":          {idempotent: true, readOnly: false},
+	"org.admin.add":                          {idempotent: true, readOnly: false},
+	"org.admin.remove":                       {idempotent: true, readOnly: false},
 	"org.create":                             {idempotent: true, readOnly: false},
 	"org.delete":                             {idempotent: true, readOnly: false},
 	"org.domain.add":                         {idempotent: true, readOnly: false},
@@ -14006,6 +14113,7 @@ var sessionContentOperations = map[string]bool{
 	"conversation.update":       true,
 	"cost.record_turns":         true,
 	"decision.record":           true,
+	"experiment.record":         true,
 	"hypothesis.record":         true,
 	"knowledge.search":          true,
 	"memory.append_batch":       true,

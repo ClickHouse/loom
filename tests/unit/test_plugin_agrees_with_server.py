@@ -7,15 +7,20 @@ how to read a `memory.set` receipt, how to write a document over the revision it
 read, and how to report a fact that is not its to change; its `loom-memory` and
 `loom-mentor` skills say who settles a conflict and through which call; its
 prompt-recall hook keeps the server's label legend by the label words it knows;
-and its README repeats the docs' paragraph on undecided memories. The server is
-the reference for each: a test reads the plugin's file and the server's model,
-setting, MCP routing or page.
+its README repeats the docs' paragraph on undecided memories; and each text that
+promises the namespace health block or the Stop hook's line says which sessions
+get them. The server is the reference for each: a test reads the plugin's file
+and the server's model, setting, MCP routing, read scope list or page.
 
 The plugin also holds two rules for values it reads from the machine before any
 request: which token a header carries, and how a repository address is read. Each
 has one table under tests/fixtures/ that the plugin's own tests read; here the
 `loom` commands and the Python SDK are held to the token table (the address table
-is held in tests/unit/test_checkout.py).
+is held in tests/unit/test_checkout.py). The address table also holds the bounds the
+plugins keep a reference and a checkout's lookup to, which are the server's.
+
+A third table holds the text a hook hands its host: the characters a hook writes as
+escapes are the ones the MCP transport writes as escapes in a tool result.
 """
 
 from __future__ import annotations
@@ -25,9 +30,14 @@ import re
 from pathlib import Path
 from typing import get_args
 
+import pytest
 from loom.credentials import _header_text
+from pydantic import TypeAdapter, ValidationError
 
 from server.cli._client import _NOT_HEADER_TEXT, token_refusal
+from server.code.api.models_repos import CodeReposInput
+from server.code.domain.index.remote import REFERENCE_CHARS_MAX, RepoReference
+from server.core.invisible_chars import json_literal
 from server.knowledge.api.models_knowledge import (
     KnowledgeGetOutput,
     KnowledgeSearchInput,
@@ -90,15 +100,51 @@ _SEARCH_VERDICT = ("request_id", "op", "abstain_code", "term_leg", "retrieval_ri
 _WORD = re.compile(r"[a-z_]+")
 _OP_NAME = re.compile(r"[a-z_]+(?:\.[a-z_]+)+")
 _FIELD_VALUE = re.compile(r'([a-z_]+): "([^"]*)"')
-# The rows a client carries or refuses as a header value, and the rows a repository
-# address is read by: the plugin's tests read both files.
+# The rows a client carries or refuses as a header value, the rows a repository
+# address is read by and the rows a hook's text is written by: the plugin's tests
+# read the three files.
 FIXTURES = ROOT / "tests" / "fixtures"
 TOKEN_ROWS = FIXTURES / "header_token_rows.json"
 REFERENCE_ROWS = FIXTURES / "repo_reference_rows.json"
+HOOK_TEXT_ROWS = FIXTURES / "hook_text_rows.json"
+# The controls a hook's text keeps: the tab, the line feed, and the carriage return
+# where a line feed follows it.
+_KEPT_CONTROLS = "\t\n\r"
 # Where the paragraph on why a memory no longer appears at session start opens and
 # closes: the same text on the extraction page and in the plugin README.
 WHY_UNDECIDED_START = "A memory a coding session stored"
 WHY_UNDECIDED_END = "`memory.list undecided_only` lists them."
+# The guide page that says which packs carry the health block, and its words for the
+# requests that get none.
+HEALTH_GUIDE = ROOT / "docs" / "guides" / "optimize-namespace.md"
+HEALTH_CONDITION = "narrowed to one user or session"
+# How a text names the pack's health block.
+HEALTH_BLOCK = "`namespace_health`"
+# The folders whose Markdown an agent or a plugin user reads.
+HEALTH_ROOTS = (
+    "integrations/claude-code-plugin",
+    "integrations/codex-plugin",
+    "skills",
+    "server/transport/served_skills",
+)
+# The words of each paragraph that names the health block or says that the Stop hook's
+# line arrives, and the files that hold them.
+HEALTH_TEXTS = {
+    HEALTH_BLOCK: (
+        "integrations/claude-code-plugin/skills/loom-memory/reference.md",
+        "integrations/claude-code-plugin/skills/loom-optimize/SKILL.md",
+        "integrations/codex-plugin/skills/loom-memory/reference.md",
+        "integrations/codex-plugin/skills/loom-optimize/SKILL.md",
+        "skills/loom-memory/reference.md",
+        "server/transport/served_skills/loom-memory/reference.md",
+        "integrations/claude-code-plugin/README.md",
+    ),
+    "(`loom-namespace-health`) audits": (
+        "integrations/claude-code-plugin/skills/loom-memory/reference.md",
+        "integrations/codex-plugin/skills/loom-memory/reference.md",
+    ),
+    "**loom-namespace-health.**": ("integrations/claude-code-plugin/hooks/HOOKS.md",),
+}
 
 
 def test_the_plugin_skip_list_is_the_servers_default() -> None:
@@ -140,6 +186,51 @@ def test_the_plugin_msg_id_bound_is_the_servers() -> None:
     assert constant, "lib/session-memory.mjs no longer defines MSG_ID_MAX"
     limits = _Message.model_fields["msg_id"].metadata
     assert int(constant.group(1)) == next(m.max_length for m in limits if hasattr(m, "max_length"))
+
+
+def _plugin_constant(module: str, name: str) -> int:
+    """The number the plugin's `lib/<module>` exports as `name`."""
+    source = (PLUGIN / "lib" / module).read_text(encoding="utf-8")
+    constant = re.search(rf"export const {name} = (\d+);", source)
+    assert constant, f"lib/{module} no longer defines {name}"
+    return int(constant.group(1))
+
+
+def test_the_server_takes_a_reference_and_a_lookup_at_the_bounds_the_plugins_hold() -> None:
+    """Fails when the plugins hold a repository reference, the candidates of a checkout
+    or one candidate to another bound than the server takes: the server refuses a longer
+    reference or a lookup of more or longer entries whole, so the checkout gets no index,
+    and a lower bound leaves out a repository the server would have found."""
+    bounds = json.loads(REFERENCE_ROWS.read_text(encoding="utf-8"))["bounds"]
+    assert bounds == {
+        "reference_chars": _plugin_constant("code-shunt.mjs", "REFERENCE_CHARS_MAX"),
+        "lookup_entries": _plugin_constant("repo-scope.mjs", "LOOKUP_ENTRIES_MAX"),
+        "lookup_entry_chars": _plugin_constant("repo-scope.mjs", "LOOKUP_ENTRY_CHARS_MAX"),
+    }
+    assert bounds["reference_chars"] == REFERENCE_CHARS_MAX
+    listed = CodeReposInput.model_fields["repos"].metadata
+    entries_max = next(m.max_length for m in listed if hasattr(m, "max_length"))
+    assert bounds["lookup_entries"] == entries_max
+
+    def named(chars: int) -> str:
+        # Letters and `/` alone: a form the wire type refuses for nothing but its length.
+        return "acme/" + "n" * (chars - len("acme/"))
+
+    reference = TypeAdapter(RepoReference)
+    longest = named(bounds["reference_chars"])
+    assert reference.validate_python(longest) == longest
+    with pytest.raises(ValidationError):
+        reference.validate_python(longest + "n")
+
+    entries = [f"acme/api{chr(ord('a') + i)}" for i in range(bounds["lookup_entries"] + 1)]
+    assert CodeReposInput(repos=entries[:-1]).repos == entries[:-1]
+    with pytest.raises(ValidationError):
+        CodeReposInput(repos=entries)
+
+    entry = named(bounds["lookup_entry_chars"])
+    assert CodeReposInput(repos=[entry]).repos == [entry]
+    with pytest.raises(ValidationError):
+        CodeReposInput(repos=[entry + "n"])
 
 
 def _receipt_passages() -> dict[str, str]:
@@ -536,6 +627,44 @@ def test_session_answer_only_where_a_capture_runs() -> None:
         assert "capture adopts" not in text, path
 
 
+def _paragraphs(path: Path) -> list[str]:
+    """The paragraphs of a Markdown file, each on one line: a blank line, a list item
+    and a table row each start one."""
+    text = path.read_text(encoding="utf-8")
+    return [" ".join(part.split()) for part in re.split(r"\n\s*\n|\n(?=- |\| )", text)]
+
+
+def test_every_text_that_promises_the_health_block_says_which_sessions_get_it() -> None:
+    """Fails when a paragraph that names the pack's `namespace_health` block, or says
+    that the Stop hook's line arrives, does not say that a request narrowed to one user
+    or session gets none, in the guide page's words: an agent in such a session waits
+    for a cue that never comes. Fails too when a text of the plugins or the skills
+    names the block outside the block's row of the table, and when the read scope list
+    serves `namespace.audit` to a narrowed token, which the texts say it refuses."""
+    from server.identity.domain.read_scope import honours_read_scope
+
+    guide = [p for p in _paragraphs(HEALTH_GUIDE) if HEALTH_BLOCK in p]
+    assert guide and all(HEALTH_CONDITION in p for p in guide), HEALTH_GUIDE.name
+    assert not honours_read_scope("namespace.audit")
+
+    unsaid = []
+    for phrase, files in HEALTH_TEXTS.items():
+        for name in files:
+            promises = [p for p in _paragraphs(ROOT / name) if phrase in p]
+            if not promises or not all(HEALTH_CONDITION in p for p in promises):
+                unsaid.append((name, phrase))
+    assert unsaid == []
+
+    tabled = set(HEALTH_TEXTS[HEALTH_BLOCK])
+    named = {
+        path.relative_to(ROOT).as_posix()
+        for root in HEALTH_ROOTS
+        for path in (ROOT / root).rglob("*.md")
+        if HEALTH_BLOCK in path.read_text(encoding="utf-8")
+    }
+    assert named - tabled == set()
+
+
 def test_every_legend_part_names_a_label_prompt_recall_keeps_it_for() -> None:
     """Fails when a sentence of the label legend the server prints names no label word
     that the prompt-recall hook knows (`EXPLAINED_WORDS`): the hook keeps a part with no
@@ -571,13 +700,17 @@ def test_the_plugin_refuses_a_token_in_the_commands_sentence() -> None:
 
 
 def test_the_plugin_tests_read_the_shared_tables() -> None:
-    """Fails when the plugin's test of its token rule or of its repository address rule
-    stops reading the table the server's and the SDK's rules are held to, so the plugin
-    could keep a table of its own."""
+    """Fails when the plugin's test of its token rule, of its repository address rule or
+    of the text a hook hands its host stops reading the table the server's and the SDK's
+    rules are held to, so the plugin could keep a table of its own."""
     tests = PLUGIN / "tests"
     for table, readers in (
         (TOKEN_ROWS, ("plugin-options.test.mjs",)),
-        (REFERENCE_ROWS, ("code-shunt.test.mjs", "repo-identity.test.mjs")),
+        (
+            REFERENCE_ROWS,
+            ("code-shunt.test.mjs", "repo-identity.test.mjs", "fork-upstream.test.mjs"),
+        ),
+        (HOOK_TEXT_ROWS, ("host-text.test.mjs",)),
     ):
         assert table.is_file()
         for reader in readers:
@@ -588,8 +721,60 @@ def test_the_plugin_tests_read_the_shared_tables() -> None:
 def test_the_shared_tables_write_every_odd_character_as_an_escape() -> None:
     """Fails when a line of a shared table holds a raw character outside printable
     ASCII: one that is drawn as a space or as nothing reads as another row."""
-    for table in (TOKEN_ROWS, REFERENCE_ROWS):
+    for table in (TOKEN_ROWS, REFERENCE_ROWS, HOOK_TEXT_ROWS):
         # Split at line feeds alone: `splitlines` would also cut at a raw U+0085 or U+2028.
         lines = table.read_text(encoding="utf-8").split("\n")
         raw = [n for n, line in enumerate(lines, 1) if not re.fullmatch(r"[\x20-\x7e]*", line)]
         assert raw == [], f"{table.name}: lines {raw}"
+
+
+def _escaped_in_a_tool_result(char: str) -> bool:
+    """Whether the text of a tool result holds `char` as an escape: a C0 control, which
+    JSON itself escapes, or a character `json_literal` escapes where JSON writes it raw."""
+    return ord(char) < 0x20 or json_literal(char) != json.dumps(char, ensure_ascii=False)
+
+
+def _hook_escape(char: str) -> str:
+    """`char` as the plugins' hooks write an escape, the form JSON writes: each of its
+    UTF-16 units as `\\uXXXX`, two of them for a code point past U+FFFF."""
+    units = char.encode("utf-16-be")
+    return "".join(f"\\u{units[i] << 8 | units[i + 1]:04x}" for i in range(0, len(units), 2))
+
+
+def test_a_hook_text_row_escapes_what_the_mcp_transport_escapes() -> None:
+    """Fails when a row of the hook text table writes a character as an escape that the
+    MCP transport writes raw in a tool result, or writes raw one the transport escapes,
+    the tab, the line feed and a carriage return before a line feed apart, or writes an
+    escape in another form than the transport's: a memory would then read one way
+    through a tool and another through a hook."""
+    rows = json.loads(HOOK_TEXT_ROWS.read_text(encoding="utf-8"))["rows"]
+
+    def escapes(text: str, at: int) -> bool:
+        kept = text[at] in "\t\n" or text[at : at + 2] == "\r\n"
+        return not kept and _escaped_in_a_tool_result(text[at])
+
+    for text, shown in rows:
+        expected = "".join(_hook_escape(c) if escapes(text, i) else c for i, c in enumerate(text))
+        assert shown == expected, ascii(text)
+    escaped = {c for text, _ in rows for i, c in enumerate(text) if escapes(text, i)}
+    # The escape is the transport's own, but for a control JSON has a two-character form for.
+    for char in escaped:
+        literal = json_literal(char)[1:-1]
+        assert _hook_escape(char) == literal or len(literal) == 2, ascii(char)
+    # One row at least for each kind the transport escapes, and rows that stay as written.
+    for kind in (
+        "\u202e",
+        "\u200b",
+        "\U000e0049",
+        "\ufe0f",
+        "\ufeff",
+        "\x85",
+        "\x7f",
+        "\x1b",
+        "\u2028",
+        "\r",
+    ):
+        assert kind in escaped, ascii(kind)
+    kept = {c for text, shown in rows if text == shown for c in text}
+    assert set(_KEPT_CONTROLS) <= kept
+    assert any(ord(c) > 0x7E for c in kept)

@@ -119,7 +119,12 @@ row an older build inserts carries them too. A bloom index on `q_run_id` serves 
 of one run's questions. A question's `kind`, `inbox`, `namespace` and brief are the same
 in every version of its row, since no op edits or moves a question, so the question reads
 filter them in `PREWHERE` under `FINAL` and filter `status` and `is_deleted`, which
-change, after it.
+change, after it. Under the Postgres authority a question is a row of Postgres
+`loom.tasks`, whose insert writes the same three columns from the brief as ClickHouse
+computes them (`question_columns` in `server/tasks/domain/questions.py`, Postgres
+migration `089_task_questions.sql`); partial indexes serve a run's questions, a
+namespace's open ones, and the open questions addressed to a person that `task.counts`
+counts apart from the caller's.
 
 ## Live state
 
@@ -1304,7 +1309,8 @@ WHERE client IN ('claude-code', 'codex')
 
 The pull requests merged in the last 30 days that have a linked run, per repository; of
 those, the ones a link by branch name alone resolved, and the ones whose linked runs
-reported a check. `repo_name` is the repository's `owner/name`, as its runs reported it:
+reported a check. `repo_name` is the `owner/name` of the repository, as the links of its
+runs copied it:
 
 ```sql
 SELECT repo_id,

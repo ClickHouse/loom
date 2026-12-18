@@ -12,7 +12,8 @@ from datetime import UTC, datetime
 from typing import Any
 
 from server.core import usage_counters, write_deadline
-from server.core.datetimes import naive_utc_now
+from server.core.ch import own_write_reads
+from server.core.datetimes import end_of_second, naive_utc_now
 from server.core.errors import RequestDeadlineError, ValidationError
 from server.core.naming import named
 from server.embedding.documents import document_vectors
@@ -42,13 +43,15 @@ from server.memory.api.models_temporal import (
     MemoryOutcomeRunInput,
     MemoryOutcomeRunOutput,
 )
-from server.memory.app.provenance import label_actor
+from server.memory.app.provenance import label_actor, writer_actor
 from server.memory.domain.lock import refuses_retirement
-from server.memory.store import ReindexPosition, categories
+from server.memory.store import ReindexPosition, categories, operator_edges
 from server.memory.store.lifecycle import reject_by_identity
 from server.memory.store.pg_memory import AdmissionContendedError
+from server.memory.store.reads import kind_heads
 from server.memory.store.rows import identity_key
 from server.memory.store.usage import rejection_count
+from server.observability.budget_shape import note_budget_shape
 from server.observability.run_context import current_ledger_run, ledger_run_for
 
 log = logging.getLogger(__name__)
@@ -671,8 +674,9 @@ def edge_row(
     input: MemoryLinkInput, from_key: str, to_key: str, relation: str, author: str
 ) -> dict[str, Any]:
     """The `loom.operator_edges` row a call's own fields make, declared now. A write of a
-    live `depends_on` or `derived_from` edge keeps the stored `declared_at` instead
-    (`upstream_settle.plan_link`, `kind_edges.link_structural`)."""
+    live `depends_on`, `derived_from` or evidence edge keeps the stored `declared_at`
+    instead (`upstream_settle.plan_link`, `kind_edges.link_structural`,
+    `handle_memory_link`), except a rerun's restated outcome (`experiment.record`)."""
     now = naive_utc_now()
     return {
         "org": input.org,
@@ -704,9 +708,20 @@ async def handle_memory_link(input: MemoryLinkInput) -> MemoryLinkOutput:
     (explanation / evidence / confidence / run_id) and a canonical verb; a
     `contradicts` edge between two memories also opens a conflict. A watched edge
     (`depends_on`, `derived_from`) and a re-affirm read the stored edges and the keys' rows
-    first, to answer what the write settles (`upstream_settle`)."""
-    from server.memory.app import upstream_settle
+    first, to answer what the write settles (`upstream_settle`). An evidence edge
+    (`supports`, `validates`, `refutes`, `tests`) written or removed sets the status of the
+    hypothesis it points at (`kind_status.recompute`), once every replica keeps it, and a
+    re-link of a live one keeps its `declared_at`; an outcome edge from an experiment
+    whose readable rows are all planned is refused."""
+    from server.memory.app import kind_status, upstream_settle
+    from server.memory.app.kind_records import kinds_open
     from server.memory.domain.edge_relations import canonical_edge
+    from server.memory.domain.record_kinds import (
+        EVIDENCE_RELATIONS,
+        OUTCOME_RELATIONS,
+        PLANNED_HAS_OUTCOME,
+        planned_experiment,
+    )
     from server.memory.domain.upstream import watches_upstream
 
     # An edge without a verb is a co-occurrence, which loom.entity_edges already records, and
@@ -722,6 +737,19 @@ async def handle_memory_link(input: MemoryLinkInput) -> MemoryLinkOutput:
         to_key=to_key,
         successor_key=successor_key,
     )
+    evidence = relation in EVIDENCE_RELATIONS
+    gate = evidence and await kinds_open()
+    if gate and relation in OUTCOME_RELATIONS and not input.tombstone:
+        # Only the rows the caller can read: a refusal never tells of another's row. Read
+        # sequentially: a lagging replica could still show an experiment just recorded done
+        # as planned.
+        with own_write_reads():
+            heads = await kind_heads(input.org, input.namespace, [from_key], scope=request_scope())
+        rows = [h for h in heads if h.memory_type == "experiment"]
+        if rows and all(planned_experiment(h.memory_type, h.tags) for h in rows):
+            raise ValidationError(
+                PLANNED_HAS_OUTCOME, reason="planned_has_outcome", field="relation"
+            )
     row = edge_row(input, from_key, to_key, relation, edge_author())
     out = MemoryLinkOutput(
         linked=not input.tombstone,
@@ -737,12 +765,34 @@ async def handle_memory_link(input: MemoryLinkInput) -> MemoryLinkOutput:
         )
         for written in plan.writes:
             await link_edge(written)
+        # No evidence edge takes this path: a re-affirm of one is refused before any write.
         return plan.answer(out)
+    if evidence and not input.tombstone:
+        # A re-link of a live evidence edge keeps the time the status dates its assessment
+        # by: the same edge again is no new evidence. An edge declared before the column
+        # (NULL) is dated at the end of its write's second (`kind_status._winners`), never
+        # at this write's. Read sequentially: a lagging replica could miss the edge a retry
+        # repeats.
+        with own_write_reads():
+            stored = await operator_edges.edge_rows_out(
+                input.org, input.namespace, [from_key], relations=[relation]
+            )
+        for r in stored:
+            if r["to_key"] == to_key and r["tombstoned_at"] is None:
+                row["declared_at"] = r["declared_at"] or end_of_second(r["created_at"])
     await link_edge(row)
     if relation == "contradicts" and not input.tombstone and from_key != to_key:
         out.conflict_opened = await _open_conflict_for_edge(
             input.org, input.namespace, from_key, to_key
         )
+    if evidence:
+        note_budget_shape("evidence")
+        if gate:
+            out.status_set = await kind_status.recompute(
+                input.org, input.namespace, [to_key], actor=writer_actor()
+            )
+        else:
+            out.status_deferred = True
     return out
 
 

@@ -11,10 +11,10 @@ from typing import Any
 
 import pytest
 
-from server.auth import authz, oauth, scim, service_accounts
-from server.core import cell, ch
+from server.auth import authz, oauth, pg_service_accounts, scim, service_accounts
+from server.core import cell, ch, pg
 from server.settings import settings
-from tests.integration._resources import unique_org
+from tests.integration._resources import register_rows, unique_org
 
 pytestmark = pytest.mark.usefixtures("ch_target_required")
 
@@ -35,8 +35,8 @@ class People:
     async def account(self, owner: str, email: str, *, password: bool = False) -> str:
         namespace = "account-" + uuid.uuid4().hex[:12]
         now = datetime.now(UTC)
-        await self.client.insert(
-            "loom.namespaces",
+        await register_rows(
+            self.client,
             [
                 {
                     "org": self.org,
@@ -85,26 +85,25 @@ class People:
         expires_at: datetime | None = None,
         revoked_at: datetime | None = None,
     ) -> None:
-        await self.client.insert(
-            "loom.service_accounts",
-            [
-                {
-                    "org": self.org,
-                    "name": subject.removeprefix("sa:"),
-                    "sa_subject": subject,
-                    "namespaces": [],
-                    "roles": [],
-                    "created_by": creator,
-                    "created_at": datetime.now(UTC),
-                    "lineage": lineage or [],
-                    "inherit_creator_grants": True,
-                    "kind": "personal",
-                    "expires_at": expires_at,
-                    "revoked_at": revoked_at,
-                    "version": time.time_ns(),
-                }
-            ],
-        )
+        row = {
+            "org": self.org,
+            "name": subject.removeprefix("sa:"),
+            "sa_subject": subject,
+            "namespaces": [],
+            "roles": [],
+            "created_by": creator,
+            "created_at": datetime.now(UTC),
+            "lineage": lineage or [],
+            "inherit_creator_grants": True,
+            "kind": "personal",
+            "expires_at": expires_at,
+            "revoked_at": revoked_at,
+            "version": time.time_ns(),
+        }
+        if pg.enabled():  # the authority's head, which every read under Postgres serves
+            await pg_service_accounts.upsert(row)
+        else:
+            await self.client.insert("loom.service_accounts", [row])
 
     async def refused(self, subject: str, **kwargs: Any) -> bool:
         authz.forget_ended("identity", "")

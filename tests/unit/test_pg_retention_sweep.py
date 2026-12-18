@@ -1,9 +1,9 @@
 """The Postgres retention workers (`pg_retention_sweep`, `knowledge_pg_retention_sweep`,
-`auth_pg_retention_sweep`) and their loop (`server.workers.pg_sweep`): keyset batches
-round-robin across the sweeps, each from the cursor the last pass left in the worker's
-status row; a rescan from the head every LOOM_PG_SWEEP_RESCAN_SECONDS whose failure does
-not fail the pass; the sweep statements, their backlog ages and the vacuum statistics
-gauges."""
+`auth_pg_retention_sweep`, `identity_pg_retention_sweep`) and their loop
+(`server.workers.pg_sweep`): keyset batches round-robin across the sweeps, each from the
+cursor the last pass left in the worker's status row; a rescan from the head every
+LOOM_PG_SWEEP_RESCAN_SECONDS whose failure does not fail the pass; the sweep statements,
+their backlog ages and the vacuum statistics gauges."""
 
 from __future__ import annotations
 
@@ -21,8 +21,9 @@ import asyncpg
 import pytest
 from pydantic import ValidationError
 
-from server.auth import pg_attempts, pg_claims
+from server.auth import pg_attempts, pg_claims, pg_oauth_store, pg_revocation
 from server.core import content_deliveries, election_fence, idempotency, jobs, pg
+from server.identity.store import pg_invites
 from server.knowledge.store import pg_documents, pg_jobs, pg_uploads
 from server.memory.store import pg_delete_checks, pg_memory
 from server.observability import pg_pipeline
@@ -447,7 +448,12 @@ async def test_at_the_budget_the_loop_starts_no_batch_and_reports_the_sweep_behi
 
 def test_the_budget_is_half_the_registry_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(pg_sweep, "_clock", ManualClock(t=100.0))
-    for name in (WORKER, "knowledge_pg_retention_sweep", "auth_pg_retention_sweep"):
+    for name in (
+        WORKER,
+        "knowledge_pg_retention_sweep",
+        "auth_pg_retention_sweep",
+        "identity_pg_retention_sweep",
+    ):
         assert registry.pass_deadline_seconds(name) == 60
         assert pg_sweep.budget_end(name) == 130
 
@@ -513,6 +519,7 @@ async def test_a_table_two_sweeps_delete_from_reads_the_older_rescan_and_the_lar
         "server.memory.workers.pg_retention_sweep",
         "server.knowledge.workers.pg_retention_sweep",
         "server.auth.pg_retention_sweep",
+        "server.identity.workers.pg_retention_sweep",
     ],
 )
 def test_each_workers_cursor_at_its_widest_fits_max_cursor(worker: str) -> None:
@@ -580,18 +587,27 @@ def _fake_worker_stores(monkeypatch: pytest.MonkeyPatch, rows: int) -> dict[str,
         (pg_uploads, "expire", "expired_age"),
         (pg_attempts, "expire", "expired_age"),
         (pg_claims, "expire", "expired_age"),
+        (pg_revocation, "expire", "expired_age"),
+        (pg_oauth_store, "expire", "expired_age"),
+        (pg_oauth_store, "expire_used_clients", "used_clients_age"),
+        (pg_invites, "expire", "expired_age"),
     ):
         d, a = fake(f"{module.__name__}.{delete}", rows)
         monkeypatch.setattr(module, delete, d)
         monkeypatch.setattr(module, age, a)
-    # The publish kinds' sweeps, which name their kind.
-    jobs_delete, jobs_age = fake("server.core.jobs.sweep", rows)
+    # The publish kinds' sweeps, which name their kind: each kind's jobs apart.
+    kinds: dict[str, tuple[Any, Any]] = {}
+
+    def of(kind: str) -> tuple[Any, Any]:
+        if kind not in kinds:
+            kinds[kind] = fake(f"server.core.jobs.sweep {kind}", rows)
+        return kinds[kind]
 
     async def sweep_jobs(kind: str, keep_s: float, *, limit: int, after: Any, states: Any) -> Any:
-        return await jobs_delete(limit, after)
+        return await of(kind)[0](limit, after)
 
     async def finished_age(kind: str, keep_s: float, *, after: Any, states: Any) -> float:
-        return await jobs_age(after)
+        return await of(kind)[1](after)
 
     monkeypatch.setattr(jobs, "sweep", sweep_jobs)
     monkeypatch.setattr(jobs, "finished_age", finished_age)
@@ -619,6 +635,8 @@ def _fake_worker_stores(monkeypatch: pytest.MonkeyPatch, rows: int) -> dict[str,
                 "swept_delete_checks",
                 "expired_delete_checks",
                 "swept_conversation_threads_jobs",
+                "swept_conversation_states_jobs",
+                "swept_shared_jobs",
             ],
         ),
         (
@@ -629,12 +647,21 @@ def _fake_worker_stores(monkeypatch: pytest.MonkeyPatch, rows: int) -> dict[str,
                 "expired_jobs",
                 "expired_uploads",
                 "expired_threads",
+                "expired_states",
             ],
         ),
         (
             "server.auth.pg_retention_sweep",
-            ["expired_attempts", "expired_day_attempts", "expired_signin_state"],
+            [
+                "expired_attempts",
+                "expired_day_attempts",
+                "expired_signin_state",
+                "expired_revocations",
+                "expired_oauth_state",
+                "used_clients",
+            ],
         ),
+        ("server.identity.workers.pg_retention_sweep", ["expired_invites"]),
     ],
 )
 async def test_a_worker_pass_reports_its_outcome_and_idles_once_caught_up(
@@ -642,7 +669,7 @@ async def test_a_worker_pass_reports_its_outcome_and_idles_once_caught_up(
 ) -> None:
     import importlib
 
-    from server.knowledge.app import thread_retention
+    from server.knowledge.app import state_retention, thread_retention
 
     mod = importlib.import_module(module)
     monkeypatch.setattr(settings, "storage_authority", "postgres")
@@ -651,11 +678,12 @@ async def test_a_worker_pass_reports_its_outcome_and_idles_once_caught_up(
     walks: list[int] = []
 
     async def walk(*_: Any, **__: Any) -> thread_retention.Expired:
-        # The first pass expires three heads; the walk then has gone over every namespace.
+        # Each walk's first pass expires three heads; it then has gone over every namespace.
         walks.append(1)
-        return thread_retention.Expired(deleted=3 if len(walks) == 1 else 0)
+        return thread_retention.Expired(deleted=3 if len(walks) <= 2 else 0)
 
     monkeypatch.setattr(thread_retention, "walk", walk)
+    monkeypatch.setattr(state_retention, "walk", walk)
     ctx = pass_context.begin(mod.WORKER)
     run = await mod.run_pass()
     assert list(run.outcome()) == [*keys, "rescans_failed", "sweep_seconds"]
@@ -705,7 +733,12 @@ def test_the_retention_rows_run_with_delivery_switched_off(
     monkeypatch.setattr(settings, "storage_authority", "postgres")
     monkeypatch.setattr(settings, "pg_delivery_enabled", False)
     names = [s.name for s in registry.enabled_workers()]
-    retention = ("pg_retention_sweep", "knowledge_pg_retention_sweep", "auth_pg_retention_sweep")
+    retention = (
+        "pg_retention_sweep",
+        "knowledge_pg_retention_sweep",
+        "auth_pg_retention_sweep",
+        "identity_pg_retention_sweep",
+    )
     assert set(retention) <= set(names)
     assert "pg_delivery" not in names and "knowledge_pg_delivery" not in names
     for name in retention:
@@ -749,6 +782,7 @@ def _fetchrow(monkeypatch: pytest.MonkeyPatch, answer: Any) -> list[tuple[str, t
         (lambda after: pg_uploads.expire(50, after), "expires_at"),
         (lambda after: pg_attempts.expire(50, after, day=False, day_kinds=["d"]), "bucket"),
         (lambda after: pg_attempts.expire(50, after, day=True, day_kinds=["d"]), "bucket"),
+        (lambda after: pg_invites.expire(50, after), "expires_at"),
     ],
 )
 async def test_each_sweep_returns_its_count_and_largest_key_and_binds_after(
@@ -832,6 +866,7 @@ def _fetchval(monkeypatch: pytest.MonkeyPatch, answer: Any) -> list[tuple[str, t
         pg_uploads.expired_age,
         functools.partial(pg_attempts.expired_age, day=False, day_kinds=["d"]),
         functools.partial(pg_attempts.expired_age, day=True, day_kinds=["d"]),
+        pg_invites.expired_age,
     ],
 )
 async def test_a_due_age_is_zero_for_none_and_binds_the_cursor(
@@ -1097,7 +1132,7 @@ async def test_each_attempt_kind_is_swept_past_its_own_window(
     from server.auth.attempts import DAY_KINDS
 
     seen = _fetchrow(monkeypatch, (0, None))
-    hour, day, _ = pg_retention_sweep.sweeps()
+    hour, day, *_ = pg_retention_sweep.sweeps()
     await hour.delete(50, None)
     await day.delete(50, None)
     (hour_sql, hour_args), (day_sql, day_args) = seen

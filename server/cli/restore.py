@@ -42,11 +42,17 @@ from server.cli._ch import OrgFree, reads, run_connected, writes
 if TYPE_CHECKING:
     from server.erasure.app.replay import Restored
 
-# Under the Postgres authority, the one step `--allow-live` leaves out, and so fails.
+# Under the Postgres authority, the steps `--allow-live` leaves out, each failing the run.
 THREADS_NOT_REBUILT_LIVE = (
     "loom reconcile: the conversation thread projection was not rebuilt under "
     "--allow-live; run again with every server and worker stopped"
 )
+SHARED_NOT_FOLLOWED_LIVE = (
+    "loom reconcile: the shared copies' projection was not made to follow their heads under "
+    "--allow-live; run again with every server and worker stopped"
+)
+# The conversation state step runs only once every step before it completed.
+STATES_SKIPPED = "  conversation states: not reconciled, since a step before them failed"
 
 
 def _add_reconcile_parser(sub: Any) -> None:
@@ -328,14 +334,47 @@ async def reconcile(
         print(f"loom reconcile: refused: {why}", file=sys.stderr)
         return 2
     try:
+        if restored == "postgres" and not await _originals(ch, apply=apply, steps=steps):
+            return 2
         if apply and restored == "postgres":
             await _forget_leases(steps)
             await _copy_source_states(ch, steps)
+            await _copy_source_registry(ch, steps)
             await _reassert_latch(ch, steps)
             await _rewind_link_cursors(steps)
         return await _reconcile(restored, point, apply=apply, live=live, ch=ch, steps=steps)
     finally:
         _print_times(steps)
+
+
+async def _originals(ch: Any, *, apply: bool, steps: list[StepTime]) -> bool:
+    """The document originals the restore would lose to the bucket walk: a refusal while
+    the catalog's first-boot copy has not passed and the bucket holds an original no
+    ClickHouse row holds, else the catalog rows relinked to their moved objects; a dry
+    run counts both. False when the reconcile refuses. With no bucket, nothing."""
+    from server.knowledge.app import originals_restore
+    from server.settings import settings
+
+    if not settings.document_s3_bucket:
+        return True
+    with _timed(steps, "originals") as step:
+        unnamed = await originals_restore.unnamed_in_bucket(ch)
+        if unnamed and apply:
+            print(
+                f"loom reconcile: refused: the bucket holds {unnamed} object(s) of originals "
+                "no ClickHouse loom.document_blobs row holds, and this Postgres has not passed "
+                f"the first boot's {originals_restore.CATALOG_STEP} step: a boot would copy "
+                "no catalog row for them and the sweep would delete them. Restore Postgres "
+                "from a backup taken after the first boot under this release",
+                file=sys.stderr,
+            )
+            return False
+        step.rows = await originals_restore.relink(apply=apply, ch=ch)
+    if not apply:
+        print(f"  objects in the bucket of originals no ClickHouse row holds: {unnamed}")
+    verb = "relinked" if apply else "to relink"
+    print(f"  catalog rows {verb} to their moved originals: {step.rows}")
+    return True
 
 
 async def _forget_leases(steps: list[StepTime]) -> None:
@@ -357,6 +396,18 @@ async def _copy_source_states(ch: Any, steps: list[StepTime]) -> None:
     print(f"source sync states: {step.rows} copied from ClickHouse")
 
 
+async def _copy_source_registry(ch: Any, steps: list[StepTime]) -> None:
+    """The first boot's copies of the document-source registry, its push setups and the
+    mirrors, before anything reads them: after a restore to before one passed, it runs
+    again."""
+    from server.erasure.store import org_deletions
+    from server.knowledge.app import sources_boot
+
+    with _timed(steps, "source_registry") as step:
+        step.rows = await sources_boot.copy_after_restore(ch, org_deletions.past_batches)
+    print(f"source registry: {step.rows} rows copied from ClickHouse")
+
+
 async def _source_requests(after: datetime, *, apply: bool, ch: Any, steps: list[StepTime]) -> None:
     """After a Postgres restore, a full listing for each source ClickHouse shows changed
     since `after`, whose full request the restore lost; the dry run counts them."""
@@ -375,9 +426,9 @@ async def _reassert_latch(ch: Any, steps: list[StepTime]) -> None:
 
     with _timed(steps, "mirror_latch"):
         if await latch_boot.reassert_after_restore(ch):
-            print("knowledge mirror latch: set, since ClickHouse holds a live mirror")
+            print("knowledge mirror latch: set, since a mirror's documents may remain")
         else:
-            print("knowledge mirror latch: as restored; ClickHouse holds no live mirror")
+            print("knowledge mirror latch: as restored; no mirror is live or left documents")
 
 
 async def _rewind_link_cursors(steps: list[StepTime]) -> None:
@@ -414,11 +465,13 @@ async def _reconcile(
         return failed
     from server.code.app.index import repo_registry
 
+    await _code_repos_mirror(ch, steps)
     # A redaction checks the code registry (`require_registry_read`), which only a
     # server's boot reads otherwise.
     if not await repo_registry.read_registry(ch):
         print(f"loom reconcile: refused: {repo_registry.REGISTRY_UNREAD_MESSAGE}", file=sys.stderr)
         return 2
+    await _rebuild_namespaces_mirror(ch, steps)
     if store == "clickhouse":
         # No rows: a head held both from `after` and as a head behind counts twice.
         with _timed(steps, "hold"):
@@ -464,27 +517,87 @@ async def _reconcile(
             state = await _run_entry(restore_reconcile.replay_redaction(entry, store))
             print(f"  redaction {entry['memory_id']} v{entry['version']}: {state}")
             failed += state == "failed"
-    from server.settings import settings
-
-    if store == "clickhouse" and settings.cell:
-        from server.erasure.store import org_deletions
-
-        # A deleted org's rows the restore brought back: its deletion runs its ClickHouse
-        # delete again at the next org_delete pass.
-        with _timed(steps, "org_deletions") as step:
-            reopened = await org_deletions.reopen_completed_since(point)
-            step.rows = len(reopened)
-            for org in reopened:
-                print(f"  org deletion reopened: {org}")
+    if store == "clickhouse":
+        await _reopen_org_deletions(point, steps)
     if failed:
         print(
             f"loom reconcile: {failed} of the erasures, redactions and the index reset did "
             "not complete; run again",
             file=sys.stderr,
         )
+    # A head queued after a failed erasure or redaction would publish what it left.
+    shared = 0 if failed else await _shared_heads(ch, store, live=live, steps=steps)
+    conversations = await _conversations(ch, store, after, failed=failed, live=live, steps=steps)
+    return max(shared, conversations)
+
+
+async def _reopen_org_deletions(point: datetime, steps: list[StepTime]) -> None:
+    """A deleted org's rows the restore brought back: in a cell, its deletion runs its
+    ClickHouse delete again at the next org_delete pass."""
+    from server.settings import settings
+
+    if not settings.cell:
+        return
+    from server.erasure.store import org_deletions
+
+    with _timed(steps, "org_deletions") as step:
+        reopened = await org_deletions.reopen_completed_since(point)
+        step.rows = len(reopened)
+        for org in reopened:
+            print(f"  org deletion reopened: {org}")
+
+
+async def _rebuild_namespaces_mirror(ch: Any, steps: list[StepTime]) -> None:
+    """The registry's head is the authority whichever store went back: its mirror is
+    rebuilt from it, and the deliveries it owed are met. A Postgres restored to before the
+    head's copy copies it first."""
+    from server.boot import COPY_NAMESPACES
+    from server.core import mode_steps, pg_registry
+
+    with _timed(steps, "namespaces_mirror") as step:
+        await mode_steps.run_once(COPY_NAMESPACES, pg_registry.copy_step(ch))
+        step.rows = await pg_registry.rebuild_mirror(ch)
+    print(f"  namespaces mirror: rebuilt from the Postgres head ({step.rows} rows)")
+
+
+async def _code_repos_mirror(ch: Any, steps: list[StepTime]) -> None:
+    """The repository registry's head is the authority whichever store went back, and the
+    registry read that follows reads it. A Postgres restored to before the head's copy runs
+    the copy again, which rebuilds the mirror before it records its pass; otherwise the
+    mirror is rebuilt from the head. Either way the mirror ends without the sealed tokens
+    (a ClickHouse restored from before the upgrade holds them), and the deliveries it owed
+    are met."""
+    from server.core import mode_steps, pg_code_repos
+    from server.erasure.store import org_deletions
+
+    with _timed(steps, "code_repos_mirror") as step:
+        if await mode_steps.open_steps([pg_code_repos.STEP]):
+            copy = pg_code_repos.copy_step(ch, org_deletions.past_batches)
+            step.rows = await mode_steps.run_once(pg_code_repos.STEP, copy)
+            print(f"  code_repos head: {step.rows} rows copied from ClickHouse, mirror rebuilt")
+        else:
+            step.rows = await pg_code_repos.rebuild_mirror(ch)
+            print(f"  code_repos mirror: rebuilt from the Postgres head ({step.rows} rows)")
+
+
+async def _shared_heads(ch: Any, store: Restored, *, live: bool, steps: list[StepTime]) -> int:
+    """The shared copies' projection made to follow their heads, once the first boot under
+    the Postgres authority has copied them there: 0, or 1 when `--allow-live` skips it."""
+    from server.memory.app import restore_reconcile
+
+    if not await restore_reconcile.shared_heads_follow():
+        return 0
+    if live:
+        # A serving deployment changes the heads and loom.shared under the comparison.
+        print(SHARED_NOT_FOLLOWED_LIVE, file=sys.stderr)
         return 1
-    # Once every erasure ran again: the rebuild would copy a head a failed one left.
-    return await _thread_projection(ch, live=live, steps=steps)
+    with _timed(steps, "shared_heads") as step:
+        enqueued, deleted = await restore_reconcile.shared_follow_heads(ch, store)
+        step.rows = enqueued + deleted
+        print(
+            f"  shared copies: {enqueued} heads to publish again, {deleted} projection rows deleted"
+        )
+    return 0
 
 
 async def _erasures(
@@ -549,6 +662,44 @@ async def _thread_projection(ch: Any, *, live: bool, steps: list[StepTime]) -> i
             return 1
         step.rows = rebuilt.rows or 0
         print(f"  {rebuilt.line}")
+    return 0
+
+
+async def _conversations(
+    ch: Any, store: Restored, since: datetime, *, failed: int, live: bool, steps: list[StepTime]
+) -> int:
+    """Last, once every step before them completed: the conversation thread projection
+    rebuilt, then the message states brought together. 1 when a step failed, before them
+    or here."""
+    from server.core import pg
+
+    # The rebuild would copy a head a failed erasure left.
+    if failed or await _thread_projection(ch, live=live, steps=steps):
+        if pg.enabled():
+            print(STATES_SKIPPED)
+        return 1
+    return await _conversation_states(ch, store, since, steps=steps)
+
+
+async def _conversation_states(
+    ch: Any, store: Restored, since: datetime, *, steps: list[StepTime]
+) -> int:
+    """Under the Postgres authority, the conversation message heads and their projection
+    brought together once the erasures ran again (`state_restore`): 0, or 1 with its
+    failure on one line."""
+    from server.core import pg
+    from server.knowledge.app import state_restore
+
+    if not pg.enabled():
+        return 0
+    with _timed(steps, "conversation_states") as step:
+        try:
+            done = await state_restore.reconcile(ch, store, since)
+        except Exception as e:  # noqa: BLE001 — a failure is reported on one line, not a traceback
+            print(f"loom reconcile: conversation state reconcile failed: {e}", file=sys.stderr)
+            return 1
+        step.rows = done.rows
+        print(f"  {done.line()}")
     return 0
 
 

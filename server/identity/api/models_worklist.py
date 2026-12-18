@@ -14,6 +14,7 @@ from server.memory.api.models_kinds import KindStateOptional
 from server.memory.api.models_trust import DecisionTrustOptional
 from server.memory.api.models_upstream import UpstreamChange
 from server.memory.domain.worklist import STALE_SECTION
+from server.operations.base import MCP_HIDDEN
 
 
 class NamespaceWorklistInput(BaseModel):
@@ -40,6 +41,10 @@ class NamespaceWorklistInput(BaseModel):
     # asks: the answer leaves out every other kind, and reads no item, entry or served
     # read (`served_total` 0). Default off.
     count_only: bool = False
+    # Read with sequential consistency, so a count asked right after a decision includes
+    # it on whichever replica answers: the dashboard asks after a decision taken in the
+    # Review queue, a draft review or a skill's page. Default off.
+    fresh: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
 
 
 class WorklistKind(BaseModel):
@@ -50,7 +55,7 @@ class WorklistKind(BaseModel):
     truncated: bool
     # Why a row of this kind waits.
     reason: str
-    # The operation that settles a row of this kind, and the role it takes.
+    # The operation that settles a row of this kind, and the role that settles one.
     settle_op: str
     settle_role: str
     # The lowest role that may list the kind: `viewer`, `writer` or `admin`.
@@ -60,6 +65,10 @@ class WorklistKind(BaseModel):
     # Under `upstream_changed`, the changed upstream keys with an open note, a floor when
     # `capped`; None under every other kind.
     groups_total: int | None = None
+    # Under `conflict`, the open conflicts, what a person decides: two conflicted rows that
+    # name each other are one, and a conflicted row that none names back is one on its own.
+    # None under every other kind.
+    open_conflicts: int | None = None
 
 
 class WorklistItem(DecisionTrustOptional, KindStateOptional):

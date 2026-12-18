@@ -1651,6 +1651,32 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
             connect_url: `/settings/connected-accounts?kind=${kind}`,
           })),
         });
+      // Well-shaped empties for the four reads of Health's namespace section, which its Is it
+      // good tab opens with every other section of that tab; the default answer's bare rows
+      // would make them throw.
+      case "/v1/memory.health":
+        return json({
+          live: 0,
+          recalled_ever: 0,
+          silent: 0,
+          silent_older: 0,
+          silent_share: 0,
+          silent_after_days: Number(body.silent_after_days ?? 30),
+          staleness: { expiring_7d: 0 },
+        });
+      case "/v1/calibration.get":
+        return json({
+          source: "scalar",
+          embedder_model: "",
+          noise_floor: 0,
+          abstain_threshold: 0,
+          conflict_threshold: 0,
+          duplicate_threshold: 0,
+        });
+      case "/v1/memory.extraction_status":
+        return json({ batches: [], pending: 0, failed: 0 });
+      case "/v1/memory.user_corrections.list":
+        return json({ counting: true, shown: "own", events: [] });
       // Well-shaped empties for the two summaries the Sharing and Usage views read fields
       // of; the default answer's bare rows/entries would make them throw.
       case "/v1/me/sharing-summary":
@@ -2396,7 +2422,6 @@ function runGetFixture(runs: Record<string, unknown>[], runId: string): Record<s
       run: null,
       recalled: -1,
       recalled_keys: [],
-      memories_written: [],
       observations: 0,
       turns: 0,
       unpriced_turns: 0,
@@ -2410,7 +2435,6 @@ function runGetFixture(runs: Record<string, unknown>[], runId: string): Record<s
     run,
     recalled: 2,
     recalled_keys: [...(run.memories_used as string[]), "runbooks/ingest-lag"],
-    memories_written: run.memories_written,
     observations: 1,
     turns: 4,
     unpriced_turns: 1,
@@ -2911,7 +2935,7 @@ export const ROUTES = [
   "/repositories",
   "/repositories?session=sess-e2e",
   "/flow",
-  "/library",
+  "/documents",
   "/skills",
   "/conversations",
   "/graph",
@@ -2927,7 +2951,7 @@ export const ROUTES = [
   "/admin/suites",
   "/admin/activity",
   "/admin/usage",
-  "/admin/agents",
+  "/admin/usage?tab=clients",
   "/admin/users",
 ];
 
@@ -2937,7 +2961,11 @@ export const ROUTES = [
 function runListFixture(all: Record<string, unknown>[], body: Record<string, unknown>): Record<string, unknown> {
   const q = String(body.q ?? "").toLowerCase();
   const used = (r: Record<string, unknown>) => (r.memories_used as string[]).length;
-  const active = (r: Record<string, unknown>) => used(r) + (r.memories_written as string[]).length > 0;
+  // An open run's lists are written at its close, so `with` keeps it, as an off-the-record one.
+  const active = (r: Record<string, unknown>) =>
+    r.status === "active" ||
+    (r.metadata as { off_record?: unknown } | undefined)?.off_record === true ||
+    used(r) + (r.memories_written as string[]).length > 0;
   const kept = all.filter(
     (r) =>
       (!body.status || r.status === body.status) &&

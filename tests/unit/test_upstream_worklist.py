@@ -8,17 +8,20 @@ keeps the row resting on it, when a walk that stopped early is not capped, when 
 outruns what is left of its op's budget, when a namespace with no counted edge is walked,
 when the health count reads past its slice or answers 0 for a count it could not make,
 when the count of other writers' rows is not the caller's, walks the rows at other keys
-or runs for a count, and when `upstream_key` is taken beside another kind.
+or runs for a count, when a count inside a caller's sequential scope reads plainly, and
+when `upstream_key` is taken beside another kind.
 """
 
 from __future__ import annotations
 
 import asyncio
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
 
+from server.core.ch import sequential_reads, sequential_reads_var
 from server.core.errors import ValidationError
 from server.identity.api.models_worklist import NamespaceWorklistInput
 from server.identity.app import namespace_worklist
@@ -369,3 +372,39 @@ async def test_an_upstream_key_is_refused_beside_any_other_kind(kinds: list[str]
     with pytest.raises(ValidationError) as refused:
         await namespace_worklist.handle_namespace_worklist(body)
     assert refused.value.extra == {"reason": "field_not_allowed", "field": "upstream_key"}
+
+
+async def test_a_count_keeps_its_callers_sequential_reads(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a count asked right after a settle (`namespace.worklist`'s `fresh`, which
+    reads inside `sequential_reads()`) reads plainly, so a replica that has not seen the
+    settle counts its note, or when a plain count or a list changes how it reads."""
+    store.rests("child", "up", 1)
+    seen: list[bool] = []
+
+    def watched(module: Any, name: str) -> None:
+        read = getattr(module, name)
+
+        async def recorded(*args: Any, **kwargs: Any) -> Any:
+            seen.append(sequential_reads_var.get())
+            return await read(*args, **kwargs)
+
+        monkeypatch.setattr(module, name, recorded)
+
+    for name in ("any_counted_edge", "window_end", "counted_edge_window"):
+        watched(operator_edges, name)
+    for name in ("changed_upstreams", "ladder_versions"):
+        watched(upstream_reads, name)
+
+    async def reads(limit: int, *, sequential: bool) -> list[bool]:
+        seen.clear()
+        with sequential_reads() if sequential else nullcontext():
+            answer = await upstream_worklist.list_upstream_changed("o", "n", limit, CALLER)
+        assert answer[0] == 1
+        return list(seen)
+
+    plain = await reads(0, sequential=False)
+    assert plain and not any(plain)
+    assert all(await reads(0, sequential=True))
+    assert all(await reads(10, sequential=False))

@@ -40,7 +40,7 @@ module ClickHouse
       CODE = "ASSISTANT_UNAVAILABLE"
     end
 
-    # `ASSISTANT_UPSTREAM_FAILED`: HTTP 503. The native assistant could not complete its answer: a model or tool failed, a citation was unverified, or an answer budget was exhausted.
+    # `ASSISTANT_UPSTREAM_FAILED`: HTTP 503. The native assistant could not complete its answer: a model or tool failed, the model provider refused the request or could not be reached, or an answer budget was exhausted.
     class AssistantUpstreamFailed < Error
       CODE = "ASSISTANT_UPSTREAM_FAILED"
     end
@@ -390,7 +390,7 @@ module ClickHouse
       CODE = "DEFINITION_PROMOTION_REFUSED"
     end
 
-    # `DEPENDS_ON_NOT_LINKED`: HTTP 500. 500, or the failed write's own server status (503 when ClickHouse did not answer or timed out) — a record op (`decision.record`, `requirement.record`, `hypothesis.record`) recorded its row and record…
+    # `DEPENDS_ON_NOT_LINKED`: HTTP 500. 500, or the failed write's own server status (503 when ClickHouse did not answer or timed out) — a record op (`decision.record`, `requirement.record`, `hypothesis.record`, `experiment.record`)…
     class DependsOnNotLinked < Error
       CODE = "DEPENDS_ON_NOT_LINKED"
     end
@@ -510,7 +510,7 @@ module ClickHouse
       CODE = "HIGH_SENSITIVITY_PROMOTION_REFUSED"
     end
 
-    # `HOLDS_UNREADABLE`: HTTP 503. 503 — the namespace's legal holds could not be read, so every document of it is held: nothing was changed, unless a move met it under one document's claims: that document stays, and every other…
+    # `HOLDS_UNREADABLE`: HTTP 503. 503 — the namespace's legal holds could not be read, so every document of it is held: nothing was changed, unless a move met it for one document, under its claims or when the erasures waiting on it…
     class HoldsUnreadable < Error
       CODE = "HOLDS_UNREADABLE"
     end
@@ -695,7 +695,7 @@ module ClickHouse
       CODE = "NAMESPACE_NOT_ACCESSIBLE"
     end
 
-    # `NAMESPACE_NOT_FOUND`: Server code
+    # `NAMESPACE_NOT_FOUND`: HTTP 404. 404 — the namespace is not one the caller may name here: a missing one, or one an org-wide read hides from it, answered alike, with no reason.
     class NamespaceNotFound < Error
       CODE = "NAMESPACE_NOT_FOUND"
     end

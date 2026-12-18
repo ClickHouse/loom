@@ -100,7 +100,7 @@ describe("Audit rows", () => {
   it("builds a plain label from the type, with the group's dashboard name", () => {
     expect(eventLabel("memory.restore")).toBe("Memory restore");
     expect(eventLabel("grants.revoke")).toBe("Access revoke");
-    expect(eventLabel("knowledge.source_add")).toBe("Library source add");
+    expect(eventLabel("knowledge.source_add")).toBe("Document source add");
     expect(eventLabel("code.repo.add")).toBe("Repository add");
     expect(summarize("blacklist.add", {})).toBe("Added a guardrail pattern");
     // A speaker preview's subject holds counts and hashes; the line names neither.
@@ -389,14 +389,14 @@ describe("Audit failure", () => {
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByText(/Created namespace team/)).toBeInTheDocument();
   });
+});
 
-  it("says a failed erasures read failed, with Retry", async () => {
-    vi.mocked(api.listErasures).mockRejectedValueOnce(new ApiError({ status: 500, message: "boom" }));
+// Fails if erasures are back on the Audit log: they sit with the legal holds they wait on.
+describe("Audit tabs", () => {
+  it("are Events and Exposure", () => {
     render(<Audit />);
-    fireEvent.mouseDown(screen.getByRole("tab", { name: /Erasures/ }));
-    expect(await screen.findByText("Couldn't load erasures")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    expect(await screen.findByText("No erasures yet")).toBeInTheDocument();
+    const tabs = screen.getByRole("tablist", { name: "Audit log" });
+    expect([...tabs.querySelectorAll('[role="tab"]')].map((t) => t.textContent)).toEqual(["Events", "Exposure"]);
   });
 });
 
@@ -437,15 +437,6 @@ describe("Audit table", () => {
     // (ui/LoadingSkeleton), under the header row already in place.
     expect(within(table).queryByText("Loading data")).toBeNull();
     expect(within(table).getByRole("status", { name: "Loading audit events" })).toBeInTheDocument();
-  });
-
-  it("draws the erasures' first read as the table's header over a skeleton", async () => {
-    vi.mocked(api.listErasures).mockReturnValueOnce(new Promise(() => {}));
-    render(<Audit />);
-    fireEvent.mouseDown(screen.getByRole("tab", { name: /Erasures/ }));
-    const table = await screen.findByRole("table", { name: "Erasures" });
-    expect(within(table).queryByText("Loading data")).toBeNull();
-    expect(within(table).getByRole("status", { name: "Loading erasures" })).toBeInTheDocument();
   });
 
   it("puts each event in a row under Event, By and When headers", async () => {
@@ -1219,8 +1210,8 @@ describe("Audit: the incomplete-log notice", () => {
     health.read.mockResolvedValue({ status: "ok", problems: [DROPPED] });
     render(<Audit />);
     await notice();
-    fireEvent.mouseDown(screen.getByRole("tab", { name: /Erasures/ }));
-    await screen.findByText("No erasures yet");
+    fireEvent.mouseDown(screen.getByRole("tab", { name: /Exposure/ }));
+    await waitFor(() => expect(screen.getByRole("tab", { name: /Exposure/ })).toHaveAttribute("aria-selected", "true"));
     expect(screen.queryByText(FIRST)).toBeNull();
   });
 });

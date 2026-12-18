@@ -324,6 +324,9 @@ def test_the_journal_files() -> None:
         "261_speaker_suppressions.sql",
         "262_report_resolution_action.sql",
         "263_idempotency_row_namespace.sql",
+        "264_code_repo_removed_tokens.sql",
+        "265_idempotency_handler_checks.sql",
+        "266_conversation_states.sql",
     ]
 
 

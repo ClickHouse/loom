@@ -26,6 +26,7 @@ from server.code.domain.index import repo_documents
 from server.code.domain.index.remote import PUBLIC_HOST, repo_key, stated_repo_key
 from server.code.domain.index.state import STAGE_KEY, shown_detail
 from server.code.store.index import CodeRepo
+from server.core import pg, pg_registry
 from server.core.errors import IdentityIncompleteError
 from server.core.grant_sql import LIVE_GRANT
 from server.identity.domain.join_policy import effective_join_policy, listed_when_restricted
@@ -587,6 +588,10 @@ async def _listing_gate(auth: Any, cfg: Any, state: _DirectoryState) -> bool | N
             # a refusal is the answer; a check that could not run (a failed grant or
             # SCIM read) lists the entry request-only without knowing
             degradations.partial("identity", "listing_gate_unchecked", exc)
+        elif getattr(exc, "unverified", False):
+            # A refusal made without a read the check needed (`fail_closed`). Its text
+            # names the entry, which this listing may hide, so the note gives no reason.
+            degradations.partial("identity", "listing_gate_unchecked")
         # A caller of another org sees nothing, nor does anyone where the rule is unread:
         # with no directory row the join takes nothing there, and after a failed read the
         # rule is unknown.
@@ -674,7 +679,8 @@ async def _repo_directory_state(
     restricted one off approval) is left out, as for a stranger, rather than confirmed on
     a guess; a failed account-row read reads as no inheritance, as the gate's own does.
     The listing fails on none of them; a failed policies, maintainers, grants or
-    grant-map read is noted as `directory_state_unread`."""
+    grant-map read is noted as `directory_state_unread`, a failed account-row read as
+    `account_row_unread`."""
     from server.auth.default_namespace import auth_off_subject
     from server.code.domain.index.repos import configured_repos
     from server.core.ch import get_client
@@ -728,18 +734,7 @@ async def _repo_directory_state(
         # caller's aliases); a delegated token's own aliases follow, and the grants
         # read waits on both.
         rows, maintained_now, subs = await asyncio.gather(
-            ch.query_all(
-                """
-                SELECT org, namespace, toString(visibility) AS visibility, requires_approval,
-                       ifNull(kind, 'memory') AS kind, toString(join_policy) AS join_policy,
-                       toString(classification) AS classification
-                FROM loom.namespaces FINAL
-                WHERE (org, namespace) IN {keys:Array(Tuple(String, String))} AND active
-                """,
-                params={"keys": keys},
-            ),
-            _maintained_entries(ch, keys),
-            _spellings(subject),
+            _policy_rows(ch, keys), _maintained_entries(ch, keys), _spellings(subject)
         )
         # After the creator's, so the alias reads stay a few at a time.
         own_subs = subs if same else await _spellings(own_subject)
@@ -824,23 +819,37 @@ async def _inherited_roles(
     restricted_rows: _KeySet,
 ) -> _Keyed:
     """The role a service account that inherits its creator's grants
-    (`service_accounts.inheriting_creator`) holds through its creator's live grant on each
-    entry the token's `org` reaches (every configured org for an org-wide `*` token) and
-    not in `own`, the entries where it holds an active grant of its own. As the gate
-    (`authz._lookup_grant`), it reads the account row in the entry's org; as the other
+    (`service_accounts.read_inheriting_creator`) holds through its creator's live grant on
+    each entry the token's `org` reaches (every configured org for an org-wide `*` token)
+    and not in `own`, the entries where it holds an active grant of its own. As the gate
+    (`authz._lookup_grant`), it reads the account row in the entry's org, and an org whose
+    row cannot be read inherits nothing, noted once as `account_row_unread`; as the other
     listings' gate (`CachedGate`), it reads the creator's cached grant map, where the
     gate's own read (`grant_role_for`) reads the creator's grant row fresh. Not on a
     restricted entry (`_is_restricted`), whose check reads no inheritance
     (`authz._check_restricted`). The caller's standing is left to its own rows: the
     dashboard reads a `member` or `pending` status as a row of the subject's, which caps
     a token naming the namespace, as `authz.claim_cap` does."""
-    from server.auth.service_accounts import inheriting_creator
+    from server.auth.service_accounts import RegistryUnreadable, read_inheriting_creator
     from server.core import grant_cache
+
+    unread: list[RegistryUnreadable] = []
+
+    async def _creator(o: str) -> str | None:
+        # Caught per org: an unread row costs that org's inheritance and leaves the
+        # grants this listing read standing.
+        try:
+            return await read_inheriting_creator(o, subject)
+        except RegistryUnreadable as err:
+            unread.append(err)
+            return None
 
     # For an org-wide token every org but the account's is an uncached miss, so the
     # account rows are read side by side, a few at a time.
     orgs = sorted({k[0] for k in keys if org in ("*", k[0])})
-    creators = await _a_few_at_a_time(lambda o: inheriting_creator(o, subject), orgs)
+    creators = await _a_few_at_a_time(_creator, orgs)
+    if unread:
+        degradations.partial("identity", "account_row_unread", unread[0])
     found = [(o, c) for o, c in zip(orgs, creators, strict=True) if c is not None]
     creator_maps = await _a_few_at_a_time(lambda oc: grant_cache.grant_map(*oc), found)
     maps = {o: m for (o, _), m in zip(found, creator_maps, strict=True)}
@@ -868,6 +877,36 @@ async def _a_few_at_a_time[A, T](read: Callable[[A], Awaitable[T]], args: list[A
     for i in range(0, len(args), _READS_AT_ONCE):
         out.extend(await asyncio.gather(*(read(a) for a in args[i : i + _READS_AT_ONCE])))
     return out
+
+
+# The directory columns the gate reads of an entry.
+_POLICY_COLUMNS = (
+    "org",
+    "namespace",
+    "visibility",
+    "requires_approval",
+    "kind",
+    "join_policy",
+    "classification",
+)
+
+
+async def _policy_rows(ch: Any, keys: list[tuple[str, str]]) -> list[dict[str, Any]]:
+    """The directory's active rows of `keys`, with what the gate reads of each: from the
+    registry's head under the Postgres authority."""
+    if pg.enabled():
+        return await pg_registry.keyed(_POLICY_COLUMNS, keys, "active")
+    rows: list[dict[str, Any]] = await ch.query_all(
+        """
+        SELECT org, namespace, toString(visibility) AS visibility, requires_approval,
+               ifNull(kind, 'memory') AS kind, toString(join_policy) AS join_policy,
+               toString(classification) AS classification
+        FROM loom.namespaces FINAL
+        WHERE (org, namespace) IN {keys:Array(Tuple(String, String))} AND active
+        """,
+        params={"keys": keys},
+    )
+    return rows
 
 
 async def _maintained_entries(ch: Any, keys: list[tuple[str, str]]) -> _KeySet:

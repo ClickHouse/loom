@@ -51,7 +51,7 @@ const plural = (n: number, one: string, many = `${one}s`) => (n === 1 ? one : ma
 
 /** The words an event type's group reads as, where the dashboard calls it something else. */
 const GROUP_NOUN: Record<string, string> = {
-  knowledge: "Library",
+  knowledge: "Document",
   grants: "Access",
   blacklist: "Guardrail",
   code: "Repository",
@@ -92,7 +92,7 @@ const EXCLUDED = "Excluded from its source";
 const LET_BACK_IN = "Let back in";
 
 /** A plain label for an event type: a document row's own label, else "memory.restore"
- *  reads "Memory restore", "knowledge.restore" "Library restore"; a type with no group is
+ *  reads "Memory restore", "knowledge.restore" "Document restore"; a type with no group is
  *  "Other event". */
 export function eventLabel(eventType: string): string {
   const own = DOCUMENT_LABELS[eventType];

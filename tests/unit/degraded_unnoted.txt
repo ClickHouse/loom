@@ -273,6 +273,7 @@ server/knowledge/app/sources.py::handle_knowledge_source_remove::1              
 server/knowledge/app/sources_queue.py::queued::timeout::1                              write  # the wait for a namespace's sources lease ran out: sources_lease refuses the write as OVERLOADED, nothing smaller is served
 server/knowledge/app/speaker_documents.py::_look_up::1                                 noted_by_caller  # marks the workspace unreachable: resolve_slack_org answers it as slack_unreachable, a reason the speaker preview could not check
 server/knowledge/app/speaker_documents.py::_workspace::1                               noted_by_caller  # None: resolve_slack_org answers it as slack_unreachable, a reason the speaker preview could not check
+server/knowledge/app/state_publish.py::conversation_reads::1                           full_answer_fallback  # a failed probe of the marks reads the block sequentially, never stale
 server/knowledge/app/store_check.py::_slice::1                                         logged_only_nonanswer  # the store check worker's pass; one source's failure is noted on the pass and its slice runs again after the retry wait
 server/knowledge/app/store_check.py::settle_orphans::1                                 logged_only_nonanswer  # the store check worker's pass; one orphan row's failure is noted on the pass and the row settled at a later one
 server/knowledge/app/turn_backfill.py::_mirrored_source::1                             logged_only_nonanswer  # the turn backfill worker's pass; a mirror's failure is only SYNC_FAILED on the pass, and the source is mapped again next pass
@@ -358,6 +359,7 @@ server/memory/app/code_links.py::sweep_unlinkable::1                            
 server/memory/app/code_renames.py::revise::1                                           logged_only_nonanswer
 server/memory/app/conflict_resolver.py::_act_on_verdicts::2                            logged_only_nonanswer
 server/memory/app/conflict_resolver.py::_after_retire::1                               logged_only_nonanswer
+server/memory/app/conflict_resolver.py::_release_event_pairs::2                        logged_only_nonanswer
 server/memory/app/conflict_resolver.py::judge::timeout::1                              logged_only_nonanswer  # the conflict resolver worker: the first answer stands, the rest stays owed
 server/memory/app/conflicts.py::_policy_before_gate::1                                 settings
 server/memory/app/conflicts.py::_substitution_verdict::1                               settings
@@ -488,6 +490,7 @@ server/memory/app/intent_marks.py::flush::1                                     
 server/memory/app/key_supersession.py::supersede_same_key_rows::1                      write
 server/memory/app/kind_edges.py::link_structural::1                                    noted_by_caller  # returns each failed key with its error: handle_decision_record raises DependsOnNotLinkedError naming them in depends_on_failed
 server/memory/app/kind_records.py::record_kind::1                                      write  # the closing tombstone of the kind's record; the row and record are written
+server/memory/app/kind_status.py::after_erased_user::1                                 write
 server/memory/app/loom_search/fanout.py::_knowledge_section.eager::1                   noted_by_caller  # a first ranking never served; cached raises it for the one served
 server/memory/app/loom_search/fanout.py::_prepare_knowledge::1                         noted_by_caller  # _leg_error notes the knowledge leg
 server/memory/app/move.py::_redirect_source::1                                         write
@@ -527,6 +530,7 @@ server/memory/app/pg_lanes.py::Lanes.run::1                                     
 server/memory/app/pg_lanes.py::Lanes.run::2                                            logged_only_nonanswer
 server/memory/app/pg_lanes.py::_pass::1                                                logged_only_nonanswer
 server/memory/app/pg_lanes.py::_send_pass::1                                           logged_only_nonanswer
+server/memory/app/pg_lanes.py::run_senders::1                                          logged_only_nonanswer
 server/memory/app/pipeline.py::_adopt_one::1                                           write
 server/memory/app/pipeline.py::_adoption_landed::1                                     write
 server/memory/app/pipeline.py::_conflict_policy::1                                     settings

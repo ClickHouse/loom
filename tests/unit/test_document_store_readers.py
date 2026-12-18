@@ -323,6 +323,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "health._backlog": "count",
     "health._postgres_block": "count",
     "knowledge.app.address_copies.held": "retirement and sync",
+    "knowledge.app.address_copies.held_at": "retirement and sync",
     "knowledge.app.address_copies.outside": "retirement and sync",
     "knowledge.app.address_copies.owed": "retirement and sync",
     "knowledge.app.address_copies.page": "retirement and sync",
@@ -453,6 +454,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.writes._delete": "writer",
     "knowledge.app.writes._duplicate_of": "writer",
     "knowledge.app.writes._rebuild": "writer",
+    "knowledge.app.writes._replaced_now": "writer",
     "knowledge.app.writes._retire_late_chunks": "writer",
     "knowledge.app.writes._retire_leftovers": "writer",
     "knowledge.app.writes._retire_orphans": "writer",
@@ -559,6 +561,8 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/store/near_duplicates.py": "count, "
     "through: knowledge.app.inspect._Inspect.hides",
     "server/knowledge/store/legal_holds.py": "hold",
+    # After a Postgres restore, whether any document under a mirror's name is left.
+    "server/knowledge/store/mirrors.py": "count",
     "server/knowledge/store/lexical.py": "through: knowledge.app.search._where",
     # A document's passages and its ingestions are read for the addresses these gave,
     # and the ingestions under another embedding model under a search's scope;

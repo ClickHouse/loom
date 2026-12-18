@@ -34,6 +34,13 @@
  * A key, or a provider's token, that is not printable ASCII once its ends are
  * trimmed is refused before a request is built on it, and a request whose headers
  * the runtime's `Headers` refuses is not sent: neither error holds a header value.
+ * A request with a header the runtime keeps for itself (`RUNTIME_HEADERS`) is not
+ * sent either, and is refused before a token provider is asked for its token.
+ *
+ * No redirect is followed: every request asks `fetch` for `redirect: "manual"`, which a
+ * function given as `fetch` must honour, so a request's body, its headers and its token go
+ * to `baseUrl` alone. An answer with status 301, 302, 303, 307 or 308, or one that came
+ * through a redirect, is an error, never the op's answer, and is not asked again.
  */
 
 import { checkBaseUrl } from "./address.js";
@@ -126,10 +133,15 @@ export interface TransportOptions {
    * Extra headers on every request: an object of header names and values, read by its own
    * properties, or left out (`undefined` or `null`). An array of pairs, a `Headers` object,
    * a `Map`, another iterable or a value that is not an object is refused when the transport
-   * is built.
+   * is built. A header named as one the connection keeps for itself (`Host`, `Connection`,
+   * `Content-Length` and six more, which the SDK reference lists) is refused before the
+   * request is sent.
    */
   headers?: Record<string, string>;
-  /** Injected fetch (tests, custom agents). Default: globalThis.fetch. */
+  /**
+   * Injected fetch (tests, custom agents). Default: globalThis.fetch. Every request asks it for
+   * `redirect: "manual"`, which it must honour: an answer that came through a redirect is refused.
+   */
   fetch?: FetchLike;
   /** Injected sleep (tests); it may return early on `signal`, the transport checks it after. */
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
@@ -145,7 +157,8 @@ export interface CallOptions {
   timeoutMs?: number;
   idempotencyKey?: string;
   /** Sent as `X-Request-Id` when it is 1 to 64 letters, digits, `.`, `_` or `-` (the form the
-   *  server keeps); otherwise a random id is sent, so the logs and the server name one id. */
+   *  server keeps); otherwise a random id is sent, so the logs and the server name one id, with
+   *  one warning that holds no part of the id given. */
   requestId?: string;
   /** The run this call belongs to, sent as `X-Loom-Run-Id`: the server names it on the call's
    *  ledger row, which is the only way to name a run on an op whose input has no `run_id`.
@@ -172,6 +185,30 @@ const HEADER_OPTION: ReadonlyMap<string, string> = new Map([
 ]);
 
 /**
+ * The header names the runtime keeps for itself, as a refusal lists them: a request that
+ * holds a header of one of these names, in any letter case, is not sent, so the runtime
+ * alone sets them. The SDK writes none of them.
+ */
+const RUNTIME_HEADERS = [
+  "Connection",
+  "Content-Length",
+  "Expect",
+  "Host",
+  "Keep-Alive",
+  "Proxy-Connection",
+  "TE",
+  "Transfer-Encoding",
+  "Upgrade",
+];
+const RUNTIME_HEADER_NAMES: ReadonlySet<string> = new Set(RUNTIME_HEADERS.map((name) => name.toLowerCase()));
+const RUNTIME_HEADERS_SAID = `${RUNTIME_HEADERS.slice(0, -1).join(", ")} or ${RUNTIME_HEADERS.at(-1)}`;
+
+/** Whether one of `headers` is named as a header the runtime keeps for itself, in any letter case. */
+function namesRuntimeHeader(headers: Record<string, string>): boolean {
+  return Object.keys(headers).some((name) => RUNTIME_HEADER_NAMES.has(name.toLowerCase()));
+}
+
+/**
  * What a refusal says of the first of `headers` the runtime refuses alone: the option to
  * fix for a header the SDK builds from one, else the `headers` option. Never a header
  * name a caller wrote, and never a value.
@@ -191,10 +228,12 @@ function refusedHeader(headers: Record<string, string>): string {
 }
 
 /**
- * Refuse a request whose headers the runtime's own `Headers` cannot carry, before
- * `fetch` is handed them. The error names the option to fix and the type of the
- * runtime's error and has no cause, so it holds no header name a caller wrote and no
- * value.
+ * Refuse a request whose headers the runtime's own `Headers` cannot carry, then one with
+ * a header named as one the runtime keeps for itself, in any letter case, before `fetch`
+ * is handed them. A call or a stream whose headers hold such a name is checked first,
+ * before a token provider is asked for its token. The error names the option to fix, and
+ * the type of the runtime's error or the fixed list of the kept names, and has no cause,
+ * so it holds no header name a caller wrote and no value.
  */
 function checkHeaders(op: string, headers: Record<string, string>): void {
   try {
@@ -202,6 +241,10 @@ function checkHeaders(op: string, headers: Record<string, string>): void {
   } catch (e) {
     const kind = e instanceof Error ? e.name : "Error";
     throw classed(new LoomError(`${op}: not sent: ${refusedHeader(headers)} (${kind})`, { op }), "input", false);
+  }
+  if (namesRuntimeHeader(headers)) {
+    const said = `a header of the headers option is one the runtime keeps for itself: ${RUNTIME_HEADERS_SAID}`;
+    throw classed(new LoomError(`${op}: not sent: ${said}`, { op }), "input", false);
   }
 }
 
@@ -448,8 +491,9 @@ export class Transport {
    * caller to read as it arrives. It is not resent after a 429 or a failure: a streamed
    * answer runs once. A 401 with a token provider is sent once more with a fresh token,
    * as an op is: the server refuses it before the answer starts. A 4xx/5xx throws its
-   * typed error; a failed connection throws `BackendUnavailable` with code `NETWORK`;
-   * an abort through `signal`, at any point, throws "aborted by caller".
+   * typed error; a redirect is not followed and throws the transport's error for one; a
+   * failed connection throws `BackendUnavailable` with code `NETWORK`; an abort through
+   * `signal`, at any point, throws "aborted by caller".
    */
   async stream(
     path: string,
@@ -468,6 +512,10 @@ export class Transport {
       throw classed(new LoomError(`not a path on ${this.baseUrl}: ${path}`), "input", false);
     // Refused before a token is asked for and before a request is built.
     const extra = headersOption(opts.headers, path);
+    // So is a header the runtime keeps for itself. The whole check runs, so a header the
+    // runtime's `Headers` refuses beside it keeps its own refusal.
+    const given = { ...this.#headers, ...extra };
+    if (namesRuntimeHeader(given)) checkHeaders(path, given);
     const url = `${this.baseUrl}${path}`;
     const requestId = randomId();
     const aborted = (cause?: unknown) =>
@@ -501,7 +549,13 @@ export class Transport {
       checkHeaders(path, headers);
       let res: Response;
       try {
-        res = await this.fetchImpl(url, { method: "POST", headers, body: payload, signal: opts.signal });
+        res = await this.fetchImpl(url, {
+          method: "POST",
+          headers,
+          body: payload,
+          redirect: "manual",
+          signal: opts.signal,
+        });
       } catch (e) {
         if (opts.signal?.aborted) throw aborted(e);
         const err = new BackendUnavailable(`${path}: cannot reach ${this.baseUrl}: ${describe(e)}`, {
@@ -512,15 +566,29 @@ export class Transport {
         });
         throw classed(err, "dependency", false);
       }
-      if (res.ok) {
+      const moved = redirected(res);
+      if (res.ok && !moved) {
         if (!roots.length) return res;
         return protectEventStream(res, roots, this.timeoutMs, opts.signal);
       }
       let text = "";
+      // With a store bound the body is read through a reader this call holds, so the read is
+      // cancelled once its wait is given up: a body that `arrayBuffer()` reads is locked.
+      let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
       try {
-        text = roots.length ? decodeAnswer(await res.arrayBuffer()) : await res.text();
+        // A redirect's error is raised from the status alone: with no store bound its body is not read.
+        if (moved && !roots.length) dropBody(res);
+        else if (roots.length) {
+          reader = res.body?.getReader();
+          const bytes = reader ? bytesThrough(reader) : res.arrayBuffer();
+          // Bound as the store's own work is: an answer that never ends is withheld, not waited for.
+          text = decodeAnswer(await boundProtection(bytes, roots, this.timeoutMs, opts.signal));
+        } else text = await res.text();
       } catch (e) {
-        if (roots.length) return boundProtection(refuseResponse(roots), roots, this.timeoutMs, opts.signal);
+        if (roots.length) {
+          reader?.cancel().catch(() => undefined);
+          return boundProtection(refuseResponse(roots), roots, this.timeoutMs, opts.signal);
+        }
         if (opts.signal?.aborted) throw aborted(e);
       }
       const echoed = res.headers.get("X-Request-Id") ?? requestId;
@@ -528,6 +596,7 @@ export class Transport {
       const observed = roots.length
         ? await boundProtection(observeJsonResponse(text, res.status, roots), roots, this.timeoutMs, opts.signal)
         : parseBody(text);
+      if (moved) throw redirectError(path, res, requestId);
       const err = errorFromResponse(path, res.status, observed, echoed, retryAfterS);
       if (res.status !== 401 || !bearer || refusal) throw err;
       // The token may have been revoked or rotated: once more with a fresh one.
@@ -548,9 +617,8 @@ export class Transport {
     const given = opts.requestId;
     const requestId = given && REQUEST_ID.test(given) ? given : randomId();
     if (given && requestId !== given) {
-      this.log.warn(
-        `${op} requestId ${JSON.stringify(given)} is not 1-64 letters, digits, '.', '_' or '-'; a generated id is sent`,
-      );
+      // No part of the id: the caller holds the value it passed.
+      this.log.warn(`${op} requestId is not 1-64 letters, digits, '.', '_' or '-'; a generated id is sent`);
     }
     headers["X-Request-Id"] = requestId;
     const run = runLabel(opts.runId);
@@ -588,6 +656,10 @@ export class Transport {
       reauthed: false,
       resending: false,
     };
+    // A header the runtime keeps for itself is refused before a token provider is asked. The
+    // whole check runs, so a header the runtime's `Headers` refuses beside it keeps its own
+    // refusal.
+    if (namesRuntimeHeader(headers)) checkHeaders(op, headers);
     const deadline = this.now() + this.ratelimitMaxWaitMs;
     for (;;) {
       await this.paceBeforeRequest(ctx);
@@ -657,10 +729,17 @@ export class Transport {
           headers: ctx.headers,
           // A byte array is a fetch body; TypeScript's lib types narrow it to ArrayBuffer-backed views.
           body: ctx.payload as BodyInit | undefined,
+          redirect: "manual",
           signal: ctrl.signal,
         });
       } catch (e) {
         return { failed: "connect", error: e };
+      }
+      // A redirect's error is raised from the status alone: with no store bound its body is not
+      // read, so one that is cut off or never ends is no failed read and is not asked again.
+      if (!ctx.roots.length && redirected(res)) {
+        dropBody(res);
+        return { res, text: "" };
       }
       try {
         return { res, text: await readBody(res, ctrl.signal, ctx.roots.length > 0) };
@@ -863,6 +942,10 @@ export class Transport {
             opts.signal,
           )
         : undefined;
+      // Raised before the answer is read as the op's rate limit, as a refusal, as the op's
+      // answer or as a status to retry: its headers pace no later call, a fresh token is not
+      // sent after it, and a policy that names the status does not ask again.
+      if (redirected(res)) throw redirectError(op, res, requestId);
       this.recordRate(op, res);
       if (res.status === 401 && this.#provider && ctx.bearer && !ctx.reauthed) {
         // The token may have been revoked or rotated: once more with a fresh
@@ -989,6 +1072,55 @@ interface AttemptContext {
   refusal?: LoomError;
 }
 
+/** The statuses that send a client to another address. */
+const REDIRECT_STATUSES: ReadonlySet<number> = new Set([301, 302, 303, 307, 308]);
+
+/**
+ * Whether `res` is a redirect: an answer with one of the five statuses, one a browser hands
+ * over as `opaqueredirect` (status 0), or one that came through a redirect (`redirected`),
+ * which a `fetch` that honours `redirect: "manual"` never hands over.
+ */
+export function redirected(res: Response): boolean {
+  return res.redirected || res.type === "opaqueredirect" || REDIRECT_STATUSES.has(res.status);
+}
+
+/**
+ * The status a redirect's error names, 0 where there is none to name: an opaque redirect
+ * has none, and the status of an answer that came through a redirect is another address's.
+ */
+export function redirectStatus(res: Response): number {
+  return res.redirected || !REDIRECT_STATUSES.has(res.status) ? 0 : res.status;
+}
+
+/** What the error for a redirect says first, of an op and of a sign-in request alike. */
+export function redirectSaid(status: number): string {
+  return `the server answered a redirect${status ? ` (HTTP ${status})` : ""}, which the client does not follow`;
+}
+
+/** Give up the body of an answer whose error reads nothing of it, so the connection is not held for it. */
+export function dropBody(res: Response): void {
+  try {
+    // Not awaited, and a cancel that fails is left: the body is not read either way.
+    res.body?.cancel().catch(() => undefined);
+  } catch {
+    // A body that is no stream has nothing to give up.
+  }
+}
+
+/**
+ * The error for a redirect, in place of the op's answer: its status, where there is one to
+ * name, and one fixed sentence. It holds nothing of the `Location` header or of the body,
+ * and is the caller's to fix, so it is not asked again. Its request id is the answer's
+ * `X-Request-Id`, else the one sent; for an answer that came through a redirect, whose
+ * headers are another address's, the one sent.
+ */
+function redirectError(op: string, res: Response, sent: string): LoomError {
+  const status = redirectStatus(res);
+  const said = `${redirectSaid(status)}: set baseUrl to the address it redirects to`;
+  const requestId = res.redirected ? sent : (res.headers.get("X-Request-Id") ?? sent);
+  return classed(errorFromResponse(op, status, { detail: said }, requestId), "input", false);
+}
+
 /** An error answer's JSON, else its text. */
 function parseBody(text: string): unknown {
   try {
@@ -1039,6 +1171,14 @@ function readBody(res: Response, signal: AbortSignal, strict: boolean): Promise<
       },
     );
   });
+}
+
+/** The whole body as bytes, read through `reader`, which the caller cancels to give the body up. */
+async function bytesThrough(reader: ReadableStreamDefaultReader<Uint8Array>): Promise<ArrayBuffer> {
+  const chunks: Uint8Array[] = [];
+  for (let next = await reader.read(); !next.done; next = await reader.read()) chunks.push(next.value);
+  // A byte array is a blob part; TypeScript's lib types narrow it to ArrayBuffer-backed views.
+  return new Blob(chunks as BlobPart[]).arrayBuffer();
 }
 
 function abortError(): Error {

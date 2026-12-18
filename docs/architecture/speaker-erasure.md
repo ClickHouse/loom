@@ -25,15 +25,18 @@ namespace it names (`skip_namespace_authz`), since `namespaces` is a list:
 | A mirror's or a store's name | Never: `acl-` and `crs-` names are refused by name, and the namespace list of `["*"]` leaves them out in SQL (`not_reserved_sql`).                               |
 
 The org-wide view (`server/erasure/app/speaker_authz.py`) is what an org admin reaches
-without a grant: every namespace but the restricted ones hidden from them
-(`restricted_namespaces_hidden_from`) and the collections they may not read
-(`sharing.readable`; a platform admin reads every collection). The preview answers
-titles, addresses and turns, so an org admin who names a namespace outside that view is
-refused with the words of a missing grant, "Previewing an erasure needs admin on
-{namespace}.", the same answer as for a namespace that does not exist. When the restricted
-namespaces cannot be told, the view admits nothing: a named namespace the caller is not
-admin of is refused, and `["*"]` answers "cannot preview {org}: namespace classification
-unavailable".
+without a grant, on a token its principal uses itself (`authz.org_wide_admin`): every
+namespace but the restricted ones hidden from them (`restricted_namespaces_hidden_from`),
+the repositories their reach does not cover (`repositories_hidden`) and the collections
+they may not read (`sharing.readable`; a platform admin reads every collection). The
+preview answers titles, addresses and turns, so an org admin who names a namespace outside
+that view is refused with the words of a missing grant, "Previewing an erasure needs admin
+on '{namespace}'.", the same answer as for a namespace that does not exist, and `["*"]`
+leaves such namespaces out. When the restricted namespaces or the repositories cannot be
+told, the view admits nothing: a named namespace the caller is not admin of is refused,
+and `["*"]` answers "cannot preview {org}: namespace classification unavailable". The
+erasure's own check (`erasure.request`) reads the view without the repositories left out:
+deleting what the person wrote in a repository reads none of it.
 
 A decision found in another namespace (a decision copied there from this namespace's
 documents) is listed only when the caller administers that namespace. Otherwise it is

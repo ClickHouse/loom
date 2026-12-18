@@ -96,6 +96,67 @@ test("resolveScope carries repo + relDir and the repo tag beside the project tag
   }
 });
 
+test("resolveScope writes where the token's saves_to claim says, and LOOM_NAMESPACE still wins", () => {
+  const dir = tmpRepo(null);
+  const saved = { ...process.env };
+  const jwt = (claims) => `h.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.s`;
+  delete process.env.LOOM_NAMESPACE;
+  delete process.env.LOOM_PROJECT_SCOPE;
+  try {
+    // A personal-first token: the team namespace is listed first, the writes go to u-me.
+    process.env.LOOM_API_KEY = jwt({ org: "acme", namespaces: ["team", "u-me"], saves_to: "u-me" });
+    assert.equal(resolveScope(dir).namespace, "u-me");
+    // No claim, or one that is no name: the first namespace other than `*`.
+    process.env.LOOM_API_KEY = jwt({ org: "acme", namespaces: ["*", "team", "u-me"] });
+    assert.equal(resolveScope(dir).namespace, "team");
+    process.env.LOOM_API_KEY = jwt({ org: "acme", namespaces: ["team", "u-me"], saves_to: 7 });
+    assert.equal(resolveScope(dir).namespace, "team");
+    process.env.LOOM_API_KEY = jwt({ org: "acme", namespaces: ["team", "u-me"], saves_to: "u-me" });
+    process.env.LOOM_NAMESPACE = "scratch";
+    assert.equal(resolveScope(dir).namespace, "scratch");
+    // A blank LOOM_NAMESPACE is unset, as the doctor reads it (intended_namespace).
+    process.env.LOOM_NAMESPACE = "  ";
+    assert.equal(resolveScope(dir).namespace, "u-me");
+  } finally {
+    for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+    Object.assign(process.env, saved);
+  }
+});
+
+test("resolveScope: the config file's namespace beats saves_to, and a blank, false or 0 one or blank env value is unset", async () => {
+  const dir = tmpRepo(null);
+  const saved = { ...process.env };
+  const jwt = (claims) => `h.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.s`;
+  const cfgFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "loom-cfg-")), "config.json");
+  // A module of its own: loomConfig reads the file once per module.
+  const scopeWith = async (cfg) => {
+    fs.writeFileSync(cfgFile, JSON.stringify(cfg));
+    const m = await import(`../lib/loom-client.mjs?cfg=${Date.now()}-${Math.random()}`);
+    return m.resolveScope(dir);
+  };
+  for (const k of ["LOOM_NAMESPACE", "LOOM_ORG", "LOOM_AGENT", "LOOM_PROJECT_SCOPE", "LOOM_CLIENT_ID"]) {
+    delete process.env[k];
+  }
+  try {
+    process.env.LOOM_CONFIG_FILE = cfgFile;
+    process.env.LOOM_API_KEY = jwt({ org: "acme", namespaces: ["team", "u-me"], saves_to: "u-me" });
+    assert.equal((await scopeWith({ namespace: "ns-cfg" })).namespace, "ns-cfg");
+    assert.equal((await scopeWith({ namespace: "  " })).namespace, "u-me");
+    // false and 0 are no namespace, as the doctor reads them (`or ""`): never "false" or "0".
+    assert.equal((await scopeWith({ namespace: false })).namespace, "u-me");
+    assert.equal((await scopeWith({ namespace: 0 })).namespace, "u-me");
+    // The same for the org and the agent: a blank value falls through to the next source.
+    process.env.LOOM_ORG = " ";
+    process.env.LOOM_AGENT = " ";
+    const blank = await scopeWith({ org: " ", agent: "cfg-agent" });
+    assert.equal(blank.org, "acme");
+    assert.equal(blank.agent, "cfg-agent");
+  } finally {
+    for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+    Object.assign(process.env, saved);
+  }
+});
+
 test("observations and runs record the repository by its remote", () => {
   const scope = {
     org: "o",
@@ -158,10 +219,11 @@ test("repoIdentity reads a remote without the user info of its URL", () => {
   assert.equal(repoIdentity("https://ci@corp.example:made-up@git.example/api.git"), null);
 });
 
-// The table that holds the server's rule and the Python SDK's: [typed, read] rows.
-const REFERENCE_ROWS = JSON.parse(
+// The table that holds the server's rule and the Python SDK's: [typed, read] rows,
+// and the bounds the server takes a reference at.
+const { rows: REFERENCE_ROWS, bounds: BOUNDS } = JSON.parse(
   fs.readFileSync(new URL("../../../tests/fixtures/repo_reference_rows.json", import.meta.url), "utf8"),
-).rows;
+);
 
 test("no reduction of a remote holds a part of the user info the rule cuts", () => {
   // Every row whose user info holds `made`: the value read holds none of it.
@@ -245,6 +307,57 @@ test("a checkout whose remote holds user info is tagged, sent and shown by the r
       assert.match(notice.text, /^Everyone who reads acme\/api's code index sees your active Loom runs on it/);
       assert.deepEqual(userInfoIn([scope, header, run, obs, intent, line, notice]), []);
     }
+  } finally {
+    for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+    Object.assign(process.env, saved);
+  }
+});
+
+test("a checkout whose remote is over the bound is tagged, sent and shown as a checkout with no remote", () => {
+  const saved = { ...process.env };
+  process.env.LOOM_API_KEY = "";
+  delete process.env.LOOM_PROJECT_SCOPE;
+  delete process.env.LOOM_REPO_REMOTE;
+  try {
+    // One character over the bound as read, with no user info in it.
+    const head = "https://git.example/acme/";
+    const over = head + "n".repeat(BOUNDS.reference_chars + 1 - head.length);
+    const root = tmpRepo(over);
+    const scopes = [resolveScope(root)];
+    // The same value in the variable names no repository either, and the
+    // checkout's own remote does not stand in for it.
+    process.env.LOOM_REPO_REMOTE = over;
+    scopes.push(resolveScope(tmpRepo("https://git.example/acme/api.git")));
+    delete process.env.LOOM_REPO_REMOTE;
+    for (const scope of scopes) {
+      assert.equal(scope.repo, null);
+      assert.deepEqual(scope.tags, [`project:${scope.project}`]);
+      assert.deepEqual(repoHeader(scope, "claude-code"), {});
+      const run = beginBody(scope, { session_id: "s", cwd: "/x" }, "do the thing");
+      assert.equal(run.repo, "");
+      assert.equal("repo_id" in run.metadata, false);
+      assert.equal("repo_slug" in run.metadata, false);
+      assert.equal("repo" in intentBody(scope, "s", { paths: ["src/a.py"] }), false);
+      const observed = { tool_name: "Bash", tool_input: { command: "ls" }, session_id: "s" };
+      const obs = buildObservation("PostToolUse", observed, scope);
+      assert.equal("repo_id" in obs.metadata, false);
+      assert.equal("repo_slug" in obs.metadata, false);
+      assert.equal(repoTagLine(scope.repo), "");
+      const notice = presenceNotice({
+        health: { run_presence_scope: "readers" },
+        repo: scope.repo,
+        indexed: true,
+        env: {},
+      });
+      assert.equal(notice, null);
+    }
+    assert.deepEqual(checkoutRemotes(root, {}), []);
+    // A second remote inside the bound is the checkout's one candidate.
+    execFileSync("git", ["-C", root, "remote", "add", "mirror", "https://git.example/acme/api.git"]);
+    assert.deepEqual(
+      checkoutRemotes(root, {}).map((c) => [c.via, c.slug]),
+      [["remote:mirror", "acme/api"]],
+    );
   } finally {
     for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
     Object.assign(process.env, saved);

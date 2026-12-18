@@ -22,7 +22,11 @@ HTTPS connections negotiate HTTP/2 over ALPN, with a fallback to HTTP/1.1.
 Plain HTTP uses HTTP/1.1.
 The SDK has its own version in the
 [crate manifest](https://github.com/ClickHouse/loom/blob/main/sdk/rust/Cargo.toml).
-See the [operation reference](operations.md) for the server's current contracts.
+See the [operation reference](operations.md) for the server's current contracts. The
+server does not gate on the SDK's version, but an op it removed answers as unknown:
+`decision.chain` is removed, so an older crate's `decision_chain` fails with a 404 API
+error against a server without it; upgrade to a crate that has `memory_chain` and call
+it instead.
 
 ## Save and read memory
 
@@ -222,6 +226,12 @@ notes. `CallFailure` preserves the error and
 available metadata. `Error::Api` retains status, code, category, retry hints and
 raw detail. `Error::Transport` reports transport failures; `Error::Protocol`
 reports an invalid successful response.
+
+Calls do not follow redirects. The `Error::Api` for a response with status 301,
+302, 303, 307 or 308 keeps the status and holds one fixed message that names
+`base_url`, the code `HTTP_ERROR` and `retryable` false. No code, category,
+retry hint or detail is read from that response's body, and no part of the body
+or of the `Location` header is in the error.
 
 The default timeout is 60 seconds per HTTP attempt, including the response
 body. Call options override client defaults for one call. Retries after

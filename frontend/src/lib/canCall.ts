@@ -53,7 +53,7 @@ export const OP_MIN_ROLE = {
   "cost.budget_status": VIEWER,
   "agents.connected": VIEWER,
   "audit.list": VIEWER,
-  // The Legal holds page's list, and the hold facts a badge's tooltip reads.
+  // Holds and erasures' list of holds, and the hold facts a badge's tooltip reads.
   "knowledge.legal_hold.list": ADMIN,
   // Setup's "Never save" panel (`views/admin/Blacklist.tsx::PrivacyFilters`) must
   // not list the blacklist for every visitor — that is one AUTH_INSUFFICIENT per page
@@ -67,8 +67,8 @@ export const OP_MIN_ROLE = {
   "blacklist.remove": ADMIN,
   "memory.auto_retirements": VIEWER,
   "memory.list": VIEWER,
-  // The Review queue's upstream dot; Health's Namespace tab and the Memories page's Out of
-  // date chip read it on open for a role that reaches it.
+  // The sidebar's probe of watched edges; Health's namespace section and the Memories page's
+  // Out of date chip read it on open for a role that reaches it.
   "memory.health": VIEWER,
   // A repository card's Docs and Sources facets (`canCallOn`): Add a document and Remove,
   // and every verb on a document source, its retention included; the Library's Sources section (`canCall`) and its
@@ -92,11 +92,10 @@ export const OP_MIN_ROLE = {
   // A writer decides the session memories it wrote in a namespace that is its own; an
   // administrator decides the rest, and acceptance needs a human one.
   "memory.proposal_decide": WRITER,
-  // The Review queue badge counts the skill drafts that wait only for a role that decides
-  // on them, and the queue's Skills tab lists them for the same role.
+  // A skill's page offers Publish and Send back on a draft to this role.
   "skill.decide": ADMIN,
-  // The badge counts the document drafts that wait for a role that publishes them, and the
-  // Library's draft review and the queue's Document drafts tab offer the decision to it.
+  // The Library's draft review and the queue's Document drafts tab offer the decision to a
+  // role that publishes drafts.
   "knowledge.draft_decide": WRITER,
   // The assistant's draft of a namespace guide opens the guide editor.
   "namespace.guide_set": WRITER,

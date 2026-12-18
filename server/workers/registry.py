@@ -361,9 +361,9 @@ _WORKERS: tuple[_Worker, ...] = (
         runs_under="postgres",
     ),
     # Postgres retention: idempotency keys, deletion evidence, settled deliveries,
-    # delete-version check jobs, expired ingestion jobs, attempt counts and sign-in state.
-    # Always on under the Postgres authority, whatever pg_delivery_enabled says: switching
-    # delivery off must not stop retention.
+    # delete-version check jobs, expired ingestion jobs, attempt counts, sign-in state and
+    # invitations. Always on under the Postgres authority, whatever pg_delivery_enabled
+    # says: switching delivery off must not stop retention.
     _Worker(
         "pg_retention_sweep",
         "server.memory.workers.pg_retention_sweep",
@@ -388,11 +388,27 @@ _WORKERS: tuple[_Worker, ...] = (
         idle_interval="pg_delivery_idle_interval_seconds",
         runs_under="postgres",
     ),
+    _Worker(
+        "identity_pg_retention_sweep",
+        "server.identity.workers.pg_retention_sweep",
+        None,
+        "pg_delivery_interval_seconds",
+        idle_interval="pg_delivery_idle_interval_seconds",
+        runs_under="postgres",
+    ),
     # The compiler-tier upload jobs 30 days after their enqueue, whether or not
     # code_scip_apply runs.
     _Worker(
         "code_pg_retention_sweep",
         "server.code.workers.pg_retention_sweep",
+        None,
+        "pg_delivery_interval_seconds",
+        idle_interval="pg_delivery_idle_interval_seconds",
+        runs_under="postgres",
+    ),
+    _Worker(
+        "tasks_pg_retention_sweep",
+        "server.tasks.workers.pg_retention_sweep",
         None,
         "pg_delivery_interval_seconds",
         idle_interval="pg_delivery_idle_interval_seconds",
@@ -1243,7 +1259,9 @@ ORG_FREE_WORKERS: dict[str, str] = {
     "pg_retention_sweep": "deletes rows past their retention, by age",
     "knowledge_pg_retention_sweep": "deletes rows past their retention, by age",
     "auth_pg_retention_sweep": "deletes rows past their retention, by age",
+    "identity_pg_retention_sweep": "deletes rows past their retention, by age",
     "code_pg_retention_sweep": "deletes rows past their retention, by age",
+    "tasks_pg_retention_sweep": "deletes tasks ended before their retention, by age",
     "pg_journal_partitions": (
         "adds and drops the journal's hourly partitions, carrying forward the rows a delivery "
         "or a marker still needs"
@@ -1295,7 +1313,10 @@ ORG_PICKS: dict[str, OrgPicks] = {
         "server.knowledge.workers.ingest.run_pass",
     ),
     "projection_repair": _picks(
-        "server.memory.app.projection_failures.scan_active_projection_failures",
+        (
+            "server.memory.app.projection_failures.scan_active_projection_failures",
+            "server.memory.app.projection_failures.repair_due",
+        ),
         "server.memory.workers.projection_repair.run_pass",
     ),
     # The publish jobs' claim (`pg_publish_jobs`) takes the refused orgs its pass read.
@@ -1456,7 +1477,12 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "tracker_test_daily": _picks("server.tracker.workers.test_daily._run"),
     "code_summary": _picks("server.code.workers.summary._run"),
     "task_lease_sweep": _picks(
-        ("server.tasks.store.repo.sweep_candidates", "server.tasks.store.repo.lease_strays"),
+        (
+            "server.tasks.store.repo.sweep_candidates",
+            "server.tasks.store.repo.lease_strays",
+            "server.tasks.store.pg_tasks.due_leases",
+            "server.tasks.store.pg_tasks.stale_triage",
+        ),
         ("server.tasks.app.sweep.sweep_once", "server.tasks.app.sweep.reconcile_leases"),
     ),
     "mcp_session_run_sweep": _picks("server.tasks.app.run._close_each"),
@@ -1470,7 +1496,11 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "tracker_embed": _picks("server.tracker.workers.embed._run"),
     "code_backport_gaps": _picks("server.code.workers.backport_gaps._run"),
     "code_coverage_notify": _picks(
-        "server.code.store.coverage_watches.pending_watches", "server.code.app.watches.notify_once"
+        (
+            "server.code.store.coverage_watches.pending_watches",
+            "server.code.store.pg_coverage_watches.pending",
+        ),
+        "server.code.app.watches.notify_once",
     ),
     "code_coverage_import": _picks("server.code.workers.coverage_import.run_pass"),
 }
@@ -1486,6 +1516,15 @@ LANE_PICKS = _picks(
 NOT_PICKS: dict[str, str] = {
     "server.auth.pg_attempts._expire_sql": "deletes expired attempt counts",
     "server.auth.pg_claims.EXPIRE_SQL": "deletes expired sign-in state keys",
+    "server.auth.pg_oauth_store.expire": "deletes OAuth state past its expiry",
+    "server.auth.pg_oauth_store.expire_used_clients": "deletes used clients after 90 days",
+    "server.auth.pg_revocation.expire": "deletes revocations 10 days past expiry",
+    "server.code.store.pg_coverage_watches._EXPIRE_DELIVERED": (
+        "deletes watches delivered 3 days ago"
+    ),
+    "server.code.store.pg_coverage_watches._EXPIRE_UNDELIVERED": (
+        "deletes watches still undelivered 30 days after they were last watched"
+    ),
     "server.core.content_deliveries.sweep_expired": "deletes content sends' expired rows",
     "server.core.idempotency.sweep_expired": "deletes expired keys",
     "server.core.jobs._DELETE_QUIET": "deletes the quiet jobs a retention sweep read",
@@ -1500,6 +1539,10 @@ NOT_PICKS: dict[str, str] = {
     "owed, would keep a stale row that admits what its head took away",
     "server.core.scan_slots.CLAIM_SQL": "takes a scan slot for a search, no queued work",
     "server.erasure.store.pg_ledger.sweep": "deletes ledger rows by age",
+    "server.identity.store.pg_invites.EXPIRE_SQL": "deletes invitations a week past expiry",
+    "server.knowledge.store.pg_conversation_states.delete_older": (
+        "deletes the message heads a retention round found past their window"
+    ),
     "server.knowledge.store.pg_documents.sweep_erasure_evidence": "deletes old evidence",
     "server.knowledge.store.pg_documents.sweep_settled": "deletes settled deliveries",
     "server.knowledge.store.pg_jobs._EXPIRE": "deletes expired jobs",
@@ -1552,16 +1595,21 @@ LEADER_WRITES: dict[str, tuple[str, ...]] = {
     "server.identity.store.pg_transfers.sweep": ("server.cli.instance_jobs",),
     "server.core.jobs.sweep_expired": ("server.identity.store.pg_transfers",),
     "server.core.jobs.sweep": (
+        "server.memory.app.projection_failures",
         "server.memory.store.pg_delete_checks",
         "server.workers.pg_publish_jobs",
     ),
     "server.core.jobs.sweep_enqueued": (
         "server.memory.store.pg_delete_checks",
         "server.memory.app.extraction_queue",
+        "server.memory.workers.webhook_deliver",
     ),
     "server.memory.app.extraction_queue.sweep_jobs": ("server.memory.workers.extraction_queue",),
     "server.core.jobs.delete_quiet": ("server.code.store.index.pg_scip_jobs",),
     "server.code.store.index.pg_scip_jobs.sweep": ("server.code.workers.pg_retention_sweep",),
+    "server.memory.app.projection_failures.sweep_repairs": (
+        "server.memory.workers.projection_repair",
+    ),
     "server.memory.store.pg_delete_checks.sweep_finished": _MEMORY_RETENTION,
     "server.memory.store.pg_delete_checks.sweep_expired": _MEMORY_RETENTION,
     # Each publish kind's sweep of its finished jobs.
@@ -1590,6 +1638,18 @@ UNFENCED_LEADER_WRITES: dict[str, str] = {
     ),
     "server.auth.pg_claims.EXPIRE_SQL": (
         "(b) each row's lock: an overlapping pass skips the rows this one deletes"
+    ),
+    "server.code.store.pg_coverage_watches._EXPIRE_DELIVERED": (
+        "(b) each row's lock: an overlapping pass skips the rows this one deletes"
+    ),
+    "server.code.store.pg_coverage_watches._EXPIRE_UNDELIVERED": (
+        "(b) each row's lock: an overlapping pass skips the rows this one deletes"
+    ),
+    "server.identity.store.pg_invites.EXPIRE_SQL": (
+        "(b) each row's lock: an overlapping pass skips the rows this one deletes"
+    ),
+    "server.knowledge.store.pg_conversation_states.delete_older": (
+        "(b) each row's lock, and the round's version bound spares a head written since"
     ),
     "server.memory.store.pg_memory.claim_due": (
         "no leader write: every serving process's publication lanes and a write's admission "

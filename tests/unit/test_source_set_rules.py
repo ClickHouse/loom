@@ -495,6 +495,14 @@ def test_the_hundred_and_first_rule_is_refused(w: GovWorld) -> None:
     assert e.value.to_detail()["reason"] == "rule_limit"
 
 
+def test_profile_rows_count_toward_no_rule_limit(w: GovWorld) -> None:
+    src = _drive(w)
+    for n in range(100):
+        w.profile_row(src, "reference", f"p_reference_{n}")
+    out = call(add=[_title("salary")], dry_run=True)
+    assert out.previews[0].matches == 2 and out.rules == []
+
+
 def test_a_zoom_participant_rule_needs_the_participants_scope(w: GovWorld) -> None:
     w.source(NAME)
     w.scopes = set()  # type: ignore[attr-defined]
@@ -510,6 +518,14 @@ def test_an_unknown_rule_id_is_not_found(w: GovWorld) -> None:
     with pytest.raises(NotFoundError) as e:
         call(remove=["r_9"], dry_run=True)
     assert e.value.to_detail()["reason"] == "rule_not_found"
+
+
+def test_set_rules_cannot_remove_a_profile_row(w: GovWorld) -> None:
+    w.profile_row(_drive(w), "reference", "p_reference_a")
+    with pytest.raises(NotFoundError) as e:
+        call(remove=["p_reference_a"], confirm=NAME)
+    assert e.value.to_detail()["reason"] == "rule_not_found"
+    assert [r["state"] for r in w.rules] == ["active"]
 
 
 def test_a_write_waits_for_every_replica_to_read_rules(w: GovWorld) -> None:

@@ -26,6 +26,7 @@ from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.core import ch_errors, pg, pg_lease, shielded
 from server.core.errors import BackendTimeoutError, BackendUnavailableError, OverloadedError
+from server.core.paths import PG_MIGRATIONS_DIR
 from server.core.pg_profile import durability_verdict
 from server.core.schema import pg_migrate
 from server.erasure.store.steps_pg import PG_CENSUS, PG_NAMESPACE_ONLY, PG_NO_MEMORY_CONTENT
@@ -464,6 +465,39 @@ def test_every_postgres_table_is_classified_for_erasure() -> None:
     census = {t.removeprefix("pg:") for t in PG_CENSUS}
     assert tables == census | set(PG_NO_MEMORY_CONTENT)
     assert not census & set(PG_NO_MEMORY_CONTENT)
+
+
+def _columns(listed: str) -> tuple[str, ...]:
+    return tuple(c.strip().split()[0] for c in listed.split(","))
+
+
+def test_every_foreign_key_has_an_index_led_by_its_referencing_columns() -> None:
+    """A delete of the referenced row reads the referencing rows by those columns: with
+    no index led by them it scans the whole table under the delete's locks."""
+    statements = re.sub(r"--[^\n]*", "", migrated_sql()).split(";")
+    led: dict[str, list[tuple[str, ...]]] = {}
+    keys: list[tuple[str, tuple[str, ...]]] = []
+    for statement in statements:
+        if created := re.search(r"CREATE (?:UNLOGGED )?TABLE IF NOT EXISTS (loom\.\w+)", statement):
+            table = created.group(1)
+            for listed in re.findall(r"(?:PRIMARY KEY|UNIQUE) \(([^)]*)\)", statement):
+                led.setdefault(table, []).append(_columns(listed))
+            keys += [
+                (table, _columns(k)) for k in re.findall(r"FOREIGN KEY \(([^)]*)\)", statement)
+            ]
+        elif index := re.search(
+            r"CREATE (?:UNIQUE )?INDEX .*? ON (loom\.\w+)[^(]*\(([^)]*)\)", statement, re.S
+        ):
+            led.setdefault(index.group(1), []).append(_columns(index.group(2)))
+    assert ("loom.shared_sources", ("org", "namespace", "memory_key")) in keys
+    for table, cols in keys:
+        assert any(index[: len(cols)] == cols for index in led[table]), (table, cols)
+
+
+def test_the_shared_heads_migration_leaves_the_memory_journal_alone() -> None:
+    text = (PG_MIGRATIONS_DIR / "099_shared_heads.sql").read_text()
+    for table in ("memory_revisions", "memory_deliveries", "memory_journal"):
+        assert table not in text
 
 
 def _outbox_pass(
@@ -2591,13 +2625,16 @@ def test_the_authoritys_erasure_step_leads_the_erasing_steps_and_runs_only_under
         "pg_memory.delete",
         "memory.refusals.delivered",
     ]
-    # A namespace's sources stop first, so no sync turn writes into what the steps erase.
+    # A namespace's sources stop first, so no sync turn writes into what the steps erase:
+    # the Postgres rows, then the rows the first boot left in ClickHouse.
     names = [name for name, _ in authority_steps(NAMESPACE_STEPS)]
     # The workers delete the tokens before the step that deletes the account rows.
-    assert names[:7] == [
+    assert names[:9] == [
         "memory.refusals",
+        "pg_knowledge_sources.retire",
         "knowledge_sources.retire",
         "knowledge_source_push.delete",
+        "pg_source_push.delete",
         "pg_memory.delete",
         "memory.refusals.delivered",
         "worker_credentials.revoke",
@@ -6076,16 +6113,20 @@ async def test_under_postgres_the_status_before_a_retirement_is_read_from_the_au
     (its publication owed): the status is read from the authority, by the row's key."""
     from server.memory.store import history
 
-    asked: list[tuple[Any, str, int]] = []
+    asked: list[tuple[Any, str, int, tuple[str, ...]]] = []
 
-    async def _status_before(key: Any, memory_id: str, version: int) -> tuple[int, str, bool]:
-        asked.append((key, memory_id, version))
+    async def _status_before(
+        key: Any, memory_id: str, version: int, *, skipping: tuple[str, ...]
+    ) -> tuple[int, str, bool]:
+        asked.append((key, memory_id, version, skipping))
         return 8, "conflicted", True
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_memory, "status_before", _status_before)
-    assert await history.status_before(_retired_row(), ch=None) == "conflicted"  # no ClickHouse
-    assert asked == [(("o", "n", "a", "u", "s", "k"), "mid", 9)]
+    skipping = ("superseded", "tombstoned")
+    # No ClickHouse read.
+    assert await history.status_before(_retired_row(), skipping=skipping, ch=None) == "conflicted"
+    assert asked == [(("o", "n", "a", "u", "s", "k"), "mid", 9, skipping)]
 
 
 @pytest.mark.parametrize(
@@ -6108,21 +6149,26 @@ async def test_under_postgres_a_status_the_journal_may_lack_is_read_from_clickho
     and the newer of the two answers wins."""
     from server.memory.store import history
 
-    sent: list[str] = []
+    sent: list[tuple[str, dict[str, Any]]] = []
 
-    async def _status_before(key: Any, memory_id: str, version: int) -> Any:
+    async def _status_before(
+        key: Any, memory_id: str, version: int, *, skipping: tuple[str, ...]
+    ) -> Any:
         return journal
 
     class _CH:
         async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any] | None:
-            sent.append(sql)
+            sent.append((sql, params))
             return delivered
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_memory, "status_before", _status_before)
-    assert await history.status_before(_retired_row(), ch=_CH()) == status
-    [sql] = sent
+    assert await history.status_before(_retired_row(), skipping=("tombstoned",), ch=_CH()) == (
+        status
+    )
+    [(sql, params)] = sent
     assert "select_sequential_consistency" not in sql
+    assert params["skipping"] == ["tombstoned"]
 
 
 @pytest.mark.parametrize(
@@ -6133,7 +6179,7 @@ async def test_on_clickhouse_the_status_before_a_retirement_is_read_by_the_rows_
 ) -> None:
     """A namespace restored into itself under another agent holds the id under another key:
     the history read names the key and the id, takes the newest version below the retirement
-    that is not `superseded`, and answers nothing when none matches."""
+    whose status is not one it skips, and answers nothing when none matches."""
     from server.memory.store import history
 
     sent: list[tuple[str, dict[str, Any]]] = []
@@ -6144,7 +6190,8 @@ async def test_on_clickhouse_the_status_before_a_retirement_is_read_by_the_rows_
             return found
 
     monkeypatch.setattr(pg, "enabled", lambda: False)
-    assert await history.status_before(_retired_row(), ch=_CH()) == status
+    skipping = ("superseded", "tombstoned")
+    assert await history.status_before(_retired_row(), skipping=skipping, ch=_CH()) == status
     [(sql, params)] = sent
     # Every clause but the row limit and sequential consistency is also shown against real
     # rows (`test_undo_ch.py`); all stay pinned here so the check runs without a ClickHouse.
@@ -6157,7 +6204,7 @@ async def test_on_clickhouse_the_status_before_a_retirement_is_read_by_the_rows_
         "memory_key = {k:String}",
         "memory_id = {id:UUID}",
         "version < {version:UInt64}",
-        "status != 'superseded'",
+        "status NOT IN {skipping:Array(String)}",
         "ORDER BY version DESC LIMIT 1",
         "select_sequential_consistency = 1",
     )
@@ -6165,7 +6212,7 @@ async def test_on_clickhouse_the_status_before_a_retirement_is_read_by_the_rows_
         assert clause in sql
     key = (params["org"], params["ns"], params["a"], params["u"], params["s"], params["k"])
     assert key == ("o", "n", "a", "u", "s", "k")
-    assert (params["id"], params["version"]) == ("mid", 9)
+    assert (params["id"], params["version"], params["skipping"]) == ("mid", 9, list(skipping))
 
 
 @pytest.mark.usefixtures("no_blacklisted_values")
@@ -6774,7 +6821,7 @@ async def test_an_audit_insert_is_sent_under_its_claim() -> None:
 
     class _CH:
         async def insert(self, table: str, rows: Any, settings: Any = None) -> None:
-            sent_under.append(rmt_carry._lease_end.get())
+            sent_under.append(rmt_carry.lease_end())
 
     start_by = time.monotonic() + 30
     row = {"row_hash": "h", "ts": datetime.now(UTC)}
@@ -6921,7 +6968,7 @@ async def test_a_copys_follow_up_left_by_an_ended_lease_answers_none_copied(
     copy = {"org": "o", "namespace": "n", "agent": "a", "user_id": "-", "session_id": "-"}
     answer = await lifecycle.insert_versions_over_heads(
         [{**copy, "memory_key": "k", "version": 2}],
-        [SimpleNamespace(version=1)],
+        [_memory_head(version=1)],
         ch=None,
         then=_then,
     )
@@ -6949,7 +6996,7 @@ async def test_a_copys_follow_up_runs_under_its_lease_and_cannot_undo_the_commit
         order.append("publish")
 
     async def _then() -> int:
-        order.append("leased" if rmt_carry._lease_end.get() is not None else "unleased")
+        order.append("leased" if rmt_carry.lease_end() is not None else "unleased")
         if fails:
             raise RuntimeError("ClickHouse refused the copy")
         return 1
@@ -6965,7 +7012,7 @@ async def test_a_copys_follow_up_runs_under_its_lease_and_cannot_undo_the_commit
     copy = {"org": "o", "namespace": "n", "agent": "a", "user_id": "-", "session_id": "-"}
     insert = lifecycle.insert_versions_over_heads(
         [{**copy, "memory_key": "k", "version": 2}],
-        [SimpleNamespace(version=1)],
+        [_memory_head(version=1)],
         ch=None,
         then=_then,
     )
@@ -7000,7 +7047,7 @@ async def test_a_copy_whose_publication_is_pending_is_done(
     monkeypatch.setattr(pg_publish, "publish", _publish)
     row = {"org": "o", "namespace": "n", "agent": "a", "user_id": "-", "session_id": "-"}
     copy = {**row, "memory_key": "k", "version": 2}
-    head = SimpleNamespace(version=1)
+    head = _memory_head(version=1)
     assert await lifecycle.insert_versions_over_heads([copy], [head], ch=None) == 0
     assert committed == [copy]
 
@@ -7076,6 +7123,10 @@ async def test_a_cleared_page_is_announced_before_its_vectors_retire(
         "session_id": "-",
         "memory_key": "k",
         "memory_id": "m1",
+        "memory_type": "semantic",
+        "tags": [],
+        "status": "active",
+        "tombstoned_at": None,
         "version": 1,
     }
     announced: list[Any] = []
@@ -7126,6 +7177,10 @@ async def test_a_cleared_page_whose_head_moved_is_read_again(
             "session_id": "-",
             "memory_key": "k",
             "memory_id": "m1",
+            "memory_type": "semantic",
+            "tags": [],
+            "status": "active",
+            "tombstoned_at": None,
             "version": version,
         }
 
@@ -7578,7 +7633,7 @@ def test_a_send_under_a_lease_starts_by_the_leases_end(monkeypatch: pytest.Monke
 @pytest.mark.parametrize("kind", ["decision", "requirement", "hypothesis", "experiment"])
 def test_a_deleted_kind_row_owes_its_record_retirement(kind: str) -> None:
     """A deleted kind row's delivery owes the retirement of its record as a target of its
-    own, apart from the memory row the search barrier waits on."""
+    own, apart from the memory row the barrier waits on."""
     deleted = {"memory_type": kind, "tombstoned_at": "2026-01-01T00:00:00"}
     assert pg_memory.deleted_kind_record(deleted)
     assert not pg_memory.deleted_kind_record({**deleted, "tombstoned_at": None})

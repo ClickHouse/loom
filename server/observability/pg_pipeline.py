@@ -7,9 +7,9 @@
   (`outcome=deadline`: LOOM_PG_PROJECTION_WAIT_MS, or what a re-entrant pass has left):
   the op answers 503 PROJECTION_BEHIND, a report that may skip the projection reads on.
 - `loom.pg.projection_lag_ms`: from a revision's commit transaction's start to its
-  delivery clearing its last search target (the document landed, or a redelivery settled
-  a revision no longer served unsent), on Postgres's clock, recorded once that commits
-  (`pg_memory.complete`), by path: its first send (`flush`) or a redelivery.
+  delivery clearing its last search target (the document landed, or a claim settled a
+  revision no longer served unsent), on Postgres's clock, recorded once that commits
+  (`pg_memory.complete`), by path: the delivery's first claim (`flush`) or a later one.
 - `loom.pg.backlog` {source, state} and `loom.pg.oldest_pending_age_s` {source}: one
   reading per delivery pass, taken first in the pass by the worker that owns the source
   and exported by the process that runs it (the workers child by default, else the lease
@@ -368,7 +368,7 @@ def register(meter: Any) -> None:
         name="loom.pg.backlog",
         callbacks=[_backlog],
         description="Deliveries owed to ClickHouse by source "
-        "(memory|audit_outbox|knowledge|task_outbox|conversation_threads) "
+        "(memory|audit_outbox|knowledge|task_outbox|conversation_threads|conversation_states) "
         "and state (pending|parked), from the last delivery pass",
         unit="1",
     )
@@ -380,7 +380,7 @@ def register(meter: Any) -> None:
         "each among the first LOOM_PG_BACKLOG_COUNT_CAP by lease; the audit outbox's in "
         "seconds past due, over every row past due; the task outbox's from its event's "
         "seq, over every event not parked of an org that takes work; a publish kind's "
-        "(conversation_threads) from its job's enqueue, among the first "
+        "(conversation_threads, conversation_states) from its job's enqueue, among the first "
         "LOOM_PG_BACKLOG_COUNT_CAP it counts",
         unit="s",
     )

@@ -17,7 +17,7 @@ token. Either refusal names the code namespaces the caller can read in the org t
 acts in, the ones `code.repos` lists to it as readable: up to 20, sorted, in the message
 and in `detail.namespaces` (`namespaces` in an MCP result). A caller that reads none gets
 an empty list and is pointed to `code.repos`. The names are read within a rate limit of
-the caller's own: each lookup draws the `code` buckets on a slot per token subject, and
+the caller's own: each lookup draws the `code` buckets on a slot per caller, and
 the org's. Past it, or when the listing cannot be read, the refusal points to
 `code.repos` and carries no `namespaces`: a missing list means the names were not read,
 an empty one that the caller reads none.
@@ -88,7 +88,12 @@ are served over HTTP and the SDKs only: `code.outcome`, `code.changed_paths`,
 `LOOM_MCP_CODE_UPLOAD_TOOLS=true` serves the last two over MCP as well. An op's MCP tool name is `loom_` plus its name with dots as underscores. Toolsets:
 [MCP reference](../../reference/mcp.md#toolsets).
 
-**CLI.** There is no client CLI for the search and read ops; `loom agent-use` prints the
+**CLI.** `loom lookup def <name>`, `loom lookup callers <name>` and
+`loom lookup outline <path>` print the places `code.symbol`, `code.callers` and
+`code.outline` answer, one `path:line` a line, and exit 3 for an ambiguous name and 4 when
+the index holds nothing to print ([CLI reference](../../reference/cli.md#commands));
+`loom call <op>` reaches every other search and read op and prints its answer as JSON.
+`loom agent-use` prints the
 adoption report ([agent-use.md](agent-use.md#compare-repositories-from-the-terminal)).
 `loom code …` (`init`, `backfill`,
 `reconcile`, `compact`, `reembed`, `backfill-prs`, `scip-full`, `scip-delta`, `warm`,
@@ -171,7 +176,9 @@ read only with `lead`. A server older than the field ignores it and names it in
 
 The three answers run at once: in `code.symbol` beside the op's own reads, in
 `code.grep` once the page's reads are done. Each passes the
-[history policy](../tasks-and-decisions.md#history-policies) gate its op has.
+[history policy](../tasks-and-decisions.md#history-policies) gate its op has,
+under the agent, user and session the `code.symbol` or `code.grep` call is
+recorded under.
 The answers write no `agent_events` row of their own, so a rule leaf that reads
 past events (`formerly`, `count_within`, `not_since`) on `code.callers`,
 `code.coverage_claim` or `code.symbol_history` does not count them: a rule meant
@@ -794,7 +801,7 @@ is the repository's trunk code namespace unless `namespace` (`--namespace`) name
 another; on the trunk, writing needs maintainer. An SDK `Agent` sends its own namespace on
 every call, so a call through one sends `namespace: ""` to write to the trunk. Every write
 is a draft, the first version included, whatever the namespace's review policy: no search
-returns it until a person publishes it from the Library or with `loom docs publish`. The
+returns it until a person publishes it from the Documents page or with `loom docs publish`. The
 drafts caps of [agent drafts](../living-documents.md#agent-drafts) apply, counted on the
 caller. With an `X-Loom-Code-Scope` MCP connection, a call that names no `repo` drafts
 from the scope's repository.

@@ -637,11 +637,13 @@ def _version_rows(
     access_json: str = "",
     marks: hidden_text.HiddenMarks | None = None,
     published_by: str = "",
+    sticky: Mapping[str, Any] | None = None,
 ) -> tuple[DocumentInsertRow, list[ChunkInsertRow]]:
     """One document version's row over `prior` (None for a new address) and its chunk
     rows, which all record the version, the plan's revision and its author, and the
     text's hidden passages (`marks`); the row keeps the write's change note and the
-    person who published it from a draft."""
+    person who published it from a draft. `sticky`: the sticky columns the row stores
+    in place of `prior`'s (`_moved_settings`)."""
     metadata = json.dumps(body.metadata, sort_keys=True)
     blob_path, blob_size, blob_content_type, original_filename = original
     # The builder sets every loom.documents column, content_sha256 included so
@@ -670,6 +672,7 @@ def _version_rows(
         hidden_json=marks.json() if marks is not None else "",
         change_note=body.change_note,
         published_by=published_by,
+        **(sticky or {}),
     )
     chunk_rows = knowledge_repo.build_chunk_rows(
         org=org,
@@ -973,6 +976,30 @@ async def _building_on_draft[B: KnowledgeAddInput](body: B, stamp: Mapping[str, 
     return body.model_copy(update=kept.get(body.source_uri, {}))
 
 
+def _moved_settings(moved_from: DocumentRow | None, head: DocumentRow | None) -> dict[str, Any]:
+    """The sticky columns a write over `head`, which is not live, takes from
+    `moved_from`, the live document it replaces under another address: every one of
+    them as stored, with the protection a deleted document keeps at the address when
+    `moved_from` holds none (`protection.kept`). Empty for a write that replaces no
+    document."""
+    if moved_from is None:
+        return {}
+    carried = {c: getattr(moved_from, c) for c in documents_repo.STICKY_COLUMNS}
+    return {**carried, **protection.kept(moved_from, head)}
+
+
+async def _replaced_now(org: str, ns: str, moved_from: DocumentRow | None) -> DocumentRow | None:
+    """`moved_from`, the live document a write replaces under another address, as the
+    store holds it once the write has its claim: its address read again in the write's
+    org and namespace, as an own write. None when the address holds no live document
+    by then, or one of another writer than the row the caller read."""
+    if moved_from is None:
+        return None
+    # not served: the settings of the document a write replaces
+    now = await documents_repo.get_one(org, ns, moved_from.source_uri, own_write=True)
+    return now if now is not None and now.actor == moved_from.actor else None
+
+
 def _rules_changed(namespace: str) -> OverloadedError:
     """503 `rules_changed`: a write judged a draft before it embedded and publish under
     its claim has no embedding to store; a retry embeds."""
@@ -989,6 +1016,7 @@ async def commit_text(
     read_version: int | None = None,
     commit_guard: Callable[[], AbstractAsyncContextManager[None]] | None = None,
     turn_map: TurnMap | None = None,
+    moved_from: DocumentRow | None = None,
 ) -> CommitResult | write_outcome.Settled | drafts.DraftStored:
     """What a text write does inside its source's claim, which its caller holds (this
     takes none): it reads the source's head again, refuses a head that is not
@@ -1004,7 +1032,12 @@ async def commit_text(
     person as its publisher and anchors and closes as the draft's dry run did. Once the
     row is in, `turn_map` is written at the revision it landed as; without one, a write
     of a discussion head's own text carries the head's map
-    (`discussion_writes.carried_maps`)."""
+    (`discussion_writes.carried_maps`). `moved_from`, the live document the write
+    replaces under another address, is read again here for a row stored over a head
+    that is not live (`_replaced_now`): the row takes the sticky columns that document
+    holds now (`_moved_settings`) and names it as the document it is built from, and
+    takes none when it is no longer a live document of the same writer. A live head
+    keeps its own, and nothing is read."""
     body = p.body
     org, ns, uri = body.org, body.namespace, body.source_uri
     heads = await source_claims.heads_under_claim(org, ns, {uri: p.prior})
@@ -1037,6 +1070,7 @@ async def commit_text(
         )
     if p.text is None or p.admission is None:
         raise _rules_changed(ns)
+    replaced = None if _live_id(head) else await _replaced_now(org, ns, moved_from)
     doc_row, chunk_rows = _version_rows(
         org,
         ns,
@@ -1053,11 +1087,20 @@ async def commit_text(
         access_json=p.access_json,
         marks=_marks(p.hidden, head, body.content),
         published_by=p.publish.published_by if p.publish is not None else "",
+        sticky=_moved_settings(replaced, head),
     )
     if turn_map is None:  # the same text at the next revision keeps the head's turns
         turn_map = (await discussion_writes.carried_maps([(head, doc_row)])).get(uri)
     try:
-        await _store_text(p, p.admission, doc_row, chunk_rows, head, commit_guard)
+        await _store_text(
+            p,
+            p.admission,
+            doc_row,
+            chunk_rows,
+            head,
+            commit_guard,
+            built_from=_live_id(replaced or head),
+        )
     except HeadMoved:  # `_store_text` dropped its chunks
         if body.expected_revision is None:
             raise
@@ -1129,11 +1172,14 @@ async def _store_text(
     chunk_rows: list[ChunkInsertRow],
     head: DocumentRow | None,
     commit_guard: Callable[[], AbstractAsyncContextManager[None]] | None,
+    *,
+    built_from: str,
 ) -> None:
     """The new version's chunks first, then its document row over `head`, and only then
     the older versions' chunks retired: a store that fails or is busy leaves the current
     version searchable, not its chunks retired with no new version. The chunks of a row
-    that did not land go before the error answers."""
+    that did not land go before the error answers. `built_from`: the `doc_id` of the
+    live document the row carries columns from, '' for none."""
     body = p.body
     try:
         async with commit_guard() if commit_guard is not None else nullcontext():
@@ -1150,7 +1196,7 @@ async def _store_text(
                     # An address serves one document: an add replaces the one it
                     # holds, as an upsert does.
                     retire_older=True,
-                    built_from=_live_id(head),
+                    built_from=built_from,
                     chunked=True,
                 )
     except BaseException as e:  # re-raised: the chunks of a write that did not land go first
@@ -1234,6 +1280,7 @@ async def _commit_or_rebuild(
     read_version: int | None = None,
     commit_guard: Callable[[], AbstractAsyncContextManager[None]] | None = None,
     turn_map: TurnMap | None = None,
+    moved_from: DocumentRow | None = None,
 ) -> CommitResult | write_outcome.Settled | _Rebuilt | drafts.DraftStored:
     """`commit_text` under the source's claim, and a write that settles `unchanged` with
     links rebuilt there, judged as `review_route` ('': `route`); any other settled write
@@ -1245,7 +1292,11 @@ async def _commit_or_rebuild(
             p
             if isinstance(p, write_outcome.Settled)
             else await commit_text(
-                p, read_version=read_version, commit_guard=commit_guard, turn_map=turn_map
+                p,
+                read_version=read_version,
+                commit_guard=commit_guard,
+                turn_map=turn_map,
+                moved_from=moved_from,
             )
         )
         if links is not None and _rebuilds(r, links):
@@ -1385,6 +1436,7 @@ async def handle_knowledge_upsert(
     drafted_by: str = "",
     stamp: dict[str, str] | None = None,
     carry_original: bool = True,
+    moved_from: DocumentRow | None = None,
 ) -> KnowledgeUpsertOutput:
     """Insert new chunks for `source_uri`; soft-supersede prior chunks.
 
@@ -1443,9 +1495,23 @@ async def handle_knowledge_upsert(
 
     `carry_original`: false for a speaker erasure's rewrite, whose new version serves no
     original download (the head's bytes hold the removed turns). Never a field of the op.
+
+    `moved_from`: the live document of the same org and namespace this write replaces
+    under another address, for the repository documents leg to pass: a write at an
+    address that holds no live document reads it again under its claim and stores the
+    sticky columns (`STICKY_COLUMNS`) it then holds, none when it is no longer a live
+    document of the same writer, and a live document at the address keeps its own. The
+    caller leaves out a document that was under legal hold, or that an erasure waited
+    on, when it read the namespace's holds, and sends no `hidden`. Never a field of the
+    op, so no request copies another document's settings.
     """
     if stamp is not None and author:
         raise ValueError("stamp and author are exclusive")
+    if moved_from is not None and (
+        not _live_id(moved_from)
+        or (moved_from.org, moved_from.namespace) != (input.org, input.namespace)
+    ):
+        raise ValueError("moved_from names a live document of the write's org and namespace")
     input = input.model_copy(update={"metadata": folded_metadata(input)})
     input, refused = _with_decisions(input)
     stamp = dict(stamp) if stamp is not None else authorship(input)
@@ -1486,6 +1552,7 @@ async def handle_knowledge_upsert(
         read_version=read_version,
         commit_guard=commit_guard,
         turn_map=turn_map,
+        moved_from=moved_from,
     )
     if isinstance(r, drafts.DraftStored):
         return await _drafted(KnowledgeUpsertOutput, input, r, refused=refused, chunks_superseded=0)
@@ -1646,7 +1713,7 @@ async def _delete(input: KnowledgeDeleteInput, review_route: str) -> KnowledgeDe
     )
 
     # The doc row regardless of chunk count: a doc whose chunks were never embedded still
-    # needs its tombstone, or it lingers in the Library list.
+    # needs its tombstone, or it lingers in the Documents list.
     doc = await documents_repo.get_one(
         input.org,
         input.namespace,

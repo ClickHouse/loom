@@ -60,7 +60,9 @@ class ValidationError(LoomServerError):
     `memory.set_aside` answers it with `reason` `field_missing` and `field` for a call with
     no `reason` and no `restore`, or with reason `other` and no note, `note_sensitive` for a
     note that reads as a secret or other high-sensitivity text, and `not_a_kind` for a key
-    whose readable rows are no requirement, hypothesis, experiment or decision."""
+    whose readable rows are no requirement, hypothesis, experiment or decision.
+    `experiment.record` and `memory.link` answer it with `reason` `planned_has_outcome` for
+    a supports, validates or refutes outcome from a planned experiment."""
 
     code = "VALIDATION_FAILED"
     status_code = 422
@@ -288,6 +290,14 @@ class IdentityIncompleteError(LoomServerError):
 
 class NotFoundError(LoomServerError):
     code = "RESOURCE_NOT_FOUND"
+    status_code = 404
+
+
+class NamespaceNotFoundError(LoomServerError):
+    """404 — the namespace is not one the caller may name here: a missing one, or one an
+    org-wide read hides from it, answered alike, with no reason."""
+
+    code = "NAMESPACE_NOT_FOUND"
     status_code = 404
 
 
@@ -540,8 +550,8 @@ class PreconditionFailedError(LoomServerError):
 
 class DependsOnNotLinkedError(LoomServerError):
     """500, or the failed write's own server status (503 when ClickHouse did not answer or
-    timed out) — a record op (`decision.record`, `requirement.record`, `hypothesis.record`)
-    recorded its row and record, and the edges to some of its `depends_on` or
+    timed out) — a record op (`decision.record`, `requirement.record`, `hypothesis.record`,
+    `experiment.record`) recorded its row and record, and the edges to some of its `depends_on` or
     `derived_from` keys were not written. `memory_key` and `record_id` name what was
     recorded and `depends_on_failed` the keys: call the op again with the same fields,
     which restates the record and writes them, or add them with `memory.link`.
@@ -1069,9 +1079,9 @@ class LegalHoldError(LoomServerError):
 
 class HoldsUnreadableError(LoomServerError):
     """503 — the namespace's legal holds could not be read, so every document of it is held:
-    nothing was changed, unless a move met it under one document's claims: that document
-    stays, and every other document the call moved stays moved (`moved` names them).
-    Retry after `retry_after_s`."""
+    nothing was changed, unless a move met it for one document, under its claims or when
+    the erasures waiting on it could not be read: that document stays, and every other
+    document the call moved stays moved (`moved` names them). Retry after `retry_after_s`."""
 
     code = "HOLDS_UNREADABLE"
     status_code = 503
@@ -1169,9 +1179,9 @@ class OverloadedError(LoomServerError):
     the workstream marks table (`retry_after_s` 30); a `memory.move` of a requirement,
     hypothesis, experiment or decision row that holds kind status or set-aside tags while a
     live replica runs a build that drops them, and a `hypothesis.record`,
-    `requirement.record` or `memory.set_aside` while one does (`retry_after_s` 30; nothing
-    was written); a `code.scip_ingest` part whose upload lease ended before it was stored
-    (`retry_after_s` 1; nothing was stored).
+    `requirement.record`, `experiment.record` or `memory.set_aside` while one does
+    (`retry_after_s` 30; nothing was written); a `code.scip_ingest` part whose upload lease
+    ended before it was stored (`retry_after_s` 1; nothing was stored).
     Safe to resend on an idempotent op, or when it came before the handler ran;
     `retry_after_s` is the wait."""
 
@@ -1512,10 +1522,10 @@ class AssistantUnavailableError(LoomServerError):
     gateway is required. Those routes are Bedrock, Vertex, and a local model at a host
     LOOM_INFERENCE_GATEWAY_HOSTS does not list. With auth off the assistant also refuses while
     the revocation list or signing keyring its answer tokens are checked against is not fresh,
-    retryable since each clears once the process next reads its own table: loom.revoked_tokens
-    from ClickHouse, loom.signing_keys from ClickHouse or, under the Postgres authority, from
-    Postgres. `detail.reason` names the refusal; `/v1/health` reports a configured assistant
-    that cannot answer."""
+    retryable since each clears once the process next reads its own table, loom.revoked_tokens
+    or loom.signing_keys, from ClickHouse or, under the Postgres authority, from Postgres.
+    `detail.reason` names the refusal; `/v1/health` reports a configured assistant that
+    cannot answer."""
 
     code = "ASSISTANT_UNAVAILABLE"
     status_code = 503
@@ -1530,15 +1540,20 @@ class AssistantSelfCallError(LoomServerError):
 
 
 class AssistantUpstreamError(LoomServerError):
-    """The native assistant could not complete its answer: a model or tool failed,
-    a citation was unverified, or an answer budget was exhausted. Each answer spends
-    model budget, so clients ask again explicitly rather than retrying it."""
+    """The native assistant could not complete its answer: a model or tool failed, the
+    model provider refused the request or could not be reached, or an answer budget was
+    exhausted. A provider's refusal is category `configuration` and not retryable: the
+    same request meets it again until the configuration changes. Each answer spends model
+    budget, so clients ask again explicitly rather than retrying it."""
 
     code = "ASSISTANT_UPSTREAM_FAILED"
     status_code = 503
 
-    def __init__(self, message: str = "", *, retry_after_s: int = 5) -> None:
-        super().__init__(message, retry_after_s=retry_after_s)
+    def __init__(self, message: str = "", *, configuration: bool = False) -> None:
+        if configuration:
+            super().__init__(message, category="configuration", retryable=False)
+        else:
+            super().__init__(message, retry_after_s=5)
 
 
 # How a caller acts on an error without knowing its code: `category` says whose move it
