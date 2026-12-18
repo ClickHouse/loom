@@ -391,6 +391,103 @@ async def test_the_name_in_use_check_reads_the_head_and_waits_on_no_delivery(
     assert await _owed(dsn, org) == [["code-app"], ["code-gone"]]
 
 
+async def _settle(dsn: str, org: str) -> None:
+    for _ in range(400):
+        if not await _owed(dsn, org):
+            return
+        await pg_mirrors.send_pass(TABLE)
+        await asyncio.sleep(0.05)
+    raise AssertionError(f"mirror deliveries for {org} never landed")
+
+
+def _comparable(row: dict[str, Any], columns: tuple[str, ...]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for column in columns:
+        value = row[column]
+        if isinstance(value, datetime):
+            value = value.replace(tzinfo=None)
+        out[column] = value
+    return out
+
+
+async def test_set_shard_group_moves_every_row_of_the_repository_and_lands_it(
+    dsn: str, client: CHClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The platform-admin handler moves the trunk and its release branch together under
+    the Postgres head, keeps each row's other columns, replays idempotently, and the
+    mirror sender lands the new shard group in ClickHouse with every mirrored column
+    equal to the Postgres head."""
+    import contextlib
+
+    from server.code.api.models_repos import CodeRepoSetShardGroupInput
+    from server.code.app import repo_admin
+    from server.code.app.index import repo_registry, shard_groups
+
+    org = unique_org("repos-group")
+    pg_code_repos.register_mirror()
+    await mode_steps.run_once(pg_code_repos.STEP, _step(client))
+    await mode_steps.require_passed(pg_code_repos.STEP)
+    trunk = _entry(
+        org, "code-app", repo="acme/app", git_branch="main", row_kind="page", shard_group=""
+    )
+    branch = _entry(
+        org,
+        "code-app-26-8",
+        repo="acme/app",
+        git_branch="26.8",
+        row_kind="page",
+        shard_group="",
+    )
+    for row in (trunk, branch):
+        await pg_code_repos.put(row)
+    repo_registry.reset_for_tests()
+    shard_groups.reset_for_tests()
+    monkeypatch.setattr(repo_admin, "require_code_intel", lambda: None)
+    monkeypatch.setattr(repo_admin, "_require_same_org", lambda org: None)
+    monkeypatch.setattr(repo_admin, "_is_platform_admin", lambda auth: True)
+    monkeypatch.setattr(repo_admin, "current_auth", lambda: None)
+    monkeypatch.setattr(repo_admin, "account_change", lambda *a: contextlib.nullcontext())
+
+    call = CodeRepoSetShardGroupInput(org=org, namespace="code-app-26-8", shard_group="heavy")
+    first = await repo_admin.handle_code_repo_set_shard_group(call)
+    assert first.namespaces == ["code-app", "code-app-26-8"]
+    assert (first.shard_group, first.previous_shard_group) == ("heavy", "")
+    for namespace in ("code-app", "code-app-26-8"):
+        head = await pg_code_repos.row(org, namespace)
+        assert head is not None and head["shard_group"] == "heavy"
+    # Each row kept every other column.
+    _same(
+        await pg_code_repos.row(org, "code-app"),
+        trunk,
+        but={"shard_group", "version", "updated_at"},
+    )
+    _same(
+        await pg_code_repos.row(org, "code-app-26-8"),
+        branch,
+        but={"shard_group", "version", "updated_at"},
+    )
+    await _settle(dsn, org)
+    mirror = {r["namespace"]: r for r in await _mirror(client, org)}
+    assert sorted(mirror) == ["code-app", "code-app-26-8"]
+    assert [mirror[ns]["shard_group"] for ns in sorted(mirror)] == ["heavy", "heavy"]
+    for namespace in mirror:
+        head = await pg_code_repos.row(org, namespace)
+        assert head is not None
+        assert _comparable(mirror[namespace], pg_code_repos.MIRRORED) == _comparable(
+            head, pg_code_repos.MIRRORED
+        ), namespace
+
+    # The same call again (an idempotent replay) leaves one active row per namespace and
+    # still lands in the mirror.
+    again = await repo_admin.handle_code_repo_set_shard_group(call)
+    assert again.namespaces == ["code-app", "code-app-26-8"]
+    assert (again.shard_group, again.previous_shard_group) == ("heavy", "heavy")
+    await _settle(dsn, org)
+    seen = {r["namespace"]: r for r in await _mirror(client, org)}
+    assert sorted(seen) == ["code-app", "code-app-26-8"]
+    assert all(r["shard_group"] == "heavy" for r in seen.values())
+
+
 async def test_reconcile_records_the_step_only_over_a_mirror_without_the_token(
     dsn: str, client: CHClient
 ) -> None:

@@ -822,6 +822,116 @@ async def test_only_a_platform_admin_moves_an_entry_and_an_operator_entry_is_not
     assert missing.value.extra["code"] == "NOT_A_REPO"
 
 
+@pytest.mark.asyncio
+async def test_code_repos_marks_each_entrys_group_and_whether_a_pod_serves_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    import server.auth.authz as authz
+    from server.auth.context import set_current_auth
+    from server.auth.jwt import AuthInfo
+    from server.code.api.models_repos import CodeReposInput
+    from server.code.app import repos as repos_mod
+    from server.operations.base import Role
+
+    org = "o"
+    entries = [
+        repo_config(
+            org=org,
+            namespace=f"code-{n}",
+            repo=f"o/{n}",
+            git_remote=f"github.com/o/{n}",
+            git_branch="master",
+            classification="standard",
+            org_readable=True,
+            shard_group=group,
+        )
+        for n, group in (("d", ""), ("h", "heavy"), ("v", "vllm"))
+    ]
+    monkeypatch.setattr(repos, "configured_repos", lambda: entries)
+    monkeypatch.setattr(repos_mod, "require_code_intel", lambda: None)
+
+    async def _refresh(**_: Any) -> None:
+        return None
+
+    monkeypatch.setattr("server.code.app.index.repo_registry.refresh_db_repos", _refresh)
+
+    async def _status(cfg: Any) -> Any:
+        return SimpleNamespace(
+            org=cfg.org,
+            namespace=cfg.namespace,
+            repo=cfg.repo,
+            branch=cfg.git_branch,
+            git_head="h",
+            clone_head="h",
+            fast_tier_lag=0,
+            scip_lag=0,
+            scip_py_lag=0,
+            tier_health=[],
+            state={},
+            last_refresh_at="",
+            counts={},
+            chunks_total=0,
+            chunks_embedded=0,
+            embedding_coverage=0.0,
+        )
+
+    async def _warm(_entries: Any) -> Any:
+        return _status, {}
+
+    monkeypatch.setattr(repos_mod, "_warm_statuses", _warm)
+
+    async def _bound() -> Any:
+        return lambda *a, **k: []
+
+    monkeypatch.setattr(repos_mod, "_bound_trackers", _bound)
+
+    def _checks(_auth: Any, _state: Any) -> Any:
+        async def no(_trunk: Any) -> bool:
+            return False
+
+        return no
+
+    monkeypatch.setattr(repos_mod, "_enable_checks", _checks)
+
+    async def _allow(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(authz, "check_authorized", _allow)
+
+    async def _state(_auth: Any) -> Any:
+        return repos_mod._DirectoryState({}, {}, {}, {}, None)
+
+    monkeypatch.setattr(repos_mod, "_repo_directory_state", _state)
+
+    async def _held(_org: str) -> dict[str, list[str]]:
+        return {}
+
+    monkeypatch.setattr(repos_mod.groups, "holding_map", _held)
+    monkeypatch.setattr(shard_groups, "_LIVE", {"": 2, "heavy": 1})
+    monkeypatch.setattr(shard_groups, "_IN_USE", True)
+    set_current_auth(
+        AuthInfo(
+            subject="sa:x",
+            org=org,
+            namespaces=("jdoe",),
+            roles=(Role.VIEWER,),
+            is_service_account=True,
+        )
+    )
+    try:
+        out = await repos_mod.handle_code_repos(CodeReposInput(org=org))
+    finally:
+        set_current_auth(None)
+    rows = {r.namespace: (r.shard_group, r.shard_group_empty) for r in out.repos}
+    assert rows == {
+        "code-d": ("", False),
+        "code-h": ("heavy", False),
+        "code-v": ("vllm", True),
+    }
+
+
 def test_the_ops_take_a_group_name_only_inside_the_pattern() -> None:
     from pydantic import ValidationError
 
