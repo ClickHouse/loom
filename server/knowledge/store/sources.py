@@ -91,7 +91,8 @@ from server.knowledge.domain.sources import (
     stored_items,
     worker_source_marker,
 )
-from server.knowledge.store import pg_sources
+from server.knowledge.store import pg_source_retirements, pg_sources, source_retirements
+from server.knowledge.store.source_retirements import Retirement
 from server.settings import settings
 
 TABLE = "loom.knowledge_sources"
@@ -755,6 +756,17 @@ async def insert_source(src: KnowledgeSource, *, ch: _CHClient | None = None) ->
     writing replica's: the lease-serialized writes stay ordered while those clocks
     differ by less than the lease's handoff between writes."""
     await _insert(src, _raw_columns(src), ch=ch)
+
+
+async def insert_retired(src: KnowledgeSource, queued: Retirement) -> None:
+    """Under the Postgres authority, the inactive row of a source a removal retires and
+    `queued`, the entry that queues the retirement of its copies, in one transaction: the
+    removal and its entry commit together, or neither does."""
+    source_retirements.check(queued)
+    row = _row(src, _raw_columns(src))
+    async with pg.transaction() as conn:
+        await pg_source_retirements.put(queued, conn=conn)
+        await pg_sources.upsert(row, conn=conn)
 
 
 async def insert_worker_registration(src: KnowledgeSource, *, ch: _CHClient | None = None) -> None:
@@ -1627,8 +1639,9 @@ async def sources_changed_since(
     """The active sources whose registry row, exclusion list or sync row (under its name,
     or under its mirror and id) ClickHouse wrote at or after `after`, by org, namespace and
     name: what a Postgres restore to before then may have lost the full request of. In
-    Postgres mode the registry row is in Postgres and rewinds with the restore, so only the
-    ClickHouse rows written since name the sources, which Postgres then answers."""
+    Postgres mode the registry row and the exclusion list are in Postgres and rewind with
+    the restore, so only the ClickHouse sync rows written since name the sources, which
+    Postgres then answers."""
     if pg.enabled():
         names, ids = await _state_written_since(after, ch)
         return [_source(r) for r in await pg_sources.active_by(names, ids)]
@@ -1658,29 +1671,21 @@ async def sources_changed_since(
 async def _state_written_since(
     after: datetime, ch: _CHClient | None
 ) -> tuple[list[tuple[str, str, str]], list[tuple[str, str]]]:
-    """The sources named by an exclusion list or a sync row ClickHouse wrote at or after
-    `after`: (org, namespace, name) by a list or a row under its name, and (org, source id)
-    by a row under its mirror and id."""
+    """The sources named by a sync row ClickHouse wrote at or after `after`: (org,
+    namespace, name) by a row under its name, and (org, source id) by a row under its
+    mirror and id."""
     with sequential_reads():
         rows = await (ch or _default_client()).query_all(
             f"SELECT org, namespace, state_key FROM {STATE_TABLE} FINAL "
-            "WHERE (startsWith(state_key, {lists:String}) "
-            "OR startsWith(state_key, {states:String})) AND updated_at >= {after:DateTime}",
-            params={
-                "after": to_naive_utc(after),
-                "lists": EXCLUSIONS_PREFIX,
-                "states": STATE_KEY_PREFIX,
-            },
+            "WHERE startsWith(state_key, {states:String}) AND updated_at >= {after:DateTime}",
+            params={"after": to_naive_utc(after), "states": STATE_KEY_PREFIX},
         )
     names: list[tuple[str, str, str]] = []
     ids: list[tuple[str, str]] = []
     for r in rows:
         org, namespace, key = str(r["org"]), str(r["namespace"]), str(r["state_key"])
-        if key.startswith(EXCLUSIONS_PREFIX):
-            names.append((org, namespace, key.removeprefix(EXCLUSIONS_PREFIX)))
-        else:
-            names.append((org, namespace, key.removeprefix(STATE_KEY_PREFIX)))
-            ids.append((org, key.removeprefix(STATE_KEY_PREFIX)))
+        names.append((org, namespace, key.removeprefix(STATE_KEY_PREFIX)))
+        ids.append((org, key.removeprefix(STATE_KEY_PREFIX)))
     return names, ids
 
 

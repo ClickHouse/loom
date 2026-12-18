@@ -17,6 +17,7 @@ require_relative "operations"
 require_relative "pagination"
 require_relative "generated/errors"
 require_relative "generated/ops"
+require_relative "not_applied"
 
 module ClickHouse
   module Loom
@@ -164,7 +165,9 @@ module ClickHouse
       # one. An op the generated table does not know (a newer server) is sent as it is:
       # no Idempotency-Key unless one is given, and resent only when it provably never ran.
       # A request that asks the op for another time and gets an answer with no coverage
-      # block raises PastTimeNotAnswered: that server served today's state.
+      # block raises PastTimeNotAnswered: that server served today's state. An answer that
+      # shows a field the request sent was not applied raises NotAppliedError (see
+      # NotApplied): that server is a release behind.
       #
       # Each argument of +input+ is sent when its Arrays and Hashes nest at most 256 inside
       # one another. A deeper one, or one that holds itself, raises ArgumentError before
@@ -197,6 +200,7 @@ module ClickHouse
         headers = request_headers(op, spec, idempotency_key)
         answer = send_with_retries(op, spec, request_body(op, sent), headers, policy, automatic_capture)
         require_coverage(op, sent, answer, headers["X-Request-Id"])
+        require_applied(op, sent, answer, headers)
         answer
       end
 
@@ -525,6 +529,15 @@ module ClickHouse
         return if asked.empty?
 
         raise PastTimeNotAnswered.new(op, asked, block, status: 200, request_id: request_id)
+      end
+
+      # Raises NotAppliedError when the answer shows a field the request sent was not
+      # applied (NotApplied.check!), and logs it first.
+      def require_applied(op, sent, answer, headers)
+        NotApplied.check!(op, sent, answer, headers: headers, request_id: headers["X-Request-Id"])
+      rescue NotAppliedError => e
+        @log.error("#{op} not_applied fields=#{e.fields.join(",")} rid=#{e.request_id}")
+        raise
       end
 
       # The decoded answer of a 2xx, and its summary line.

@@ -184,6 +184,8 @@ Authentication, tokens and identity providers.
 | `LOOM_CORS_ORIGINS` | `str` | `''` |  | Comma-separated origin list. "*" allows all (acceptable when auth_required=True). Empty disables CORS entirely. |
 | `LOOM_MAX_REQUEST_BYTES` | `int` | `33554432` |  | Global request-body cap, bytes, enforced by ASGI middleware before parsing (413 PAYLOAD_TOO_LARGE). 0 disables the global cap; fixed cell administration caps remain. |
 | `LOOM_MAX_IN_FLIGHT_REQUESTS` | `int` | `512` | live | Requests in flight in one process that are not held calls or uploads; past it a request gets 429 SERVER_BUSY (server/core/admission.py). 0 = no limit. |
+| `LOOM_ADMISSION_SHARE_BATCH` | `float` | `0.5` | live | Share of max_in_flight_requests in flight at which batch requests (bulk writes, imports, re-embeds) get 429 SERVER_BUSY; 0 admits one only on an idle process. |
+| `LOOM_ADMISSION_SHARE_BACKGROUND` | `float` | `0.8` | live | Share of max_in_flight_requests in flight at which background requests (the source worker protocol, work handed off after a session) get 429; at least the batch share. |
 | `LOOM_MAX_IN_FLIGHT_HELD` | `int` | `1024` | live | Held calls in flight: task.watch, assistant answers, knowledge.download and task.pull / task.updates long-polls; a long-poll past it waits as a request. 0 = no limit. |
 | `LOOM_MAX_IN_FLIGHT_BODY_BYTES` | `int` | `201326592` | live | Bytes of JSON request bodies in memory at once, counted at their parsed size; one body that needs more gets 413. 0 = no limit. |
 | `LOOM_MAX_IN_FLIGHT_UPLOAD_BYTES` | `int` | `0` | live | Bytes of knowledge.upload bodies in memory at once, counted at their peak, 5x their size. 0 = one knowledge_upload_max_bytes file's peak. |

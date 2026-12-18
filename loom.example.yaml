@@ -1178,6 +1178,16 @@ settings:
   # request gets 429 SERVER_BUSY (server/core/admission.py). 0 = no limit. [live]
   # max_in_flight_requests: 512
 
+  # Share of max_in_flight_requests in flight at which batch requests (bulk writes,
+  # imports, re-embeds) get 429 SERVER_BUSY; 0 admits one only on an idle process.
+  # [live]
+  # admission_share_batch: 0.5
+
+  # Share of max_in_flight_requests in flight at which background requests (the source
+  # worker protocol, work handed off after a session) get 429; at least the batch share.
+  # [live]
+  # admission_share_background: 0.8
+
   # Held calls in flight: task.watch, assistant answers, knowledge.download and
   # task.pull / task.updates long-polls; a long-poll past it waits as a request. 0 = no
   # limit. [live]

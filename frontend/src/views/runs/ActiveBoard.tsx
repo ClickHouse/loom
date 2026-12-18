@@ -227,6 +227,7 @@ export function ActiveBoard(p: {
   const identity = useIdentity();
   const myNamespaces = useStore((s) => s.myNamespaces);
   const membershipSettled = useStore((s) => s.membershipSettled);
+  const whoami = useStore((s) => s.whoami);
   const roleRead = useNamespaceRoleRead(identity.namespace);
   const view = fleetView(myNamespaces, membershipSettled, identity.namespace);
   const fleet = view.kind === "ready" ? view.fleet : null;
@@ -627,7 +628,9 @@ export function ActiveBoard(p: {
           title="No namespace you read holds runs"
           description="Runs appear here once you can read a namespace where agents work. Ask an admin for a role."
           actions={
-            <Unavailable reason={identity.namespace ? needsRole("viewer", identity.namespace) : NO_NAMESPACE_PICKED}>
+            <Unavailable
+              reason={identity.namespace ? needsRole("viewer", identity.namespace, whoami) : NO_NAMESPACE_PICKED}
+            >
               <Button type="primary" htmlType="button">
                 Connect an agent
               </Button>
@@ -685,7 +688,7 @@ export function ActiveBoard(p: {
           ? { connect: "primary" as const }
           : {
               actions: (
-                <Unavailable reason={needsRole("writer", identity.namespace)}>
+                <Unavailable reason={needsRole("writer", identity.namespace, whoami, roleRead.role)}>
                   <Button type="primary" htmlType="button">
                     Connect an agent
                   </Button>

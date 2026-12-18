@@ -29,8 +29,8 @@ and conversations in one call. `memory.search` is not an MCP tool of its own. Se
 
 All are viewer ops. Reads default to `agent="*"` (every author in the namespace):
 membership is the read boundary, and `agent` records authorship. Pass `agent` only to
-narrow to one author; a `memory.search` narrowed so that abstains says so in its
-`abstain_reason`.
+narrow to one author. When a `memory.search` narrowed that way abstains, its
+`abstain_reason` names the agent, with or without a time field.
 
 ## `memory.search`
 

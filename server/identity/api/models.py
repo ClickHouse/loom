@@ -643,8 +643,10 @@ class _MineEntry(BaseModel):
     # 'viewer' | 'writer' | 'admin', or 'jwt' on a namespace the token names with no grant
     # row behind it.
     role: str
-    # On a `jwt` row, the highest of 'viewer', 'writer' and 'admin' the token holds there;
-    # None on every other row, and on a `jwt` row the gate admits at none or could not read.
+    # The highest of 'viewer', 'writer' and 'admin' the token holds there, on a `jwt` row
+    # and on every active row of a token scoped per namespace (`ns_roles`) or delegated
+    # (`creator`), whose own role can be below the grant `role` names; None on every other
+    # row, and where the gate admits the token at none or could not read.
     token_role: str | None = None
     # 'pending' here = a no-base-access request (role IS the request); an
     # elevation request on an existing grant stays 'active' + sets pending_role.

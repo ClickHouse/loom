@@ -14,6 +14,7 @@ from typing import Any, Literal, get_args
 from pydantic import BaseModel
 from pydantic.config import JsonDict
 
+from server.core.admission import Criticality
 from server.settings.catalog import OP_BUDGETS_P99_MS, OP_SHAPE_BUDGETS_P99_MS
 
 
@@ -184,6 +185,13 @@ class Operation:
     # handler can take where that outlasts the default: `PUBLISHER_WAIT_TIMEOUT_S` for an
     # op that waits out publishers.
     client_timeout_s: int = 0
+    # How this op's requests are shed when the process is near its request limit
+    # (server/core/admission.py): batch past admission_share_batch of the pool,
+    # background past admission_share_background, interactive only when it is full.
+    # Bulk writes, imports and re-embeds are batch; the source worker protocol and the
+    # work an agent hands off after a session are background; every other op is
+    # interactive.
+    criticality: Criticality = "interactive"
 
     @property
     def read_only(self) -> bool:

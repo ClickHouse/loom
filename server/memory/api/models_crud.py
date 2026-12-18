@@ -666,7 +666,7 @@ class MemorySetOutput(BaseModel):
     dry_run: bool = False
     # One line per thing the writer should know about the write: a shape of the value
     # to fix on the agent's side (base64, JSON inside a string, an oversized value),
-    # `not_searchable: ...` for a type memory.search never returns (episodic, profile), and
+    # `not_searchable: ...` for a type memory.search leaves out (episodic, profile), and
     # `review_required: ...` when the namespace's review rule stored the write as a
     # proposal. A line may begin with its code and a colon. The write succeeded
     # regardless; this is advice, not a verdict.

@@ -2,6 +2,8 @@
  "acl_watermark_max_stale_seconds": 10.0,
  "acl_watermark_poll_seconds": 1.0,
  "adaptive_thresholds": true,
+ "admission_share_background": 0.8,
+ "admission_share_batch": 0.5,
  "adoption_telemetry_enabled": true,
  "adoption_telemetry_postgres_hosting": "auto",
  "allow_insecure": false,

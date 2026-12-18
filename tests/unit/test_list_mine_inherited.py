@@ -343,3 +343,84 @@ async def test_a_gate_that_cannot_answer_lists_the_claim_only_row_without_its_ro
         degraded = degradations.current()
     assert [(r.namespace, r.role, r.token_role) for r in mine.rows] == [("team", "jwt", None)]
     assert noted and degraded[0].startswith("namespace.list_mine: token_roles_unread")
+
+
+@pytest.mark.asyncio
+@pytest.mark.claim_cap
+async def test_a_scoped_tokens_rows_name_the_role_its_map_gives_there(wired, monkeypatch) -> None:
+    """A token scoped per namespace acts by its `ns_roles`, capped at the subject's live
+    grant: its claim-only row names its map's role, a grant row names the token's own role
+    beside the grant's, which can be higher than the token holds, and a grant row outside
+    its map names none: the gate refuses the token there."""
+    from server.core import grant_cache
+    from server.identity.api.models import NamespaceListMineInput
+
+    async def _grants(org: str, subject: str) -> grant_cache.GrantMap:
+        ranks = {"team": 3, "ops": 3} if subject == "ben" else {}
+        return grant_cache.GrantMap(ranks=ranks)
+
+    monkeypatch.setattr(grant_cache, "_read", _grants)
+    monkeypatch.setattr(ns_mod, "resolve_subject", lambda s: "ben")
+    auth = AuthInfo(
+        subject="ben",
+        org=ORG,
+        namespaces=("gated", "team"),
+        roles=(),
+        ns_roles=(("gated", "admin"), ("team", "viewer")),
+        is_service_account=False,
+    )
+    grants = [_grant("team", "ben", "admin"), _grant("ops", "ben", "admin")]
+    _install(monkeypatch, _FakeCH(grants, None), auth)
+    mine = await membership.handle_namespace_list_mine(
+        NamespaceListMineInput(org=ORG, subject="ben")
+    )
+    assert sorted((r.namespace, r.role, r.token_role) for r in mine.rows) == [
+        ("gated", "jwt", "admin"),
+        ("ops", "admin", None),
+        ("team", "admin", "viewer"),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.claim_cap
+async def test_a_delegated_tokens_rows_name_the_role_its_creators_grant_allows(
+    wired, monkeypatch
+) -> None:
+    """A delegated token acts within its claim and its creator's live grant, whatever its
+    subject holds: a grant row of its subject names the token's own role, at most the
+    creator's, and a grant row outside its claim names none."""
+    import server.auth.authz as authz
+    from server.core import grant_cache
+    from server.identity.api.models import NamespaceListMineInput
+
+    async def _grants(org: str, subject: str) -> grant_cache.GrantMap:
+        # The subject administers both; its creator only views team.
+        ranks = {"team": 3, "ops": 3} if subject == "bot" else {"team": 1}
+        return grant_cache.GrantMap(ranks=ranks)
+
+    async def _creator_active(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(grant_cache, "_read", _grants)
+    monkeypatch.setattr(authz, "_check_creator", _creator_active)
+    monkeypatch.setattr(ns_mod, "resolve_subject", lambda s: "bot")
+    auth = AuthInfo(
+        subject="bot",
+        org=ORG,
+        namespaces=("team",),
+        roles=(Role.WRITER,),
+        is_service_account=True,
+        creator="alice",
+        parents=("parent-jti",),
+        parent_subjects=("alice",),
+        parent_iats=(1,),
+    )
+    grants = [_grant("team", "bot", "admin"), _grant("ops", "bot", "admin")]
+    _install(monkeypatch, _FakeCH(grants, None), auth)
+    mine = await membership.handle_namespace_list_mine(
+        NamespaceListMineInput(org=ORG, subject="bot")
+    )
+    assert sorted((r.namespace, r.role, r.token_role) for r in mine.rows) == [
+        ("ops", "admin", None),
+        ("team", "admin", "viewer"),
+    ]

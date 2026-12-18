@@ -2780,6 +2780,184 @@ pub(crate) const PAST_TIME_OPS: &[(&str, &[&str], &str)] = &[
     ("skill.get", &["known_as_of"], "coverage"),
 ];
 
+/// Each operation whose request fields a client checks were applied: per field, in
+/// the order the server lists them, the answer field only a server that applied it
+/// sends (empty when `ignored_args` alone tells). A field of each `entries` item is
+/// written `entries[].<name>`.
+pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
+    (
+        "audit.list",
+        &[
+            ("document", ""),
+            ("document_day", ""),
+            ("document_source", ""),
+        ],
+    ),
+    ("code.review_brief", &[("order", "")]),
+    (
+        "code.repo.set_documents",
+        &[
+            ("auto_anchor_exclude", ""),
+            ("auto_anchors", ""),
+            ("body_marks", ""),
+        ],
+    ),
+    ("code.repo.set_pr_decisions", &[("read_back", "read_back")]),
+    ("decision.precedents", &[("namespaces", "")]),
+    ("decision.record", &[("depends_on", ""), ("supersedes", "")]),
+    ("erasure.list", &[("person_email", "")]),
+    (
+        "namespace.register",
+        &[
+            ("document_auto_anchors", "document_rules"),
+            ("document_repo", "document_rules"),
+            ("document_review", "document_rules"),
+            ("link_suggestions", ""),
+            ("protected_prefixes", "document_rules"),
+        ],
+    ),
+    ("namespace.list_mine", &[("include_review_counts", "")]),
+    (
+        "knowledge.source.add",
+        &[
+            ("repo", ""),
+            ("members_notified", ""),
+            ("backfill_days", ""),
+            ("recording_links", ""),
+        ],
+    ),
+    (
+        "knowledge.source.update",
+        &[
+            ("repo", ""),
+            ("members_notified", ""),
+            ("read_again", ""),
+            ("recording_links", ""),
+            ("confirm", ""),
+            ("optout_reaction", ""),
+        ],
+    ),
+    (
+        "knowledge.add",
+        &[
+            ("change_note", ""),
+            ("decisions", ""),
+            ("derived_from", ""),
+            ("expected_draft_sha256", ""),
+            ("expected_revision", "outcome"),
+            ("replaces", ""),
+        ],
+    ),
+    (
+        "knowledge.bulk_add",
+        &[
+            ("entries[].derived_from", "sources_linked"),
+            ("entries[].expected_revision", "outcomes"),
+            ("entries[].replaces", "replaces_linked"),
+        ],
+    ),
+    ("knowledge.delete", &[("expected_revision", "outcome")]),
+    (
+        "knowledge.get",
+        &[
+            ("draft", ""),
+            ("draft_id", ""),
+            ("include_hidden", ""),
+            ("include_turns", ""),
+            ("lines", ""),
+            ("turns_cursor", ""),
+        ],
+    ),
+    ("knowledge.citations.check", &[("include_turns", "")]),
+    ("knowledge.grep", &[("include_hidden", "")]),
+    (
+        "knowledge.inspect",
+        &[
+            ("check_texts", ""),
+            ("decisions_of", ""),
+            ("document_budget_bytes", ""),
+            ("finding", ""),
+            ("sample_cursor", ""),
+            ("section_budget_bytes", ""),
+        ],
+    ),
+    (
+        "knowledge.list",
+        &[
+            ("cause", ""),
+            ("deleted_only", ""),
+            ("delimiter", ""),
+            ("exclude_replaced", ""),
+            ("has_open_draft", ""),
+            ("hidden_not_checked", ""),
+            ("holds_hidden_text", ""),
+            ("mine", ""),
+            ("my_drafts", ""),
+            ("property_equals", ""),
+            ("protected", ""),
+            ("repo", ""),
+            ("rests_on", ""),
+            ("stale", ""),
+        ],
+    ),
+    ("knowledge.ingest", &[("recheck_hidden", "")]),
+    ("knowledge.outline", &[("include_hidden", "")]),
+    (
+        "knowledge.search",
+        &[("include_hidden", ""), ("include_turns", "")],
+    ),
+    (
+        "knowledge.synthesize",
+        &[("include_hidden", ""), ("include_turns", "")],
+    ),
+    (
+        "knowledge.update_metadata",
+        &[
+            ("auto_anchors", ""),
+            ("check", ""),
+            ("confirm", "confirm_results"),
+            ("expected_revision", "outcome"),
+            ("hidden_visible", "hidden_visible"),
+            ("replaces", ""),
+            ("protected", "protected"),
+        ],
+    ),
+    (
+        "knowledge.upsert",
+        &[
+            ("change_note", ""),
+            ("decisions", ""),
+            ("derived_from", ""),
+            ("expected_draft_sha256", ""),
+            ("expected_revision", "outcome"),
+            ("replaces", ""),
+        ],
+    ),
+    ("memory.for_file", &[("include_documents", "")]),
+    ("memory.search", &[("since", ""), ("until", "")]),
+    ("memory.link", &[("reaffirm", ""), ("successor_key", "")]),
+    ("memory.set_from_messages", &[("source_class", "")]),
+    ("namespace.worklist", &[("upstream_key", "")]),
+    ("run.active", &[("my_repos", ""), ("pr_number", "")]),
+    (
+        "search.query",
+        &[("include_turns", ""), ("since", ""), ("until", "")],
+    ),
+    (
+        "session.brief_list",
+        &[
+            ("branch", ""),
+            ("key_prefixes", ""),
+            ("repo", ""),
+            ("saved_within_days", ""),
+            ("state", ""),
+        ],
+    ),
+    ("skill.decide", &[("dry_run", "dry_run")]),
+    ("task.counts", &[("question_namespaces", "")]),
+    ("task.list", &[("for_me", "")]),
+];
+
 /// The operations the registry marks session content: a client marked as sending
 /// on its own refuses each of them once its session protection store reads protected.
 pub(crate) const SESSION_CONTENT_OPS: &[&str] = &[

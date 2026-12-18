@@ -97,17 +97,23 @@ def _env(path: str) -> dict[str, str]:
     return out
 
 
+def ch_kwargs(env: dict[str, str]) -> dict[str, Any]:
+    """The connection arguments of the harness's ClickHouse, for `get_client` and
+    `get_async_client` alike."""
+    return {
+        "host": env.get("LOOM_CH_HOST", "localhost"),
+        "port": int(env.get("LOOM_CH_PORT", "8123")),
+        "username": env.get("LOOM_CH_USER", "loom"),
+        "password": env.get("LOOM_CH_PASSWORD", "loomdev"),
+        "send_receive_timeout": 3600,
+    }
+
+
 def ch_client(env: dict[str, str]) -> Any:
     import clickhouse_connect
 
     return clickhouse_connect.get_client(
-        host=env.get("LOOM_CH_HOST", "localhost"),
-        port=int(env.get("LOOM_CH_PORT", "8123")),
-        username=env.get("LOOM_CH_USER", "loom"),
-        password=env.get("LOOM_CH_PASSWORD", "loomdev"),
-        database="loom",
-        send_receive_timeout=3600,
-        settings={"max_execution_time": 0},
+        **ch_kwargs(env), database="loom", settings={"max_execution_time": 0}
     )
 
 
