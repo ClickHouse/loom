@@ -2293,8 +2293,8 @@ committed after it:
   cannot hold (keys it cannot store, or a row a build that predates `knowledge_jobs`
   wrote), a job whose `knowledge_jobs` row the restore lost leaving with it; `datasets` is
   the named exception its row describes, and `conversation_states` the other: the
-  projection is the only copy of a landed tombstone nobody claimed or released, so `loom
-  reconcile` writes the newer projection versions back into the heads after a Postgres
+  projection is the only copy of a landed tombstone nobody claimed or released, so
+  `loom reconcile` writes the newer projection versions back into the heads after a Postgres
   restore and, after a ClickHouse restore, takes back the compactions whose summary the
   restore lost, tombstones again the turns of the summaries it kept and sends every head
   again (`server/knowledge/app/state_restore.py`). `conversation_threads` is rebuilt from
