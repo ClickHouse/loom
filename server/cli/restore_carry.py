@@ -964,8 +964,8 @@ async def _unproven_deletes(
         members += hashed
     groups: dict[tuple[str, ...], dict[_KeyVersion, datetime]] = {}
     for m in members:
-        group = groups.setdefault(tuple(str(m[c]) for c in _VALUE_GROUP), {})
-        group[_key_version(m, m["version"])] = _at(m["tombstoned_at"])
+        held = groups.setdefault(tuple(str(m[c]) for c in _VALUE_GROUP), {})
+        held[_key_version(m, m["version"])] = _at(m["tombstoned_at"])
     shared = {g: tombs for g, tombs in groups.items() if len({t[4] for t in tombs}) > 1}
     if not shared:
         return set()
