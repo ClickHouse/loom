@@ -383,7 +383,7 @@ gated: Health raises `egress_pending` while an older replica serves, and
 `ops.capabilities` reports `egress: pending` until the rollout ends. Until then an older
 replica's `fleet.cost`, deploy delta and analytics export also count the refusal rows the
 newer replicas write under `report` or `enforce`
-([rolling upgrades](../architecture/rolling-upgrades.md), rule 488). A rollback below
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 491). A rollback below
 migration 274 turns the check off on the rolled-back replicas, which ignore the stored
 setting; any replica of the newer release still running raises `egress_pending`.
 

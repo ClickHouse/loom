@@ -39,10 +39,10 @@ from typing import Literal
 
 import httpx
 
-from server.core.hosts import is_loopback_host
 from server.clients._http import KEY_HEADERS
 from server.core import naming
 from server.core.errors import ModelEndpointInsecure
+from server.core.hosts import is_loopback_host
 from server.core.ttl_cache import TtlCache
 from server.llm import customer
 from server.llm.identity import NAMES_NONE

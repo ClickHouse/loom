@@ -36,7 +36,7 @@ repeated run can be retried as it is. To export a day again, delete its objects 
 `kind` in `usage` is `request` for a request, `worker` for a worker pass, `verdict` for a
 deferred `memory.ask` consistency check and `settle` for a deferred conflict settle. The
 deployment's outbound host refusal rows (kind `egress`) are left out, except from a day an
-older release exported while a newer one served beside it (rule 488 of
+older release exported while a newer one served beside it (rule 491 of
 [rolling upgrades](../architecture/rolling-upgrades.md)). Every `/v1/me/*` route is one
 `operation`, `me`. `users` and `sessions` are distinct counts
 within the row that leave out the `-` of a call that named none; a sum over rows counts a

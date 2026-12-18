@@ -12,9 +12,9 @@ import pytest
 
 from server.auth import directory as directory_mod
 from server.auth.directory import ClassificationUnavailable
-from server.core.hosts import is_loopback_host
 from server.core import ttl_cache
 from server.core.errors import ModelEndpointInsecure
+from server.core.hosts import is_loopback_host
 from server.llm import endpoint_posture as ep
 from server.settings import settings
 from tests.unit.clock_fake import ManualClock
@@ -85,7 +85,8 @@ def test_loopback_hosts(host: str) -> None:
 
 # A name under localhost is not loopback: a resolver may send it upstream.
 @pytest.mark.parametrize(
-    "host", ["a.localhost", "localhost.", "localhost.example", "127.example", "0.0.0.0", "10.0.0.1", ""]
+    "host",
+    ["a.localhost", "localhost.", "localhost.example", "127.example", "0.0.0.0", "10.0.0.1", ""],
 )
 def test_hosts_that_only_look_local_are_not_loopback(host: str) -> None:
     assert not is_loopback_host(host)

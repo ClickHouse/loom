@@ -3367,7 +3367,7 @@ process logs it and writes a row to `loom.agent_events`: org and namespace `''`,
 names no tenant and holds no content, and no per-org read reaches it. The reads across
 orgs that count ledger rows (`fleet.cost`, the deploy delta, the analytics export's
 `usage`) leave kind `egress` out; an older release serving beside this one during a
-rolling upgrade counts them ([rolling upgrades](rolling-upgrades.md), rule 488). The row
+rolling upgrade counts them ([rolling upgrades](rolling-upgrades.md), rule 491). The row
 is kept as long as `LOOM_RETENTION_AGENT_EVENTS_DAYS` says, forever at its default of 0.
 `/v1/health` reads the last hour's rows across replicas: the `egress_refused` problem
 counts the hosts, is `warn` when a call was refused and `info` when every one was only
