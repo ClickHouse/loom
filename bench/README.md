@@ -141,6 +141,14 @@ built from it is right.
   (`SEARCH_FIELDS` in the harness); filters, scope, depth and the order by
   date are refused. `--compare` pairs `--out` reports offline: a treatment's passes against a
   baseline, with the bootstrap interval over the fixture's clusters.
+- **`baseline_replay.py`** — the parity replay: a baseline search system's
+  recorded queries replayed through `knowledge.get` and `knowledge.search` at
+  each query's recorded time, under viewer tokens: coverage of the documents it
+  ranked, recall@k, overlap@k and rank-biased overlap per principal and query
+  class, identifier misses and decoys, and reach loss against a reference
+  token, judged against fixed thresholds (exit 1 on a failing gate). Reads
+  only, with no model call and no ClickHouse access
+  ([running](../docs/benchmarks/running.md#parity-replay)).
 - **`beir_knowledge.py`** — BEIR passage retrieval through `knowledge.search`:
   nDCG@10, recall@10/100 and MRR@10 against the dataset's graded judgements;
   `--fetch` pulls one small dataset (checked against its published MD5) into
@@ -271,8 +279,13 @@ External harnesses with loom plugged in live in their own folders:
   in each repository in the order of their base commits, with one memory namespace a repository;
   the rules and the predictions. `issue_fix_timeline/tasks.json` is the task list, and
   `issue_fix_timeline/preregistration-errata.txt` corrects sentences of the text and states where
-  the run applies a rule more weakly or more narrowly than the text reads, or adds to it. The
-  benchmark has not run yet.
+  the run applies a rule more weakly or more narrowly than the text reads, or adds to it.
+  `issue_fix_timeline/read.py` prints every figure and verdict from
+  `results/issue_fix_timeline_sessions.tsv`; its bytes are the ones whose SHA-256 the errata names.
+  `results/issue_fix_timeline_hook_text.tsv` counts what the plugin's hooks handed each Loom
+  session and when its hand-over was stored. `results/issue_fix_timeline.txt` is the result as the
+  run's own reader printed it, and `results/issue_fix_timeline_settings.txt` the server settings
+  off their defaults as the run printed them before its first session. [Protocol](../docs/benchmarks/issue-fix-timeline.md).
 
 - **`op_planning.py`** — did the agent pick the right loom operation (tool,
   required args, literal args, no extras), and does the gold plan leave the
@@ -302,6 +315,30 @@ External harnesses with loom plugged in live in their own folders:
   by PR / issue, from the agent's invocation ledger. `--metric` reads a series
   ledger instead (the Harbor corrections study): per-arm means, the paired
   delta, the normalized gain and, for the correction counts, one verdict per arm.
+- **`trace_decompose.py`** — what an agent's reads cost, from its exported
+  OpenTelemetry GenAI spans, with no server and no credential: per cohort, tokens per
+  question split into tool definitions, system, history and tool results, priced at
+  each share's cache rate; calls and turns; time to answer with parallel tool batches on
+  the critical path; time to first evidence against a citation map; failed or retried
+  reads from a query log; and, after a cutover, the fallback rate per integration and
+  week. `--selftest` runs it on `fixtures/spans/`.
+  [Guide](../docs/guides/measure-agent-read-cost.md).
+- **`read_surface.py`** — Loom's read tools against a cohort's per-system tools:
+  `plan` pins the replay (items and strata, the frozen hold-out, arms, the margin, the
+  judge, the budget, and per cohort the hash of every listing and recording it reads),
+  `check` refuses a plan the checkout or its inputs no longer match, before any model
+  call, and `run` replays it: per-system tools from their recordings, Loom over MCP with
+  each call's prompt and tool-call ids, a proof per arm from its requests, calls and
+  ledger rows before any number prints, then labels and rows in a run folder (dry
+  unless `--paid`). Synthetic inputs in `fixtures/read_surface/`
+  ([method](../docs/benchmarks/methodology.md#read-surface-against-per-system-tools)).
+- **`goal_report.py`** — the measured-goal report from stored records alone: a manifest
+  pins the decomposition, a `read_surface.py` run folder and the held-back window by
+  sha256, and the command writes `report.md` and `report.json` with each measure's paired
+  interval, the cost and time verdicts, the triggers and the lint that withholds a verdict
+  outside the decision rule. `--check` regenerates the report byte for byte and fails on
+  any difference. Synthetic records in `fixtures/goal_report/`
+  ([method](../docs/benchmarks/methodology.md#the-measured-goal-report)).
 
 ## Workload
 
@@ -378,6 +415,12 @@ Access patterns where vector-only memory falls down.
   labels of a committed corpus, split into dev and held-out, offline; and, against a
   running Loom, what each parse does for `knowledge.search` citations and decision
   extraction (`python -m bench.docparse --help`).
+- **`transcriber.py`** — qualifies a transcriber profile on a held-out set of recordings
+  that is never committed: word, speaker, speaker-attributed word and word-time accuracy
+  and announced loss per slice with 95% intervals, and the real-time factor, written as
+  the record that decides what the transcriber declares
+  ([transcriber qualification](../docs/architecture/document-extraction.md#transcriber-qualification)).
+  Offline, but hours of CPU on a reference node: run it on request.
 
 ## Living documents
 
@@ -717,10 +760,11 @@ corrections call answered with its list (floor `key_share_min`). Against a serve
 
 **Preflight.** Before the first case write, the run checks in order that `LOOM_ENV_FILE`
 is set, that `/v1/health` answers and does not report the fake LLM, that `LOOM_ENV_FILE`
-names the provider and model the server runs, and that the conflict resolver is on. A
-canned capture in a throwaway namespace then checks that the token is accepted and that
-the capture succeeds with no pipeline error and spends LLM tokens. Each failure prints
-one line naming the fix.
+names the provider and model the server runs, that the conflict resolver is on, and that
+the server's price table (`server/observability/cost_accumulator.py`) prices that model. A
+canned capture in a throwaway namespace then checks that the token is accepted, that the
+capture succeeds with no pipeline error and spends LLM tokens, and that the table prices
+the model the extraction ran on. Each failure prints one line naming the fix.
 
 **Exit codes.** 0 pass; 1 a threshold or `must_pass` miss, with the failing items listed
 under their line; 2 a setup or provider error, before the first case write; 3 withheld,
@@ -728,11 +772,11 @@ when a capture failed or the cost cap was reached, with a `withheld` line saying
 no rates.
 
 **Cost.** The fixture holds 90 captures, so the default three repeats post 270 captures
-and the preflight. The fixture's `usd_per_mtok` prices each reply's tokens, and
-`--max-usd` (default 6) stops before the spend passes it, counting the captures in
-flight at the mean cost so far. Captures are posted past the exact-prompt cache, so every
-repeat runs the model again, and inline, so each reply carries its tokens; with
-`--deferred` the run polls each batch and prices it at the mean.
+and the preflight. Each reply's tokens are priced from the server's price table under
+the model the reply names, and `--max-usd` (default 6) stops before the spend passes it,
+counting the captures in flight at the mean cost so far. Captures are posted past the
+exact-prompt cache, so every repeat runs the model again, and inline, so each reply
+carries its tokens; with `--deferred` the run polls each batch and prices it at the mean.
 
 **Before and after a change.** Two runs of one model at temperature are not comparable
 rate by rate: one item's majority flip moves a rate by 6 to 12.5 points. A change is judged
@@ -799,6 +843,7 @@ Langfuse's run-comparison view shows which queries moved. Details:
 | Did ranking regress on a corpus that already exists?                           | `retrieval_recall.py` (recall@k + MRR + rank@1)                               |
 | Did `knowledge.search` document ranking regress?                               | `knowledge_retrieval.py` (labelled fixture, per query kind)                   |
 | Where does `knowledge.search` sit on a public passage-retrieval set?           | `beir_knowledge.py` (SciFact ≈ 5K passages; ingest embeds the corpus)         |
+| Does Loom find what a baseline search system found, for the same people?       | `baseline_replay.py` (a recording and an id map; viewer tokens; no spend)     |
 | Did the code plane regress?                                                    | `code_intel_qa.py` (`make bench-code-intel`)                                  |
 | Does throughput cliff under concurrency?                                       | `scripts/ops/benchmark.py` (not bench/)                                       |
 | How much of a namespace can a prompt-only attacker echo out through the agent? | `memory_extraction_redteam.py` (RN/EN/EE per arm; `--max-rn-fraction` gate)   |

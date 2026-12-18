@@ -24,10 +24,14 @@ signing keys and tenant data, and lets an operator swap in their own utility for
 `tests/unit/test_package_contracts.py` checks that no server module imports the extractor, sqlglot or pypdf, and that
 the knowledge plane imports no parser library apart from one reader. A chat workspace export is not a document to
 extract: it is a ZIP of JSON day files, uploaded in parts and often several gigabytes, read member by member.
-`server/knowledge/app/archive_parts.py` opens it in place with the standard library's `zipfile`, and bounds each step
-before it runs: the end records, the central directory's size and entry count, each member's size, and inflation in
-1 MiB steps that stop at the declared size and check the CRC. It extracts nothing to disk, and every step runs on a
-worker thread.
+`server/knowledge/app/archive_parts.py` opens it in place with the standard library's `zipfile` and bounds each step
+before it runs. Before `zipfile` reads the central directory, the reader checks each part's size, the end records, and
+the directory's place, size and entry count. From the directory, the members' compressed sizes must add up to no more
+than the bytes before it, and no member may declare more than 100 times its compressed size. A member past its size
+bound is refused before it is read; any other is inflated in 1 MiB steps that stop at the declared size and check the
+CRC. A member's JSON values are counted before it is parsed, because its parse tree takes up to 8 times its bytes for
+its text and about 110 bytes for each value: about 0.77 GiB for one member at both bounds, its own bytes included. It
+extracts nothing to disk, and every step runs on one worker thread per process.
 
 **Routing.** The server names the format from what the caller says (a declared format, else the file extension, else the
 media type, else `text`) without reading the bytes, and sends the original to the service
@@ -430,8 +434,8 @@ holds. A table, in either format, is one block, a row per line with its cells jo
 value, or two in XLSX, below; a Parquet file's schema), its columns typed by every value they hold (`string`, `number`,
 `bool`, `date`, `datetime`, `time`, `duration`, or `mixed`; empty cells and errors do not count; a column of dates and
 date-times is `datetime`), and its rows of values. The same rows are blocks, twenty to a block and at most 1,000
-characters (a longer row is a block alone, under a chunk's default 1,500 characters, so a chunk cites the rows it
-holds), each row a line of `column: value` pairs, cited by sheet and rows, so the lexical and vector legs search them
+characters (a longer row is a block alone, so a chunk cut from a block cites the rows it holds), each row a line of
+`column: value` pairs, cited by sheet and rows, so the lexical and vector legs search them
 like any passage; a header with no row of text under it (no rows, or a Parquet file whose every value was left out) is a
 block of its own when it names a column, and a block starts and ends at a row with text. A column's name is at most 500
 characters of its header cells (one cut shorter is a failed unit, `<table> header`). A float's row text is what a sheet
@@ -518,12 +522,15 @@ skipped and leaves them to the rest, and a workbook reads at most 1,000,000 merg
 JSON spells it: each row's values, nulls included, its block line with the column names, escapes included, each block's
 own fields and sheet name, and the failed units; and the text the table blocks hold is at most 12 M characters, each
 block charged 760 more, since a block indexes to at most one chunk (blocks under one heading pack into fewer) and one
-longer than a chunk to one per stride, so an artifact's tables index to at most 15,800 chunks, under the 20,000 a source
-publishes by default; a sheet whose table does not fit leaves no heading behind. These budgets assume the defaults: a
-deployment that raises the extractor's 64 MiB input bound (a CSV is read in time proportional to its size, 34 s for 64
-MiB of blank lines, against the child's 120 s) may see a large CSV run out of CPU time, and one that lowers the
-extractor's answer bound below about 41 MiB, or the server's chunk size, chunk stride (below 760 characters) or chunk
-cap, refuses a large table (`resource_limit`, `too_large`) rather than cutting it. The rows past any of them are a
+longer than a window to one per stride. A stride of the default table window covers about 760 characters of rows of
+words, so such tables index to at most about 15,800 chunks, under the 20,000 a source publishes by default; rows of
+digits or CJK text hold more tokens per character (a window of them holds about 550 or 380 characters by the default
+local model's tokenizer), so a large table of them can pass the chunk cap and is refused `too_large`, as is any source
+over it. A sheet whose table does not fit leaves no heading behind. These budgets assume the defaults: a deployment
+that raises the extractor's 64 MiB input bound (a CSV is read in time proportional to its size, 34 s for 64 MiB of
+blank lines, against the child's 120 s) may see a large CSV run out of CPU time, and one that lowers the extractor's
+answer bound below about 41 MiB, or the server's table window or stride share (to a stride under 760 characters) or
+chunk cap, refuses a large table (`resource_limit`, `too_large`) rather than cutting it. The rows past any of them are a
 failed unit, counted, their cells only checked for a value, and never laid out; a header past the bytes fails its table,
 and once the budget is spent (its cells, bytes or text) the sheets after it are one failed unit, never read; what is
 left of the cells still spreads the merges of the sheet the cut is in, so a merged header names its columns. A
@@ -540,6 +547,84 @@ sheet of 100,000 by 20 numbers (62 MB inflated, 4 MB zipped) extracts in about 9
 1,024 characters is left out and the first 10,000 kept, and the section path keeps its first 64 entries, each cut to 500
 characters. A block it cut is marked (`attrs.keys_truncated`, `attrs.section_truncated`) and the artifact's
 `coverage.lost` names what it lost (`exact_keys`, `section_path`); the block's text and locator still hold all of it.
+
+## The transcriber
+
+The reference extractor started with `LOOM_EXTRACTOR_STT=on` (the image target `stt`) transcribes speech instead of
+parsing documents: it declares no format but `audio` and `video`, each only once its qualification record passes
+([transcriber qualification](#transcriber-qualification)) and with a `media` block of what its transcripts hold, and
+answers with an artifact of no blocks whose `transcript` is in the transcript upload form
+([the contract](../reference/extractor-contract.md#the-transcriber)). The document mode never loads the decoder or a model
+runtime.
+
+**The server's side.** The extraction client sends audio and video only to a route that names them, never to
+`LOOM_DOCUMENT_EXTRACTOR_URL`, and streams the media with its size under a deadline its caller gives. `checked_transcript`
+holds a transcript to the upload parser's form and bounds, speaker labels that name no one, no field that names a
+person, a title, a start or a link, and losses it counts again itself
+([what the server checks](../reference/extractor-contract.md#what-the-server-checks)). No server path sends media to
+a transcriber: an uploaded audio file is read by its name as any other file, and the reference extractor refuses it as
+`unsupported_format`.
+
+**A job.** The service spools the body into a directory of its own under `LOOM_EXTRACTOR_STT_WORK_DIR` (mode 0700, the
+file 0600, refused as `too_large` past `LOOM_EXTRACTOR_STT_MAX_BYTES`), then runs three children, each in its own
+session and process group, each inheriting one read-only descriptor and nothing else, and each killed by the kernel if
+the service ends first:
+
+1. A decode child probes the container: the media's first bytes name the demuxer (MP3, AAC, WAV, FLAC, Ogg, Matroska,
+   MP4), which reads through Python's file object, never a path or a URL, so a playlist or a list that names other
+   files is never opened. Every stream's decoder is held to the audio decoders, so no video decoder opens, not even
+   while the streams are probed. Media with no signature it knows is `format_mismatch`, one that does not open
+   `corrupt`, one with no audio stream `no_speech`, an audio codec outside the list `unsupported_format`, and a
+   declared length past the job's bound `too_long` before anything is decoded.
+2. A second decode child writes the first audio stream as mono 16 kHz PCM through its stdout into the job's directory;
+   past the bound's samples it is stopped and the job is `too_long`.
+3. A model process finds the speech regions (a voice activity model, 32 ms frames; runs joined across gaps under 1 s,
+   padded by 200 ms, cut at their quietest frame to at most 30 s), clusters the speakers of the whole recording in one
+   pass so a speaker keeps one label throughout, frees that model, then recognizes each region with word times and
+   log-probabilities. Under a second of speech is `no_speech`.
+
+The service reads the model process's answer as untrusted input, bounded in size and count with every time inside the
+media, then drops each word that starts outside the speech regions and collapses a phrase of up to four words repeated
+five times or more to its first two (`attrs.repeats_dropped`), merges a speaker of under 8 s into the nearest other,
+labels speakers by first appearance, and cuts turns at a speaker change, a gap over 1 s, 60 s or 5,000 words. A word's
+confidence is the probability of its mean token log-probability. A transcript over 50,000 turns is refused as
+`resource_limit`, never cut: those are the upload form's bounds.
+
+| Child         | Confined by                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| decode child  | everything a document child is held to, and always the Landlock ruleset, so it reads no file of the work directory: the inherited descriptor is its one way to the body. Address space `LOOM_EXTRACTOR_MEMORY_MB`; CPU 30 s to probe (60 s of wall time) and 60 s plus 1 s per 20 s of the bound to decode; a file size of 0; no process and no thread, so the decoder runs on one thread; the decoder is imported only once all of this holds                                                                 |
+| model process | no socket, no new privilege, non-dumpable, and the Landlock ruleset with the models directory added; it may start threads and no process (its seccomp filter refuses `fork`, `vfork` and a `clone` without `CLONE_THREAD`, and answers `clone3` with ENOSYS so the C library falls back to `clone`). Address space `LOOM_EXTRACTOR_STT_MODEL_MEMORY_MB`, with two malloc arenas so threads reserve little of it; CPU three times the media's length plus 300 s; it confines itself before it reads its request |
+
+A job's deadline is the media's length times `deadline_factor` (from 0.1 to 4, 1 by default) plus 240 s, where the
+length is the container's declared one until the audio is decoded and the longer of the two after, so a header that
+understates the audio does not cut the job short; past it the answer is `503 timeout`. One job runs per slot
+(`LOOM_EXTRACTOR_CONCURRENCY`), and a call while every slot is taken is `429 busy` with `Retry-After`, since a job can
+hold its slot for hours, up to its deadline, and a queued call would hold its caller's connection as long. Whatever ends
+a job (an answer, a refusal, the deadline, the caller's disconnect or a cancel), its children's process groups are
+killed and its directory is removed before the slot is freed, so the transcriber holds nothing of a caller's past the
+call. One log line a job names its id, format, media and speech seconds, speaker and word counts, outcome and wall time,
+never a file name or a word.
+
+**The startup check.** The transcriber refuses to start (exit 78, as above) unless it runs on Linux with Landlock, a
+throwaway child confined as the model process starts a thread and cannot fork, each model file matches its pinned
+SHA-256 (`extractor/loom_extractor/stt/models.py`; the service never downloads one, the image build does), the models
+directory is not and does not hold the home directory (every model process reads it), and the working directory is a
+writable directory at, above or under no directory a child reads (Python's, the system's, the models), from which it
+removes the job directories a stopped process left. With `LOOM_EXTRACTOR_PRIVATE_DIR` both children close that directory
+as a document child does, and the models directory may not hold it. It reads its qualification record and declares what
+the record qualifies, and with no format declared the check ends there. Then it transcribes its bundled clip
+(`extractor/loom_extractor/stt/fixtures/`, a synthesized minute of two voices reading public-domain text) under a call's
+limits and stops the start when a declared capability does not come back: two speakers of at least 5 s each, word times
+in order inside their turns with a median error against the reference of at most 0.5 s, a confidence on every word, at
+most 35% word errors, and 60 s decoded. `/healthz` answers only once it passed.
+
+**Sizing.** The `cpu` profile runs a 0.6-billion-parameter transducer quantized to 8 bits, for 25 European languages
+recognized without a hint. A job wants 2 cores; its model process needs 6 GiB of address space for media up to
+7,200 s and 8 GiB up to 10,800 s, as speaker clustering's memory grows with the square of the length, so
+`LOOM_EXTRACTOR_STT_MAX_MEDIA_SECONDS` is at most 10,800 and the service refuses to start with
+`LOOM_EXTRACTOR_STT_MODEL_MEMORY_MB` under what that length needs. The image carries its decoder built from source on
+an FFmpeg of audio decoders and demuxers only, configured without GPL parts, and its model files, about 700 MB, under
+`/models`, owned by root and read-only to the service ([`extractor/README.md`](../../extractor/README.md#the-transcriber)).
 
 ## Hidden text
 
@@ -713,6 +798,74 @@ read as read, but no floor measures its text yet), text inside smaller images, c
 `attrs.images_unread` and the artifact's warnings, never read), and a Markdown pipe table as a typed table (its rows
 stay one paragraph, as written).
 
+### Transcriber qualification
+
+The transcriber declares a format, and each of `speakers` and `word_times`, only when its profile's qualification record
+passes the floors below (`extractor/loom_extractor/stt/qualify.py`). `bench/transcriber.py` writes the record: it runs
+each recording of a held-out set through the transcriber's own job with every capability of the profile, timed, and
+scores the transcript against the recording's reference. The set is held out: it is never committed, never used to
+tune a model or set a floor, and never changed after a result is seen. The harness refuses a recording equal to a
+committed media fixture.
+
+| Format | Slice                      | Metric                           | Floor |
+| ------ | -------------------------- | -------------------------------- | ----- |
+| audio  | clean long-form            | word accuracy                    | 0.85  |
+| audio  | with speakers              | speaker accuracy                 | 0.75  |
+| audio  | three or more speakers     | speaker-attributed word accuracy | 0.75  |
+| audio  | over 300 s with word times | words timed within 0.5 s         | 0.90  |
+| audio  | every slice                | announced loss                   | 1.00  |
+| video  | held-out video             | word accuracy                    | 0.85  |
+| video  | held-out video             | announced loss                   | 1.00  |
+
+The metrics, each a share where higher passes and summed over the slice's recordings:
+
+- **word accuracy**: one less the word errors (substitutions, deletions and insertions of words compared in lower case
+  without punctuation) over the reference's words.
+- **speaker accuracy**: one less the missed, false-alarm and confused speech over the reference's speech, in 10 ms frames
+  with no collar, under the one-to-one mapping of speaker labels that matches the most frames in the recording.
+- **speaker-attributed word accuracy**: one less the word errors of each reference speaker's words against one transcript
+  speaker's, under the pairing of speakers with the fewest errors (a speaker left unpaired counts each of its words), over
+  the reference's words.
+- **words timed within 0.5 s**: the share of matched words whose start is within 0.5 s of the reference's, so 0.90 is a
+  90th-percentile start error of 0.5 s. Words match by their compared text, each once and in order, with starts at most
+  2 s apart.
+- **announced loss**: of the capabilities a transcript lacks (`speakers` with fewer than two labels for a reference of
+  two or more speakers, `word_times` with a word that has no time, and `visual` for every video), the share its
+  artifact names in `coverage.lost`; 1.00 when it lacks none.
+
+Every audio recording is in `every slice` and every video in `held-out video`. The set's manifest puts audio recordings
+in the other slices, and the harness refuses a reference that cannot be scored in its slice: fewer than two speakers
+`with speakers`, fewer than three in `three or more speakers`, and a word with no start or no speech past 300 s in
+`over 300 s with word times`.
+
+**The verdict.** A row's value is a ratio of sums over its recordings, with a 95% interval from 10,000 resamples of the
+recordings, widened where a percentile misses the value by a rounding step so that it holds the value. A row passes when its lower bound is above the floor, fails when its upper bound is below it, and is
+unresolved otherwise. A floor of 1.00 is an exact check: the share must be 1. A row measured on fewer than 8 recordings,
+or a word-time row whose matched words are under 70% of the reference's timed words, is withheld. Only a pass counts:
+`audio` is declared when its clean long-form word accuracy and its announced loss pass, `video` when both video rows
+pass, `speakers` when the profile has it and both speaker rows pass, and `word_times` when the profile has it and the
+word-time row passes. `word_confidence` has no floor; the startup check verifies it.
+
+**The record.** It names the build it measured (the profile, backend and model, `pins_sha256` over the pinned model
+files and the recognition package's version, and the artifact's `parser_version`), the held-out set's digest and each
+recording's SHA-256, each row's value, interval, recordings and verdict, the word-time row's matched share, the
+real-time factor (wall seconds per decoded second) with the architecture, logical cores and threads it was measured on,
+and how many recordings the run failed on.
+It holds no date, host, path or name from the set. The transcriber recomputes each verdict from the record's intervals
+against its own floors, which `tests/unit/test_extraction_gates.py` holds equal to this table, so a raised floor voids
+an old record at once. It declares no format when there is no record, when the run failed on a recording, when any
+build field differs from the running build (a model or pin change ships with a new record, or that build declares
+nothing), or when the real-time factor is over 1.0. One log line at start says what it declares and which rows fall
+short.
+
+The image carries each profile's record in `extractor/loom_extractor/stt/qualification/`, committed only from an
+approved run and never edited by hand; while none is committed, the transcriber declares no format.
+`LOOM_EXTRACTOR_STT_QUALIFICATION_FILE` names an operator's record to read instead, and one that cannot be read or is
+not a valid record stops the start (exit 78): a field missing, extra, of the wrong type or out of its range, a row whose
+interval does not hold its value, and a matched share missing from the word-time row or present on another row each
+make it invalid. Each pod declares what its own record qualifies, so during a rolling
+upgrade pods of two builds may declare different sets.
+
 ## Retrieval floors
 
 These floors gate `knowledge.search` over extracted documents, not what the reference extractor declares.
@@ -742,12 +895,13 @@ leg over its section heading.
 
 ## Structural chunks
 
-`chunk_artifact` cuts chunks from blocks instead of fixed windows over flattened text:
+`chunk_artifact` cuts chunks from blocks instead of fixed windows over flattened text, in the window of the document's
+content class counted in the serving embedder's tokens with the chunk's context ([chunking](chunking.md)):
 
 - consecutive blocks under one parent (a heading's section, a TOML table with its keys) pack into one chunk up to the
-  chunk size;
+  window;
 - a SQL statement is a chunk of its own, so a hit cites one statement;
-- a block longer than the chunk size is windowed, and each window keeps its section and, for a block with char
+- a block longer than the window is windowed, and each window keeps its section and, for a block with char
   offsets, its own line and char span (an HTML window, or a valid TOML file's, cites its block's lines);
 - heading text is not repeated in chunk text: the section path travels beside it; a heading with no text and no
   subsection under it is a chunk of its own.
@@ -976,6 +1130,8 @@ runs alone (`LOOM_EXTRACTOR_CONCURRENCY` 1, the default) ([deployment](../operat
 - An artifact is addressed by the SHA-256 of its bytes and never edited; a parser change bumps that parser's
   `PARSER_VERSION`, so its output is a new artifact.
 - Extraction never executes what it parses.
+- A transcriber declares a format or a capability only when its qualification record, measured on held-out recordings
+  by the build it runs, passes that row's floors; without one it declares nothing.
 - The server parses no original: every format goes to an extractor service, and nothing it returns is used before
   `parse_artifact` accepts it. The one container the server opens is a chat workspace export, under the bounds in
   [the service boundary](#the-service-boundary).
@@ -987,13 +1143,16 @@ runs alone (`LOOM_EXTRACTOR_CONCURRENCY` 1, the default) ([deployment](../operat
 | The artifact               | `server/knowledge/domain/extract/artifact.py` (`Artifact`, `Block`, `Locator`, `Coverage`)      |
 | Checks on a response       | `server/knowledge/domain/extract/validate.py` (`parse_artifact`)                                |
 | Format routing             | `server/core/document_formats.py` (`format_of`)                                                 |
-| Calls to extractors        | `server/knowledge/app/extractors.py` (`extract`, `available_formats`)                           |
+| Calls to extractors        | `server/knowledge/app/extractors.py` (`extract`, `available_formats`, `media_route`)            |
+| Transcript checks          | `server/knowledge/domain/media.py` (`checked_transcript`, `request_options`)                    |
 | Structural chunks          | `server/knowledge/domain/extract/structural.py` (`chunk_artifact`)                              |
 | Dataset schemas and typing | `server/knowledge/domain/datasets.py` (`infer`, `typed_rows`)                                   |
 | Dataset publish, approval  | `server/knowledge/app/datasets.py`, rows in `server/knowledge/store/datasets.py`                |
 | Dataset queries            | `server/knowledge/app/query.py`, the plan in `domain/query.py`, SQL in `store/dataset_query.py` |
 | The reference service      | `extractor/loom_extractor/service.py`, one extraction per `child.py` process                    |
 | Format detection, decoding | `extractor/loom_extractor/source.py` (`detect_format`, `decode`, `extract`)                     |
+| The transcriber            | `extractor/loom_extractor/stt/` (`app.py`, `pipeline.py`, `decode.py`, `model.py`)              |
+| Transcriber qualification  | `extractor/loom_extractor/stt/qualify.py` (`declared`), the record by `bench/transcriber.py`    |
 | SQL                        | `extractor/loom_extractor/sql.py` (`extract_sql`, `detect_dialect`)                             |
 | TOML                       | `extractor/loom_extractor/tomlfile.py`                                                          |
 | Markdown, plain text, HTML | `extractor/loom_extractor/text.py`, heading rules in `markdown.py`                              |

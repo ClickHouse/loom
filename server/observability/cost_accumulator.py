@@ -3,7 +3,8 @@
 A contextvar-bound dataclass that lets embedders / LLM clients report
 tokens + dollars during one HTTP op without threading state through every
 call. The transport binds a fresh accumulator at op-start and drains the
-totals into the emitted AgentEvent's `upstream_cost_usd` + token fields.
+totals into the emitted AgentEvent's `upstream_cost_usd` + token fields, and
+each model's share into its `cost_by_model`.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from typing import Final, Literal
 
 log = logging.getLogger(__name__)
 
@@ -266,6 +268,35 @@ def cache_read_price_per_1k(model: str, *, input_tokens: int = 0) -> float:
     return in_price * mult
 
 
+@dataclass(frozen=True, slots=True)
+class TokenRates:
+    """USD per 1k tokens of each share of one request, at the long-context tier its whole
+    input reaches."""
+
+    fresh: float
+    cache_read: float
+    cache_write_5m: float
+    cache_write_1h: float
+    output: float
+
+
+def token_rates_per_1k(model: str, *, input_tokens: int) -> TokenRates:
+    """The rate of each share of one request on `model`. `input_tokens` is the request's
+    whole input, cached tokens included: it picks the tier. A caller that prices a part
+    of a request (one region of its prompt) reads the rates here, so the parts sum to
+    what `turn_cost_usd` books for the whole request. Zeros for a model the table lacks,
+    and unlike `turn_cost_usd` nothing logs it: check `is_priced_for` first."""
+    model = _price_key(model)
+    in_price, out_price = _llm_rates(model, max(0, input_tokens))
+    return TokenRates(
+        fresh=in_price,
+        cache_read=cache_read_price_per_1k(model, input_tokens=input_tokens),
+        cache_write_5m=in_price * CACHE_WRITE_5M_MULT,
+        cache_write_1h=in_price * CACHE_WRITE_1H_MULT,
+        output=out_price,
+    )
+
+
 def turn_cost_usd(
     model: str,
     *,
@@ -282,23 +313,23 @@ def turn_cost_usd(
     unlisted model — callers check `is_priced` and record that separately."""
     model = _price_key(model)
     _note_unpriced(model)
-    total_input = sum(
+    fresh, read, write_5m, write_1h, output = (
         max(0, value)
         for value in (
             input_tokens,
             cache_read_tokens,
             cache_creation_5m_tokens,
             cache_creation_1h_tokens,
+            output_tokens,
         )
     )
-    in_price, out_price = _llm_rates(model, total_input)
-    read_price = cache_read_price_per_1k(model, input_tokens=total_input)
+    rates = token_rates_per_1k(model, input_tokens=fresh + read + write_5m + write_1h)
     return (
-        max(0, input_tokens) / 1000.0 * in_price
-        + max(0, cache_read_tokens) / 1000.0 * read_price
-        + max(0, cache_creation_5m_tokens) / 1000.0 * in_price * CACHE_WRITE_5M_MULT
-        + max(0, cache_creation_1h_tokens) / 1000.0 * in_price * CACHE_WRITE_1H_MULT
-        + max(0, output_tokens) / 1000.0 * out_price
+        fresh / 1000.0 * rates.fresh
+        + read / 1000.0 * rates.cache_read
+        + write_5m / 1000.0 * rates.cache_write_5m
+        + write_1h / 1000.0 * rates.cache_write_1h
+        + output / 1000.0 * rates.output
     )
 
 
@@ -313,6 +344,30 @@ def is_priced(model: str) -> bool:
     return model in PRICE_PER_1K_TOKENS
 
 
+# not a setting: the bound of the `cost_by_model` array a stored ledger row keeps
+MAX_MODEL_ENTRIES: Final = 8
+# The entry the models past MAX_MODEL_ENTRIES fold into.
+OTHER_MODEL: Final = "(other)"
+
+
+@dataclass(frozen=True, slots=True)
+class ModelCost:
+    """One model's share of an op's spend: an entry of the ledger's `cost_by_model`."""
+
+    model: str
+    kind: Literal["llm", "embedding"]
+    calls: int
+    # Uncached prompt tokens of an LLM, or the tokens an embedder embedded. With the two
+    # cache counters it is the whole prompt, each token counted once.
+    input: int
+    cache_read: int
+    cache_write: int
+    output: int
+    cost_usd: float
+    # Calls of this model with no price for the call's kind (`is_priced_for`).
+    unpriced: int
+
+
 @dataclass
 class _Accumulator:
     embed_tokens: int = 0
@@ -325,11 +380,18 @@ class _Accumulator:
     # the provider's cache and tokens written to it. Both are subsets of `llm_input_tokens`.
     llm_cache_read_tokens: int = 0
     llm_cache_write_tokens: int = 0
-    # Per-LLM-model (calls, input, output, cost, cache_read, cache_write) in
-    # first-call order, so the event row can name the model that carried the
-    # op (agent_events.model) and a cascade's escalation shows as two models
-    # in one op.
+    # Model calls the price table has no entry for under the call's protocol (`is_priced_for`).
+    # `cost_usd` holds $0 for such a call, or the other protocol's rate for a model the
+    # table prices only for that one.
+    unpriced_calls: int = 0
+    # Per-LLM-model [calls, input, output, cost, cache_read, cache_write, unpriced] in
+    # first-call order, so the event row can name the model that carried the op
+    # (agent_events.model) and a cascade's escalation shows as two models in one op.
+    # `input` counts the whole prompt, cache included.
     by_model: dict[str, list[float]] = field(default_factory=dict)
+    # Per-embedding-model [calls, tokens, cost, unpriced] in first-call order. Kept apart
+    # from `by_model`, whose readers take every key for an LLM.
+    embed_by_model: dict[str, list[float]] = field(default_factory=dict)
 
     def dominant_model(self) -> str:
         """The LLM model with the largest cost share; ties (and all-$0 fake
@@ -345,6 +407,58 @@ class _Accumulator:
                 best, best_key = model, key
         return best
 
+    def breakdown(self, limit: int = MAX_MODEL_ENTRIES) -> list[ModelCost]:
+        """One entry per model the op called, costliest first, then most calls, then LLM
+        models before embedders, each in first-call order: a first entry of kind `llm` is
+        `dominant_model()`. Past `limit`, the tail folds into one last `OTHER_MODEL` entry
+        of kind `llm` that sums every field of the folded entries."""
+        entries = [
+            ModelCost(
+                model=model,
+                kind="llm",
+                calls=int(calls),
+                input=max(0, int(total_in - read - write)),
+                cache_read=int(read),
+                cache_write=int(write),
+                output=int(output),
+                cost_usd=cost,
+                unpriced=int(unpriced),
+            )
+            for model, (calls, total_in, output, cost, read, write, unpriced) in (
+                self.by_model.items()
+            )
+        ]
+        entries += [
+            ModelCost(
+                model=model,
+                kind="embedding",
+                calls=int(calls),
+                input=int(tokens),
+                cache_read=0,
+                cache_write=0,
+                output=0,
+                cost_usd=cost,
+                unpriced=int(unpriced),
+            )
+            for model, (calls, tokens, cost, unpriced) in self.embed_by_model.items()
+        ]
+        entries.sort(key=lambda e: (-e.cost_usd, -e.calls))
+        if len(entries) <= limit:
+            return entries
+        kept, folded = entries[: limit - 1], entries[limit - 1 :]
+        other = ModelCost(
+            model=OTHER_MODEL,
+            kind="llm",
+            calls=sum(e.calls for e in folded),
+            input=sum(e.input for e in folded),
+            cache_read=sum(e.cache_read for e in folded),
+            cache_write=sum(e.cache_write for e in folded),
+            output=sum(e.output for e in folded),
+            cost_usd=sum(e.cost_usd for e in folded),
+            unpriced=sum(e.unpriced for e in folded),
+        )
+        return [*kept, other]
+
     def drain(self) -> _Accumulator:
         """Return a snapshot and zero this accumulator in place, for a caller
         that emits an event mid-context and must not be double-counted by a
@@ -359,28 +473,45 @@ class _Accumulator:
             llm_calls=self.llm_calls,
             llm_cache_read_tokens=self.llm_cache_read_tokens,
             llm_cache_write_tokens=self.llm_cache_write_tokens,
+            unpriced_calls=self.unpriced_calls,
             by_model={k: list(v) for k, v in self.by_model.items()},
+            embed_by_model={k: list(v) for k, v in self.embed_by_model.items()},
         )
         self.embed_tokens = self.llm_input_tokens = self.llm_output_tokens = 0
         self.cost_usd, self.llm_calls = 0.0, 0
         self.cost_estimated = False
         self.llm_cache_read_tokens = self.llm_cache_write_tokens = 0
+        self.unpriced_calls = 0
         self.by_model = {}
+        self.embed_by_model = {}
         return snap
 
     def add_embed(self, model: str, tokens: int) -> None:
         if tokens <= 0:
             return
+        cost = embed_cost_usd(model, tokens)
+        unpriced = not is_priced_for(model, embedding=True)
         self.embed_tokens += tokens
-        self.cost_usd += embed_cost_usd(model, tokens)
+        self.cost_usd += cost
+        self.unpriced_calls += unpriced
+        tally = self.embed_by_model.setdefault(model or "", [0, 0, 0.0, 0])
+        tally[0] += 1
+        tally[1] += tokens
+        tally[2] += cost
+        tally[3] += unpriced
 
     def add_charge(self, model: str, cost_usd: float) -> None:
-        """One call of `model` at a set price, with no tokens (`report_charge`)."""
+        """One call of `model` at a set price, with no tokens (`report_charge`). On a model
+        the table lacks it counts as unpriced even with a dollar figure: that figure is the
+        caller's reserve, not a price, and `cost_estimated` marks it."""
+        unpriced = not is_priced_for(model, embedding=False)
         self.cost_usd += cost_usd
         self.llm_calls += 1
-        tally = self.by_model.setdefault(model or "", [0, 0, 0, 0.0, 0, 0])
+        self.unpriced_calls += unpriced
+        tally = self.by_model.setdefault(model or "", [0, 0, 0, 0.0, 0, 0, 0])
         tally[0] += 1
         tally[3] += cost_usd
+        tally[6] += unpriced
 
     def add_llm(
         self,
@@ -418,15 +549,18 @@ class _Accumulator:
             cache_creation_5m_tokens=cache_write_5m,
             cache_creation_1h_tokens=cache_write_1h,
         )
+        unpriced = not is_priced_for(model, embedding=False)
         self.cost_usd += cost
         self.llm_calls += 1
-        tally = self.by_model.setdefault(model or "", [0, 0, 0, 0.0, 0, 0])
+        self.unpriced_calls += unpriced
+        tally = self.by_model.setdefault(model or "", [0, 0, 0, 0.0, 0, 0, 0])
         tally[0] += 1
         tally[1] += total_in
         tally[2] += max(0, output_tokens)
         tally[3] += cost
         tally[4] += cache_read
         tally[5] += cache_write_5m + cache_write_1h
+        tally[6] += unpriced
 
 
 _current: contextvars.ContextVar[_Accumulator | None] = contextvars.ContextVar(

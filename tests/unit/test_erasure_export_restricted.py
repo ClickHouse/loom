@@ -24,6 +24,8 @@ from server.operations.base import Role
 from tests.unit.clickhouse_local import CLICKHOUSE, FieldBoundCH, ddl, run
 
 ORG, PRIV, STD = "clickhouse", "tracker-ops-restricted", "support-bot"
+# The handler's memory read, which the `exports` fixture replaces.
+_EXPORT_MEMORY = h._export_memory
 
 
 @pytest.fixture
@@ -144,6 +146,123 @@ async def test_a_subject_export_leaves_out_a_repository_an_org_admins_reach_does
     set_current_auth(_admin("*", role=Role.ORG_ADMIN))
     out = await h.handle_erasure_export(export)
     assert [r["namespace"] for r in out.memory.rows] == [STD, "code-closed"]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_a_list_export_shows_no_row_of_a_namespace_hidden_from_the_caller(
+    exports, monkeypatch
+) -> None:
+    """Run on clickhouse-local, through the handler's own memory read: a namespace list is
+    read as a user export is, so a restricted name the org admin holds no grant on and a
+    collection it cannot read export no row, and a hidden set that could not be read
+    refuses with a retryable 403 before any read."""
+    import json
+    from unittest.mock import AsyncMock
+
+    from server.auth import sharing
+    from server.core import pg
+
+    named = [STD, PRIV, "col-team", "col-other"]
+    reads: list[str] = []
+
+    class _Local:
+        async def query_all(self, sql, params=None, **_k):
+            reads.append(sql)
+            values = ", ".join(
+                f"('{ORG}', '{ns}', 'a', 'u1', '-', 'k', '\"v\"', 1)" for ns in named
+            )
+            insert = (
+                "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id,"
+                f" memory_key, value, version) VALUES {values}"
+            )
+            return run([ddl("memory"), insert], sql, params)
+
+    monkeypatch.setattr(h, "_export_memory", _EXPORT_MEMORY)
+    monkeypatch.setattr(store_exports, "_default_client", lambda: _Local())
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(sharing, "readable", AsyncMock(return_value=["col-team"]))
+    set_current_auth(_admin("*", role=Role.ORG_ADMIN))
+    export = ErasureExportInput(
+        org=ORG, scope_type="namespace_list", scope_value=json.dumps(named), requester="ops@x"
+    )
+    out = await h.handle_erasure_export(export)
+    assert sorted(r["namespace"] for r in out.memory.rows) == sorted([STD, "col-team"])
+    assert out.counts["memory"] == 2 and len(reads) == 1
+
+    async def _unread(org):
+        return ["*"]
+
+    monkeypatch.setattr(h.auth_context, "org_wide_read_hidden", _unread)
+    with pytest.raises(AuthInsufficientError) as refused:
+        await h.handle_erasure_export(export)
+    assert refused.value.to_detail()["retryable"] is True
+    assert len(reads) == 1
+
+
+@pytest.mark.asyncio
+async def test_an_export_names_a_copys_source_only_to_a_reader_of_it(exports, monkeypatch) -> None:
+    """An admin of the destination who does not read `vault` exports the ledger and audit
+    rows of copies made from it. Fails when either section names `vault`, in a copy's
+    arguments, a run's answer or an audit subject, or blanks a source the caller reads."""
+    import json
+
+    def ledger(op, **args):
+        return {"operation": op, "namespace": STD, "args": args}
+
+    copied = ledger("memory.copy_to", from_namespace="vault", memory_key="k")
+    ran = ledger("memory.copy_rule.run", out_from_namespace="vault", rule_id="r")
+    own = ledger("memory.copy_to", from_namespace=STD, memory_key="k")
+
+    async def _events(org, scope_type, scope_value, *, limit, shown):
+        return [copied, ran, own], 3, False
+
+    subject = {"from_namespace": "vault", "to_namespace": STD, "memory_key": "k"}
+
+    async def _audit(org, scope_type, scope_value, *, limit, shown):
+        rows = [{"event_type": "memory.copy_to", "subject": json.dumps(subject)}]
+        return rows, 1, False
+
+    monkeypatch.setattr(h, "_export_agent_events", _events)
+    monkeypatch.setattr(h, "_export_audit_log", _audit)
+    set_current_auth(_admin(STD))
+    out = await h.handle_erasure_export(
+        ErasureExportInput(org=ORG, scope_type="namespace", scope_value=STD, requester="ops@x")
+    )
+    assert [r["args"] for r in out.agent_events.rows] == [
+        {"from_namespace": "", "memory_key": "k"},
+        {"out_from_namespace": "", "rule_id": "r"},
+        {"from_namespace": STD, "memory_key": "k"},
+    ]
+    [audited] = out.audit_log.rows
+    assert json.loads(str(audited["subject"])) == {**subject, "from_namespace": ""}
+    assert "vault" not in out.model_dump_json()
+
+
+@pytest.mark.asyncio
+async def test_an_export_names_a_forks_original_only_to_a_reader_of_it(
+    exports, monkeypatch
+) -> None:
+    """A fork's ledger row is filed under the fork's namespace and keeps the original's in
+    `from_namespace`. Fails when an admin of the fork's namespace who does not read
+    `vault` exports that name, or when the name of an original it reads is withheld."""
+
+    def forked(original):
+        args = {"from_namespace": original, "name": "deploy"}
+        return {"operation": "skill.fork", "namespace": STD, "args": args}
+
+    async def _events(org, scope_type, scope_value, *, limit, shown):
+        return [forked("vault"), forked("handbook")], 2, False
+
+    monkeypatch.setattr(h, "_export_agent_events", _events)
+    set_current_auth(_admin(STD, "handbook"))
+    out = await h.handle_erasure_export(
+        ErasureExportInput(org=ORG, scope_type="namespace", scope_value=STD, requester="ops@x")
+    )
+    assert [r["args"] for r in out.agent_events.rows] == [
+        {"from_namespace": "", "name": "deploy"},
+        {"from_namespace": "handbook", "name": "deploy"},
+    ]
 
 
 @pytest.mark.asyncio
@@ -830,6 +949,61 @@ def test_under_postgres_the_memory_section_reads_the_authoritys_heads(monkeypatc
     assert "row->>'tombstoned_at' IS NULL" in sql
     assert "namespace !~ '^(acl|crs)-[0-9a-f]{24}$'" in sql  # no mirror or code store is exported
     assert args == (ORG, "u", 2, [PRIV], "col-", ["col-a"])
+
+
+def test_under_postgres_a_list_exports_the_conversations_and_thread_heads_of_each_name(
+    monkeypatch,
+) -> None:
+    """Under the Postgres authority a namespace list bounds the turns' tombstone and saved
+    state joins by its names, as a namespace bounds them, and the thread heads bind the
+    names as one array, less a name Postgres cannot store."""
+    import json
+
+    from server.core import pg
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    scope = json.dumps([STD, PRIV, "bad\x00"])
+    sent: list[tuple[str, dict]] = []
+
+    class _Recording:
+        async def query_all(self, sql, params=None, **_k):
+            sent.append((sql, dict(params or {})))
+            return []
+
+    asyncio.run(
+        store_exports.export_conversations(
+            ORG,
+            "namespace_list",
+            scope,
+            include_tombstoned=False,
+            limit=10,
+            max_bytes=1000,
+            as_of=_AS_OF,
+            ch=_Recording(),
+        )
+    )
+    [(sql, params)] = sent
+    bound = "org = {org:String} AND namespace IN {scope_names:Array(String)}"
+    assert f"FROM loom.conversation_states WHERE {bound}" in " ".join(sql.split())
+    # the tombstone join, the saved state join and the turns
+    assert sql.count("namespace IN {scope_names:Array(String)}") == 3
+    assert params["scope_names"] == [STD, PRIV, "bad\x00"]
+
+    fetched: list[tuple[str, tuple[object, ...]]] = []
+
+    async def _fetch(sql, *args):
+        fetched.append((sql, args))
+        return []
+
+    monkeypatch.setattr(pg, "fetch", _fetch)
+    asyncio.run(
+        store_exports.export_conversation_thread_heads(
+            ORG, "namespace_list", scope, include_tombstoned=False, limit=10
+        )
+    )
+    [(sql, args)] = fetched
+    assert "FROM loom.conversation_threads" in sql and "namespace = ANY($2::text[])" in sql
+    assert args[:3] == (ORG, [STD, PRIV], 10)
 
 
 def test_under_postgres_a_scope_postgres_cannot_store_exports_no_memory(monkeypatch) -> None:

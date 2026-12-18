@@ -27,6 +27,7 @@ test runner.
 | Code index               | Does the code index find definitions, callers and conceptual answers, and abstain on the rest?           | `code_intel_qa.py`, `code_plane_ablation.py`, `code_shunt_tokens.py`, `code_ask_cache_threshold/`                                    |
 | Code-linked staleness    | After the code a note describes changes, does recall still show the note?                                | `stale_recall_loom.py`                                                                                                               |
 | Document parsing         | Does the extractor read a document's text, headings, tables and pages, and lose nothing?                 | `docparse/` (offline)                                                                                                                |
+| Speech to text           | Does the transcriber meet its word, speaker and word-time floors on held-out recordings in real time?    | `transcriber.py` (offline)                                                                                                           |
 | Tracker                  | Does `tracker.similar` find the older duplicate an issue was closed against?                             | `tracker_similar_bench.py`                                                                                                           |
 | Latency and index health | Where does search time go; would a vector index return what brute force does?                            | `search_latency.py`, `vector_tenant_recall.py`, `ann_final_staleness.py`, `vector_index_vs_exact.py`, `scripts/ops/benchmark.py`     |
 | Write load               | What latency and how many ClickHouse parts does a sustained write rate cost?                             | `write_rate.py`                                                                                                                      |
@@ -51,6 +52,11 @@ of two sizes and holds each `knowledge.search` leg to a bar fixed before any run
 A time bar of the `fifth` size is one fifth of the full bar plus 150 ms, and a bar on
 rows or bytes follows the size's own counts. The `hit-read` leg's 15 ms holds at both
 sizes: reading the hits' documents does not grow with the corpus.
+
+Its `permissioned` leg measures permission-filtered search on a mirror at four reader
+shares on two access models, measures each remedy for it, and picks one remedy per reader
+class by a fixed rule ([permission-filtered search](./results.md#permission-filtered-search)).
+It needs a server with auth on, and real vectors from a listed corpus to be evidence.
 
 [`bench/memoryarena/`](../../bench/memoryarena/README.md) (an agent gym that scores later
 sessions of dependent tasks) and [`bench/memorydata/`](../../bench/memorydata/README.md)

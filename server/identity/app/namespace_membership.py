@@ -30,6 +30,7 @@ from server.identity.api.models import (
     NamespaceListMineOutput,
     NamespaceMarkSeenInput,
     NamespaceMarkSeenOutput,
+    _CompletableEntry,
     _MineEntry,
 )
 from server.identity.app import namespace as _registry
@@ -424,6 +425,14 @@ async def _list_namespace_admins(ch: Any, org: str, namespace: str) -> list[str]
     """Return the subjects who can approve a pending grant on this
     (org, namespace). Used to tell the requester who they're waiting
     on. Excludes pending rows — only active admins can approve."""
+    if pg.enabled():
+        rows = await pg.fetch_rows(
+            "SELECT subject FROM loom.namespace_grants"
+            f" WHERE org = $1 AND namespace = $2 AND role = 'admin' AND {LIVE_GRANT}",
+            org,
+            namespace,
+        )
+        return [r["subject"] for r in rows]
     rows = await ch.query_all(
         """
         SELECT subject FROM loom.namespace_grants FINAL
@@ -680,10 +689,10 @@ async def _cancel_request(
     )
 
 
-_MEMBERSHIP_SQL = """
+_GRANT_ROWS = """
         SELECT
             g.namespace AS namespace,
-            g.role AS role,
+            toString(g.role) AS role,
             ifNull(toString(g.status), 'active') AS status,
             g.pending_role AS pending_role,
             g.pending_since AS pending_since,
@@ -692,9 +701,13 @@ _MEMBERSHIP_SQL = """
             ifNull(n.kind, '') AS kind,
             ifNull(n.title, '') AS title,
             ifNull(n.description, '') AS description,
+            ifNull(n.owner_email, '') AS owner_email,
+            n.tags AS tags,
+            toString(ifNull(n.classification, 'standard')) AS classification,
             if(g.granted_by != g.subject AND
                (v.last_seen_at IS NULL OR v.last_seen_at < g.granted_at),
-               1, 0) AS is_new
+               1, 0) AS is_new,
+            0 AS owned
         FROM (SELECT * FROM loom.namespace_grants FINAL) AS g
         LEFT JOIN (SELECT * FROM loom.namespaces FINAL) AS n
             ON n.org = g.org AND n.namespace = g.namespace
@@ -710,12 +723,102 @@ _MEMBERSHIP_SQL = """
         WHERE g.org = {org:String} AND lower(g.subject) IN {subs:Array(String)}
           AND g.revoked_at IS NULL
           AND ifNull(n.active, true) = true
+"""
+
+# A grant on a namespace with no directory row (a repository listed only in
+# LOOM_CODE_REPOS_JSON) is a member's too: with the default, the join's empty side reads
+# `active = false` and the row would be dropped.
+_MEMBERSHIP_SQL = f"""{_GRANT_ROWS}
         ORDER BY g.granted_at DESC
-        -- A grant on a namespace with no directory row (a repository listed only in
-        -- LOOM_CODE_REPOS_JSON) is a member's too: with the default, the join's empty
-        -- side reads `active = false` and the row would be dropped.
         SETTINGS join_use_nulls = 1
 """
+
+# The most auto-registered rows of one owner a list reads.
+# ponytail: a fixed cap; page the owned rows if one person ever owns more.
+_OWNED_CAP = 500  # not a setting: past it the owned rows need paging, not a larger cap
+
+# With the caller's own auto-registered rows (`owned`): a first write names its owner and
+# grants nothing, so a person who signs in after it holds no grant there. The owner is
+# matched as spelled, as `namespace.owner_completes` matches it.
+_MEMBERSHIP_OWNED_SQL = f"""
+        SELECT * FROM ({_GRANT_ROWS}
+        UNION ALL
+        SELECT
+            namespace, '' AS role, 'active' AS status, NULL AS pending_role,
+            NULL AS pending_since, NULL AS joined_at, toString(visibility) AS visibility,
+            kind, title, description, owner_email, tags,
+            toString(classification) AS classification, 0 AS is_new, 1 AS owned
+        FROM loom.namespaces FINAL
+        WHERE org = {{org:String}} AND owner_email = {{owner:String}}
+          AND has(tags, {{marker:String}}) AND active
+        LIMIT {_OWNED_CAP}
+        )
+        ORDER BY owned, joined_at DESC
+        SETTINGS join_use_nulls = 1
+"""
+
+
+# `_MEMBERSHIP_SQL`'s grants and directory rows on the Postgres heads; the visits that clear
+# `is_new` stay in ClickHouse and are matched in `_pg_membership_rows`.
+_PG_GRANT_ROWS = """
+    SELECT g.namespace, g.role, g.status, g.pending_role, g.pending_since,
+           g.granted_at AS joined_at, g.granted_by, g.subject,
+           coalesce(n.visibility, 'private') AS visibility, coalesce(n.kind, '') AS kind,
+           coalesce(n.title, '') AS title, coalesce(n.description, '') AS description,
+           coalesce(n.owner_email, '') AS owner_email, coalesce(n.tags, '{}') AS tags,
+           coalesce(n.classification, 'standard') AS classification, 0 AS owned
+    FROM loom.namespace_grants AS g
+    LEFT JOIN loom.namespaces AS n ON n.org = g.org AND n.namespace = g.namespace
+    WHERE g.org = $1 AND lower(g.subject) = ANY($2) AND g.revoked_at IS NULL
+      AND coalesce(n.active, true)
+"""
+_PG_MEMBERSHIP_SQL = f"{_PG_GRANT_ROWS} ORDER BY g.granted_at DESC"
+# `_MEMBERSHIP_OWNED_SQL` on the heads.
+_PG_MEMBERSHIP_OWNED_SQL = f"""
+    {_PG_GRANT_ROWS}
+    UNION ALL
+    (SELECT namespace, '' AS role, 'active' AS status, NULL AS pending_role,
+            NULL AS pending_since, NULL AS joined_at, NULL AS granted_by, NULL AS subject,
+            visibility, kind, title, description, owner_email, tags, classification,
+            1 AS owned
+     FROM loom.namespaces
+     WHERE org = $1 AND owner_email = $3 AND $4 = ANY(tags) AND active
+     LIMIT {_OWNED_CAP})
+    ORDER BY owned, joined_at DESC
+"""
+
+
+async def _pg_membership_rows(
+    ch: Any, org: str, subjects: list[str], *, owner: str = ""
+) -> list[dict[str, Any]]:
+    """`_membership_rows` under Postgres: the grant rows, and with `owner` its rows, from
+    the heads, then the newest visit to each namespace under any of `subjects` from
+    ClickHouse, as its statement reads them."""
+    from server.identity.app.namespace_autoregister import AUTO_REGISTER_TAG
+
+    if owner:
+        args = (org, lowered(subjects), owner, AUTO_REGISTER_TAG)
+        rows = await pg.fetch_rows(_PG_MEMBERSHIP_OWNED_SQL, *args)
+    else:
+        rows = await pg.fetch_rows(_PG_MEMBERSHIP_SQL, org, lowered(subjects))
+    if not rows:
+        return []
+    visits = await ch.query_all(
+        """
+        SELECT namespace, max(last_seen_at) AS last_seen_at
+        FROM loom.namespace_visits FINAL
+        WHERE org = {org:String} AND subject IN {visitors:Array(String)}
+        GROUP BY namespace
+        """,
+        params={"org": org, "visitors": list(dict.fromkeys(subjects))},
+    )
+    seen = {str(v["namespace"]): v["last_seen_at"] for v in visits}
+    for r in rows:
+        granted_by, subject = r.pop("granted_by"), r.pop("subject")
+        last = seen.get(str(r["namespace"]))
+        new = not r["owned"] and granted_by != subject
+        r["is_new"] = int(new and (last is None or last < r["joined_at"]))
+    return rows
 
 
 def _kind(configured: dict[str, str], namespace: str, kind: object) -> str:
@@ -727,16 +830,24 @@ def _kind(configured: dict[str, str], namespace: str, kind: object) -> str:
     return configured.get(namespace) or collection_kind(namespace) or "memory"
 
 
-async def _membership_rows(ch: Any, org: str, subjects: list[str]) -> list[dict[str, Any]]:
+async def _membership_rows(
+    ch: Any, org: str, subjects: list[str], *, owner: str = ""
+) -> list[dict[str, Any]]:
     """Active grant rows (joined with the directory + visits) for any of
-    `subjects` — one person's aliases, or a token's creator's."""
+    `subjects` — one person's aliases, or a token's creator's. With `owner`, after them, a
+    row (`owned = 1`, no role) for each live auto-registered namespace that names that
+    owner, in the same read."""
+    if pg.enabled():
+        return await _pg_membership_rows(ch, org, subjects, owner=owner)
+    from server.identity.app.namespace_autoregister import AUTO_REGISTER_TAG
+
     subs = lowered(subjects)
+    params: dict[str, Any] = {"org": org, "subs": subs, "visitors": list(dict.fromkeys(subjects))}
+    if owner:
+        params |= {"owner": owner, "marker": AUTO_REGISTER_TAG}
     with pg_mirrors.reading(pg_mirrors.orgs([org])):
         rows: list[dict[str, Any]] = list(
-            await ch.query_all(
-                _MEMBERSHIP_SQL,
-                params={"org": org, "subs": subs, "visitors": list(dict.fromkeys(subjects))},
-            )
+            await ch.query_all(_MEMBERSHIP_OWNED_SQL if owner else _MEMBERSHIP_SQL, params=params)
         )
     return rows
 
@@ -835,7 +946,9 @@ async def handle_namespace_list_mine(
     # so this list names both — else the dashboard would refuse a namespace
     # the server serves.
     subjects = await subject_aliases(input.org, caller, ch=ch)
-    grant_rows = _one_per_namespace(await _membership_rows(ch, input.org, subjects))
+    fetched = await _membership_rows(ch, input.org, subjects, owner=caller)
+    owned_rows = [r for r in fetched if r.get("owned")]
+    grant_rows = _one_per_namespace([r for r in fetched if not r.get("owned")])
     # the configured kinds, and each grant a token inherits when `_inherited_rows` asks
     # whether its entry is restricted
     with derived_once():
@@ -881,14 +994,12 @@ async def handle_namespace_list_mine(
             # token's claim would masquerade as a memory namespace and the header
             # picker would happily default to it.
             meta = await _namespace_meta(ch, input.org, jwt_only) if jwt_only else {}
-            held = await _held_roles(auth, input.org, jwt_only)
             for ns in jwt_only:
                 m = meta.get(ns) or {}
                 out_rows.append(
                     _MineEntry(
                         namespace=ns,
                         role="jwt",
-                        token_role=held.get(ns),
                         visibility=m.get("visibility") or "private",  # type: ignore[arg-type]
                         kind=_kind(configured, ns, m.get("kind")),
                         title=m.get("title") or "",
@@ -914,17 +1025,65 @@ async def handle_namespace_list_mine(
                 )
             )
 
+        read = auth is not None and await _say_token_roles(auth, input.org, out_rows)
         # Inside the block: `taken_up` asks each inherited namespace's repository entry.
         await _say_in_sessions(ch, input.org, out_rows)
         if input.include_review_counts:
             await _say_review_counts(input.org, out_rows)
-        return NamespaceListMineOutput(rows=out_rows)
+        return NamespaceListMineOutput(
+            rows=out_rows,
+            token_roles_read=read,
+            completes_registration=await _completes_registration(input.org, caller, owned_rows),
+        )
 
 
-async def _held_roles(auth: Any, org: str, namespaces: list[str]) -> dict[str, str]:
+def asks_token_role(auth: Any, role: str, status: str) -> bool:
+    """Whether list_mine answers the token's own role on a row of `role` and `status`: a
+    `jwt` row, and every row but a pending one of a token scoped per namespace (`ns_roles`)
+    or delegated (`creator`), whose grant row names the subject's role, which can be above
+    the token's (its map's entry, its creator's grant). A None answered there is no role."""
+    return role == "jwt" or (bool(auth.has_ns_roles() or auth.creator) and status != "pending")
+
+
+async def _say_token_roles(auth: Any, org: str, rows: list[_MineEntry]) -> bool:
+    """Sets `token_role` on each row `asks_token_role` names. Every other row keeps None.
+    False when the gate could not answer, and every row keeps None."""
+    asked = [r for r in rows if asks_token_role(auth, r.role, r.status)]
+    held = await _held_roles(auth, org, [r.namespace for r in asked])
+    for r in asked:
+        r.token_role = (held or {}).get(r.namespace)
+    return held is not None
+
+
+async def _completes_registration(
+    org: str, caller: str, owned: list[dict[str, Any]]
+) -> list[_CompletableEntry]:
+    """The namespaces of `owned` (the caller's auto-registered rows, read with its grants)
+    whose registration it may complete without admin, by `namespace.register`'s own rule
+    (`namespace.owners_complete`), whether or not it holds a role there. A failed read
+    answers none, noted: the list answers without."""
+    rows = {str(r["namespace"]): r for r in owned}
+    try:
+        completes = await _registry.owners_complete(org, rows, caller)
+    except Exception as e:  # noqa: BLE001 — the list answers without the setups
+        degradations.partial("namespace.list_mine", "owners_unread", e)
+        return []
+    return [
+        _CompletableEntry(
+            namespace=ns,
+            kind=str(rows[ns].get("kind") or "memory"),
+            visibility=rows[ns].get("visibility") or "private",
+            title=str(rows[ns].get("title") or ""),
+            description=str(rows[ns].get("description") or ""),
+        )
+        for ns in sorted(completes)
+    ]
+
+
+async def _held_roles(auth: Any, org: str, namespaces: list[str]) -> dict[str, str] | None:
     """For each of `namespaces` the gate admits the token at, the highest of admin, writer
     and viewer it admits; a namespace it admits at none (a restricted one, a collection no
-    grant reaches) is left out. {} when the gate could not answer, noted: the list answers
+    grant reaches) is left out. None when the gate could not answer, noted: the list answers
     without."""
     from server.auth.authz import CachedGate
     from server.auth.directory import repositories_read_once
@@ -944,7 +1103,7 @@ async def _held_roles(auth: Any, org: str, namespaces: list[str]) -> dict[str, s
             "namespace.list_mine: token roles unread (%s); none served", e
         )
         degradations.partial("namespace.list_mine", "token_roles_unread", e)
-        return {}
+        return None
     return held
 
 

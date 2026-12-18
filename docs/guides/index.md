@@ -107,3 +107,6 @@ ClickHouse Loom's own pages. For a team sharing one codebase, the pick is ClickH
   repository to measure handoffs, required checks, rework, and cost.
 - [Evaluate shared agent memory and code intelligence](../getting-started/evaluate.md).
   Check recall, namespace isolation, and code lookup against your workload.
+- [Measure what an agent's reads cost](measure-agent-read-cost.md). Split an agent's
+  exported spans into tokens, time and cost per component, offline, before and after a
+  change to its read path.

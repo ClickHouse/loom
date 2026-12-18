@@ -195,7 +195,10 @@ async def test_a_rejection_without_a_hash_is_not_applied(bench: _Bench) -> None:
             "hash_required",
             "",
         )
-        assert out.reason == "send the content hash of the text you read for this key"
+        assert out.reason == (
+            "send this key's content_sha256 in approved_sha256, as memory.get_by_id or "
+            "memory.proposals served it for the text you read"
+        )
     assert await bench.table() == before and before[("p1", _id(1))] == ("proposed", 1)
     assert len(bench.audits) == 1 and bench.mirrored == ["sentinel"]
 
@@ -497,13 +500,13 @@ async def test_a_row_replaced_between_the_two_reads_answers_what_it_holds_now(
 @pytest.mark.parametrize(
     ("newer", "answer"),
     [
-        # Another reviewer accepted the named row, which is now the key's newest.
-        ({"status": "active"}, ("not_proposed", "active", _id(1))),
+        # Another reviewer accepted the named row: the other identity's row still waits.
+        ({"status": "active"}, ("changed", "proposed", _id(2))),
         # The named row was deleted: the other identity's row of the key still waits.
         ({"deleted": True}, ("changed", "proposed", _id(2))),
     ],
 )
-async def test_a_replaced_row_of_a_shared_key_is_answered_in_the_one_newest_row_read(
+async def test_a_replaced_row_of_a_shared_key_answers_the_row_that_still_waits(
     bench: _Bench,
     monkeypatch: pytest.MonkeyPatch,
     newer: dict[str, Any],
@@ -511,8 +514,8 @@ async def test_a_replaced_row_of_a_shared_key_is_answered_in_the_one_newest_row_
 ) -> None:
     """Two identities hold `twin` as pending proposals, and the row the hash names is
     replaced between the two reads, in a batch with a key that is decided and a key no
-    row holds. Fails when `twin` names no row, `other` is not decided and audited alone,
-    or the newest rows of `twin` and `absent` are read in two calls."""
+    row holds. Fails when `twin` does not name the row that still waits, `other` is not
+    decided and audited alone, or the served row of `twin`, which waits, is read."""
     from server.memory import store as memory_repo
 
     await bench.seed(
@@ -539,7 +542,7 @@ async def test_a_replaced_row_of_a_shared_key_is_answered_in_the_one_newest_row_
         ("other", True, "", "rejected", _id(3)),
         ("absent", False, "not_found", "", ""),
     ]
-    assert read == [["twin", "absent"]]
+    assert read == [["absent"]]
     assert [[s["memory_key"] for s in batch] for batch in bench.audits] == [["sentinel"], ["other"]]
     assert bench.mirrored == ["sentinel", "other"]
 
@@ -585,6 +588,51 @@ async def test_a_result_names_the_row_it_judged(bench: _Bench) -> None:
         ("absent", False, "", "not_found", "", "no memory holds this key"),
     ]
     assert bench.mirrored == ["decided"]
+
+
+@needs_clickhouse
+async def test_a_proposal_rewritten_before_its_whole_read_answers_changed(
+    bench: _Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The proposal at `k` is located, then another write replaces its version before the
+    whole read, while another user's live row holds `k`. Fails when the decision answers
+    from that live row (`not_proposed`) instead of `changed` for the located proposal."""
+    from server.memory import store as memory_repo
+
+    async def replaced(*_a: Any, **_k: Any) -> dict[str, Any]:
+        return {}
+
+    await bench.seed(
+        _row(1, "k", "proposed text"), _row(2, "k", "live text", status="active", user="u2")
+    )
+    monkeypatch.setattr(memory_repo, "whole_rows", replaced)
+    [out] = await bench.decide("reject", {"k": sha256_value("proposed text")})
+    assert (out.decided, out.code, out.status, out.memory_id) == (
+        False,
+        triage.CHANGED,
+        "proposed",
+        _id(1),
+    )
+
+
+@needs_clickhouse
+async def test_a_replaced_key_answers_as_the_same_decision_sent_afterwards(bench: _Bench) -> None:
+    """Two rows still wait at `twin` after the picked one was replaced, and neither is a
+    capture the deciding writer wrote. Fails when a decision limited to that writer's
+    captures answers anything but `not_writer`, or another decision names one of the two
+    rows that wait."""
+    await bench.seed(
+        _row(1, "twin", "one text", user="u1"), _row(2, "twin", "other text", user="u2")
+    )
+    for writer, code in (("human:writer", triage.NOT_WRITER), ("", triage.CHANGED)):
+        out = await p._not_pending(
+            "o", "n", ["twin"], want="proposed", ch=bench.ch, replaced=["twin"], writer=writer
+        )
+        assert (out["twin"].code, out["twin"].status, out["twin"].memory_id) == (
+            code,
+            "proposed",
+            "",
+        )
 
 
 @needs_clickhouse

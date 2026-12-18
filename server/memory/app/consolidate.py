@@ -812,7 +812,9 @@ async def _write_canonical(
     sensitivity = _summary_sensitivity(cluster, canonical_value)
     high = sensitivity == "high"
     try:  # before any key is claimed or read
-        embedding = None if high else await document_vector(embedder, canonical_value)
+        embedding = (
+            None if high else await document_vector(embedder, canonical_value, path="memory")
+        )
     except Exception as e:  # re-raised: the cluster is recorded as failed
         log.warning("consolidate: the summary's embed failed: %s", error_summary(e))
         raise _EmbedFailed() from e

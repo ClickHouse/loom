@@ -27,7 +27,7 @@ import time
 from collections.abc import Awaitable, Callable, Hashable, Iterable, Iterator
 from contextlib import contextmanager
 from enum import Enum
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 
 from server.auth import org_host, sharing
 from server.auth.directory import ClassificationUnavailable, directory
@@ -91,6 +91,13 @@ UNWIELDED_NOTE = (
 ORG_HOST_NOTE = (
     "On an org host this token's PLATFORM_ADMIN counts as ORG_ADMIN of that org at most:"
     " calls across orgs run on the deployment's own host."
+)
+
+# How a person comes to hold org_admin, for a refusal of an org's own op.
+ORG_ADMIN_HOW = (
+    "an admin of every namespace is not an org admin: make the person one in the dashboard"
+    " (Users → Make org admin) or with org.admin.add, then sign in again, or on a deployment"
+    " with no sign-in mint their token with `loom mint-token --roles org_admin`"
 )
 
 
@@ -278,6 +285,17 @@ def may_act_in_org(auth: AuthorizationClaims, org: str) -> bool:
     return auth.org == org or _spans_orgs(auth)
 
 
+def another_org_refusal(auth: AuthorizationClaims, org: str) -> str:
+    """Why `may_act_in_org` refuses `auth` in `org`, naming the org the caller may act in:
+    the token's, or on an org host the host's. Never `org`, which a plane may have filled
+    in (a code or tracker org the caller never sent), and the sentence is the same whether
+    `org` exists."""
+    host = org_host.current()
+    if host and org != host:
+        return f"token is for another org: this host serves org {quoted_name(host)}"
+    return f"token is for another org: the token's org is {quoted_name(auth.org)}"
+
+
 _ACTED_FOR_REVOKED = "the subject this request acts for is revoked or deprovisioned"
 _ACTED_FOR_NO_BOT = "an sa: subject is acted for only while it names an active bot or its agent"
 
@@ -285,7 +303,9 @@ _ACTED_FOR_NO_BOT = "an sa: subject is acted for only while it names an active b
 class ActedForRefused(PermissionError):
     """The subject a trusted caller acts for is refused (revoked, deprovisioned, or an
     `sa:` subject naming no active bot): a refusal of the subject, not of the caller's
-    access to an index, so a transport adds no index reason to it."""
+    access to an index, so a transport adds no index reason to it, only `reason`."""
+
+    reason: ClassVar[str] = "subject_refused"
 
 
 async def _check_provisioning(auth: AuthorizationClaims | None, org: str | None) -> None:
@@ -299,7 +319,7 @@ async def _check_provisioning(auth: AuthorizationClaims | None, org: str | None)
     # subject) and a subject name is not unique across orgs (an org's admin mints any
     # subject), so one held in another org by the same name admits no other token.
     if not may_act_in_org(auth, scope_org):
-        raise _refusal("token is for another org", wielding_admits(auth), auth)
+        raise _refusal(another_org_refusal(auth, scope_org), wielding_admits(auth), auth)
     try:
         refused = await scim.refuses_auth(auth, org=scope_org)
     except login.SignInUnavailable as e:
@@ -626,13 +646,7 @@ async def _check_authorized_claims(
             and required_role is Role.ORG_ADMIN
             and not org_admin_of(auth, scope_org)
         ):
-            raise _refusal(
-                f"an org admin of org {quoted_name(scope_org)} required; principal "
-                f"{quoted_name(auth.subject)} holds the role on a token of org "
-                f"{quoted_name(auth.org)}",
-                wielding_admits(auth),
-                auth,
-            )
+            raise _refusal(_not_org_admin_of(auth, scope_org), wielding_admits(auth), auth)
         return
 
     # Grants are per-namespace; with no (org, namespace) to bind one to,
@@ -640,8 +654,9 @@ async def _check_authorized_claims(
     if org is None or namespace is None:
         if not auth.has_role(required_role):
             wielded = [r.name for r in auth.wielded_roles]
+            how = f"; {ORG_ADMIN_HOW}" if required_role is Role.ORG_ADMIN else ""
             raise _refusal(
-                f"role {required_role.name} required; principal has {wielded}",
+                f"role {required_role.name} required; principal has {wielded}{how}",
                 wielding_admits(auth),
                 auth,
             )
@@ -1184,6 +1199,24 @@ def org_reach(auth: AuthorizationClaims, org: str) -> bool:
     )
 
 
+def _not_org_admin_of(auth: AuthorizationClaims, org: str) -> str:
+    """Why `auth`, which holds org_admin, administers none of `org`'s ops that name no
+    namespace (`org_admin_of`): a token of `*` administers no org, and one of another org
+    administers that org alone."""
+    if auth.org in ORG_FREE:
+        why = f"a token of org {quoted_name(auth.org)} administers no org"
+        if org in ORG_FREE:
+            return f"{why}: use a token of the org you administer"
+        return (
+            f"an org admin of org {quoted_name(org)} required; {why}: use a token of org "
+            f"{quoted_name(org)}"
+        )
+    return (
+        f"an org admin of org {quoted_name(org)} required; principal "
+        f"{quoted_name(auth.subject)} holds the role on a token of org {quoted_name(auth.org)}"
+    )
+
+
 def org_admin_of(auth: AuthorizationClaims, org: str) -> bool:
     """Whether `auth` holds an org admin's authority over the ops of `org` that name no
     namespace: a token that wields platform_admin, or a token of `org` itself that holds
@@ -1571,9 +1604,20 @@ async def read_grant_role(org: str, namespace: str, spellings: list[str]) -> Rol
     (`grant_cache`). Pending grants are excluded: an unapproved writer-request must not
     elevate."""
     from server.auth.aliases import lowered
+    from server.core import pg, pg_grants
     from server.core.ch import get_client
 
     subjects = lowered(spellings)
+    if pg.enabled():
+        found = await pg.fetch_rows(
+            "SELECT role FROM loom.namespace_grants WHERE org = $1 AND namespace = $2"
+            f" AND lower(subject) = ANY($3::text[]) AND {LIVE_GRANT}"
+            f" ORDER BY {pg_grants.RANK} DESC LIMIT 1",
+            org,
+            namespace,
+            subjects,
+        )
+        return grant_role(found[0]["role"]) if found else None
     row = await get_client().query_one(
         """
         SELECT role FROM loom.namespace_grants FINAL

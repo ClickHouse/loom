@@ -149,7 +149,7 @@ const NO_PUBLISHER: Record<string, (namespace: string) => string> = {
   sign_in_off: () =>
     "Nobody can publish this draft without a token: the server runs without sign-in, so a call without one is no person.",
   no_other_admin: (namespace) =>
-    `No other administrator of ${namespace} holds a grant, so this draft may have nobody to publish it. Grant the admin role to a second person; an administrator whose token carries the role can publish it now.`,
+    `No other administrator of ${namespace} holds a grant, so this draft may have nobody to publish it. Grant the admin role to a second person; until then, an org administrator, or a person whose token carries the admin role, can publish it if they saved no part of it or the namespace does not require independent review.`,
 };
 
 /** The sentence for a `no_publisher` code; "" for no code, and for one a later server

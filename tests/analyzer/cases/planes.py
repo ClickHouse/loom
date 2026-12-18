@@ -210,6 +210,9 @@ _FILL_INERT = frozenset(
         "_namespace_findings_history",
         # The input is the org and the namespace alone, both bound parameters.
         "sql_access",
+        # decision.outcome is the one handler driven; its success and agent are read after
+        # the live writer read, which finds no row here.
+        "decision",
     }
 )
 
@@ -762,6 +765,24 @@ async def _source_push(ch: RecordingCH, c: dict[str, Any]) -> None:
     await source_push.sealed_page(("", "", ""), ch=ch)
 
 
+async def _saved_embeddings(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A save and both unsaves of an embedding row: mutations under ClickHouse-only,
+    version rows under the Postgres authority, where a restore also writes a head's saved
+    state onto the row."""
+    from server.knowledge.store import conversations as R
+
+    table = "loom.conversation_embeddings"
+    await R.mark_message_saved(table, ORG, NS, AGENT, "t1", "m1", user_id="u1", ch=ch)
+    for remove in (False, True):
+        await R.unsave_message(
+            table, ORG, NS, AGENT, "t1", "m1", user_id="u1", remove=remove, when=_DT, ch=ch
+        )
+    if c["storage_authority"] == "postgres":
+        await R.write_saved_embeddings(
+            ORG, NS, AGENT, "t1", "m1", user_id="u1", is_saved=True, saved_at=_DT, ch=ch
+        )
+
+
 async def _save_logged_turn(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.knowledge.api.models_conversations import ConversationSaveMessageInput
     from server.knowledge.app.conversations import handle_conversation_save_message
@@ -837,6 +858,7 @@ async def _knowledge(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     """Every statement on the index table's state and every index insert made inside
     ClickHouse."""
+    from server.core.schema import preflight
     from server.core.vectors.index import state as S
     from server.knowledge.domain.vector_index import DOCUMENT_INDEX as DOCS
     from server.knowledge.store import vector_index as V
@@ -866,7 +888,7 @@ async def _vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     await S.write_method(DOCS, ORG, NS, "hnsw", actor="user:x", ch=ch)
     await V.live_chunks(ORG, NS, model="m", ch=ch)
     await S.other_graph_bytes((DOCS,), DOCS, ORG, NS, ch=ch)
-    await V.oldest_clickhouse_version(ch=ch)
+    await preflight.oldest_replica_version(ch)
 
 
 # The index build's reads find one partition, one index row and one process below the
@@ -1073,10 +1095,11 @@ async def _document_heads(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _document_check(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A document check's reads: the address hashes of a source's documents one day's
     `.removed` and `.deferred` rows name, the page of rows about one document, and the
-    team ids its Slack links resolve through (in Postgres mode the sync states' copies
-    are read from Postgres, which this drive answers with none)."""
+    team ids its Slack links resolve through (in Postgres mode the source rows' configs and
+    the sync states' copies are read from Postgres, which this drive answers with none)."""
     from server.core import pg_cursors
     from server.insights.store import audit as A
+    from server.knowledge.store import pg_sources
     from server.knowledge.store import sources as S
 
     async def _none(*_: Any, **__: Any) -> list[str]:
@@ -1085,12 +1108,12 @@ async def _document_check(ch: RecordingCH, c: dict[str, Any]) -> None:
     await A.removed_on_day(ORG, NS, "weekly-planning", _DT.date(), limit=100, ch=ch)
     scope = {"scope_where": " AND namespace = {ns:String}", "scope_params": {"ns": NS}}
     await A.list_page(ORG, **scope, document=(["0" * 64], ["doc://a"]), limit=101, ch=ch)
-    real = pg_cursors.require_done, pg_cursors.details
-    pg_cursors.require_done, pg_cursors.details = _none, _none  # type: ignore[assignment]
+    real = pg_cursors.require_done, pg_cursors.details, pg_sources.configs
+    pg_cursors.require_done, pg_cursors.details, pg_sources.configs = _none, _none, _none  # type: ignore[assignment]
     try:
         await S.slack_team_ids(ORG, NS, ch=ch)
     finally:
-        pg_cursors.require_done, pg_cursors.details = real  # type: ignore[assignment]
+        pg_cursors.require_done, pg_cursors.details, pg_sources.configs = real  # type: ignore[assignment]
 
 
 async def _allowlist_remove(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -2615,8 +2638,8 @@ async def _source_controls(ch: RecordingCH, c: dict[str, Any]) -> None:
     """Every statement of a source's retention: its controls, change and kept-item rows
     and their versions, the namespace's change counter, the namespace delete of an
     erasure, the governance pass's deployment-wide reads, the plan, count and page reads
-    over a source's documents, and the governance rows' reads and re-reads (of one
-    namespace, and of several for a legal hold page's conflicts)."""
+    over a source's documents and its chat threads, and the governance rows' reads and
+    re-reads (of one namespace, and of several for a legal hold page's conflicts)."""
     from server.knowledge.domain.source_controls import StateDelta
     from server.knowledge.store import source_controls as store
     from server.knowledge.store import source_governance as gov
@@ -2641,10 +2664,17 @@ async def _source_controls(ch: RecordingCH, c: dict[str, Any]) -> None:
     await gov.counts(ORG, NS, tag, types=types, cutoff=_DT, ch=ch)
     await gov.counts(ORG, NS, tag, types=types, cutoff=_DT, held=["kb://a"], ch=ch)
     await gov.counts(ORG, NS, tag, types=types, cutoff=_DT, whole_source_held=True, ch=ch)
+    await gov.counts(
+        ORG, NS, tag, types=types, cutoff=_DT, held=["kb://a"], threads=True, held_tags=[tag], ch=ch
+    )
     after = (_DT, "zoom://rec/1")
     await gov.retention_page(
         ORG, NS, tag, "calls", types=types, cutoff=_DT, after=after, limit=500, ch=ch
     )
+    await gov.thread_page(
+        ORG, NS, tag, cutoff=_DT, after=after, limit=50, held=["kb://a"], held_tags=[tag], ch=ch
+    )
+    await gov.plan_threads(ORG, NS, tag, first_before=_DT, last_from=_DT, ch=ch)
     await gov.read_states(ORG, NS, names, ch=ch)
     await gov.read_states_across(ORG, [(NS, "calls"), ("n2", "decks")], ch=ch)
     await gov.update_state(ORG, NS, "calls", source_id=_UUID, delta=StateDelta(), ch=ch)
@@ -3204,7 +3234,8 @@ async def _matched_search_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
     query and a literal string: the scan, the exact-key leg, the three statements of
     the ranked lexical leg and the leg ordered by date. Then a search ordered by date
     whose query holds no word, which matches on the literal alone, on a later page with
-    the read of the documents answered before."""
+    the read of the documents answered before, and the same page with the literal matched
+    as a whole identifier."""
     from dataclasses import replace
 
     from server.knowledge.app import lexical_leg
@@ -3215,6 +3246,7 @@ async def _matched_search_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
         keys_search,
         recent_page,
     )
+    from server.knowledge.domain.docset import DocSetFilter
 
     query = HybridSearchQuery(
         org=ORG,
@@ -3223,7 +3255,7 @@ async def _matched_search_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
         query_vec=SMALL_VEC,
         top_k=4,
         every_token=["refund", "window"],
-        contains="max-insert-threads",
+        docset=DocSetFilter(contains="max-insert-threads"),
         tokens=["refund", "window"],
         idfs=[1.0, 1.0],
         avgdl=10.0,
@@ -3240,12 +3272,14 @@ async def _matched_search_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
         embedding_model=MODEL,
         query_vec=[],
         top_k=15,
-        contains="ERR_QUOTA_EXCEEDED",
+        docset=DocSetFilter(contains="ERR_QUOTA_EXCEEDED"),
         recent=True,
         after=(at, NS, "policies/refunds.md", 2),
     )
     await recent_page(literal, ch=ch)
     await answered_before(literal, [(NS, "policies/returns.md")], ch=ch)
+    whole = DocSetFilter(contains="ERR_QUOTA_EXCEEDED", contains_whole=True)
+    await recent_page(replace(literal, docset=whole), ch=ch)
 
 
 async def _regression_suites(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -3803,6 +3837,12 @@ def cases() -> list[Case]:
             "server.knowledge.store.thread_turns",
             _thread_heads,
             {"by_user": (False, True)},
+        ),
+        Case(
+            "conversation_saved_embeddings",
+            "server.knowledge.store.conversations",
+            _saved_embeddings,
+            {"storage_authority": ("clickhouse", "postgres")},
         ),
         Case(
             "conversation_save_logged_turn",

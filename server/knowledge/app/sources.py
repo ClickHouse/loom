@@ -104,6 +104,7 @@ from server.knowledge.app import (
     document_state,
     legal_holds,
     source_access,
+    source_draw,
     source_probes,
     source_publication,
     source_titles,
@@ -146,7 +147,7 @@ from server.knowledge.store import source_requests as request_markers
 from server.knowledge.store import source_rules as rules_store
 from server.knowledge.store import sources as store
 from server.knowledge.store import store_check as check_store
-from server.knowledge.store.source_retirements import REMOVED
+from server.knowledge.store.source_retirements import REMOVED, Retirement
 from server.memory.app import decision_lineage
 from server.memory.app.provenance import writer_actor
 from server.observability import degradations
@@ -1331,6 +1332,41 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
         from server.knowledge.app.connected_sources import add
 
         return await add(input, name=name, kind=kind, config=config, items=items, sent=sent)
+    source_id = str(uuid.uuid4())
+    with source_draw.adding_scope(
+        input.org, input.namespace, name, kind, source_id=source_id, dry_run=input.dry_run
+    ):
+        return await _add_shared(
+            input,
+            source_id=source_id,
+            name=name,
+            kind=kind,
+            controls=controls,
+            rules=rules,
+            backfill=backfill,
+            sent=sent,
+            config=config,
+            items=items,
+        )
+
+
+async def _add_shared(
+    input: KnowledgeSourceAddInput,
+    *,
+    source_id: str,
+    name: str,
+    kind: str,
+    controls: tuple[controls_domain.Controls, str] | None,
+    rules: list[Rule],
+    backfill: int,
+    sent: list[str],
+    config: dict[str, Any],
+    items: list[dict[str, Any]],
+) -> KnowledgeSourceAddOutput:
+    """`knowledge.source.add` of a source holding its own credential, as `source_id`,
+    inside the scope its probes draw in."""
+    from server.knowledge.app import slack_sources  # it imports this module
+
     await _require_source_admin(input.org, input.namespace)
     # Before any Slack request: the notice is what the person must post first.
     await slack_sources.require_attested(
@@ -1360,7 +1396,7 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
         namespace=input.namespace,
         name=name,
         kind=kind,
-        source_id=str(uuid.uuid4()),
+        source_id=source_id,
         config=config,
         items=items,
         mine_decisions=input.mine_decisions,
@@ -1693,6 +1729,13 @@ async def handle_knowledge_source_check(
     input: KnowledgeSourceCheckInput,
 ) -> KnowledgeSourceCheckOutput:
     src = await _source_or_404(input.org, input.namespace, input.name)
+    with source_draw.live_scope(src):
+        return await _check(src, input)
+
+
+async def _check(
+    src: KnowledgeSource, input: KnowledgeSourceCheckInput
+) -> KnowledgeSourceCheckOutput:
     _require_native(src)
     if src.credential_mode == "crawl":
         from server.knowledge.app.crawl_sources import check
@@ -1772,6 +1815,13 @@ async def handle_knowledge_source_rotate(
 ) -> KnowledgeSourceRotateOutput:
     _require_self_service()
     src = await _source_or_404(input.org, input.namespace, input.name)
+    with source_draw.live_scope(src):
+        return await _rotate(src, input)
+
+
+async def _rotate(
+    src: KnowledgeSource, input: KnowledgeSourceRotateInput
+) -> KnowledgeSourceRotateOutput:
     _require_native(src)
     if src.credential_mode == "crawl":
         from server.knowledge.app.crawl_sources import rotate
@@ -1821,6 +1871,13 @@ async def handle_knowledge_source_update(
     input: KnowledgeSourceUpdateInput,
 ) -> KnowledgeSourceUpdateOutput:
     src = await _source_to_update(input)
+    with source_draw.live_scope(src):
+        return await _update(src, input)
+
+
+async def _update(
+    src: KnowledgeSource, input: KnowledgeSourceUpdateInput
+) -> KnowledgeSourceUpdateOutput:
     if input.paused is not None:
         # Before the mining check: `paused` beside any other change of a worker source,
         # mining turned on included, is refused as one (SOURCE_WORKER_OWNED).
@@ -2359,17 +2416,19 @@ async def handle_knowledge_source_remove(
         # turn running meanwhile may still write one, and the worker clears the
         # request once none is left.
         pending_delete = input.delete_documents
+        queued = None
         if assigned or src.access == domain.MIRRORED_ACCESS:
             # A mirrored source's copies, an owner's worker copies among them, always
             # go, and so do an assigned source's: every reader of the namespace reads
             # those until they are tombstoned.
-            pending_delete = await _queue_retirement(src)
+            queued = await _queue_removal(src)
+            pending_delete = queued is not None
         copies = await _removed_copies(src, queued=pending_delete) if worker else ""
         retired = domain.retired(src, pending_delete)
         from server.knowledge.app.source_push import retire
 
         await retire(src)
-        await store.insert_source(retired)
+        await _write_removed(retired, queued)
         await _drop_exclusions(src)
         unsettled = await _drop_governance(src.org, src.namespace, [src])
     # After the lease: candidates are paged, and a failure leaves them to governance.
@@ -2888,9 +2947,9 @@ async def deactivate_namespace_sources(org: str, namespace: str) -> list[str]:
 
     for src in found:
         owns_copies = src.access == domain.MIRRORED_ACCESS or domain.is_assigned(src)
-        pending = await _queue_retirement(src) if owns_copies else False
+        queued = await _queue_removal(src) if owns_copies else None
         await retire(src)
-        await store.insert_source(domain.retired(src, pending or src.pending_delete))
+        await _write_removed(domain.retired(src, queued is not None or src.pending_delete), queued)
         await _drop_exclusions(src)
     # Once for every source: the orphan rows' ids are cancelled by governance's next pass.
     await _drop_governance(org, namespace, found)
@@ -2900,11 +2959,11 @@ async def deactivate_namespace_sources(org: str, namespace: str) -> list[str]:
 async def retire_owner_inactive(src: KnowledgeSource) -> None:
     """Retire a source whose owner's authority is gone for good, as a removal does, its
     state reading `owner_inactive`. The caller holds `sources_lease` and read `src` under it."""
-    pending = await _queue_retirement(src)
+    queued = await _queue_removal(src)
     from server.knowledge.app.source_push import retire
 
     await retire(src)
-    await store.insert_source(domain.retired(src, pending or src.pending_delete))
+    await _write_removed(domain.retired(src, queued is not None or src.pending_delete), queued)
     await store.write_state(
         src.org,
         src.namespace,
@@ -2915,17 +2974,17 @@ async def retire_owner_inactive(src: KnowledgeSource) -> None:
     )
 
 
-async def _queue_retirement(src: KnowledgeSource, *, reason: str = REMOVED) -> bool:
-    """Called under the sources lease, before inactivation; never creates a mirror. The
-    entry is filed under the source's home: the namespace itself for an assigned source,
-    its mirror for any other. `reason`: why the copies go (`store.source_retirements`)."""
+async def _retirement_entry(src: KnowledgeSource, *, reason: str = REMOVED) -> Retirement | None:
+    """The entry that queues the retirement of `src`'s copies, filed under its home: the
+    namespace itself for an assigned source, its mirror for any other; None when the
+    namespace has no mirror. Never creates one. `reason`: why the copies go
+    (`store.source_retirements`)."""
     from server.knowledge.app.mirrors import live_mirror
-    from server.knowledge.store.source_retirements import Retirement, write
 
     home = src.namespace if domain.is_assigned(src) else await live_mirror(src.org, src.namespace)
     if not home:
-        return False  # inactivation fences the first mirror's creation under this lease
-    item = Retirement(
+        return None  # inactivation fences the first mirror's creation under this lease
+    return Retirement(
         src.org,
         src.namespace,
         src.name,
@@ -2935,8 +2994,43 @@ async def _queue_retirement(src: KnowledgeSource, *, reason: str = REMOVED) -> b
         reason=reason,
         queued_at=_now_iso(),
     )
+
+
+async def _queue_retirement(src: KnowledgeSource, *, reason: str = REMOVED) -> bool:
+    """Called under the sources lease, before inactivation: queue the retirement of
+    `src`'s copies (`_retirement_entry`). Whether an entry was queued."""
+    from server.knowledge.store.source_retirements import write
+
+    item = await _retirement_entry(src, reason=reason)
+    if item is None:
+        return False
     await write(item, pending=True)
     return True
+
+
+async def _queue_removal(src: KnowledgeSource) -> Retirement | None:
+    """The entry a removal of `src` queues for its copies (`_retirement_entry`), None when
+    it queues none. The caller must then write the source's inactive row with
+    `_write_removed`, never `store.insert_source`: on ClickHouse the entry is written here,
+    before that row, but under the Postgres authority nothing is written here, and
+    `_write_removed` writes the entry and the row in one transaction, so the removal and
+    its entry commit together."""
+    from server.knowledge.store.source_retirements import write
+
+    item = await _retirement_entry(src)
+    if item is not None and not pg.enabled():
+        await write(item, pending=True)
+    return item
+
+
+async def _write_removed(row: KnowledgeSource, queued: Retirement | None) -> None:
+    """The inactive row of a removed source, after `_queue_removal` gave `queued`. Under
+    the Postgres authority the entry is written here, with the row in one transaction,
+    since `_queue_removal` wrote nothing there."""
+    if queued is not None and pg.enabled():
+        await store.insert_retired(row, queued)
+    else:
+        await store.insert_source(row)
 
 
 async def _retirement_pending(src: KnowledgeSource) -> bool:

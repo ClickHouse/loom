@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import ast
 import re
 from collections import Counter
 from pathlib import Path
 
 from server.erasure.store.mutations import LIGHTWEIGHT_PURGE_TABLES
 from tests.unit.schema_ddl import ddl, tables
+from tests.unit.sql_strings import literals
 
 _MUTATION_RE = re.compile(
     r"ALTER\s+TABLE\s+loom\.(?P<table>[A-Za-z_]+)\s+"
@@ -61,10 +63,14 @@ _EXPECTED_MUTATIONS = Counter(
         # conflicts.allowlist_remove's tombstone, under the ClickHouse authority alone: under
         # the Postgres authority the remove deletes the Postgres row and sends no mutation.
         ("server/memory/store/conflicts.py", "conflict_allowlist", "UPDATE"): 1,
-        # conversation.compact's tombstone_messages.
+        # ClickHouse-only: conversation.compact's tombstone_messages. Under the Postgres
+        # authority a tombstone is a head, and a save or an unsave of an embedding row a
+        # version row (mark_message_saved and unsave_message name their table through a
+        # variable, which this inventory does not match).
         ("server/knowledge/store/conversations.py", "conversations", "UPDATE"): 1,
-        # conversation.undo_import tombstones one page of an import batch per call (<=10 threads,
-        # keys in one bound parameter) and waits, so the next page's read does not return it again.
+        # ClickHouse-only: conversation.undo_import tombstones one page of an import batch per
+        # call (<=10 threads, keys in one bound parameter) and waits, so the next page's read
+        # does not return it again.
         ("server/knowledge/store/conversation_batches.py", "conversations", "UPDATE"): 1,
         # The first boot under the Postgres authority empties the uploads table once
         # its unexpired rows are in Postgres, not waited for: no path of that authority
@@ -101,6 +107,9 @@ _EXPECTED_MUTATIONS = Counter(
         # and the drop of the keys the copy into Postgres moved.
         ("server/auth/claims.py", "oauth_signin_state", "UPDATE"): 1,
         ("server/auth/claims.py", "oauth_signin_state", "DELETE"): 3,
+        # An upstream budget, a KeeperMap key under the ClickHouse authority: a strict-mode
+        # compare-and-set on the fencing token the writer read, a Keeper write and no part.
+        ("server/core/upstream_budget.py", "upstream_budgets_km", "UPDATE"): 1,
         # Conditional Keeper key recovery, only after a kernel death proof and
         # a server-side quiescence check; not a MergeTree data mutation.
         # memory.redact scrubs the named historical version and the profile
@@ -176,6 +185,95 @@ _EXPECTED_MUTATIONS = Counter(
         ("server/auth/oauth_store.py", "oauth_state", "DROP PARTITION"): 1,
     }
 )
+
+
+# A ClickHouse lightweight update: `UPDATE <table> SET` with no ALTER. A statement is
+# Postgres's when it carries a Postgres placeholder, or when its module is a Postgres
+# store (a pg_ or _pg file, or one that imports the Postgres client `server.core.pg`)
+# and it carries no ClickHouse placeholder; every other match is ClickHouse's.
+_LIGHTWEIGHT_UPDATE_RE = re.compile(r"(?<![\w.])UPDATE\s+(?:loom\.\w+|\{[^{}]*\})\s+SET\b")
+_PG_PLACEHOLDER = re.compile(r"\$\d|\$\{")
+_CH_PLACEHOLDER = re.compile(r"\{\w+:[A-Z][\w()]*\}")
+_PG_MODULE = re.compile(
+    r"^\s*(?:from server\.core(?:\.pg\b| import [^\n]*\bpg\b)|import asyncpg)", re.M
+)
+
+# Every ClickHouse lightweight UPDATE in server/*.py, with its reason. None goes on a
+# governance or sync path: a change there writes a new version row or a tombstone.
+_EXPECTED_LIGHTWEIGHT_UPDATES = Counter(
+    {
+        # The retention restamp rewrites the retention stamp columns of rows already
+        # stored, partition by partition; no request waits on it, and it touches no
+        # content or vector.
+        ("server/erasure/store/retention_restamp.py", "lightweight_update"): 1,
+    }
+)
+_LIGHTWEIGHT_UPDATE_HELPER = "server/erasure/store/retention_restamp.py"
+_LIGHTWEIGHT_UPDATE_CALLERS = {"server/erasure/workers/retention_restamp.py"}
+
+
+def lightweight_updates(path: Path, text: str) -> Counter[tuple[str, str]]:
+    """(path, enclosing function) of each ClickHouse lightweight UPDATE string in the
+    module, docstrings left out."""
+    if "UPDATE" not in text:
+        return Counter()  # every match spells the word out
+    pg_module = (
+        path.name.startswith("pg_") or path.stem.endswith("_pg") or bool(_PG_MODULE.search(text))
+    )
+    out: Counter[tuple[str, str]] = Counter()
+    for literal in literals(ast.parse(text)):
+        sql = literal.text
+        if not _LIGHTWEIGHT_UPDATE_RE.search(sql) or _PG_PLACEHOLDER.search(sql):
+            continue
+        if pg_module and not _CH_PLACEHOLDER.search(sql):
+            continue
+        out[(path.as_posix(), literal.function)] += 1
+    return out
+
+
+def test_clickhouse_lightweight_updates_are_classified() -> None:
+    """Fails on a ClickHouse lightweight UPDATE under server/ that is not listed in
+    `_EXPECTED_LIGHTWEIGHT_UPDATES`, or on a listed one that is gone."""
+    observed: Counter[tuple[str, str]] = Counter()
+    for path in sorted(Path("server").rglob("*.py")):
+        observed += lightweight_updates(path, path.read_text())
+    assert observed == _EXPECTED_LIGHTWEIGHT_UPDATES
+
+
+def test_only_the_retention_restamp_calls_the_lightweight_update_helper() -> None:
+    callers = {
+        path.as_posix()
+        for path in Path("server").rglob("*.py")
+        if re.search(r"\blightweight_update\(", path.read_text())
+        and path.as_posix() != _LIGHTWEIGHT_UPDATE_HELPER
+    }
+    assert callers == _LIGHTWEIGHT_UPDATE_CALLERS
+
+
+def test_the_update_scan_tells_the_two_stores_apart() -> None:
+    """Fails when a ClickHouse UPDATE goes unseen or a Postgres one is counted. A
+    ClickHouse UPDATE with no placeholder in a Postgres module is read as Postgres's; a
+    module that imports another `pg_` helper than the client is no Postgres store."""
+    ch = 'await ch.execute(f"UPDATE {table} SET x = 1 WHERE org = {{org:String}}")'
+    pg_param = 'await conn.execute("UPDATE loom.t SET x = $1 WHERE org = $2", a, b)'
+    pg_module = 'from server.core import pg\nawait conn.execute("UPDATE loom.t SET x = now()")'
+    helper = 'from server.core import pg_registry\nawait ch.execute(f"UPDATE {t} SET {s} WHERE 1")'
+    mixed = (
+        "from server.core import pg\n"
+        'await ch.execute("UPDATE loom.t SET x = 1 WHERE org = {org:String}")'
+    )
+    alter = 'await ch.execute("ALTER TABLE loom.t UPDATE x = 1 WHERE 1")'
+    documented = 'def f():\n    """Sends UPDATE loom.t SET x = 1."""\n'
+    assert lightweight_updates(Path("a.py"), f"async def f():\n    {ch}\n") == Counter(
+        {("a.py", "f"): 1}
+    )
+    assert not lightweight_updates(Path("b.py"), f"async def f():\n    {pg_param}\n")
+    assert not lightweight_updates(Path("c.py"), pg_module)
+    assert len(lightweight_updates(Path("g.py"), helper)) == 1
+    assert not lightweight_updates(Path("pg_c.py"), 'q = "UPDATE loom.t SET x = now()"')
+    assert len(lightweight_updates(Path("d.py"), mixed)) == 1
+    assert not lightweight_updates(Path("e.py"), alter)
+    assert not lightweight_updates(Path("f.py"), documented)
 
 
 def test_clickhouse_mutation_inventory_is_classified() -> None:

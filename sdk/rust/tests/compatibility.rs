@@ -2,8 +2,9 @@ use clickhouse_loom::{
     ChainNodeDirection, ChainSuggestionWhat, Client, DeleteResponse, GetResponse,
     GuidanceFreshnessUpstream, KindAssessmentOutcome, KindAssessmentSource, KindState,
     KindStateKind, MemoryChainOutput, MemorySearchHit, SearchHit, SearchRequest, SearchResponse,
-    SetAsideReason, SetRequest, SetResponse, SettledNote, SettledNoteChange, UpstreamChange,
-    UpstreamChangeChange, UpstreamFlag, UpstreamFlagChange, UseGuidanceReasonsItem,
+    SetAsideReason, SetRequest, SetResponse, SettledNote, SettledNoteChange, UpstreamCauseKind,
+    UpstreamCauseReason, UpstreamChange, UpstreamChangeChange, UpstreamFlag, UpstreamFlagChange,
+    UseGuidanceReasonsItem, WorklistEntry, WorklistEntryDependentKind, WorklistEntryDependentState,
 };
 use serde_json::{json, Value};
 
@@ -268,19 +269,91 @@ fn an_upstream_change_kind_this_build_does_not_know_reads_unknown() {
     });
     let parsed: UpstreamChange = serde_json::from_value(change.clone()).unwrap();
     assert_eq!(parsed.change, UpstreamChangeChange::Revised);
-    for kind in ["a_change_this_build_does_not_know", "refuted"] {
-        let with = |mut value: Value| {
-            value["change"] = json!(kind);
-            value
-        };
-        let parsed: UpstreamChange = serde_json::from_value(with(change.clone())).unwrap();
-        assert_eq!(parsed.change, UpstreamChangeChange::Unknown);
-        assert_eq!(parsed.key, "hyp/ledger-latency");
-        let parsed: UpstreamFlag = serde_json::from_value(with(flag.clone())).unwrap();
-        assert_eq!(parsed.change, UpstreamFlagChange::Unknown);
-        let parsed: SettledNote = serde_json::from_value(with(settled.clone())).unwrap();
-        assert_eq!(parsed.change, SettledNoteChange::Unknown);
-    }
+    let with = |kind: &str, mut value: Value| {
+        value["change"] = json!(kind);
+        value
+    };
+    let parsed: UpstreamChange = serde_json::from_value(with("refuted", change.clone())).unwrap();
+    assert_eq!(parsed.change, UpstreamChangeChange::Refuted);
+    let parsed: UpstreamFlag = serde_json::from_value(with("set_aside", flag.clone())).unwrap();
+    assert_eq!(parsed.change, UpstreamFlagChange::SetAside);
+    let parsed: SettledNote = serde_json::from_value(with("refuted", settled.clone())).unwrap();
+    assert_eq!(parsed.change, SettledNoteChange::Refuted);
+    let unknown = "a_change_this_build_does_not_know";
+    let parsed: UpstreamChange = serde_json::from_value(with(unknown, change.clone())).unwrap();
+    assert_eq!(parsed.change, UpstreamChangeChange::Unknown);
+    assert_eq!(parsed.key, "hyp/ledger-latency");
+    let parsed: UpstreamFlag = serde_json::from_value(with(unknown, flag)).unwrap();
+    assert_eq!(parsed.change, UpstreamFlagChange::Unknown);
+    let parsed: SettledNote = serde_json::from_value(with(unknown, settled)).unwrap();
+    assert_eq!(parsed.change, SettledNoteChange::Unknown);
+}
+
+// A worklist entry for a decision set aside under a refuted hypothesis, as the server serves
+// it: the change's cause and the resting row's kind and state; a cause kind, set-aside
+// reason, kind or state a newer server adds reads as `Unknown` instead of failing.
+#[test]
+fn an_upstream_cause_and_a_resting_rows_state_read_unknown_values_as_unknown() {
+    let entry = json!({
+        "kind": "upstream_changed",
+        "target_kind": "memory",
+        "target_key": "decisions/ledger",
+        "agent": "a",
+        "ref": "0b7e5c1e-6c55-4f43-9d1a-8f1f0c6d2a11",
+        "revision": null,
+        "state": "refuted",
+        "label": "decisions/ledger",
+        "waiting_since": "2026-12-14T08:16:00",
+        "user_id": "-",
+        "session_id": "-",
+        "upstream": {
+            "key": "hyp/ledger-latency",
+            "memory_id": "0b7e5c1e-6c55-4f43-9d1a-8f1f0c6d2a10",
+            "agent": "a",
+            "user_id": "-",
+            "session_id": "-",
+            "relation": "depends_on",
+            "change": "refuted",
+            "changed_at": "2026-12-14T08:16:00.254688Z",
+            "changed_by": "human:alice",
+            "cause": {"kind": "experiment", "experiment_key": "exp:latency-run"},
+            "since": "2026-12-03T09:00:00Z"
+        },
+        "upstream_changed_rows": 1,
+        "upstream_dependents_flagged": 1,
+        "dependent_kind": "decision",
+        "dependent_state": "set_aside"
+    });
+    let parsed: WorklistEntry = serde_json::from_value(entry.clone()).unwrap();
+    assert_eq!(
+        parsed.dependent_kind,
+        Some(WorklistEntryDependentKind::Decision)
+    );
+    assert_eq!(
+        parsed.dependent_state,
+        Some(WorklistEntryDependentState::SetAside)
+    );
+    let cause = parsed.upstream.expect("upstream").cause.expect("cause");
+    assert_eq!(cause.kind, UpstreamCauseKind::Experiment);
+    assert_eq!(cause.experiment_key, "exp:latency-run");
+    assert_eq!(cause.reason, None);
+    let mut newer = entry;
+    newer["dependent_kind"] = json!("a_kind_this_build_does_not_know");
+    newer["dependent_state"] = json!("a_state_this_build_does_not_know");
+    newer["upstream"]["cause"] =
+        json!({"kind": "a_cause_this_build_does_not_know", "reason": "a_reason_too"});
+    let parsed: WorklistEntry = serde_json::from_value(newer).unwrap();
+    assert_eq!(
+        parsed.dependent_kind,
+        Some(WorklistEntryDependentKind::Unknown)
+    );
+    assert_eq!(
+        parsed.dependent_state,
+        Some(WorklistEntryDependentState::Unknown)
+    );
+    let cause = parsed.upstream.expect("upstream").cause.expect("cause");
+    assert_eq!(cause.kind, UpstreamCauseKind::Unknown);
+    assert_eq!(cause.reason, Some(UpstreamCauseReason::Unknown));
 }
 
 // A row's kind state as the server serves it, and a kind or set-aside reason a newer server

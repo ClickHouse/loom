@@ -22,8 +22,15 @@ import httpx
 import jwt as pyjwt
 import pytest
 
+from tests.integration import _in_process
 from tests.integration._eventually import eventually
-from tests.integration._resources import auth_on, unique_org
+from tests.integration._resources import (
+    auth_on,
+    grant_rows,
+    register_rows,
+    stored_grants,
+    unique_org,
+)
 from tests.integration.test_mcp import _post as _mcp_post
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -48,12 +55,30 @@ def _tool_call(tool: str, arguments: dict) -> dict:
     }
 
 
-def _grant_writer(ch_client: Any, org: str, namespace: str, subject: str, *, revoke: bool) -> None:
-    """A person's writer grant on `namespace`, or its revocation."""
+def _grant_row(org: str, namespace: str, subject: str, role: str) -> dict[str, Any]:
     now = datetime.now(UTC).replace(microsecond=0, tzinfo=None)
-    row = [org, namespace, subject, "writer", now, "it", now if revoke else None, time.time_ns()]
-    cols = ["org", "namespace", "subject", "role", "granted_at", "granted_by", "revoked_at"]
-    ch_client.insert("loom.namespace_grants", [row], column_names=[*cols, "version"])
+    return {
+        "org": org,
+        "namespace": namespace,
+        "subject": subject,
+        "role": role,
+        "granted_at": now,
+        "granted_by": "it",
+        "version": time.time_ns(),
+    }
+
+
+async def _grant_writer(org: str, namespace: str, subject: str, *, revoke: bool) -> None:
+    """A person's writer grant on `namespace`, or its revocation."""
+    row = _grant_row(org, namespace, subject, "writer")
+    await _grant_rows({**row, "revoked_at": row["granted_at"] if revoke else None})
+
+
+async def _grant_rows(*rows: dict[str, Any]) -> None:
+    """Grant rows where the server keeps them: under Postgres the grants are a Postgres
+    head, and a row in ClickHouse alone is never read."""
+    async with _in_process.stores() as ch:
+        await grant_rows(ch, list(rows))
 
 
 async def _assert_unaddressed_write_lands_in(base_url: str, token: str, namespace: str) -> None:
@@ -95,7 +120,7 @@ def _person_token(person: str, personal: str, org: str) -> str:
 
 @pytest.mark.asyncio
 async def test_a_default_token_reads_everything_and_carries_every_client_setup(
-    control_plane_url: str, ch_client: Any
+    control_plane_url: str,
 ) -> None:
     from server.auth.personal_namespace import derive_personal_slug
 
@@ -103,7 +128,7 @@ async def test_a_default_token_reads_everything_and_carries_every_client_setup(
     org = unique_org("mint")
     person = f"mint-{uuid.uuid4().hex[:8]}"
     personal = derive_personal_slug(person)
-    _grant_writer(ch_client, org, personal, person, revoke=False)
+    await _grant_writer(org, personal, person, revoke=False)
     r = await _post(control_plane_url, _person_token(person, personal, org), {})
     assert r.status_code == 200, r.text
     body = r.json()
@@ -114,12 +139,12 @@ async def test_a_default_token_reads_everything_and_carries_every_client_setup(
     shown = body["saves_to"]
     if await auth_on(control_plane_url):
         assert shown == personal
-    _grant_writer(ch_client, org, shown, person, revoke=False)
+    await _grant_writer(org, shown, person, revoke=False)
     try:
         await _assert_unaddressed_write_lands_in(control_plane_url, body["token"], shown)
     finally:
         for ns in {personal, shown}:
-            _grant_writer(ch_client, org, ns, person, revoke=True)
+            await _grant_writer(org, ns, person, revoke=True)
     assert body["reads_everything"] is True and body["namespaces"] == ["*"]
     assert body["mcp_url"].endswith("/mcp")
 
@@ -209,7 +234,7 @@ async def test_a_bare_star_token_follows_the_pick_and_a_named_home_beats_it(
     person = f"mint-{uuid.uuid4().hex[:8]}"
     personal, team = derive_personal_slug(person), f"team-{uuid.uuid4().hex[:8]}"
     for ns in (personal, team):
-        _grant_writer(ch_client, org, ns, person, revoke=False)
+        await _grant_writer(org, ns, person, revoke=False)
     _save_default(ch_client, org, person, team)
     token = _person_token(person, personal, org)
     shown: set[str] = set()
@@ -221,7 +246,7 @@ async def test_a_bare_star_token_follows_the_pick_and_a_named_home_beats_it(
         # Single-user mode writes its one namespace; every other mode follows the pick.
         assert bare["saves_to"] != personal, bare["saves_to"]
         if bare["saves_to"] != team:
-            _grant_writer(ch_client, org, bare["saves_to"], person, revoke=False)
+            await _grant_writer(org, bare["saves_to"], person, revoke=False)
         await _assert_unaddressed_write_lands_in(control_plane_url, bare["token"], bare["saves_to"])
         r = await _post(control_plane_url, token, {"namespaces": [personal, "*"]})
         assert r.status_code == 200, r.text
@@ -230,7 +255,7 @@ async def test_a_bare_star_token_follows_the_pick_and_a_named_home_beats_it(
         await _assert_unaddressed_write_lands_in(control_plane_url, homed["token"], personal)
     finally:
         for ns in {personal, team, *shown}:
-            _grant_writer(ch_client, org, ns, person, revoke=True)
+            await _grant_writer(org, ns, person, revoke=True)
         _save_default(ch_client, org, person, "")
 
 
@@ -290,23 +315,27 @@ async def test_the_mint_requires_auth(control_plane_url: str) -> None:
     assert r.status_code == 401
 
 
-def _restricted_namespace(ch_client: Any, org: str, namespace: str) -> None:
+async def _restricted_namespace(org: str, namespace: str) -> None:
+    """A restricted namespace's registry row, where the server keeps it: under Postgres the
+    registry is a Postgres head."""
     now = datetime.now(UTC).replace(microsecond=0, tzinfo=None)
-    row = [org, namespace, "ops@mint.invalid", True, "memory", "restricted", now, now]
-    cols = ["org", "namespace", "owner_email", "active", "kind", "classification"]
-    ch_client.insert("loom.namespaces", [row], column_names=[*cols, "created_at", "updated_at"])
-
-
-def _grant(ch_client: Any, org: str, namespace: str, subject: str, role: str) -> None:
-    now = datetime.now(UTC).replace(microsecond=0, tzinfo=None)
-    row = [org, namespace, subject, role, now, "it", time.time_ns()]
-    cols = ["org", "namespace", "subject", "role", "granted_at", "granted_by", "version"]
-    ch_client.insert("loom.namespace_grants", [row], column_names=cols)
+    row = {
+        "org": org,
+        "namespace": namespace,
+        "owner_email": "ops@mint.invalid",
+        "active": True,
+        "kind": "memory",
+        "classification": "restricted",
+        "created_at": now,
+        "updated_at": now,
+    }
+    async with _in_process.stores() as ch:
+        await register_rows(ch, [row])
 
 
 @pytest.mark.asyncio
 async def test_a_restricted_namespace_beside_star_reads_at_the_persons_grant(
-    control_plane_url: str, ch_client: Any
+    control_plane_url: str,
 ) -> None:
     """Named beside `*`, a restricted namespace is read only through a direct grant to the
     token, capped at the person's own grant there: a viewer's token reads it and cannot
@@ -319,10 +348,12 @@ async def test_a_restricted_namespace_beside_star_reads_at_the_persons_grant(
     org = unique_org("mintr")
     person, other = f"mint-{uuid.uuid4().hex[:8]}", f"mint-{uuid.uuid4().hex[:8]}"
     home, secret = f"home-{uuid.uuid4().hex[:6]}", f"priv-{uuid.uuid4().hex[:6]}"
-    _restricted_namespace(ch_client, org, secret)
-    _grant(ch_client, org, home, person, "writer")
-    _grant(ch_client, org, secret, person, "viewer")
-    _grant(ch_client, org, home, other, "writer")
+    await _restricted_namespace(org, secret)
+    await _grant_rows(
+        _grant_row(org, home, person, "writer"),
+        _grant_row(org, secret, person, "viewer"),
+        _grant_row(org, home, other, "writer"),
+    )
 
     def token_of(subject: str) -> str:
         return mint_token(
@@ -339,12 +370,10 @@ async def test_a_restricted_namespace_beside_star_reads_at_the_persons_grant(
     minted = r.json()
     assert minted["restricted_namespaces"] == [secret]
     assert minted["saves_to"] == home
-    rows = ch_client.query(
-        "SELECT role FROM loom.namespace_grants FINAL "
-        "WHERE org = {org:String} AND namespace = {ns:String} AND subject = {sub:String}",
-        parameters={"org": org, "ns": secret, "sub": minted["sa_subject"]},
-    ).result_rows
-    assert rows == [("viewer",)]
+    async with _in_process.stores() as ch:
+        grants = await stored_grants(ch, org)
+    roles = {(g["namespace"], g["subject"]): g["role"] for g in grants}
+    assert roles.get((secret, minted["sa_subject"])) == "viewer"
 
     token = minted["token"]
     read = {"namespace": secret, "agent": "it", "memory_key": "absent"}
@@ -408,7 +437,7 @@ async def test_personal_agent_mint_preserves_its_real_row_and_revocation(
 
     org = unique_org("personal-token")
     person, namespace, name = (uuid.uuid4().hex for _ in range(3))
-    _grant_writer(ch_client, org, namespace, person, revoke=False)
+    await _grant_writer(org, namespace, person, revoke=False)
     parent = mint_token(
         person,
         org,
@@ -498,7 +527,7 @@ async def test_personal_agent_mint_refuses_general_credentials_before_persistenc
 
     org = unique_org("personal-token-refused")
     person, namespace = uuid.uuid4().hex, uuid.uuid4().hex
-    _grant_writer(ch_client, org, namespace, person, revoke=False)
+    await _grant_writer(org, namespace, person, revoke=False)
     variants = [
         {"is_service_account": False},
         {"is_service_account": True, "session_id": "session", "first_party": True},

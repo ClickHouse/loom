@@ -55,6 +55,8 @@ class OpFacts:
     client_timeout_s: int
     # A read whose `agent` defaults to "*": a client sends "*" there, not its own agent.
     every_agent: bool
+    # `Operation.contract`: the op's contract number, 0 while its schema is not pinned.
+    contract: int
 
     @classmethod
     def of(cls, op: Operation) -> OpFacts:
@@ -75,6 +77,7 @@ class OpFacts:
             and "memory_key" not in fields
             and agent is not None
             and agent.default == "*",
+            contract=op.contract,
         )
 
 
@@ -93,7 +96,7 @@ def _sent_when_set(annotation: Any) -> bool:
 
 
 def _is_coverage(annotation: Any) -> bool:
-    from server.core.past_time import Coverage
+    from server.core.read_envelope import Coverage
 
     return annotation is Coverage or Coverage in get_args(annotation)
 
@@ -106,8 +109,11 @@ def past_time_ops() -> dict[str, tuple[tuple[str, ...], str]]:
     The block is found by its type, since other outputs use the name `coverage` for
     something else. Every client raises when a request sent one of the fields and the
     answer has no block: a server that did not read the time fields served today's
-    state. An op whose output has no block is absent and keeps its `as_of` unchecked,
-    and so is one whose only time field is a string that is empty for now."""
+    state. The block's presence proves that only while no op listed here answers a
+    present-time block (one without `clock`); an op that does needs every client to test
+    the block's `clock` instead. An op whose output has no block is absent and keeps its
+    `as_of` unchecked, and so is one whose only time field is a string that is empty for
+    now."""
     from server.operations.registry import ALL_OPERATIONS
 
     out: dict[str, tuple[tuple[str, ...], str]] = {}

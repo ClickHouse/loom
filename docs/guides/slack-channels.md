@@ -201,11 +201,19 @@ the source's row, and with the SDK CLI's `loom sources retention` and `loom sour
 Each is checked on what Slack lists, before a thread is read.
 
 - **Retention** counts from a thread's last message. A thread whose last message is older
-  is not read, and a stored one is removed; a channel-day is kept or removed whole. The
-  daily read of a channel starts no earlier than the retention allows. A thread Loom
-  removed for retention that gets a new reply is read again within about a week, for 120
-  days after its removal; a thread Loom never held is not read, even when people reply
-  to it later.
+  is not read, and a stored one is removed; a channel-day is kept or removed whole. A
+  thread Loom keeps loses its messages older than the retention: a read of the thread
+  leaves them out, and the next pass of the retention worker removes them from the stored
+  thread, from every earlier version, its chunks and its vectors too. A thread on legal
+  hold keeps them until the hold ends. A retention preview counts these threads apart
+  from the documents it deletes (`would_delete.shortened`, "N threads lose older
+  messages"), and the held ones apart again (`would_delete.shortened_on_hold`). A change
+  that shortens threads, held ones included, is confirmed with the source's name and
+  waits an hour before it applies, as one that deletes documents does, so Cancel on the
+  source's row stops it. The daily read of a channel starts no earlier than the retention
+  allows. A thread Loom removed for retention that gets a new reply is read again within
+  about a week, for 120 days after its removal; a thread Loom never held is not read, even
+  when people reply to it later.
 - **Exclusion rules**: a thread (its link from **Copy link**), a person (an email, which
   needs the `users:read.email` scope, a name, which needs `users:read`, or a Slack member
   ID, which needs neither), or words in the first 200 characters of a thread's first
@@ -223,9 +231,10 @@ Each is checked on what Slack lists, before a thread is read.
 ### The opt-out reaction
 
 A thread whose first message carries the opt-out reaction, from anyone, is not read, and
-is removed with its decisions if Loom holds it; an unthreaded message that carries it is
-left out of its day. The token needs `reactions:read`; setting a reaction on a token
-without it is refused with `BAD_CONFIG`, `reason` `scope_missing`.
+is removed with its decisions if Loom holds it, its messages inside the retention
+included; an unthreaded message that carries it is left out of its day. The token needs
+`reactions:read`; setting a reaction on a token without it is refused with `BAD_CONFIG`,
+`reason` `scope_missing`.
 
 Setting a new reaction is confirmed with the source's name: Loom cannot count the threads
 that carry it before it reads Slack, so the confirmation names how many documents the
@@ -237,8 +246,9 @@ Source details lists the reaction as the last row of **Excluded**, "Threads with
 :no_entry_sign: reaction", with **Open the setting** for namespace admins.
 
 On the dashboard, the reaction is the last field of **Privacy and retention… → Exclusion
-rules**. Elsewhere, it is the clickhouse-loom CLI's command (`pip install clickhouse-loom`,
-signed in with `loom login`):
+rules**. Elsewhere, it is a command of the Python SDK (`pip install clickhouse-loom`, which runs
+it as `python -m loom sources optout-reaction`, signed in with `python -m loom login`; the
+server package's `loom` runs it as below):
 
 ```bash
 loom sources optout-reaction --namespace eng --name eng-slack --reaction no_entry_sign \
@@ -271,7 +281,7 @@ agent on MCP cannot set a reaction: MCP refuses `optout_reaction` with `OP_NOT_O
 | `CREDENTIAL_REFUSED`, `reason` `not_a_bot_token` | The credential is not an `xoxb-` token.                                                                                                                     |
 | `CREDENTIAL_REFUSED`, `reason` `other_workspace` | The token belongs to another workspace than the source's.                                                                                                   |
 | `SOURCE_UNREACHABLE`, `detail.channels`          | Each channel that cannot be read: `not_in_channel` (invite `@<detail.bot_name>`), `channel_private`, `channel_external`, `channel_not_found` or `archived`. |
-| `SOURCE_UNREACHABLE`, `reason` `rate_limited`    | Slack limited the requests: retry after `detail.retry_after_s`.                                                                                             |
+| `SOURCE_UNREACHABLE`, `reason` `rate_limited`    | Slack limited the requests, or the source's upstream budget refused one for longer than the check waits: retry after `detail.retry_after_s`.                |
 | 503 `OVERLOADED`                                 | Not every Loom process runs the build that knows Slack sources yet.                                                                                         |
 
 ## Sync
@@ -299,8 +309,12 @@ source's `sync` block, each '' until it is first known:
 | `slack_reply_edits_reflected_at`     | reply edits in threads with a message in the last 7 days                 |
 | `slack_old_reply_edits_reflected_at` | reply edits in older threads                                             |
 
-When Slack asks Loom to wait, the turn ends `rate_limited`, the source shows the time
-its next request goes out, and the next turn sends nothing before then.
+When Slack asks Loom to wait, or the source's
+[upstream budget](../architecture/upstream-budgets.md) refuses a request for longer than
+the turn may wait, the turn ends `rate_limited` and the source's `sync.paused_until` shows
+when that method's next request goes out. The pause holds back only that method: until
+then a turn still sends the other methods' requests, and ends `rate_limited` again at the
+paused method's first, which it does not send.
 
 ## When a channel changes
 

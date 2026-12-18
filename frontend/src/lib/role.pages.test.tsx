@@ -11,6 +11,7 @@ import { Orgs } from "../views/admin/Orgs";
 import { Transfers } from "../views/admin/Transfers";
 import { resetNamespaceRoleCache } from "./namespaceRole";
 import { useStore } from "./state";
+import { EMPTY_NAMESPACE_HEALTH } from "../test/namespaceHealth";
 
 // A token can hold platform_admin without wielding it: a scoped or delegated token, or one a
 // third-party client's sign-in issued. The server counts the role as writer there
@@ -39,7 +40,7 @@ const HOLDS_ONLY: WhoAmI = { ...base, roles: ["PLATFORM_ADMIN"], wielded_roles: 
 const OLDER_REPLICA: WhoAmI = { ...base, roles: ["PLATFORM_ADMIN"] };
 
 const PLATFORM_ONLY = /\/v1\/(admin\/|instance\.|org\.(list|get|create|update|delete)\b)/;
-const ORG_WIDE = "One user, across the org";
+const ORG_WIDE = "One user id, across the org";
 
 function sent(): string[] {
   return vi.mocked(fetch).mock.calls.map(([u]) => (u instanceof Request ? u.url : String(u)));
@@ -94,7 +95,16 @@ beforeEach(() => {
     vi.fn(
       async () =>
         new Response(
-          JSON.stringify({ rows: [], workers: {}, transfers: [], orgs: [], settings: [], changes: [], entries: [] }),
+          JSON.stringify({
+            rows: [],
+            workers: {},
+            transfers: [],
+            orgs: [],
+            settings: [],
+            changes: [],
+            entries: [],
+            ...EMPTY_NAMESPACE_HEALTH,
+          }),
           {
             status: 200,
           },

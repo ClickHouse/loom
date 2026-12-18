@@ -22,9 +22,9 @@ from server.core.vectors.search_settings import vector_search_settings
 from server.knowledge.app import copy_freshness
 from server.knowledge.domain.chunk_metadata import read_structure
 from server.knowledge.domain.date_range import DateRange
+from server.knowledge.domain.docset import DocSetFilter, docset_sql
 from server.knowledge.domain.live_chunks import live_chunk_at_sql, live_chunk_sql
 from server.knowledge.domain.search_cursor import Position
-from server.knowledge.domain.search_match import inner_tokens
 from server.knowledge.domain.search_order import newest_first
 from server.knowledge.store import lexical, source_candidates
 
@@ -74,9 +74,9 @@ class HybridSearchQuery:
     # Only chunks whose text or context holds every one of these words (`match: "all"`),
     # in every leg; empty = no such filter.
     every_token: list[str] = field(default_factory=list)
-    # Only chunks whose text holds this string, in any case, in every leg; '' = no such
-    # filter.
-    contains: str = ""
+    # Only chunks the document-set filter keeps by their text (a literal string, in any
+    # case or as a whole identifier), in every leg; the default keeps every chunk.
+    docset: DocSetFilter = DocSetFilter()
     # The lexical leg orders by the document's date, newest first, one row per document
     # version, in place of BM25 (`order: "recent"`): it reads no statistics and no vector.
     recent: bool = False
@@ -446,11 +446,8 @@ def _filters(q: HybridSearchQuery) -> tuple[list[str], dict[str, Any]]:
         terms, bound = lexical.every_token(q.every_token)
         where += terms
         params |= bound
-    if q.contains:
-        terms, bound = lexical.holds(q.contains, inner_tokens(q.contains))
-        where += terms
-        params |= bound
-    return where, params
+    terms, bound = docset_sql(q.docset)
+    return where + terms, params | bound
 
 
 async def lexical_search(
@@ -495,7 +492,7 @@ async def recent_page(q: HybridSearchQuery, *, ch: _CHClient | None = None) -> R
     two reads drops out and no other version stands in. No vector is read and no hit
     is scored: its distance is 1 and its score 0. A query with no word reads the chunks
     that hold the request's literal (`contains`); no hit without either."""
-    if not q.tokens and not q.contains:
+    if not q.tokens and q.docset.contains is None:
         return RecentPage([])
     ch = ch or _default_client()
     where, params = await _where(q, ch)
@@ -550,7 +547,7 @@ async def answered_before(
     head check serves answered on an earlier page; a version the head refuses says
     nothing about the document's other versions, so the caller judges every one.
     Nothing without a position."""
-    if q.after is None or not addresses or not (q.tokens or q.contains):
+    if q.after is None or not addresses or (not q.tokens and q.docset.contains is None):
         return []
     ch = ch or _default_client()
     where, params = await _where(q, ch)

@@ -62,7 +62,7 @@ Full guide: [docs/reference/python-sdk.md](https://github.com/ClickHouse/loom/bl
 
 ## Every op by name, any op by call, a probe before you rely
 
-`loom.ops` is generated from the server's operation registry: `OPS` (name → idempotency, required role, maturity, latency budget, audit, read-only, client timeout, `every_agent` for a read whose `agent` defaults to every agent's rows), `OpName`, and one `TypedDict` per request / response (`MemorySearchInput`, …) with `Required[...]` on the fields the server requires — names for your editor and type checker while the SDK stays dict-in / dict-out. `MemorySearchBody` is the same shape with the identity keys (`org`, `namespace`, `agent`, `user_id`, `session_id`, `run_id`) optional: what you write when `agent.call` stamps the identity for you.
+`loom.ops` is generated from the server's operation registry: `OPS` (name → idempotency, required role, maturity, latency budget, audit, read-only, client timeout, `every_agent` for a read whose `agent` defaults to every agent's rows), `OpName`, and one `TypedDict` per request / response (`MemorySearchInput`, …) with `Required[...]` on the fields the server requires — names for your editor and type checker while the SDK stays dict-in / dict-out. `MemorySearchBody` is the same shape with the identity keys (`org`, `namespace`, `agent`, `user_id`, `session_id`, `run_id`) optional: what you write when `agent.call` stamps the identity for you. `agent.memory` methods return the output types: `get` returns `MemoryGetOutput`, or None for a missing key, and `set` returns `MemorySetResult` (`MemorySetOutput` plus `coalesced`).
 
 `agent.client` has one method per served op, generated from the same registry: the group is the op name's first segment and the method the rest with `.` → `_`, so `tracker.source.add` is `agent.client.tracker.source_add({...})`. It takes the op's `<Op>Body`, returns its `<Op>Output`, and passes `user_id=`, `session_id=`, `timeout_s=` and the other `agent.call` options through. The TypeScript SDK exposes the same ops at the same group, camel-cased: `loom.tracker.sourceAdd({...})`; a unit test fails when the two differ.
 
@@ -155,7 +155,7 @@ async with agent.session("thread-42", user_id="u1") as s:
     await s.note(blob["pointer"])
 ```
 
-`agent.tools(user_id=..., session_id=...)` gives a model six loom verbs — `loom_remember`, `loom_recall`, `loom_ask`, `loom_offload`, `loom_fetch`, `loom_note` — as `definitions("openai" | "anthropic" | "generic")` and one `await execute(name, arguments)` that returns the string the model reads. The schemas are the same as the TypeScript SDK's.
+`agent.tools(user_id=..., session_id=...)` gives a model six loom verbs — `loom_remember`, `loom_recall`, `loom_ask`, `loom_offload`, `loom_read_parked`, `loom_note` — as `definitions("openai" | "anthropic" | "generic")` and one `await execute(name, arguments)` that returns the string the model reads. The schemas are the same as the TypeScript SDK's.
 
 An explicit code namespace offers a read-only code lookup before the memory tools.
 The model chooses `symbol`, `search`, `callers` or `impact`; tenant scope and request

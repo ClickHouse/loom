@@ -21,6 +21,7 @@ from fastapi import HTTPException
 
 from server.auth import revocation
 from server.auth.jwt import mint_token
+from server.core.errors import LoomServerError
 from server.identity.app import account_admin
 from server.identity.app import claim_release as cr
 from server.identity.app import namespace_classification as nc
@@ -110,7 +111,9 @@ def _tok(roles: list[str], org: str = "acme") -> str:
 
 
 def _status(run: Any, *a: Any, **k: Any) -> int:
-    with pytest.raises(HTTPException) as ei:
+    # The auth gates refuse with an HTTPException; a name the caller may not release is
+    # refused with the NamespaceNotFoundError a missing one gets.
+    with pytest.raises((HTTPException, LoomServerError)) as ei:
         run(*a, **k)
     return ei.value.status_code
 
@@ -449,7 +452,10 @@ def test_under_postgres_a_release_waits_on_its_mirror_row_after_every_step(
         steps.append(("landed", org, seqs))
         raise pg_lease.PublicationPending()
 
-    monkeypatch.setattr(cr, "pg", SimpleNamespace(enabled=lambda: True))
+    async def live_grants(sql: str, *args: Any) -> list[dict[str, Any]]:
+        return [{"subject": "alice", "role": "admin", "granted_by": "alice"}]  # from the head
+
+    monkeypatch.setattr(cr, "pg", SimpleNamespace(enabled=lambda: True, fetch_rows=live_grants))
     monkeypatch.setattr(grant_cache, "writing", writing)
     monkeypatch.setattr(pg_registry, "fetch", fetch)
     monkeypatch.setattr(pg_registry, "put", put)

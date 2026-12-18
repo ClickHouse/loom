@@ -242,6 +242,9 @@ HAND_WRITTEN_LRU: dict[str, str] = {
     "server/router/app.py::self._placed": "per-org: one placement per org the router routes",
     "server/core/org_quota.py::_hints": "per-org: the orgs seen at a limit; a dropped one is refused at its commit instead",
     "server/code/app/anchor_reads.py::self": "a parsed-file map built per follow pass",
+    "server/knowledge/app/archive_parts.py::self._cache": (
+        "one archive read's window of at most PARTS_CACHED upload parts"
+    ),
     "server/memory/app/decision_cascade.py::_SEEN": (
         "the lineage worker's last backfill of each namespace, at most SEEN_MAX: a dropped"
         " one costs one extra backfill"

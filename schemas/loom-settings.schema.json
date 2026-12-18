@@ -36,6 +36,20 @@
           "type": "boolean",
           "description": "Derive the similarity gates from this embedder's cosine distribution at boot (server/memory/app/embedder_calibration.py). False pins the scalar defaults (tuned for text-embedding-3-small) — re-bench after an embedder change. Fake embedders and probe failures always use the scalars."
         },
+        "admission_share_background": {
+          "default": 0.8,
+          "maximum": 1,
+          "minimum": 0,
+          "type": "number",
+          "description": "Share of max_in_flight_requests in flight at which background requests (the source worker protocol, work handed off after a session) get 429; at least the batch share."
+        },
+        "admission_share_batch": {
+          "default": 0.5,
+          "maximum": 1,
+          "minimum": 0,
+          "type": "number",
+          "description": "Share of max_in_flight_requests in flight at which batch requests (bulk writes, imports, re-embeds) get 429 SERVER_BUSY; 0 admits one only on an idle process."
+        },
         "adoption_telemetry_enabled": {
           "default": true,
           "type": "boolean",
@@ -3073,18 +3087,18 @@
         "document_blob_gc_enabled": {
           "default": true,
           "type": "boolean",
-          "description": "The sweep that deletes originals no live document points at: those of deleted and re-uploaded documents, and of documents that retention (retention_documents_days, a namespace's retention_days; the ClickHouse authority only) aged out. Their bucket objects go with them; a walk of the bucket deletes any object left."
+          "description": "The sweep that deletes originals no live document points at: those of deleted and re-uploaded documents, and of documents that retention (retention_documents_days, a namespace's retention_days; the ClickHouse authority only) aged out. Their bucket objects go with them; a walk of the bucket deletes any object left. Under the Postgres authority it also switches the walk of the context offload objects (the context_offload_gc worker)."
         },
         "document_blob_gc_interval_seconds": {
           "default": 3600,
           "type": "integer",
-          "description": "Seconds between document-original GC sweeps."
+          "description": "Seconds between document-original GC sweeps, and between passes of the context offload objects' walk."
         },
         "document_blob_gc_object_pages": {
           "default": 20,
           "minimum": 1,
           "type": "integer",
-          "description": "Pages of 1,000 bucket keys the sweep's walk reads a pass, from where the last stopped: one walk takes a pass per this many thousand keys."
+          "description": "Pages of 1,000 bucket keys each bucket walk (the originals', the offloads') reads a pass, from where the last stopped: one walk takes a pass per this many thousand keys."
         },
         "document_blob_min_age_seconds": {
           "default": 3600,
@@ -3101,7 +3115,7 @@
           "default": 180.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds one call to an extractor may take as a whole: reading its capabilities, or sending the original and reading its artifact."
+          "description": "Seconds one call to an extractor may take as a whole: reading its capabilities, or sending the original and reading its artifact. A call given a deadline of its own (a transcription's, from the media's length bound) takes that instead."
         },
         "document_object_store": {
           "default": "clickhouse",
@@ -3110,12 +3124,12 @@
             "s3"
           ],
           "type": "string",
-          "description": "Where a new original's bytes go: `clickhouse` (the row's `data`) or `s3` (an object in document_s3_bucket); an original is read from where its row says. Under the Postgres authority it also places a new compiler-tier upload's parts."
+          "description": "Where a new original's bytes go: `clickhouse` (the row's `data`) or `s3` (an object in document_s3_bucket); an original is read from where its row says. Under the Postgres authority it also places a new compiler-tier upload's parts, and a new context offload's bytes: an object with `s3`, a `loom.context_blobs` row of their own with `clickhouse`."
         },
         "document_s3_bucket": {
           "default": "",
           "type": "string",
-          "description": "The S3-compatible bucket originals are written to, read from and erased from; required with document_object_store=s3 and while any object is left under the prefix or the compiler-tier parts' root: an erasure of a namespace whose originals or parts lie elsewhere fails."
+          "description": "The S3-compatible bucket originals, and context offloads under the Postgres authority, are written to, read from and erased from; required with document_object_store=s3 and while any object is left under the prefix, the compiler-tier parts' root or the context offloads' root: an erasure of a namespace whose originals or parts lie elsewhere fails."
         },
         "document_s3_connect_timeout_s": {
           "default": 5.0,
@@ -3131,7 +3145,7 @@
         "document_s3_prefix": {
           "default": "loom/originals",
           "type": "string",
-          "description": "Key prefix inside document_s3_bucket; each object is `<prefix>/<org>/<namespace>/<sha256>/<write id>`. Compiler-tier upload parts sit beside it under `<prefix>-scip/`, which needs a lifecycle rule expiring them 7 days after they are written."
+          "description": "Key prefix inside document_s3_bucket; each original is `<prefix>/<org>/<namespace>/<sha256>/<write id>`, and each context offload under the Postgres authority `<prefix>-offloads/<org>/<namespace>/<user_id>/<write id>`. Compiler-tier upload parts sit beside it under `<prefix>-scip/`, which needs a lifecycle rule expiring them 7 days after they are written."
         },
         "document_s3_read_timeout_s": {
           "default": 30.0,
@@ -3181,6 +3195,12 @@
           "type": "integer",
           "description": "Vector width the embedder is asked for and the schema is sized from; the width probed from the embedder at boot wins when they differ. Change it together with `embedding_model`. Unset with a `local:*` model, it is that model's own width: leave it unset for a local model."
         },
+        "embedding_max_input_tokens": {
+          "default": 0,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Tokens one input to a compatible endpoint may hold, as its model states its context: 0 = unknown, and no input is checked or cut; otherwise at least 64."
+        },
         "embedding_model": {
           "default": "fake-ngram-3072",
           "type": "string",
@@ -3200,17 +3220,12 @@
           "type": "string",
           "description": "\"\" = infer from `embedding_model` (fake-ngram-* → fake, text-embedding-* → openai, gemini* → gemini, local/local:* → local CPU embedder); or pin \"openai\", \"gemini\", \"bedrock\" (Cohere Embed v4), \"local\", \"fake\". Switching providers changes the embedding space: a full re-embed is required."
         },
-        "embedding_retry_attempts": {
-          "default": 3,
+        "embedding_retry_total_s": {
+          "default": 60.0,
+          "maximum": 3600,
           "minimum": 1,
-          "type": "integer",
-          "description": "Attempts an embedding call makes on a retryable failure."
-        },
-        "embedding_retry_max_wait_s": {
-          "default": 10.0,
-          "minimum": 0,
           "type": "number",
-          "description": "Longest backoff, in seconds, between two attempts of an embedding call."
+          "description": "Seconds an embedding call and its retries may take before it fails PROVIDER_UNAVAILABLE; an attempt in flight keeps the embedder's own request timeout (http_client_timeout_s, or llm_request_timeout_s on Bedrock)."
         },
         "embedding_send_dimensions": {
           "default": false,
@@ -3708,7 +3723,7 @@
         "jwt_end_user_issuers_json": {
           "default": "",
           "type": "string",
-          "description": "The services that sign a short-lived token per end user (a chat app in front of Loom): JSON (or base64 JSON) {issuer: {\"orgs\": [...], \"jwks_url\": \"https://…\", \"keys\": {kid: RS256 public PEM}}}. `orgs` lists the orgs its tokens may name (exact names, or `prefix*`); its keys come from `jwks_url` (fetched on first use, again past `jwt_end_user_jwks_refresh_seconds`) and/or `keys`. A key here verifies only its own issuer's tokens, and only as an end user (`sub: user:<id>`, one listed `org`, an optional `agent: agent:<id>`), never any other token. Under the Postgres authority an org's admin also registers the org's own issuers with org.issuers.set. Empty: no end-user tokens of the deployment's issuers. A non-loopback bind refuses an inline RSA key under 2048 bits; a fetched symmetric key, or RSA key under 2048 bits, is dropped."
+          "description": "The services that sign a short-lived token per end user (a chat app in front of Loom): JSON (or base64 JSON) {issuer: {\"orgs\": [...], \"jwks_url\": \"https://…\", \"keys\": {kid: RS256 public PEM}, \"required_claims\": {...}}}. `orgs` lists the orgs its tokens may name (exact names, or `prefix*`); its keys come from `jwks_url` (fetched on first use, again past `jwt_end_user_jwks_refresh_seconds`) and/or `keys`. `required_claims` maps a claim name to an exact value or `prefix*`, at most 16 and never a bare `*`: every token must meet all of them, or it is refused (401, reason `authorized_party`), so a token the service signed for another application (its `azp`, say) is not accepted. A key here verifies only its own issuer's tokens, and only as an end user (`sub: user:<id>`, one listed `org`, an optional `agent: agent:<id>`), never any other token. Under the Postgres authority an org's admin also registers the org's own issuers with org.issuers.set. Empty: no end-user tokens of the deployment's issuers. A non-loopback bind refuses an inline RSA key under 2048 bits; a fetched symmetric key, or RSA key under 2048 bits, is dropped."
         },
         "jwt_end_user_jwks_refresh_seconds": {
           "default": 300.0,
@@ -3743,7 +3758,13 @@
         "jwt_revocation_cache_ttl_seconds": {
           "default": 30.0,
           "type": "number",
-          "description": "Seconds the `loom.revoked_tokens` snapshot is cached; verify checks both jti and sub against it, so a revocation takes effect on other processes within this TTL (at once on the one that wrote it)."
+          "description": "Seconds the `loom.revoked_tokens` snapshot is cached; verify checks both jti and sub against it, so a revocation takes effect on other processes within this TTL (at once on the one that wrote it). Under the Postgres authority each refresh reads only the revocations written since the last."
+        },
+        "jwt_revocation_full_read_seconds": {
+          "default": 3600.0,
+          "exclusiveMinimum": 0,
+          "type": "number",
+          "description": "Under the Postgres authority, seconds between a process's full reads of the revocations, which drop a revocation no stored row holds any more; the refreshes between them read only what was written since. Unused under ClickHouse-only, whose every refresh reads them in full."
         },
         "jwt_revocation_max_stale_seconds": {
           "default": 600.0,
@@ -3761,21 +3782,24 @@
           "type": "number",
           "description": "Seconds between passes of the always-on sweep that deletes the KeeperMap keys (leases, claims, graph slots) a stopped process left behind."
         },
+        "knowledge_bm25_capped_blocks_max": {
+          "default": 10000,
+          "maximum": 1000000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Postings blocks (128 postings each) one word of a pruned keyword ranking reads in a namespace; a needed word with more ranks a sample (coverage `lexical: capped`)."
+        },
         "knowledge_bm25_corpus_ttl_s": {
           "default": 300.0,
           "exclusiveMinimum": 0,
           "type": "number",
           "description": "Seconds the BM25 corpus statistics of a knowledge namespace are cached."
         },
-        "knowledge_chunk_size": {
-          "default": 1500,
+        "knowledge_bm25_prune_min_chunks": {
+          "default": 1000000,
+          "minimum": 0,
           "type": "integer",
-          "description": "Sliding-window chunking on knowledge.add/upsert, in characters. chunk_size 0 = one chunk per doc (hurts long-form retrieval). Smaller chunks mean more embed calls; 1500/1230 stays well under the text-embedding-3 context."
-        },
-        "knowledge_chunk_stride": {
-          "default": 1230,
-          "type": "integer",
-          "description": "Characters between chunk starts: below chunk_size the chunks overlap; above it the step is chunk_size, so no text falls between chunks."
+          "description": "Live chunks from which a namespace's keyword ranking reads only the postings that can reach the page, with the same results; a smaller namespace scores every posting."
         },
         "knowledge_chunk_terms_behind_interval_seconds": {
           "default": 10,
@@ -3881,6 +3905,13 @@
           "minimum": 1,
           "type": "integer",
           "description": "Crawl registry rows a reseal or restore reads per org and in all; a larger set refuses instead of doing partial work."
+        },
+        "knowledge_derived_from_max": {
+          "default": 50,
+          "maximum": 1000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "The most `derived_from` sources one document write names (knowledge.add, upsert, a bulk_add entry), 1 to 1,000; a write naming more is refused with 422 `derived_from_limit`."
         },
         "knowledge_document_purge_behind_interval_seconds": {
           "default": 30,
@@ -4103,6 +4134,13 @@
           "type": "integer",
           "description": "Days of finished SELECT query history a turn groups."
         },
+        "knowledge_replaces_max": {
+          "default": 10,
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer",
+          "description": "The most documents one `replaces` list names (add, upsert, a bulk_add entry, update_metadata), 1 to 100; more is refused with 422 `replaces_limit`. Frontmatter `replaces` and `supersedes` entries past it are stored, not linked, with a warning."
+        },
         "knowledge_repo_docs_list_ttl_s": {
           "default": 60.0,
           "exclusiveMinimum": 0,
@@ -4137,7 +4175,7 @@
           "default": 10000,
           "minimum": 1,
           "type": "integer",
-          "description": "Namespaces an all_mine knowledge.search reads besides the addressed one, at most; the rest come back in `namespaces_skipped`. Each search leg is one statement over all of them (measured 110 ms at 10,000 collections)."
+          "description": "Namespaces a knowledge.search reads besides the addressed one, at most, under all_mine or for a collection under this (the collections inside it); the rest come back in `namespaces_skipped`. Each search leg is one statement over all of them (measured 110 ms at 10,000 collections). Every collection inside one searched is gated before the cut, one check each."
         },
         "knowledge_search_rerank_default": {
           "default": "",
@@ -4383,6 +4421,11 @@
           "type": "integer",
           "description": "Seconds the store check waits after a pass that left checking to do (a check or a follow-mode sweep not finished); a pass with nothing left waits the worker's 300 s interval."
         },
+        "knowledge_text_index_merges": {
+          "default": false,
+          "type": "boolean",
+          "description": "Merges keep loom.chunks' two text indexes (true) or leave both out, so literal filters scan merged parts (false). Applied by `loom migrate`; set it the same on every process."
+        },
         "knowledge_transcript_low_confidence": {
           "default": 0.6,
           "maximum": 1.0,
@@ -4413,6 +4456,49 @@
           "minimum": 0,
           "type": "integer",
           "description": "Live chunks a namespace must hold before knowledge.vector_search_set accepts `hnsw`: below it brute force is as fast."
+        },
+        "knowledge_window_stride_share": {
+          "default": 0.82,
+          "maximum": 1.0,
+          "minimum": 0.5,
+          "type": "number",
+          "description": "Share of a window's length from its start to the next window's start: 1.0 leaves no overlap, 0.82 overlaps by 18%."
+        },
+        "knowledge_window_tokens_chat": {
+          "default": 400,
+          "minimum": 32,
+          "type": "integer",
+          "description": "Tokens in one window of a chat thread, context included; at most the embedder's limit less 10%."
+        },
+        "knowledge_window_tokens_cjk": {
+          "default": 400,
+          "minimum": 32,
+          "type": "integer",
+          "description": "Tokens in one window of text whose letters are 30% or more Chinese, Japanese or Korean, context included; at most the embedder's limit less 10%."
+        },
+        "knowledge_window_tokens_code": {
+          "default": 400,
+          "minimum": 32,
+          "type": "integer",
+          "description": "Tokens in one window of source code, SQL or a configuration file, context included; at most the embedder's limit less 10%."
+        },
+        "knowledge_window_tokens_prose": {
+          "default": 400,
+          "minimum": 32,
+          "type": "integer",
+          "description": "Tokens of the serving embedder in one window of a prose document, context included; at most the embedder's limit less 10% (docs/architecture/chunking.md)."
+        },
+        "knowledge_window_tokens_tables": {
+          "default": 400,
+          "minimum": 32,
+          "type": "integer",
+          "description": "Tokens in one window of a table (CSV, spreadsheet, Parquet, JSON, text of table rows), context included; at most the embedder's limit less 10%."
+        },
+        "knowledge_window_tokens_transcript": {
+          "default": 400,
+          "minimum": 32,
+          "type": "integer",
+          "description": "Tokens in one window of a meeting transcript, context included; at most the embedder's limit less 10%."
         },
         "langfuse_capture_io_level": {
           "default": "off",
@@ -4521,7 +4607,7 @@
           "default": 300.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds an LLM call waits for its reply before the client retries. Generous for hosted models, where only a hung connection reaches it; a model server on a CPU can need longer (the local preset sets 900). Calls that must be fast set their own, shorter deadline (HyDE, search budgets)."
+          "description": "Seconds an LLM call waits for its reply. Generous for hosted models, where only a hung connection reaches it; a model server on a CPU can need longer (the local preset sets 900). It bounds each attempt, which llm_retry_total_s never cuts. Calls that must be fast set their own, shorter deadline (HyDE, search budgets)."
         },
         "llm_rerank_skip_above": {
           "default": 0.62,
@@ -4533,17 +4619,12 @@
           "type": "string",
           "description": "The table the LLM response cache reads and writes; an isolated server whose boot migrations are off points this at its own scratch mirror."
         },
-        "llm_retry_attempts": {
-          "default": 4,
+        "llm_retry_total_s": {
+          "default": 120.0,
+          "maximum": 3600,
           "minimum": 1,
-          "type": "integer",
-          "description": "Attempts an LLM call makes on a retryable failure (a 429, a 5xx, a dropped connection) before the fallback model takes over."
-        },
-        "llm_retry_max_wait_s": {
-          "default": 20.0,
-          "minimum": 0,
           "type": "number",
-          "description": "Longest backoff, in seconds, between two attempts of an LLM call."
+          "description": "Seconds an LLM call and its retries may take before it fails PROVIDER_UNAVAILABLE, the fallback model included; an attempt in flight keeps llm_request_timeout_s."
         },
         "local_embedding_batch_size": {
           "default": 16,
@@ -5687,6 +5768,48 @@
           "type": "integer",
           "description": "Rows of loom.memory one locate statement of memory.instructions_sync may read; past it the ids it looks up stay unmatched and the answer notes locate_too_broad."
         },
+        "memory_link_suggestions_cap_share": {
+          "default": 0.25,
+          "exclusiveMinimum": 0.0,
+          "maximum": 0.5,
+          "type": "number",
+          "description": "Share (0, 0.5] of the namespace's daily cost cap the suggestion pass may spend, and the share it leaves to every other caller: it also stops once the namespace has spent all but this share. Above half, that stop would come before the suggestion pass's own share."
+        },
+        "memory_link_suggestions_concurrency": {
+          "default": 4,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Model calls a suggestion pass makes at once."
+        },
+        "memory_link_suggestions_enabled": {
+          "default": false,
+          "type": "boolean",
+          "description": "Suggest kinds and links for the rows coding captures write, for a person to accept or reject; off (the default) writes no job, runs no pass, and the suggestion list says off."
+        },
+        "memory_link_suggestions_fallback_cap_usd": {
+          "default": 0.25,
+          "minimum": 0.0,
+          "type": "number",
+          "description": "USD a day the suggestion pass may spend in a namespace with no daily cost cap; 0 leaves it unbounded."
+        },
+        "memory_link_suggestions_interval_seconds": {
+          "default": 15.0,
+          "minimum": 1.0,
+          "type": "number",
+          "description": "Seconds the suggestion worker waits after a pass; at least 1."
+        },
+        "memory_link_suggestions_max_pass_seconds": {
+          "default": 120.0,
+          "exclusiveMaximum": 180,
+          "exclusiveMinimum": 0,
+          "type": "number",
+          "description": "Seconds a suggestion pass may run before the supervisor abandons it; under the 180 s lease a job is claimed for, so no other pass takes a job this one still runs."
+        },
+        "memory_link_suggestions_model": {
+          "default": "gpt-6.1-sol",
+          "type": "string",
+          "description": "Chat model of the link and kind suggestion pass over coding captures. Its recorded precision was measured on this model at a pinned reasoning effort; \"\" = `llm_model`. Without this model's provider key the pass is off."
+        },
         "memory_list_viewer_limit": {
           "default": 100,
           "type": "integer",
@@ -6545,6 +6668,11 @@
           "type": "number",
           "description": "Seconds between each process's reads of the orgs whose model calls are switched off (loom.org_model_calls) and of the operators' extraction policies (loom.extraction_policies); a change reaches every process within it."
         },
+        "model_endpoint_insecure_allowed": {
+          "default": "{}",
+          "type": "string",
+          "description": "JSON {host: reason}: the plain-HTTP or keyless model endpoints that may receive restricted content; '{}' allows none beyond loopback."
+        },
         "namespace_audit_index_row_scan_cap": {
           "default": 20000,
           "minimum": 1,
@@ -6554,12 +6682,12 @@
         "namespace_autoregister_enabled": {
           "default": true,
           "type": "boolean",
-          "description": "A principal's first write into a namespace with no loom.namespaces row inserts one: owner = the person whose own token wrote (none on a name already in use, for a service account's or delegated token, or from a token of another org), `kind = 'bench'` under a bench prefix, `retention_days = 0` (never a TTL). No ALTER."
+          "description": "A principal's first write into a namespace with no loom.namespaces row inserts one: owner = the person whose own token wrote (none on a name already in use, for a service account's or delegated token, or from a token of another org), `kind = 'bench'` under a bench prefix, `retention_days = 0` (never a TTL). No ALTER. A first write into a new name of another alphabet than lowercase letters, digits and hyphens, with no rows stored under it, answers 422; with this off, a write registers nothing, so that refusal does not apply."
         },
         "namespace_autoregister_skip_prefixes": {
           "default": "namespace.,code.,admin.,ops.,grants.,policy.,blacklist.,erasure.,stewardship.",
           "type": "string",
-          "description": "Op-name prefixes the auto-register hook ignores: ops on a namespace rather than into it, the code plane (registers `kind = 'code'` itself), and the operator planes."
+          "description": "Op-name prefixes the auto-register hook ignores: ops on a namespace rather than into it, the code plane (registers `kind = 'code'` itself), and the operator planes. Their writes are not refused for a new name's alphabet either."
         },
         "namespace_bench_prefixes": {
           "default": "lme-,mb-,td-,locomo-,kcurve-,wpath-,bench-,ma-verbatim-,mab-,musique-",
@@ -6653,7 +6781,7 @@
           "maximum": 1000,
           "minimum": 1,
           "type": "integer",
-          "description": "Most live documents namespace.tune re-chunks in process to judge the chunk size and stride, picked by a hash of their source_uri; the report states the cap."
+          "description": "Most live documents namespace.tune re-chunks in process to judge the window of the documents' main content class, picked by a hash of their source_uri; the report states the cap."
         },
         "namespace_tune_types_timeout_s": {
           "default": 20.0,
@@ -6773,7 +6901,7 @@
           "description": "A session's procedure and hint (observe notes) are mined only once the session holds this many non-trivial observations. 0 = any."
         },
         "observe_skip_tools": {
-          "default": "mcp__loom__*,mcp__plugin_clickhouse-loom*,mcp__plugin_loom*,loom_memory_*,loom_knowledge_*,loom_search,loom_observe*,loom_procedure_*,loom_context_*,loom_ask,ToolSearch,ListAgents,ListMcpResourcesTool,ReadMcpResourceTool,ReadMcpResourceDirTool,AskUserQuestion,TodoWrite,Skill,EnterPlanMode,ExitPlanMode,EnterWorktree,ExitWorktree",
+          "default": "mcp__loom__*,mcp__plugin_clickhouse-loom*,mcp__plugin_loom*,loom_memory_*,loom_knowledge_*,loom_search,loom_fetch,loom_observe*,loom_procedure_*,loom_context_*,loom_ask,ToolSearch,ListAgents,ListMcpResourcesTool,ReadMcpResourceTool,ReadMcpResourceDirTool,AskUserQuestion,TodoWrite,Skill,EnterPlanMode,ExitPlanMode,EnterWorktree,ExitWorktree",
           "type": "string",
           "description": "Tool names (case-insensitive globs, comma-separated) whose observations are stored content-less and already distilled: loom's own MCP tools (observing one copies a memory outside the key the user can delete) and the harness's meta tools, which say nothing about the task. \"\" disables the skip."
         },
@@ -7084,6 +7212,21 @@
           "type": "integer",
           "description": "Seconds of agent provisioning loom.auth.trusts_surging looks back over."
         },
+        "outbound_hosts_allowlist": {
+          "default": "",
+          "type": "string",
+          "description": "Hosts outbound calls may reach under outbound_hosts_mode, comma-separated: a host, a .suffix (a domain and its subdomains) or a CIDR; endpoint settings' URL hosts are listed too."
+        },
+        "outbound_hosts_mode": {
+          "default": "off",
+          "enum": [
+            "off",
+            "report",
+            "enforce"
+          ],
+          "type": "string",
+          "description": "off: no check. report: a call to an unlisted host is logged and sent. enforce: it is refused (EGRESS_REFUSED); needs a list, and waits until every process runs the check."
+        },
         "password_link_ttl_seconds": {
           "default": 86400,
           "maximum": 604800,
@@ -7287,7 +7430,7 @@
           "default": 5,
           "minimum": 5,
           "type": "integer",
-          "description": "Seconds a publication lane holds the memory revisions' deliveries it claimed, for each send, before another may take them; also how long a memory write waits for the lanes to publish its commit (on a replicated ClickHouse, with their confirm) before it answers PUBLICATION_PENDING, holds the deliveries of a commit it writes ClickHouse rows of its own for, and how long a knowledge write holds its document's delivery and a session digest its delivery rows. At least 5, so a memory write waits at least 5 seconds before it answers PUBLICATION_PENDING."
+          "description": "Seconds a publication lane holds the memory revisions' deliveries it claimed, for each send, before another may take them; also how long a memory write waits for the lanes to publish its commit (on a replicated ClickHouse, with their confirm) before it answers PUBLICATION_PENDING, holds the deliveries of a commit it writes ClickHouse rows of its own for, and how long a knowledge write holds its document's delivery, a session digest its delivery rows, and a shared copy's promotion, demote or vector repair its `shared.publish` job for its own send (a demote adds its wait for the sends it scrubbed; a promotion or demote whose send outlasts the lease answers PUBLICATION_PENDING). At least 5, so a memory write waits at least 5 seconds before it answers PUBLICATION_PENDING."
         },
         "pg_restore_batch_rows": {
           "default": 500,
@@ -8724,6 +8867,39 @@
           "type": "string",
           "description": "Comma-separated peer addresses or CIDRs whose X-Forwarded-For/Proto headers uvicorn applies; any other peer's are ignored. \"*\" trusts all. Required behind a load balancer: at the default every client counts as the balancer's address for the sign-in and sign-up limits."
         },
+        "upstream_budget_fair_share": {
+          "default": true,
+          "type": "boolean",
+          "description": "Off: one GCRA per budget, with no shares between principals."
+        },
+        "upstream_budget_lease_seconds": {
+          "default": 5,
+          "maximum": 60,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Seconds a source worker's reservation lasts without a renewal; per-call grants are sent within it."
+        },
+        "upstream_budget_sync_weight": {
+          "default": 1.0,
+          "maximum": 100,
+          "minimum": 0.1,
+          "type": "number",
+          "description": "The sync principal's weight in an upstream budget's fair share; a live caller weighs 1."
+        },
+        "upstream_budget_unknown_rps": {
+          "default": 5.0,
+          "exclusiveMinimum": 0,
+          "maximum": 10000,
+          "type": "number",
+          "description": "The rate of an upstream budget with no declared, header or learned limit, requests a second, shared by every process (docs/architecture/upstream-budgets.md)."
+        },
+        "upstream_retry_budget_ratio": {
+          "default": 0.1,
+          "maximum": 0.5,
+          "minimum": 0,
+          "type": "number",
+          "description": "Retries one process sends to one model or embedding provider, as a share of its first attempts to it over the last 60 s, never fewer than 3 a minute (0 turns retries off); past it a call fails RETRY_BUDGET_EXHAUSTED and no retry is sent."
+        },
         "usage_cost_ch_insert_us": {
           "default": 2927.0,
           "minimum": 0,
@@ -8794,10 +8970,74 @@
           "type": "integer",
           "description": "Seconds between re-reads of which vector columns are coded and which coded tables carry patch parts. A write that embeds reads again on its own when the reading is older than a few seconds (codes_state.FRESH_READING_S)."
         },
+        "vector_method_default_code": {
+          "default": "codes_first",
+          "enum": [
+            "exact",
+            "codes_first"
+          ],
+          "type": "string",
+          "description": "The default vector search method of a code branch's chunks, summaries and answers: `exact` or `codes_first` (exact on a table without a codec). No search reads it."
+        },
+        "vector_method_default_conversations": {
+          "default": "codes_first",
+          "enum": [
+            "exact",
+            "codes_first"
+          ],
+          "type": "string",
+          "description": "The default vector search method of conversations and session summaries: `exact` or `codes_first` (exact on a table without a codec). No search reads it."
+        },
+        "vector_method_default_documents": {
+          "default": "hnsw",
+          "enum": [
+            "exact",
+            "codes_first",
+            "hnsw"
+          ],
+          "type": "string",
+          "description": "The default vector search method of documents: `exact`, `codes_first` or `hnsw`. Reported only: a search reads the namespace's `method` row, brute force with none."
+        },
+        "vector_method_default_entities": {
+          "default": "codes_first",
+          "enum": [
+            "exact",
+            "codes_first"
+          ],
+          "type": "string",
+          "description": "The default vector search method of entities: `exact` or `codes_first` (exact on a table without a codec). No search reads it."
+        },
+        "vector_method_default_memory": {
+          "default": "codes_first",
+          "enum": [
+            "exact",
+            "codes_first"
+          ],
+          "type": "string",
+          "description": "The default vector search method of memories: `exact` or `codes_first` (exact on a table without a codec). No search reads it."
+        },
+        "vector_method_default_other": {
+          "default": "codes_first",
+          "enum": [
+            "exact",
+            "codes_first"
+          ],
+          "type": "string",
+          "description": "The default vector search method of categories, query nodes and events: `exact` or `codes_first` (exact on a table without a codec). No search reads it."
+        },
+        "vector_method_default_tracker": {
+          "default": "codes_first",
+          "enum": [
+            "exact",
+            "codes_first"
+          ],
+          "type": "string",
+          "description": "The default vector search method of tracker items: `exact` or `codes_first` (exact on a table without a codec). No search reads it."
+        },
         "vector_search_quantized_codes": {
           "default": true,
           "type": "boolean",
-          "description": "Send `vector_search_use_quantized_codes = 1` on vector-ranked reads whose column has a `Quantized(...)` codec and whose table has no patch parts: a codes-first scan plus full-precision rescore. A replica that rejects the setting (code 115) drops the fragment and retries."
+          "description": "Send `vector_search_use_quantized_codes = 1` on vector-ranked reads whose column has a `Quantized(...)` codec and whose table has no patch parts: a codes-first scan plus full-precision rescore."
         },
         "vector_search_quantized_fetch_multiplier": {
           "default": 3.0,

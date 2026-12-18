@@ -15,6 +15,8 @@ import pytest
 from server.clients import _http, _vendor
 from server.core.capped_body import read_capped
 
+pytestmark = pytest.mark.usefixtures("draw_scope")
+
 URL = "https://vendor.example/v1/thing"
 SECRET = "doc-title-from-the-body"
 

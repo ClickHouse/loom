@@ -1,8 +1,7 @@
 """`loom lite`: Loom Lite, the server on embedded chDB for one user on this machine
 (docs/architecture/loom-lite.md).
 
-This process supervises two children, each in a process group of its own so that
-it alone signals them: the server (`loom serve` on loopback with
+This process supervises two children: the server (`loom serve` on loopback with
 `LOOM_STORAGE=chdb`) and, unless the settings name an extractor, the reference
 extractor (`python -m loom_extractor`) on a free loopback port with a token made for
 this start, restarted if it exits. It holds `LOCK_FILE` for its life, so one start at
@@ -30,6 +29,7 @@ from typing import Any
 
 from server.cli._paths import write_private
 from server.cli.up import _http_get_json, print_connect
+from server.core.document_formats import serves_documents
 from server.core.file_lock import lock_exclusive
 
 # Under the data directory: the root secret the server signs with and seals the keys
@@ -41,6 +41,7 @@ RUNNING_FILE = "lite.json"
 LOCK_FILE = "lite.lock"
 # The data directory's settings, read in place of a `.env` in the start directory.
 SETTINGS_FILE = "loom.env"
+LAUNCH_AGENT_LABEL = "com.clickhouse.loom-lite"
 _WINDOWS = sys.platform == "win32"
 _TERMINATION: tuple[signal.Signals, ...] = (signal.SIGTERM,)
 if sys.platform != "win32":
@@ -188,7 +189,7 @@ def _fetch_model(settings: Any, env: dict[str, str]) -> bool:
 def _child(
     module: str, args: list[str], env: dict[str, str], **kwargs: Any
 ) -> subprocess.Popen[bytes]:
-    """Each child has its own process group. Windows uses a pipe to request a clean stop."""
+    """Isolate children from the terminal. Windows uses a pipe to request a clean stop."""
     command = [sys.executable, "-m"]
     if _WINDOWS:
         command.append("server.cli._lite_child")
@@ -196,7 +197,10 @@ def _child(
         kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         env["PYTHONIOENCODING"] = "utf-8"
     else:
-        kwargs["start_new_session"] = True
+        # launchd reaps the job's process group if the supervisor dies before _stop.
+        kwargs["start_new_session"] = not (
+            sys.platform == "darwin" and os.environ.get("XPC_SERVICE_NAME") == LAUNCH_AGENT_LABEL
+        )
     return subprocess.Popen([*command, module, *args], env=env, **kwargs)
 
 
@@ -339,14 +343,20 @@ def _env_file(data: Path) -> str | None:
     return (named or None) if named is not None else str(data / SETTINGS_FILE)
 
 
-def _already_running(data: Path) -> str | None:
-    """The URL of the Loom Lite serving `data`: the server `RUNNING_FILE` names,
-    when the process answering at its URL is that server."""
+def _running_file(data: Path) -> dict[str, Any] | None:
     try:
         known = json.loads((data / RUNNING_FILE).read_text())
     except (OSError, ValueError):
         return None
     if not isinstance(known, dict) or not isinstance(known.get("server_pid"), int):
+        return None
+    return known
+
+
+def _already_running(data: Path) -> str | None:
+    """The URL of the Loom Lite serving `data`: the server `RUNNING_FILE` names,
+    when the process answering at its URL is that server."""
+    if (known := _running_file(data)) is None:
         return None
     url = str(known.get("url", ""))
     body = _running(url) if url else None
@@ -424,22 +434,33 @@ def restore_cleanup(args: argparse.Namespace) -> int:
 
 
 def _bundled_extractor(settings: Any, data: Path, env: dict[str, str]) -> _Extractor | None:
-    """The reference extractor, named in the server's `env`, unless the settings
-    name an extractor of their own or none is installed."""
-    if settings.document_extractor_url or settings.document_extractor_routes():
+    """The reference extractor, named in the server's `env` with its token, unless the
+    settings name a document extractor of their own or none is installed. A
+    transcriber's route alone keeps it: audio and video never go to it."""
+    routes = settings.document_extractor_routes()
+    if settings.document_extractor_url or any(map(serves_documents, routes)):
         return None
     if find_spec("loom_extractor") is None:
         print("! no extractor is installed: documents are stored but not extracted", flush=True)
         return None
     extractor = _Extractor(data / "extractor.log", _env_file(data))
     env["LOOM_DOCUMENT_EXTRACTOR_URL"] = extractor.url
-    env["LOOM_DOCUMENT_EXTRACTOR_TOKEN"] = extractor.token
+    # Its token by its URL: the shared token stays the operator's, which a transcriber's
+    # route reads, and this start's token goes to no other service.
+    tokens = settings.document_extractor_token_map() | {extractor.url: extractor.token}
+    env["LOOM_DOCUMENT_EXTRACTOR_TOKENS_JSON"] = json.dumps(tokens)
     return extractor
+
+
+def _prepare_data(data: Path) -> None:
+    data.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not _WINDOWS:
+        os.chmod(data, 0o700)  # an existing directory too: it holds the data and its key
 
 
 def run(args: argparse.Namespace) -> int:
     if _WINDOWS:
-        # Redirected output from an SDK launch can have a legacy Windows encoding.
+        # Piped output from an SDK launch can have a legacy Windows encoding.
         for stream in (sys.stdout, sys.stderr):
             if hasattr(stream, "reconfigure"):
                 stream.reconfigure(encoding="utf-8", errors="backslashreplace")
@@ -448,9 +469,7 @@ def run(args: argparse.Namespace) -> int:
         return 2
     url = f"http://127.0.0.1:{args.port}"
     data = Path(settings.chdb_path).expanduser().resolve()
-    data.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if not _WINDOWS:
-        os.chmod(data, 0o700)  # an existing directory too: it holds the data and its key
+    _prepare_data(data)
     try:
         lock, known = _held_by_another_start(data)
     except KeyboardInterrupt:  # Ctrl-C while another start held the directory

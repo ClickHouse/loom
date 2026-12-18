@@ -11,18 +11,13 @@
 // forgotten at once so the next asker retries. Writers call
 // `invalidateShared` after they change what a read returns.
 import {
-  codeIndexStatus,
-  countReview,
   listCodeRepos,
   listMine,
-  type CodeIndexStatus,
   type CodeRepoSummary,
   type Identity,
-  type MyNamespaceEntry,
-  getTaxonomy,
+  type MineRows,
   getBudgetStatus,
   type BudgetStatus,
-  type ReviewCounts,
   boundedSignal,
   authHeader,
   ownsToken,
@@ -52,31 +47,20 @@ export function invalidateShared(prefix = ""): void {
   for (const k of Array.from(cache.keys())) if (k.startsWith(prefix)) cache.delete(k);
 }
 
+/** Forgets the one answer held under `key`. */
+export function forgetShared(key: string): void {
+  cache.delete(key);
+}
+
 /** The caller's memberships: the store's copy when present, else one
  *  list_mine per org per 30 s shared by every asker. */
-export function sharedMine(org: string): Promise<MyNamespaceEntry[]> {
+export function sharedMine(org: string): Promise<MineRows> {
   return shared(`mine:${org}`, 30_000, () => listMine(org));
 }
 
 /** The org's repositories (name, branch, classification, standing). */
 export function sharedCodeRepos(org: string): Promise<CodeRepoSummary[]> {
   return shared(`repos:${org}`, 120_000, () => listCodeRepos(org));
-}
-
-/** One repository's index status, shared between the Health and Access tabs. */
-export function sharedIndexStatus(id: Pick<Identity, "org" | "namespace">): Promise<CodeIndexStatus> {
-  return shared(`index_status:${id.org}/${id.namespace}`, 60_000, () => codeIndexStatus(id));
-}
-
-/** The namespace's tag vocabulary for autocomplete, once per namespace per
- * five minutes: the taxonomy's tag list, which the server remembers per namespace version
- *  — not a memory.list of 500 rows (previews and all, ~1 MB) read to collect their tags.
- *  */
-export function sharedTagVocabulary(id: Identity): Promise<string[]> {
-  return shared(`tags:${id.org}/${id.namespace}`, 300_000, async () => {
-    const t = await getTaxonomy(id, { top_n_tags: 500, top_n_entities: 1, top_n_communities: 0 });
-    return (t.tags || []).map((e) => e.value).sort();
-  });
 }
 
 /** `/v1/health` once per minute for every asker — the problems banner and
@@ -142,16 +126,6 @@ export function sharedReviewWork(id: Pick<Identity, "org" | "namespace">): Promi
     since?.add(scope);
     return work;
   });
-}
-
-/** The namespace's conflict counts (`countReview`), once per 25 s for every asker: the
- *  Conflicts tab reads them, and reads them again after each decision. `fresh` counts
- *  now instead of answering from the replica's cache, and drops the answer held; an asker
- *  that does not ask fresh takes the newest answer held, fresh or not. */
-export function sharedReviewCount(id: Pick<Identity, "org" | "namespace">, fresh = false): Promise<ReviewCounts> {
-  const key = `review_count:${id.org}/${id.namespace}`;
-  if (fresh) cache.delete(key);
-  return shared(key, 25_000, () => countReview({ org: id.org, namespace: id.namespace }, { fresh }));
 }
 
 // Whether each namespace may hold an edge that raises upstream notes, as the last probe

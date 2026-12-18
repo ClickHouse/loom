@@ -8,17 +8,21 @@ fall back to an explicit `subject` in the input body.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from server.auth.answer_tokens import is_answer_token
 from server.auth.directory import ClassificationUnavailable, directory
 from server.auth.fail_closed import note_answered_unverified, refused_unverified, reset
+from server.auth.reader_identity import reader_subject
 from server.core.ch import set_quota_key
 from server.core.ch_params import chunks, none_of
 from server.core.naming import NOT_RESERVED_PG, is_reserved_name, not_reserved_sql, present
 from server.core.principals import COLLECTION_PREFIX
+from server.core.read_envelope import principal_set_digest
 
 if TYPE_CHECKING:
     from server.auth.authz import CachedGate
@@ -67,6 +71,63 @@ def quota_key_for(auth: AuthInfo | None) -> str:
     if auth is None:
         return ""
     return f"{auth.org}:{auth.subject}"
+
+
+def principal_of(auth: AuthInfo | None) -> str:
+    """The digest of the principal set a token asks as (`principal_set_digest`): its
+    org, its subject, the parties acting for it (a delegated token's creator, the bearer
+    acting on behalf of the subject, the agent an end-user token names), its reach claim
+    (the per-namespace roles, or else the namespaces) and what else in the token changes
+    which rows it reads: the roles it wields, whether its principal uses it itself, the
+    person it reads mirrored documents as, an answer token's mirror admission,
+    `read_scope` and `read_user_id`. A part the token leaves unset adds nothing. It reads
+    the token, the request's host and the auth setting, with no grant and no query, so a
+    stored continuation binds who asked and the content it serves is checked against the
+    caller's grants when served. Every value is empty with no caller.
+
+    The org is the token's: a `*` token, which may act in more than one org, hashes alike
+    in each. A store that keeps content under the digest also keys it by the org the
+    request acts in, as the identity tuple of every row does."""
+    if auth is None:
+        return principal_set_digest(org="", subject="", acting_party="", audience="", reach=())
+    return principal_set_digest(
+        org=auth.org,
+        subject=auth.subject,
+        acting_party=_tagged(
+            creator=auth.creator,
+            impersonated_by=auth.impersonated_by,
+            agent_principal=auth.agent_principal,
+        ),
+        audience="",
+        reach=auth.ns_roles or [(ns, "") for ns in auth.namespaces],
+        read_claims=_tagged(
+            # what every check counts: a platform_admin the principal does not wield itself
+            # counts as writer, and as org_admin on an org host
+            roles=",".join(sorted({r.name.lower() for r in auth.wielded_roles})),
+            # an org admin reaches past its claim only on a token its principal uses itself
+            principal_own=auth.principal_own,
+            reader=reader_subject(auth),
+            answer_mirrors=_answer_mirrors(auth),
+            read_scope=auth.read_scope,
+            read_user_id=auth.read_user_id,
+        ),
+    )
+
+
+def _answer_mirrors(auth: AuthInfo) -> str:
+    """Whether an answer token reads mirrored documents: only when its caller's session
+    protection and its own mirror admission both hold (`source_access.prepare`); '' for
+    any other token."""
+    if not is_answer_token(auth):
+        return ""
+    return "admitted" if auth.session_protection and auth.answer_mirrors else "refused"
+
+
+def _tagged(**claims: str | bool) -> str:
+    """The claims that are set, as canonical JSON keyed by claim, so one value under two
+    claims never hashes alike; '' when none is set."""
+    held = {name: value for name, value in claims.items() if value}
+    return json.dumps(held, sort_keys=True, separators=(",", ":")) if held else ""
 
 
 def org_quota_key(org: str) -> str:
@@ -196,8 +257,13 @@ async def _gate_readable(auth: AuthInfo, org: str, namespaces: list[str]) -> lis
 
 async def _granted_namespaces(org: str, subjects: list[str]) -> set[str]:
     """Namespaces of `org` where any of `subjects`, in any case, holds a live grant."""
+    from server.core import pg, pg_grants
     from server.core.ch import get_client
     from server.core.grant_sql import LIVE_GRANT
+
+    if pg.enabled():
+        lowered = [s.lower() for s in subjects]
+        return set(await pg_grants.granted_namespaces(org, lowered, LIVE_GRANT))
 
     rows = await get_client().query_all(
         """
@@ -497,8 +563,8 @@ async def org_wide_read_shows(gate: CachedGate, ns: str) -> bool | None:
 
 
 async def every_namespace_scope(org: str, *, column: str = "namespace") -> OrgScopeFilter:
-    """WHERE fragment for a caller that reads every namespace of `org` (an org
-    admin, or a flat `*` claim): all of them EXCEPT the restricted namespaces
+    """WHERE fragment for a caller that reads every namespace of `org`
+    (`reads_every_namespace`): all of them EXCEPT the restricted namespaces
     it holds no grant + claim for and the repositories an org admin's reach
     leaves out (`org_wide_read_hidden`), the namespaces its claim names that the
     gate refuses (a claim capped at a revoked grant), the collections it
@@ -526,6 +592,19 @@ def flat_star_claim(auth: AuthInfo) -> bool:
     instead, nor a delegated one's, which the gate admits only where its creator holds a
     live grant (`authz._check_delegated`)."""
     return "*" in auth.namespaces and not auth.has_ns_roles() and not auth.creator
+
+
+def reads_past_claims(auth: AuthInfo) -> bool:
+    """Whether the gate admits `auth` in its own org past the namespaces its claim names
+    and its grants: a platform or org admin's own reach there (`authz.own_reach`), or a
+    flat `*` claim (`flat_star_claim`) in a tenant org (not blank, `-` or `*`). A
+    restricted namespace and a collection keep their own gates either way, and an org
+    admin's reach covers no repository. `/v1/whoami` answers it, so the dashboard opens a
+    link to such a namespace."""
+    from server.auth.authz import own_reach
+    from server.core.cell import ORG_FREE
+
+    return own_reach(auth, auth.org) or (flat_star_claim(auth) and auth.org not in ORG_FREE)
 
 
 def reads_every_namespace(auth: AuthInfo, org: str) -> bool:
@@ -617,6 +696,7 @@ __all__ = [
     "readable_collections",
     "readable_named_claims",
     "reads_every_namespace",
+    "reads_past_claims",
     "resolve_my_namespaces",
     "resolve_org_scope",
     "restricted_hidden",

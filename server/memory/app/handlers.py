@@ -92,6 +92,7 @@ from server.memory.store.rows import (
     row_field,
     version_over,
 )
+from server.memory.store.shared import fetch_shared
 from server.observability import degradations
 from server.observability.budget_shape import current_budget_shape, note_budget_shape
 from server.settings import settings
@@ -176,9 +177,9 @@ async def nearest_existing_rows(
 ) -> list[Any]:
     """The rows read back for the fact hits of `identity`'s agent and user, in any
     session, nearest `query_text` (`query_vec` when the caller has its vector), nearest
-    first: each hit's key as its newest row in any session, which may be a retired one.
-    With `tags`, only hits and rows that carry one of them. Never a row that is or reads
-    'high': the callers show these rows to an LLM provider."""
+    first: each hit's key as the row a read of it in any session serves, a live row before
+    a retired one. With `tags`, only hits and rows that carry one of them. Never a row that
+    is or reads 'high': the callers show these rows to an LLM provider."""
     import server.memory.store as memory_repo
     from server.memory.app import retrieval as memory_search
 
@@ -236,8 +237,8 @@ async def nearest_existing_rows(
     )
     by_key = {r.memory_key: r for r in rows}
     found = [by_key.get(h.memory_key) for h in hits]
-    # The read takes a key's newest row in any session, which may carry none of `tags`
-    # where the hit did. A row whose value reads as high, whatever its label, is not
+    # The read takes the row of a key it serves in any session, which may carry none of
+    # `tags` where the hit did. A row whose value reads as high, whatever its label, is not
     # shown to the model.
     return [
         r
@@ -462,7 +463,8 @@ async def _point_lookup(
     A get names a key, not the agent that wrote it: a Claude Code session (agent
     `claude-code`) asking for a key loom_search just served must find the row even when the
     MCP default agent wrote it. The exact identity is tried first so a caller's own row wins
-    over a namesake; the `*` form is the fallback, filtered to the caller's user."""
+    over a namesake; the `*` form is the fallback, filtered to the caller's user, and it
+    answers a live row before another agent's retired one (`reads.WILDCARD_KEY_ORDER`)."""
     import server.memory.store as memory_repo
     from server.observability.otel import traced
 
@@ -646,6 +648,7 @@ async def handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
             "follow": input.follow,
             "if_version": input.if_version is not None,
             "include_recall_breakdown": input.include_recall_breakdown,
+            "include_shared": input.include_shared,
         },
     )
 
@@ -858,6 +861,10 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
         **served,
     )
     apply_row_trust(out, trust, upstream_state=upstream_read.state)
+    if input.include_shared:
+        # Keyed as memory.demote keys the copy it removes: the namespace and the key.
+        copy = await fetch_shared(input.org, row.namespace, str(row.memory_key))
+        out.shared = copy is not None and copy["tombstoned_at"] is None
     return out
 
 

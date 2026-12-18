@@ -122,6 +122,17 @@ class WouldDelete(BaseModel):
     unknown_time: int = Field(
         ..., description="Documents in scope with no item time, which retention never deletes."
     )
+    shortened: int = Field(
+        0,
+        description="Chat threads kept with their newer messages that lose those past "
+        "retention when the change applies, every earlier version included; held threads "
+        "are counted in shortened_on_hold instead.",
+    )
+    shortened_on_hold: int | None = Field(
+        None,
+        description="Chat threads under a legal hold that lose their messages past "
+        "retention when the hold is released; namespace admins only.",
+    )
     as_of: AwareDatetime = Field(..., description="The moment the counts describe, UTC.")
     expires_at: AwareDatetime = Field(
         ..., description="When the preview's hash stops confirming the change, UTC."
@@ -197,11 +208,11 @@ class SourceRetentionInput(BaseModel):
 
 class KnowledgeSourceSetRetentionInput(BaseModel):
     """Set, preview or cancel one source's retention: a partial update. A change that
-    deletes stored documents needs `confirm` equal to the source's name and the
-    `preview_sha256` of an unexpired dry run, and waits one hour as a pending change that
-    `cancel_pending` cancels. Turning `follow_store` on takes two steps: `start_store_check`
-    first, then, once the check is done, a dry run and a confirm of the transcripts it found
-    Zoom deleted. Namespace admin; not served on MCP."""
+    deletes stored documents, or older messages of a chat thread it keeps, needs `confirm`
+    equal to the source's name and the `preview_sha256` of an unexpired dry run, and waits
+    one hour as a pending change that `cancel_pending` cancels. Turning `follow_store` on
+    takes two steps: `start_store_check` first, then, once the check is done, a dry run and
+    a confirm of the transcripts it found Zoom deleted. Namespace admin; not served on MCP."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -228,7 +239,8 @@ class KnowledgeSourceSetRetentionInput(BaseModel):
     confirm: str = Field(
         "",
         max_length=64,
-        description="The source's name; needed when the change deletes at least one document.",
+        description="The source's name; needed when the change deletes at least one document "
+        "or older messages of a chat thread.",
     )
     preview_sha256: str = Field(
         "", max_length=64, description="The hash of an unexpired dry run of the same values."
@@ -572,13 +584,14 @@ class KnowledgeSourceSync(BaseModel):
     requested_at: str = ""
     # When the worker last finished a sync pass on the source, ISO UTC; '' = never.
     last_synced_at: str = ""
-    # How that sync pass ended: ok, failed, rate_limited or credential_invalid, or
-    # blocked while Loom cannot read what governs the source's documents (nothing is
-    # fetched, written or deleted until it can); for a source assigned to a worker subject
-    # ok, importing (the listing goes on in the next sync pass), failed (retried by
-    # itself), needs_reconnect or blocked (a person must act, then ask for a sync) or
-    # revoked (access was withdrawn at the provider: assign the source again); '' = never
-    # run.
+    # How that sync pass ended: ok, failed, rate_limited, credential_invalid,
+    # upstream_budget_unavailable (the budget store did not answer, so nothing was sent;
+    # the next pass retries), or blocked while Loom cannot read what governs the source's
+    # documents (nothing is fetched, written or deleted until it can); for a source
+    # assigned to a worker subject ok, importing (the listing goes on in the next sync
+    # pass), failed (retried by itself), needs_reconnect or blocked (a person must act,
+    # then ask for a sync) or revoked (access was withdrawn at the provider: assign the
+    # source again); '' = never run.
     status: str = ""
     # Why the source is `blocked`: retention_unreadable, exclusion_rules_unreadable,
     # holds_unreadable or suppression_unreadable for a source whose copies live in the
@@ -656,9 +669,13 @@ class KnowledgeSourceSync(BaseModel):
     next_due_at: str = Field(
         default="",
         description="For a source assigned to a worker subject: when its next sync pass is "
-        "due, ISO UTC; empty while it waits for a person or is paused. For a source whose "
-        "last sync pass ended rate_limited (a Slack source): the earliest time its next "
-        "request goes out. Empty for every other source.",
+        "due, ISO UTC; empty while it waits for a person or is paused. Empty for every "
+        "other source.",
+    )
+    paused_until: str = Field(
+        default="",
+        description="When the last sync pass ended rate_limited: when the source's upstream "
+        "budget lets the next request out, ISO UTC. Empty otherwise.",
     )
     slack_changes_reflected_at: str = Field(
         default="",
@@ -977,8 +994,9 @@ class KnowledgeSourceEntry(BaseModel):
     )
     retention_pending: int = Field(
         0,
-        description="Documents past retention and not deleted yet, as of the source's last "
-        "governance pass; held documents count for namespace admins only.",
+        description="Documents past retention and not deleted yet, and held chat threads "
+        "that lose their messages past it once the hold ends, as of the source's last "
+        "governance pass; held ones count for namespace admins only.",
     )
     pending_changes: list[PendingChange] = Field(
         default_factory=list,
@@ -1670,8 +1688,9 @@ class KnowledgeSourceInspectOutput(BaseModel):
     )
     retention_pending: int = Field(
         0,
-        description="Documents past retention and not deleted yet, as of the source's last "
-        "governance pass; held documents count for namespace admins only.",
+        description="Documents past retention and not deleted yet, and held chat threads "
+        "that lose their messages past it once the hold ends, as of the source's last "
+        "governance pass; held ones count for namespace admins only.",
     )
     pending_changes: list[PendingChange] = Field(
         default_factory=list,

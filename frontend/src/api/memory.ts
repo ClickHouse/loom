@@ -183,6 +183,8 @@ export async function getMemory(
     include_recall_breakdown?: boolean;
     /** A decision's review records, oldest first, in `reviews`. */
     include_reviews?: boolean;
+    /** Whether the namespace shares the key, in `shared`. */
+    include_shared?: boolean;
     known_as_of?: string;
     as_of?: string;
     version?: string;
@@ -191,6 +193,7 @@ export async function getMemory(
   const body: Record<string, unknown> = { ...id, memory_key: key };
   if (opts.include_recall_breakdown) body["include_recall_breakdown"] = true;
   if (opts.include_reviews) body["include_reviews"] = true;
+  if (opts.include_shared) body["include_shared"] = true;
   // A read at another time: the answer carries `verdict` and `coverage`, and is today's
   // row from a server that does not read the fields, which answers without `coverage`.
   if (opts.known_as_of) body["known_as_of"] = opts.known_as_of;
@@ -443,17 +446,20 @@ export async function copyMemoryTo(
   });
 }
 
-/** Propose a row read with `getMemory` to another namespace (memory.set with `proposed`), under
- *  the same key: served there only once an administrator of it accepts it. The proposal is
- *  namespace-wide, as memory.copy_to files a copy, and carries the row's value and
- *  `rowFields`, declared `imported` as a copy is stored, less the row's source: a
- *  conversation or a document of the row's own namespace, which the review of the other one
- *  reads there and would call unreadable. `absent` refuses a key whose namespace-wide row
- *  there is not deleted (a proposal, a rejected or a retired row), rather than writing a new
- *  version over it; an accepted fact under the key is refused with `KEY_HOLDS_FACT`. `status`
- *  is `proposed`, or another status when the namespace already holds the fact. */
+/** Propose a row of `fromNamespace` read with `getMemory` to another namespace (memory.set with
+ *  `proposed`), under the same key: served there only once an administrator of it accepts it.
+ *  The proposal is namespace-wide, as memory.copy_to files a copy, and carries the row's value
+ *  and `rowFields`, declared `imported` as a copy is stored. Its source is the row itself,
+ *  `memory:<namespace>/<key>`, which the review of the other namespace reads; none for a
+ *  `fromNamespace` of null, whose name the proposal must not state. Never the row's own
+ *  source, a conversation or a document of the row's namespace, which that review reads
+ *  there and would call unreadable. `absent` refuses a key whose namespace-wide row there is
+ *  not deleted (a proposal, a rejected or a retired row), rather than writing a new version
+ *  over it; an accepted fact under the key is refused with `KEY_HOLDS_FACT`. `status` is
+ *  `proposed`, or another status when the namespace already holds the fact. */
 export async function proposeMemoryTo(
   org: string,
+  fromNamespace: string | null,
   toNamespace: string,
   key: string,
   row: MemoryDetail,
@@ -466,6 +472,7 @@ export async function proposeMemoryTo(
     memory_key: key,
     value: row.value,
     ...fields,
+    ...(fromNamespace ? { source_trace: `memory:${fromNamespace}/${key}` } : {}),
     source_class: "imported",
     proposed: true,
     if_match_sha256: "absent",

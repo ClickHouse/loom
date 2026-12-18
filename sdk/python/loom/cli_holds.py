@@ -1,19 +1,24 @@
 """`loom holds`: a namespace's legal holds.
 
-  loom holds place --namespace eng --reason "Matter 2026-14" --source weekly-planning [--document ADDRESS_OR_LINK]... [--dry-run]
-  loom holds update H-7 --namespace eng [--add-source N]... [--remove-source N]... [--add-document ADDRESS_OR_LINK]... [--remove-document ADDRESS_OR_LINK]... [--reason "..."] [--dry-run] [--confirm H-7 --preview-sha256 H]
+  loom holds place --namespace eng --reason "Matter 2026-14" --source weekly-planning [--repository REPO]... [--document ADDRESS_OR_LINK]... [--dry-run]
+  loom holds update H-7 --namespace eng [--add-source N]... [--remove-source N]... [--add-repository REPO]... [--remove-repository REPO]... [--add-document ADDRESS_OR_LINK]... [--remove-document ADDRESS_OR_LINK]... [--reason "..."] [--dry-run] [--confirm H-7 --preview-sha256 H]
   loom holds release H-7 --namespace eng [--dry-run] [--confirm H-7 --preview-sha256 H]
-  loom holds show H-7 --namespace eng [--documents] [--waiting] [--if-removed-source N]... [--if-removed-document ADDRESS_OR_LINK]... [--limit N] [--cursor C]
-  loom holds list --namespace eng [--all-namespaces] [--include-released] [--limit N] [--cursor C]
+  loom holds show H-7 --namespace eng [--documents] [--waiting] [--if-removed-source N]... [--if-removed-repository REPO]... [--if-removed-document ADDRESS_OR_LINK]... [--limit N] [--cursor C]
+  loom holds list (--namespace eng | --all-namespaces) [--include-released] [--limit N] [--cursor C]
 
-A legal hold keeps a source's documents, or named documents, from being deleted or moved
-until a namespace admin releases it. Releasing it, or removing a target, lets deletions and
-erasures that waited start within 15 minutes, and they cannot be undone. When something
-waits, --dry-run prints what would run and the exact command that applies it, with the hold
-id and the preview's hash; at a terminal the command previews and asks for the hold id
-instead. When nothing waits, update and release apply at once. show --waiting lists the
-documents whose deletion or erasure waits on a hold, and with --if-removed-source or
---if-removed-document, those that removing these targets lets go.
+A legal hold keeps a source's documents, a repository's document set, or named documents,
+from being deleted or moved until a namespace admin releases it. A hold on a source synced
+into the namespace's mirror keeps its copies there too; those are not counted. Releasing
+it, or removing a target, lets deletions and erasures that waited start within 15 minutes,
+and they cannot be undone. When something waits, --dry-run prints what would run and the
+exact command that applies it, with the hold id and the preview's hash; at a terminal the
+command previews and asks for the hold id instead. When nothing waits, update and release
+apply at once. show --waiting lists the documents whose deletion or erasure waits on a
+hold, and with --if-removed-source, --if-removed-repository or --if-removed-document,
+those that removing these targets lets go. A repository is named by its repo:<id> tag,
+its id or its git remote.
+list --all-namespaces lists the holds of every namespace of the org, for an org admin, and
+takes no --namespace.
 The sources a hold can name, and adding one, are the server CLI's `loom knowledge source`
 (`loom knowledge source list --namespace eng`).
 --json prints the operation's answer on stdout and every other line (a preview, the
@@ -86,6 +91,13 @@ CAUSE_BY: Final[Mapping[str, str]] = MappingProxyType(
 )
 
 _BY_LINK = "by its address or a Slack or Drive link to it"
+_BY_REPO = "by repo:<id>, id or remote"
+_METAVARS: Final[Mapping[str, str]] = MappingProxyType(
+    {"source": "NAME", "repository": "REPO", "document": "ADDRESS_OR_LINK"}
+)
+# A source target synced into the namespace's mirror: the hold keeps its copies there,
+# which no namespace read counts.
+_MIRROR_KEPT = "(copies in the mirror are kept, not counted)"
 _PAIRED = "--confirm and --preview-sha256 go together; take both from --dry-run"
 _OFF_TERMINAL = "Nothing was changed. Preview with --dry-run, then run the command it prints."
 _STALE = (
@@ -93,6 +105,12 @@ _STALE = (
     "Preview again with --dry-run."
 )
 _PARTIAL = "Restricted namespaces and collections you aren't a member of are not listed."
+_NAMESPACE_OR_ALL = "list takes --namespace, or --all-namespaces"
+# The server checks an org-wide listing's admin role on a namespace: the token's default.
+_NO_DEFAULT = (
+    "list --all-namespaces is checked against your admin role on a namespace, and this "
+    "token names no default namespace: pass --namespace"
+)
 
 
 def cause_words(cause: str, kind: str = "") -> str:
@@ -136,8 +154,9 @@ def _flag(p: argparse.ArgumentParser, *names: str, **kwargs: Any) -> None:
     p.add_argument(*names, action=_Given, **kwargs)
 
 
-def _common(p: argparse.ArgumentParser) -> None:
-    _flag(p, "--namespace", required=True, help="the namespace of the holds")
+def _common(p: argparse.ArgumentParser, *, required: bool = True) -> None:
+    said = "the namespace of the holds" + ("" if required else " (--all-namespaces needs none)")
+    _flag(p, "--namespace", required=required, help=said)
     p.add_argument("--json", action="store_true", help="print the operation's answer")
     _session_options(p)
 
@@ -161,7 +180,9 @@ def add_parser(sub: Any) -> None:
     )
     cmds = p.add_subparsers(dest="holds_cmd", required=True)
 
-    place = cmds.add_parser("place", help="place a legal hold over sources and documents")
+    place = cmds.add_parser(
+        "place", help="place a legal hold over sources, repositories and documents"
+    )
     _common(place)
     _flag(
         place,
@@ -178,6 +199,13 @@ def add_parser(sub: Any) -> None:
     )
     _flag(
         place,
+        "--repository",
+        metavar="REPO",
+        default=[],
+        help=f"hold every document of this repository's document set, {_BY_REPO} (repeatable)",
+    )
+    _flag(
+        place,
         "--document",
         metavar="ADDRESS_OR_LINK",
         default=[],
@@ -191,10 +219,12 @@ def add_parser(sub: Any) -> None:
     for flag, what in (
         ("--add-source", "add this source (repeatable)"),
         ("--remove-source", "remove this source (repeatable)"),
+        ("--add-repository", "add this repository's document set (repeatable)"),
+        ("--remove-repository", "remove this repository's document set (repeatable)"),
         ("--add-document", f"add this document, {_BY_LINK} (repeatable)"),
         ("--remove-document", f"remove this document, {_BY_LINK} (repeatable)"),
     ):
-        metavar = "ADDRESS_OR_LINK" if flag.endswith("document") else "NAME"
+        metavar = _METAVARS[flag.rsplit("-", 1)[1]]
         _flag(update, flag, metavar=metavar, default=[], help=what)
     _flag(update, "--reason", help="the new matter, 1-500 characters")
     _flag(update, "--dry-run", switch=True, help="print what the change lets run; change nothing")
@@ -225,6 +255,13 @@ def add_parser(sub: Any) -> None:
     )
     _flag(
         show,
+        "--if-removed-repository",
+        metavar="REPO",
+        default=[],
+        help="list what removing this repository's document set from the hold lets go (repeatable)",
+    )
+    _flag(
+        show,
         "--if-removed-document",
         metavar="ADDRESS_OR_LINK",
         default=[],
@@ -234,7 +271,7 @@ def add_parser(sub: Any) -> None:
     _flag(show, "--cursor", metavar="C", help="the next page, as the last one printed it")
 
     listing = cmds.add_parser("list", help="the namespace's legal holds")
-    _common(listing)
+    _common(listing, required=False)
     _flag(
         listing,
         "--all-namespaces",
@@ -326,23 +363,36 @@ def _covered(hold: Mapping[str, Any]) -> dict[str, int]:
     }
 
 
+def _mirrored(hold: Mapping[str, Any]) -> set[str]:
+    """The source targets whose copies in the namespace's mirror the hold keeps."""
+    return {
+        str(c.get("target"))
+        for c in hold.get("coverage") or []
+        if isinstance(c, Mapping) and c.get("mirrored")
+    }
+
+
 def _target_text(target: Mapping[str, Any]) -> str:
     value = _line(target.get("value"))
     if target.get("kind") == "source":
         state = target.get("source_state")
         return f"source {value}" + (f" ({_line(state)})" if state else "")
+    if target.get("kind") == "repository":
+        return f"repository {value}"
     title = target.get("title")
     return f"document {_line(title)} ({value})" if title else f"document {value}"
 
 
 def _cover_line(hold: Mapping[str, Any]) -> str:
-    """What a hold covers, per source and the documents it names together."""
-    covered = _covered(hold)
+    """What a hold covers, per source and repository, and the documents it names
+    together."""
+    covered, mirrored = _covered(hold), _mirrored(hold)
     parts = []
     named = 0
     for t in hold.get("targets") or []:
-        if t.get("kind") == "source":
-            parts.append(f"source {_line(t.get('value'))} {covered.get(_key(t), 0)}")
+        if t.get("kind") in ("source", "repository"):
+            part = f"{t.get('kind')} {_line(t.get('value'))} {covered.get(_key(t), 0)}"
+            parts.append(part + (f" {_MIRROR_KEPT}" if _key(t) in mirrored else ""))
         else:
             named += covered.get(_key(t), 0)
     if named:
@@ -362,9 +412,10 @@ def render_hold(hold: Mapping[str, Any], namespace: str) -> list[str]:
         head += (
             f" · released by {_person(hold.get('released_by'))} on {_when(hold.get('released_at'))}"
         )
-    covered = _covered(hold)
+    covered, mirrored = _covered(hold), _mirrored(hold)
     targets = [
         f"{_target_text(t)} · {_plural(covered.get(_key(t), 0), 'document')}"
+        + (f" {_MIRROR_KEPT}" if _key(t) in mirrored else "")
         for t in hold.get("targets") or []
     ]
     lines = [head]
@@ -481,10 +532,17 @@ def run_lines(would_run: Mapping[str, Any]) -> list[str]:
 
 
 def _removed_text(args: argparse.Namespace) -> str:
-    removed = [f"source {s}" for s in args.remove_source] + [
-        f"document {d}" for d in args.remove_document
-    ]
+    removed = (
+        [f"source {s}" for s in args.remove_source]
+        + [f"repository {r}" for r in args.remove_repository]
+        + [f"document {d}" for d in args.remove_document]
+    )
     return ", ".join(_line(r) for r in removed)
+
+
+def _removes(args: argparse.Namespace) -> bool:
+    """Whether an update removes a target."""
+    return bool(args.remove_source or args.remove_repository or args.remove_document)
 
 
 def preview_lines(
@@ -519,7 +577,7 @@ def applied_lines(
     if not _empty(would_run):
         return [f"{said} The deletions start within 15 minutes."]
     let_go = int(would_run.get("documents_let_go") or 0)
-    if args.holds_cmd == "release" or args.remove_source or args.remove_document:
+    if args.holds_cmd == "release" or _removes(args):
         whose = "its " if args.holds_cmd == "release" else ""
         said += (
             f" It no longer preserves {whose}{_plural(let_go, 'document')}"
@@ -566,6 +624,8 @@ def list_command(args: argparse.Namespace) -> str:
     if args.holds_cmd == "update":
         for source in args.remove_source:
             words += cli_output.option("--if-removed-source", source)
+        for repository in args.remove_repository:
+            words += cli_output.option("--if-removed-repository", repository)
         for document in args.remove_document:
             words += cli_output.option("--if-removed-document", document)
     return cli_output.printed_command(words, cli_output.session_words(args))
@@ -574,10 +634,14 @@ def list_command(args: argparse.Namespace) -> str:
 # ---------------------------------------------------------------- requests
 
 
-def _targets(sources: Sequence[str], documents: Sequence[str]) -> list[dict[str, str]]:
-    return [{"kind": "source", "value": s} for s in sources] + [
-        {"kind": "document", "value": d} for d in documents
-    ]
+def _targets(
+    sources: Sequence[str], repositories: Sequence[str], documents: Sequence[str]
+) -> list[dict[str, str]]:
+    return (
+        [{"kind": "source", "value": s} for s in sources]
+        + [{"kind": "repository", "value": r} for r in repositories]
+        + [{"kind": "document", "value": d} for d in documents]
+    )
 
 
 def _body(args: argparse.Namespace) -> dict[str, Any]:
@@ -585,7 +649,7 @@ def _body(args: argparse.Namespace) -> dict[str, Any]:
     if cmd == "place":
         return {
             "reason": args.reason,
-            "targets": _targets(args.source, args.document),
+            "targets": _targets(args.source, args.repository, args.document),
             "dry_run": args.dry_run,
         }
     if cmd == "list":
@@ -598,7 +662,9 @@ def _body(args: argparse.Namespace) -> dict[str, Any]:
         )
     body: dict[str, Any] = {"hold_id": args.hold_id}
     if cmd == "show":
-        removed = _targets(args.if_removed_source, args.if_removed_document)
+        removed = _targets(
+            args.if_removed_source, args.if_removed_repository, args.if_removed_document
+        )
         body["documents"] = bool(args.documents or args.waiting or removed)
         if args.waiting:
             body["waiting_only"] = True
@@ -607,8 +673,10 @@ def _body(args: argparse.Namespace) -> dict[str, Any]:
         return _paged(args, body)
     if cmd == "update":
         body.update(
-            add_targets=_targets(args.add_source, args.add_document),
-            remove_targets=_targets(args.remove_source, args.remove_document),
+            add_targets=_targets(args.add_source, args.add_repository, args.add_document),
+            remove_targets=_targets(
+                args.remove_source, args.remove_repository, args.remove_document
+            ),
         )
         if args.reason is not None:
             body["reason"] = args.reason
@@ -673,7 +741,11 @@ def _render(args: argparse.Namespace, answer: Mapping[str, Any]) -> list[str]:
     if cmd == "show":
         lines = render_hold(hold, namespace)
         if not (
-            args.documents or args.waiting or args.if_removed_source or args.if_removed_document
+            args.documents
+            or args.waiting
+            or args.if_removed_source
+            or args.if_removed_repository
+            or args.if_removed_document
         ):
             read = ["loom", "holds", "show", hold_label(args)]
             read += [*cli_output.option("--namespace", args.namespace), "--documents"]
@@ -696,7 +768,7 @@ def _render(args: argparse.Namespace, answer: Mapping[str, Any]) -> list[str]:
     if cmd == "release" and not args.dry_run and not answer.get("released"):
         return [f"{hold_label(args)} in {namespace} was released already; nothing was changed."]
     if args.dry_run:
-        if cmd == "update" and not (args.remove_source or args.remove_document):
+        if cmd == "update" and not _removes(args):
             lines = [f"Would cover {_cover_line(hold)}", *conflicts_lines(hold)]
         else:
             lines = [*preview_lines(args, hold, would_run), *_list_them(args, would_run)]
@@ -706,8 +778,17 @@ def _render(args: argparse.Namespace, answer: Mapping[str, Any]) -> list[str]:
     return applied_lines(args, hold, would_run)
 
 
+class _NoNamespace(Exception):
+    """`list --all-namespaces` with no --namespace, for a token with no default one."""
+
+
 async def _call(args: argparse.Namespace, base_url: str | None, body: dict[str, Any]) -> Any:
-    async with _session(args, base_url) as agent:
+    # An org-wide listing names no namespace of its own: the server checks the caller's
+    # admin role on the token's default one, which is not said, since it lists no less.
+    every = args.holds_cmd == "list" and not args.namespace
+    async with _session(args, base_url, defaults_namespace=every, quiet=every) as agent:
+        if not agent.namespace:
+            raise _NoNamespace
         return await agent.call(OPS[args.holds_cmd], body)
 
 
@@ -748,8 +829,14 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
     if args.holds_cmd in ("update", "release") and bool(args.confirm) != bool(args.preview_sha256):
         print(f"loom holds: {_PAIRED}", file=sys.stderr)
         return 2
+    if args.holds_cmd == "list" and not (args.namespace or args.all_namespaces):
+        print(f"loom holds: {_NAMESPACE_OR_ALL}", file=sys.stderr)
+        return 2
     try:
         answer = asyncio.run(_call(args, base_url, _body(args)))
+    except _NoNamespace:
+        print(f"loom holds: {_NO_DEFAULT}", file=sys.stderr)
+        return 2
     except LoomError as e:
         if e.code == "CONFIRM_REQUIRED" and args.holds_cmd in ("update", "release"):
             try:

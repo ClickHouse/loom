@@ -41,7 +41,8 @@ flowchart LR
    ([cost accounting](../../architecture/llm-architecture.md#cost-accounting)).
 2. **Ledger row.** When the op finishes, the accumulator drains into its `agent_events`
    row: `input_tokens`, `output_tokens`, `embedding_tokens`, `upstream_cost_usd`, `model`,
-   `llm_calls`, plus identity, latency and outcome ([the ledger](./telemetry.md#the-ledger)).
+   `llm_calls`, `unpriced_calls` and `cost_by_model`, plus identity, latency and outcome
+   ([the ledger](./telemetry.md#the-ledger)).
 3. **Worker spend.** A worker pass that spent calls `emit_worker_cost_event_for`
    (`server/workers/cost_event.py`): an `agent_events` row with `kind='worker'` under the
    `(org, namespace)` the work was for, plus the `loom.cost.usd` and `loom.tokens`
@@ -57,33 +58,61 @@ flowchart LR
    keeps its own mark, a row with every key empty that commits with the rows it vouches
    for. `cost.summary` reads the roll-up and the marks in one scan and merges the ledger
    rows past each month's mark, so a readout is exact; when a refresh lands between its
-   two reads it reads again, and after three tries it answers `BACKEND_UNAVAILABLE`. A
-   ledger row dated before the previous month, or whose insert committed more than 70
-   seconds after ClickHouse took it, is never folded: `loom.cost.rollup_missed_rows`
-   counts them. Budgets read their own hourly roll-up
-   ([the spend read](../../architecture/cost-budgets.md#the-spend-read)) and are
-   unaffected. Any other dimension needs a ledger scan.
+   two reads it reads again, and after three tries it answers `BACKEND_UNAVAILABLE`. The
+   roll-up keeps no count of unpriced calls, so the same statement counts the window's
+   ops that made one from the ledger, by the caller's groups. A ledger row dated before
+   the previous month, or whose insert committed more than 70 seconds after ClickHouse
+   took it, is never folded: `loom.cost.rollup_missed_rows` counts them. Budgets read
+   their own hourly roll-up ([the spend read](../../architecture/cost-budgets.md#the-spend-read))
+   and are unaffected. Any other dimension needs a ledger scan.
 
 ## `cost.summary`
 
-| Field                                        | Meaning                                                                                                                                            |
-| -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `org`, `from_date`, `to_date`                | required; `to_date` is inclusive                                                                                                                   |
-| `namespace`                                  | one namespace; omit for an org-wide roll-up across the namespaces you can read                                                                     |
-| `group_by`                                   | any of `namespace`, `agent`, `day`, `operation` (the default), `memory_key`, `user_id`, `model`, `traffic_class`, `instance_label`, `build_commit` |
-| `agent`, `operation`                         | filters                                                                                                                                            |
-| `user_id`, `traffic_class`, `instance_label` | filters that force an events scan                                                                                                                  |
-| `include_cache`                              | read the exact-prompt LLM response cache's totals (default on)                                                                                     |
+| Field                                        | Meaning                                                                                                                                                                                                                                                              |
+| -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `org`, `from_date`, `to_date`                | required; `to_date` is inclusive                                                                                                                                                                                                                                     |
+| `namespace`                                  | one namespace; omit for an org-wide roll-up across the namespaces you can read                                                                                                                                                                                       |
+| `group_by`                                   | any of `namespace`, `agent`, `day`, `operation` (the default), `memory_key`, `user_id`, `model`, `traffic_class`, `instance_label`, `build_commit`; or one of `prompt_id`, `run_id`, `session_id` alone ([by turn, run and session](#spend-by-turn-run-and-session)) |
+| `agent`, `operation`                         | filters                                                                                                                                                                                                                                                              |
+| `user_id`, `traffic_class`, `instance_label` | filters that force an events scan                                                                                                                                                                                                                                    |
+| `include_cache`                              | read the exact-prompt LLM response cache's totals (default on)                                                                                                                                                                                                       |
 
 Each row carries `ops`, `errors`, `tokens` (LLM input plus output), `embed_tokens`,
-`cost_usd` and `latency_p50_ms` / `p95` / `p99`. The output adds `total_ops`,
-`total_errors`, `total_cost_usd`, and `cache_hits` / `cache_saved_usd`: LLM calls served
-from the response cache and their estimated price-table savings. `total_cost_usd`
-sums recorded cost estimates, excluding those cache savings.
+`cost_usd`, `unpriced_ops`, `latency_p50_ms` / `p95` / `p99`, `response_tokens` and
+`response_tokens_basis`. `response_tokens` is what the row's ops handed back to the
+agent, in estimated tokens: UTF-8 bytes divided by four, by content class
+([telemetry](telemetry.md#the-ledger)). `response_tokens_basis` names that basis,
+`estimated_bytes_by_class`; the figure is never a provider's count. Rows an older build
+wrote count JSON characters divided by four, so a window that spans an upgrade mixes
+the two (`build_commit` tells them apart). The output adds `total_ops`,
+`total_errors`, `total_cost_usd`, `total_unpriced_ops`, and `cache_hits` /
+`cache_saved_usd`: LLM calls served from the response cache and their estimated
+price-table savings. `total_cost_usd` sums recorded cost estimates, excluding those cache
+savings. `group_by_values` lists the `group_by` values the server accepts.
+
+`unpriced_ops` counts the ops that called a model the price table has no price for that
+kind of call (completion or embedding; see [unpriced models](#limits-and-failure-modes)).
+Their tokens count, their price does not, so when `total_unpriced_ops` is above 0,
+`cost_usd` and `total_cost_usd` leave part of the spend out. Group by `model` to name the
+models. A marked request, one that touched a [mirror](../../architecture/document-sources.md),
+counts in `unpriced_ops` only for a verified platform admin without namespace-role
+restrictions, since its model is shown to nobody else.
 
 Grouping or filtering by a dimension the roll-up lacks (`memory_key`, `user_id`, `model`,
 `traffic_class`, `instance_label`, `build_commit`) switches to a scan of `agent_events`:
-same shape, more reads. Per-row `cache_hits` are filled only on the scan path.
+same shape, more reads. Per-row `cache_hits` and `response_tokens` are filled only on
+the scan path; a roll-up row reads `response_tokens` as `null`.
+
+Grouped by `model`, each model an op called gets its own spend and tokens, read from the
+ledger row's `cost_by_model`: an op that answers on a cheap model and escalates to a
+stronger one books each model's share under that model, and its embedding calls under
+the embedding model, whose `embed_tokens` they fill. An op of two models counts in both
+rows' `ops` and `errors`, and once in `total_ops` and `total_errors`, under its costliest
+model, which also carries its `cache_hits`, its `response_tokens` and its count in
+`total_unpriced_ops`. A model row's `unpriced_ops` counts the ops whose calls of that
+model had no price. An op that called no model reads under `''`.
+A row without `cost_by_model` (written by a build that does not fill it) books its whole
+spend, embedding included, under the row's `model`, the LLM model it spent most on.
 
 `traffic_class` is a token claim (`production`, `interactive`, `bench`); `instance_label`
 is the process that wrote the row. A bench run with a service-account token is
@@ -106,7 +135,73 @@ async with Agent(org="acme", namespace="support", agent="ops-report") as a:
     # namespace=None for the org-wide roll-up
 ```
 
-The dashboard's **Spending** view reads `cost.summary` and `cost.budget_status`.
+The dashboard's **Usage** page reads `cost.summary` and `cost.budget_status`.
+
+## Spend by turn, run and session
+
+`cost.summary` grouped by `prompt_id`, `run_id` or `session_id` gives one row per turn, run
+or session: its calls, the reads among them that found nothing, the time to its first
+read that returned items, and where its time and money went.
+
+- **Turn**: the prompt id a caller declares on each call, the `X-Loom-Prompt-Id` header
+  over HTTP or `prompt_id` in an MCP call's `_meta.loom`
+  ([the ledger](./telemetry.md#the-ledger)). An id labels the call's row and grants
+  nothing.
+- **Run**: the run the call named ([how a call names its run](../runs.md#how-a-call-names-its-run)).
+- **Session**: the `session_id` of the call's identity.
+
+A turn dimension is the only dimension of the call, and the window covers at most 31
+days; anything else answers 422 `VALIDATION_FAILED`. The read is one scan of
+`agent_events`, and the answer holds at most 5,000 groups: the undeclared group first,
+then the most recently started. Without `namespace`, each group sums only the rows in the
+namespaces you read: a turn that also called a namespace you cannot read counts none of
+those calls. Marked requests count only for a platform admin, as on every grouping finer
+than a namespace's days.
+
+Each row carries the summary's columns (`ops`, `errors`, `cost_usd`, `unpriced_ops`, the
+latencies, `response_tokens`) and these:
+
+| Field                               | Meaning                                                                                                             |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `prompt_id`, `run_id`, `session_id` | the group's id, the one grouped by; `''` is the undeclared group                                                    |
+| `started_at`                        | when the group's first call started: its row's time, which is when it ended, less its latency                       |
+| `calls`                             | the group's request rows; `ops` also counts the worker rows that carry its id (see below)                           |
+| `calls_empty`                       | its search and fetch reads that answered nothing (see below)                                                        |
+| `response_tokens`                   | estimated tokens its ops handed back, by `response_tokens_basis`; a trend figure, never a provider's count          |
+| `loom_ms`, `provider_wait_ms`       | over its calls, Loom time (latency less the waits on model providers) and those waits, in ms                        |
+| `first_evidence_ms`                 | from the start of the first call to the end of the first read that returned at least one item; `null` when none did |
+| `top_ops`                           | the ten most frequent ops, `{op, n}`, most calls first, ties by name                                                |
+
+The reads that count are the search and fetch ops: `search.query`, `memory.search`,
+`memory.get`, `memory.bulk_get`, `knowledge.search`, `knowledge.get`, `knowledge.grep`,
+`code.search`, `code.symbol` and `facts.traverse`. A read that succeeded is evidence when
+its ledger row records a found item (`out_found = 'true'`, or `out_found_n`,
+`out_section_hits` or `out_hits` above 0), and empty when it records none: a missed key, a
+bulk read that found no key, a sectioned search with no hit, or an abstention. A read
+whose answer records neither counts as neither. Admin and listing reads, such as
+`grants.list` or `namespace.audit`, are never evidence, though their rows carry
+`out_hits`. `first_evidence_ms` starts when Loom received the first call, not when the
+agent began the turn, so it follows one deployment's trend; it is not the time to first
+evidence a benchmark measures.
+
+The undeclared group `''` holds the rows that name no turn, run or session: calls that
+declared no id, rows whose session is `-`, and rows a server that predates the turn
+columns wrote during a rolling upgrade. It sums like any group and has no
+`first_evidence_ms`, since it is many turns. A worker pass a call started carries the
+call's prompt id, so a turn's `ops` and cost count it, but not its time: its row records no
+provider wait, and a pass the call ran inline is already in the call's latency. It carries
+the call's session only where the worker knows it, and no run: by run, and by session
+where the worker does not know it, the pass counts in `''`. A server that predates these
+groupings answers 422 to them and leaves `group_by_values` out of its answers.
+
+```bash
+loom call cost.summary from_date=<YYYY-MM-DD> to_date=<YYYY-MM-DD> 'group_by:=["prompt_id"]'
+```
+
+On the dashboard, **Usage** offers **By turn**, **By run** and **By session** when the
+server lists them in `group_by_values`. Each reads every namespace you can read, names
+`''` "undeclared", labels the response tokens as estimated, and finds a row by part of
+its id.
 
 ## Daily spend caps
 
@@ -141,7 +236,7 @@ callers skip their paid step, or refuse where noted:
 
 | Where        | Gated                                                                                                                                                                      |
 | ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| workers      | entity extractor, code summarizer, code ingest, conflict resolver, knowledge gaps, query history, document source sync                                                     |
+| workers      | entity extractor, code summarizer, code ingest, conflict resolver, link suggestions, knowledge gaps, query history, document source sync                                   |
 | request path | `memory.ask` and `code.ask` synthesis (retrieval still answers), `knowledge.synthesize`, the `expand` leg and pick call of `code.search`, `knowledge.gaps.draft` (refuses) |
 
 Callers not in the table do not check the cap, for example embeddings in direct
@@ -151,25 +246,36 @@ knowledge gaps, query history, document source sync and the definition drafting 
 that query history and `knowledge.gaps.draft` share pass `fail_open=False` and instead
 fail closed: a failed spend read skips that model work.
 
+The link suggestion pass checks its own share of the cap
+(`LOOM_MEMORY_LINK_SUGGESTIONS_CAP_SHARE`) and leaves the same share to every other caller:
+it skips its call once its own spend reaches its share or the namespace's spend reaches
+the rest of the cap, and, in an uncapped namespace, once its own spend reaches
+`LOOM_MEMORY_LINK_SUGGESTIONS_FALLBACK_CAP_USD`
+([link suggestions](../memory/link-suggestions.md#model-and-cost)). A failed spend read
+makes no call either, but is not a reached cap: the job waits for the next pass.
+
 The native assistant checks its own share of the cap (`LOOM_ASSISTANT_BUDGET_SHARE`)
 instead. It refuses a question with a retry hint once its share or the namespace's whole
 cap is spent, or when its spend cannot be read.
 
 `cost.budget_status` reports the same computation:
 
-| Output field             | Meaning                                                                                                                                                                                                            |
-| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `spent_24h_usd`          | Spend in USD over the current hour and the 24 before it for a namespace or user, over the last 24 hours org-wide; user mode withholds it as `null` except for a platform admin without namespace-role restrictions |
-| `cap_usd`, `cap_source`  | the effective cap and where it came from: `namespace`, `global`, `uncapped`, or `org` for the org-wide form                                                                                                        |
-| `over_cap`, `pct_of_cap` | Whether recorded estimated cost reaches the selected cap; share used (`null` when uncapped or user spend is withheld)                                                                                              |
-| `namespaces_with_spend`  | org-wide form only                                                                                                                                                                                                 |
+| Output field              | Meaning                                                                                                                                                                                                            |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `spent_24h_usd`           | Spend in USD over the current hour and the 24 before it for a namespace or user, over the last 24 hours org-wide; user mode withholds it as `null` except for a platform admin without namespace-role restrictions |
+| `cap_usd`, `cap_source`   | the effective cap and where it came from: `namespace`, `global`, `uncapped`, or `org` for the org-wide form                                                                                                        |
+| `over_cap`, `pct_of_cap`  | Whether recorded estimated cost reaches the selected cap; share used (`null` when uncapped or user spend is withheld)                                                                                              |
+| `namespaces_with_spend`   | org-wide form only                                                                                                                                                                                                 |
+| `partial`, `unpriced_ops` | `partial` is true when an op in the same window called a model with no price, so `spent_24h_usd` and `over_cap` count priced spend only; `unpriced_ops` counts those ops (`null` when user spend is withheld)      |
 
 Omit `namespace` for the org-wide form, which is always uncapped and sums the namespaces
 you can read. Supply both `namespace` and `user_id` for one user's allowance and verdict;
 `cap_source` then reads `namespace_user`, `global_user`, or `uncapped`.
 `namespace_over_cap` separately reports whether the namespace ceiling blocks that user.
 A token pinned to one user cannot select another user's status. Caps and routing count
-recorded estimated cost even when the response withholds its amount.
+recorded estimated cost even when the response withholds its amount. `partial` and
+`unpriced_ops` leave marked requests out except for a platform admin without
+namespace-role restrictions, since a marked request's model is shown to nobody else.
 
 Set `budget_alert_inbox` with `namespace.register` or the namespace settings dialog (for
 a collection, `collection.budget_set` or the Documents page's **Budget…**) to an existing task
@@ -394,7 +500,15 @@ See the [configuration reference](../../reference/configuration.md#runtime) for 
   Fallback matches require at least one nonzero input or output rate; exact zero-priced
   entries retain their behavior. Colon suffixes remain unchanged. An ID that does not
   resolve contributes zero to Loom's cost estimate. Its provider charge remains unknown
-  to Loom.
+  to Loom. A call counts as priced only when its model has a price for that kind of call:
+  a completion price for a completion, an embedding price for an embedding. A call on a
+  model priced only as the other kind still adds that kind's rate to the estimate. The
+  op's ledger row counts the calls with no price for their kind in `unpriced_calls`, even
+  when the caller reported a dollar figure, so `cost.summary` counts the op in
+  `unpriced_ops` and `cost.budget_status` answers `partial`. A row written by a build
+  that does not count them reads 0. The dashboard's **Spending** view names the models
+  with no price. Every price lives in that one table; `tests/unit/test_one_price_table.py`
+  fails on a rate table anywhere else in `server/` or `bench/`.
 - **Long-context rates.** A request whose input, cached tokens included, passes its
   model's long-context threshold is priced at that tier's rates for every token, from
   `server/observability/cost_accumulator.py` (`_LONG_CONTEXT`). A model that table does

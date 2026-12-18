@@ -99,7 +99,9 @@ async def _rerank(mp: pytest.MonkeyPatch) -> Any:
 
     mp.setattr(rerank, "rerank", _slow)
     mp.setattr(ks.settings, "knowledge_search_rerank_timeout_s", 0.01)
-    hit = SimpleNamespace(_context="", content="text", similarity=0.5)
+    hit = SimpleNamespace(
+        _context="", _stored_at=None, namespace="", source_uri="u", content="text", similarity=0.5
+    )
     return await ks._rerank("http://rerank", "q", [hit, hit], 2)  # type: ignore[list-item]
 
 
@@ -188,6 +190,9 @@ async def _tune_artifacts(mp: pytest.MonkeyPatch) -> Any:
         "source_uri": "u",
         "title": "t",
         "description": "",
+        "metadata": "{}",
+        "blob_content_type": "application/pdf",
+        "original_filename": "u.pdf",
         "artifact_sha256": "a" * 64,
         "chars": 0,
         "text": "",

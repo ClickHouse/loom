@@ -96,7 +96,11 @@ or fragment, as a printed command does. A Python client built on an address
 that holds a `user:password@`, and a `loom` command given one, send nothing to
 it: the client refuses it when it is built, and a command ends with a line
 that says how to write the address or, for `loom init` and `loom demo`, that
-the address holds a credential.
+the address holds a credential. A bot login of the Python SDK is refused the
+same way when it is built. A session of the Python or TypeScript SDK stored
+under an address that holds an `@` is sent nothing: reading its token, a call
+through it and a `loom` command that takes it name the `loom login` to run
+again, and signing out forgets it without asking the server.
 
 A command `loom` prints for you to run next repeats the `--server` you gave as
 the address without any `user:password@`, query or fragment. Where it cannot
@@ -153,7 +157,13 @@ verified for a token: the first thing to check when a call is refused. Its `role
 the claim as minted, and its `wielded_roles` the flat roles the checks count: a
 `platform_admin` the token does not
 [wield](../architecture/security.md#who-wields-platform_admin) counts as `writer` there,
-and a token with `ns_roles` acts by those.
+and a token with `ns_roles` acts by those, which it lists in `ns_roles` as minted, beside
+`saves_to`, the namespace a call that names none saves to. The gate caps a scoped token's
+role on a namespace at a grant its subject holds there, and a delegated token's at its
+creator's grant; `namespace.list_mine` answers such a token's role on each of its rows as
+`token_role`, the gate's own answer, which the dashboard acts on and `loom namespace list`
+prints beside a higher grant (`admin (token: writer)`, or `admin (token: none)` where the
+token holds no role there).
 
 > **Warning: wildcards are wide.** `org="*"` or `namespaces=["*"]` reads everything below
 > it. Mint them only for operator tooling. They never count for a
@@ -199,8 +209,9 @@ Grants carry only `viewer`, `writer` or `admin`, and so do tokens, except a
 `platform_admin` one: a bot's ([Bots and CI](../operations/sso.md#bots-and-ci)) or
 `loom mint-token --platform-admin --subject sa:<name> --ttl-days <n>`, which refuses a token
 that never expires. The role spans every org, so `/v1/admin/bots.create` registers such a
-bot only for a person every org of the namespace directory admits, and an operator on the
-host registers it otherwise (`loom bot create --platform-admin`).
+bot only for a person every org of the namespace directory, and on a cell every org the
+cell holds, admits, and an operator on the host registers it otherwise
+(`loom bot create --platform-admin`).
 
 ### Org admins
 
@@ -224,6 +235,12 @@ An account becomes an org admin, from its next sign-in, when:
   `org.admin.add` with `org` and `subject`;
 - a platform admin makes it one: the same page, or `org.update` with `add_org_admin`.
 
+On a deployment where nobody signs in, the operator mints an org admin's token with
+`loom mint-token --org <org> --subject <account> --roles org_admin`, which refuses a
+subject that is not an org admin of that org, and a token of org `*`, which administers no
+org. A token with `admin` on every namespace (`--namespaces '*' --roles admin`) is not an
+org admin: an org's own ops refuse it and say how to make one.
+
 The account must already exist in the org. Removing one (**Remove org admin**,
 `org.admin.remove`, or a platform admin's `org.update` with `remove_org_admin`) ends its
 tokens that carry the role: at once on the server process that made the change, and on the
@@ -243,8 +260,10 @@ adopt an orphaned namespace or push its SCIM groups. They keep the role for the 
 settings, and the org-wide views show them what their claim and grants reach. The org-wide
 reads of an org admin's own token leave out each restricted namespace and repository its
 claim or a grant does not reach; its erasure of a user still reaches every namespace that
-holds the user's rows. The account menu names the role a token carries, **Org admin** or
-**Platform admin** ([what an org admin reaches](../architecture/security.md#what-an-org-admin-reaches)).
+holds the user's rows. On the dashboard, the namespace picker and **Namespaces in your org**
+list the org's memory namespaces for an org admin, and a link to one opens. The account menu names
+the role a token carries, **Org admin** or **Platform admin**
+([what an org admin reaches](../architecture/security.md#what-an-org-admin-reaches)).
 
 ## Namespace access
 
@@ -362,7 +381,7 @@ token's claim goes no further than it.
 | `grants.revoke`         | admin              | Remove a grant; on a restricted namespace the grants of tokens the subject minted there go too.                                                                                                                                                                                                                                                                                                |
 | `grants.list`           | viewer             | The namespace's grants.                                                                                                                                                                                                                                                                                                                                                                        |
 | `grants.approve`        | admin              | Activate a pending join request. Below the subject's current grant it answers 409: an approval never asks to lower one.                                                                                                                                                                                                                                                                        |
-| `grants.pending_for_me` | viewer             | Requests waiting on the caller's approval: those in the namespaces they administer and, for an org admin, those on a namespace with no admin (`has_admin: false`).                                                                                                                                                                                                                             |
+| `grants.pending_for_me` | viewer             | Requests waiting on the caller's approval: those in the namespaces they administer and, for a flat admin or org admin token, those on a namespace with no admin (`has_admin: false`).                                                                                                                                                                                                          |
 
 ```bash
 curl -s "$LOOM_BASE_URL/v1/grants.create" -H "Authorization: Bearer $ADMIN_TOKEN" \
@@ -627,7 +646,9 @@ is not a service account's, is refused.
 ### Personal-agent reader identity
 
 `POST /v1/me/personal_tokens.create` accepts the same token options as
-`service_accounts.create`, from your primary first-party sign-in session alone. It
+`service_accounts.create`, from your primary first-party sign-in session alone: a password
+or SSO sign-in of the dashboard, or `loom login`. A dashboard opened with a token from a
+`/me#token=` link shows the **My coding agent** type disabled and says to sign in. It
 creates a token carrying `reads_as_creator: true` and lists it as
 `kind: personal_agent` in `GET /v1/me/service_accounts`. Revoke it with
 `POST /v1/me/service_accounts.revoke`, like your other tokens. Its namespace roles,
@@ -673,13 +694,17 @@ resolves to `approval`, which takes their request.
 
 A request waits for an admin of the namespace: `grants.pending_for_me` lists it to each of
 them, the dashboard's pending-approvals bell shows it, and, when the server sends mail, the
-first four are emailed. A namespace can have no admin: one registered by its first write (a
+first four are emailed. From a terminal, `loom namespace requests` lists the requests you
+may decide, `loom namespace approve <ns> <subject>` approves one (`--role` gives another
+role) and `loom namespace deny <ns> <subject>` denies one; `loom worklist` ends with how
+many wait. A namespace can have no admin: one registered by its first write (a
 harness or bot writing to a new name), or one whose last admin's grants were revoked when
 their account was erased. A request there waits on the org's admins instead, who can adopt the
 namespace (`POST /v1/admin/namespace.adopt`): `grants.pending_for_me` lists it, marked
-`has_admin: false`, to a caller holding `org_admin` in the org (or `platform_admin`), on a
-token with no per-namespace roles, whom the gate admits as an admin of that namespace, and
-their `grants.approve` decides it. An org admin's own authority covers every namespace of
+`has_admin: false`, to a caller holding `admin` or above in the org (a flat `admin` token
+whose claim covers the namespace, `org_admin`, or `platform_admin`), on a token with no
+per-namespace roles, whom the gate admits as an admin of that namespace, and their
+`grants.approve` decides it. An org admin's own authority covers every namespace of
 its org but a repository, and a platform admin's every org's. Nobody is emailed: `org_admin` is a token's role, not an
 account with an address. No org authority reaches a restricted namespace, so a request
 there with no admin of its own is refused with 409 `PRECONDITION_FAILED` and
@@ -876,7 +901,10 @@ the namespace), combined with `all`, `any` and `not`. A `formerly`, `count_withi
 `not_since` leaf reads only the caller's own events, keyed by `agent` (default), `session`
 or `user`: the events recorded under the agent (and user or session) the call sends, or
 the user a token is pinned to, for every op, so send the same `agent` on the calls a rule
-relates. A `breadth_within` leaf keyed by `agent`, `session` or `user` is unknown while a
+relates; over MCP, on a connection that has identity defaults, a call that names no agent
+is recorded under the agent of its connection, whatever the op
+([sessions and identity](../reference/mcp.md#sessions-and-identity)). A `breadth_within`
+leaf keyed by `agent`, `session` or `user` is unknown while a
 call that read a per-reader mirror of a connected source sits in its window under the
 agent (user, session) the judged call is recorded under or the one its exposure rows
 carry: an enforcing rule then refuses the call, a read included, with
@@ -1041,6 +1069,21 @@ lists the org's issuers and `org.issuers.delete` removes one.
 loom call org.issuers.set org=acme issuer=https://chat.acme.example \
   jwks_url=https://chat.acme.example/.well-known/jwks.json audiences:='["chat"]'
 ```
+
+When the issuer also signs tokens for other applications, name the claims each of its
+tokens must carry with `required_claims`: a claim name and its exact value, or a prefix
+ending in `*`, at most 16. A token that misses one, such as a token the service issued to
+another application, is refused 401 with `reason: authorized_party`. A later set that
+leaves the field out keeps the conditions, and `required_claims:='{}'` clears them. A
+platform issuer takes the same `required_claims` key in its
+`LOOM_JWT_END_USER_ISSUERS_JSON` entry.
+
+```bash
+loom call org.issuers.set org=acme issuer=https://chat.acme.example required_claims.azp=chat-app
+```
+
+Until every replica runs a build that enforces them, a set that names conditions answers
+503 `rollout_incomplete`; retry once the upgrade has finished.
 
 An issuer the deployment already accepts (`LOOM_JWT_ISSUER`, `LOOM_JWT_TRUSTED_ISSUERS` or
 an entry of `LOOM_JWT_END_USER_ISSUERS_JSON`) is refused, and so is a `jwks_url` that is not

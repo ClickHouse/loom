@@ -7,7 +7,7 @@ from typing import Any
 
 from server.auth.context import current_auth, restricted_namespaces_hidden_from
 from server.auth.login import platform_roles
-from server.core import org_admins, pg_mirrors
+from server.core import org_admins, pg, pg_mirrors
 from server.core.ch import CHClient, get_client
 from server.core.ch_params import none_of
 from server.core.cursors import decode_bound_key, encode_bound_key
@@ -19,6 +19,7 @@ from server.identity.api.models_admin_users import (
     UserSummary,
 )
 from server.identity.app.restricted_access import note_restricted_access
+from server.memory.domain import trust
 from server.observability import degradations
 
 # A subject with a contact email or a password on a namespace it owns; the others are
@@ -52,11 +53,14 @@ def _memberships(where: str, where_owner: str) -> str:
     """
 
 
-async def _narrow_and_note(input: AdminUsersInput) -> tuple[str, dict[str, Any]] | None:
+async def _narrow_and_note(
+    input: AdminUsersInput,
+) -> tuple[str, dict[str, Any], list[str]] | None:
     """Narrows the listing and writes the op's one row. It answers the WHERE fragment
-    both halves of `_memberships` take, with its parameters: the fragment leaves out the
-    restricted namespaces the caller may not read and, with a namespace named, every
-    other one. A call that names a restricted namespace the caller may read writes its
+    both halves of `_memberships` take, with its parameters, and the namespaces it hides,
+    which `_pg_page` binds as one array: the fragment leaves out the restricted namespaces
+    the caller may not read and, with a namespace named, every other one. A call that
+    names a restricted namespace the caller may read writes its
     `namespace.restricted_access` audit row here, before the read. None when the
     restricted set cannot be read, noted as `identity: restricted_unread`.
 
@@ -85,54 +89,62 @@ async def _narrow_and_note(input: AdminUsersInput) -> tuple[str, dict[str, Any]]
                 namespace=input.namespace,
                 transport="op",
             )
-    return where, params
+    return where, params, hidden
 
 
-async def _contacts(ch: CHClient, org: str, subjects: list[str]) -> list[dict[str, Any]]:
-    """Each subject's contact email, verified email and password presence (humans vs
-    service accounts)."""
-    with pg_mirrors.reading(pg_mirrors.orgs([org])):
-        return await ch.query_all(
-            """
-            SELECT owner_email AS subject,
-                   -- An owner's other rows (a personal namespace) name no email.
-                   anyIf(contact_email, contact_email != '') AS contact,
-                   max(password_hash != '') AS has_pw,
-                   anyIf(contact_email, contact_email != '' AND {verified}) AS verified_email
-            FROM loom.namespaces FINAL
-            WHERE org = {org:String} AND owner_email IN {subjects:Array(String)}
-            GROUP BY owner_email
-            """.replace("{verified}", VERIFIED_EMAIL_SQL),
-            params={"org": org, "subjects": subjects},
-        )
-
-
-async def handle_admin_users(input: AdminUsersInput) -> AdminUsersOutput:
-    """Aggregate subjects from namespace_grants + namespaces.owner_email,
-    join in last-active from the audit log, mark configured platform
-    admins and the org's org admins. ORG_ADMIN at the wire surface; the
-    deployment's platform-admin list (operator identities across every org)
-    goes only to a platform admin.
-
-    Pages in subject order: a page reads only its own subjects' rows, and
-    `next_cursor` resumes after the last one.
-
-    No grant, pending request or owner row of a restricted namespace the caller may not
-    read is listed or counted, and a call that names one is answered as a call that
-    names a namespace with no members. With the restricted set unread, no user is listed
-    and `degraded` names `identity: restricted_unread`.
+def _pg_memberships(where: str) -> str:
+    """`_memberships` on the Postgres heads, both legs narrowed by `where`."""
+    return f"""
+        SELECT subject, namespace, role, granted_at, pending_role, 0 AS is_owner
+        FROM loom.namespace_grants
+        WHERE org = $1 AND revoked_at IS NULL{where}
+        UNION ALL
+        SELECT owner_email COLLATE "C" AS subject, namespace, 'admin' AS role,
+               created_at AS granted_at, '' AS pending_role, 1 AS is_owner
+        FROM loom.namespaces
+        WHERE org = $1 AND active AND owner_email <> ''{where.replace("subject", "owner_email")}
     """
-    from server.settings import settings as _settings
 
-    ch = get_client()
-    platform_admins = sorted(_settings.platform_admins_set) if _sees_platform_admins() else []
-    scope = ("admin.users", input.org, input.namespace or "", str(input.include_service_accounts))
-    after = decode_bound_key(input.cursor, scope) if input.cursor else ""
-    narrowed = await _narrow_and_note(input)
-    if narrowed is None:
-        # not a setting: `total` counts the users listed, none with the restricted set unread
-        return AdminUsersOutput(users=[], total=0, platform_admins_configured=platform_admins)
-    ns_filter, ns_params = narrowed
+
+_PG_HUMANS = (
+    ' AND subject IN (SELECT owner_email COLLATE "C" FROM loom.namespaces'
+    " WHERE org = $1 AND (contact_email <> '' OR password_hash <> ''))"
+)
+
+
+async def _pg_page(
+    input: AdminUsersInput, after: str, hidden: list[str]
+) -> tuple[list[dict[str, Any]], int, list[dict[str, Any]]]:
+    """The page's subjects (one more than the limit), the total, and the page's rows, with
+    the `hidden` namespaces left out as `_narrow_and_note`'s fragment leaves them out."""
+    where = " AND namespace <> ALL($2::text[]) AND ($3 = '' OR namespace = $3)"
+    everyone = _pg_memberships(where)
+    humans = "" if input.include_service_accounts else _PG_HUMANS
+    narrowed = (input.org, hidden, input.namespace or "")
+    picked = await pg.fetch_rows(
+        f"SELECT DISTINCT subject FROM ({everyone}) AS m WHERE subject > $4{humans}"
+        " ORDER BY subject LIMIT $5",
+        *narrowed,
+        after,
+        input.limit + 1,
+    )
+    counted = await pg.fetch_rows(
+        f"SELECT count(DISTINCT subject) AS n FROM ({everyone}) AS m WHERE true{humans}",
+        *narrowed,
+    )
+    page = [str(r["subject"]) for r in picked[: input.limit]]
+    rows: list[dict[str, Any]] = []
+    if page:
+        rows = await pg.fetch_rows(
+            _pg_memberships(where + " AND subject = ANY($4::text[])"), *narrowed, page
+        )
+    return picked, int(counted[0]["n"]) if counted else 0, rows
+
+
+async def _clickhouse_page(
+    ch: CHClient, input: AdminUsersInput, after: str, ns_filter: str, ns_params: dict[str, Any]
+) -> tuple[list[dict[str, Any]], int, list[dict[str, Any]]]:
+    """`_pg_page` on ClickHouse, narrowed by `_narrow_and_note`'s fragment."""
     params: dict[str, Any] = {
         "org": input.org,
         "after": after,
@@ -165,6 +177,86 @@ async def handle_admin_users(input: AdminUsersInput) -> AdminUsersOutput:
                 ),
                 params={**params, "page": page},
             )
+    return picked, int(counted[0]["n"]) if counted else 0, rows
+
+
+async def _contacts(ch: CHClient, org: str, subjects: list[str]) -> list[dict[str, Any]]:
+    """Each subject's contact email, verified email and password presence (humans vs
+    service accounts)."""
+    with pg_mirrors.reading(pg_mirrors.orgs([org])):
+        return await ch.query_all(
+            """
+            SELECT owner_email AS subject,
+                   -- An owner's other rows (a personal namespace) name no email.
+                   anyIf(contact_email, contact_email != '') AS contact,
+                   max(password_hash != '') AS has_pw,
+                   anyIf(contact_email, contact_email != '' AND {verified}) AS verified_email
+            FROM loom.namespaces FINAL
+            WHERE org = {org:String} AND owner_email IN {subjects:Array(String)}
+            GROUP BY owner_email
+            """.replace("{verified}", VERIFIED_EMAIL_SQL),
+            params={"org": org, "subjects": subjects},
+        )
+
+
+async def _last_active(ch: Any, org: str, subjects: list[str]) -> dict[str, Any]:
+    """Each subject's last audit event, from audit_log.actor (the JWT principal), not
+    agent_events.user_id (the end user the agent acts for, not the subject). An event
+    records the bare subject or, as a memory write does, its `human:` or `process:` actor."""
+    actors = [
+        *subjects,
+        *(trust.actor_for(s, is_service_account=sa) for s in subjects for sa in (False, True)),
+    ]
+    rows = await ch.query_all(
+        """
+        SELECT actor, max(ts) AS last_active
+        FROM loom.audit_log
+        WHERE org = {org:String} AND actor IN {actors:Array(String)}
+        GROUP BY actor
+        """,
+        params={"org": org, "actors": actors},
+    )
+    known = set(subjects)
+    last: dict[str, Any] = {}
+    for r in rows:
+        actor = str(r["actor"])
+        subj = actor if actor in known else trust.subject_of(actor)
+        if subj and (subj not in last or r["last_active"] > last[subj]):
+            last[subj] = r["last_active"]
+    return last
+
+
+async def handle_admin_users(input: AdminUsersInput) -> AdminUsersOutput:
+    """Aggregate subjects from namespace_grants + namespaces.owner_email,
+    join in last-active from the audit log, mark configured platform
+    admins and the org's org admins. ORG_ADMIN at the wire surface; the
+    deployment's platform-admin list (operator identities across every org)
+    goes only to a platform admin.
+
+    Pages in subject order: a page reads only its own subjects' rows, and
+    `next_cursor` resumes after the last one.
+
+    No grant, pending request or owner row of a restricted namespace the caller may not
+    read is listed or counted, and a call that names one is answered as a call that
+    names a namespace with no members. With the restricted set unread, no user is listed
+    and `degraded` names `identity: restricted_unread`.
+    """
+    from server.settings import settings as _settings
+
+    ch = get_client()
+    platform_admins = sorted(_settings.platform_admins_set) if _sees_platform_admins() else []
+    scope = ("admin.users", input.org, input.namespace or "", str(input.include_service_accounts))
+    after = decode_bound_key(input.cursor, scope) if input.cursor else ""
+    narrowed = await _narrow_and_note(input)
+    if narrowed is None:
+        # not a setting: `total` counts the users listed, none with the restricted set unread
+        return AdminUsersOutput(users=[], total=0, platform_admins_configured=platform_admins)
+    ns_filter, ns_params, hidden = narrowed
+    if pg.enabled():
+        picked, total, rows = await _pg_page(input, after, hidden)
+    else:
+        picked, total, rows = await _clickhouse_page(ch, input, after, ns_filter, ns_params)
+    page = [str(r["subject"]) for r in picked[: input.limit]]
 
     # Group by subject, dedup (subject, namespace) — owner row beats
     # grant row when both exist.
@@ -177,21 +269,8 @@ async def handle_admin_users(input: AdminUsersInput) -> AdminUsersOutput:
         if prev is None or (r["is_owner"] and not prev["is_owner"]):
             existing[ns] = r
 
-    # Last-active from audit_log.actor (the JWT principal), not
-    # agent_events.user_id (the end-user the agent acts for, not the subject).
     subjects = list(by_subject.keys())
-    last_active_map: dict[str, Any] = {}
-    if subjects:
-        active_rows = await ch.query_all(
-            """
-            SELECT actor AS subject, max(ts) AS last_active
-            FROM loom.audit_log
-            WHERE org = {org:String} AND actor IN {subjects:Array(String)}
-            GROUP BY actor
-            """,
-            params={"org": input.org, "subjects": subjects},
-        )
-        last_active_map = {str(r["subject"]): r["last_active"] for r in active_rows}
+    last_active_map = await _last_active(ch, input.org, subjects) if subjects else {}
 
     # Contact emails + password presence (humans vs service accounts).
     contact_map: dict[str, dict[str, Any]] = {}
@@ -251,7 +330,7 @@ async def handle_admin_users(input: AdminUsersInput) -> AdminUsersOutput:
         next_cursor = encode_bound_key(scope, page[-1])
     return AdminUsersOutput(
         users=users,
-        total=int(counted[0]["n"]) if counted else 0,
+        total=total,
         next_cursor=next_cursor,
         truncated=next_cursor is not None,
         total_pending_elevations=pending_count,

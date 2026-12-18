@@ -31,6 +31,7 @@ import weakref
 from asyncio import sleep
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, contextmanager, suppress
+from datetime import UTC, datetime
 from typing import Any, Literal
 from uuid import UUID
 
@@ -1757,15 +1758,33 @@ def _quote(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
 
+async def fetch_rows(sql: str, *args: Any) -> list[dict[str, Any]]:
+    """The rows of `sql` as a ClickHouse read returns them: dicts, times naive UTC. No row
+    holds text Postgres cannot store (`unstorable`), so a statement that matches rows on its
+    arguments matches none when one holds such text, and is not sent; a caller whose list
+    argument is an exclusion (`<> ALL`, `NOT ... = ANY`) leaves those elements out first."""
+    if unstorable(args):
+        return []
+    return [_naive_times(row) for row in await fetch(sql, *args)]
+
+
+def _naive_times(record: Mapping[str, Any]) -> dict[str, Any]:
+    out = dict(record)
+    for column, value in out.items():
+        if isinstance(value, datetime) and value.tzinfo is not None:
+            out[column] = value.astimezone(UTC).replace(tzinfo=None)
+    return out
+
+
 async def table_stats(tables: Sequence[str]) -> list[Any]:
     """Vacuum statistics of these `loom` tables: dead rows counted since the statistics
     last started, the row estimate vacuum and analyse leave (-1 before either ran), the
-    seconds since the last vacuum (None with none on record) and the age of the table's
-    oldest unfrozen transaction id."""
+    seconds since the last vacuum (None with none on record), the age of the table's
+    oldest unfrozen transaction id, and its bytes with its indexes and TOAST."""
     return await fetch(
         "SELECT c.relname AS table, coalesce(s.n_dead_tup, 0) AS dead_tuples, c.reltuples, "
         "extract(epoch FROM now() - greatest(s.last_autovacuum, s.last_vacuum)) AS vacuum_age, "
-        "age(c.relfrozenxid) AS xid_age "
+        "age(c.relfrozenxid) AS xid_age, pg_total_relation_size(c.oid) AS bytes "
         "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
         "LEFT JOIN pg_stat_user_tables s ON s.relid = c.oid "
         "WHERE n.nspname = 'loom' AND c.relname = ANY($1::text[])",

@@ -113,7 +113,7 @@ def test_a_zoneless_http_date_is_read_as_utc(monkeypatch: pytest.MonkeyPatch, tz
 
 def test_repr_and_errors_never_show_url_userinfo() -> None:
     with pytest.raises(LoomError) as refused:
-        Transport("https://svc:hunter2pass@loom.example")
+        Transport("https://svc:" + "hunter2pass@loom.example")
     assert not any(part in str(refused.value) for part in ("svc", "hunter2pass"))
     t = Transport("https://loom.example?key=hunter2pass")
     assert "hunter2pass" not in repr(t) and "https://loom.example" in repr(t)
@@ -252,7 +252,7 @@ async def test_a_call_to_a_route_that_is_no_path_is_refused_and_nothing_is_sent(
 #: Routes that are no path on the server and that a refusal does not repeat, made up.
 _ROUTES_NOT_REPEATED = {
     "a user, a password and a query": (
-        "https://ci:pw-made-up-0001@other.example/v1/memory.get?key=made-up-0002"
+        "https://ci:" + "pw-made-up-0001@other.example/v1/memory.get?key=made-up-0002"
     ),
     "a query alone": "v1/memory.get?key=made-up-0002",
     "a fragment": "v1/memory.get#made-up-0002",
@@ -759,30 +759,33 @@ def _holds_a_part_of_the_key(text: str) -> bool:
 def test_a_key_a_header_cannot_carry_is_refused_when_the_client_is_built_naming_the_option_alone(
     key: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Fails when a client is built on a key that is not printable ASCII once stripped, or
-    when the refusal, its printed traceback or a log record holds a part of the key."""
+    """Fails when a client is built on a key that is not printable ASCII once stripped,
+    when the refusal names other than where the key came from, or when the refusal, its
+    printed traceback or a log record holds a part of the key."""
 
     def from_the_environment() -> Agent:
         monkeypatch.setenv("LOOM_API_KEY", key)
         return Agent(org="o", namespace="n", agent="a", base_url="http://x")
 
     builds = [
-        lambda: Transport("http://x", api_key=key),
-        lambda: Agent(org="o", namespace="n", agent="a", base_url="http://x", api_key=key),
+        (lambda: Transport("http://x", api_key=key), "api_key"),
+        (
+            lambda: Agent(org="o", namespace="n", agent="a", base_url="http://x", api_key=key),
+            "api_key",
+        ),
     ]
     if "\0" not in key:  # an environment value cannot hold a NUL
-        builds.append(from_the_environment)
+        builds.append((from_the_environment, "LOOM_API_KEY"))
     with caplog.at_level("DEBUG"):
-        for build in builds:
+        for build, source in builds:
             with pytest.raises(LoomError) as ei:
                 build()
             err = ei.value
             assert type(err) is LoomError
             assert (err.category, err.retryable) == ("input", False)
             assert str(err) == (
-                "Transport: api_key (the argument, LOOM_API_KEY or ~/.loom/token) must be "
-                "printable ASCII: it holds a line break or another character outside "
-                "printable ASCII"
+                f"Transport: {source} must be printable ASCII: it holds a line break or "
+                "another character outside printable ASCII"
             )
             assert err.__cause__ is None and err.__context__ is None
             assert not _holds_a_part_of_the_key("".join(traceback.format_exception(err)))

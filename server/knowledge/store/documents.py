@@ -32,7 +32,7 @@ from server.knowledge.domain.document_gate import DocumentAdmission
 from server.knowledge.domain.legal_holds import (
     MAX_ACTIVE_HOLDS,
     HoldsUnreadable,
-    held_set_of,
+    held_set_in,
     hold_from_row,
     source_names_of,
     unreadable_message,
@@ -1977,15 +1977,16 @@ async def _refuse_held(rows: Sequence[DocumentInsertRow]) -> None:
 async def _refuse_held_in(org: str, ns: str, rows: Sequence[DocumentInsertRow]) -> None:
     """`_refuse_held` over the tombstones of one namespace. A row is covered by the
     source names of its own tags or of the address's head in ClickHouse (under the
-    Postgres authority the row's head may not be there yet), or by its address. It runs
-    below authorization, so the refusal names no hold."""
+    Postgres authority the row's head may not be there yet), by its address, or by the
+    repository its address names; in a mirror, by the source targets of its namespace's
+    holds alone. It runs below authorization, so the refusal names no hold."""
     uris = list(dict.fromkeys(str(r["source_uri"]) for r in rows))
     try:
         with sequential_reads():
             active = await holds_store.active_rows(org, ns)
             if len(active) > MAX_ACTIVE_HOLDS:
                 raise HoldsUnreadable("more active holds than this build takes")
-            held = held_set_of(hold_from_row(r) for r in active)
+            held = held_set_in(ns, (hold_from_row(r) for r in active))
             stored = await holds_store.source_tags_of(org, ns, uris) if held.has_sources() else {}
     except Exception as e:  # an unread hold state means every document is held
         raise HoldsUnreadableError(unreadable_message("delete")) from e

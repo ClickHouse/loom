@@ -204,7 +204,7 @@ it is empty when the turn ran to its end.
 | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
 | `documents`    | The pass had handled the documents `LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_PASS` allows.                                                                             | That setting, or nothing: the next pass goes on where the turn stopped.             |
 | `time`         | The pass's time ran out (`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`).                                                                                               | That setting, or nothing: the next pass goes on.                                    |
-| `rate_limited` | The store refused a request for its rate limit, and the turn ended `rate_limited`.                                                                                     | Nothing: the source is tried again by itself.                                       |
+| `rate_limited` | The store refused a request for its rate limit, or the source's upstream budget paused it past what the turn may wait, and the turn ended `rate_limited`.              | Nothing: the source is tried again by itself once `sync.paused_until` has passed.   |
 | `reader_bound` | A listing ended at a cap of its reader: a search the store answered in part, an item that listed nothing, or an assigned source's listing its worker stopped part-way. | The store's listing, or for an assigned source the turn bound its worker runs with. |
 
 The pass's bound leads: a turn the pass stopped answers `documents` or `time`, the first
@@ -237,12 +237,13 @@ registered worker source, whose copies are asked for only when due, it is the tu
 which every stored copy is due and unchanged. Every source is listed on every pass, so
 the requests of a quiet turn decide how many sources one pass reaches.
 
-The sources one pass polls are derived from that count and the defaults. A pass starts
-no source after three quarters of `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`;
-mirrored sources have the first third of that time and the others the rest, 150 and 300
-seconds. Each request is allowed one second to answer plus the pause its client keeps
-between requests. The result is a floor for sources of one credential in one process,
-counted on scripted upstreams: it measures no store's latency.
+The sources one pass polls are derived from that count and the defaults. A pass starts no
+source after three quarters of `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`; mirrored
+sources have the first third of that time and the others the rest, 150 and 300 seconds.
+Each request is allowed one second to answer plus the spacing of its upstream's
+documented rate, or the pause its client keeps between one walk's pages. The result is a
+floor for sources of one credential in one process, counted on scripted upstreams: it
+measures no store's latency.
 
 | Source                                                         | Requests in a quiet turn | Sources one pass polls | Against a namespace's quota                                     |
 | -------------------------------------------------------------- | ------------------------ | ---------------------- | --------------------------------------------------------------- |
@@ -258,7 +259,7 @@ counted on scripted upstreams: it measures no store's latency.
 
 A crawl source's count holds its directory and delegation calls as well as the store's.
 A `slack` source's count is its token check, one page of the app's channels and one page
-of the channel's last three UTC days (leg 1); the token check keeps no pace.
+of the channel's last three UTC days (leg 1); the token check has no documented rate.
 A `selected_refresh` source's count holds the one call that asks its source worker which
 resources the server named as changed
 ([change notices](mcp-source-worker-boundary.md#change-notices)).
@@ -831,7 +832,11 @@ source's id is read as no list, so a source assigned again under a removed one's
 starts with none, and removing a source, or retiring it with its namespace, writes its
 row empty. The namespace's erasure deletes the row with the namespace's other state
 (`code_index.purge`); the residue census counts no row of that table, so the step's
-own delete is what removes the titles.
+own delete is what removes the titles. Under the Postgres authority the list is a row of
+Postgres `knowledge_source_exclusions` keyed by the namespace and source name, with the
+same source id and detail, read by that key and deleted by the namespace's erasure in
+`pg_knowledge_sources.retire`; the first boot copies each list there
+(`heads_copied:knowledge_source_exclusions`).
 
 **The op.** The caller names documents by the address of the copy, never an upstream
 id. Under the namespace's sources lease the op reads the source, applies the gate of
@@ -2112,6 +2117,14 @@ an assigned source's entry completes by its own rule
 an empty version row; erasure removes it with its home's other state. Cleanup exports no
 document counts or cut flags.
 
+Under the Postgres authority the queue is Postgres `knowledge_source_retirements`, one row
+per entry keyed by its home, the row's namespace, and its source id, and a cleared entry is
+deleted. A removal, a namespace going away and an inactive owner write the entry and the
+source's inactive row in one transaction, so neither commits without the other. The worker
+walks the rows in the ClickHouse walk's order, by source id and then the SHA-256 of the org,
+on an index that leads with both, and keeps the same cursor. The first boot copies the
+pending entries there (`heads_copied:knowledge_source_retirements`).
+
 A namespace source and a mirrored source that reach the same file own two documents, one
 in the namespace and one in its mirror. The namespace copy is readable by every reader,
 because an admin registered a source that makes it so; every leg answers the address
@@ -2701,16 +2714,19 @@ workspace's `team_id`. A thread is read when its first message is at most
 `backfill_days` before its channel's `read_from`.
 
 `server/clients/slack.py` sends every request to `https://slack.com/api` and refuses a
-redirect. `auth.test` is the first call of a probe and of every turn: a token is
-accepted only while Slack's `x-oauth-scopes` names both `channels:history` and
-`channels:read` and nothing outside those, `users:read`, `users:read.email` and
-`reactions:read`, so a stored token can never read a private channel or a direct message,
-or write. A token of an app installed for a whole Enterprise org, a rotating token
-(`xoxe.`) and anything but a bot token (`xoxb-`, bare or as `{"bot_token": …}`) are
-refused. Requests of one method on one token are paced at Slack's tier, and a
-`Retry-After` holds that method on that token back for every caller in the process
-until it ends, with no request sent. Errors carry the method and Slack's code, never a
-body. Every channel id, message time and email is checked before it is sent.
+redirect. `auth.test` is the first call of a probe and of every turn: a token is accepted
+only while Slack's `x-oauth-scopes` names both `channels:history` and `channels:read` and
+nothing outside those, `users:read`, `users:read.email` and `reactions:read`, so a stored
+token can never read a private channel or a direct message, or write. A token of an app
+installed for a whole Enterprise org, a rotating token (`xoxe.`) and anything but a bot
+token (`xoxb-`, bare or as `{"bot_token": …}`) are refused. Each request draws its method
+from the source's upstream budget at Slack's published tier for it, and a rate limit, a
+429 or `ratelimited` in a 200 answer, pauses that method on that source for every process
+for its `Retry-After`, or for the minute Slack advises when it names none, with no
+request sent ([upstream budgets](upstream-budgets.md)). Two sources on one token have a
+budget each, so one's pause does not hold the other back. Errors carry the method and
+Slack's code, never a body. Every channel id, message time and email is checked before it
+is sent.
 
 A probe reads no message: it answers each channel's name and status
 (`conversations.info`) and whether the token holds the scopes that name people
@@ -2741,15 +2757,16 @@ message. A channel's status moves as follows:
 | same                                                                         | `channel_not_found`, then any other answer         | unchanged; the turn fails                                  |
 | `channel_private`, `channel_external`, `not_in_channel`, `channel_not_found` | not asked                                          | unchanged                                                  |
 
-The app's channels come from `users.conversations` (at most five pages), so a channel
-the list holds costs no lookup. A `Retry-After` ends the turn `rate_limited` and records
-`next_due_at`, before which the next turn sends nothing. The sync state keeps
-`slack_channels` (each channel's `read_from`, `name`, `status` and `stopped_at`; an entry
-made for another `read_from` starts over) and `slack_config`, a copy of the row's config
-that an older build's rewrite of the row leaves in place (`slack_sources.config_of`).
-With no `team_id` in either, a turn takes the workspace of the documents stored, and the
-token's only when none is stored, so another workspace's token is never recorded as the
-source's.
+The app's channels come from `users.conversations` (at most five pages), so a channel the
+list holds costs no lookup. A `Retry-After` ends the turn `rate_limited` and pauses the
+method's budget until `paused_until`; until then a turn sends the other methods' requests
+and ends `rate_limited` again at the paused method's first, which it does not send. The
+turn clears the `next_due_at` an older build recorded. The sync state keeps `slack_channels` (each
+channel's `read_from`, `name`, `status` and `stopped_at`; an entry made for another
+`read_from` starts over) and `slack_config`, a copy of the row's config that an older
+build's rewrite of the row leaves in place (`slack_sources.config_of`). With no `team_id`
+in either, a turn takes the workspace of the documents stored, and the token's only when
+none is stored, so another workspace's token is never recorded as the source's.
 
 ### Reading and following a channel
 
@@ -2860,13 +2877,22 @@ Each listed thread parent is admitted in one order before anything is fetched:
    replies first when the listing does not name every replier. When a name cannot be
    read the thread waits (`participants_unreadable`) rather than pass a rule unchecked.
 
-A channel-day is checked whole against the cut-off, then message by message (`_Drops`):
-a message with the opt-out reaction is left out at once; one a rule matches is left out
-at once unless the stored day may hold it and the rule is younger than the hour in which
-its writer may cancel it, in which case the day waits for the next turn. A day whose
-every message is left out is removed (cause `optout` or `rule`). The walk lists no day
-before the cut-off's. A reply round reads a stored thread again only when its stored
-listing still passes the gate, and removes it when the re-read shows the reaction.
+A thread the gate admits is written without its messages before the cut-off, unless a
+legal hold covers it; when the stored copy held such a message, the purge of its older
+versions is owed before the write in the source's governance row (`purge_owed`), where
+the governance worker runs it and keeps it through a hold, rather than queued as other
+rewrites that lost content are; a purge that cannot be owed leaves the thread unwritten
+for a later turn. One with no message left is removed with cause `retention` (`optout`
+when its first message carries the reaction). A stored thread no read reaches is cut by
+the governance worker ([source
+governance](source-governance.md#retention-and-its-scope)). A channel-day is never cut
+this way: it is checked whole against the cut-off, then message by message (`_Drops`): a
+message with the opt-out reaction is left out at once; one a rule matches is left out at
+once unless the stored day may hold it and the rule is younger than the hour in which its
+writer may cancel it, in which case the day waits for the next turn. A day whose every
+message is left out is removed (cause `optout` or `rule`). The walk lists no day before
+the cut-off's. A reply round reads a stored thread again only when its stored listing
+still passes the gate, and removes it when the re-read shows the reaction.
 
 **Retention returns.** A thread removed for retention that gets a new reply is new
 content, but the walk never lists the days before the cut-off again. With retention set,
@@ -2896,13 +2922,13 @@ it once the reaction was cleared, and keeps it waiting while the controls cannot
 ### Token lanes
 
 A pass turns its sources in the rotation's order. Each run of consecutive Slack sources
-in that order turns in lanes, one per app token (`lane_of`, the token's digest, which the
-client's pacing keys too): a lane turns its sources one after another, and up to
-`SLACK_TOKEN_LANES` (16) lanes run side by side. Every lane finishes before the next
-source of another kind starts. A lane waits up to `SLACK_LANE_LEASE_WAIT_S` (30 s) for the
-namespace's sources lease, since up to 16 lanes reach it at a block's start and at the
-window's end. Once a bound stops the pass, the cursor names the first source of the order
-that did not start, Slack or not, so every source turns once per sweep of the rotation.
+in that order turns in lanes, one per app token (`lane_of`, the token's digest): a lane
+turns its sources one after another, and up to `SLACK_TOKEN_LANES` (16) lanes run side by
+side. Every lane finishes before the next source of another kind starts. A lane waits up
+to `SLACK_LANE_LEASE_WAIT_S` (30 s) for the namespace's sources lease, since up to 16
+lanes reach it at a block's start and at the window's end. Once a bound stops the pass,
+the cursor names the first source of the order that did not start, Slack or not, so every
+source turns once per sweep of the rotation.
 
 At the defaults this covers about 5 typical sources per token and 80 in all. Past that a
 source's turns come once per sweep of the rotation rather than once per pass, its follow
@@ -2910,7 +2936,11 @@ times stop advancing, and `LoomSlackFollowBehind` fires; the remedies are more S
 a longer `knowledge_source_sync_max_pass_seconds`, or a shorter
 `knowledge_source_sync_full_interval_seconds` ([sizing](../guides/slack-channels.md#sizing)).
 The gauge `loom.knowledge.slack_follow_lag_seconds` (`check`: `walk` or `recent_replies`)
-reads the oldest follow time of the active Slack sources from their sync state.
+reads the oldest follow time of the active Slack sources from their sync state. Under the
+Postgres authority the source sync worker reads those times from Postgres after each pass,
+since the ClickHouse rows are the first boot's frozen copy. The process that runs the
+worker exports that reading while it is no older than twice the longest gap between two
+passes' ends: the longer of the sync interval and the idle interval, plus a whole pass.
 
 Rejected: the Events API, which needs a public signed endpoint; the MCP source worker,
 which lists no thread as JSON and is never mined; `conversations.list`, which names every
@@ -3436,24 +3466,25 @@ Each implementing pull request lists its own; these pin the model:
     read it.
 - Unit: a Slack source (`tests/unit/test_slack_client.py`,
   `tests/unit/test_knowledge_source_slack.py`):
-  - The scope rule, the token forms, the fixed host and the refused redirect, pacing
-    and the shared hold-back after a `Retry-After`.
+  - The scope rule, the token forms, the fixed host and the refused redirect, and each
+    method's draw at its documented rate (`tests/unit/test_client_draws.py`).
   - `add` refusing before any Slack request without the attestation, below the gate
     migration and for an option of another kind; every unreadable channel named.
   - An update adding a channel probing it and answering the notice without the
     attestation, writing nothing, and one naming only held channels with a switch
     writing nothing either; a channel removed as `list` answers it; `repo` on add and
     update; a lost config written back.
-  - The turn's status table, its `next_due_at`, and the workspace check after an older
-    build's rewrite of the row.
+  - The turn's status table, the `next_due_at` it clears, and the workspace check after
+    an older build's rewrite of the row.
   - MCP refusing every `add`, and an update's `members_notified: true` and
     `optout_reaction`, before the handler (`tests/unit/test_hidden_op_says_why.py`).
 - Unit: governance on a Slack source (`tests/unit/test_knowledge_source_slack_gate.py`,
   `tests/unit/test_knowledge_source_slack_optout.py`, `tests/unit/test_slack_rule_meta.py`,
   `tests/unit/test_slack_speaker_suppression.py`, `tests/unit/test_slack_release.py`):
   - A turn with no gate bound failing before any request; retention on a thread's last
-    message and on a day; the walk bounded by the cut-off; the retention-returns round,
-    its quota and cursor.
+    message and on a day; a kept thread written without its messages past the cut-off,
+    a held one whole; the walk bounded by the cut-off; the retention-returns round, its
+    quota and cursor.
   - The opt-out reaction on a thread, a day's message and a re-read thread; a token
     without `reactions:read`; thread, participant and title rules on the listing, with
     names read only for fetched threads and a thread waiting when one is unread; a
@@ -3757,6 +3788,7 @@ Each implementing pull request lists its own; these pin the model:
 
 - [Knowledge: document sources](../features/knowledge.md#document-sources)
 - [Document extraction](document-extraction.md)
+- [Links and reference rules](links.md)
 - [Security](security.md)
 - [Sharing knowledge](sharing.md)
 - [Identities and namespaces](../concepts/identities-and-namespaces.md)

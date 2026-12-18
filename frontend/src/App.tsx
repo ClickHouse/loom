@@ -22,7 +22,8 @@ import {
   type MyNamespaceEntry,
   type WhoAmI,
 } from "./api";
-import { hasPlatformAdminClaim } from "./lib/role";
+import { hasOwnReach, readsOrg } from "./lib/role";
+import { openedOrg } from "./lib/openedOrg";
 import {
   authOffLanding,
   canReadNamespace,
@@ -482,7 +483,8 @@ export default function App() {
         const saved = getSavedNamespace();
         const linked = linkedNamespace();
         const claims = w.namespaces || [];
-        const effectiveOrg = w.org || "dev";
+        // A platform admin works in the org it opened from Admin → Orgs, for this tab.
+        const effectiveOrg = openedOrg(w) || w.org || "dev";
         // The boot joins the membership read that started before whoami when the token's org
         // claim is the verified one. The list read beside it is this boot's where its key is the
         // one whoami gives; under another (a session whoami names no subject for) it is read now.
@@ -523,22 +525,23 @@ export default function App() {
         // says its access could not be checked.
         const known = useStore.getState().myNamespaces;
         let readable = linked !== null && (canReadNamespace(linked, claims, known) || (!known && linked === saved));
-        // A platform admin's link no claim or active grant opens, and the saved pick the
-        // landing rule would pass over behind no link or a denied one, read namespace.get
-        // first (`reachAtBoot`). Loaded on demand, as `collectionPlaces` is: only such a boot
-        // needs it, and a failed load leaves the link as the claims and grants decided.
+        // The link no claim or active grant opens of a token the server admits past them
+        // (`readsOrg`: an org or platform admin, a `*` claim), and the saved pick the landing
+        // rule would pass over behind no link or a denied one, read namespace.get first
+        // (`reachAtBoot`). Loaded on demand, as `collectionPlaces` is: only such a boot needs
+        // it, and a failed load leaves the link as the claims and grants decided.
         const savedUnreached =
           !!known &&
           !!saved &&
           !isCollectionName(saved) &&
           !reachableNamespaces(landableClaims(claims, known), known).has(saved);
-        if (known && hasPlatformAdminClaim(w) && !readable && (linked !== null || savedUnreached)) {
-          readable = await import("./lib/platformReach").then(
+        if (known && readsOrg(w) && !readable && (linked !== null || savedUnreached)) {
+          readable = await import("./lib/ownReach").then(
             (m) => m.reachAtBoot(effectiveOrg, linked, savedUnreached ? saved : null),
             () => false,
           );
         }
-        // With the rows platform reach added: this boot's, or an earlier boot's whose
+        // With the rows the reach added: this boot's, or an earlier boot's whose
         // namespace.get has already answered.
         mine = useStore.getState().myNamespaces ?? mine;
         // A Library link to a collection is the collection's: one its namespace denies the
@@ -583,6 +586,13 @@ export default function App() {
           bootIdentity({ org: effectiveOrg, namespace: target.namespace ?? "", agent: "loom-ui" }, denied, opened);
           bootView(target.view ?? "memories");
         }
+        // An org admin's picker lists the org's namespaces (`reachOrg`), read once the page is
+        // up: a link to one opens through namespace.get above, a pick as that link would.
+        if (hasOwnReach(w))
+          void import("./lib/ownReach").then(
+            (m) => m.reachOrg(effectiveOrg),
+            () => undefined,
+          );
 
         // A request gone from the waiting list since the last visit was decided, and the
         // membership list says what is left: no row after a rejected or withdrawn request that
@@ -602,7 +612,7 @@ export default function App() {
             const me = w.subject || "";
             for (const { namespace: ns, asked } of ended) {
               const row = mine.find((m) => m.namespace === ns && m.status !== "pending" && !m.pending_role);
-              // A token's claim, a row platform reach added (`reachedNamespaces`) and the
+              // A token's claim, a row the reach added (`reachedNamespaces`) and the
               // creator's grant a client token inherits (`inherited`) are no grant of its own.
               if (!row || row.role === "jwt" || row.inherited) continue;
               // The row's granter, which only grants.list names, on any page `allGrants` reads

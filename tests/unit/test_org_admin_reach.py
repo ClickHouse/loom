@@ -96,6 +96,40 @@ async def test_an_op_naming_no_namespace_admits_no_org_admin_of_every_org(org):
         await authz.check_authorized(wide, Role.ADMIN, ORG)
 
 
+async def test_the_refusal_of_a_token_of_every_org_says_it_administers_none(org):
+    """The refusal names the token's org as the reason, not the role it holds, and says
+    which org's token would pass."""
+    wide = _org_admin(org="*", namespaces=("*",))
+    with pytest.raises(PermissionError) as named:
+        await authz.check_authorized(wide, Role.ORG_ADMIN, ORG)
+    assert str(named.value).startswith(
+        "an org admin of org 'example' required; a token of org '*' administers no org: "
+        "use a token of org 'example'"
+    )
+    with pytest.raises(PermissionError) as unnamed:
+        await authz.check_authorized(wide, Role.ORG_ADMIN, None)
+    assert str(unnamed.value).startswith(
+        "a token of org '*' administers no org: use a token of the org you administer"
+    )
+    assert "holds the role" not in str(named.value) + str(unnamed.value)
+
+
+async def test_a_refused_org_admin_op_says_how_an_org_admin_is_made(org):
+    """An org's own op refused to a token without org_admin names the ways to one: the
+    Users page or org.admin.add, then a sign-in or a token minted with the role. An admin
+    of every namespace of the org is not its org admin."""
+    for auth in (
+        principal(Role.ADMIN, org=ORG, namespaces=("*",), service_account=False),
+        principal(Role.WRITER, org=ORG, namespaces=("team",), service_account=False),
+    ):
+        with pytest.raises(PermissionError) as refused:
+            await authz.check_authorized(auth, Role.ORG_ADMIN, ORG)
+        said = str(refused.value)
+        assert said.startswith("role ORG_ADMIN required; principal has")
+        for how in ("Users → Make org admin", "org.admin.add", "--roles org_admin"):
+            assert how in said
+
+
 async def test_a_platform_admin_of_every_org_passes_no_org_op_on_an_org_host(org):
     """On an org host a platform admin's token counts as org admin of the host's org at
     most (`AuthInfo.wielded_roles`): one of `*` is the org admin of no org, so the host
@@ -208,10 +242,80 @@ def test_an_org_admin_token_of_every_org_reads_no_org_whole():
     assert context.reads_every_namespace(session, ORG)
 
 
+def test_a_platform_admin_of_every_org_reads_no_org_whole_on_an_org_host():
+    """On an org host a platform admin's token counts as org admin of the host's org at
+    most (`AuthInfo.wielded_roles`): one of `*` reads the org-wide rollups there as a
+    member does, `*` claim and all, while one of the host's org reads them whole, as
+    either does off any host."""
+    from server.auth import org_host
+
+    root = principal(Role.PLATFORM_ADMIN, org="*", namespaces=("*",), service_account=False)
+    assert context.reads_every_namespace(root, ORG)
+    bound = org_host.bind(ORG)
+    try:
+        assert not context.reads_every_namespace(root, ORG)
+        assert context.reads_every_namespace(replace(root, org=ORG), ORG)
+    finally:
+        org_host.unbind(bound)
+
+
 def test_an_org_admin_with_reach_decides_requests_on_every_namespace_with_no_admin():
     assert _claim_names(_org_admin(), ORG) is None
     assert _claim_names(_org_admin(session_id="family-1"), ORG) == ["personal"]
     assert _claim_names(_org_admin(write_namespaces=("personal",)), ORG) == ["personal"]
+
+
+_STAR = principal(Role.VIEWER, org=ORG, namespaces=("*",))
+_PLATFORM = principal(Role.PLATFORM_ADMIN, org=ORG, namespaces=("personal",), service_account=False)
+_PAST_CLAIMS = {
+    "org admin": (lambda mp: _org_admin(), True),
+    "org admin's own sign-in session": (
+        lambda mp: _org_admin(session_id="family-1", first_party=True),
+        True,
+    ),
+    "platform admin": (lambda mp: _PLATFORM, True),
+    "service account with a `*` claim": (lambda mp: _STAR, True),
+    "`*` claim in a third-party session": (lambda mp: replace(_STAR, session_id="family-1"), True),
+    "delegated `*` claim": (lambda mp: _not_own(_STAR, "delegated", mp), False),
+    "named claim": (
+        lambda mp: replace(_STAR, namespaces=("personal",), roles=(Role.ADMIN,)),
+        False,
+    ),
+    "org admin of every org": (lambda mp: _org_admin(org="*"), False),
+    **{
+        f"org admin, {authority}": (
+            lambda mp, authority=authority: _not_own(_org_admin(), authority, mp),
+            False,
+        )
+        for authority in ("scoped", "impersonated", "delegated", "third-party session")
+    },
+}
+
+
+@pytest.mark.parametrize("host", [False, True], ids=["deployment host", "org host"])
+@pytest.mark.parametrize("who", list(_PAST_CLAIMS))
+async def test_reads_past_claims_answers_as_the_gate_on_a_namespace_no_claim_names(
+    org, monkeypatch, who, host
+):
+    """whoami's `reads_org` (`context.reads_past_claims`) is what the gate answers for a
+    viewer read of a standard namespace of the token's org that its claim does not name,
+    on the deployment's host and on the org's own host, where a platform admin's token of
+    the org counts as its org admin."""
+    from server.auth import org_host
+
+    bound = org_host.bind(ORG) if host else None
+    try:
+        build, expected = _PAST_CLAIMS[who]
+        auth = build(monkeypatch)
+        try:
+            await authz.check_authorized(auth, Role.VIEWER, ORG, STANDARD)
+            admitted = True
+        except PermissionError:
+            admitted = False
+        assert (context.reads_past_claims(auth), admitted) == (expected, expected)
+    finally:
+        if bound is not None:
+            org_host.unbind(bound)
 
 
 async def test_the_default_leaves_org_admin_reach_out(org, monkeypatch):

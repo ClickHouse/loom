@@ -7,7 +7,7 @@
  *  and last verified, its parts and its dead rows, each from a field the status answers. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
-import { act, cleanup, render, screen, within } from "../test/rtl";
+import { act, cleanup, fireEvent, render, screen, within } from "../test/rtl";
 import { NamespaceSettingsDialog } from "./NamespaceSettingsDialog";
 import { useStore } from "../lib/state";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
@@ -147,6 +147,12 @@ async function open(answers: VectorSearchStatus | null, role: MyNamespaceEntry["
   });
   render(<NamespaceSettingsDialog open onOpenChange={() => undefined} org="dev" namespace={info.namespace} />);
   await settle();
+  // An admin's settings open on General: the method is on its own tab. A viewer's pane
+  // stacks it under General.
+  if (role === "admin") {
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "Vector search" }));
+    await settle();
+  }
 }
 
 // Click UI's Select opens its options in a popover dialog, the last one open.
@@ -418,7 +424,9 @@ describe("NamespaceSettingsDialog document vector search", () => {
     expect(screen.queryByRole("group", { name: "Document vector search" })).toBeNull();
     expect(screen.queryByLabelText(CONTROL)).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
-    // The rest of the dialog is there.
+    // The tab says there is nothing to set, and the rest of the dialog is there.
+    expect(screen.getByRole("tabpanel", { name: "Vector search" })).toHaveTextContent("Nothing to set here yet.");
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "General" }));
     expect(screen.getByLabelText("Description")).toBeInTheDocument();
   });
 

@@ -8,6 +8,7 @@ refusing. Each request is opened by `_client.open_request`, which follows no red
 from __future__ import annotations
 
 import http.client
+import io
 import json
 import sys
 import time
@@ -19,8 +20,15 @@ from email.message import Message
 from typing import Any, Final
 
 from server.cli import _client
-from server.cli._client import address_refusal, count_notes, error_line, renewed, server_shown
-from server.cli._ingest_off_record import LedgerMark
+from server.cli._client import (
+    address_refusal,
+    count_notes,
+    error_line,
+    renewed,
+    server_shown,
+    shed_wait_s,
+)
+from server.cli._ingest_off_record import LedgerMark, LedgerRead, LedgerUnread
 
 # not a setting: a 429 is refused before any work, so a resend is safe
 LEDGER_BUSY_RETRIES: Final = 6
@@ -79,6 +87,28 @@ def _retry_after(headers: Mapping[str, str] | Message[str, str] | None) -> float
 
 
 def _open(req: urllib.request.Request, headers: dict[str, str], timeout: float) -> Any:
+    """Open `req` (`_open_signed`). A call the server's request pool refused before it
+    ran (`shed_wait_s`) is sent once more after the wait it names, and the second answer
+    stands: `conversation.import` and `memory.set_from_messages` are batch and background
+    ops, which the pool refuses before it is full."""
+    try:
+        return _open_signed(req, headers, timeout)
+    except urllib.error.HTTPError as e:
+        if e.code != 429:
+            raise
+        raw = _error_body(e)
+        wait = shed_wait_s(e.code, raw)
+        if wait is None:
+            # Its body was read to tell; the caller reads it again from this copy.
+            raise urllib.error.HTTPError(
+                req.full_url, e.code, e.msg, e.hdrs, io.BytesIO(raw)
+            ) from None
+        e.close()
+    time.sleep(wait)
+    return _open_signed(req, headers, timeout)
+
+
+def _open_signed(req: urllib.request.Request, headers: dict[str, str], timeout: float) -> Any:
     """Open `req`. A 401 to a `loom login` session's token is answered by one refresh
     and the same request once more, and the second answer stands; the renewed token is
     left in `headers`, the dict the run's later calls are built from."""
@@ -368,19 +398,20 @@ def ledger_reader(
     headers: dict[str, str],
     *,
     on_wait: Callable[[str], None] | None = None,
-) -> Callable[[str], LedgerMark | None]:
+) -> LedgerRead:
     """A session's off mark across `namespaces` (the import's target, then where the
-    plugin records): off when any marks it, the most spans any counts. None when any
-    ledger cannot be read, or `namespaces` is None (the plugin's cannot be resolved)."""
+    plugin records): off when any marks it, the most spans any counts. `LedgerUnread`
+    naming the first ledger that cannot be read, or naming none when `namespaces` is None
+    (the plugin's cannot be resolved)."""
 
-    def read(session_id: str) -> LedgerMark | None:
+    def read(session_id: str) -> LedgerMark | LedgerUnread:
         if namespaces is None:
-            return None
+            return LedgerUnread("")
         marks = []
         for ns in namespaces:
             mark = ledger_mark(base, org, ns, headers, session_id, on_wait=on_wait)
             if mark is None:
-                return None
+                return LedgerUnread(ns)
             marks.append(mark)
         return LedgerMark(off=any(m.off for m in marks), spans=max(m.spans for m in marks))
 

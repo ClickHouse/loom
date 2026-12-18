@@ -99,7 +99,7 @@ async def run_from_code(args: argparse.Namespace, agent: Agent) -> int:
         "repo": repo,
         "path": args.path,
         "tree": args.tree,
-        # '' is the repository's trunk, never the token's first namespace
+        # '' is the repository's trunk, never the token's default namespace
         "namespace": args.namespace or "",
         "cursor": args.resume,
         "again": args.again,

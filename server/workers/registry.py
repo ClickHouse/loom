@@ -321,6 +321,14 @@ _WORKERS: tuple[_Worker, ...] = (
         "document_blob_gc_enabled",
         "document_blob_gc_interval_seconds",
     ),
+    # The context offload objects no Postgres head names, at the originals' cadence.
+    _Worker(
+        "context_offload_gc",
+        "server.memory.workers.offload_gc",
+        "document_blob_gc_enabled",
+        "document_blob_gc_interval_seconds",
+        runs_under="postgres",
+    ),
     _Worker(
         "knowledge_ingest",
         "server.knowledge.workers.ingest",
@@ -522,6 +530,16 @@ _WORKERS: tuple[_Worker, ...] = (
         "memory_conflict_resolver_enabled",
         "memory_conflict_resolver_interval_seconds",
         max_pass_setting="memory_conflict_resolver_max_pass_seconds",
+    ),
+    # One model call per coding capture that wrote rows: kind and link suggestions. Always
+    # on: each pass reads the live switch `memory_link_suggestions_enabled`, which a row
+    # here would read once at boot, and idles while it is off or the model has no key.
+    _Worker(
+        "link_suggestions",
+        "server.memory.workers.link_suggestions",
+        None,
+        "memory_link_suggestions_interval_seconds",
+        max_pass_setting="memory_link_suggestions_max_pass_seconds",
     ),
     # Always on: links the facts a row holds by its memory key's link alone to the row.
     # A sweep is cut into passes a minute apart; the next sweep waits the setting.
@@ -1255,6 +1273,7 @@ ORG_FREE_WORKERS: dict[str, str] = {
     "retention_backfill": "writes each row's retention stamps, so TTLs delete by age",
     "retention_restamp": "writes a retention change onto older rows, so TTLs delete by age",
     "document_blob_gc": "deletes originals no live document names",
+    "context_offload_gc": "deletes offload objects no head names",
     "namespace_gc": "erases idle bench namespaces: a deletion",
     "pg_retention_sweep": "deletes rows past their retention, by age",
     "knowledge_pg_retention_sweep": "deletes rows past their retention, by age",
@@ -1366,6 +1385,15 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "conflict_resolver": _picks(
         "server.memory.workers.conflict_resolver._queued",
         "server.memory.workers.conflict_resolver._resolve_one",
+    ),
+    # The stale sweep ends a job past the due read's window; it reads every org's and ends
+    # only an active org's.
+    "link_suggestions": _picks(
+        "server.memory.store.link_suggestions.due_jobs",
+        (
+            "server.memory.workers.link_suggestions._run_one",
+            "server.memory.workers.link_suggestions._sweep_stale",
+        ),
     ),
     "graph_relink": _picks("server.memory.app.graph_relink.relink"),
     "entity_redecide": _picks(
@@ -1641,6 +1669,15 @@ UNFENCED_LEADER_WRITES: dict[str, str] = {
     "server.auth.pg_claims.EXPIRE_SQL": (
         "(b) each row's lock: an overlapping pass skips the rows this one deletes"
     ),
+    "server.auth.pg_oauth_store.expire": (
+        "(b) each row's lock: an overlapping pass skips the rows this one deletes"
+    ),
+    "server.auth.pg_oauth_store.expire_used_clients": (
+        "(b) each row's lock: an overlapping pass skips the rows this one deletes"
+    ),
+    "server.auth.pg_revocation.expire": (
+        "(b) each row's lock: an overlapping pass skips the rows this one deletes"
+    ),
     "server.code.store.pg_coverage_watches._EXPIRE_DELIVERED": (
         "(b) each row's lock: an overlapping pass skips the rows this one deletes"
     ),
@@ -1652,6 +1689,10 @@ UNFENCED_LEADER_WRITES: dict[str, str] = {
     ),
     "server.knowledge.store.pg_conversation_states.delete_older": (
         "(b) each row's lock, and the round's version bound spares a head written since"
+    ),
+    "server.memory.store.pg_context_offloads.sweep_expired": (
+        "(b) its expiry bound spares a head a write replaced since, and an expired head's "
+        "object deleted twice is harmless"
     ),
     "server.memory.store.pg_memory.claim_due": (
         "no leader write: every serving process's publication lanes and a write's admission "

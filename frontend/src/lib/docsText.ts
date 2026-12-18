@@ -70,7 +70,6 @@ export const DOCS_TEXT = {
   "ui.decision.kind.expired": "· expired",
   // The document view's Rests on panel.
   "ui.rests_on.title": "Rests on",
-  "ui.rests_on.empty": "Rests on no decision.",
   "ui.rests_on.unread": "Couldn't read the decisions this document rests on; try again.",
   "ui.rests_on.retry": "Retry",
   "ui.rests_on.see_stale": "see Possibly stale",
@@ -132,9 +131,11 @@ export const DOCS_TEXT = {
   "ui.mine.empty": "Nothing here is assigned to you; set stewards with Stewardship…",
   "ui.mine.stewardship": "Stewardship…",
   "ui.not_supported": "This server does not support {field}; nothing was listed.",
-  "ui.not_supported_write": "This server does not support {field}; nothing was changed.",
-  // One field of a save that stored the others.
-  "ui.not_saved_write": "{field} was not saved: this server does not support it.",
+  // A write an older server answered without applying a field it sent; `stored` when the
+  // write stands without it.
+  "ui.not_applied": "Not applied by this server: {fields}. {then}",
+  "ui.not_applied.stored": "{verb} without {fields}. {then}",
+  "ui.not_applied.then": "Try again after the upgrade.",
   "ui.stale.none": "No section is marked in the places listed.",
   // Open outdated reports on the document view.
   "ui.reports.title": "Open outdated reports ({n})",
@@ -304,7 +305,6 @@ export const DOCS_TEXT = {
   "ui.links.state.returned": "Back to the text used",
   "ui.links.state.unreadable": "A source you can't read",
   "ui.links.into_revised": "Built from an older revision",
-  "ui.links.from_empty": "Not built from other documents.",
   "ui.links.into_empty": "Nothing here was built from this document.",
   "ui.links.into_unread": "What was built from this document could not be read.",
   "ui.links.into_more": "and more",
@@ -312,7 +312,6 @@ export const DOCS_TEXT = {
   "ui.links.properties": "Properties",
   "ui.links.property": "Property",
   "ui.links.value": "Value",
-  "ui.links.properties_empty": "No frontmatter properties.",
   // After a text write: the frontmatter values not served as properties, each `key: why`.
   "ui.links.properties_skipped": "Stored; not served as properties: {skipped}.",
   "ui.links.replaced_by": "Replaced by {title}",
@@ -329,7 +328,6 @@ export const DOCS_TEXT = {
   "ui.links.replaces_hint": "An address in this namespace, or knowledge:<namespace>/<address>.",
   "ui.links.replaces_add": "Add",
   "ui.links.replaces_remove": "Remove {name}",
-  "ui.links.replaces_max": "At most {n} documents.",
   "ui.links.replaces_unknown": "No document you can write is at this address.",
   "ui.links.replaces_saved": "Saved the documents this one replaces.",
   "ui.links.save": "Save",
@@ -363,7 +361,6 @@ export const DOCS_TEXT = {
   "ui.checks.leave_out": "Leave out of content checks",
   "ui.checks.left_out": "Left out of content checks.",
   "ui.checks.leave_out_failed": "Couldn't leave {uri} out of content checks",
-  "ui.checks.leave_out_not_applied": "This server does not support check: {uri} was not left out of content checks.",
   "ui.checks.empty": "No check findings in {namespace}.",
   "ui.checks.error": "Couldn't run the document checks: {message}",
   "ui.checks.more_error": "Couldn't load more: {message}",
@@ -406,7 +403,6 @@ export const DOCS_TEXT = {
   "ui.review.remove": "Remove",
   "ui.review.add": "Add",
   "ui.review.saved": "Document rules saved",
-  "ui.review.rules_unknown": "This server does not set document rules yet.",
   "ui.review.dialog_title": "Document rules · {collection}",
   "ui.review.loading": "Loading document rules",
   "ui.review.one_collection": "Applies to this collection only.",
@@ -452,7 +448,6 @@ export const DOCS_TEXT = {
   "ui.review.protected_done": "Protected {n} documents",
   "ui.review.protected_done_one": "Protected 1 document",
   "ui.review.protected_only": "Protected only",
-  "ui.review.protected_only_hint": "Only the documents an agent cannot change",
   "ui.review.protected_ignored": "The Protected filter is not available on this deployment yet.",
   "ui.review.none_protected": "None of the selected documents was protected one by one.",
   "ui.review.remove_failed": "Couldn't remove protection from {name}",
@@ -474,7 +469,6 @@ export const DOCS_TEXT = {
   "ui.review.new_document": "New document, draft waiting",
   "ui.review.new_document_sr": ", a new document: its first draft waits for review",
   "ui.review.has_draft": "Has draft",
-  "ui.review.has_draft_hint": "Only the documents with a draft waiting for review",
   "ui.review.has_draft_ignored": "The Has draft filter is not available on this deployment yet.",
   "ui.review.title": "Draft of {uri}",
   "ui.review.draft_loading": "Loading the draft",

@@ -157,6 +157,17 @@ describe("The Library on a trunk", () => {
     expect(screen.queryByRole("heading", { name: /Documents in/ })).toBeNull();
   });
 
+  // Fails when the rail's Document sources, which opens the Sources panel on any place,
+  // opens nothing on a trunk while the rail marks it as the page shown.
+  it("a trunk opened on its Sources panel says it has no document sources", async () => {
+    window.history.replaceState(null, "", `/library?namespace=${NS}&sources=open`);
+    seed("viewer");
+    render(<Documents />);
+    const panel = await screen.findByRole("region", { name: "Sources" }, { timeout: 5000 });
+    expect(panel).toHaveTextContent("A repository's documents come from its own files: it has no document sources.");
+    expect(screen.queryByRole("button", { name: /^Sources/ })).toBeNull();
+  });
+
   // Fails if a trunk reads "holds no documents" before code.repos says it is a trunk.
   it("a code namespace shows the skeleton until code.repos answers, never noPlace first", async () => {
     let answer: (r: CodeRepoSummary[]) => void = () => {};

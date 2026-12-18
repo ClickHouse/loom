@@ -210,7 +210,7 @@ async def handle_memory_update_by_id(input: MemoryUpdateByIdInput) -> MemoryUpda
     when memory_id doesn't resolve to a live row.
     """
     import server.memory.store as memory_repo
-    from server.memory.app.id_namespace import namespace_for_id
+    from server.memory.app.id_namespace import namespace_for_id, refuse_wildcard_row
     from server.operations.base import Role
 
     ch = get_client()
@@ -219,6 +219,7 @@ async def handle_memory_update_by_id(input: MemoryUpdateByIdInput) -> MemoryUpda
     namespace = await namespace_for_id(input.org, input.memory_id, Role.WRITER, strong=True)
     if namespace is None:
         return MemoryUpdateByIdOutput(updated=False)
+    refuse_wildcard_row(namespace)
     existing = await memory_repo.get_by_id(
         input.memory_id,
         org=input.org,
@@ -252,6 +253,9 @@ async def revise_fetched_row(
     `if_match_sha256`, conflict check, blacklist, review commit check, audit), refused
     (409 PRECONDITION_FAILED) when the head read under the key's lock is another version.
     `input` carries no value."""
+    from server.memory.app.id_namespace import refuse_wildcard_row
+
+    refuse_wildcard_row(existing.namespace)
     with _value_carried(False):
         return await _update_live_row(input, existing, get_client(), op=op, same_head=True)
 

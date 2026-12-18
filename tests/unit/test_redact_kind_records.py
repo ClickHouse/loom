@@ -13,6 +13,7 @@ from a recording client; the integration suite runs them.
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from types import SimpleNamespace
 from typing import Any
 
@@ -24,7 +25,7 @@ from server.memory.app import curation
 from server.memory.domain.decision_statement import memory_value
 from server.memory.domain.record_kinds import KINDS, row_text
 from server.memory.domain.redaction_lineage import RecordStamp, Version, records_of_versions
-from server.memory.store import pg_memory, redaction
+from server.memory.store import pg_memory, pg_records, redaction
 from server.memory.store.history import HistoryTarget
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
@@ -377,10 +378,123 @@ async def test_under_postgres_the_journals_versions_bound_a_record(
     monkeypatch.setattr(settings, "storage_authority", "postgres")
     monkeypatch.setattr(pg_memory, "key_versions", journal)
     monkeypatch.setattr(curation.namespace_write_marks, "bump", bump)
+    purged = _postgres_records(monkeypatch, ch)
 
     assert await curation._purge_kind_records("acme", _target(), [10], _head()) == 1
     assert asked == [(_IDENTITY, [_MEMORY])]
     assert {tuple(s.params["ids"]) for s in ch.statements(kind="execute")} == {(_OLD,)}
+    assert purged == [("acme", "team", _KEY, [_OLD], ["decision"], 0)]
+
+
+def _postgres_records(
+    monkeypatch: pytest.MonkeyPatch,
+    ch: RecordingCH,
+    *,
+    heads: Sequence[pg_records.Head] = (),
+    pending: Sequence[dict[str, Any]] = (),
+) -> list[tuple[Any, ...]]:
+    """The writer's record heads and the rows its pending record jobs carry; returns each
+    Postgres purge with the number of ClickHouse deletes already sent when it ran."""
+    purged: list[tuple[Any, ...]] = []
+
+    async def writer_heads(org: str, ns: str, keys: Any, schemas: Any, writer: Any) -> list:
+        assert (org, ns, list(keys), writer) == ("acme", "team", [_KEY], ("agent-1", "u1", "-"))
+        return list(heads)
+
+    async def pending_records(org: str, ns: str, keys: Any, schemas: Any, writer: Any) -> list:
+        assert (org, ns, list(keys), writer) == ("acme", "team", [_KEY], ("agent-1", "u1", "-"))
+        return list(pending)
+
+    async def purge(org: str, ns: str, key: str, ids: Any, schemas: Any) -> None:
+        sent = len(ch.statements(kind="execute"))
+        purged.append((org, ns, key, list(ids), list(schemas), sent))
+
+    monkeypatch.setattr(pg_records, "writer_heads", writer_heads)
+    monkeypatch.setattr(pg_records, "pending_records", pending_records)
+    monkeypatch.setattr(pg_records, "purge_records", purge)
+    return purged
+
+
+async def test_under_postgres_a_record_whose_send_is_pending_is_purged_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The record written with the redacted version never reached ClickHouse: its row is
+    in a pending record job, which the redaction reads and scrubs (with its head, in one
+    transaction) before any ClickHouse delete. A row of a record a caller linked to a
+    memory is its own and is not read."""
+    ch = RecordingCH()
+    new = {
+        "rid": _NEW,
+        "schema": "decision",
+        "first_version": 21,
+        "fields": json.dumps(_fields("new")),
+    }
+    ch.on("argMin(record_json, version)", [new])
+    ch.on("FROM loom.memory_versions", [{"version": 10, "sha": _sha("old")}])
+    ch.on("SELECT count() AS n", [{"n": 1}])
+    ch.install(monkeypatch)
+
+    async def journal(key: Any, memory_ids: Any) -> list[Version]:
+        return [Version(10, _sha("old")), Version(20, _sha("new"))]
+
+    async def bump(*_a: Any) -> None:
+        return None
+
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    monkeypatch.setattr(pg_memory, "key_versions", journal)
+    monkeypatch.setattr(curation.namespace_write_marks, "bump", bump)
+    linked = "00000000-0000-0000-0000-0000000000b1"
+    pending = [
+        {"record_id": _OLD, "version": 11, "record_json": json.dumps(_fields("old")),
+         "schema_name": "decision", "memory_id": None},
+        {"record_id": linked, "version": 12, "record_json": json.dumps(_fields("old")),
+         "schema_name": "decision", "memory_id": _MEMORY},
+    ]  # fmt: skip
+    # The head of the newer record, also delivered: it counts once.
+    head = pg_records.Head("decision", _KEY, _NEW, None, 21, json.dumps(_fields("new")))
+    purged = _postgres_records(monkeypatch, ch, heads=[head], pending=pending)
+
+    assert await curation._purge_kind_records("acme", _target(), [10], _head()) == 1
+    assert purged == [("acme", "team", _KEY, [_OLD], ["decision"], 0)]
+    assert {tuple(s.params["ids"]) for s in ch.statements(kind="execute")} == {(_OLD,)}
+
+
+async def test_the_record_stamps_keep_each_record_once_at_its_first_version(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ch = RecordingCH()
+    ch.on(
+        "argMin(record_json, version)",
+        [{"rid": _NEW, "schema": "decision", "first_version": 21, "fields": "{}"}],
+    )
+    ch.install(monkeypatch)
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    _postgres_records(
+        monkeypatch,
+        ch,
+        heads=[pg_records.Head("decision", _KEY, _NEW, None, 30, "{}")],
+        pending=[
+            {"record_id": _OLD, "version": 25, "record_json": "{}", "schema_name": "decision",
+             "memory_id": None},
+            {"record_id": _OLD, "version": 11, "record_json": "{}", "schema_name": "decision",
+             "memory_id": None},
+        ],
+    )  # fmt: skip
+    stamps = await redaction.kind_records(_IDENTITY, ["decision"])
+    assert [(s.record_id, s.first_version) for s in stamps] == [(_OLD, 11), (_NEW, 21)]
+
+
+async def test_clickhouse_alone_reads_and_purges_no_postgres_record(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def refused(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("a ClickHouse-only redaction reached Postgres")
+
+    for name in ("writer_heads", "pending_records", "purge_records"):
+        monkeypatch.setattr(pg_records, name, refused)
+    ch = _ch(monkeypatch)
+    assert await curation._purge_kind_records("acme", _target(), [10], _head()) == 1
+    assert [_table(s.sql) for s in ch.statements(kind="execute")] == list(_RECORD_TABLES)
 
 
 async def test_reconcile_runs_the_record_purge_of_a_recorded_redaction(
@@ -438,6 +552,7 @@ async def test_reconcile_runs_the_record_purge_of_a_recorded_redaction(
     monkeypatch.setattr(curation, "_live_link_inputs", empty)
     monkeypatch.setattr(curation.webhooks, "announce", zero)
     monkeypatch.setattr("server.memory.app.definition_review.redact_candidates", none)
+    monkeypatch.setattr("server.memory.app.link_suggestions.scrub_redacted", zero)
     monkeypatch.setattr("server.code.domain.index.repos.require_registry_read", lambda: None)
 
     entry = {"org": "acme", "memory_id": _MEMORY, "version": 10, "redaction_reason": "pii|ops"}

@@ -105,6 +105,7 @@ CALLS: dict[str, Call] = {
         ORG, sample=3, scope="", scope_params={}, ch=ch
     ),
     "sources_changed_since": lambda ch: sources.sources_changed_since(AT, ch=ch),
+    "slack_team_ids": lambda ch: sources.slack_team_ids(ORG, NS, ch=ch),
     "worker_restore_inventory": lambda ch: sources.worker_restore_inventory(ch=ch),
     "worker_account_sources": lambda ch: sources.worker_account_sources(ORG, ["c1"], ch=ch),
     "erase_worker_accounts": lambda ch: sources.erase_worker_accounts(ORG, NS, ["c1"], ch=ch),
@@ -121,6 +122,7 @@ CALLS: dict[str, Call] = {
     "mirrors_of": lambda ch: mirrors.mirrors_of(ORG, [NS], ch=ch),
     "mirrors_of_live": lambda ch: mirrors.mirrors_of(ORG, [NS], live_only=True, ch=ch),
     "mirrors_any_live": lambda ch: mirrors.any_live(ch=ch),
+    "mirror_owners": lambda ch: mirrors.owners_of([(ORG, "acl-1")], ch=ch),
     "forget_mirrors": lambda ch: mirrors.forget_mirrors(ORG, {"acl-1": NS}, ch=ch),
     "add_mirror": lambda ch: mirrors.add_mirror(ORG, NS, "acl-1", ch=ch),
     "active_sources": lambda ch: source_access.active_sources(ORG, [NS], ch=ch),

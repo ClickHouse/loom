@@ -287,7 +287,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "behind it and your `confidence`. from_key is the subject. `contradicts` "
         "(two memories that cannot both hold) opens a conflict for review; "
         "`refutes` is evidence against to_key and opens none. "
-        "Pass `tombstone=True` to rescind a prior link. "
+        "A key never links to itself. Each author's edge is kept, and "
+        "`tombstone=True` rescinds only yours (other_authors counts the rest). "
         "`depends_on` and `derived_from` are watched (watches_upstream): when "
         "the memory at to_key changes, reads of the from_key memory say so; "
         "`from` is not a synonym. Writing an edge again whose upstream changed "
@@ -401,19 +402,24 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "erasure.request": (
         "Erase the rows about a user or namespace (the audit trail is kept). "
         "DESTRUCTIVE — only call on an explicit, unambiguous request to erase "
-        "a user's or namespace's data."
+        "a user's or namespace's data. Deprecated for scope_type speaker: a later minor "
+        "release refuses that scope over MCP (its other scopes stay), and a person confirms "
+        "that erasure on the dashboard's Erasures tab or with `loom erasure speaker erase`."
     ),
     "erasure.export": (
-        "Export the rows about a user or namespace, each section capped at `section_limit`."
+        "Export the rows about a user, a namespace or a list of namespaces, each section "
+        "capped at `section_limit`."
     ),
     # ---- Namespace lifecycle + membership ----
     "namespace.register": (
-        "Create a shared memory workspace within an org; caller (a "
-        "delegated token: its creator) becomes admin. `visibility` "
-        "defaults to private (members-only); pass "
+        "Create a shared memory workspace within an org; on a new name "
+        "the caller (a delegated token: its creator) becomes admin. The "
+        "owner a first write named completes that namespace's registration "
+        "while nobody else holds a live grant on it, and gains no role by "
+        "it. `visibility` defaults to private (members-only); pass "
         "`public` for org-wide discoverability via namespace.browse. "
         "On an existing namespace, every setting the call omits keeps its "
-        "stored value, except `tags`, which are replaced whole. "
+        "stored value; `tags`, when sent, replace the stored list whole. "
         "`retrieval_defaults` ({search_mode, top_k, auto_touch, "
         "include_tags, bodies, reinforcement_weight}) sets what a search "
         "that leaves those fields unset runs on this namespace; an "
@@ -1158,11 +1164,12 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "memory.copy_rule.list": (
         "List the namespace's copy rules: saved criteria for copying memories "
         "into it from another namespace of the org. Each carries its source "
-        "(`from_namespace`), `conditions`, `owner`, `revision` and whether it "
+        '(`from_namespace`, "" for a caller who does not read it), '
+        "`conditions`, `owner`, `revision` and whether it "
         "is `enabled`; `readable: false` marks conditions this server cannot "
         "evaluate. `schedule` is the interval its owner consented to (null: "
         "none; `live` false: not in force) and `executed_as` the `source_trace` "
-        "of its proposals. `last_run` is its newest unattended run (null: never "
+        "of its proposals. `last_run` is its newest run of any kind (null: never "
         "ran) with an `outcome`, counts and a `reason`, which is null unless "
         "the caller owns the rule or reads its source; `next_due` is when it "
         "is next due to run (null: no live schedule). `rule_id` reads one. "
@@ -1192,8 +1199,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "live and due without `revision`: the run is recorded and answers "
         "its `outcome` (`ran`, `waiting`, `refused`, `failed`) and `reason`. "
         "`source_counts: withheld` = the account does not read the source: "
-        "the counts over it and `reason` are null and `rows` lists the "
-        "proposals written alone."
+        '`from_namespace` is "", the counts over it and `reason` are null '
+        "and `rows` lists the proposals written alone."
     ),
     "memory.proposal_decide": (
         "Accept, reject or reopen pending proposals by key, only with a decision the "
@@ -2385,9 +2392,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "namespace.tune": (
         "Drafts of changes to the settings that create a namespace's memories and cut "
         "its documents, read-only: extraction rules for the shapes the audit found, "
-        "categories for much-used tags, a guide naming the key layout, the chunk size and "
-        "stride (a sample of the documents cut again at the current and proposed values, "
-        "in `chunking` and each draft's `preview`), an extractor route per format that "
+        "categories for much-used tags, a guide naming the key layout, the window of the "
+        "documents' main content class (`knowledge_window_tokens_<class>`; a sample of the "
+        "documents cut again at the current and proposed values, in `chunking` and each "
+        "draft's `preview`), an extractor route per format that "
         "failed or lost structure, relation verbs for the ontology and, with "
         "`draft_entity_types` (one model call, admin only), entity types. Each proposal "
         "has its real target, current and proposed value, supporting rows (key, version, "

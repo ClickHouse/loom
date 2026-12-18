@@ -1,9 +1,15 @@
 // The Review queue's conflict decisions, and its duplicate, proposal and revision reads and
 // decisions.
 import { LONG_CALL_MS, post } from "../api";
-import type { Identity, MemoryStage, RequestOpts } from "../api";
+import type { Identity, MemoryStage, RequestOpts, ReviewCounts } from "../api";
 
 export type Scope = Pick<Identity, "org" | "namespace">;
+
+/** The open conflicts a count says wait, as a person counts them, or the conflicted rows
+ *  from a replica a release behind, which answers no `open_conflicts`; null when it says
+ *  neither. */
+export const openConflicts = (r: Pick<ReviewCounts, "total" | "open_conflicts">): number | null =>
+  r.open_conflicts ?? r.total ?? null;
 
 // ===== Conflicts (the decisions, and the pairs allowed to differ) =====
 
@@ -368,10 +374,11 @@ export interface MemoryProposal {
    *  release behind. */
   checks?: SuiteChecks | null;
   /** The namespace a copy rule's run copied the text from; "" for a proposal no rule's run
-   *  wrote, and absent from a server a release behind. */
+   *  wrote and for a source the caller does not read, and absent from a server a release
+   *  behind. */
   copied_from?: string;
-  /** `<rule_id>@<revision>` of the copy rule whose run wrote the text; set and empty with
-   *  `copied_from`. */
+  /** `<rule_id>@<revision>` of the copy rule whose run wrote the text; "" for a proposal no
+   *  rule's run wrote, and set without `copied_from` for a source the caller does not read. */
   copy_rule?: string;
   /** The proposal's citations as the server checked them for this caller on this read.
    *  Null for a proposal that cites nothing; absent from a server a release behind. */

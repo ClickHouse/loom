@@ -35,6 +35,7 @@ from server.knowledge.app import (
     document_removals,
     document_state,
     removal_audit,
+    source_draw,
     writes,
 )
 from server.knowledge.app.removal_audit import address_sha256
@@ -71,6 +72,8 @@ log = logging.getLogger(__name__)
 REWRITTEN_EVENT = "knowledge.document.rewritten"
 
 SlackMissReason = Literal["slack_email_scope_missing", "slack_unreachable"]
+# Why a document was rewritten: a person's erasure, or its source's retention.
+RewriteCause = Literal["erasure", "retention"]
 
 MAX_OWED_HEADS = 1000  # not a setting: past it a namespace's owed heads are not read in part
 _EMAIL_SCOPE = "users:read.email"
@@ -354,32 +357,36 @@ def _workspace_name(auth: slack.SlackAuth) -> str:
     return host or auth.team_id
 
 
-async def _workspace(token: str) -> _Workspace | None:
-    """The token's workspace; None when Slack did not answer or refused the token."""
+async def _workspace(token: str, drawer: KnowledgeSource) -> _Workspace | None:
+    """The token's workspace, drawn on `drawer`'s budget; None when Slack did not answer,
+    refused the token or its budget refused the call."""
     try:
-        auth = await slack.auth_test(token)
+        with source_draw.live_scope(drawer):
+            auth = await slack.auth_test(token)
     except Exception as e:  # noqa: BLE001 — an unanswered Slack is a line, never a failed preview
         log.info("speaker preview: auth.test failed: %s", type(e).__name__)
         return None
     return _Workspace(auth.team_id, _workspace_name(auth), token, _EMAIL_SCOPE in auth.scopes)
 
 
-async def _look_up(ws: _Workspace, emails: Sequence[str]) -> None:
-    """Each email's member id, while the token may read emails. A failure is never "no
-    member": the workspace reads unreachable, and a 429 or an outage ends its lookups."""
+async def _look_up(ws: _Workspace, emails: Sequence[str], drawer: KnowledgeSource) -> None:
+    """Each email's member id, while the token may read emails, drawn on `drawer`'s
+    budget. A failure is never "no member": the workspace reads unreachable, and a 429,
+    a refused draw or an outage ends its lookups."""
     if not ws.may_read_emails:
         return
-    for email in emails:
-        try:
-            member = await slack.lookup_by_email(ws.token, email)
-        except ValueError:
-            continue  # an address Slack does not take matches no member
-        except Exception as e:  # noqa: BLE001 — a failed lookup is a line, never a deletion signal
-            log.info("speaker preview: users.lookupByEmail failed: %s", type(e).__name__)
-            ws.unreachable = True
-            return
-        if member:
-            ws.found[email] = member
+    with source_draw.live_scope(drawer):
+        for email in emails:
+            try:
+                member = await slack.lookup_by_email(ws.token, email)
+            except ValueError:
+                continue  # an address Slack does not take matches no member
+            except Exception as e:  # noqa: BLE001 — a failed lookup is a line, never a deletion signal
+                log.info("speaker preview: users.lookupByEmail failed: %s", type(e).__name__)
+                ws.unreachable = True
+                return
+            if member:
+                ws.found[email] = member
 
 
 def _tokens(srcs: SpeakerSources) -> dict[str, list[KnowledgeSource]]:
@@ -401,17 +408,20 @@ async def resolve_slack_org(srcs: SpeakerSources, emails: Iterable[str]) -> Slac
     """Each email's member id in each Slack workspace the namespaces' served sources
     read: `auth.test` once per token, a lookup once per (workspace, email), workspaces
     side by side. With no email nothing is asked. A source whose token cannot read
-    emails, or whose workspace did not answer, is a miss of its namespace."""
+    emails, or whose workspace did not answer, is a miss of its namespace. A token's
+    calls draw from the budget of the served source with the lowest id that holds it."""
     wanted = sorted(set(emails))
     tokens = _tokens(srcs) if wanted else {}
     if not tokens:
         return SlackResolution({})
-    spaces = dict(zip(tokens, await asyncio.gather(*map(_workspace, tokens)), strict=True))
+    drawers = {token: min(held, key=lambda s: s.source_id) for token, held in tokens.items()}
+    answers = await asyncio.gather(*(_workspace(token, drawers[token]) for token in tokens))
+    spaces = dict(zip(tokens, answers, strict=True))
     teams: dict[str, _Workspace] = {}
     for ws in spaces.values():
         if ws is not None:
             teams.setdefault(ws.team_id, ws)
-    await asyncio.gather(*(_look_up(ws, wanted) for ws in teams.values()))
+    await asyncio.gather(*(_look_up(ws, wanted, drawers[ws.token]) for ws in teams.values()))
     found: dict[str, dict[tuple[str, str], SlackFound]] = {}
     missed: dict[str, list[SlackMiss]] = {}
     for token, sources in tokens.items():
@@ -490,6 +500,8 @@ class Rewritten:
     participants_removed: int
     retitled: bool
     leaked: bool = False  # the post-condition refused the write
+    # Committed over the version read, its delivery to ClickHouse still owed.
+    pending: bool = False
 
 
 async def matching_by_hash(
@@ -571,11 +583,8 @@ async def rewrite_document(
     actor: str,
 ) -> Rewritten:
     """A new revision of `d` without the person's turns and participants (and with a
-    neutral title when `retitle_at`), stored through the document funnel as the writer it
-    had: unguarded, so a participant-only plan stores its reduced map, and checked against
-    the version loaded (`read_version`), so a write since is never overwritten: that, or
-    an answer that stored nothing, is a `conflict`, audited as nothing. Nothing is stored
-    when the new text, title or topic still holds a removed turn's 8-word run."""
+    neutral title when `retitle_at`), stored by `store_rewrite`. Nothing is stored when
+    the new text, title or topic still holds a removed turn's 8-word run."""
     r = speaker_text.remove_turns(
         d.text,
         d.turn_map,
@@ -591,6 +600,37 @@ async def rewrite_document(
             "speaker rewrite refused: %d removed windows survive (erasure %s)", leaks, erasure_id
         )
         return Rewritten(False, False, d.row.revision, 0, 0, False, leaked=True)
+    return await store_rewrite(
+        org,
+        ns,
+        d,
+        r,
+        cause="erasure",
+        run_id=erasure_id,
+        actor=actor,
+        review_route="internal:erasure",
+    )
+
+
+async def store_rewrite(
+    org: str,
+    ns: str,
+    d: LoadedDoc,
+    r: speaker_text.Rewrite,
+    *,
+    cause: RewriteCause,
+    run_id: str,
+    actor: str,
+    review_route: str,
+    metadata: Mapping[str, Any] | None = None,
+    description: str | None = None,
+) -> Rewritten:
+    """`r` stored as a new revision of `d` through the document funnel as the writer it
+    had: unguarded, so a participant-only plan stores its reduced map, and checked
+    against the version loaded (`read_version`), so a write since is never overwritten:
+    that, or an answer that stored nothing, is a `conflict`, audited as nothing. A stored
+    one is audited (`audit_rewritten`). `metadata` and `description` replace the head's
+    (default: its metadata, and a description of the new text)."""
     row = d.row
     body = KnowledgeUpsertInput(
         org=org,
@@ -598,9 +638,9 @@ async def rewrite_document(
         source_uri=d.source_uri,
         content=r.text,
         title=r.title,
-        description=convert.description_of(r.text),
+        description=convert.description_of(r.text) if description is None else description,
         tags=list(row.tags),
-        metadata=json_object(row.metadata),
+        metadata=dict(metadata) if metadata is not None else json_object(row.metadata),
         agent=row.agent,
         session_id=row.session_id,
         source_class=row.source_class or None,
@@ -622,20 +662,28 @@ async def rewrite_document(
                 read_version=row.version,
                 permissions=access_list.from_json(row.access_json),
                 duplicate_hints=False,
-                review_route="internal:erasure",
+                review_route=review_route,
             )
     except HeadMoved:
         return Rewritten(False, True, row.revision, 0, 0, False)
     except PublicationPending:
-        revision = row.revision + 1  # committed over the version read; the worker publishes it
+        revision, pending = row.revision + 1, True  # committed; the worker publishes it
     else:
         if not out.written:
             # Stored nothing (a writer won the source, or the write was held): the caller
             # reads the head again, as after a move.
             return Rewritten(False, True, int(out.revision or row.revision), 0, 0, False)
-        revision = int(out.revision or row.revision + 1)
-    await audit_rewritten(org, ns, d, r, erasure_id=erasure_id, actor=actor)
-    return Rewritten(True, False, revision, r.turns_removed, r.participants_removed, r.retitled)
+        revision, pending = int(out.revision or row.revision + 1), False
+    await audit_rewritten(org, ns, d, r, cause=cause, run_id=run_id, actor=actor)
+    return Rewritten(
+        True,
+        False,
+        revision,
+        r.turns_removed,
+        r.participants_removed,
+        r.retitled,
+        pending=pending,
+    )
 
 
 async def audit_rewritten(
@@ -644,11 +692,14 @@ async def audit_rewritten(
     d: LoadedDoc,
     r: speaker_text.Rewrite,
     *,
-    erasure_id: str,
+    cause: RewriteCause,
+    run_id: str,
     actor: str,
 ) -> None:
-    """One `knowledge.document.rewritten` row for a stored rewrite; never a title or a
-    word of the text."""
+    """One `knowledge.document.rewritten` row for a stored rewrite, naming its erasure
+    (`erasure_id`) or its retention pass (`pass_id`); never a title or a word of the
+    text."""
+    id_key = "erasure_id" if cause == "erasure" else "pass_id"
     await audit.emit_many(
         REWRITTEN_EVENT,
         org=org,
@@ -657,8 +708,8 @@ async def audit_rewritten(
         subjects=[
             {
                 "address_sha256": address_sha256(d.source_uri),
-                "cause": "erasure",
-                "erasure_id": erasure_id,
+                "cause": cause,
+                id_key: run_id,
                 "turns": r.turns_removed,
                 "participants": r.participants_removed,
                 "retitled": r.retitled,

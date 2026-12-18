@@ -211,8 +211,11 @@ instructions.
 A server on a non-loopback `LOOM_BIND_HOST` refuses to start with `open` unless
 `LOOM_ALLOW_INSECURE=1`. A deployment with auth off (`LOOM_AUTH_REQUIRED=false`)
 behaves as `open`. A missing or invalid bearer on a gated method is HTTP `401` with
-`WWW-Authenticate: Bearer realm="loom"` (plus `error="invalid_token"` when a
-token was sent). A token that cannot be checked yet, because the revocation
+`WWW-Authenticate: Bearer realm="loom"` (plus `error="invalid_token"` and an
+`error_description` that starts with the reason when a token was sent). The JSON-RPC error
+frame's `data` carries `code: AUTH_INVALID` and `reason`: `missing`, `malformed`,
+`expired`, `revoked`, `invalid`, or `authorized_party` for a token that misses a required
+claim condition of its end-user issuer. A token that cannot be checked yet, because the revocation
 list has not loaded, is HTTP `503` with `Retry-After` instead, so the client
 keeps the token and retries. **Why a 401 and not a JSON-RPC error:** clients key their
 "needs authentication" flow, and their OAuth discovery, on the HTTP status; a
@@ -239,6 +242,9 @@ connect by browser sign-in instead of a pasted token (`server/auth/oauth.py`):
 - `/oauth/authorize` and `/oauth/token` issue an access token plus a rotating
   refresh token. A refresh succeeds only when the request names the
   `client_id` the token was issued to.
+- Every redirect back to the client, with a code or an error, carries `iss`, the
+  issuer that discovery names (RFC 9207). Discovery says so with
+  `authorization_response_iss_parameter_supported`.
 - The access token is a Loom JWT for the signed-in user, so namespaces the user
   joins later are reachable on the same connection.
 - Sign-in uses Loom's password login unless `LOOM_OAUTH_LOGIN_PROVIDER=oidc`
@@ -353,7 +359,29 @@ What a client gets with and without a plugin is in
 - **Identity defaults.** Tool calls usually carry only the action's arguments. The
   server fills `org` from the token (an org-wide or org-less token's is the sign-up org,
   `LOOM_SELF_SIGNUP_ORG`) and `namespace` and `agent` from the caller's default
-  workspace; explicit arguments win. The pre-dispatch namespace check reads a call's
+  workspace; explicit arguments win. An argument key with a word starting `org` (`Org`,
+  `organization`) leaves `org` unfilled, so an op that requires it fails validation
+  naming it rather than acting in the default org. On a connection that has identity defaults, a call
+  that names no `agent`, or names the connection's own, is recorded under the agent of
+  its connection, which is the agent the session's client name gave it (the Session id
+  item above), whatever the operation: its row in the trace, its budget row and its
+  `policy.decisions` rows carry that agent, and a
+  [history policy](../features/tasks-and-decisions.md#history-policies) rule keyed by
+  agent judges it under that agent. That holds for an operation whose input takes no
+  `agent`, for a `code.*` call, for `memory.update`, which still resolves its key across
+  agents, and for the reads across agents (`memory.search`, `memory.list`,
+  `memory.search_trace`, `memory.history`, `memory.related`), which still read every
+  agent's rows. The span of an operation whose input has no `agent` field carries that
+  agent too, and so does its read receipt; for an operation whose input declares `agent`
+  they keep the agent its handler receives (`*` for a read across agents, `-` for a
+  `code.*` call and for `memory.update`), and so does the `loom.code_search_trace` row
+  of a served `code.*` call. A
+  [named consumer](../architecture/read-receipts.md#the-consumer) is the receipt's agent
+  in place of the connection's agent where the input has no `agent` field, and in place
+  of a `*` or `-` the handler receives. A call that names
+  another agent, `*` included, is recorded under the one it names. A row filed under no
+  org and a refusal answered before the caller is bound name no agent. The pre-dispatch
+  namespace check reads a call's
   `namespace` in the org the call acts in. The default workspace is a namespace of the
   caller's own org, so a call that names another org and no `namespace` (a blank or `-`
   one names none) gets none: an op whose `namespace` is required fails validation naming
@@ -459,7 +487,10 @@ What a client gets with and without a plugin is in
 Every registry operation not in `_MCP_HIDDEN_OPS` is a tool:
 
 - **Name.** `loom_` plus the op name with dots as underscores (`memory.set` →
-  `loom_memory_set`).
+  `loom_memory_set`), except where the op's `Operation.mcp_tool` names its tool:
+  `search.query` is `loom_search` and `knowledge.get` is `loom_fetch`. A call to
+  `loom_fetch`'s former name `loom_knowledge_get` is answered as `loom_fetch` and is
+  not listed.
 - **Description.** The curated text in `TOOL_DESCRIPTIONS`
   (`server/transport/mcp_descriptions.py`) when there is one, else a one-line
   fallback with the op's latency budget, idempotency and minimum role. The

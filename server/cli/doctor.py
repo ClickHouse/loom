@@ -220,6 +220,27 @@ def _doctor_preflight_check() -> tuple[str, str, str]:
     return ("clickhouse_preflight", WARN, f"ClickHouse {server.version}: " + "; ".join(warnings))
 
 
+def _doctor_clickhouse_version() -> tuple[str, str, str]:
+    """The `clickhouse_version` line: the oldest replica's version against Loom's floor.
+    Below the floor `clickhouse_preflight` fails with the same sentence; this line is
+    the one the upgrade notes name."""
+    from server.core.schema import preflight
+
+    try:
+        version = preflight.read_oldest_version()
+    except preflight.PreflightError as e:
+        return ("clickhouse_version", FAIL, str(e))
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return ("clickhouse_version", FAIL, f"{type(e).__name__}: {e}")
+    if refusal := preflight.floor_refusal(version):
+        return ("clickhouse_version", FAIL, refusal)
+    return (
+        "clickhouse_version",
+        PASS,
+        f"ClickHouse {version} on every replica; floor {preflight.floor_of(version)}",
+    )
+
+
 def _doctor_keyring_check(settings: Any) -> tuple[str, str, str]:
     """The `signing_keyring` doctor line, read with this host's root secret:
     the kid that signs, kids that do not unseal here, and whether the
@@ -764,13 +785,46 @@ def _read_code_registry() -> None:
         return
 
 
+def _doctor_egress() -> tuple[tuple[Any, ...], bool]:
+    """The last hour's calls to unlisted hosts and whether enforce waits for a process
+    without the check, read once from ClickHouse as `/v1/health` reads them; neither
+    when ClickHouse cannot be read within 5 s."""
+    import asyncio
+
+    from server.core.ch import get_client
+    from server.observability import egress
+    from server.settings import settings
+
+    if not settings.ch_host:
+        return (), False
+
+    async def read() -> tuple[tuple[Any, ...], bool]:
+        client = get_client()
+        try:
+            await connect_declared(client, org_free=reads("loom doctor reads outbound hosts"))
+            return await egress.refusals_for_health(), await egress.egress_state() == "pending"
+        finally:
+            first = sys.exception()
+            try:
+                await disconnect(client)
+            except BaseException:  # keep the diagnostic failure when close also fails
+                if first is None:
+                    raise
+
+    try:
+        return asyncio.run(asyncio.wait_for(read(), timeout=5))
+    except Exception:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return (), False
+
+
 def _doctor_problems() -> list[Any]:
     """The shared problem list as the doctor sees it: settings, and the failing
-    code-index tiers and out-of-date coverage gaps read once from ClickHouse, with
-    their repositories and forge hosts named — no probed dim, breaker, lease or ledger
-    before boot. When that read runs (code intelligence on, ClickHouse and the
-    registry read) it first adopts the deployment's runtime setting overrides, so every
-    problem is graded as the server grades it; otherwise the environment's values.
+    code-index tiers, out-of-date coverage gaps and calls to unlisted outbound hosts read
+    once from ClickHouse, with their repositories, forge hosts and outbound hosts named —
+    no probed dim, breaker or lease before boot. When the code-index read runs (code
+    intelligence on, ClickHouse and the registry read) it first adopts the deployment's
+    runtime setting overrides, so every problem is graded as the server grades it;
+    otherwise the environment's values.
     Empty when settings do not load (the `settings_load` check already says so)."""
     try:
         from server.code.app.index.sandbox import job_owed, layout_refusal, sandbox_available
@@ -781,6 +835,7 @@ def _doctor_problems() -> list[Any]:
 
         tiers = _doctor_tier_failures()  # first: it adopts the runtime overrides
         status, detail = _doctor_reader_probe(settings)
+        egress_refusals, egress_pending = _doctor_egress()
         # Probed on every host: the probe's warning, printed above the checks, is where a
         # refused add sends the operator. A problem only where a repository job is owed.
         sandboxed = sandbox_available()
@@ -796,6 +851,10 @@ def _doctor_problems() -> list[Any]:
                 code_tier_names="all",  # the host's own view, with the deployment's credentials
                 out_of_date_gaps=event_coverage_gaps.gaps(),
                 out_of_date_names=True,  # only the operator runs the doctor
+                endpoint_names="hosts",
+                egress_refusals=egress_refusals,
+                egress_names="hosts",
+                egress_pending=egress_pending,
             ),
         )
         if status == "not_probed" and detail:
@@ -918,6 +977,11 @@ def _run_live_checks(allowed_roles: tuple[str, ...] = ()) -> list[tuple[str, str
         _doctor_preflight_check()
         if settings_ok and ch_ok
         else ("clickhouse_preflight", WARN, "skipped (ClickHouse not reachable)")
+    )
+    checks.append(
+        _doctor_clickhouse_version()
+        if settings_ok and ch_ok
+        else ("clickhouse_version", WARN, "skipped (ClickHouse not reachable)")
     )
 
     # 4b. The OTel erasure index and the signing keyring: only once ClickHouse answered.

@@ -148,6 +148,118 @@ def test_at_a_terminal_it_previews_asks_and_sends_the_confirm(
     assert "--cancel-pending pc_31" in out
 
 
+def test_at_a_terminal_a_change_that_only_shortens_threads_shows_them_and_asks(
+    wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Cutting older messages takes the confirm and the pending hour, as deleting does: the
+    # terminal shows the threads, asks, and says when they go and how to stop it.
+    would = _would(documents=0) | {"shortened": 3}
+    server = wired(
+        ScriptedServer(
+            knowledge_source_set_retention=[
+                _answer(would_delete=would),
+                _answer(
+                    changed=True,
+                    pending_change={
+                        "id": "pc_32",
+                        "cause": "retention",
+                        "documents": 0,
+                        "by_type": {},
+                        "deletes_at": "2026-12-13T15:05:00Z",
+                    },
+                ),
+            ],
+            knowledge_source_inspect=[_inspect(kind="slack")],
+        )
+    )
+    shown = terminal(monkeypatch, NAME)
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    code, out, _ = _run(capsys, "retention", "--retention-days", "30")
+    assert code == 0 and len(shown) == 1
+    preview, applied = _sent(server)
+    assert preview["dry_run"] is True
+    assert applied == {"name": NAME, "retention_days": 30, "confirm": NAME, "preview_sha256": HASH}
+    lines = out.splitlines()
+    assert lines[:3] == [
+        "Retention of board-calls: 30 days after the conversation (now: none).",
+        "  3 threads lose older messages, from every earlier version too, 1 hour after you "
+        "confirm.",
+        "Retention change pc_32: older messages of chat threads past retention will be "
+        "deleted at 2026-12-13 15:05 UTC.",
+    ]
+    assert lines[3] == "  3 threads lose older messages, from every earlier version too."
+    assert "--cancel-pending pc_32" in lines[4]
+
+
+def _thread_cut(**over: Any) -> dict[str, Any]:
+    """A pending retention change of a chat source that deletes no document: it cuts
+    older messages from threads."""
+    change = {"id": "pc_32", "cause": "retention", "documents": 0, "by_type": {}}
+    return change | {"deletes_at": "2026-12-13T15:05:00Z"} | over
+
+
+def test_the_confirm_by_flags_of_a_change_that_only_shortens_threads_names_the_cut(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The command a dry run prints: an answer of "0 documents will be deleted" would tell
+    # the admin nothing goes while a cut that cannot be undone waits.
+    wired(
+        ScriptedServer(
+            knowledge_source_set_retention=[_answer(changed=True, pending_change=_thread_cut())],
+            knowledge_source_inspect=[_inspect(kind="slack")],
+        )
+    )
+    code, out, _ = _run(
+        capsys, "retention", "--retention-days", "30", "--confirm", NAME, "--preview-sha256", HASH
+    )
+    assert code == 0
+    assert out.splitlines()[0] == (
+        "Retention change pc_32: older messages of chat threads past retention will be "
+        "deleted at 2026-12-13 15:05 UTC."
+    )
+    assert "0 documents" not in out
+
+
+def test_a_dry_run_that_only_shortens_held_threads_says_so_and_prints_the_confirm(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    would = _would(documents=0) | {"shortened": 0, "shortened_on_hold": 2}
+    wired(
+        ScriptedServer(
+            knowledge_source_set_retention=[_answer(would_delete=would)],
+            knowledge_source_inspect=[_inspect(kind="slack")],
+        )
+    )
+    code, out, _ = _run(capsys, "retention", "--retention-days", "30", "--dry-run")
+    assert code == 0
+    assert "  2 threads on legal hold lose older messages when the hold is released." in out
+    (apply,) = [line.strip() for line in out.splitlines() if line.strip().startswith("loom ")]
+    assert _retention_body(apply)["preview_sha256"] == HASH
+
+
+def test_a_dry_run_that_only_shortens_threads_prints_the_confirm_command(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    would = _would(documents=0) | {"shortened": 1}
+    wired(
+        ScriptedServer(
+            knowledge_source_set_retention=[_answer(would_delete=would)],
+            knowledge_source_inspect=[_inspect(kind="slack")],
+        )
+    )
+    code, out, _ = _run(capsys, "retention", "--retention-days", "30", "--dry-run")
+    assert code == 0
+    assert "  1 thread loses older messages, from every earlier version too, 1 hour after" in out
+    assert "Would delete" not in out
+    (apply,) = [line.strip() for line in out.splitlines() if line.strip().startswith("loom ")]
+    assert _retention_body(apply) == {
+        "name": NAME,
+        "retention_days": 30,
+        "confirm": NAME,
+        "preview_sha256": HASH,
+    }
+
+
 def test_a_mismatched_name_at_the_terminal_sends_nothing(
     wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -289,6 +401,39 @@ def test_a_server_without_the_op_changes_nothing(
     assert "nothing was changed" in err
 
 
+@pytest.mark.parametrize(
+    ("flag", "field"), [("--follow-store", "follow_store"), ("--check-store", "start_store_check")]
+)
+def test_a_retention_field_the_server_did_not_apply_ends_with_1(
+    wired: Wire, capsys: pytest.CaptureFixture[str], flag: str, field: str
+) -> None:
+    """Fails when a setting a server a release behind names in `ignored_args` reads as made
+    ("... nothing was changed.", "The server did not start a Zoom check.") or exits 0: the
+    op has no `APPLIED_FIELDS` entry, so the transport raises nothing for it."""
+    wired(ScriptedServer(knowledge_source_set_retention=[_answer(ignored_args=[field])]))
+    code, out, err = _run(capsys, "retention", flag)
+    assert code == 1 and out == ""
+    assert err.strip() == (
+        f"loom sources: not applied by this server: {field}; try again after the upgrade"
+    )
+
+
+def test_a_preview_without_the_setting_asks_for_no_name(
+    wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The preview at a terminal counted what goes without the setting: nothing to confirm.
+    ignored = _answer(would_delete=_would(), ignored_args=["follow_store"])
+    server = wired(ScriptedServer(knowledge_source_set_retention=[ignored]))
+    shown = terminal(monkeypatch)
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    code, out, err = _run(capsys, "retention", "--follow-store")
+    assert code == 1 and out == "" and shown == []
+    assert [b.get("dry_run") for b in _sent(server)] == [True]
+    assert err.strip() == (
+        "loom sources: not applied by this server: follow_store; try again after the upgrade"
+    )
+
+
 # ---- show ----
 
 
@@ -326,6 +471,19 @@ def test_show_prints_an_admins_view_with_a_cancel_command_that_reads_back(
     assert _retention_body(stop) == {"name": NAME, "cancel_pending": "pc_31"}
     assert lines[5] == "On legal holds: H-3."
     assert lines[6].startswith("Deferred by legal holds: 2 (")
+
+
+def test_show_names_a_pending_change_that_cuts_threads_as_the_cut(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    view = _inspect(kind="slack", retention_days=30, pending_changes=[_thread_cut()])
+    wired(ScriptedServer(knowledge_source_inspect=[view]))
+    code, out, _ = _run(capsys, "show")
+    assert code == 0
+    assert (
+        "Pending pc_32 (retention): older messages of chat threads past retention will be "
+        "deleted at 2026-12-13 15:05 UTC." in out.splitlines()
+    )
 
 
 def test_show_prints_the_follow_lines_after_retention_and_links_after_pending(
@@ -610,13 +768,19 @@ def test_links_flags_that_do_not_go_together_exit_2(
 def test_a_server_without_recording_links_changes_nothing(
     wired: Wire, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    unsupported = (
-        "Not changed: the server that answered does not support recording links yet. Try again."
-    )
+    # An answer that names the fields it ignored: the line both CLIs print, naming the
+    # setting and not the confirm that guards it, and exit 1.
     ignored = _updated(ignored_args=["recording_links", "confirm"])
     wired(ScriptedServer(knowledge_source_update=[ignored]))
     code, out, err = _links(capsys, "--on", "--confirm", WEEKLY)
-    assert code == 2 and out == "" and err.strip() == unsupported
+    assert code == 1 and out == ""
+    assert err.strip() == (
+        "loom sources: not applied by this server: recording_links; try again after the upgrade"
+    )
+    # A replica that refuses the update for the source's kind keeps its own words.
+    unsupported = (
+        "Not changed: the server that answered does not support recording links yet. Try again."
+    )
     wired(ScriptedServer(knowledge_source_update=[_refused(422, "BAD_KIND")]))
     code, _, err = _links(capsys, "--off")
     assert code == 2 and err.strip() == unsupported
@@ -1202,8 +1366,7 @@ def test_an_older_server_or_a_refusal_changes_nothing(
     code, out, err = _optout(capsys, "--reaction", "no_entry_sign", "--confirm", BOARD)
     assert code == 1 and out == ""
     assert err.strip() == (
-        "The server that answered did not apply optout_reaction: a Loom process runs an older "
-        "build; retry once the rollout is done."
+        "loom sources: not applied by this server: optout_reaction; try again after the upgrade"
     )
     scope = _refused(422, "BAD_CONFIG", reason="scope_missing")
     scope[1]["detail"]["message"] = "optout_reaction: the token lacks reactions:read"

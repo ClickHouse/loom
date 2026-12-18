@@ -948,6 +948,20 @@ def test_both_deletions_of_memories_share_their_followers_and_content_keys() -> 
         assert f"pg:loom.{table}" in decision_purge.DECISION_PURGE_TABLES
 
 
+def test_the_decision_purge_covers_the_record_heads_and_the_record_jobs() -> None:
+    """The extractor's decision heads, their field rows and a record job's copy of their
+    rows are in the purge's coverage map, beside the statements that delete them."""
+    import inspect
+
+    from server.memory.store import decision_purge, pg_records
+
+    tables = decision_purge.DECISION_PURGE_TABLES
+    assert "pg:loom.records" in tables and "pg:loom.record_fields" in tables
+    assert "record.publish" in tables["pg:loom.jobs"]
+    source = inspect.getsource(pg_records.purge_decision_heads)
+    assert "DELETE FROM loom.records" in source and "jobs.scrub_memories" in source
+
+
 def test_the_decision_purge_locks_heads_in_the_commits_order() -> None:
     import inspect
 

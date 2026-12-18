@@ -17,6 +17,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import Any, Final, NamedTuple
 
+from server.core.vectors.index.classes import VectorClass
 from server.core.vectors.index.domain import IndexSpec, IndexState
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.memory.domain.memory_types import excluded_from_unfiltered_search
@@ -34,6 +35,13 @@ MEMORY_INDEX: Final = IndexSpec(
 # Every index of the deployment. Their graphs share ClickHouse's vector index cache, so
 # a build's cache check and `knowledge.vector_search_set` sum the graphs of all of them.
 INDEX_SPECS: Final = (DOCUMENT_INDEX, MEMORY_INDEX)
+
+
+def state_spec(cls: VectorClass) -> IndexSpec:
+    """The spec whose state table holds the class's method slots (`classes.CLASS_TABLES`):
+    memory's own, and the document index's for every other class."""
+    return MEMORY_INDEX if cls == "memory" else DOCUMENT_INDEX
+
 
 # Provisional, until a measurement on a corpus of production size pins them.
 # The rows one fill statement copies, about.

@@ -34,7 +34,6 @@ from server.core import diagnostics, request_work, scan_slots, write_deadline
 from server.core.ch_class_settings import is_read_statement, traffic_class_settings
 from server.core.ch_errors import (
     MEMORY_LIMIT_EXCEEDED_CODE,
-    QUANTIZED_SETTING,
     TIMEOUT_EXCEEDED_CODE,
     TOO_MANY_BYTES_CODE,
     TOO_MANY_ROWS_CODE,
@@ -47,8 +46,6 @@ from server.core.ch_errors import (
     is_shared_memory_limit,
     is_throw_if_refusal,
     is_transient_network_error,
-    is_unknown_quantized_setting,
-    strip_quantized_setting,
 )
 from server.core.ch_names import NamedClient, qualify, split_table
 from server.core.ch_params import encodes
@@ -473,6 +470,28 @@ def own_write_reads() -> Iterator[None]:
     that a request on another worker would never see."""
     with sequential_reads():
         yield
+
+
+# Whether this task's statements are decision statements (docs/architecture/clickhouse.md,
+# "Decision statements"). `query_settings` reads it as each statement is built, so tasks
+# spawned inside a `decision_reads()` block inherit it; a sequential read is no decision read.
+decision_reads_var: ContextVar[bool] = ContextVar("ch_decision_reads", default=False)
+
+
+def decision_settings() -> dict[str, int]:
+    """The settings a decision statement sends: the query condition cache off. A new dict
+    on every call, so a caller may merge into it."""
+    return {"use_query_condition_cache": 0}
+
+
+@contextmanager
+def decision_reads() -> Iterator[None]:
+    """Every ClickHouse statement in this block is a decision statement."""
+    token = decision_reads_var.set(True)
+    try:
+        yield
+    finally:
+        decision_reads_var.reset(token)
 
 
 # Every statement belongs to a class with its own deadline.
@@ -1037,10 +1056,14 @@ def _is_plumbing(module: str) -> bool:
 
 
 def query_settings(extra: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Per-query settings: the caller's `extra` plus `log_comment` — the tag,
-    or the calling function when no tag is set — and
-    `select_sequential_consistency` inside a `sequential_reads()` scope."""
+    """Per-query settings: the caller's `extra` plus `log_comment` (the tag, or
+    the calling function when no tag is set), `select_sequential_consistency`
+    inside a `sequential_reads()` scope and the decision settings inside a
+    `decision_reads()` one."""
     out: dict[str, Any] = dict(extra or {})
+    if decision_reads_var.get():
+        # Over a caller's own value: a decision never reads the condition cache.
+        out.update(decision_settings())
     if "log_comment" not in out:
         tag = query_tag_var.get() or _untagged_caller()
         if tag:
@@ -1057,24 +1080,22 @@ def query_settings(extra: dict[str, Any] | None = None) -> dict[str, Any]:
 
 
 async def _probe_vector_state(client: CHClient) -> None:
-    """The vector read state (does every replica know the codes setting, which
-    columns are coded, which tables carry patch parts) is probed by whichever
-    process connects first, not only by the server's lifespan, so CLIs and
-    benches build the same reads as the server. Once per process; a reconnect
-    skips it. Unit tests (fake clients) replace this function."""
+    """The vector read state (which columns are coded, which tables carry patch
+    parts) is probed by whichever process connects first, not only by the server's
+    lifespan, so CLIs and benches build the same reads as the server. Once per
+    process; a reconnect skips it. Unit tests (fake clients) replace this function."""
     from server.core.vectors.codes_state import ensure_probed
 
     await ensure_probed(client)
 
 
 def condition_cache_unsafe(oldest_version: str) -> bool:
-    """The query condition cache can record granules as non-matching, so a later
-    SELECT with the same condition silently returns fewer rows:
-    - before 26.8, after a vector-search read with a WHERE clause (ClickHouse #112086);
-    - before 26.12, after a statement with a JOIN, or with a filter above LIMIT or
-      LIMIT BY on a join side (ClickHouse #121946).
-    True when the oldest replica is older than 26.12, so every Loom connection
-    turns the cache off whatever any profile says."""
+    """Before 26.12 the query condition cache can record granules as non-matching
+    after a statement with a JOIN, or with a filter above LIMIT or LIMIT BY on a join
+    side (ClickHouse #121946), so a later SELECT with the same condition silently
+    returns fewer rows. True when the oldest replica is older than 26.12, so every
+    Loom connection turns the cache off whatever any profile says. Decision statements
+    send their own setting on every release (`decision_reads`)."""
     from server.core.schema.preflight import version_key
 
     return version_key(oldest_version)[:2] < (26, 12)
@@ -1082,7 +1103,7 @@ def condition_cache_unsafe(oldest_version: str) -> bool:
 
 async def _turn_off_unsafe_condition_cache(client: AsyncClient) -> None:
     """Run every Loom connection with the query condition cache off when any
-    replica predates the fixes `condition_cache_unsafe` names, or when the
+    replica predates the fix `condition_cache_unsafe` names, or when the
     replicas cannot be asked. Each new connection asks, so a reconnect keeps
     the setting."""
     from server.core.schema.preflight import CLUSTER_DOESNT_EXIST, replica_versions_sql, version_key
@@ -1885,13 +1906,13 @@ class CHClient:
     ) -> dict[str, Any] | None:
         """Execute a SELECT and return the first row as a dict, or None if no rows."""
 
-        result = await self._query_fail_open("query_one", sql, params)
+        result = await self._select("query_one", sql, params)
         rows = result.result_rows
         if not rows:
             return None
         return dict(zip(result.column_names, rows[0], strict=False))
 
-    async def _query_fail_open(
+    async def _select(
         self,
         op_name: str,
         sql: str,
@@ -1899,11 +1920,7 @@ class CHClient:
         settings: dict[str, Any] | None = None,
         external_data: ExternalData | None = None,
     ) -> Any:
-        """Run a SELECT with the standard retry; if the server rejects the
-        quantized-codes setting (a replica that does not know it), turn the
-        setting off for this process and run the query once
-        more without the fragment. The codec path is a speed-up; a read that
-        fails for want of it is the wrong trade."""
+        """Run a SELECT with the standard retry."""
         bound = driver_params(params)  # refused before the schema guard and the pool slot
         settings = await _guard_statement(sql, None, settings)
         # Passed only with tables, so every other read, chDB's included, is sent as before.
@@ -1911,11 +1928,11 @@ class CHClient:
             {"external_data": external_data} if external_data is not None else {}
         )
 
-        async def _q(text: str) -> Any:
+        async def _q() -> Any:
             res = await self._statement_client().query(
-                text,
+                sql,
                 parameters=bound,
-                settings=statement_settings(text, settings, cls="read"),
+                settings=statement_settings(sql, settings, cls="read"),
                 **payload,
                 **_reader_auth(),
             )
@@ -1923,26 +1940,7 @@ class CHClient:
             return res
 
         await self._guard_schema(op_name, sql, "read")
-        try:
-            return await self._with_retry(op_name, lambda: _q(sql), cls="read")
-        except Exception as e:
-            if not is_unknown_quantized_setting(e):
-                raise
-            stripped = strip_quantized_setting(sql)
-            from server.core.vectors import quantized_setting
-
-            if quantized_setting.quantized_codes_supported():
-                log.warning(
-                    "ch %s: a replica rejected %s (%s); turning the setting off for "
-                    "this process and retrying without it",
-                    op_name,
-                    QUANTIZED_SETTING,
-                    str(e)[:80],
-                )
-                quantized_setting.set_quantized_codes_supported(False)
-            if stripped == sql:
-                raise
-            return await self._with_retry(op_name, lambda: _q(stripped), cls="read")
+        return await self._with_retry(op_name, _q, cls="read")
 
     async def query_all(
         self,
@@ -1955,7 +1953,7 @@ class CHClient:
         """A SELECT's rows as dicts. `external_data` sends tables in the request's body,
         which ClickHouse does not log, unlike a parameter, which it writes into the
         statement's text in `system.query_log`."""
-        result = await self._query_fail_open("query_all", sql, params, settings, external_data)
+        result = await self._select("query_all", sql, params, settings, external_data)
         return [dict(zip(result.column_names, row, strict=False)) for row in result.result_rows]
 
     async def query_columns(
@@ -1963,7 +1961,7 @@ class CHClient:
     ) -> tuple[list[str], list[str], list[tuple[Any, ...]]]:
         """A SELECT's column names, column type names and rows, for a statement
         whose columns the caller does not know (two columns may share a name)."""
-        result = await self._query_fail_open("query_columns", sql, params)
+        result = await self._select("query_columns", sql, params)
         types = [t.name for t in result.column_types]
         return list(result.column_names), types, [tuple(r) for r in result.result_rows]
 

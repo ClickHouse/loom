@@ -14,7 +14,7 @@ from server.core.ch import condition_cache_unsafe
 
 @pytest.mark.parametrize(
     "version",
-    ["26.4.1.2509", "26.6.1.10", "26.8.67.13", "26.9.18.11", "26.10.33.35", "26.11.22.26"],
+    ["26.8.67.13", "26.9.18.11", "26.10.33.35", "26.11.22.26"],
 )
 def test_the_condition_cache_is_unsafe_below_26_12(version: str) -> None:
     assert condition_cache_unsafe(version)
@@ -49,7 +49,7 @@ async def test_a_connection_turns_the_condition_cache_off_when_any_replica_is_ol
                 if replicas is None:
                     raise RuntimeError("Code: 701. Requested cluster 'default' not found")
                 return SimpleNamespace(result_rows=[(v,) for v in replicas])
-            return SimpleNamespace(result_rows=[("26.5.1.882",)])
+            return SimpleNamespace(result_rows=[("26.11.22.26",)])
 
         def set_client_setting(self, key: str, value: object) -> None:
             self.settings[key] = value

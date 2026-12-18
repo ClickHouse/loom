@@ -240,6 +240,27 @@ async def test_changed_end_counts_hidden(world: World) -> None:
     assert (out.suggestions, out.hidden) == ([], 1)
 
 
+async def test_a_decision_retired_behind_its_successor_stays_listed(world: World) -> None:
+    # A `supersedes` accept that failed after the older decision left behind the new one:
+    # the suggestion stays listed, so the same accept can be sent again. Behind any other
+    # decision the older end changed, and the suggestion is hidden.
+    new = head("m-1", "decision:1111111111111111", memory_type="decision")
+    old = head(
+        "m-2",
+        "decision:2222222222222222",
+        memory_type="decision",
+        status="superseded",
+        superseded_by="m-1",
+    )
+    world.add(new, old)
+    world.rows = [stored(new, old, 0, relation="supersedes")]
+    out = await page()
+    assert [(s.relation, s.target_key) for s in out.suggestions] == [("supersedes", old.memory_key)]
+    world.add(old.model_copy(update={"superseded_by": "m-9"}))
+    out = await page()
+    assert (out.suggestions, out.hidden) == ([], 1)
+
+
 async def test_key_filter_on_an_unreadable_key_counts_nothing(world: World) -> None:
     a, b = head("m-1", "auth/login"), head("m-2", "auth/tokens")
     world.add(a, b)
@@ -557,3 +578,17 @@ async def test_pending_for_keys_drops_what_the_caller_may_not_see(
     narrowed(monkeypatch, "ana")
     shown = await link_suggestions.pending_for_keys(ORG, NS, ["auth/login"])
     assert [s.target_key for s in shown] == ["auth/session"]
+
+
+@pytest.mark.parametrize("ask", [{}, {"count_only": True}, {"memory_keys": ["nowhere"]}])
+async def test_every_answer_says_why_suggestions_are_paused(
+    world: World, monkeypatch: pytest.MonkeyPatch, ask: dict[str, Any]
+) -> None:
+    """Fails when an answer, the count alone or a key nobody reads included, leaves out why
+    the pass makes no suggestions."""
+
+    async def paused(org: str, namespace: str) -> str | None:
+        return "cost_cap"
+
+    monkeypatch.setattr(link_suggestions, "paused_reason", paused)
+    assert (await page(**ask)).paused_reason == "cost_cap"

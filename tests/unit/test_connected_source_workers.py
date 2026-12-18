@@ -28,6 +28,8 @@ from tests.unit.test_connected_source_publication import _MIRROR
 from tests.unit.test_connected_source_publication import _World as _PublicationWorld
 from tests.unit.test_notion_source_sync import PAGE, _page, _para
 
+pytestmark = pytest.mark.usefixtures("draw_scope")
+
 _ADDRESS = "https://pages.example.com/connected-notes"
 _TEXT = "The owner publishes this connected revision."
 _ACCESS = "worker-private-access"
@@ -65,7 +67,6 @@ class _World(_PublicationWorld):
         monkeypatch.setattr(accounts.settings, "connect_notion_client_secret", "page-secret")
         monkeypatch.setattr(accounts.settings, "connect_notion_read_content_only", True)
         monkeypatch.setattr(notion, "get_client", lambda: http)
-        monkeypatch.setattr(notion, "_next_request_at", {})
         monkeypatch.setattr(mirrors, "mirrors_of", self.mirror_rows)
         monkeypatch.setattr(mirror_store, "_default_client", lambda: self)
         monkeypatch.setattr(source_store, "read_states", self.read_states)

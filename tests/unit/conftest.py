@@ -61,9 +61,13 @@ from server.settings import settings  # noqa: E402
 from tests import _loop_state  # noqa: E402
 
 if TYPE_CHECKING:
+    from server.clients.upstream_draw import DrawScope
     from tests.unit.clock_fake import ManualClock
+    from tests.unit.upstream_budget_fake import FakeBudgets
 
 _REPO = Path(__file__).resolve().parents[2]
+_BUDGETS: pytest.StashKey[FakeBudgets] = pytest.StashKey()
+_WAITS: pytest.StashKey[list[float]] = pytest.StashKey()
 
 
 @pytest.fixture
@@ -130,6 +134,20 @@ def _no_usage_meter_state() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_client_config_file(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
+    """An SDK command reads the client config file `loom init` writes after a stored
+    session (`loom.credentials.CONFIG_FILE`); no test reads the machine's. A test that
+    writes one points the SDK at it. (Not `monkeypatch`, as `_no_usage_meter_state`
+    says.)"""
+    from loom import credentials
+
+    real = credentials.CONFIG_FILE
+    credentials.CONFIG_FILE = tmp_path_factory.getbasetemp() / "no-home" / "config.json"
+    yield
+    credentials.CONFIG_FILE = real
+
+
+@pytest.fixture(autouse=True)
 def _decision_links_closed() -> Iterator[None]:
     """The decision links gate reads closed, with no fleet read and nothing cached
     between tests; a test that links decisions opens it with
@@ -177,6 +195,33 @@ def _no_vector_index_state() -> Iterator[None]:
     index_state.reset_cache()
     yield
     index_state.reset_cache()
+
+
+@pytest.fixture(autouse=True)
+def _no_retry_share() -> Iterator[None]:
+    """A provider call counts its first attempt and its retries in the process's retry
+    share for a minute: each test starts with none, so one test's retries never use up
+    another's."""
+    from server.clients import _retry
+
+    _retry.reset()
+    yield
+    _retry.reset()
+
+
+@pytest.fixture
+def no_retry_wait(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """A provider call's backoff between retries waits no time; returns the waits it
+    asked for."""
+    from server.clients import _retry
+
+    waits: list[float] = []
+
+    async def wait(seconds: float) -> None:
+        waits.append(seconds)
+
+    monkeypatch.setattr(_retry, "_sleep", wait)
+    return waits
 
 
 @pytest.fixture(autouse=True)
@@ -272,6 +317,66 @@ def _no_page_documents(request: pytest.FixtureRequest) -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _upstream_budgets_in_memory(request: pytest.FixtureRequest) -> Iterator[None]:
+    """Every upstream call a client makes draws from its budget (`upstream_draw.draw`):
+    here the budgets live in an in-memory store whose clock starts at the wall clock, and
+    a draw's wait moves that clock, and the monotonic clock a draw reads its deadline on,
+    instead of sleeping. A test reads the store through the `upstream_budgets` fixture and
+    the waits through `budget_waits`; one marked `budget_store` keeps the module's own
+    choice of store. No `monkeypatch`, as `_no_page_documents`."""
+    from server.clients import upstream_draw
+    from server.core import upstream_budget
+    from tests.unit.upstream_budget_fake import FakeBudgets
+
+    store, sleep, clock = upstream_budget._store, upstream_draw._sleep, upstream_draw._monotonic
+    budgets = FakeBudgets(now=time.time())
+    waits: list[float] = []
+    waited = 0.0
+
+    async def wait(seconds: float) -> None:
+        nonlocal waited
+        waits.append(seconds)
+        budgets.advance(seconds)
+        waited += seconds
+
+    if not request.node.get_closest_marker("budget_store"):
+        upstream_budget._store = lambda: budgets  # type: ignore[assignment]
+    upstream_draw._sleep = wait
+    upstream_draw._monotonic = lambda: clock() + waited
+    upstream_draw._reported.clear()
+    request.node.stash[_BUDGETS] = budgets
+    request.node.stash[_WAITS] = waits
+    yield
+    upstream_budget._store = store  # type: ignore[assignment]
+    upstream_draw._sleep, upstream_draw._monotonic = sleep, clock
+    upstream_draw._reported.clear()
+
+
+@pytest.fixture
+def upstream_budgets(request: pytest.FixtureRequest) -> FakeBudgets:
+    """The in-memory upstream budget store this test's draws use."""
+    return request.node.stash[_BUDGETS]
+
+
+@pytest.fixture
+def budget_waits(request: pytest.FixtureRequest) -> list[float]:
+    """Each wait a draw of this test took for the budget, in seconds."""
+    return request.node.stash[_WAITS]
+
+
+@pytest.fixture
+def draw_scope() -> Iterator[DrawScope]:
+    """An upstream draw scope for a test that calls a client module directly: the sync
+    class, no deadline, on a budget no other test shares."""
+    from server.clients import upstream_draw
+
+    with upstream_draw.scope(
+        "acme", "sync", credential_id="source:test", upstream="test", principal="sync"
+    ) as s:
+        yield s
+
+
+@pytest.fixture(autouse=True)
 def _no_removal_requests() -> Iterator[None]:
     """A document removal record that changes state and a speaker erasure that finishes
     look for the removal requests waiting on them (`removal_requests.after_removals`,
@@ -301,7 +406,8 @@ def _no_legal_holds(request: pytest.FixtureRequest) -> Iterator[None]:
     retention on and an admin's document or source read read the active legal holds
     (`server.knowledge.app.legal_holds`), and so does the funnel's backstop; an admin's
     source read and a source removal also read what waits on them, and a sync turn's
-    retirement reads what of its source already waits. An erasure's document steps and
+    retirement reads what of its source already waits, and the repository document leg the
+    version of the holds. An erasure's document steps and
     its census read the held namespaces of their scope, its status and list the
     documents it skipped, and a hold's reads the erasures waiting on it. The unit fakes
     hold no hold, so each read finds none unless a test is marked `legal_holds` and
@@ -321,11 +427,12 @@ def _no_legal_holds(request: pytest.FixtureRequest) -> Iterator[None]:
         "waiting_erasure_of",
         "would_run_erasures",
         "still_held_wait_addresses",
+        "holds_versions",
     )
     before = {name: getattr(legal_holds, name) for name in names}
     waiting_before = document_removals.deferred_uris
     erasure_before = (
-        steps_held.held_namespaces,
+        steps_held.scope_holders,
         hold_waits.hold_counts,
         hold_waits.waiting_versions,
     )
@@ -343,6 +450,9 @@ def _no_legal_holds(request: pytest.FixtureRequest) -> Iterator[None]:
         async def _no_counts(*_args: Any, **_kwargs: Any) -> dict[Any, int]:
             return {}
 
+        async def _no_holders(*_args: Any, **_kwargs: Any) -> tuple[list[str], dict[str, str]]:
+            return [], {}
+
         legal_holds.active_rows = _none  # type: ignore[assignment]
         legal_holds.active_rows_in = _none  # type: ignore[assignment]
         legal_holds.active_count = _zero  # type: ignore[assignment]
@@ -353,8 +463,9 @@ def _no_legal_holds(request: pytest.FixtureRequest) -> Iterator[None]:
         legal_holds.waiting_erasure_of = _no_counts  # type: ignore[assignment]
         legal_holds.would_run_erasures = _none  # type: ignore[assignment]
         legal_holds.still_held_wait_addresses = _none  # type: ignore[assignment]
+        legal_holds.holds_versions = _no_counts  # type: ignore[assignment]
         document_removals.deferred_uris = _empty_set  # type: ignore[assignment]
-        steps_held.held_namespaces = _none  # type: ignore[assignment]
+        steps_held.scope_holders = _no_holders  # type: ignore[assignment]
         hold_waits.hold_counts = _none  # type: ignore[assignment]
         hold_waits.waiting_versions = _no_counts  # type: ignore[assignment]
     yield
@@ -362,7 +473,7 @@ def _no_legal_holds(request: pytest.FixtureRequest) -> Iterator[None]:
         setattr(legal_holds, name, read)
     document_removals.deferred_uris = waiting_before
     (
-        steps_held.held_namespaces,
+        steps_held.scope_holders,
         hold_waits.hold_counts,
         hold_waits.waiting_versions,
     ) = erasure_before
@@ -429,7 +540,9 @@ def _no_source_controls(request: pytest.FixtureRequest) -> Iterator[None]:
             "update_state": _no_map,
             "update_states": _no_map,
             "plan_items": _no_rows,
+            "plan_threads": _no_rows,
             "retention_page": _no_rows,
+            "thread_page": _no_rows,
             "counts": _nothing_counted,
             "pass_order": _no_map,
             "stored_items": _no_rows,
@@ -878,12 +991,13 @@ _KNOWN_PROCESS_STATE_LEAKS: frozenset[str] = frozenset()
 # pytest rewrites this for every phase; it is not a test's state.
 _PYTEST_ENV = frozenset({"PYTEST_CURRENT_TEST"})
 # The session loop's default executor threads and the process-wide pools (the document
-# bucket's, the blacklist matchers', the PR overlay's parses, the mail's sends)
-# outlive every test by design.
+# bucket's, the blacklist matchers', the PR overlay's parses, the mail's sends, the export
+# reader's steps) outlive every test by design.
 _SHARED_THREAD_PREFIXES = (
     "asyncio_",
     "loom-object-store",
     "loom-blacklist",
+    "loom-archive",
     "loom-overlay-parse",
     "loom-rename-parse",
     "loom-rename-pass",
@@ -2119,7 +2233,7 @@ def _tracker_contract_not_enforced() -> Iterator[None]:
 @pytest.fixture(autouse=True)
 def _vector_read_state_not_probed() -> Iterator[None]:
     """`CHClient.connect()` probes the vector read state
-    (replica check, coded columns, patch parts) and the replicas' versions for
+    (coded columns, patch parts) and the replicas' versions for
     the condition cache. Unit clients are fakes, so both connect probes are
     replaced by no-ops here and the module state starts
     and ends empty — a test that wants a reading sets it
@@ -2147,17 +2261,13 @@ def _vector_read_state_not_probed() -> Iterator[None]:
 
 @pytest.fixture
 def codes_first_reads(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """A deployment with the codes switch on whose replicas know the codes setting, so a
-    read of a coded table is codes first. The table readings start empty
-    (`_vector_read_state_not_probed`); a test that wants a patch part or a plain column
-    sets that reading."""
-    from server.core.vectors import quantized_setting
+    """A deployment with the codes switch on, so a read of a coded table is codes first.
+    The table readings start empty (`_vector_read_state_not_probed`); a test that wants a
+    patch part or a plain column sets that reading."""
     from server.settings import settings
 
     monkeypatch.setattr(settings, "vector_search_quantized_codes", True)
-    quantized_setting.set_quantized_codes_supported(True)
     yield
-    quantized_setting.set_quantized_codes_supported(None)
 
 
 @pytest.fixture(autouse=True)
@@ -2226,23 +2336,26 @@ def scalar_code_repo(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 @pytest.fixture(autouse=True)
 def _clickhouse_preflight_passes() -> Iterator[None]:
     """Boot and `loom migrate` check a real ClickHouse before they connect
-    (`server.core.schema.preflight`). Unit tests run against fakes, so the
-    check answers ready; tests/unit/test_ch_preflight.py covers it. Set by
+    (`server.core.schema.preflight`), and the doctor reads its version. Unit tests
+    run against fakes, so the check answers ready on an admitted version;
+    tests/unit/test_ch_preflight.py covers both. Set by
     hand, like the vector probe above, so it is undone after the settings
     guard has looked."""
     from server.core.schema import preflight
 
-    ready = preflight.Server(version="26.5.1.882", keeper=True, lightweight_updates=True)
-    before = preflight.require_ready
+    ready = preflight.Server(version="26.9.1.882", keeper=True, lightweight_updates=True)
+    before = preflight.require_ready, preflight.read_oldest_version
     preflight.require_ready = lambda **_: ready  # type: ignore[assignment]
+    preflight.read_oldest_version = lambda: ready.version  # type: ignore[assignment]
     yield
-    preflight.require_ready = before  # type: ignore[assignment]
+    preflight.require_ready, preflight.read_oldest_version = before  # type: ignore[assignment]
 
 
 @pytest.fixture(autouse=True)
 def _no_revocations_left_behind() -> Iterator[None]:
-    """A test's revocations stay in it: the process snapshot and the recent
-    local writes a later refresh would lay over its read."""
+    """A test's revocations stay in it: the process snapshot, a new Postgres-mode snapshot
+    for each test (a write changes it in place), and the recent local writes a later refresh
+    would lay over its read. `_revocation_snapshot_loaded` puts `_loaded` back."""
     from server.auth import revocation
 
     saved = (
@@ -2250,7 +2363,9 @@ def _no_revocations_left_behind() -> Iterator[None]:
         revocation._revoked_folded,
         revocation._revoked_before,
         revocation._cut_off,
+        revocation._pg,
     )
+    revocation._pg = revocation._Snapshot()
     revocation._recent.clear()
     yield
     (
@@ -2258,6 +2373,7 @@ def _no_revocations_left_behind() -> Iterator[None]:
         revocation._revoked_folded,
         revocation._revoked_before,
         revocation._cut_off,
+        revocation._pg,
     ) = saved
     revocation._recent.clear()
 

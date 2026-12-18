@@ -25,7 +25,7 @@ from server.auth.aliases import lowered, subject_aliases
 from server.auth.claim_codes import CLAIMED_TAG
 from server.auth.grant_claims import account_change, retention_clauses_change
 from server.auth.sharing import PERSONAL_ALIAS, is_collection, is_personal
-from server.core import grant_cache, pg, pg_mirrors, pg_registry, request_work
+from server.core import grant_cache, pg, pg_registry, request_work
 from server.core.ch import CHClient, get_client
 from server.core.ch_params import none_of
 from server.core.cursors import decode_bound_key, encode_bound_key
@@ -41,6 +41,7 @@ from server.core.listed_names import quoted_name, quoted_scope
 from server.core.naming import (
     RESERVED_REFUSED,
     SSO_NAMESPACE_PREFIX,
+    WILDCARD_REFUSED,
     is_reserved_name,
     reserved_for_sso,
 )
@@ -66,6 +67,7 @@ from server.identity.app import (
     registration,
     retention_stamp,
 )
+from server.identity.app.namespace_autoregister import refuse_new_name
 from server.identity.app.policy_gate import gate_row
 from server.identity.domain import join_policy as _jp
 from server.identity.domain.account_ties import owner_moved
@@ -199,14 +201,25 @@ def registry_row(
     # the namespace as bench, so the namespace gc worker retires it by idleness.
     # Lazy: the auto-register module imports the operation registry, which imports this one.
     from server.auth.agents import TAG_PREFIX as MACHINE_TAG
-    from server.identity.app.namespace_autoregister import classify_kind
+    from server.identity.app.namespace_autoregister import AUTO_REGISTER_TAG, classify_kind
 
     # A workload trust's mark is the trust's to give, and an agent claim's mark the
     # claim's: dropped from the form, carried forward from the row. Only a trust's
     # mark binds the owner.
     stored = [str(t) for t in (existing or {}).get("tags") or [] if str(t).startswith(MACHINE_TAG)]
     trust_made = [t for t in stored if t != CLAIMED_TAG]
-    tags = [t for t in input.tags if not str(t).startswith(MACHINE_TAG)] + stored
+    # Omitted tags keep the row's; a list sent replaces them.
+    sent = input.tags if input.tags is not None else (existing or {}).get("tags") or []
+    tags = [str(t) for t in sent if not str(t).startswith(MACHINE_TAG)] + stored
+    owner = existing["owner_email"] if existing and trust_made else input.owner_email
+    if existing:
+        # The `auto-registered` marker, the owner a first write named's right to edit the
+        # row (`owner_completes`), is the row's like a machine mark: never taken from the
+        # form, carried forward until the owner changes, as a corrected owner does not
+        # inherit the right of the one a first write named.
+        marked = AUTO_REGISTER_TAG in (existing.get("tags") or [])
+        kept = marked and owner == str(existing.get("owner_email") or "")
+        tags = [t for t in tags if t != AUTO_REGISTER_TAG] + ([AUTO_REGISTER_TAG] if kept else [])
     kind = input.kind
     if input.traffic_class:
         from server.observability.traffic_class import TAG_PREFIX
@@ -228,7 +241,7 @@ def registry_row(
         "org": input.org,
         "namespace": input.namespace,
         # An agent's namespace is bound to the agent (its exchange checks it).
-        "owner_email": existing["owner_email"] if existing and trust_made else input.owner_email,
+        "owner_email": owner,
         "description": _set_or_stored(input.description, existing, "description", ""),
         # A collection's title is collection.create's to set; never from this form.
         "title": str((existing or {}).get("title") or ""),
@@ -574,21 +587,45 @@ async def require_admin_of_existing(
             raise AuthInsufficientError(
                 f"{quoted_scope(org, namespace)} is restricted and cannot be made public"
             )
-    # A first write's row names the person who used the token as owner (none on a name in
-    # use, or for a service account's token: `namespace_autoregister.row_owner`), who may
-    # complete the form while nobody else holds a live grant there (the form sets who may
-    # join); anyone else needs admin. A token with a role map completes it only where it
-    # writes, as the first write that registered the name did.
-    owner_completes = (
-        owner_may_complete
-        and _is_auto_registered_owner(existing, caller)
-        and await scoped_token_reaches(org, namespace, Role.WRITER)
-        and not await grants_repo.held_by_another(
-            org, namespace, await subject_aliases(org, caller), ch=get_client()
-        )
-    )
-    if not owner_completes and not await _is_admin(auth, org, namespace, caller):
+    completes = owner_may_complete and await owner_completes(existing, org, namespace, caller)
+    if not completes and not await _is_admin(auth, org, namespace, caller):
         raise await registration.not_admin_error(org, namespace, caller)
+
+
+async def owner_completes(existing: dict[str, Any], org: str, namespace: str, caller: str) -> bool:
+    """Whether `caller` may complete the registration of `existing` without admin
+    (`owners_complete`, for one row)."""
+    return namespace in await owners_complete(org, {namespace: existing}, caller)
+
+
+async def owners_complete(org: str, rows: dict[str, dict[str, Any]], caller: str) -> set[str]:
+    """The namespaces of `rows` (registry rows by name) whose registration `caller` may
+    complete without admin. A first write's row names the person who used the token as
+    owner (none on a name in use, or for a service account's token:
+    `namespace_autoregister.row_owner`), who may complete the form while nobody else holds
+    a live grant there (the form sets who may join), one read for every row. A restricted
+    row is never completed so: only its two-factor admin updates it. Only a token its
+    principal uses itself completes it (`principal_own`): a role map, a delegated token, a
+    subject acted for and a third-party client's session reach no further than their
+    claim. A write claim bounds it as it bounded the first write."""
+    from server.auth.context import current_auth
+
+    auth = current_auth()
+    if auth is not None and not auth.principal_own:
+        return set()
+    asked = [
+        ns
+        for ns, row in rows.items()
+        if _is_auto_registered_owner(row, caller)
+        and str(row.get("classification") or "standard") != "restricted"
+        and await scoped_token_reaches(org, ns, Role.WRITER)
+    ]
+    if not asked:
+        return set()
+    held = await grants_repo.held_by_others(
+        org, asked, await subject_aliases(org, caller), ch=get_client()
+    )
+    return set(asked) - held
 
 
 def refuse_sso_name(namespace: str) -> None:
@@ -603,7 +640,9 @@ def refuse_unwritable_name(namespace: str) -> None:
     """A collection, an end user's personal one included, is reached only through its
     grants; no namespace operation writes its rows. `@me` names one only once the gate
     maps it, so the literal name is refused too. A mirror's or a code store's name is the
-    index's alone."""
+    index's alone. `*` names every namespace a token reaches, never one."""
+    if namespace == "*":
+        raise ValidationError(WILDCARD_REFUSED)
     if is_collection(namespace) or namespace == PERSONAL_ALIAS:
         raise ValidationError("a collection is changed with the collection operations only")
     if is_reserved_name(namespace):
@@ -771,14 +810,16 @@ def _reactivated(existing: dict[str, Any] | None, row: dict[str, Any]) -> dict[s
 
 async def refuse_taken_name(org: str, namespace: str, caller: str, ch: Any) -> None:
     """Refuse a first registration of, or a restore into, a name a scoped token does not
-    write, one single sign-on reserves, or one in use. The scoped token's refusal comes
-    first and gives the in-use answer, so it does not tell whether the name is in use, a
+    write, one single sign-on reserves, one in use, or one of another alphabet than the
+    rule's that holds no rows (`refuse_new_name`). The scoped token's refusal comes first
+    and gives the in-use answer, so it does not tell whether the name is in use, a
     reserved name included."""
     if not await scoped_token_reaches(org, namespace, Role.WRITER):
         raise await registration.not_admin_error(org, namespace, caller)
     refuse_sso_name(namespace)
     if await registration.refused_as_in_use(org, namespace, ch=ch):
         raise await registration.not_admin_error(org, namespace, caller)
+    await refuse_new_name(org, namespace, ch=ch)
 
 
 async def _write_registered(
@@ -988,6 +1029,7 @@ _LISTED = (
     "review_policy",
     "user_corrections",
     "link_suggestions",
+    "classification",
     "created_at",
     "updated_at",
 )
@@ -1040,7 +1082,7 @@ async def _listed_in_clickhouse(
         where.append("hasAny(tags, {tags:Array(String)})")
         params["tags"] = input.tags
     columns = ", ".join(
-        "toString(visibility) AS visibility" if c == "visibility" else c for c in _LISTED
+        f"toString({c}) AS {c}" if c in ("visibility", "classification") else c for c in _LISTED
     )
     return await get_client().query_all(
         f"""
@@ -1104,6 +1146,9 @@ async def handle_namespace_list(input: NamespaceListInput) -> NamespaceListOutpu
                 review_policy=review_policy.served(r.get("review_policy")),
                 user_corrections=_switch(r.get("user_corrections")),
                 link_suggestions=_switch(r.get("link_suggestions")),
+                classification=(
+                    "restricted" if r.get("classification") == "restricted" else "standard"
+                ),
                 created_at=r["created_at"],
                 # An auto-registered row's version is the epoch; it was last changed when made.
                 updated_at=max(r["updated_at"], r["created_at"]),
@@ -1228,11 +1273,12 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
         or max(0, settings.retention_conversations_days)
     )
 
-    tag_registry, guides, ownership, rules = await asyncio.gather(
+    tag_registry, guides, ownership, rules, completes = await asyncio.gather(
         list_type_configs(input.org, input.namespace),
         namespace_guides.summaries(input.org, [input.namespace]),
         _ownership(input.org, input.namespace, row),
         document_rules.served_of(input.org, input.namespace),
+        _caller_completes(input.org, input.namespace, row),
     )
     guide = guides.get(input.namespace) or {"revision": 0, "summary": ""}
     rules_note = await document_rules.rules_note(input.org, input.namespace, rules)
@@ -1260,6 +1306,7 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
         conversation_logging_set_at=int(row.get("conversation_logging_set_at") or 0),
         own=ownership.own,
         own_with_personal_token=ownership.own_with_personal_token,
+        completes_registration=completes,
         logging_never_set=ownership.logging_never_set,
         consolidation_enabled=bool(row.get("consolidation_enabled") or False),
         daily_cost_cap_usd=float(row.get("daily_cost_cap_usd") or 0.0),
@@ -1304,6 +1351,68 @@ class _Ownership:
     own: bool
     own_with_personal_token: bool
     logging_never_set: bool
+
+
+async def _caller_completes(org: str, namespace: str, row: dict[str, Any]) -> bool:
+    """Whether the caller may complete the registration of `row` without admin
+    (`owner_completes`). With sign-in off, for a token with no subject, and when the
+    grants cannot be read, False: `namespace.register` decides again."""
+    from server.auth.context import current_auth
+
+    auth = current_auth()
+    if auth is None or not auth.subject:
+        return False
+    try:
+        return await owner_completes(row, org, namespace, auth.subject)
+    except Exception as e:  # noqa: BLE001 — the settings answer without the owner's flag
+        degradations.partial("namespace.get", "owner_unread", e)
+        return False
+
+
+# The ops the owner a first write named calls with no role while it may complete the
+# registration: it reads the row `namespace.register` lets it update.
+OWNER_READ_OPS = frozenset({"namespace.get"})
+
+
+async def owner_reads(auth: Any, op_name: str, org: str | None, namespace: str | None) -> bool:
+    """True when `auth` is the owner a first write named who may complete the registration
+    of (org, namespace)'s live row (`owner_completes`), calling an op that reads it. Asked
+    once the role gate refused; the token must still pass the gate on the org alone at
+    the viewer role, as `namespace.register` does, so every refusal but the namespace's
+    stands (another org, an ended subject, an end user). An unread row admits nobody, and
+    the refusal is counted as the server's (`fail_closed.note_unreadable`)."""
+    from server.auth.authz import check_authorized
+    from server.auth.fail_closed import note_unreadable
+    from server.auth.gateway import is_end_user
+    from server.core.errors import IdentityIncompleteError
+
+    if auth is None or not org or not namespace or op_name not in OWNER_READ_OPS:
+        return False
+    # Only a token its principal uses itself (`owners_complete`), asked of `auth` itself.
+    if auth.org != org or not auth.subject or is_end_user(auth) or not auth.principal_own:
+        return False
+    try:
+        await check_authorized(auth, Role.VIEWER, org=org, deployment_scoped=True)
+    except (PermissionError, IdentityIncompleteError):
+        return False
+    try:
+        row = await _registry_row(org, namespace)
+        return (
+            row is not None
+            and bool(row.get("active"))
+            and await owner_completes(row, org, namespace, auth.subject)
+        )
+    except Exception as e:  # noqa: BLE001 — an unread owner admits nobody: the refusal stands
+        from server.core.logging_config import log_value
+
+        note_unreadable()
+        log.warning(
+            "namespace owner read check failed for %s/%s: %s",
+            log_value(org),
+            log_value(namespace),
+            log_value(e),
+        )
+        return False
 
 
 async def _ownership(org: str, namespace: str, row: dict[str, Any]) -> _Ownership:
@@ -1468,15 +1577,24 @@ async def _my_standing(org: str, subject: str) -> dict[str, tuple[_Standing, str
     their spellings, the rows `namespace.join` counts as theirs (`holds_live_row`; under
     their own spelling alone when the directory cannot be read, `subject_aliases`):
     `member` with the highest role for an active grant, `pending` for a request alone."""
-    rows = await get_client().query_all(
-        """
+    subjects = lowered(await subject_aliases(org, subject))
+    if pg.enabled():
+        rows = await pg.fetch_rows(
+            "SELECT namespace, role, status FROM loom.namespace_grants"
+            " WHERE org = $1 AND lower(subject) = ANY($2) AND revoked_at IS NULL",
+            org,
+            subjects,
+        )
+    else:
+        rows = await get_client().query_all(
+            """
         SELECT namespace, role, ifNull(status, '') AS status
         FROM loom.namespace_grants FINAL
         WHERE org = {org:String} AND lower(subject) IN {subjects:Array(String)}
           AND revoked_at IS NULL
         """,
-        params={"org": org, "subjects": lowered(await subject_aliases(org, subject))},
-    )
+            params={"org": org, "subjects": subjects},
+        )
     out: dict[str, tuple[_Standing, str]] = {}
     for r in rows:
         ns, role = str(r["namespace"]), str(r.get("role") or "")
@@ -1537,6 +1655,167 @@ _APPROVAL_SQL = (
 )
 
 
+_PG_APPROVAL_SQL = (
+    "(n.join_policy = 'approval' OR (n.join_policy = 'inherit' "
+    "AND NOT (n.visibility = 'public' AND NOT n.requires_approval)))"
+)
+
+
+@dataclass(frozen=True)
+class _BrowseFilter:
+    """What a directory page of `handle_namespace_browse` lists, rendered for either store."""
+
+    org: str
+    limit: int
+    # The repositories their config restricts.
+    config_restricted: list[str]
+    # The closed rows the caller may see; None: every closed row.
+    closed_shown: list[str] | None
+    query: str
+    # The restricted names, whose guide summaries a query does not match; None: unread, and
+    # no summary matches.
+    hidden: list[str] | None
+    kinds: list[str]
+
+
+async def _clickhouse_browse(f: _BrowseFilter) -> list[dict[str, Any]]:
+    """The directory page in ClickHouse."""
+    where = [
+        "n.org = {org:String}",
+        "n.active = true",
+        "(toString(n.visibility) = 'public' OR (ifNull(n.kind, 'memory') = 'code'))",
+        # A restricted row stays out of the directory, as the join answers a stranger there,
+        # except a restricted *repository* whose rule resolves to approval
+        # (`join_policy.listed_when_restricted`), so a person can find it and ask; its
+        # contents stay behind the grant. Restricted by its directory row or, as the join
+        # reads it too, its repository config.
+        "((toString(n.classification) != 'restricted' "
+        "AND n.namespace NOT IN {config_restricted:Array(String)}) "
+        f"OR (ifNull(n.kind, 'memory') = 'code' AND {_APPROVAL_SQL}))",
+        # A collection is never joined (its grants open it), so it is not in the directory.
+        "NOT startsWith(n.namespace, {col_prefix:String})",
+    ]
+    params: dict[str, Any] = {
+        "org": f.org,
+        "lim": f.limit,
+        "col_prefix": COLLECTION_PREFIX,
+        "config_restricted": f.config_restricted,
+    }
+    if f.closed_shown is not None:
+        where.append(
+            "(toString(n.join_policy) != 'closed' OR n.namespace IN {closed_shown:Array(String)})"
+        )
+        params["closed_shown"] = f.closed_shown
+    if f.query:
+        match = [
+            "positionCaseInsensitive(n.namespace, {q:String}) > 0",
+            "positionCaseInsensitive(n.description, {q:String}) > 0",
+        ]
+        # A guide summary matches only where the row shows it, in SQL, before the LIMIT:
+        # whether a row (or a page's other rows) comes back must not spell out a summary the
+        # caller may not see. Unknown restrictions match none.
+        if f.hidden is not None:
+            not_hidden, bound = none_of("n.namespace", f.hidden, "hidden")
+            match.append(
+                "(toString(n.visibility) = 'public' "
+                f"AND {not_hidden} "
+                f"AND n.namespace IN ({namespace_guides.SUMMARY_MATCH_SQL}))"
+            )
+            params.update(bound)
+        where.append("(" + " OR ".join(match) + ")")
+        params["q"] = f.query
+    if f.kinds:
+        where.append("ifNull(n.kind, 'memory') IN {kinds:Array(String)}")
+        params["kinds"] = f.kinds
+    return await get_client().query_all(
+        f"""
+        SELECT
+            n.namespace AS namespace,
+            n.description AS description,
+            n.kind AS kind,
+            n.owner_email AS owner_email,
+            n.requires_approval AS requires_approval,
+            toString(n.visibility) AS visibility,
+            toString(n.join_policy) AS join_policy,
+            n.created_at AS created_at,
+            ifNull(g.member_count, 0) AS member_count
+        FROM (SELECT * FROM loom.namespaces FINAL) AS n
+        LEFT JOIN (
+            SELECT org, namespace, count(DISTINCT subject) AS member_count
+            FROM loom.namespace_grants FINAL
+            WHERE revoked_at IS NULL
+            GROUP BY org, namespace
+        ) AS g
+        ON g.org = n.org AND g.namespace = n.namespace
+        WHERE {" AND ".join(where)}
+        ORDER BY member_count DESC, namespace
+        LIMIT {{lim:UInt32}}
+        """,
+        params=params,
+    )
+
+
+async def _pg_browse(f: _BrowseFilter) -> list[dict[str, Any]]:
+    """The directory page on the Postgres heads, as `_clickhouse_browse` filters it. A guide
+    summary match is read from ClickHouse first and bound."""
+    args: list[Any] = []
+
+    def arg(value: Any) -> str:
+        args.append(value)
+        return f"${len(args)}"
+
+    org = arg(f.org)
+    where = [
+        f"n.org = {org}",
+        "n.active",
+        "(n.visibility = 'public' OR n.kind = 'code')",
+        f"((n.classification <> 'restricted' AND n.namespace <> ALL({arg(f.config_restricted)}))"
+        f" OR (n.kind = 'code' AND {_PG_APPROVAL_SQL}))",
+        f"NOT starts_with(n.namespace, {arg(COLLECTION_PREFIX)})",
+    ]
+    if f.closed_shown is not None:
+        shown = arg(f.closed_shown)
+        where.append(f"(n.join_policy <> 'closed' OR n.namespace = ANY({shown}))")
+    if f.query:
+        # positionCaseInsensitive folds ASCII letters alone, as lower() on "C" text does.
+        q = f'lower({arg(f.query)}::text COLLATE "C")'
+        match = [
+            f"strpos(lower(n.namespace), {q}) > 0",
+            f'strpos(lower(n.description COLLATE "C"), {q}) > 0',
+        ]
+        if f.hidden is not None:
+            guided = await get_client().query_all(
+                namespace_guides.SUMMARY_MATCH_SQL, params={"org": f.org, "q": f.query}
+            )
+            hidden = arg(f.hidden)
+            matched = arg([str(r["namespace"]) for r in guided])
+            match.append(
+                f"(n.visibility = 'public' AND n.namespace <> ALL({hidden})"
+                f" AND n.namespace = ANY({matched}))"
+            )
+        where.append("(" + " OR ".join(match) + ")")
+    if f.kinds:
+        where.append(f"n.kind = ANY({arg(f.kinds)})")
+    return await pg.fetch_rows(
+        f"""
+        SELECT n.namespace, n.description, n.kind, n.owner_email, n.requires_approval,
+               n.visibility, n.join_policy, n.created_at,
+               coalesce(g.member_count, 0) AS member_count
+        FROM loom.namespaces AS n
+        LEFT JOIN (
+            SELECT namespace, count(DISTINCT subject) AS member_count
+            FROM loom.namespace_grants
+            WHERE org = {org} AND revoked_at IS NULL
+            GROUP BY namespace
+        ) AS g ON g.namespace = n.namespace
+        WHERE {" AND ".join(where)}
+        ORDER BY member_count DESC, n.namespace
+        LIMIT {arg(f.limit)}
+        """,
+        *args,
+    )
+
+
 async def handle_namespace_browse(
     input: NamespaceBrowseInput,
 ) -> NamespaceBrowseOutput:
@@ -1557,27 +1836,6 @@ async def handle_namespace_browse(
     as `code.repos` reports them. Member counts come from a LEFT JOIN against
     `namespace_grants FINAL`, so an empty namespace shows `0` rather than omitting the row.
     """
-    where = [
-        "n.org = {org:String}",
-        "n.active = true",
-        "(toString(n.visibility) = 'public' OR (ifNull(n.kind, 'memory') = 'code'))",
-        # A restricted row stays out of the directory, as the join answers a stranger there,
-        # except a restricted *repository* whose rule resolves to approval
-        # (`join_policy.listed_when_restricted`), so a person can find it and ask; its
-        # contents stay behind the grant. Restricted by its directory row or, as the join
-        # reads it too, its repository config.
-        "((toString(n.classification) != 'restricted' "
-        "AND n.namespace NOT IN {config_restricted:Array(String)}) "
-        f"OR (ifNull(n.kind, 'memory') = 'code' AND {_APPROVAL_SQL}))",
-    ]
-
-    # A collection is never joined (its grants open it), so it is not in the directory.
-    where.append("NOT startsWith(n.namespace, {col_prefix:String})")
-    params: dict[str, Any] = {
-        "org": input.org,
-        "lim": input.limit,
-        "col_prefix": COLLECTION_PREFIX,
-    }
     from server.auth.context import current_auth
     from server.auth.directory import directory
     from server.code.domain.index.repos import RegistryUnread, derived_once, repo_for_namespace
@@ -1597,65 +1855,24 @@ async def handle_namespace_browse(
     # an absent name, so it is kept in SQL, before the LIMIT, as a restricted one is: a
     # page's length must not tell one is there either. A flat admin sees them all (adopt),
     # and so does a caller with auth off, as `code.repos` lists every entry to one.
+    closed_shown = None
     if not (input.include_closed and (auth is None or auth.has_role(Role.ADMIN))):
-        where.append(
-            "(toString(n.join_policy) != 'closed' OR n.namespace IN {closed_shown:Array(String)})"
-        )
-        params["closed_shown"] = (
+        closed_shown = (
             sorted(set(gate_standing) | set(own_standing)) if input.include_closed else []
         )
     # the restricted names, then each code row is asked for its entry
     with derived_once():
         hidden = await _restricted_names(input.org)
-        params["config_restricted"] = sorted(directory().restricted_code_namespaces(input.org))
-        if input.query:
-            match = [
-                "positionCaseInsensitive(n.namespace, {q:String}) > 0",
-                "positionCaseInsensitive(n.description, {q:String}) > 0",
-            ]
-            # A guide summary matches only where the row shows it, in SQL, before the
-            # LIMIT: whether a row (or a page's other rows) comes back must not spell out
-            # a summary the caller may not see. Unknown restrictions match none.
-            if hidden is not None:
-                not_hidden, bound = none_of("n.namespace", sorted(hidden), "hidden")
-                match.append(
-                    "(toString(n.visibility) = 'public' "
-                    f"AND {not_hidden} "
-                    f"AND n.namespace IN ({namespace_guides.SUMMARY_MATCH_SQL}))"
-                )
-                params.update(bound)
-            where.append("(" + " OR ".join(match) + ")")
-            params["q"] = input.query
-        if input.kinds:
-            where.append("ifNull(n.kind, 'memory') IN {kinds:Array(String)}")
-            params["kinds"] = list(input.kinds)
-        with pg_mirrors.reading(pg_mirrors.orgs([input.org])):
-            rows = await get_client().query_all(
-                f"""
-                SELECT
-                    n.namespace AS namespace,
-                    n.description AS description,
-                    n.kind AS kind,
-                    n.owner_email AS owner_email,
-                    n.requires_approval AS requires_approval,
-                    toString(n.visibility) AS visibility,
-                    toString(n.join_policy) AS join_policy,
-                    n.created_at AS created_at,
-                    ifNull(g.member_count, 0) AS member_count
-                FROM (SELECT * FROM loom.namespaces FINAL) AS n
-                LEFT JOIN (
-                    SELECT org, namespace, count(DISTINCT subject) AS member_count
-                    FROM loom.namespace_grants FINAL
-                    WHERE revoked_at IS NULL
-                    GROUP BY org, namespace
-                ) AS g
-                ON g.org = n.org AND g.namespace = n.namespace
-                WHERE {" AND ".join(where)}
-                ORDER BY member_count DESC, namespace
-                LIMIT {{lim:UInt32}}
-                """,
-                params=params,
-            )
+        browse = _BrowseFilter(
+            org=input.org,
+            limit=input.limit,
+            config_restricted=sorted(directory().restricted_code_namespaces(input.org)),
+            closed_shown=closed_shown,
+            query=input.query or "",
+            hidden=None if hidden is None else sorted(hidden),
+            kinds=list(input.kinds or []),
+        )
+        rows = await (_pg_browse(browse) if pg.enabled() else _clickhouse_browse(browse))
         guides = await namespace_guides.summaries(input.org, [str(r["namespace"]) for r in rows])
 
         out: list[_BrowseEntry] = []

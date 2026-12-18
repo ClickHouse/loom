@@ -162,6 +162,9 @@ async def test_push_setup_and_mirrors_round_trip(ch: Any) -> None:
     await mirrors.forget_mirrors(org, {mirror: NS}, ch=ch)
     assert await mirrors.mirrors_of(org, [NS], live_only=True, ch=ch) == {}
     assert await mirrors.mirrors_of(org, [NS], ch=ch) == {mirror: NS}
+    # A mirror written deleted still names its namespace, whose holds keep its copies.
+    unknown = "acl-" + "2" * 24
+    assert await mirrors.owners_of([(org, mirror), (org, unknown)], ch=ch) == {(org, mirror): NS}
     for table in TABLES:
         assert await _ch_count(ch, table, org) == 0
 
@@ -462,6 +465,51 @@ async def test_the_failing_sources_leave_out_an_inactive_namespace(ch: Any) -> N
     )
     assert count == 3
     assert [r["namespace"] for r in found] == ["col-board", "unheaded", "team"]
+
+
+async def test_the_slack_follow_read_takes_each_active_slack_source_s_own_head(
+    ch: Any,
+) -> None:
+    """A head counts when its source is active and a Slack source and its source id is the
+    registry row's: a removed source, another kind's source and a head written for an
+    earlier registration of the name are left out."""
+    org = unique_org("sources-pg")
+    registered = {
+        "live": ("slack", True),
+        "gone": ("slack", False),
+        "drive": ("gdrive", True),
+        "again": ("slack", True),
+    }
+    for n, (name, (kind, active)) in enumerate(registered.items(), start=1):
+        src = _source(org, name=name, kind=kind, source_id=_id(n))
+        await pg_sources.upsert(sources._row(src, sources._raw_columns(src)))
+        if not active:
+            await pg.execute(
+                "UPDATE loom.knowledge_sources SET active = false "
+                "WHERE org = $1 AND namespace = $2 AND name = $3",
+                org,
+                NS,
+                name,
+            )
+    await _copied_sync_rows()
+    for n, name in enumerate(registered, start=1):
+        await pg.execute(
+            "INSERT INTO loom.cursors (org, consumer, namespace, scope, source_id, detail) "
+            "VALUES ($1, $2, $3, $4, $5, $6)",
+            org,
+            SYNC_STATE_CONSUMER,
+            NS,
+            name,
+            _id(99) if name == "again" else _id(n),
+            json.dumps({"slack_changes_reflected_at": f"{org}/{name}"}),
+        )
+
+    found = [
+        json.loads(detail)["slack_changes_reflected_at"]
+        for detail in await pg_sources.slack_follow_details(SYNC_STATE_CONSUMER, limit=100_000)
+        if org in detail
+    ]
+    assert found == [f"{org}/live"]
 
 
 async def test_the_gap_sweep_counts_the_live_assignments_above_the_bound(ch: Any) -> None:

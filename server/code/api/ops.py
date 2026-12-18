@@ -752,6 +752,7 @@ OPERATIONS: list[Operation] = [
         idempotent=True,  # re-upload of the same (batch_id, seq) converges
         required_role=Role.WRITER,
         audit=True,
+        criticality="batch",
     ),
     Operation(
         name="code.scip_status",

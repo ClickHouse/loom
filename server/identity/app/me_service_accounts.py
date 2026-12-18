@@ -346,11 +346,17 @@ async def me_personal_tokens_create(
 
 
 def _personal_session_required() -> HTTPException:
+    """`reason: sign_in_required`: the refusal is about how the caller signed in, not a
+    role it lacks, and a client words it so."""
     return HTTPException(
         status_code=403,
         detail={
             "code": "AUTH_INSUFFICIENT",
-            "message": "connect your own agent from your signed-in dashboard session",
+            "reason": "sign_in_required",
+            "message": (
+                "sign in with your password or SSO to connect your own agent; a token "
+                "opened in the dashboard cannot make one"
+            ),
         },
     )
 
@@ -600,14 +606,6 @@ async def me_service_accounts_list(request: Request) -> dict[str, object]:
 
 # not a setting: the newest tokens the list shows, in either store
 LIST_MAX = 200
-_ADMIN_NAMESPACES = """
-SELECT namespace
-FROM loom.namespace_grants FINAL
-WHERE org = {org:String}
-  AND lower(subject) IN {subs:Array(String)}
-  AND role = 'admin'
-  AND {live}
-""".replace("{live}", LIVE_GRANT)
 _LAST_USED = (
     "SELECT subject, maxMerge(last_seen) AS last_used FROM loom.subject_last_seen "
     "WHERE org = {org:String} AND subject IN {subjects:Array(String)} GROUP BY subject"
@@ -615,14 +613,12 @@ _LAST_USED = (
 
 
 async def _listed_postgres(org: str, subs: list[str]) -> list[dict[str, Any]]:
-    """The tokens from Postgres, with the caller's admin namespaces and the tokens' last
-    use read from ClickHouse, where their tables live."""
+    """The tokens from Postgres, read beside the grants that make the caller an admin of a
+    namespace they name, with their last use read from ClickHouse, where its table lives."""
     from server.core.ch import get_client
 
     ch = get_client()
-    admin = await ch.query_all(_ADMIN_NAMESPACES, params={"org": org, "subs": subs})
-    namespaces = [str(r["namespace"]) for r in admin]
-    rows = await pg_service_accounts.listed_for(org, subs, namespaces, LIST_MAX)
+    rows = await pg_service_accounts.listed_for(org, subs, LIST_MAX)
     used = {}
     if rows:
         found = await ch.query_all(

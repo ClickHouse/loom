@@ -25,7 +25,7 @@ from server.auth import pg_attempts, pg_claims, pg_oauth_store, pg_revocation
 from server.core import content_deliveries, election_fence, idempotency, jobs, pg
 from server.identity.store import pg_invites
 from server.knowledge.store import pg_documents, pg_jobs, pg_uploads
-from server.memory.store import pg_delete_checks, pg_memory
+from server.memory.store import pg_context_offloads, pg_delete_checks, pg_memory
 from server.observability import pg_pipeline
 from server.settings import Settings, settings
 from server.workers import pass_context, pg_sweep, registry
@@ -584,6 +584,7 @@ def _fake_worker_stores(monkeypatch: pytest.MonkeyPatch, rows: int) -> dict[str,
         (pg_jobs, "expire", "expired_age"),
         (pg_delete_checks, "sweep_finished", "finished_age"),
         (pg_delete_checks, "sweep_expired", "expired_age"),
+        (pg_context_offloads, "sweep_expired", "expired_age"),
         (pg_uploads, "expire", "expired_age"),
         (pg_attempts, "expire", "expired_age"),
         (pg_claims, "expire", "expired_age"),
@@ -634,9 +635,11 @@ def _fake_worker_stores(monkeypatch: pytest.MonkeyPatch, rows: int) -> dict[str,
                 "swept_content",
                 "swept_delete_checks",
                 "expired_delete_checks",
+                "expired_offloads",
                 "swept_conversation_threads_jobs",
                 "swept_conversation_states_jobs",
                 "swept_shared_jobs",
+                "swept_record_jobs",
             ],
         ),
         (
@@ -899,12 +902,13 @@ def test_a_table_row_maps_to_its_gauges() -> None:
         "reltuples": 1_000_000.0,
         "vacuum_age": None,
         "xid_age": 1234,
+        "bytes": 81920,
     }
     stats = pg_pipeline.table_stats_from(after_failover)
-    assert stats == pg_pipeline.TableStats(5000, 0.005, None, 1234)
+    assert stats == pg_pipeline.TableStats(5000, 0.005, None, 1234, 81920)
     never_analysed = {**after_failover, "reltuples": -1.0, "vacuum_age": 30.0}
     assert pg_pipeline.table_stats_from(never_analysed) == pg_pipeline.TableStats(
-        5000, None, 30.0, 1234
+        5000, None, 30.0, 1234, 81920
     )
 
 
@@ -1016,7 +1020,13 @@ def test_the_horizon_read_leaves_out_vacuums_and_logical_walsenders() -> None:
 async def test_the_statistics_read_feeds_the_gauges_and_a_failure_records_nothing(
     wall: ManualClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    row = {"table": "idempotency", "dead_tuples": 1, "reltuples": 10.0, "vacuum_age": 2.0}
+    row = {
+        "table": "idempotency",
+        "dead_tuples": 1,
+        "reltuples": 10.0,
+        "vacuum_age": 2.0,
+        "bytes": 81920,
+    }
 
     async def tables(names: Any) -> list[Any]:
         assert list(names) == ["idempotency"]
@@ -1038,6 +1048,7 @@ async def test_the_statistics_read_feeds_the_gauges_and_a_failure_records_nothin
     monkeypatch.setattr(pg, "database_stats", database)
     await pg_sweep.read_stats(WORKER, ["idempotency"], database=True)
     assert pg_pipeline._tables["idempotency"][0].dead_tuple_ratio == 0.1
+    assert pg_pipeline._tables["idempotency"][0].bytes == 81920
     assert pg_pipeline._database[""][0].oldest_xmin_age["replication_slot"] == 2
     assert pg_pipeline._database[""][0].snapshot_age_s["backend"] == 61.5
     assert WORKER in pg_pipeline._stats_reads
@@ -1083,7 +1094,7 @@ def test_stale_readings_are_cut_but_their_ages_still_export(
     assert [gauges[n](None) for n in (*cut, *ages)] == [[]] * 5  # no reading taken
     pg_pipeline.set_sweep_backlog("idempotency", 0.0)
     pg_pipeline.set_sweep_rescan("idempotency", WALL)
-    pg_pipeline.set_table_stats("idempotency", pg_pipeline.TableStats(1, 0.1, 2.0, 3))
+    pg_pipeline.set_table_stats("idempotency", pg_pipeline.TableStats(1, 0.1, 2.0, 3, 4))
     pg_pipeline.stats_read(WORKER)
     assert gauges["loom.pg.sweep_backlog_age_s"](None)[0].value == 0.0
     assert gauges["loom.pg.sweep_rescan_age_s"](None)[0].value == 100.0

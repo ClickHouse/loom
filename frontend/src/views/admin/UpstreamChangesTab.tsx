@@ -1,20 +1,24 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Link } from "@clickhouse/click-ui/Link";
+import { setAside, type SetAsideResult } from "../../api/kinds";
 import {
   linkEdge,
   listUpstreamChanges,
+  type LinkResult,
   type UpstreamChange,
   type UpstreamEntry,
   type UpstreamList,
 } from "../../api/upstream";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { TableSkeleton } from "../../components/Skeleton";
-import { otherSuccessors, RepointNotice, type Notice } from "../../components/UpstreamChangesSection";
+import { NoteLine, otherSuccessors, RepointNotice, type Notice } from "../../components/UpstreamChangesSection";
 import { UpstreamCompare } from "../../components/UpstreamCompare";
 import { Unavailable } from "../../components/ui";
 import { ListState } from "../../components/ui/ListState";
+import { errorLine } from "../../lib/errorWords";
 import { useAbortableEffect } from "../../lib/hooks";
+import { asideConfirm, excerptPending, isKind, useExcerpts } from "../../lib/kinds";
 import { reviewDecided, setViewParam, useIdentity, useStore } from "../../lib/state";
 import * as U from "../../lib/upstream";
 import { useOpReason } from "../../lib/useOpReason";
@@ -25,6 +29,18 @@ import { useUrlParam } from "../../lib/useUrlParam";
 type FocusAt = { group: string; index: number; row: number };
 
 const rowsOf = (g: U.Group) => g.steps.flatMap((s) => s.entries);
+
+/** The resting row is one of the four kinds and neither refuted nor set aside: setting it
+ *  aside would replace a set-aside's reason, and start no state run on a refuted one. */
+const asideable = (e: UpstreamEntry) => isKind(e.dependent_kind) && !e.dependent_state;
+
+const rowOf = (e: UpstreamEntry) => ({
+  key: e.target_key,
+  memory_id: e.ref,
+  agent: e.agent,
+  user_id: e.user_id,
+  session_id: e.session_id,
+});
 
 /**
  * The Review queue's Upstream changes tab: the memories that rest on a memory that changed,
@@ -37,6 +53,8 @@ export function UpstreamChangesPanel() {
   // A save or a delete elsewhere (the drawer) can settle a row here.
   const memoriesVersion = useStore((s) => s.memoriesVersion);
   const linkReason = useOpReason("memory.link", namespace);
+  const asideReason = useOpReason("memory.set_aside", namespace);
+  const reasonOf = (kind: U.SettleKind) => (kind === "aside" ? asideReason : linkReason);
   const editReason = useOpReason("memory.set", namespace);
   U.useSettleMemory();
   const asked = useUrlParam("upstream");
@@ -97,6 +115,10 @@ export function UpstreamChangesPanel() {
   const left = new Map<string, number>();
   for (const e of all) if (!entries.includes(e)) left.set(e.upstream.key, (left.get(e.upstream.key) ?? 0) + 1);
   const groupsGone = new Set(all.map((e) => e.upstream.key)).size - groups.length;
+  const excerpts = useExcerpts(
+    org,
+    groups.map((g) => g.head.upstream),
+  );
   const capped = list?.capped === true;
   const restingOn = (g: U.Group) =>
     Math.max(g.head.upstream_dependents_flagged - (left.get(g.key) ?? 0), g.entries.length);
@@ -133,12 +155,14 @@ export function UpstreamChangesPanel() {
   };
 
   /** Settle `rows`, which rest on one upstream change, by `kind`. One row with no other
-   *  writers' rows settles at once; a removal and anything wider asks first. */
+   *  writers' rows settles at once; a removal, a set-aside and anything wider ask first. */
   const settle = async (kind: U.SettleKind, rows: UpstreamEntry[], at: FocusAt) => {
-    if (running || linkReason) return;
+    if (running || reasonOf(kind)) return;
     const c = rows[0].upstream;
     const reach = U.reachOf(rows);
-    if (kind === "remove" || rows.length > 1 || reach.others > 0) {
+    if (kind === "aside") {
+      if (!(await confirmAction(asideConfirm(rows[0].target_key, rows.length)))) return;
+    } else if (kind === "remove" || rows.length > 1 || reach.others > 0) {
       const ok = await confirmAction({ ...U.confirmOf(kind, c, rows.length, reach), danger: kind === "remove" });
       if (!ok) return;
     }
@@ -146,25 +170,35 @@ export function UpstreamChangesPanel() {
     setRefusals([]);
     setNotices([]);
     const done = new Set<string>();
-    announce(U.progressLine(0, rows.length));
+    announce(U.progressLine(kind, 0, rows.length));
     const outcomes = await U.runSettles(
-      rows.map((e) => U.callFor(kind, e.upstream, e.target_key, namespace)),
-      (call) => linkEdge(org, call),
+      rows.map(
+        (e): U.SettleCall =>
+          kind === "aside"
+            ? U.asideCall(e.upstream, rowOf(e), namespace)
+            : U.callFor(kind, e.upstream, e.target_key, namespace),
+      ),
+      (call): Promise<LinkResult | SetAsideResult> =>
+        "row" in call ? setAside({ org, namespace }, call.row, "premise", call.to_key) : linkEdge(org, call),
       (o) => {
         if (!("result" in o)) return;
         // A server a release behind names no rows: the call's own rows are settled.
         const named = o.result.notes_settled?.flatMap((n) => n.rows.map((r) => r.memory_id));
         for (const e of rows) if (named ? named.includes(e.ref) : e.target_key === o.call.from_key) done.add(e.ref);
-        announce(U.progressLine(done.size, rows.length));
+        announce(U.progressLine(kind, done.size, rows.length));
       },
     );
     const refused = outcomes.flatMap((o) =>
-      "error" in o ? [{ key: o.call.from_key, reason: U.refusalLine(o.error, c.key) }] : [],
+      "error" in o
+        ? // A set-aside's 404 is the row, not the link: GONE_LINK would misword it.
+          [{ key: o.call.from_key, reason: kind === "aside" ? errorLine(o.error) : U.refusalLine(o.error, c.key) }]
+        : [],
     );
     setRefusals(refused);
     setNotices(
       outcomes.flatMap((o) => {
-        if (!("result" in o)) return [];
+        // Only an edge settle answers more than the settle.
+        if (!("result" in o) || !("linked" in o.result)) return [];
         const line = U.behindLine(o.result, c.key) ?? U.repointLine(o.result, c.key);
         if (!line) return [];
         const change = rows.find((e) => e.target_key === o.call.from_key)?.upstream ?? c;
@@ -185,9 +219,9 @@ export function UpstreamChangesPanel() {
   if (list.failed)
     return <ListState kind="error" things={U.THINGS} error={U.NOT_READ} onRetry={() => setReads((n) => n + 1)} />;
 
-  /** One settle button, gated on memory.link. */
+  /** One settle button, gated on its op. */
   const act = (label: string, name: string, kind: U.SettleKind, rows: UpstreamEntry[], at: FocusAt, title?: string) => (
-    <Unavailable reason={linkReason} tip={title}>
+    <Unavailable reason={reasonOf(kind)} tip={title}>
       <Button
         type="secondary"
         htmlType="button"
@@ -219,6 +253,8 @@ export function UpstreamChangesPanel() {
       )}
       {(c.change === "retired" || c.change === "expired") &&
         act(label(U.noLongerRestsOn(c.key)), names("remove"), "remove", rows, at, c.key)}
+      {/* The note is the upstream's key, which the row's set-aside label quotes. */}
+      {rows.every(asideable) && act(label(U.SET_ASIDE_TOO), names("aside"), "aside", rows, at)}
     </>
   );
 
@@ -286,6 +322,7 @@ export function UpstreamChangesPanel() {
           <section
             key={g.key}
             aria-labelledby={`upstream-${index}`}
+            aria-busy={excerptPending(c, excerpts) || undefined}
             className="space-y-3 rounded-md border border-border p-3"
           >
             <h2
@@ -307,6 +344,7 @@ export function UpstreamChangesPanel() {
               )}
               {g.head.upstream_changed_rows > 1 && U.rowsChanged(g.head.upstream_changed_rows)}
             </h2>
+            {excerpts.has(c.memory_id) && <NoteLine change={c} excerpt={excerpts.get(c.memory_id) ?? null} />}
             {one === null && g.entries.length < Math.min(n, 100) && (
               <Link component="button" type="button" size="sm" onClick={() => showOne(g.key)}>
                 {U.showOnly(Math.min(n, 100), n, capped)}
@@ -381,6 +419,7 @@ function rowName(kind: U.SettleKind, e: UpstreamEntry): string {
   if (kind === "repoint") return U.rowNames.restOnInstead(e.target_key, c.successor?.key ?? c.key);
   if (kind === "keep") return U.rowNames.keepResting(e.target_key, c.key);
   if (kind === "remove") return U.rowNames.noLongerRestsOn(e.target_key, c.key);
+  if (kind === "aside") return U.rowNames.setAsideToo(e.target_key, c.key);
   return U.rowNames.stillHolds(e.target_key, c.key);
 }
 
@@ -389,6 +428,7 @@ function stepActionLabel(kind: U.SettleKind, c: UpstreamChange): string {
   if (kind === "repoint") return U.restOnInstead(c.successor?.key ?? c.key);
   if (kind === "keep") return U.keepResting(c.key);
   if (kind === "remove") return U.noLongerRestsOn(c.key);
+  if (kind === "aside") return U.SET_ASIDE_TOO;
   return U.STILL_HOLDS;
 }
 

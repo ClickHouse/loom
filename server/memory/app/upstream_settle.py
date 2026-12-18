@@ -9,14 +9,17 @@ upstream keys' rows say whether an edge points at a key with no live row
 (`upstream_not_live`, with the live row that replaced it) or with no history at all
 (`upstream_unknown`).
 
-A re-affirm writes the stored edge again with a new write time and nothing else changed,
-so the edge keeps naming who declared the dependency and when (`declared_at`). A plain
-re-link of a live edge writes the caller's fields and keeps the stored `declared_at`, so
-its new write time settles as a re-affirm's does. A re-point (`successor_key`) first
-writes the edge to the replacement the caller named, then removes the edge to the old key
-only when no live row remains there and the dependent rests on every replacement; else it
-re-affirms the old edge. The plan lists the edge rows in that order, and the handler
-writes them.
+Each author holds its own row of an edge (`operator_edges`); the plan reads every
+author's row and takes an edge's rows as one edge, its newest live row
+(`operator_edges.collapse`). A re-affirm writes that row again with a new write time and
+nothing else changed, so the edge keeps naming who declared the dependency and when
+(`declared_at`). A plain re-link of a live edge writes the caller's fields and keeps the
+stored `declared_at`, so its new write time settles as a re-affirm's does. A removal
+retracts the caller's row alone, and settles nothing while another author's row keeps the
+edge live. A re-point (`successor_key`) first writes the edge to the replacement the
+caller named, then removes the edge to the old key, every author's row of it, only when no
+live row remains there and the dependent rests on every replacement; else it re-affirms
+the old edge. The plan lists the edge rows in that order, and the handler writes them.
 """
 
 from __future__ import annotations
@@ -261,7 +264,7 @@ async def plan_link(row: dict[str, Any], *, reaffirm: bool, successor_key: str |
         operator_edges.watched_edge_rows(org, namespace, from_key),
         upstream.read_keys(org, namespace, keys, scope=scope),
     )
-    stored = _by_edge(stored_rows)
+    stored, authors = _by_edge(stored_rows), _author_rows(stored_rows)
     current = stored.get((to_key, relation))
     if current is not None and current["tombstoned_at"] is not None:
         current = None
@@ -271,12 +274,25 @@ async def plan_link(row: dict[str, Any], *, reaffirm: bool, successor_key: str |
         raise _no_note([])
     if not reaffirm and current is not None:
         row["declared_at"] = current["declared_at"]
+    # A removal while another author's row keeps the edge live leaves its notes open.
+    kept = row["tombstoned_at"] is not None and any(
+        r["author"] != row["author"] and r["tombstoned_at"] is None
+        for r in authors.get((to_key, relation), ())
+    )
     notes = await _open_notes(
-        org, namespace, from_key, [current] if current else [], read, scope=scope, op="memory.link"
+        org,
+        namespace,
+        from_key,
+        [current] if current and not kept else [],
+        read,
+        scope=scope,
+        op="memory.link",
     )
     now = datetime.now(UTC)
     to_rows = key_rows(read, to_key, now)
-    plan = await _writes(row, current if reaffirm else None, stored, successor_key, to_rows, now)
+    plan = await _writes(
+        row, current if reaffirm else None, stored, authors, successor_key, to_rows, now
+    )
     plan.notes_settled = settled_notes(n for rn in notes.values() for n in rn.notes)
     if plan.writes[-1]["tombstoned_at"] is None:
         await _upstream_state(plan, org, namespace, to_key, to_rows, scope, now)
@@ -287,6 +303,7 @@ async def _writes(
     row: dict[str, Any],
     stored_edge: dict[str, Any] | None,
     stored: Mapping[EdgeKey, dict[str, Any]],
+    authors: Mapping[EdgeKey, Sequence[dict[str, Any]]],
     successor_key: str | None,
     to_rows: KeyRows,
     now: datetime,
@@ -299,11 +316,21 @@ async def _writes(
         return LinkPlan(
             [_copied(stored_edge, row, row["to_key"])], confidence=_confidence(stored_edge)
         )
-    return await _repoint(row, stored_edge, stored, successor_key, to_rows, now)
+    return await _repoint(row, stored_edge, stored, authors, successor_key, to_rows, now)
 
 
-def _by_edge(rows: Iterable[dict[str, Any]]) -> dict[EdgeKey, dict[str, Any]]:
-    return {(str(r["to_key"]), str(r["relation"])): r for r in rows}
+def _by_edge(rows: Sequence[dict[str, Any]]) -> dict[EdgeKey, dict[str, Any]]:
+    """Each edge out of the dependent key by `(to_key, relation)`, its author rows taken as
+    one (`operator_edges.collapse`)."""
+    return {(str(r["to_key"]), str(r["relation"])): r for r in operator_edges.collapse(rows)}
+
+
+def _author_rows(rows: Iterable[dict[str, Any]]) -> dict[EdgeKey, list[dict[str, Any]]]:
+    """Every author's row of each edge out of the dependent key, by `(to_key, relation)`."""
+    out: dict[EdgeKey, list[dict[str, Any]]] = {}
+    for r in rows:
+        out.setdefault((str(r["to_key"]), str(r["relation"])), []).append(r)
+    return out
 
 
 def _live_relations(stored: Mapping[EdgeKey, dict[str, Any]], to_key: str) -> list[str]:
@@ -342,13 +369,15 @@ async def _repoint(
     row: dict[str, Any],
     current: dict[str, Any],
     stored: Mapping[EdgeKey, dict[str, Any]],
+    authors: Mapping[EdgeKey, Sequence[dict[str, Any]]],
     successor_key: str,
     to_rows: KeyRows,
     now: datetime,
 ) -> LinkPlan:
     """The edge moved to the successor the caller named: written there first, unless the
-    dependent rests on it already; then the old edge removed when no live row remains at
-    the old key and every replacement is rested on, else re-affirmed."""
+    dependent rests on it already; then the old edge removed, every author's live row of
+    it, when no live row remains at the old key and every replacement is rested on, else
+    re-affirmed."""
     to_key, relation = row["to_key"], row["relation"]
     successors = await live_successors(
         row["org"], row["namespace"], to_rows.replaced, scope=request_scope(), now=now
@@ -361,7 +390,12 @@ async def _repoint(
     others = sorted(keys - resting - {successor_key, to_key})
     plan = LinkPlan(writes, confidence=_confidence(current), repointed_to=successor_key)
     if not to_rows.live and not others:
-        plan.writes.append(_copied(current, row, to_key, tombstone=True))
+        # The dependency moved: the edge leaves the old key whoever declared it.
+        plan.writes += [
+            _copied(r, row, to_key, tombstone=True)
+            for r in authors.get((to_key, relation), ())
+            if r["tombstoned_at"] is None
+        ]
         return plan
     plan.kept_old_edge = KeptOldEdge(
         reason="live_rows_remain" if to_rows.live else "other_successors",
@@ -454,7 +488,7 @@ async def check_edges(
     edge read; with no edge wanted and no watched edge out of the key, nothing more."""
     namespace, key = writer.namespace, writer.memory_key
     stored = await operator_edges.watched_edge_rows(org, namespace, key)
-    live = [r for r in stored if r["tombstoned_at"] is None]
+    live = [r for r in operator_edges.collapse(stored) if r["tombstoned_at"] is None]
     if not wanted and not live:
         return DependsOnCheck()
     to_keys = list(dict.fromkeys(k for k, _ in wanted))

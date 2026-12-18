@@ -64,9 +64,10 @@ does not prove that the server wrote it: a build that does not reserve the key s
 client's value there ([the receipt row](../architecture/read-receipts.md#the-receipt-row)).
 The server also writes `role` (from `run.begin`), `recalled_keys` (from `run.complete`),
 `retain` (on every close: the mode that close applied, which
-[rows written later take](#what-happens-to-the-rows-a-run-wrote))
-and `closed_by` (on a close the server makes itself; every close drops the stored one,
-and one a client sends is dropped),
+[rows written later take](#what-happens-to-the-rows-a-run-wrote)),
+`closed_by` (on a close the server makes itself; every close drops the stored one,
+and one a client sends is dropped) and `closes` (on a close after the client's own: how
+many times the client has closed the run; one a client sends is dropped),
 and on a session's own run `implicit`, `transport` and `subject`, so a client's value
 under one of those names can be replaced.
 
@@ -2136,7 +2137,10 @@ memories to `memories_used` (500 at most a run), its checks, commits, metadata, 
 keys, summary and, when it sends one, its `final_response`; its reflection replaces the
 run's, tagged with the status the run keeps. Its `retain` applies when it names a mode
 other than the one the run's last close applied; with none, that mode stands and is not
-applied again. The answer carries `already_closed: true` with the first close's status.
+applied again. The answer carries `already_closed: true` with the first close's status,
+and the run's `metadata.closes` counts the client's closes, so its replay says "Closed 2
+times" beside the status and, over the final response, that it is the newest of those
+closes' responses while the status is the first close's.
 So a coding plugin's session-end close, which comes after the agent's own `run.complete`,
 records the session's response, checks and off-the-record mark without judging the run
 again, and a close sent twice credits nothing the second time.
@@ -2427,10 +2431,11 @@ ungraded, graded, passed or failed runs (`run.list(grade=...)`). The **Relied on
 wrote once its close names and counts them, and the run's replay reads its writes live. A
 session heading's sums count its closed runs only.
 
-An address that names an agent opens the page on that agent's runs, with the runs that
-have no memory activity shown. The page does not write its agent filter to the address:
-picking an agent, **Every agent** and **Clear filters** remove `agent`, and so does
-switching namespace.
+An address that names an agent opens the page on that agent's runs, with the runs that have
+no memory activity shown. Picking a status shows them as well, a failed or cancelled run
+included, and **Clear filters** shows every run. The page does not write its agent filter to
+the address: picking an agent, **Every agent** and **Clear filters** remove `agent`, and so
+does switching namespace.
 
 The page reads the run with `run.get` under the reader's own token, whether or not the
 list shows it. A run id the namespace holds no run for and a run the reader may not read

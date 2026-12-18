@@ -470,22 +470,28 @@ async def delete_build_row(org: str, namespace: str) -> None:
 
 # --- The boot copy of the ClickHouse table ---
 
-# A page's rows, each version exactly the millisecond ClickHouse held. A row a stopped walk
-# committed before is not inserted twice.
+# A page's rows, each version exactly the millisecond ClickHouse held, each with its
+# vector class. A row a stopped walk committed before is not inserted twice.
 COPY_ROWS = (
-    _INSERT + "SELECT org, namespace, slot, value, detail::jsonb, actor, "
-    "'epoch'::timestamptz + written_ms * interval '1 millisecond' "
+    "INSERT INTO loom.chunk_vector_state AS t "
+    "(org, namespace, slot, value, detail, actor, written_at, vector_class) "
+    "SELECT org, namespace, slot, value, detail::jsonb, actor, "
+    "'epoch'::timestamptz + written_ms * interval '1 millisecond', vector_class "
     "FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], "
-    "$7::bigint[]) AS r(org, namespace, slot, value, detail, actor, written_ms) "
+    "$7::bigint[], $8::text[]) "
+    "AS r(org, namespace, slot, value, detail, actor, written_ms, vector_class) "
     "ON CONFLICT (org, namespace, slot) DO NOTHING"
 )
+# The class of a row that names none: every row a build without the column wrote.
+_DEFAULT_CLASS = "documents"
 
 
-def copied_row(row: dict[str, Any]) -> tuple[str, str, str, str, str, str, int] | None:
+def copied_row(row: dict[str, Any]) -> tuple[str, str, str, str, str, str, int, str] | None:
     """A ClickHouse row as the copy writes it, or None for one whose org, namespace or
     slot Postgres cannot store. A detail is kept exactly (`encoded`); one that is not a
     JSON object, or has a key Postgres cannot store, becomes `{}`, which reads as a bad
-    detail does. A value or an actor Postgres cannot store becomes ''."""
+    detail does. A value or an actor Postgres cannot store becomes '', and a vector class
+    that is empty or cannot be stored the documents class."""
     org, namespace, slot = str(row["org"]), str(row["namespace"]), str(row["slot"])
     if pg.unstorable(org) or pg.unstorable(namespace) or pg.unstorable(slot):
         return None
@@ -494,6 +500,7 @@ def copied_row(row: dict[str, Any]) -> tuple[str, str, str, str, str, str, int] 
     except ValueError:
         detail = "{}"
     value = str(row["value"])
+    cls = str(row["vector_class"] or "")
     return (
         org,
         namespace,
@@ -502,6 +509,7 @@ def copied_row(row: dict[str, Any]) -> tuple[str, str, str, str, str, str, int] 
         detail,
         _actor(str(row["actor"])),
         int(row["written_ms"]),
+        _DEFAULT_CLASS if not cls or pg.unstorable(cls) else cls,
     )
 
 

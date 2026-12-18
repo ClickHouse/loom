@@ -19,8 +19,10 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 
 from server.auth import authz
 from server.auth.authz import unwielded_note
+from server.clients._http import new_client
 from server.core import pg
 from server.core.ch import set_query_tag
+from server.core.error_summary import error_summary
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
@@ -39,6 +41,7 @@ from server.insights.app.admin_models import (
     BudgetSetOutput,
     BudgetViolationsInput,
     BudgetViolationsOutput,
+    ClickHouseFloor,
     ConsumerRow,
     ConsumersInput,
     ConsumersOutput,
@@ -270,11 +273,11 @@ async def admin_workers_status(
 
     A pass runs for every org, so the text it wrote can name any of them: `last_error`,
     `namespace` and the strings of `last_outcome` and `detail` are served where every org
-    of the namespace directory admits the subject the token acts for, and with auth off.
-    Any other caller, and every token caller while the orgs or one org's decision cannot
-    be read, gets each row without `last_error` and `namespace`, with `last_outcome` and
-    `detail` cut to their numbers and flags; `last_error_kind`, the state and the counts
-    are served to every caller.
+    of the namespace directory, and on a cell every org the cell holds, admits the subject
+    the token acts for, and with auth off. Any other caller, and every token caller while
+    the orgs or one org's decision cannot be read, gets each row without `last_error` and
+    `namespace`, with `last_outcome` and `detail` cut to their numbers and flags;
+    `last_error_kind`, the state and the counts are served to every caller.
     """
     from server.core.datetimes import utc_now
     from server.workers import status_store
@@ -737,9 +740,9 @@ async def admin_ratelimit_set(
 
     A namespace override names no org: it applies to the namespace of that name in every
     org. It is installed or removed with auth off, or by a caller every org of the
-    namespace directory admits; any other caller answers 403 `AUTH_INSUFFICIENT`, the
-    same for every name, and the orgs or a decision that cannot be read answer 503. An
-    org override is decided in the org its body names.
+    namespace directory, and on a cell every org the cell holds, admits; any other caller
+    answers 403 `AUTH_INSUFFICIENT`, the same for every name, and the orgs or a decision
+    that cannot be read answer 503. An org override is decided in the org its body names.
     """
     from server.core import runtime_overrides as ro
     from server.core.ratelimit import Limit, get_limiter
@@ -915,11 +918,27 @@ async def admin_tenant_inflight_set(
 async def admin_settings_list(input: SettingsListInput) -> SettingsListOutput:
     """Every setting with its value in force in this process, its default, where
     the value came from (override, dashboard, env, env_file, settings_file,
-    inferred, default) and whether it is live."""
+    inferred, default) and whether it is live; and the oldest ClickHouse replica's
+    version against Loom's floor."""
     from server.core import settings_overrides
+    from server.core.ch import get_client
+    from server.core.schema import preflight
 
     rows = settings_overrides.rows(prefix=input.prefix, changed=input.changed)
-    return SettingsListOutput(settings=[SettingRow(**r) for r in rows])
+    set_query_tag("admin.settings_list")
+    version: str | None = None
+    try:
+        # Bounded as the readiness floor check bounds it: a hung replica leaves it unread.
+        async with asyncio.timeout(settings.readiness_check_timeout_s):
+            version = await preflight.oldest_replica_version(get_client())
+    except Exception as e:  # noqa: BLE001 — the settings list must answer when the version is unread
+        log.info("settings list: ClickHouse version unread: %s", error_summary(e))
+    clickhouse = ClickHouseFloor(
+        version=version,
+        floor=preflight.floor_of(version or ""),
+        admitted=None if version is None else preflight.admitted(version),
+    )
+    return SettingsListOutput(settings=[SettingRow(**r) for r in rows], clickhouse=clickhouse)
 
 
 @admin_router.post("/v1/admin/settings.set")
@@ -1085,7 +1104,7 @@ async def admin_prompts_evaluate(input: PromptsEvaluateInput) -> PromptsEvaluate
     )
     tag = f"prompt:{name}:{version}"
     try:
-        async with httpx.AsyncClient(timeout=settings.langfuse_timeout_s) as c:
+        async with new_client(timeout=settings.langfuse_timeout_s) as c:
             trace_ids = await backend.find_trace_ids(c, tags=[tag], first=_EVAL_TRACES)
             scores = await _rubric_scores(c, backend, trace_ids, rubric)
     except (ErasureBackendError, httpx.HTTPError, ValueError) as e:
@@ -1404,26 +1423,29 @@ async def admitted_orgs(info: AuthInfo | None, orgs: Iterable[str]) -> list[str]
 
 
 async def every_org_admits(info: AuthInfo | None) -> bool:
-    """Whether every org of the namespace directory admits the subject the token acts for
-    (`admitted_orgs`, whose verdict of each org this is); True with auth off, where there
-    is no subject to check. What holds for every org, the text of a worker's pass, a
-    namespace's rate limit, a subject's revocation and a bot whose tokens carry
+    """Whether every org admits the subject the token acts for (`admitted_orgs`, whose
+    verdict of each org this is): the orgs of the namespace directory and, on a cell, the
+    orgs it holds (`tenancy.held_orgs`), each asked once. A cell holds an org before its
+    first namespace and after its deletion, so such an org is asked too. True with auth
+    off, where there is no subject to check, and with no org to ask: the gate has decided
+    in the token's own org, and there is no other to refuse the caller. What holds for
+    every org, the text of a worker's pass, a namespace's rate limit, a subject's
+    revocation, the cutoff of the owners an adopt links and a bot whose tokens carry
     `platform_admin`, is served, set, written or registered only where this passes. The
     orgs are asked `_ORG_CHECKS_AT_ONCE` at a time, and none after one that refuses. The
-    first check that cannot be read raises its 503, and so does a directory that cannot
-    be read."""
+    first check that cannot be read raises its 503, and so do orgs that cannot be read."""
+    from server.auth import tenancy
+
     if info is None:
         return True
     try:
-        orgs = sorted(set(await admin_repo.directory_orgs()))
+        orgs = sorted({*await admin_repo.directory_orgs(), *await tenancy.held_orgs()})
     except LoomServerError:
         raise
     except Exception as e:  # whatever failed: answered as a decision that cannot be read
         # The answer carries no cause, so the log names its class.
-        log.warning("admin: the namespace directory's orgs were not read (%s)", type(e).__name__)
-        raise BackendUnavailableError(
-            "the orgs of the namespace directory cannot be read yet"
-        ) from e
+        log.warning("admin: the orgs to ask were not read (%s)", type(e).__name__)
+        raise BackendUnavailableError("the orgs to ask cannot be read yet") from e
     for start in range(0, len(orgs), _ORG_CHECKS_AT_ONCE):
         batch = orgs[start : start + _ORG_CHECKS_AT_ONCE]
         if len(await admitted_orgs(info, batch)) != len(batch):

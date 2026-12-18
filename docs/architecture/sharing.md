@@ -268,11 +268,14 @@ dashboard. A request that reads the mail limits answers once its emails are sent
 
 A namespace with no live admin grant (registered by a first write, which writes no grant,
 or left by an erased account's revoked grants) has no admin to decide a request. Its
-requests wait on the org's admins, the principals who can already adopt it
-(`/v1/admin/namespace.adopt`). `grants.pending_for_me` reads them in the same statement as
-the requests in the namespaces the caller administers, one pass over the org's grants that
-counts each namespace's live admins, when the caller holds `org_admin` (a platform admin
-too) on a token with no per-namespace roles. The statement leaves out the namespaces the
+requests wait on whoever the gate admits as its admin: the org's admins, the principals
+who can already adopt it (`/v1/admin/namespace.adopt`), and a flat `admin` token whose
+claim covers it, which `grants.approve` admits there as it does on every namespace of
+that claim. `grants.pending_for_me` reads them in the same statement as the requests in
+the namespaces the caller administers, one pass over the org's grants that counts each
+namespace's live admins, when the caller holds `admin` or above (an org admin, a platform
+admin) on a token with no per-namespace roles. The list names every request on such a
+namespace that its reader can decide, so the one who can approve it is told it exists. The statement leaves out the namespaces the
 directory restricts, those whose directory row is inactive or missing and, for a claim
 that names namespaces, those it does not name, except where a platform admin's own
 authority reaches past the claim (a `write_namespaces` claim still holds it); the
@@ -434,8 +437,10 @@ and on its next use. On the 48,000-collection tenant (5,000 users, 200 groups of
 | a group  | the org's groups                               | 200       | 2 ms  |
 | the tree | the org's tree                                 | 48,000    | 8 ms  |
 
-A grant map read scans the org's grants: `loom.namespace_grants` is ordered by namespace,
-not by subject, and a skip index on the subject prunes nothing at this granule size.
+Under ClickHouse-only a grant map read scans the org's grants: `loom.namespace_grants` is
+ordered by namespace, not by subject, and a skip index on the subject prunes nothing at
+this granule size. Under the Postgres authority it reads the subject's rows alone, on the
+head's `(lower(subject), org)` index.
 
 ## Erasure
 
@@ -462,7 +467,8 @@ personal collection: it goes only with its user's erasure). An accept or an invi
 already past its maker check as that step runs can still write their id, as a grant's
 issuer or an invitation's maker, as a `grants.create` in flight can; such a link admits
 nobody, since the step revokes the user's grants first. The request ledger keeps the
-user's calls for cost with their `user:<id>` subject scrubbed, and the user's newest-call
+user's calls for cost with their `user:<id>` subject scrubbed. A call answered to the user
+has its `user:<id>` audience scrubbed and keeps its caller's identity. The user's newest-call
 row is deleted. Deleting a SCIM group revokes the grants that named it, so a group made
 later under the same id starts with none. Collections that hold other writers' documents
 stay: Loom deletes only what its writer asked to delete. `collection.delete` purges what

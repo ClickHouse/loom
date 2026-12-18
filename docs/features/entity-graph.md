@@ -26,7 +26,7 @@ Entity communities are off by default (`LOOM_ENTITY_COMMUNITIES_ENABLED`).
 | `loom.entity_communities`                                                | Community id per entity, per level.                                                                                                     |
 | `loom.entity_vectors`, `loom.entity_summaries`                           | Embeddings read by the entity legs of search.                                                                                           |
 | `loom.derived_facts`                                                     | Numeric facts with unit and date, for computed answers in search.                                                                       |
-| `memory.link` edges                                                      | Edges an agent or person asserts (`supports`, `refutes`, `depends_on`, `caused`, …); read by graph-mode search.                         |
+| `memory.link` edges                                                      | Edges an agent or person asserts (`supports`, `refutes`, `depends_on`, `caused`, …), one row per author; read by graph-mode search.     |
 
 Edges and triples carry `valid_from` / `valid_to` (from the source memory's `valid_at` / `valid_to`) and an
 `invalid_at` stamp that retires them. A read with `as_of` sums only observations valid at that instant.
@@ -117,6 +117,16 @@ A point write (`memory.set`, `memory.update`, `memory.update_by_id`) writes the 
 `relations`, at most 8, over HTTP and in the SDKs' typed operations (not in the MCP listing); it extracts none.
 Automatic extraction runs on the bulk path: `memory.set_from_messages`, or a bulk writer that supplies relations.
 With the stock fake providers, only the entities you pass form edges.
+
+**Asserted links.** `memory.link` writes an edge an agent or a person asserts, under its author, the calling
+token's subject. A key never links to itself: equal ends, and a re-point whose `successor_key` is the edge's
+`from_key`, answer 422 `SELF_LINK` with nothing written, and the refusal is counted in `loom.links.refused`. Each
+author holds its own row of an edge, so a second author's link of the same two keys and relation stands beside the
+first, and every read takes the rows as one edge, live while any author's row is. `tombstone: true` retracts the
+caller's row alone: its answer's `other_authors` counts the authors whose rows still hold the edge, and while that
+is above 0 the edge is still served. A re-point moves the dependency and removes every author's row of the old
+edge, and a changed `experiment.record` outcome removes every author's row of the outcome it replaces. A self link
+stored before the refusal can still be retracted with a tombstone.
 
 ### Entities on a revision
 
@@ -243,7 +253,8 @@ longer states the triple, is not listed.
 
 **Facts with no row.** A triple stored only as facet edges and a link an agent or a person asserted (`memory.link`)
 have no row link. A facet triple is served on its interval, its sources are the keys that name it, and `stale` marks
-it when none of those memories is live. A `memory.link` edge is followed as its writer left it.
+it when none of those memories is live. A `memory.link` edge is followed as its writers left it, once while any
+author's row of it is live.
 
 **Under the Postgres memory authority** the test reads ClickHouse's copy of the row, so a change to a row, a delete
 among them, shows in a graph read once it is published: `loom.pg.projection_lag_ms` is that lag

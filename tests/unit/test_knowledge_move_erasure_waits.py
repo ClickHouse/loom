@@ -34,7 +34,13 @@ pytestmark = [
 ERASURE = "00000000-0000-0000-0000-0000000000e1"
 ANA = "ana@acme.com"
 _ERASING = move._erasing  # the handler's own read: the `store` fixture stands one in
-_TABLES = ("documents", "legal_holds", "erasure_hold_waits", "erasure_requests")
+_TABLES = (
+    "documents",
+    "legal_holds",
+    "knowledge_mirrors",  # a hold read takes a mirror's holds from its namespace
+    "erasure_hold_waits",
+    "erasure_requests",
+)
 
 
 class _World:

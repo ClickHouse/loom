@@ -14,6 +14,8 @@ from typing import Any, Literal, get_args
 from pydantic import BaseModel
 from pydantic.config import JsonDict
 
+from server.core.admission import Criticality
+from server.operations.wildcard_namespace import ADMITTED
 from server.settings.catalog import OP_BUDGETS_P99_MS, OP_SHAPE_BUDGETS_P99_MS
 
 
@@ -97,6 +99,7 @@ class Operation:
             Declared per op; the reach census (scripts/codegen/op_reach_census.py,
             tests/unit/test_op_reach_census.py) fails an op that has no
             reach path and is not experimental.
+        contract: the op's contract number, 0 until its schema is pinned.
     """
 
     name: str
@@ -146,9 +149,11 @@ class Operation:
     destructive: bool = False
     session_content: bool = False
     maturity: Maturity = "stable"
-    # The MCP tool name when it is not derived from `name`: an op MCP serves
-    # through a hand-written synthetic descriptor under a name clients already
-    # hold (`search.query` is the `loom_search` tool).
+    # The op reference and `loom call <op> --help` print it beside the maturity.
+    contract: int = 0
+    # The MCP tool name when it is not derived from `name`: a name clients already
+    # hold (`search.query` is the `loom_search` tool), or a rename, whose former name
+    # `RENAMED_TOOLS` in `server/transport/mcp_op.py` still answers.
     mcp_tool: str = ""
     # What an `audit=True` row records, from the input and the response; None records
     # the input as `audit.input_subject` shapes it (naming fields as sent, other text
@@ -168,6 +173,10 @@ class Operation:
     # run), and MCP's refusal of an op it keeps off names it too. "": the refusal says only
     # what the gate says.
     refused_instead: str = ""
+    # A function of (detail, status) applied to every coded error detail this op answers,
+    # on both transports, before `category` and `retryable` are filled in. None: the
+    # detail as raised.
+    error_detail: Callable[[dict[str, Any], int], dict[str, Any]] | None = None
     # The op's arguments and answer stay out of every diagnostic, even when the caller
     # opts into capture; its ledger row keeps only a closed outcome status
     # (`server.core.operation_privacy.PRIVATE_STATUSES`). Its answer is fenced per
@@ -184,6 +193,13 @@ class Operation:
     # handler can take where that outlasts the default: `PUBLISHER_WAIT_TIMEOUT_S` for an
     # op that waits out publishers.
     client_timeout_s: int = 0
+    # How this op's requests are shed when the process is near its request limit
+    # (server/core/admission.py): batch past admission_share_batch of the pool,
+    # background past admission_share_background, interactive only when it is full.
+    # Bulk writes, imports and re-embeds are batch; the source worker protocol and the
+    # work an agent hands off after a session are background; every other op is
+    # interactive.
+    criticality: Criticality = "interactive"
 
     @property
     def read_only(self) -> bool:
@@ -197,6 +213,21 @@ class Operation:
             and not self.audit
             and not self.writes
         )
+
+    @property
+    def writes_in_namespace(self) -> bool:
+        """Whether the op is write-shaped: the writer role or above, below an org admin's,
+        whose ops set org-wide controls whatever namespace they name. First-write
+        registration (`namespace_autoregister.should_autoregister`) and the refusal of the
+        namespace `*` read it."""
+        return Role.WRITER <= self.required_role < Role.ORG_ADMIN
+
+    @property
+    def refuses_wildcard_namespace(self) -> bool:
+        """Whether a call of the op whose namespace is `*` is refused: every write-shaped
+        op that `server.operations.wildcard_namespace.ADMITTED` does not admit, so a new
+        one is refused on `*` by default."""
+        return self.writes_in_namespace and self.name not in ADMITTED
 
     @property
     def reach(self) -> frozenset[str]:

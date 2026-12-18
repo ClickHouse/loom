@@ -83,15 +83,17 @@ class _TTLCache:
     `MetricsTimeoutError` and a dropped export cycle (all instruments, not just
     the gauges) on every cache expiry.
     `get()` returns the last value immediately (None before the first refresh
-    lands, and while a census producer's process does not hold the lease,
-    `_census_only`; observers must render it as "no observation", not 0) and
+    lands, and while the producer's `reads_here` says this process does not export it:
+    a census off the lease, `_census_only`, or a worker's reading gone stale; observers
+    must render it as "no observation", not 0) and
     kicks off at most one refresh once the TTL has lapsed.
     """
 
     def __init__(self, ttl_s: float, producer: Callable[[], Any]) -> None:
         self._ttl = ttl_s
         self._producer = producer
-        # A census producer's lease check (`otel_probes._census_only`).
+        # Whether this process exports the producer's value: a census's lease check
+        # (`otel_probes._census_only`), or the freshness of a reading a worker holds.
         self._reads_here: Callable[[], bool] | None = getattr(producer, "reads_here", None)
         self._value: Any = None
         self._fetched_at = 0.0
@@ -117,9 +119,9 @@ class _TTLCache:
     def get(self) -> Any:
         start = False
         with self._lock:
-            # A census another process takes is not this one's to export,
-            # whatever it read while it held the lease. In memory, no ClickHouse.
-            # Back on the lease, the first read is never fetched and refreshes at once.
+            # A value this process does not export (a census another process takes, a
+            # stale reading) is dropped, whatever it read before. In memory, no ClickHouse.
+            # Once it exports again, the first read is never fetched and refreshes at once.
             if self._reads_here is not None and not self._reads_here():
                 self._value, self._fetched_at = None, 0.0
                 return None
@@ -147,14 +149,6 @@ CodeSeries = dict[str, list[tuple[float, dict[str, str]]]]
 # (`loom.table`, a closed list in otel_probes.STORAGE_TABLES) or per refreshable view
 # (`loom.view`). Each row names the threshold an operator DROP step waits on.
 _STORAGE_GAUGES: tuple[tuple[str, str, str, str], ...] = (
-    (
-        "loom.knowledge.slack_follow_lag_seconds",
-        "slack_follow_lag_s",
-        "Seconds since the oldest follow-the-store time of the active Slack sources, by "
-        "check (walk: slack_changes_reflected_at; recent_replies: "
-        "slack_reply_edits_reflected_at); nothing while source sync is off",
-        "s",
-    ),
     (
         "loom.ch.table.rows_per_mark",
         "storage_rows_per_mark",
@@ -252,6 +246,22 @@ def _register_storage_gauges(meter: Any, probe: Callable[[], CodeSeries] | None)
             description=description,
             unit=unit,
         )
+
+
+def _register_slack_follow_gauge(meter: Any, probe: Callable[[], CodeSeries] | None) -> None:
+    """The Slack sources' follow lag. No probe, no gauge. Cached five minutes."""
+    if probe is None:
+        return
+    meter.create_observable_gauge(
+        name="loom.knowledge.slack_follow_lag_seconds",
+        callbacks=[_cached_series(_TTLCache(300.0, probe), "slack_follow_lag_s")],
+        description="Seconds since the oldest follow-the-store time of the active Slack "
+        "sources, by check (walk: slack_changes_reflected_at; recent_replies: "
+        "slack_reply_edits_reflected_at); nothing while source sync is off, nor under the "
+        "Postgres authority outside the process that runs the source sync worker or "
+        "without its fresh reading",
+        unit="s",
+    )
 
 
 def _register_agent_trust_gauges(meter: Any, probe: Callable[[], CodeSeries] | None) -> None:
@@ -481,8 +491,9 @@ def _register_process_gauges(meter: Any) -> None:
             unit="1",
         )
 
-    # The process admission pools (server/core/admission.py): what each holds, and the
-    # requests each refused (cumulative, by reason; too_large is a 413).
+    # The process admission pools (server/core/admission.py): what each holds, the
+    # requests each refused (cumulative, by reason; too_large is a 413), and the request
+    # pool's refusals by the op's class (cumulative, by criticality).
     def _admission_cb(key: str, label: str) -> Callable[[Any], Any]:
         def _cb(_options: Any) -> Any:
             from opentelemetry.metrics import Observation
@@ -504,9 +515,18 @@ def _register_process_gauges(meter: Any) -> None:
         name="loom.admission.refused_total",
         callbacks=[_admission_cb("refused_total", "reason")],
         description="Requests this process refused with 429 SERVER_BUSY, by the pool that "
-        "was full or tenant_reserve when the pool's tenant reserve refused the org, or with "
-        "413 for a body larger than its pool less the tenant reserve (too_large); "
+        "refused them (requests includes batch and background requests refused at their "
+        "share of the pool) or tenant_reserve when the pool's tenant reserve refused the org, "
+        "or with 413 for a body larger than its pool less the tenant reserve (too_large); "
         "cumulative",
+        unit="1",
+    )
+    meter.create_observable_gauge(
+        name="loom.admission.shed_total",
+        callbacks=[_admission_cb("shed_total", "criticality")],
+        description="Requests this process's request pool refused with 429 SERVER_BUSY, by "
+        "their op's class: batch and background past their share of the pool, interactive "
+        "when it was full; cumulative",
         unit="1",
     )
 
@@ -1416,6 +1436,7 @@ def register_state_gauges(
     storage_probe: Callable[[], CodeSeries] | None = None,
     agent_trusts_probe: Callable[[], CodeSeries] | None = None,
     index_cache_probe: Callable[[], CodeSeries] | None = None,
+    slack_follow_probe: Callable[[], CodeSeries] | None = None,
 ) -> None:
     """Register observable gauges for system state.
 
@@ -1441,6 +1462,7 @@ def register_state_gauges(
 
         _register_storage_gauges(meter, storage_probe)
         _register_agent_trust_gauges(meter, agent_trusts_probe)
+        _register_slack_follow_gauge(meter, slack_follow_probe)
         _register_index_cache_gauges(meter, index_cache_probe)
         _register_backlog_gauges(meter, reading)
         _register_process_gauges(meter)

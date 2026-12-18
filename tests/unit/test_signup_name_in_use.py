@@ -535,14 +535,15 @@ def test_a_tracker_source_feeding_the_name_marks_it_in_use() -> None:
 
 @needs_clickhouse
 def test_another_subjects_live_grant_holds_back_the_owners_completion() -> None:
-    """`grants.held_by_another`: the owner's own grant, under any case, and another's
+    """`grants.held_by_others`: the owner's own grant, under any case, and another's
     revoked grant do not count; another's live grant does."""
     from server.identity.store import grants as grants_repo
 
     def _held(*rows: str) -> bool:
         ch = _local_ch(*rows)
         subjects = ["kim", "kim@corp.test"]  # one person's spellings
-        return asyncio.run(grants_repo.held_by_another("dev", "team", subjects, ch=ch))  # type: ignore[arg-type]
+        held = asyncio.run(grants_repo.held_by_others("dev", ["team"], subjects, ch=ch))  # type: ignore[arg-type]
+        return held == {"team"}
 
     assert not _held(_grant("Kim", 1))
     assert not _held(_grant("Kim@Corp.test", 1))

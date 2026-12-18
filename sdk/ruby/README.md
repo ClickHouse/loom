@@ -368,6 +368,25 @@ answer that is not a JSON object one with `INVALID_RESPONSE`; neither is marked 
 since the call may have run. The codes and what to do about each are in the
 [errors reference](https://github.com/ClickHouse/loom/blob/main/docs/reference/errors.md).
 
+A 2xx answer that shows the server did not apply a request field the op checks raises
+`Loom::NotAppliedError` (code `NOT_APPLIED`, category `dependency`). A server a release
+behind answers a call whose field it does not know without that field: it names the field
+in `ignored_args`, or answers without the field only a server that applied it sends.
+`Loom::Generated::APPLIED_FIELDS` names the fields each op checks. `fields` names those the
+answer did not apply, in the op's order. `stored?` is true when a write was stored without
+them, so sending it again writes it again, and the error is retryable only when nothing
+was stored. For an op whose checked fields include `audience`, an answer that does not
+echo the audience the request sent, in the body or in an `X-Loom-Audience` request header,
+is not applied either.
+
+```ruby
+begin
+  client.erasure.list(person_email: "ada@example.com")
+rescue Loom::NotAppliedError => e
+  warn "not applied: #{e.fields.join(", ")}" # this server lists every erasure, not the person's
+end
+```
+
 ## Generated files
 
 `lib/clickhouse/loom/generated/ops.rb` and `errors.rb` are written by

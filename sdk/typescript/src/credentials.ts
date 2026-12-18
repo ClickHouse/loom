@@ -115,9 +115,17 @@ export interface LoginOptions extends CredentialOptions {
 /**
  * What `whoami()` answers: the server's view of the credential, with its server, and the
  * profile that holds the session or, for `LOOM_API_KEY`, `LOOM_CLIENT_ID` and
- * `~/.loom/token`, `credential` in its place.
+ * `~/.loom/token`, `credential` in its place. `effective_subject` is the subject a call
+ * runs as and `impersonated_by` the trusted caller acting for it, or for an end-user token
+ * the service that signed it (`""` when none); a server that predates them sends neither.
  */
-export type WhoAmI = Record<string, unknown> & { server: string; profile?: string; credential?: string };
+export type WhoAmI = Record<string, unknown> & {
+  server: string;
+  profile?: string;
+  credential?: string;
+  effective_subject?: string;
+  impersonated_by?: string;
+};
 
 interface Entry {
   server: string;

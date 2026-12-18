@@ -39,7 +39,7 @@ import {
 import type { StewardTarget } from "../api/stewardship";
 import type { ReportProblemProps } from "../flows/ReportProblemDialog";
 import { ASK_TO_REMOVE } from "../lib/reportWords";
-import { sharedTagVocabulary } from "../lib/sharedReads";
+import { sharedTagVocabulary } from "../lib/tagVocabulary";
 import { readSession, writeSession } from "../lib/afterPaint";
 import {
   applyEverywhere,
@@ -137,7 +137,7 @@ import {
   STILL_TRUE_TITLE,
   stillTrueMessage,
 } from "../lib/outOfDate";
-import { hasWriterClaim } from "../lib/role";
+import { hasWriterClaim } from "../lib/namespaceUpdate";
 import { prCitationUrl } from "../lib/prCitation";
 import { callerActor, useTrunkRepository } from "../lib/trunkRepository";
 import { historyChange, previousVersion } from "../lib/historyChange";
@@ -204,7 +204,8 @@ import {
 import { RestsOnPicker } from "./RestsOnPicker";
 import { SectionEmpty } from "./SectionEmpty";
 import { WhyPanel } from "./WhyPanel";
-import { kindLabel, pursuit, setAsideWords } from "../lib/kinds";
+import { restoreRow } from "../api/kinds";
+import { kindLabel, pursuit, restoreConfirm, setAsideWords } from "../lib/kinds";
 import { EntityChipIdentity } from "./EntityChipIdentity";
 import { DecisionHost } from "./entityDecisions";
 import { BusyButton } from "./ui/BusyButton";
@@ -411,6 +412,10 @@ export function MemoryInspector({
   const [loading, setLoading] = useState(true);
   // A Restore in flight for the memory on screen; reset when the drawer moves on.
   const [restoring, setRestoring] = useState(false);
+  // A set-aside or its restore takes away the button that held focus: the row's Status
+  // value, and whether it takes focus once the row is read again.
+  const statusValue = useRef<HTMLElement>(null);
+  const focusStatus = useRef(false);
   const [editing, setEditing] = useState(false);
   // The upstream whose group on the Upstream changes tab opened the editor, or null.
   const [editFrom, setEditFrom] = useState<string | null>(null);
@@ -526,7 +531,7 @@ export function MemoryInspector({
         exact: verifyWriter,
       }));
   const readMemory = useCallback(async (): Promise<MemoryDetail> => {
-    const row = await getMemory(identity, memoryKey, { include_recall_breakdown: true });
+    const row = await getMemory(identity, memoryKey, { include_recall_breakdown: true, include_shared: true });
     // A key lookup can fall back to a namesake if the selected writer's row disappeared.
     if (
       verifyWriter &&
@@ -627,6 +632,7 @@ export function MemoryInspector({
     setBringingBack(null);
     setStewardOf(null);
     setRestoring(false);
+    focusStatus.current = false;
     setRestoreHold(null);
     setDetail(null);
     setHistory(null);
@@ -831,8 +837,8 @@ export function MemoryInspector({
   const judgeReason = why("memory.outcome");
   const reportReason = why("knowledge.reports.submit");
   const removalReason = why("knowledge.reports.request_removal");
-  // The value, its tags and its expiry are memory.set; Delete and Verify their own ops. Copy to
-  // is checked without the namespace (memory.copy_to skips namespace authz): the transport wants
+  // The value, its tags and its expiry are memory.set; Delete and Verify their own ops. A live
+  // copy is checked without the namespace (memory.copy_to skips namespace authz): the transport wants
   // the token's flat writer claim, which a token scoped per namespace never passes, and the
   // handler the source readable and the target writable, which the dialog's targets are.
   const copyReason = !whoami
@@ -883,6 +889,8 @@ export function MemoryInspector({
   // A trunk's review changes no link: an edit there re-points nothing.
   const repoints = useRepoints(detail?.memory_id, repository ? [] : upstreamNow);
   const linkReason = why("memory.link");
+  // Set this aside too in the Upstream changes section, and Restore of a set-aside row.
+  const asideReason = why("memory.set_aside");
   // How many memories rest on this key, said before an edit, a delete or a restore.
   const resting = useRestingOn(identity, detail?.found ? [memoryKey] : []);
   const openRow: OpenRow = (r, versions) =>
@@ -1304,10 +1312,12 @@ export function MemoryInspector({
       const approved = detail.memory_type === "definition" ? detail.content_sha256 : undefined;
       const r = await shareMemory(rowIdentity(identity, detail), memoryKey, approved);
       toast(`Shared as ${r.shared_memory_key}`, "ok");
-      onChanged();
     } catch (e) {
       toastError("Share failed", e);
+      return;
     }
+    // The menu offers Stop sharing from the row's `shared`.
+    await reread();
   };
 
   const onUnshare = async () => {
@@ -1321,10 +1331,11 @@ export function MemoryInspector({
     try {
       const r = await unshareMemory(identity, memoryKey);
       toast(r.demoted ? "No longer shared" : "This memory was not shared", "ok");
-      onChanged();
     } catch (e) {
       toastError("Stop sharing failed", e);
+      return;
     }
+    await reread();
   };
 
   // Copy the whole memory — key, value, and every metadata field + tags —
@@ -1600,6 +1611,35 @@ export function MemoryInspector({
     }
   };
 
+  // Once the row is read again after a set-aside or its restore, focus goes to its Status value.
+  useEffect(() => {
+    if (!focusStatus.current || !statusValue.current) return;
+    focusStatus.current = false;
+    statusValue.current.focus();
+  });
+  const onStateChanged = async () => {
+    focusStatus.current = true;
+    // A row gone, or not read, shows no Status value to take focus.
+    const row = await reread();
+    if (!row?.found) focusStatus.current = false;
+  };
+  // Restore a set-aside row: its status stays; the notes its set-aside settled show again.
+  const onRestoreAside = async () => {
+    if (!detail?.memory_id || !hitRow || restoring || asideReason) return;
+    if (!(await confirmAction(restoreConfirm(memoryKey)))) return;
+    const mine = inspection.current;
+    setRestoring(true);
+    try {
+      await restoreRow(identity, { ...hitRow, memory_id: detail.memory_id });
+      toast(`Restored ${memoryKey}`, "ok");
+      await onStateChanged();
+    } catch (e) {
+      toastError(`Restore of ${memoryKey} failed`, e);
+    } finally {
+      if (inspection.current === mine) setRestoring(false);
+    }
+  };
+
   // A write that moved an edge: the Links section reads again, once it has been read (an
   // unread one reads when it opens).
   const rereadLinks = () => {
@@ -1676,12 +1716,12 @@ export function MemoryInspector({
             onSelect: () => void onApplyEverywhere(),
           },
         !repository && {
-          label: "Copy to…",
+          label: "Copy live to namespace…",
           icon: "folder-open",
           reason: copyReason,
           onSelect: handOff(() => setCopyOpen(true)),
         },
-        // Reviewed in the other namespace, where Copy to lands live: the target list holds
+        // Reviewed in the other namespace, where a live copy is not: the target list holds
         // only the namespaces the person writes.
         !repository && {
           label: "Propose to namespace…",
@@ -1699,7 +1739,14 @@ export function MemoryInspector({
             reason: shareReason,
             onSelect: () => void onShare(),
           },
-        !repository && { label: "Stop sharing", icon: "user", reason: unshareReason, onSelect: () => void onUnshare() },
+        // Only while the namespace shares the key; a server that does not say offers it always.
+        !repository &&
+          detail.shared !== false && {
+            label: "Stop sharing",
+            icon: "user",
+            reason: unshareReason,
+            onSelect: () => void onUnshare(),
+          },
         !repository &&
           !editing &&
           !valueLocked && {
@@ -1712,7 +1759,7 @@ export function MemoryInspector({
               setRenaming(true);
             }),
           },
-        { label: "Copy", icon: "copy", onSelect: onCopyAll },
+        { label: "Copy as text", icon: "copy", onSelect: onCopyAll },
         // The Runs page lists the page's namespace: a memory read in another has no such list.
         !repository &&
           !elsewhere && {
@@ -1913,9 +1960,12 @@ export function MemoryInspector({
                     scope={identity}
                     memoryKey={memoryKey}
                     row={{ ...hitRow, memory_id: detail.memory_id }}
+                    memoryType={detail.memory_type}
+                    kindState={kindState}
                     changes={upstreamNow}
                     unknown={upstreamUnknown(detail)}
                     linkReason={linkReason}
+                    asideReason={asideReason}
                     repointBoxes={repoints.boxes}
                     readOnly={!!repository}
                     stillTrue={
@@ -1929,6 +1979,7 @@ export function MemoryInspector({
                     }
                     onOpen={openRow}
                     onSettled={reloadLinks}
+                    onStateChanged={() => void onStateChanged()}
                   />
                 )}
                 {renaming && (
@@ -2075,7 +2126,7 @@ export function MemoryInspector({
                     {detail.status === "superseded" ? (
                       <>
                         <dt className="text-text-muted">Status</dt>
-                        <dd className="text-text flex items-center gap-2 flex-wrap">
+                        <dd ref={statusValue} tabIndex={-1} className="text-text flex items-center gap-2 flex-wrap">
                           {detail.superseded_by ? (
                             <SupersededBy
                               org={identity.org}
@@ -2108,10 +2159,25 @@ export function MemoryInspector({
                         )}
                       </>
                     ) : (
-                      <Row
-                        label="Status"
-                        value={[statusLabel(detail.status), setAsideWords(kindState)].filter(Boolean).join(" · ")}
-                      />
+                      <>
+                        <dt className="text-text-muted">Status</dt>
+                        <dd ref={statusValue} tabIndex={-1} className="text-text flex items-center gap-2 flex-wrap">
+                          {[statusLabel(detail.status), setAsideWords(kindState)].filter(Boolean).join(" · ")}
+                          {kindState?.set_aside && !repository && (
+                            <Unavailable reason={asideReason}>
+                              <Button
+                                type="secondary"
+                                htmlType="button"
+                                iconLeft="refresh"
+                                onClick={onRestoreAside}
+                                disabled={restoring}
+                              >
+                                Restore
+                              </Button>
+                            </Unavailable>
+                          )}
+                        </dd>
+                      </>
                     )}
                     <Row label="Created" value={detail.created_at ? relativeTime(detail.created_at) : "—"} />
                     {detail.updated_at && detail.updated_at !== detail.created_at && (
@@ -2972,9 +3038,10 @@ function shortUrl(u: string): string {
 }
 
 /** One grouped "Provenance" block: where a memory came from and what led to it —
- *  Source (origin/stage or conversation), Trigger (run_id), Cited source, and
- *  authored derived_from/etc. Links. Renders nothing when there's no signal. A pull
- *  request cited (`pr:`) is a link to it, with the decision's outcome quote under it. */
+ *  Source (origin/stage or conversation), the memory a copy wrote the key from (which later
+ *  writes to the key keep), Trigger (run_id), Cited source, and authored derived_from/etc.
+ *  Links. Renders nothing when there's no signal. A pull request cited (`pr:`) is a link to
+ *  it, with the decision's outcome quote under it. */
 function ProvenanceSection({
   provenance,
   quote = null,
@@ -2997,7 +3064,8 @@ function ProvenanceSection({
   const cited = p.source_resource_id;
   const pr = cited ? prCitationUrl(cited) : null;
   const links = p.links || [];
-  if (!showSource && !trig && !cited && links.length === 0) return null;
+  const copiedFrom = p.copied_from_namespace ?? "";
+  if (!showSource && !copiedFrom && !trig && !cited && links.length === 0) return null;
 
   const isUrl = (s: string) => /^https?:\/\/\S+$/i.test(s);
 
@@ -3040,6 +3108,14 @@ function ProvenanceSection({
                   )}
                 </>
               )}
+            </dd>
+          </>
+        )}
+        {copiedFrom && (
+          <>
+            <dt className="text-text-muted">Key copied from</dt>
+            <dd className="break-all font-mono">
+              {p.copied_from_key ? `${copiedFrom} · ${p.copied_from_key}` : copiedFrom}
             </dd>
           </>
         )}
