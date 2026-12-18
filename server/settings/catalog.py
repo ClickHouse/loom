@@ -3064,6 +3064,14 @@ class KnowledgeSettings(BaseModel):
     knowledge_repo_docs_timeout_s: Annotated[float, LIVE] = Field(default=1.5, gt=0)
     # Seconds the BM25 corpus statistics of a knowledge namespace are cached.
     knowledge_bm25_corpus_ttl_s: Annotated[float, LIVE] = Field(default=300.0, gt=0)
+    # Live chunks from which a namespace's keyword ranking reads only the postings that can
+    # reach the page, with the same results; a smaller namespace scores every posting.
+    knowledge_bm25_prune_min_chunks: Annotated[int, LIVE] = Field(default=1_000_000, ge=0)
+    # Postings blocks (128 postings each) one word of a pruned keyword ranking reads in a
+    # namespace; a needed word with more ranks a sample (coverage `lexical: capped`).
+    knowledge_bm25_capped_blocks_max: Annotated[int, LIVE] = Field(
+        default=10_000, ge=1, le=1_000_000
+    )
     # Seconds a repository's document list is cached for the docs section of a brief.
     knowledge_repo_docs_list_ttl_s: Annotated[float, LIVE] = Field(default=60.0, gt=0)
 

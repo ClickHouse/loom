@@ -3677,6 +3677,16 @@ settings:
   # Seconds the BM25 corpus statistics of a knowledge namespace are cached. [live]
   # knowledge_bm25_corpus_ttl_s: 300.0
 
+  # Live chunks from which a namespace's keyword ranking reads only the postings that
+  # can reach the page, with the same results; a smaller namespace scores every posting.
+  # [live]
+  # knowledge_bm25_prune_min_chunks: 1000000
+
+  # Postings blocks (128 postings each) one word of a pruned keyword ranking reads in a
+  # namespace; a needed word with more ranks a sample (coverage `lexical: capped`).
+  # [live]
+  # knowledge_bm25_capped_blocks_max: 10000
+
   # Seconds a repository's document list is cached for the docs section of a brief.
   # [live]
   # knowledge_repo_docs_list_ttl_s: 60.0

@@ -141,6 +141,7 @@ server/knowledge/app/anchor_lag.py::refresh::1                                  
 server/knowledge/app/anchor_pass.py::follow_all.one::timeout::1                        logged_only_nonanswer  # the anchor worker's pass budget: the repository resumes from its cursors next pass
 server/knowledge/app/anchor_reconcile.py::_wave::gather::1                             logged_only_nonanswer  # the reconcile pass: a document whose plan failed is recorded and left for the next cycle
 server/knowledge/app/bm25.py::postings_namespaces::1                                   full_answer_fallback  # the chunk counts of a namespace's postings; the lexical leg ranks the namespace from its text
+server/knowledge/app/bm25.py::pruned_namespaces::1                                     full_answer_fallback  # the corpus sizes that decide pruning; the lexical leg scores every posting, which returns the same rows
 server/knowledge/app/chunk_writes.py::reset_after_erasure::1                           write  # the index reset or partition drop after an erased write; the write's own answer stands and the erasure step resets too
 server/knowledge/app/connected_accounts.py::_revoke::timeout::1                        write  # the provider revoke after local inactivation; the disconnect is already durable
 server/knowledge/app/connected_accounts.py::token_for::2                               write  # cleanup of the refresh reservation inside a handler that re-raises the failure
@@ -176,6 +177,7 @@ server/knowledge/app/ingest_run.py::_map_published::1                           
 server/knowledge/app/ingest_run.py::_run_recheck::1                                    logged_only_nonanswer  # the ingest worker's hidden-text recheck run: the job ends in a state and loom.knowledge.hidden_recheck counts the outcome
 server/knowledge/app/ingest_run.py::run::1                                             logged_only_nonanswer  # the ingest worker's job run; the job ends failed with code internal
 server/knowledge/app/lexical_leg.py::_add::1                                           telemetry  # a counter of the ranked lexical leg; the page is whole
+server/knowledge/app/lexical_leg.py::count_lexical_capped::1                           telemetry  # the counter of a capped search; coverage and degraded still name the sample
 server/knowledge/app/mcp_worker_authorize.py::_drop_row.drop::1                        write  # removing the row of a link nothing activated; a row left is removed by the worker_account_link_sweep pass
 server/knowledge/app/mcp_worker_authorize.py::_revoke_row.revoke::1                    write  # revoking Loom's row in a failed finish's cleanup; the worker is asked either way and the finish's own error answers
 server/knowledge/app/mcp_worker_authorize.py::finish::1                                fail_closed  # a refusing worker or a store that cannot be read links no account: `unavailable`, as a refused standing answers

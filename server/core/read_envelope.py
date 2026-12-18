@@ -105,6 +105,7 @@ REASON_WORDS: Final = {
     "scope_ceiling": "past the scope limit",
     "not_configured": "not configured",
     "sources_unread": "source states could not be read",
+    "lexical_capped": "very common words ranked over a sample",
 }
 # The leg reasons: a new one is a new entry of `REASON_WORDS`, so every reason has words.
 LEG_REASONS: Final[frozenset[str]] = frozenset(REASON_WORDS)
@@ -550,7 +551,11 @@ def _legs_clauses(legs: list[LegCoverage]) -> list[str]:
         if leg.state not in ("searched", "partial")
     ]
     narrowed = [leg_phrase(leg.leg, None, leg.reason) for leg in legs if _narrowed(leg)]
-    lead = f"Searched {', '.join(searched)}." if searched else "Searched nothing."
+    if searched:
+        lead = f"Searched {', '.join(searched)}."
+    else:
+        # A partly searched leg was searched: only a block with neither searched nothing.
+        lead = "" if partly else "Searched nothing."
     return [
         lead if legs else "",
         _clause("Partly searched", partly),

@@ -19,6 +19,7 @@ from server.core import request_work, scan_slots
 from server.core.cursor_envelope import filters_digest
 from server.core.diagnostics import private_work
 from server.core.errors import ValidationError
+from server.core.read_envelope import Coverage, LegCoverage, finish_coverage
 from server.core.vectors.private_first import search_private_first
 from server.embedding import get_embedder
 from server.embedding.bound import bounded_embed
@@ -195,12 +196,24 @@ class _SearchRenderer:
             lexical_methods=self.lexical.lexical_methods(),
             tie_shortlisted_legs=self.lexical.tie_shortlisted_legs(),
         )
+        if self.lexical.lexical_path() == "capped":
+            output.coverage = _sampled_coverage(empty=not top)
         if self.input.order == "recent":
             # Set, null included, only by a search ordered by date: the answer of a
             # ranked search, which is not paged, carries no such key.
             output.next_cursor = next_cursor
         output._query_vec, output._missed = self.query_vec, missed
         return output
+
+
+def _sampled_coverage(*, empty: bool) -> Coverage:
+    """The coverage of an answer whose keyword ranking read a sample of a large
+    namespace's postings: the documents leg partly searched, so the answer is not
+    complete."""
+    leg = LegCoverage(leg="knowledge", state="partial", reason="lexical_capped", lexical="capped")
+    return finish_coverage(
+        Coverage(complete=False, legs=[leg], summary=""), empty=empty, view="summary"
+    )
 
 
 async def _documented(
@@ -590,6 +603,9 @@ async def _run_search(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
         else:
             results_per_ns = await _search_private_first(input, namespaces, search)
             ordinary, ordinary_dropped = results_per_ns, dropped.count
+    if lexical.lexical_path() == "capped":
+        # Once a search: its passes record their pages in one report.
+        lexical_leg.count_lexical_capped()
     if checked is not None and recent:
         # The fused list is cut at the leg's width, like each pass behind it.
         cut = sum(len(hits) for _, hits in results_per_ns) >= input.top_k * 3

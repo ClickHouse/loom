@@ -3770,11 +3770,24 @@
           "type": "number",
           "description": "Seconds between passes of the always-on sweep that deletes the KeeperMap keys (leases, claims, graph slots) a stopped process left behind."
         },
+        "knowledge_bm25_capped_blocks_max": {
+          "default": 10000,
+          "maximum": 1000000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Postings blocks (128 postings each) one word of a pruned keyword ranking reads in a namespace; a needed word with more ranks a sample (coverage `lexical: capped`)."
+        },
         "knowledge_bm25_corpus_ttl_s": {
           "default": 300.0,
           "exclusiveMinimum": 0,
           "type": "number",
           "description": "Seconds the BM25 corpus statistics of a knowledge namespace are cached."
+        },
+        "knowledge_bm25_prune_min_chunks": {
+          "default": 1000000,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Live chunks from which a namespace's keyword ranking reads only the postings that can reach the page, with the same results; a smaller namespace scores every posting."
         },
         "knowledge_chunk_size": {
           "default": 1500,

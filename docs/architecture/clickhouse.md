@@ -1936,6 +1936,35 @@ until the [postings fill](#postings) removes them, at most 500 versions of a nam
 every two minutes, and 1,000 a pass over the deployment. The text ranking is never sent
 for a namespace ranked from postings.
 
+**Pruned scoring.** A namespace of at least `LOOM_KNOWLEDGE_BM25_PRUNE_MIN_CHUNKS` live
+chunks, as the corpus statistics count them, is ranked from the postings that can reach
+each window, and the window holds the rows of the ranking that scores every posting, bit
+for bit (`server/knowledge/domain/bm25_prune.py`). A term's weight is below
+`(k1 + 1) × idf`. Before each window a _seed_ scores exactly, under the request's
+filters, the chunks of the first `16 × depth` postings in key order of the rarest terms,
+until their postings reach that many, where `depth` counts the rows of the windows so
+far. The score at `depth` among them, `θ`, is at most the window's last score. The terms
+whose bounds sum below `θ` cannot bring a chunk into the window alone; each other term
+has a floor, `θ` less the bounds of every other term, and the candidates are the chunks
+that hold one of those terms at a weight of at least its floor: an `IN` subquery on
+`(version_id, chunk_idx)`, which the primary key uses to skip granules. The window keeps
+the rows that score at least `θ` less a margin of 10⁻⁶ of the bounds' sum, and the tie
+group's statement reads under the same candidates. A seed branch reads one term's range
+in one namespace in key order with `max_block_size` set to the sample's size, so it stops
+about one block past the sample in each part. The frequencies come from
+`chunk_term_freq` and are kept with the idfs. A corpus read that fails prunes nothing:
+the ranking scores every posting, which returns the same rows.
+
+**Capped scoring.** A term the pruned ranking needs that holds more than
+`LOOM_KNOWLEDGE_BM25_CAPPED_BLOCKS_MAX` blocks of 128 postings in a namespace is not read
+whole. One statement reads, for each term past that cap, the key below which it holds
+that many postings; the least of a namespace's keys is its horizon, and that window and
+every later one of the search rank the postings below it. `version_id` is a hash of the document
+version, so the chunks below a horizon are an even sample of the namespace's, and the
+page ranks that sample. The answer's `coverage` names the documents leg `partial` with
+the reason `lexical_capped` and `lexical: capped`, `degraded` lists
+`knowledge: lexical_capped`, and `loom.search.lexical_capped` counts the search.
+
 **Which ranking.** A namespace is ranked from postings when its `terms` row says
 `complete` ([state](#postings)), as the process's 30 s cache of the org's state holds
 it, and it holds at least as many chunk rows of versions not retired as live chunks with

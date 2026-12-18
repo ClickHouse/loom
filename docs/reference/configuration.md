@@ -1141,6 +1141,8 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | --- | --- | --- | --- | --- |
 | `LOOM_KNOWLEDGE_REPO_DOCS_TIMEOUT_S` | `float` | `1.5` | live | Seconds the repository-docs read for a brief may take. |
 | `LOOM_KNOWLEDGE_BM25_CORPUS_TTL_S` | `float` | `300.0` | live | Seconds the BM25 corpus statistics of a knowledge namespace are cached. |
+| `LOOM_KNOWLEDGE_BM25_PRUNE_MIN_CHUNKS` | `int` | `1000000` | live | Live chunks from which a namespace's keyword ranking reads only the postings that can reach the page, with the same results; a smaller namespace scores every posting. |
+| `LOOM_KNOWLEDGE_BM25_CAPPED_BLOCKS_MAX` | `int` | `10000` | live | Postings blocks (128 postings each) one word of a pruned keyword ranking reads in a namespace; a needed word with more ranks a sample (coverage `lexical: capped`). |
 | `LOOM_KNOWLEDGE_REPO_DOCS_LIST_TTL_S` | `float` | `60.0` | live | Seconds a repository's document list is cached for the docs section of a brief. |
 
 ### Document extraction
