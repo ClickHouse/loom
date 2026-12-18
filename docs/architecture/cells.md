@@ -1363,7 +1363,8 @@ read-only scope, lists any tenancy row the directory does not place.
   (`admin_routes.every_org_admits`); an end user's key, `<org>/user:<id>`, names its org
   and is decided there and revoked alone. The cell asks an org for as long as it holds
   the org's name: an org with no namespace yet and a deleted org, whose `loom.tenancy`
-  row is kept, are asked too. An org with no account of a person refuses a subject that
+  row is kept, are asked too. An org that holds no account with the verified email of a
+  person refuses a subject that
   is a handle, so on a cell that requires provisioning the caller every org admits is a
   registered bot or a person whose subject is a provisioned address, and for the two
   routes that refuse a service account's token (`sso.adopt` with `apply`, `bots.create`

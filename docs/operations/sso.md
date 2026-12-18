@@ -137,7 +137,10 @@ account keeps its subject, grants, namespaces and data; no new one is made.
 link --email <their provider address> --org <org> --namespace <ns>` shows
   the account, and `--apply` makes that address its contact and links it, so
   their next SSO sign-in lands on it with its subject, grants, data and tokens
-  (none are revoked). It needs SSO on, as adopt does: with self-signup closed,
+  (none are revoked). On a cell that requires SCIM provisioning, every org from
+  then on decides the tokens issued for the account before the link by the
+  address the account now holds ([platform admins](#platform-admins)). It
+  needs SSO on, as adopt does: with self-signup closed,
   nobody can register the freed address and inherit what it named. The old
   address's links go, and a grant once revoked under it is carried to the
   account's subject, revoked, so it goes on capping the person's tokens. When
@@ -234,7 +237,7 @@ On cells behind a router, `LOOM_OIDC_JIT_ORG_MODE=personal` gives every person a
 their own on first sign-in, routed by the router's email-to-org index
 ([platform sign-in](../architecture/cells.md#platform-sign-in)). The accounts one
 verified email holds in several orgs are one person's when an org decides whether to
-admit a [platform admin](#platform-admins) signed in to another. To turn it on:
+admit a [platform admin](#platform-admins) signed in to another. To turn the mode on:
 
 1. Set `LOOM_ROUTER_IDENTITY_LOOKUP_KEYS` on every `loom router serve` replica, for example
    `{"1": "<openssl rand -hex 32>"}`, and restart them.
@@ -311,12 +314,13 @@ repository only as any member of the org does: one it was granted, or one its
 org opens to every member
 ([who wields the role](../architecture/security.md#who-wields-platform_admin)).
 
-On a cell that requires SCIM provisioning, a platform admin acts in an org other than
-the one they signed in to only where that org holds an account with their verified
-email, under any name, and every email of both accounts is provisioned. An account
-there with only the same name is another person's and admits no one. A person whose
-accounts in two orgs share a name and no verified email signs in to each org on its own.
-A `--platform-admin` bot acts in every org.
+On a cell that requires SCIM provisioning, a platform admin whose subject is a handle
+acts in an org other than the one they signed in to only where that org holds an account
+with their verified email, under any name, and every email of both accounts is
+provisioned. An account there with only the same name is another person's and admits no
+one. A person whose accounts in two orgs share a name and no verified email signs in to
+each org on its own. A platform admin whose subject is their provisioned email is decided
+by that email in every org. A `--platform-admin` bot acts in every org.
 
 A platform admin administers every org, so keep the group to as few people as
 you can. Loom matches the name exactly as the provider sends it, so pick a

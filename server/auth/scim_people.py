@@ -120,7 +120,7 @@ class _Decision:
     primary: str
     verified_email: str
     deadline: float
-    home: str = ""  # the token's org where it is another concrete org than `org`
+    home: str = ""  # the org of the token, where it is a concrete org other than `org`
     visiting: set[str] = field(default_factory=set)
     completed: set[str] = field(default_factory=set)
     emails: set[str] = field(default_factory=set)
