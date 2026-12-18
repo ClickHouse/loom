@@ -251,7 +251,26 @@ jobs:
           test ! -e "$USERPROFILE/.loom/service/windows.json"
           trap '"$lite" service uninstall' EXIT
           if "$lite" service install --path "service data"; then exit 1; fi
-          python -c 'from pathlib import Path; from win32com.shell import shell; assert (Path(shell.SHGetKnownFolderPath(shell.FOLDERID_Startup)) / "ClickHouse Loom Lite.lnk").is_file()'
+          "$lite" service logs | grep 'valid boolean'
+          # Start the saved shortcut through the shell, independent of install's launch.
+          python - <<'PY'
+          import os
+          import time
+          from pathlib import Path
+          from win32com.shell import shell
+
+          link = Path(shell.SHGetKnownFolderPath(shell.FOLDERID_Startup)) / "ClickHouse Loom Lite.lnk"
+          log = Path("service data/logs/lite.log")
+          log.unlink()
+          os.startfile(link)
+          pid = Path.home() / ".loom/service/supervisor.pid"
+          for _ in range(240):
+              if log.is_file() and not pid.exists():
+                  break
+              time.sleep(0.25)
+          else:
+              raise SystemExit("The Startup shortcut did not complete the failed start")
+          PY
           "$lite" service logs | grep 'valid boolean'
           "$lite" service uninstall
           trap - EXIT

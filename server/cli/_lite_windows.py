@@ -139,6 +139,18 @@ class WindowsService:
         return _State(loaded, failed=failed)
 
     @contextmanager
+    def changing(self) -> Iterator[None]:
+        # Reinstall can refresh a link while the supervisor holds its own lock.
+        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        lock = lite._lock(self.path.parent, "command.lock")
+        if lock is None:
+            raise ServiceError("Another Loom Lite service command is in progress. Retry shortly.")
+        try:
+            yield
+        finally:
+            os.close(lock)
+
+    @contextmanager
     def _idle(self) -> Iterator[None]:
         # The supervisor acquires this lock before publishing its PID.
         lock = lite._lock(self.path.parent)
@@ -150,27 +162,31 @@ class WindowsService:
             os.close(lock)
 
     def install(self, state: _State, text: str) -> _State:
-        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        lite._check_private(self.path.parent)
         python = _windowless(sys.executable)
-        if state.loaded and self.path.read_text(encoding="utf-8") == text:
+        old = self.path.read_text(encoding="utf-8") if state.loaded else None
+        if old == text:
             _shortcut(python)
             return state
         # Detect a conflict before stopping an existing service.
         _shortcut(python, check_only=True)
         if state.pid:
             self.stop(state)
-        with self._idle():
-            old = self.path.read_text(encoding="utf-8") if self.path.exists() else None
-            write_private(self.path, text)
-            try:
-                _shortcut(python)
-            except (OSError, ServiceError):
-                if old is None:
-                    self.path.unlink(missing_ok=True)
-                else:
-                    write_private(self.path, old)
-                raise
+        try:
+            with self._idle():
+                write_private(self.path, text)
+                try:
+                    _shortcut(python)
+                except (OSError, ServiceError):
+                    if old is None:
+                        self.path.unlink(missing_ok=True)
+                    else:
+                        write_private(self.path, old)
+                    raise
+        except (OSError, ServiceError):
+            # Release the lifetime lock before relaunching the previous service.
+            if state.pid and self.path.read_text(encoding="utf-8") == old:
+                self.start(_State(True), "start")
+            raise
         return _State(True)
 
     def start(self, state: _State, action: str) -> None:
@@ -196,9 +212,6 @@ class WindowsService:
     def uninstall(self, state: _State) -> None:
         if state.pid:
             self.stop(state)
-        if not self.path.parent.exists():
-            _shortcut(None)
-            return
         with self._idle():
             _shortcut(None)
             self.pid.unlink(missing_ok=True)

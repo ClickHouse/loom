@@ -138,11 +138,11 @@ def _check_private(data: Path) -> None:
     raise SystemExit(f"Use a private Loom Lite directory. Check who can access {data}.")
 
 
-def _lock(data: Path) -> int | None:
+def _lock(data: Path, name: str = LOCK_FILE) -> int | None:
     """An open descriptor holding this directory's lock, or None while another
     `loom lite` holds it. Not inherited by the children (PEP 446)."""
     _check_private(data)
-    fd = os.open(data / LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o600)
+    fd = os.open(data / name, os.O_RDWR | os.O_CREAT, 0o600)
     try:
         lock_exclusive(fd)
     except BlockingIOError:

@@ -299,7 +299,7 @@ def _wait_ready(manager: _Manager, config: _Config) -> None:
     raise ServiceError(f"Loom Lite did not become ready. Check {logs}")
 
 
-def _start(manager: _Manager, args: argparse.Namespace, installed: _Config | None) -> None:
+def _start(manager: _Manager, args: argparse.Namespace, installed: _Config | None) -> _Config:
     state = manager.state()
     config = installed
     if args.subcommand == "install":
@@ -325,14 +325,14 @@ def _start(manager: _Manager, args: argparse.Namespace, installed: _Config | Non
                 state = _State(False)
             write_private(manager.path, text)
     manager.start(state, args.subcommand)
-    _wait_ready(manager, config)
+    return config
 
 
-def _manage(manager: _Manager, args: argparse.Namespace) -> int:
+def _manage(manager: _Manager, args: argparse.Namespace) -> int | _Config:
     action = args.subcommand
     installed = _installed(manager)
     if action == "install":
-        _start(manager, args, installed)
+        return _start(manager, args, installed)
     elif installed is None:
         if action not in {"status", "uninstall"}:
             raise ServiceError("Run loom lite service install first")
@@ -355,7 +355,7 @@ def _manage(manager: _Manager, args: argparse.Namespace) -> int:
         manager.stop(manager.state())
         print("Stopped Loom Lite")
     else:
-        _start(manager, args, installed)
+        return _start(manager, args, installed)
     return 0
 
 
@@ -365,7 +365,20 @@ def run(args: argparse.Namespace) -> int:
         print("Run service without --open, --apply or --restore-cleanup", file=sys.stderr)
         return 2
     try:
-        return _manage(_manager(), args)
+        manager = _manager()
+        if sys.platform == "win32" and args.subcommand not in {"status", "logs"}:
+            from server.cli._lite_windows import WindowsService
+
+            assert isinstance(manager, WindowsService)
+            with manager.changing():
+                result = _manage(manager, args)
+        else:
+            result = _manage(manager, args)
+        if isinstance(result, _Config):
+            # Release the command lock before waiting so stop can interrupt startup.
+            _wait_ready(manager, result)
+            return 0
+        return result
     except (OSError, ServiceError) as exc:
         print(f"loom lite service: {exc}", file=sys.stderr)
         return 1

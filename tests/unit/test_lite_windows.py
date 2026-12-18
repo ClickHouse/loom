@@ -134,6 +134,40 @@ def test_windows_service_lifecycle(
             os.close(fd)
 
 
+@pytest.mark.parametrize("running", [True, False])
+def test_reinstall_and_uninstall_cannot_race_to_update_the_shortcut(
+    manager: windows.WindowsService,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    running: bool,
+) -> None:
+    config = service._Config(tmp_path / "store", lite._free_port())
+    write_private(manager.path, manager.definition(config))
+    if running:
+        write_private(manager.pid, "123")
+    lock = lite._lock(manager.path.parent) if running else None
+    attempts: list[int] = []
+
+    def shortcut(python: Path | None, *, check_only: bool = False) -> None:
+        assert python is not None
+        attempts.append(service.run(_args("uninstall", config.data, config.port)))
+        assert manager.path.is_file()
+
+    def ready(current: windows.WindowsService, installed: service._Config) -> None:
+        with current.changing():
+            assert installed == config
+
+    monkeypatch.setattr(windows, "_shortcut", shortcut)
+    monkeypatch.setattr(windows, "_spawn", Mock())
+    monkeypatch.setattr(service, "_wait_ready", ready)
+    try:
+        assert service.run(_args("install", config.data, config.port)) == 0
+        assert attempts == [1]
+    finally:
+        if lock is not None:
+            os.close(lock)
+
+
 def test_stale_pid_cannot_stop_foreground_lite(
     manager: windows.WindowsService,
     tmp_path: Path,
@@ -252,6 +286,48 @@ def test_failed_registration_preserves_the_previous_install(
     assert service.run(install) == 1
     assert service._installed(manager) == old
     assert shortcut.call_count == (1 if conflict else 2)
+
+
+@pytest.mark.parametrize("failed_write", [True, False])
+def test_failed_reinstall_relaunches_the_old_service_after_unlocking(
+    manager: windows.WindowsService,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failed_write: bool,
+) -> None:
+    old = service._Config(tmp_path / "old", lite._free_port())
+    write_private(manager.path, manager.definition(old))
+    write_private(manager.pid, "123")
+    lock = lite._lock(manager.path.parent)
+    assert lock is not None
+    locks = [lock]
+
+    def drain(seconds: float) -> None:
+        manager.pid.unlink()
+        manager.request.unlink()
+        os.close(locks.pop())
+
+    def save(path: Path, text: str) -> None:
+        if failed_write and path == manager.path:
+            raise PermissionError("read only")
+        write_private(path, text)
+
+    def spawn(python: Path) -> Mock:
+        with manager._idle():
+            assert service._installed(manager) == old
+        return Mock()
+
+    start = Mock(side_effect=spawn)
+    monkeypatch.setattr(windows.time, "sleep", drain)
+    monkeypatch.setattr(windows, "write_private", save)
+    monkeypatch.setattr(windows, "_shortcut", Mock(side_effect=[None, OSError("link denied")]))
+    monkeypatch.setattr(windows, "_spawn", start)
+    try:
+        assert service.run(_args("install", tmp_path / "new", lite._free_port())) == 1
+        start.assert_called_once_with(Path(sys.executable).with_name("pythonw.exe"))
+    finally:
+        for fd in locks:
+            os.close(fd)
 
 
 def test_uninstall_wins_before_sign_in_takes_the_lock(

@@ -188,7 +188,9 @@ definition.
   environment's `pythonw.exe` with the same module that install and start use.
   The service reads its command from `~/.loom/service/windows.json` and writes
   to `logs/lite.log` under the data directory. A separate lock in
-  `~/.loom/service` identifies the sign-in supervisor while it runs.
+  `~/.loom/service` identifies the sign-in supervisor while it runs. A command
+  lock serializes changes to the shortcut and configuration. It is released
+  before the readiness check so stop can interrupt startup.
   Stop writes a request there so a foreground process ignores it. Start or
   restart the service manually if the supervisor exits before sign-out.
 - On macOS, launchd loads `~/Library/LaunchAgents/com.clickhouse.loom-lite.plist`
