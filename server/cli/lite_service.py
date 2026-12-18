@@ -1,4 +1,4 @@
-"""Run the ordinary Lite supervisor under the user's launchd or systemd."""
+"""Run the ordinary Lite supervisor at login for the current user."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
 from xml.parsers.expat import ExpatError
 
 from server.cli import lite
@@ -31,6 +32,8 @@ class ServiceError(Exception):
 
 def _executable() -> list[str]:
     # Keep the invoking environment even when the login PATH has no pipx or uv.
+    if sys.platform == "win32":
+        return [sys.executable, "-m", "server.cli", "lite"]
     entry = Path(sys.argv[0])
     if entry.name in {"clickhouse-loom-lite", "loom"}:
         path = Path(shutil.which(sys.argv[0]) or entry).absolute()
@@ -147,8 +150,11 @@ class _LaunchAgent:
         self.stop(state)
         self.path.unlink()
 
-    def logs(self, config: _Config) -> list[str]:
-        return ["tail", "-n", "50", str(config.log)]
+    def logs(self, config: _Config, follow: bool) -> int:
+        command = ["tail", "-n", "50", str(config.log)]
+        if follow:
+            command.insert(1, "-f")
+        return subprocess.run(command, check=False).returncode
 
 
 class _Systemd:
@@ -197,13 +203,34 @@ class _Systemd:
         self.path.unlink()
         _control("systemctl", "--user", "daemon-reload")
 
-    def logs(self, config: _Config) -> list[str]:
-        return ["journalctl", "--user", "-u", _UNIT, "-n", "50", "--no-pager"]
+    def logs(self, config: _Config, follow: bool) -> int:
+        command = ["journalctl", "--user", "-u", _UNIT, "-n", "50", "--no-pager"]
+        if follow:
+            command.insert(1, "-f")
+        return subprocess.run(command, check=False).returncode
 
 
-def _manager() -> _LaunchAgent | _Systemd:
+class _Manager(Protocol):
+    path: Path
+
+    def definition(self, config: _Config) -> str: ...
+    def arguments(self, text: str) -> list[str]: ...
+    def state(self) -> _State: ...
+    def start(self, state: _State, action: str) -> None: ...
+    def stop(self, state: _State) -> None: ...
+    def uninstall(self, state: _State) -> None: ...
+    def logs(self, config: _Config, follow: bool) -> int: ...
+
+
+def _manager() -> _Manager:
+    if sys.platform == "win32":
+        from server.cli._lite_windows import WindowsService
+
+        return WindowsService()
     if sys.platform not in {"linux", "darwin"}:
-        raise ServiceError(f"User services need macOS or Linux with systemd --user. {_MANUAL}")
+        raise ServiceError(
+            f"User services need Windows, macOS or Linux with systemd --user. {_MANUAL}"
+        )
     if os.geteuid() == 0:
         raise ServiceError("Run the service as your own user, without root or sudo")
     if sys.platform == "darwin":
@@ -213,7 +240,7 @@ def _manager() -> _LaunchAgent | _Systemd:
     return _Systemd()
 
 
-def _installed(manager: _LaunchAgent | _Systemd) -> _Config | None:
+def _installed(manager: _Manager) -> _Config | None:
     try:
         if manager.path.is_symlink():
             raise ServiceError(f"Refusing to manage a symlink at {manager.path}")
@@ -245,7 +272,9 @@ def _check_start(config: _Config, running: _Config | None) -> None:
         os.close(lock)
     if not running or running.port != config.port:
         with socket.socket() as probe:
-            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            # On Windows SO_REUSEADDR can take over another listener's port.
+            if not lite._WINDOWS:
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
                 probe.bind(("127.0.0.1", config.port))
                 probe.listen()
@@ -255,9 +284,9 @@ def _check_start(config: _Config, running: _Config | None) -> None:
                 ) from exc
 
 
-def _wait_ready(manager: _LaunchAgent | _Systemd, config: _Config) -> None:
+def _wait_ready(manager: _Manager, config: _Config) -> None:
     deadline = time.monotonic() + lite._OTHER_START_S
-    logs = str(config.log) if isinstance(manager, _LaunchAgent) else "journalctl --user -u " + _UNIT
+    logs = "journalctl --user -u " + _UNIT if isinstance(manager, _Systemd) else str(config.log)
     print(f"Waiting for Loom Lite at {config.url}. Logs: {logs}", flush=True)
     while time.monotonic() < deadline:
         state = manager.state()
@@ -270,9 +299,7 @@ def _wait_ready(manager: _LaunchAgent | _Systemd, config: _Config) -> None:
     raise ServiceError(f"Loom Lite did not become ready. Check {logs}")
 
 
-def _start(
-    manager: _LaunchAgent | _Systemd, args: argparse.Namespace, installed: _Config | None
-) -> None:
+def _start(manager: _Manager, args: argparse.Namespace, installed: _Config | None) -> None:
     state = manager.state()
     config = installed
     if args.subcommand == "install":
@@ -296,7 +323,7 @@ def _start(
     _wait_ready(manager, config)
 
 
-def _manage(manager: _LaunchAgent | _Systemd, args: argparse.Namespace) -> int:
+def _manage(manager: _Manager, args: argparse.Namespace) -> int:
     action = args.subcommand
     installed = _installed(manager)
     if action == "install":
@@ -312,10 +339,7 @@ def _manage(manager: _LaunchAgent | _Systemd, args: argparse.Namespace) -> int:
         print(f"URL: {installed.url}\nData: {installed.data}")
         print(f"Health: {installed.health(state.pid) or 'unavailable'}")
     elif action == "logs":
-        command = manager.logs(installed)
-        if args.follow:
-            command.insert(1, "-f")
-        return subprocess.run(command, check=False).returncode
+        return manager.logs(installed, args.follow)
     elif action == "uninstall":
         manager.uninstall(manager.state())
         print(f"Removed the Loom Lite service. Data kept in {installed.data}")
@@ -328,6 +352,7 @@ def _manage(manager: _LaunchAgent | _Systemd, args: argparse.Namespace) -> int:
 
 
 def run(args: argparse.Namespace) -> int:
+    lite._configure_output()
     if args.open or args.apply or args.restore_cleanup:
         print("Run service without --open, --apply or --restore-cleanup", file=sys.stderr)
         return 2

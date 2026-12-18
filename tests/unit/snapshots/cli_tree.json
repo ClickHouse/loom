@@ -58623,7 +58623,7 @@
        "choices_help": [
         {
          "dest": "service",
-         "help": "Run Lite at login with launchd or systemd for this user.",
+         "help": "Run Lite at login for this user on Windows, macOS or Linux.",
          "metavar": "service"
         }
        ]

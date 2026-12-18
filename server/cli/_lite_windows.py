@@ -1,0 +1,183 @@
+"""A per-user Windows Startup shortcut and the Lite supervisor it starts."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import time
+from collections import deque
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from typing import Any
+
+from server.cli import lite
+from server.cli._paths import write_private
+from server.cli.lite_service import _TIMEOUT, ServiceError, _Config, _installed, _State
+
+_LOGIN = ["-I", "-m", "server.cli._lite_windows"]
+
+
+def _shortcut(python: Path | None) -> None:
+    """Register the windowless interpreter, or remove only our own link."""
+    import pythoncom
+    from win32com.shell import shell
+
+    try:
+        startup = Path(shell.SHGetKnownFolderPath(shell.FOLDERID_Startup))
+        path = startup / "ClickHouse Loom Lite.lnk"
+        link: Any = pythoncom.CoCreateInstance(
+            shell.CLSID_ShellLink, None, pythoncom.CLSCTX_INPROC_SERVER, shell.IID_IShellLink
+        )
+        file = link.QueryInterface(pythoncom.IID_IPersistFile)
+        arguments = subprocess.list2cmdline(_LOGIN)
+        if path.is_symlink():
+            raise ServiceError(f"Refusing to manage a symlink at {path}")
+        if path.exists():
+            file.Load(str(path))
+            if link.GetArguments() != arguments:
+                raise ServiceError(f"Another shortcut occupies {path}")
+        if python is None:
+            path.unlink(missing_ok=True)
+            return
+        link.SetPath(str(python))
+        link.SetArguments(arguments)
+        link.SetWorkingDirectory(str(python.parent))
+        link.SetDescription("Run ClickHouse Loom Lite at sign-in")
+        file.Save(str(path), True)
+    except pythoncom.com_error as exc:
+        raise ServiceError(f"Cannot manage the Loom Lite Startup shortcut: {exc}") from exc
+
+
+def _spawn(python: Path) -> subprocess.Popen[bytes]:
+    # Match sign-in even on the initial start. Do not inherit the installing shell's keys.
+    import win32api
+    import win32con
+    import win32profile
+    import win32security
+
+    try:
+        token = win32security.OpenProcessToken(
+            win32api.GetCurrentProcess(), win32con.TOKEN_QUERY | win32con.TOKEN_DUPLICATE
+        )
+        env = win32profile.CreateEnvironmentBlock(int(token), False)
+    except win32api.error as exc:
+        raise ServiceError(f"Cannot load the Windows user environment: {exc}") from exc
+    return subprocess.Popen(
+        [str(python), *_LOGIN],
+        cwd=python.parent,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+
+class WindowsService:
+    def __init__(self) -> None:
+        root = Path.home() / ".loom" / "service"
+        self.path = root / "windows.json"
+        self.pid = root / "supervisor.pid"
+        self.request = root / "stop"
+        self.process: subprocess.Popen[bytes] | None = None
+
+    def definition(self, config: _Config) -> str:
+        if config.data == self.path.parent:
+            raise ServiceError("Use a data directory outside the service control directory")
+        return json.dumps(config.command())
+
+    def arguments(self, text: str) -> list[str]:
+        argv = json.loads(text)
+        if (
+            not isinstance(argv, list)
+            or not all(isinstance(arg, str) for arg in argv)
+            or len(argv) != 8
+            or not Path(argv[0]).is_absolute()
+            or argv[1:4] != ["-m", "server.cli", "lite"]
+        ):
+            raise ValueError("unexpected Windows service command")
+        return argv
+
+    def state(self) -> _State:
+        # A venv launcher can have a different PID. Only trust the PID while the
+        # supervisor holds its own lock, independent of the foreground data lock.
+        loaded = self.path.is_file()
+        if self.pid.is_file():
+            lock = lite._lock(self.path.parent)
+            if lock is None:
+                try:
+                    return _State(loaded, int(self.pid.read_text()))
+                except FileNotFoundError:
+                    return _State(loaded)
+                except ValueError as exc:
+                    raise ServiceError(f"Invalid supervisor PID in {self.pid}") from exc
+            os.close(lock)
+        failed = self.process is not None and self.process.poll() is not None
+        return _State(loaded, failed=failed)
+
+    def start(self, state: _State, action: str) -> None:
+        argv = self.arguments(self.path.read_text(encoding="utf-8"))
+        python = Path(argv[0]).with_name("pythonw.exe")
+        if not python.is_file():
+            raise ServiceError(f"Cannot find {python}. Reinstall Lite with Windows Python.")
+        if action == "install":
+            _shortcut(python)
+        if action == "restart":
+            self.stop(state)
+        if not state.pid or action == "restart":
+            self.process = _spawn(python)
+
+    def stop(self, state: _State) -> None:
+        if not state.pid:
+            return
+        write_private(self.request, str(state.pid))
+        deadline = time.monotonic() + _TIMEOUT
+        while self.state().pid == state.pid:
+            if time.monotonic() >= deadline:
+                raise ServiceError("Windows did not finish stopping Loom Lite")
+            time.sleep(lite._HEALTH_POLL_S)
+
+    def uninstall(self, state: _State) -> None:
+        self.stop(state)
+        _shortcut(None)
+        self.path.unlink()
+
+    def logs(self, config: _Config, follow: bool) -> int:
+        with config.log.open(encoding="utf-8", errors="replace") as log:
+            for line in deque(log, maxlen=50):
+                print(line, end="")
+            while follow:
+                if line := log.readline():
+                    print(line, end="", flush=True)
+                else:
+                    time.sleep(lite._HEALTH_POLL_S)
+        return 0
+
+    def serve(self) -> int:
+        config = _installed(self)
+        if config is None:
+            return 1
+        lock = lite._lock(self.path.parent)
+        if lock is None:
+            return 0
+        try:
+            self.request.unlink(missing_ok=True)
+            write_private(self.pid, str(os.getpid()))
+            lite._prepare_data(config.data)
+            lite._check_private(config.data)
+            config.log.parent.mkdir(mode=0o700, exist_ok=True)
+            args = argparse.Namespace(
+                path=str(config.data), port=config.port, open=False, service_stop=self.request
+            )
+            with config.log.open("a", encoding="utf-8", buffering=1) as log:
+                with redirect_stdout(log), redirect_stderr(log):
+                    return lite.run(args)
+        finally:
+            self.pid.unlink(missing_ok=True)
+            self.request.unlink(missing_ok=True)
+            os.close(lock)
+
+
+if __name__ == "__main__":
+    raise SystemExit(WindowsService().serve())

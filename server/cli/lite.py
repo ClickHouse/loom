@@ -193,6 +193,10 @@ def _child(
     command = [sys.executable, "-m"]
     if _WINDOWS:
         command.append("server.cli._lite_child")
+        if Path(sys.executable).stem.lower() == "pythonw":
+            # The login service has a log file but no inherited console handles.
+            kwargs.setdefault("stdout", sys.stdout)
+            kwargs.setdefault("stderr", sys.stderr)
         kwargs["stdin"] = subprocess.PIPE
         kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         env["PYTHONIOENCODING"] = "utf-8"
@@ -458,12 +462,16 @@ def _prepare_data(data: Path) -> None:
         os.chmod(data, 0o700)  # an existing directory too: it holds the data and its key
 
 
-def run(args: argparse.Namespace) -> int:
+def _configure_output() -> None:
     if _WINDOWS:
         # Piped output from an SDK launch can have a legacy Windows encoding.
         for stream in (sys.stdout, sys.stderr):
             if hasattr(stream, "reconfigure"):
                 stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+
+
+def run(args: argparse.Namespace) -> int:
+    _configure_output()
     settings = _settings(args)
     if settings is None:
         return 2
@@ -525,20 +533,20 @@ def _server_pid(server: subprocess.Popen[bytes], data: Path) -> int:
     return server.pid
 
 
-def _check_stop(data: Path) -> None:
-    if _WINDOWS and (data / "lite.stop").is_file():
+def _check_stop(data: Path, service_stop: Path | None = None) -> None:
+    if _WINDOWS and ((data / "lite.stop").is_file() or (service_stop and service_stop.is_file())):
         raise KeyboardInterrupt  # Same shutdown path as a foreground Ctrl-C.
 
 
 def _wait_until_serving(
-    server: subprocess.Popen[bytes], url: str, data: Path
+    server: subprocess.Popen[bytes], url: str, data: Path, service_stop: Path | None = None
 ) -> dict[str, Any] | None:
     """The health body of `server` once it serves at `url`, or None when it exits
     first. Every `_PROGRESS_S` it says which required checks still fail."""
     started = said = time.monotonic()
     failing: list[str] = []
     while server.poll() is None:
-        _check_stop(data)
+        _check_stop(data, service_stop)
         body = _running(url)
         if body is not None and _is_process(body, _server_pid(server, data)):
             ready, failing = _readiness(url)
@@ -573,7 +581,8 @@ def _supervise(
         if _WINDOWS:
             (data / "lite.pid").unlink(missing_ok=True)
         server = _child("server.cli", serve, env)
-        body = _wait_until_serving(server, url, data)
+        service_stop = getattr(args, "service_stop", None)
+        body = _wait_until_serving(server, url, data, service_stop)
         if body is None:
             return server.returncode or 1
         known = {
@@ -590,7 +599,7 @@ def _supervise(
 
             webbrowser.open(f"{url}/")
         while server.poll() is None:
-            _check_stop(data)
+            _check_stop(data, service_stop)
             if extractor is not None:
                 extractor.keep_up()
             time.sleep(1.0)
