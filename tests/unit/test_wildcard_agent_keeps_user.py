@@ -412,3 +412,66 @@ async def test_a_delete_under_any_agent_in_a_named_session_names_that_session(
         "session_id 's9' (deleted already, or never written)."
     )
     assert table.head(memory_key="k", user_id="alice")["tombstoned_at"] is None
+
+
+@pytest.mark.asyncio
+async def test_a_no_user_delete_in_a_named_session_hints_only_a_user_it_could_delete(
+    monkeypatch: pytest.MonkeyPatch, table: MemoryStore
+) -> None:
+    """Under the `*` agent the hint reads the session the delete read: bob's row in
+    another session is not named, and once bob holds one in `s9`, resending with his
+    user_id deletes it."""
+    from server.memory.api.models_crud import MemoryDeleteInput
+    from tests.unit.memory_store import wire_memory_store
+
+    wire_memory_store(monkeypatch, table)
+    in_s9 = {"org": "o", "namespace": "A", "agent": "*", "session_id": "s9", "memory_key": "k"}
+    out = await handlers.handle_memory_delete(MemoryDeleteInput(**in_s9))
+    assert out.next == (
+        "Nothing deleted. No live row of this key without a user_id, under any agent in "
+        "session_id 's9' (deleted already, or never written)."
+    )
+    bobs = table.head(memory_key="k", user_id="bob")
+    table.insert("memory", [{**bobs, "session_id": "s9", "version": 3}])
+    out = await handlers.handle_memory_delete(MemoryDeleteInput(**in_s9))
+    assert out.next == f"Nothing deleted. {handlers._held_elsewhere('bob')}"
+    out = await handlers.handle_memory_delete(MemoryDeleteInput(**in_s9, user_id="bob"))
+    assert out.tombstoned
+
+
+@pytest.mark.asyncio
+async def test_an_evidence_read_under_one_agent_and_any_session_lists_that_rows_links(
+    monkeypatch: pytest.MonkeyPatch, table: MemoryStore
+) -> None:
+    """memory.evidence under agent `a` and session `*`: the exact read misses, the
+    fallback reads alice's row under agent a, not agent b's newer row of hers, and the
+    links listed are that row's."""
+    bobs = table.head(memory_key="k", user_id="bob")
+    table.insert("memory", [{**bobs, "user_id": "alice", "session_id": "s3", "version": 3}])
+    mine = str(table.head(memory_key="k", agent="a")["memory_id"])
+    links = [
+        {"eid": "e-alice", "memory_id": mine, "support_type": "extracted_from"},
+        {"eid": "e-bob", "memory_id": str(bobs["memory_id"]), "support_type": "extracted_from"},
+    ]
+
+    class _Reads(_CH):
+        async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> list[Any]:
+            if "memory_belief_sources" in sql:
+                return [x for x in links if x["memory_id"] == params["mid"]]
+            if "FROM loom.memory FINAL" in sql:
+                hit = await self.query_one(sql, params)
+                return [] if hit is None else [{**hit, "mid": str(hit["memory_id"])}]
+            return []
+
+    async def _get(identity: Identity, memory_key: str, **kw: Any) -> MemoryRow | None:
+        return await table.get_by_key(identity, memory_key, scope=kw["scope"])
+
+    monkeypatch.setattr(memory_repo, "get_by_key", _get)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _Reads(table))
+    out = await evidence_reads.handle_memory_evidence(
+        MemoryEvidenceInput(
+            org="o", namespace="A", agent="a", user_id="alice", session_id="*", memory_key="k"
+        )
+    )
+    assert out.found and out.memory_id == mine
+    assert [it.evidence_id for it in out.items] == ["e-alice"]

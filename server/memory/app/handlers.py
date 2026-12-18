@@ -390,14 +390,16 @@ def user_scope(user_id: str) -> ReadFilters | None:
 async def _held_by_another_user(identity: Any, memory_key: str) -> str:
     """The user_id a live row of `memory_key` is held under, for a caller that named no
     user and holds no row of the key; '' when it named one or no such row lies inside its
-    read scope. The read keeps the request's scope, so it names no row the caller could
-    not read by naming that user."""
+    read scope. The read keeps the request's scope and, under the `*` agent, the caller's
+    session, so it names no row the caller could not read by naming that user."""
     import server.memory.store as memory_repo
     from server.observability.otel import traced
 
     if identity.user_id != SENTINEL:
         return ""
-    wide = identity.model_copy(update={"agent": "*", "session_id": "*"})
+    # A concrete agent's miss falls back to any session; a `*` agent's read kept its own.
+    session = identity.session_id if identity.agent == "*" else "*"
+    wide = identity.model_copy(update={"agent": "*", "session_id": session})
     with traced("ch.query.memory", op="held_by_another_user", memory_key=memory_key):
         row = await memory_repo.get_by_key(
             wide, memory_key, fresh=True, include_expired=False, scope=request_scope()
