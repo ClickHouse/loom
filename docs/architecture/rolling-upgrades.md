@@ -6553,7 +6553,7 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
      ([how a table moves](storage-layout.md#how-a-table-moves)); `loom migrate` run before
-     the start runs them first. N names these twenty-two steps:
+     the start runs them first. N names these twenty-three steps:
      `queue_carried:delete_version_checks`, which carries the owed delete_version checks
      into Postgres jobs (rule 323), `run_claims_copied`, which copies the run id claims
      (rule 343), `tasks_copied`, which copies the live tasks and empties the lease KeeperMap
@@ -6572,10 +6572,12 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      compiler-tier batches still to apply (rule 408), `table_copied:service_accounts` and
      `table_copied:machine_identities`, which copy every service-account token and bot into
      Postgres, revoked and disabled ones too, `table_copied:namespace_invites`, which copies
-     the invitations the ClickHouse TTL still keeps, `heads_copied:conflict_allowlist`,
-     which copies the live conflict allowlist pairs and keeps the ClickHouse table (rule
-     440), `heads_copied:document_catalog` and `heads_copied:document_uploaders`, the
-     document catalog's and upload records' copies (rule 417),
+     the invitations the ClickHouse TTL still keeps, `head_copied:namespaces`, which copies
+     the namespace registry into its Postgres head and keeps the ClickHouse table as the
+     head's mirror (rule 445), `heads_copied:conflict_allowlist`, which copies the live
+     conflict allowlist pairs and keeps the ClickHouse table (rule 440),
+     `heads_copied:document_catalog` and `heads_copied:document_uploaders`, the document
+     catalog's and upload records' copies (rule 417),
      `queue_carried:memory_projection_failures`, which copies the active and abandoned
      projection failures (rule 423), `queue_carried:memory_webhook_outbox`, which copies the
      webhook events of the last 3 days not yet delivered (rule 432), and
@@ -8315,7 +8317,7 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
 422. **An MCP `initialize` sent with a verified token draws its caller's rate limit on
      N, and a holder keeps a share of the kept agents** (`POST /mcp`; no migration, no
      stored form): N charges each `initialize` entry sent with a verified token to a
-     slot of its subject's own and to its org's bucket in the `default` rate class,
+     slot of its caller's own and to its org's bucket in the `default` rate class,
      before it assigns a session id or keeps an agent, and past the limit answers that
      entry a JSON-RPC error whose `data` holds `code: "RATE_LIMITED"`, `retry_after_s`
      and `status: 429`. An `initialize` sent with no verified token draws nothing. A
@@ -8525,19 +8527,26 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      otherwise, where N-1 counts it for any org admin. N refuses an org admin's
      namespace, session or namespace-list erasure that names a restricted namespace it
      holds no grant and claim for, or a repository its reach does not cover, with 404
-     `NAMESPACE_NOT_FOUND`, any such erasure with 403 while the restricted set or the
-     repository registry cannot be read, and with a retryable 503 while a grant on a
-     restricted namespace cannot be read; N-1 admits each. A platform admin and the
-     namespace's admins erase it on both builds. N also serves `org.admin.add`,
-     `org.admin.remove`, `org.update`'s `add_org_admin` and `admin.users`'
-     `is_org_admin`: N-1 answers the two ops as unknown, names `add_org_admin` in
-     `ignored_args` and refuses that update as one that makes no change, and lists no
-     `is_org_admin`, so the dashboard offers no org admin change on an answer from N-1.
-     Both builds read and write the same `loom.org_admins` rows, so an org admin N made
-     carries `org_admin` from a sign-in on either; after a rollback it reaches what N-1
-     gives the role. No fleet gate. `tests/unit/test_org_admin_reach.py`,
-     `tests/unit/test_org_scope_binding.py`, `tests/unit/test_erasure_authz_matrix.py`,
-     `tests/unit/test_erasure_list_authz.py`,
+     `NAMESPACE_NOT_FOUND`; it reads only the names the erasure sends, refuses a name it
+     refuses for sure whatever else could not be read, and otherwise refuses with a
+     retryable 403 `AUTH_INSUFFICIENT` while the restricted set or a named namespace's
+     grant cannot be read, and with a 503 while the repository registry cannot be read;
+     N-1 admits each. A platform admin and the namespace's admins erase it on both
+     builds. N's `erasure.list` and `erasure.status` leave out a namespace-list saga that
+     names a namespace an org-wide read hides from the caller, which N-1 lists to an org
+     admin and serves by id to any flat token of the org; a platform admin is decided the
+     same way, so one that holds no grant on a restricted namespace no longer sees its
+     own namespace-list saga naming it, as for a namespace saga. N's `erasure.export`
+     that cannot tell what to leave out refuses with a retryable 403, N-1's with one that
+     is not. N also serves `org.admin.add`, `org.admin.remove`, `org.update`'s
+     `add_org_admin` and `admin.users`' `is_org_admin`: N-1 answers the two ops as
+     unknown, names `add_org_admin` in `ignored_args` and refuses that update as one that
+     makes no change, and lists no `is_org_admin`, so the dashboard offers no org admin
+     change on an answer from N-1. Both builds read and write the same `loom.org_admins`
+     rows, so an org admin N made carries `org_admin` from a sign-in on either; after a
+     rollback it reaches what N-1 gives the role. No fleet gate.
+     `tests/unit/test_org_admin_reach.py`, `tests/unit/test_org_scope_binding.py`,
+     `tests/unit/test_erasure_authz_matrix.py`, `tests/unit/test_erasure_list_authz.py`,
      `tests/unit/test_erasure_export_restricted.py`, `tests/unit/test_speaker_authz.py`,
      `tests/unit/test_speaker_preview.py`, `tests/unit/test_ops_incidents.py` and
      `tests/unit/test_org_owner_claims.py` check N's side, and the mixed-version gate
@@ -8888,8 +8897,8 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
        card under their wire names in words ("Discussion decision", "Duplicate",
        "Learning"), whose keys and labels open nothing, above its sentence that says
        learnings and duplicates are not listed there, until the tab reloads. An N tab
-       reading N-1 lists none of the three kinds and no longer says they are not listed
-       there.
+       reading N-1 lists none of the three kinds and no longer says that learnings and
+       duplicates are not listed there.
 
      The curator's pass stores what it counted in `loom.namespace_finding_counts`. An N
      pass stores the keys `worklist.discussion_decision`, `worklist.duplicate` and
@@ -8906,6 +8915,45 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      serves as above. `tests/unit/test_namespace_worklist.py` and
      `tests/unit/test_cli_worklist.py` check N's side. The mixed-version gate does not
      check this rule.
+
+444. **A rate limit draw that names no namespace is keyed by its caller on N** (no
+     migration, no stored form): N draws the session end of `DELETE /mcp`, an MCP
+     `initialize` sent with a verified token, the lookup of the code namespaces a
+     refusal names and the poll of a worker subject that has no namespace of its own
+     from a slot keyed on the kind of call and on the token's org and subject, in the
+     org the call acts in; the callers with no token share one slot a kind, and the
+     capacity observation draws one fixed slot and no org's bucket. N sizes a slot at
+     the namespace limit of its op class, with no actor share, and draws the org's
+     bucket with it. A namespace limit stored with `admin/ratelimit.set` applies on N
+     to calls that name that namespace and sizes no slot; the org's limit bounds the
+     slots of the org. Each process, or each host whose web workers share one table,
+     holds its own buckets, so a call is charged by the build of the process that
+     answers it, and this holds for every call once every replica runs N. The table's
+     layout and version are unchanged and no key of an existing tier changes, so
+     processes of both builds on one host keep opening one table; where both builds
+     open one table, each build counts such a draw in a bucket of its own, within the
+     org's bucket. Nothing is stored: no fleet gate, and a rollback needs no step.
+     `tests/unit/test_ratelimit_per_org_namespace.py`,
+     `tests/unit/test_mcp_session_runs.py`,
+     `tests/unit/test_mcp_session_state_by_caller.py`,
+     `tests/unit/test_code_unnamed_namespace_refusal.py`,
+     `tests/unit/test_source_worker_ops.py` and
+     `tests/unit/test_capacity_observations.py` check N's side. The mixed-version
+     gate does not check this rule.
+
+445. **The namespace registry's Postgres head** (`loom.namespaces`, Postgres migration
+     `095_namespaces.sql`): under the Postgres authority N writes every registry row to the
+     head and owes its ClickHouse row to the mirror sender (rule 404), refuses any other
+     ClickHouse write to `loom.namespaces`, and answers an explicit registry write 503
+     `PUBLICATION_PENDING` with `committed: true` once the call's other steps ran and its
+     row has waited `LOOM_PG_MIRROR_WAIT_S` for the sender (an autoregistration does not
+     wait). The first boot of N copies ClickHouse's rows into the head once
+     (`server/core/mode_steps.py`), and reads behind the mirror's barrier from then on. N-1
+     writes `loom.namespaces` in ClickHouse directly, which N's guard and sender would
+     overwrite; N is part of the full stop after 1.4, so no N-1 process serves beside it.
+     Under the ClickHouse authority N reads and writes the table as N-1. A rollback is the
+     full stop's restore; N-1 does not read the head. The mixed-version gate does not check
+     this rule.
 
 ## What checks them
 

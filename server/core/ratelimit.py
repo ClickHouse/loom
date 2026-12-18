@@ -1,5 +1,9 @@
 """Per-(namespace, op-class) token bucket rate limiter.
 
+A draw that names no namespace (a session end, a handshake, a lookup, a poll, an
+observation) draws a `Slot` in the namespace's place: a bucket of one kind of call and
+one caller, in a tier of its own that no namespace's name can reach.
+
 Configured caps target the deployment-wide rate; each replica's bucket refills at
 `configured rate / replicas`, where replicas is the hosts with a live serving
 `loom.instances` row (`replica_count()`), floored at LOOM_REPLICA_COUNT, and keeps the
@@ -287,6 +291,36 @@ def caller_credential(auth: Any) -> str | None:
     return credential
 
 
+@dataclass(frozen=True, slots=True)
+class Slot:
+    """What a draw that names no namespace passes `Limiter.check` in the namespace's
+    place: one kind of call (`kind`, a literal at its one call site) and its caller, the
+    verified token's org claim and subject (both '' where the draw has no caller, or no
+    token). A request cannot name one: the limiter picks the tier from the type and never
+    from a text, so no namespace's name builds a slot's key and no slot spends a
+    namespace's bucket. A slot is sized at the namespace default of its draw's op class:
+    no override sizes it and it has no setting of its own, and the replica share and a
+    carved-out class's fraction apply as to a namespace's bucket. It has no actor
+    share."""
+
+    kind: str
+    org_claim: str = ""
+    subject: str = ""
+
+    def key(self, org: str, op_class: str) -> tuple[str, ...]:
+        """The slot's bucket key in `org`, the org its draw is charged in: the one form
+        the per-process map and the host-shared table both build theirs from."""
+        return (org, self.kind, self.org_claim, self.subject, op_class)
+
+
+def caller_slot(kind: str, auth: Any) -> Slot:
+    """The slot of `kind` of a verified token's caller: its org claim and its subject,
+    whatever end user it is pinned to. The callers with no token share one."""
+    if auth is None:
+        return Slot(kind)
+    return Slot(kind, str(getattr(auth, "org", "") or ""), str(getattr(auth, "subject", "") or ""))
+
+
 # Trust-domain tier: the agents of one workload trust (`sa:<trust>:<agent>`) are a fleet
 # that polls and writes from as many namespaces as it has agents, so the namespace tier
 # bounds one agent and the org's bucket is the only one the fleet shares. For the two
@@ -521,6 +555,10 @@ class Limiter:
       2. Class default in DEFAULT_LIMITS / DEFAULT_ORG_LIMITS.
       3. `*_LIMITS["default"]`.
 
+    A draw that names no namespace passes a `Slot` in the namespace's place: its
+    bucket is the caller's own, in a tier of its own, at the namespace tier's class
+    default with no override, and the org bucket is drawn with it as with a namespace's.
+
     Overrides survive `reset()`; admin policy outlives test hygiene.
     """
 
@@ -533,6 +571,9 @@ class Limiter:
         # trailing element for the non-production classes, so a bench sweep
         # never touches production's bucket.
         self._ns_buckets: dict[tuple[str, ...], TokenBucket] = {}
+        # `Slot.key`: (org, kind, org claim, subject, op_class). A map of its own, so
+        # no namespace's name is a key of it.
+        self._slot_buckets: dict[tuple[str, ...], TokenBucket] = {}
         self._org_buckets: dict[tuple[str, ...], TokenBucket] = {}
         self._ns_overrides: dict[tuple[str, str], Limit] = {}
         self._org_overrides: dict[tuple[str, str], Limit] = {}
@@ -676,10 +717,19 @@ class Limiter:
         return out
 
     def _ns_limit_for(self, namespace: str, op_class: str, traffic_class: str = "") -> Limit:
-        ov = self._ns_overrides.get((namespace, op_class))
+        return self._class_limit_for(
+            op_class, traffic_class, self._ns_overrides.get((namespace, op_class))
+        )
+
+    def _class_limit_for(
+        self, op_class: str, traffic_class: str = "", override: Limit | None = None
+    ) -> Limit:
+        """The namespace tier's limit of `op_class`: `override`, else the class default,
+        divided over replicas and scaled for a carved-out traffic class. A slot's limit
+        is this with no override."""
         base = (
-            ov
-            if ov is not None
+            override
+            if override is not None
             else DEFAULT_LIMITS.get(
                 op_class,
                 DEFAULT_LIMITS["default"],
@@ -777,6 +827,15 @@ class Limiter:
             functools.partial(self._ns_limit_for, namespace, op_class, traffic_class),
         )
 
+    def _slot_bucket(
+        self, org: str, slot: Slot, op_class: str, traffic_class: str = ""
+    ) -> TokenBucket:
+        return self._bucket(
+            self._slot_buckets,
+            self._key(*slot.key(org, op_class), traffic_class=traffic_class),
+            functools.partial(self._class_limit_for, op_class, traffic_class),
+        )
+
     def _org_bucket(self, org: str, op_class: str, traffic_class: str = "") -> TokenBucket:
         return self._bucket(
             self._org_buckets,
@@ -845,7 +904,7 @@ class Limiter:
 
     def check(
         self,
-        namespace: str,
+        namespace: str | Slot,
         op_name: str,
         *,
         org: str | None = None,
@@ -880,6 +939,10 @@ class Limiter:
         `group` is the trust domain of the calling agent (`GROUP_CLASSES`): its share
         of the org's bucket is drawn with the org tier, last, so a tie reads as an
         earlier tier's. Ignored with no org, for an empty group and in any other class.
+
+        A `Slot` for `namespace` is a draw that names no namespace: the slot's bucket
+        stands where the namespace's would, the other tiers are drawn as for a namespace,
+        and `actor` is ignored, since a slot is one caller's.
         """
         op_class = op_class_for(op_name)
         cls = bucket_class(traffic_class)
@@ -897,10 +960,13 @@ class Limiter:
                 group=group if share_of else "",
             )
         self._follow_divisor()
-        buckets: list[TokenBucket] = [self._ns_bucket(org or "", namespace, op_class, cls)]
+        if isinstance(namespace, Slot):
+            buckets = [self._slot_bucket(org or "", namespace, op_class, cls)]
+        else:
+            buckets = [self._ns_bucket(org or "", namespace, op_class, cls)]
         if org and org_tier:
             buckets.append(self._org_bucket(org, op_class, cls))
-        if actor:
+        if actor and not isinstance(namespace, Slot):
             ab = self._actor_bucket(org or "", namespace, actor, op_class, cls)
             if ab is not None:
                 buckets.append(ab)
@@ -1020,6 +1086,7 @@ class Limiter:
             return
         for buckets in (
             self._ns_buckets,
+            self._slot_buckets,
             self._org_buckets,
             self._actor_buckets,
             self._subject_buckets,
@@ -1036,7 +1103,7 @@ class Limiter:
     def _check_shared(
         self,
         store: SharedBucketStore,
-        namespace: str,
+        namespace: str | Slot,
         op_class: str,
         *,
         org: str | None,
@@ -1047,20 +1114,29 @@ class Limiter:
     ) -> CheckResult:
         """The same tiers, acquired together in the host-shared table.
         Keys carry the tier name so a namespace and an org with the same
-        spelling never share a bucket, the org so two orgs' same-named
-        namespaces never share one, and the traffic class as a trailing
-        component for the carved-out class (`bench`)."""
+        spelling never share a bucket and no namespace's name spells a slot's key,
+        the org so two orgs' same-named namespaces never share one, and the traffic
+        class as a trailing component for the carved-out class (`bench`)."""
         cls = bucket_class(traffic_class)
         o = org or ""
-        entries: list[tuple[str, Limit]] = [
-            (
-                _shared_key("ns", o, namespace, op_class, cls=cls),
-                self._ns_limit_for(namespace, op_class, cls),
-            )
-        ]
+        entries: list[tuple[str, Limit]]
+        if isinstance(namespace, Slot):
+            entries = [
+                (
+                    _shared_key("slot", *namespace.key(o, op_class), cls=cls),
+                    self._class_limit_for(op_class, cls),
+                )
+            ]
+        else:
+            entries = [
+                (
+                    _shared_key("ns", o, namespace, op_class, cls=cls),
+                    self._ns_limit_for(namespace, op_class, cls),
+                )
+            ]
         if org and org_tier:
             entries.append(self._org_entry(org, op_class, cls))
-        if actor:
+        if actor and not isinstance(namespace, Slot):
             al = self._actor_limit_for(namespace, actor, op_class, cls)
             if al is not None:
                 entries.append((_shared_key("actor", o, namespace, actor, op_class, cls=cls), al))
@@ -1156,6 +1232,7 @@ class Limiter:
         """Test hook. Clears bucket state but keeps overrides — admin policy
         is not test data."""
         self._ns_buckets.clear()
+        self._slot_buckets.clear()
         self._org_buckets.clear()
         self._actor_buckets.clear()
         self._subject_buckets.clear()
@@ -1167,6 +1244,7 @@ class Limiter:
     def reset_all(self) -> None:
         """Test hook. Clears both buckets and overrides."""
         self._ns_buckets.clear()
+        self._slot_buckets.clear()
         self._org_buckets.clear()
         self._actor_buckets.clear()
         self._subject_buckets.clear()
@@ -1188,7 +1266,7 @@ def get_limiter() -> Limiter:
 
 def admit_route(
     op_name: str,
-    namespace: str,
+    namespace: str | Slot,
     *,
     org: str,
     actor: str | None,
@@ -1203,7 +1281,7 @@ def admit_route(
     limiter that fails admits the request, as it admits an op, and its log names `label`
     (the route) or the op. `org_tier=False` when the request's early charge drew the org
     bucket. `group` is the trust domain of a calling agent, whose share is drawn with
-    the org tier (`Limiter.check`)."""
+    the org tier (`Limiter.check`). A route that names no namespace passes its `Slot`."""
     from server.core import fail_open
     from server.core.errors import RateLimitedError
 
