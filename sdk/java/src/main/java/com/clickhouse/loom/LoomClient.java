@@ -231,19 +231,27 @@ public final class LoomClient {
 
   /**
    * {@code given} as the server's address, one last {@code /} dropped, once the runtime reads it
-   * as a URI and its request builder takes it: an http(s) URL with a host. The refusal's message
-   * is a constant and it has no cause: it holds no part of the address.
+   * as a URI and its request builder takes it: an http(s) URL with a host. Such an address that
+   * holds an {@code @} is refused too: user information, or an {@code @} in a path, which is
+   * written {@code %40}. Each refusal's message is a constant and it has no cause: it holds no
+   * part of the address.
    */
   private static URI serverAddress(String given) {
     String base = given.endsWith("/") ? given.substring(0, given.length() - 1) : given;
+    URI address;
     try {
-      URI address = URI.create(base);
+      address = URI.create(base);
       HttpRequest.newBuilder(address);
-      return address;
     } catch (IllegalArgumentException e) {
       throw new IllegalArgumentException(
           "baseUrl (or LOOM_BASE_URL) must be an http(s) URL with a host");
     }
+    if (base.contains("@")) {
+      throw new IllegalArgumentException(
+          "baseUrl (or LOOM_BASE_URL) must be an http(s) URL without user:password@"
+              + (address.getRawUserInfo() == null ? "; an @ in its path is written %40" : ""));
+    }
+    return address;
   }
 
   /**
@@ -784,7 +792,10 @@ public final class LoomClient {
       return this;
     }
 
-    /** A preconfigured {@link HttpClient} (proxy, TLS, executor). */
+    /**
+     * A preconfigured {@link HttpClient} (proxy, TLS, executor). It keeps its own redirect policy;
+     * the client built without one follows no redirect.
+     */
     public Builder httpClient(HttpClient httpClient) {
       this.httpClient = httpClient;
       return this;
