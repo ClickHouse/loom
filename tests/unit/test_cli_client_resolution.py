@@ -1404,6 +1404,7 @@ def test_the_not_applied_line_is_the_sdk_packages(capsys: pytest.CaptureFixture[
     assert _client.NOT_APPLIED_LINE == cli_output.NOT_APPLIED_LINE
     assert _client.THEN_RETRY == cli_output.THEN_RETRY
     for fields in ([], ["retention"], ["retention", "recording_links"]):
+        assert _client.not_applied_line(fields) == cli_output.not_applied_line(fields)
         assert _client.stored_without(fields) == cli_output.stored_without(fields)
         assert _client.stored_without(fields, "the source") == cli_output.stored_without(
             fields, "the source"

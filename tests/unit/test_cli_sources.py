@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 from loom import cli, cli_source_rules, cli_sources
 from loom.cli_sources import _body
-from loom.ops import APPLIED_FIELDS, OPS
+from loom.ops import OPS
 
 from server.cli.login import SDK_COMMANDS
 from tests.unit.cli_commands import parsed
@@ -289,18 +289,36 @@ def test_a_server_without_the_op_changes_nothing(
     assert "nothing was changed" in err
 
 
+@pytest.mark.parametrize(
+    ("flag", "field"), [("--follow-store", "follow_store"), ("--check-store", "start_store_check")]
+)
 def test_a_retention_field_the_server_did_not_apply_ends_with_1(
-    wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+    wired: Wire, capsys: pytest.CaptureFixture[str], flag: str, field: str
 ) -> None:
-    # The SDK checks the field, and the server that answered names it as ignored.
-    monkeypatch.setitem(APPLIED_FIELDS, SET, {"retention_scope": ""})
-    wired(
-        ScriptedServer(knowledge_source_set_retention=[_answer(ignored_args=["retention_scope"])])
-    )
-    code, out, err = _run(capsys, "retention", "--retention-scope", "all")
+    """Fails when a setting a server a release behind names in `ignored_args` reads as made
+    ("... nothing was changed.", "The server did not start a Zoom check.") or exits 0: the
+    op has no `APPLIED_FIELDS` entry, so the transport raises nothing for it."""
+    wired(ScriptedServer(knowledge_source_set_retention=[_answer(ignored_args=[field])]))
+    code, out, err = _run(capsys, "retention", flag)
     assert code == 1 and out == ""
     assert err.strip() == (
-        "loom sources: not applied by this server: retention_scope; try again after the upgrade"
+        f"loom sources: not applied by this server: {field}; try again after the upgrade"
+    )
+
+
+def test_a_preview_without_the_setting_asks_for_no_name(
+    wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The preview at a terminal counted what goes without the setting: nothing to confirm.
+    ignored = _answer(would_delete=_would(), ignored_args=["follow_store"])
+    server = wired(ScriptedServer(knowledge_source_set_retention=[ignored]))
+    shown = terminal(monkeypatch)
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    code, out, err = _run(capsys, "retention", "--follow-store")
+    assert code == 1 and out == "" and shown == []
+    assert [b.get("dry_run") for b in _sent(server)] == [True]
+    assert err.strip() == (
+        "loom sources: not applied by this server: follow_store; try again after the upgrade"
     )
 
 

@@ -7866,9 +7866,10 @@ those tables in ClickHouse as before.
      and inspect, runs the `knowledge_store_check` worker, and its governance pass removes
      the `store_deleted` candidates. Every write waits on rule 334's gate. A replica that
      predates this rule names the two `set_retention` fields in `ignored_args` and changes
-     nothing; it drops `retention.follow_store` of an add without naming it, so the
-     dashboard and `loom knowledge source add --follow-store` read the source back and
-     say that the server can't apply it yet. Such a replica reads and writes the
+     nothing, which the dashboard and the SDK CLI's `loom sources retention` (exit 1)
+     report as not applied; it drops `retention.follow_store` of an add without naming
+     it, so the dashboard and `loom knowledge source add --follow-store` read the source
+     back and say that the server can't apply it yet. Such a replica reads and writes the
      `follow_store` column as it is, so it never turns the switch off, and while it holds
      the workers lease no check advances. While it leads, its governance applies a
      confirmed `store_check` change, which turns `follow_store` on, and when it settles

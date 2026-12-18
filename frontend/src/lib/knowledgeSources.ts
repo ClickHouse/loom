@@ -5,6 +5,7 @@
  */
 
 import { PROVIDER_LABELS } from "./connections";
+import { NotAppliedError, notApplied } from "./notApplied";
 import { listTimeTitle, momentAhead, relativeTime, utcDate } from "./format";
 import { parseChTime } from "./chTime";
 import { wieldedRoles } from "./role";
@@ -1066,8 +1067,24 @@ export const STORE_WORDS = {
   required: "Loom needs a finished Zoom check first.",
   stale: "The Zoom check is older than 7 days.",
   notApplied: "This server can't apply follow-the-store yet. Turn it on in Privacy and retention… after the upgrade.",
-  unsupported: "Not changed: the server that answered does not check Zoom yet. Try again after the upgrade.",
 } as const;
+
+/** The words of the follow-the-store fields, for a write an older server did not apply. */
+export const STORE_FIELD_LABELS: Readonly<Record<string, string>> = {
+  follow_store: STORE_WORDS.label,
+  start_store_check: "the Zoom check",
+};
+
+/** The Zoom check a `start_store_check` write started. An older server answers without
+ *  one, naming the field as ignored or not: a NotAppliedError, never a check. */
+export function startedStoreCheck(out: {
+  store_check?: StoreCheck | null;
+  ignored_args?: string[] | null;
+}): StoreCheck {
+  const sent = ["start_store_check"];
+  if (out.store_check && !notApplied(out, sent).length) return out.store_check;
+  throw new NotAppliedError("knowledge.source.set_retention", sent, { labels: STORE_FIELD_LABELS });
+}
 
 /** The read-only line of a kind whose documents deleted at the store always go; "" for a
  *  recording source, which has a switch, and for a kind that names none. */
@@ -2397,27 +2414,47 @@ export const SOURCE_FIELD_LABELS: Readonly<Record<string, string>> = {
   add_links: "the links to add",
   remove_items: "the items to remove",
   mine_decisions: MINE_DECISIONS_LABEL,
+  backfill_days: "the days of earlier threads to read",
+  include: "the file kinds to pull",
 };
 
-/** The fields an add sends that an older server may store the source without. */
-const SOURCE_ADD_FIELDS = ["repo", "members_notified", "recording_links", "retention"] as const;
+/** An add's words: it sends the mining switch only to turn mining off. */
+export const SOURCE_ADD_LABELS: Readonly<Record<string, string>> = {
+  ...SOURCE_FIELD_LABELS,
+  mine_decisions: "decision mining off",
+};
 
 /** The next step after an add stored without the field: the source exists, so adding it
- *  again answers 409. The members' statement has none: no control gives it for channels
- *  the source already reads, so its line ends at what the source lacks. */
-export const SOURCE_FIELD_THEN: Readonly<Partial<Record<(typeof SOURCE_ADD_FIELDS)[number], string>>> = {
-  repo: "Set it on the source after the upgrade.",
+ *  again answers 409. A field no dashboard control sets on every source that exists (the
+ *  repository, the members' statement, the mining switch, the days of earlier threads, the
+ *  file kinds) has none: its line ends at what the source lacks. */
+export const SOURCE_FIELD_THEN: Readonly<Partial<Record<string, string>>> = {
   recording_links: "Turn recording links on once every replica runs this build.",
   retention: "Open Privacy and retention… after the upgrade.",
 };
 
-/** The fields of an add that an older server may store the source without: each the form
- *  sends with a value the server's default does not give (a repository, the members'
- *  statement, links on, a retention). One left at the default is not counted: the source
- *  stands as asked without it. */
+/** The keys every add carries, which any server reads: where the source goes, its name and
+ *  kind, how it reads (a credential or the person's connection), what it reads, and
+ *  whether the add is a check. */
+const SOURCE_ADD_FRAME: ReadonlySet<string> = new Set([
+  "org",
+  "namespace",
+  "name",
+  "kind",
+  "credential",
+  "credential_mode",
+  "items",
+  "links",
+  "config",
+  "dry_run",
+]);
+
+/** The fields of an add that an older server may store the source without: every field of
+ *  the body `sourceAddBody` builds beside its frame. Recording links sent off are not
+ *  counted: off is the server's default, so the source stands as asked without them. */
 export function sourceAddSent(f: SourceForm): string[] {
   const body: Record<string, unknown> = sourceAddBody("", "", f, false);
-  return SOURCE_ADD_FIELDS.filter((k) => body[k] !== undefined && body[k] !== false);
+  return Object.keys(body).filter((k) => !SOURCE_ADD_FRAME.has(k) && !(k === "recording_links" && body[k] === false));
 }
 
 /** The add form's Recording links switch: its label and its help. */

@@ -389,9 +389,26 @@ describe("AddSourceDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "Add source" }));
     await waitFor(() => expect(onAdded).toHaveBeenCalledWith("design-docs", undefined, true, false));
     expect(sentBody(1)).toMatchObject({ repo: "github.com/acme/api", dry_run: false });
-    expect(await screen.findByRole("status", { name: "" })).toHaveTextContent(
-      "Added without the repository. Set it on the source after the upgrade.",
-    );
+    expect(await screen.findByRole("status", { name: "" })).toHaveTextContent("Added without the repository.");
+    expectAddedWithout(onAdded);
+  });
+
+  // Fails when a field the add sent outside a fixed list reads as stored, or its line
+  // offers a step no control takes or shows the switch's words as if mining were missing.
+  it("says the source was added without the mining switch it turned off", async () => {
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => ({
+      ...addResult(dryRun),
+      ...(dryRun ? {} : { ignored_args: ["mine_decisions"] }),
+    }));
+    const onAdded = renderAdd();
+    await fill();
+    fireEvent.click(screen.getByRole("switch", { name: "Mine decisions from these documents" }));
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await screen.findByText(/lists 12 documents/);
+    fireEvent.click(screen.getByRole("button", { name: "Add source" }));
+    const line = await screen.findByText("Added without decision mining off.");
+    expect(line.closest('[role="status"]')).not.toBeNull();
+    expect(sentBody(1)).toMatchObject({ mine_decisions: false, dry_run: false });
     expectAddedWithout(onAdded);
   });
 
@@ -691,7 +708,7 @@ describe("AddSourceDialog's kinds", () => {
     await screen.findByText(/The credential reads the meetings/);
     fireEvent.click(screen.getByRole("button", { name: "Add source" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Added without recording links and retention. Turn recording links on once every replica runs this build. Open Privacy and retention… after the upgrade.",
+      "Added without retention and recording links. Open Privacy and retention… after the upgrade. Turn recording links on once every replica runs this build.",
     );
     expectAddedWithout(onAdded);
   });

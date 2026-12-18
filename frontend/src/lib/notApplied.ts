@@ -31,6 +31,8 @@ export const notSupportedLine = (field: string) => docsText("ui.not_supported", 
 
 /** How a control words a write the server answered without applying some of its fields. */
 export interface AppliedOpts {
+  /** A governance control: the line shows as a failure and the confirm step stays open. */
+  governance?: boolean;
   /** The words the control shows for each sent field ("recording_links" → "recording links").
    *  A field without an entry shows its name with spaces for underscores, never the raw name. */
   labels?: Readonly<Record<string, string>>;
@@ -39,7 +41,8 @@ export interface AppliedOpts {
    *  with `stored`. */
   then?: string | Readonly<Partial<Record<string, string>>>;
   /** Set when the server stored the write without the fields (an add that made the source):
-   *  the line starts "Added without …" or "Saved without …" and never offers a retry. */
+   *  the line starts "Added without …" or "Saved without …", and its next step is `then`
+   *  alone, never the default retry. */
   stored?: "Added" | "Saved";
 }
 
@@ -56,14 +59,17 @@ export function notAppliedLine(fields: readonly string[], opts: AppliedOpts = {}
 
 /** A write the server answered without applying `fields` (wire names). Its message is the
  *  line the control shows, and its name stays "Error", so `humanizeError`, which shows a
- *  plain Error's own words, shows the line unchanged. */
+ *  plain Error's own words, shows the line unchanged. `governance`: the control shows it as
+ *  a failure. */
 export class NotAppliedError extends Error {
+  readonly governance: boolean;
   constructor(
     readonly op: string,
     readonly fields: readonly string[],
     opts: AppliedOpts = {},
   ) {
     super(notAppliedLine(fields, opts));
+    this.governance = opts.governance === true;
   }
 }
 

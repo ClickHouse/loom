@@ -61,12 +61,12 @@ from server.cli._client import (
     declares,
     detail_line,
     jwt_claims,
+    not_applied_line,
     not_signed_in,
     option,
     post_op,
     print_notes,
     printed_command,
-    refuse_unapplied,
     refused_for_agent,
     sdk_words,
     server_shown,
@@ -1295,12 +1295,22 @@ def _slack_dry_run(args: argparse.Namespace, body: dict[str, Any]) -> int:
     return 0 if asked else 2
 
 
+def _asked(body: Mapping[str, Any]) -> list[str]:
+    """The fields of an add or update body that carry what the run asked: not the source's
+    name or the dry-run switch every add sends, and not an item list sent empty. A server
+    that stops reading a field still names it in `ignored_args`, so a key every body
+    carries would otherwise read as not applied. `mine_decisions: False` is a choice."""
+    return [
+        k for k, v in body.items() if k not in ("name", "dry_run") and v is not None and v != []
+    ]
+
+
 class _AppliedCheck:
     """An answer's `show`: the answer as JSON, then on stderr one not-applied line for the
-    fields the request sent and the answer's `ignored_args` names (an older server answers
-    without applying them). `stored`: the request was an add that made the source, which
-    now stands without them, so the line says so, never asks for the add again, and each
-    field's `_REMEDY` and line of `after` follow it."""
+    fields the run asked (`_asked`) that the answer's `ignored_args` names (an older server
+    answers without applying them). `stored`: the request was an add that made the source,
+    which now stands without them, so the line says so, never asks for the add again, and
+    each field's `_REMEDY` and line of `after` follow it."""
 
     def __init__(
         self, body: dict[str, Any], after: Mapping[str, str] | None = None, *, stored: bool = False
@@ -1311,10 +1321,14 @@ class _AppliedCheck:
         self.missed: list[str] = []
 
     def __call__(self, out: dict[str, Any]) -> None:
-        print(json.dumps(out, indent=2, sort_keys=True))
-        self.missed = unapplied(out, self.body)
+        # Flushed: a script reads standard output whole before the line on standard error.
+        print(json.dumps(out, indent=2, sort_keys=True), flush=True)
+        self.missed = unapplied(out, _asked(self.body))
+        if not self.missed:
+            return
         then = stored_without(self.missed, "the source") if self.stored else THEN_RETRY
-        if refuse_unapplied(out, self.missed, then=then) is None or not self.stored:
+        print(not_applied_line(self.missed, then), file=sys.stderr)
+        if not self.stored:
             return
         for field in self.missed:
             for line in (_REMEDY.get(field), self.after.get(field)):

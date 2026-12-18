@@ -1628,6 +1628,27 @@ def test_any_field_an_older_server_did_not_apply_ends_with_1(
     assert capsys.readouterr().err == ""
 
 
+def test_a_key_every_body_carries_is_not_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a key the run did not ask for (an item list sent empty, the add's dry-run
+    switch) reads as not applied: a server that stops reading one names it in
+    `ignored_args`, and every update and add would then exit 1."""
+    ignored = ["add_items", "remove_items", "remove_links", "add_links", "dry_run"]
+    _answers(monkeypatch, 200, {"name": "decks", "kind": "gdrive", "ignored_args": ignored})
+    update = ["update", "--namespace", "docs", "--org", "acme", "--name", "decks"]
+    assert _run([*update, "--link", LINK]) == 1
+    assert capsys.readouterr().err.splitlines() == [
+        "not applied by this server: add_links; try again after the upgrade"
+    ]
+    assert _run([*update, "--no-mining"]) == 0
+    key = tmp_path / "key.json"
+    key.write_text("k", encoding="utf-8")
+    add = ["add", "--namespace", "docs", "--org", "acme", "--name", "decks", "--kind", "gdrive"]
+    assert _run([*add, "--link", LINK, "--credential-file", str(key)]) == 0
+    assert capsys.readouterr().err == ""
+
+
 def test_update_takes_no_recording_links_flag(
     calls: list[Any], capsys: pytest.CaptureFixture[str]
 ) -> None:

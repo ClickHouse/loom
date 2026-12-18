@@ -71,6 +71,14 @@ describe("requireApplied", () => {
     expect(e.message).toBe(
       "Not applied by this server: recording links and optout reaction. Try again after the upgrade.",
     );
+    expect(e.governance).toBe(false);
+  });
+
+  // Fails when a governance control's error does not say so, so it shows as a warning.
+  it("carries whether the control is a governance one", () => {
+    const missed = () =>
+      requireApplied("op", { ignored_args: ["optout_reaction"] }, ["optout_reaction"], { governance: true });
+    expect(missed).toThrow(expect.objectContaining({ governance: true, fields: ["optout_reaction"] }));
   });
 
   // Fails when a label is not used, or an unlabelled entry field keeps its prefix.

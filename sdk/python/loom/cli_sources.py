@@ -643,6 +643,8 @@ async def _retention(args: argparse.Namespace, base_url: str | None) -> int:
         try:
             if at_terminal:
                 preview = await agent.call(SET_RETENTION, {**body, "dry_run": True})
+                if missed := _missed(preview, body):
+                    return _not_applied(missed)
                 kind = await _kind(agent, args.name)
                 would = preview.get("would_delete") or {}
                 found = int(would.get("documents") or 0) + int(would.get("documents_on_hold") or 0)
@@ -656,8 +658,6 @@ async def _retention(args: argparse.Namespace, base_url: str | None) -> int:
                         return EXIT_REFUSED
                     body |= {"confirm": typed, "preview_sha256": would.get("preview_sha256")}
             answer = await agent.call(SET_RETENTION, body)
-        except NotAppliedError as e:
-            return _not_applied(e)
         except NotFound as e:
             if not e.detail.get("code"):  # a server a release behind: no route for the op
                 print(_not_supported(SET_RETENTION), file=sys.stderr)
@@ -667,6 +667,8 @@ async def _retention(args: argparse.Namespace, base_url: str | None) -> int:
         except LoomError as e:
             print("\n".join(refusal_lines(e, namespace, args.name, args)), file=sys.stderr)
             return EXIT_REFUSED
+        if missed := _missed(answer, body):
+            return _not_applied(missed)
         if args.json:
             print(json.dumps(answer, indent=2, default=str))
         kind = kind or await _kind(agent, args.name)
@@ -691,15 +693,27 @@ def _not_supported(what: str) -> str:
     return CLI_TEXT["cli.not_supported"].format(field=what, what="changed")
 
 
-def _not_applied(e: NotAppliedError) -> int:
-    """A field of the change that the server answered without: the line both CLIs print
-    for it, and exit 1. The same change sent after the upgrade applies the field and leaves
-    what the server applied as it is, so the line asks for that, whatever the error counts
-    as stored. It names the setting, not the `confirm` that only guards it, as the
-    dashboard does."""
-    fields = [f for f in e.fields if f != "confirm"] or e.fields
-    print(f"loom sources: {cli_output.not_applied_line(fields)}", file=sys.stderr)
+def _not_applied(fields: Sequence[str]) -> int:
+    """Fields of the change that the server answered without: the line both CLIs print for
+    them, and exit 1. The same change sent after the upgrade applies the field and leaves
+    what the server applied as it is, so the line asks for that, whatever the server
+    stored. It names the setting, not the `confirm` that only guards it, as the dashboard
+    does."""
+    named = [f for f in fields if f != "confirm"] or fields
+    print(f"loom sources: {cli_output.not_applied_line(named)}", file=sys.stderr)
     return EXIT_REFUSED
+
+
+# What a retention body carries beside the settings it changes: the source it names and the
+# guard of a confirmed change.
+_NOT_SETTINGS: Final = frozenset({"name", "confirm", "preview_sha256"})
+
+
+def _missed(answer: Mapping[str, Any], body: Mapping[str, Any]) -> list[str]:
+    """The settings of `body` the answer names in `ignored_args`. The op has no entry in
+    `APPLIED_FIELDS`, so the transport raises `NotAppliedError` for none of them: the
+    command reads the answer itself before it words the change as made."""
+    return cli_output.unapplied(answer, (k for k in body if k not in _NOT_SETTINGS))
 
 
 # ---------------------------------------------------------------- show
@@ -878,7 +892,7 @@ async def _links(args: argparse.Namespace, base_url: str | None) -> int:
                     apply=links_command(args.name, args),
                 )
         except NotAppliedError as e:
-            return _not_applied(e)
+            return _not_applied(e.fields)
         except LoomError as e:
             if e.code == "BAD_KIND":  # a replica a release behind refuses the update
                 print(_LINKS_UNSUPPORTED, file=sys.stderr)
@@ -928,7 +942,7 @@ async def _optout(args: argparse.Namespace, base_url: str | None) -> int:
                 await send("") if args.clear else await _optout_confirmed(send, args)
             )
         except NotAppliedError as e:
-            return _not_applied(e)
+            return _not_applied(e.fields)
         except LoomError as e:
             message = e.detail.get("message") if isinstance(e.detail, Mapping) else None
             print(f"loom sources: {e.code}: {_line(message or e)}", file=sys.stderr)

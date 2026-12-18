@@ -693,6 +693,11 @@ def stored_without(fields: Sequence[str], what: str = "the call") -> str:
     return f"the server stored {what} without {'them' if len(fields) > 1 else 'it'}"
 
 
+def not_applied_line(fields: Sequence[str], then: str = THEN_RETRY) -> str:
+    """`NOT_APPLIED_LINE` for `fields`, or for 'a field' when none is named."""
+    return NOT_APPLIED_LINE.format(fields=", ".join(fields) or "a field", then=then)
+
+
 def unapplied(answer: object, sent: Iterable[str]) -> list[str]:
     """The fields of `sent` that the answer's `ignored_args` names, in the order sent."""
     ignored = answer.get("ignored_args") if isinstance(answer, Mapping) else None
@@ -711,7 +716,7 @@ def refuse_unapplied(answer: object, sent: Iterable[str], *, then: str = THEN_RE
         return None
     # A script reads standard output alone, and reads it whole before this line.
     sys.stdout.flush()
-    print(NOT_APPLIED_LINE.format(fields=", ".join(missed), then=then), file=sys.stderr)
+    print(not_applied_line(missed, then), file=sys.stderr)
     return 1
 
 

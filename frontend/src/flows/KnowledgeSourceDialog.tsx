@@ -32,7 +32,7 @@ import {
 import { retireEffects } from "../lib/deletedDocuments";
 import { ApiError, writeWarning } from "../lib/errors";
 import { humanizeError } from "../lib/errorWords";
-import { notApplied, notAppliedLine } from "../lib/notApplied";
+import { NotAppliedError, notApplied } from "../lib/notApplied";
 import { canCallOwnConnections } from "../lib/ownConnections";
 import { useStore } from "../lib/state";
 import { useAbortableEffect, useMounted } from "../lib/hooks";
@@ -69,7 +69,7 @@ import {
   retireRetentionLines,
   sharedOnlyKind,
   slackFormChange,
-  SOURCE_FIELD_LABELS,
+  SOURCE_ADD_LABELS,
   SOURCE_FIELD_THEN,
   STORE_WORDS,
   slackRefusalLines,
@@ -366,9 +366,8 @@ function SourceRegistration({
   const [busy, setBusy] = useState<"check" | "add" | null>(null);
   const [error, setError] = useState<string | null>(null);
   // An add an older server stored without some of the fields it was sent: the source
-  // exists, so the dialog says what it lacks and offers Close, never Add again. `governance`:
-  // the line shows as a failure.
-  const [addedWithout, setAddedWithout] = useState<{ line: string; governance: boolean } | null>(null);
+  // exists, so the dialog says what it lacks and offers Close, never Add again.
+  const [addedWithout, setAddedWithout] = useState<NotAppliedError | null>(null);
   const set: SetField = (key, value) => {
     // The credential and last error belong to the kind and account mode they were entered for.
     const switched = (key === "kind" && value !== form.kind) || key === "credentialMode";
@@ -536,10 +535,14 @@ function SourceRegistration({
         if (missed.length) {
           // A source kept without its retention or its links switch holds what the person
           // asked to delete or keep private: a failure, not a warning.
-          setAddedWithout({
-            line: notAppliedLine(missed, { stored: "Added", labels: SOURCE_FIELD_LABELS, then: SOURCE_FIELD_THEN }),
-            governance: missed.includes("retention") || missed.includes("recording_links"),
-          });
+          setAddedWithout(
+            new NotAppliedError("knowledge.source.add", missed, {
+              governance: missed.includes("retention") || missed.includes("recording_links"),
+              stored: "Added",
+              labels: SOURCE_ADD_LABELS,
+              then: SOURCE_FIELD_THEN,
+            }),
+          );
           return;
         }
         onOpenChange(false);
@@ -563,19 +566,20 @@ function SourceRegistration({
     }
   };
 
+  const title = destination ? "Add a document source" : `Add a document source · ${label}`;
   if (addedWithout !== null)
     return (
       <DialogFrame
         open={open}
         onOpenChange={onOpenChange}
         width={560}
-        title={destination ? "Add a document source" : `Add a document source · ${label}`}
+        title={title}
         footer={<CancelButton label="Close" />}
       >
         {addedWithout.governance ? (
-          <ErrorNote>{addedWithout.line}</ErrorNote>
+          <ErrorNote>{addedWithout.message}</ErrorNote>
         ) : (
-          <Alert role="status" state="warning" text={addedWithout.line} />
+          <Alert role="status" state="warning" text={addedWithout.message} />
         )}
       </DialogFrame>
     );
@@ -602,7 +606,7 @@ function SourceRegistration({
         if (v || (busy !== "add" && assigning !== "saving")) onOpenChange(v);
       }}
       width={560}
-      title={destination ? "Add a document source" : `Add a document source · ${label}`}
+      title={title}
       description={
         worker
           ? ASSIGN_WORDS.about

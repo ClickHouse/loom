@@ -757,7 +757,10 @@ function LinksSection({
       if (!mounted.current) return;
       // A replica a release behind names the field it did not apply: the typed name stays.
       // The line names the setting alone: `confirm` only guards it.
-      requireApplied("knowledge.source.update", out, ["recording_links"], { labels: SOURCE_FIELD_LABELS });
+      requireApplied("knowledge.source.update", out, ["recording_links"], {
+        governance: true,
+        labels: SOURCE_FIELD_LABELS,
+      });
       setAsked(null);
       setTyped("");
       toast(linksToast(name, next), "ok");
@@ -897,7 +900,10 @@ function OptoutField({
       if (!mounted.current) return;
       // A replica a release behind names the field it did not apply: the field and the
       // typed name stay. The line names the setting alone: `confirm` only guards it.
-      requireApplied("knowledge.source.update", out, ["optout_reaction"], { labels: SOURCE_FIELD_LABELS });
+      requireApplied("knowledge.source.update", out, ["optout_reaction"], {
+        governance: true,
+        labels: SOURCE_FIELD_LABELS,
+      });
       setAsked(null);
       setTyped("");
       setValue(next);

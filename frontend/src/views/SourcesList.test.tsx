@@ -2652,9 +2652,7 @@ describe("SourcesList", () => {
     ]);
     const { addTo, listed, added } = library({ enabled: true, policy: "collection_wide", ignored: ["repo"] });
     await addTo("Team library", "acme/api");
-    expect(screen.getByRole("status", { name: "" })).toHaveTextContent(
-      "Added without the repository. Set it on the source after the upgrade.",
-    );
+    expect(screen.getByRole("status", { name: "" })).toHaveTextContent("Added without the repository.");
     expect(toast).not.toHaveBeenCalled();
     // The list shows the stored source.
     await waitFor(() => expect(listed("col-team")).toBe(2));
@@ -3101,6 +3099,38 @@ describe("a source's retention", () => {
       { org: "acme", namespace: "docs" },
       "board-calls",
       false,
+    );
+  });
+
+  // Fails when a Zoom check an older server did not start toasts that it runs, or says so in
+  // words of its own.
+  it("says a Zoom check the server did not start was not applied", async () => {
+    admin();
+    const stopped = {
+      state: "failed" as const,
+      checked: 0,
+      total: 1030,
+      missing_at_store: 0,
+      started_at: "2026-12-12T10:00:00Z",
+      finished_at: null,
+      usable_until: null,
+      error: "Zoom refused the token.",
+    };
+    sources.listKnowledgeSources.mockResolvedValue(listed({ store_check: stopped }));
+    sources.setSourceRetention.mockResolvedValue({ ignored_args: ["start_store_check"] });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    await userEvent.click(within(await row()).getByRole("button", { name: "Check again" }));
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(
+        "Not applied by this server: the Zoom check. Try again after the upgrade.",
+        "info",
+      ),
+    );
+    expect(toast).not.toHaveBeenCalledWith(expect.stringMatching(/^Loom is checking Zoom/), "ok");
+    expect(sources.setSourceRetention).toHaveBeenCalledExactlyOnceWith(
+      { org: "acme", namespace: "docs" },
+      "board-calls",
+      { start_store_check: true },
     );
   });
 

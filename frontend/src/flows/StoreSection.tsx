@@ -20,19 +20,29 @@ import {
   PRIVACY_WORDS,
   previewDeletes,
   previewSentences,
+  STORE_FIELD_LABELS,
   STORE_WORDS,
   type StoreCheck,
+  startedStoreCheck,
   storeAlwaysLine,
   storeCheckIntro,
   storeMissingLine,
   storeUsableLine,
   type WouldDelete,
 } from "../lib/knowledgeSources";
-import { notApplied } from "../lib/notApplied";
+import { requireApplied } from "../lib/notApplied";
 import { ErrorNote } from "./TaskDialogFrame";
 
 /** How often an open dialog reads a running check again. */
 export const CHECK_POLL_MS = 10_000;
+
+/** The switch's write as an older server answered it: a NotAppliedError when it names
+ *  `follow_store` as ignored. The switch deletes transcripts, so the line is a failure. */
+const followApplied = <T extends { ignored_args?: string[] | null }>(out: T) =>
+  requireApplied("knowledge.source.set_retention", out, ["follow_store"], {
+    governance: true,
+    labels: STORE_FIELD_LABELS,
+  });
 
 type StoreStep =
   | { kind: "idle" }
@@ -146,11 +156,7 @@ export function StoreSection({
     try {
       const out = await setSourceRetention(id, name, { start_store_check: true });
       if (!mounted.current) return;
-      if (notApplied(out, ["start_store_check"]).length || !out.store_check) {
-        setError(STORE_WORDS.unsupported);
-        return;
-      }
-      setCheck(out.store_check);
+      setCheck(startedStoreCheck(out));
       onChanged();
     } catch (e) {
       if (mounted.current) refused(e);
@@ -163,13 +169,8 @@ export function StoreSection({
     setError(null);
     go({ kind: "previewing" });
     try {
-      const out = await setSourceRetention(id, name, { follow_store: true, dry_run: true });
+      const out = followApplied(await setSourceRetention(id, name, { follow_store: true, dry_run: true }));
       if (!mounted.current) return;
-      if (notApplied(out, ["follow_store"]).length) {
-        setError(STORE_WORDS.unsupported);
-        go({ kind: "idle" });
-        return;
-      }
       if (out.store_check) setCheck(out.store_check);
       const would = out.would_delete;
       setTyped("");
@@ -192,10 +193,8 @@ export function StoreSection({
         ...(confirm ? { confirm: confirm.typed, preview_sha256: confirm.sha } : {}),
       });
       if (!mounted.current) return;
-      if (notApplied(out, ["follow_store"]).length) {
-        setError(STORE_WORDS.unsupported);
-        return;
-      }
+      // An older server's answer keeps the confirm step open, with the name typed.
+      followApplied(out);
       const change = out.pending_change;
       toast(
         change && out.changed
@@ -220,12 +219,8 @@ export function StoreSection({
     setBusy(true);
     setError(null);
     try {
-      const out = await setSourceRetention(id, name, { follow_store: false });
+      followApplied(await setSourceRetention(id, name, { follow_store: false }));
       if (!mounted.current) return;
-      if (notApplied(out, ["follow_store"]).length) {
-        setError(STORE_WORDS.unsupported);
-        return;
-      }
       setFollowing(false);
       toast(`${name} keeps transcripts Zoom deleted.`, "ok");
       onChanged();

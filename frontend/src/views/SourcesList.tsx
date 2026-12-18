@@ -79,6 +79,7 @@ import {
   syncCounts,
   syncRequestWords,
   STORE_WORDS,
+  startedStoreCheck,
   storeCheckRowLine,
   unconvertedDetail,
   withheldSourcesWords,
@@ -90,7 +91,7 @@ import {
   type SourceCaller,
   type SyncTone,
 } from "../lib/knowledgeSources";
-import { notApplied } from "../lib/notApplied";
+import { NotAppliedError } from "../lib/notApplied";
 import { isOpAbsent } from "../lib/opAbsent";
 import { RULE_WORDS } from "../lib/sourceRules";
 import { hasPlatformAdminClaim } from "../lib/role";
@@ -879,17 +880,18 @@ function ScopedSourcesList({
 
   // A recording source's Zoom check that failed or went stale: another one starts.
   const checkStore = (name: string) => {
-    setSourceRetention(id, name, { start_store_check: true }).then(
-      (out) => {
-        if (notApplied(out, ["start_store_check"]).length || !out.store_check) {
-          toast(STORE_WORDS.unsupported, "info");
-          return;
-        }
-        toast(`Loom is checking Zoom for ${name}. The row shows when the check is done.`, "ok");
-        reload();
-      },
-      (e: unknown) => toastError(`Couldn't start the Zoom check of ${name}`, e),
-    );
+    setSourceRetention(id, name, { start_store_check: true })
+      .then(startedStoreCheck)
+      .then(
+        () => {
+          toast(`Loom is checking Zoom for ${name}. The row shows when the check is done.`, "ok");
+          reload();
+        },
+        (e: unknown) =>
+          e instanceof NotAppliedError
+            ? toast(e.message, "info")
+            : toastError(`Couldn't start the Zoom check of ${name}`, e),
+      );
   };
 
   // A source whose sync stopped because Loom couldn't read its legal holds or the words
