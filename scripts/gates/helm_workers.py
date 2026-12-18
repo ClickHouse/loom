@@ -282,7 +282,7 @@ def check_groups() -> None:
         "replicaCount": 2,
         "image": {"tag": "heavy-1"},
         "env": {"LOOM_CODE_INGEST_INTERVAL_SECONDS": "900"},
-        "repos": [{"org": "o", "namespace": "code-a", "repo": "o/a"}],
+        "repos": [{"org": "o", "namespace": "code-a", "repo": "o/a", "shard_group": "vllm"}],
     }
     found = objects(render(*CLOUD, *groups(heavy, {"name": "solo"})))
     base = objects(render(*CLOUD))
@@ -321,6 +321,92 @@ def check_groups() -> None:
     refused("existingClaim", *CLOUD, *sets("workers.claim.existingClaim=c"), *groups({"name": "a"}))
 
 
+def selects(selector: dict[str, Any], labels: dict[str, str]) -> bool:
+    """Whether a label selector (matchLabels and matchExpressions) selects `labels`."""
+    if any(labels.get(k) != v for k, v in selector.get("matchLabels", {}).items()):
+        return False
+    for e in selector.get("matchExpressions", []):
+        present, op = e["key"] in labels, e["operator"]
+        value = labels.get(e["key"])
+        ok = {
+            "Exists": present,
+            "DoesNotExist": not present,
+            "In": value in e.get("values", []),
+            "NotIn": value not in e.get("values", []),
+        }[op]
+        if not ok:
+            return False
+    return True
+
+
+def check_group_repos_are_stamped() -> None:
+    """A group's `repos` entry that names no shard group takes the group's own at render, so
+    one list on every pod and a per-group list place alike; an entry that names another is
+    refused, and so is an unnamed entry of a group that serves several."""
+    entry = {"org": "o", "namespace": "code-a", "repo": "o/a"}
+
+    def listed(*items: dict[str, Any], served: list[str] | None = None) -> list[dict[str, Any]]:
+        group = {"name": "heavy", "repos": list(items), **({"groups": served} if served else {})}
+        sts = objects(render(*CLOUD, *groups(group)))["StatefulSet/loom-workers-heavy"]
+        env = {e["name"]: e.get("value") for e in loom_container(sts["spec"]["template"])["env"]}
+        return json.loads(env["LOOM_CODE_REPOS_JSON"])
+
+    assert listed(entry) == [{**entry, "shard_group": "heavy"}]
+    assert listed({**entry, "shard_group": "heavy"}) == [{**entry, "shard_group": "heavy"}]
+    two = listed(
+        {**entry, "shard_group": "default"}, {**entry, "namespace": "b"}, served=["default"]
+    )
+    assert [e["shard_group"] for e in two] == ["default", "default"]
+    assert (
+        listed({**entry, "shard_group": "vllm"}, served=["heavy", "vllm"])[0]["shard_group"]
+        == "vllm"
+    )
+    refused(
+        "which this group does not serve",
+        *CLOUD,
+        *groups({"name": "heavy", "repos": [{**entry, "shard_group": "vllm"}]}),
+    )
+    refused(
+        "which this group does not serve",
+        *CLOUD,
+        *groups({"name": "heavy", "repos": [{**entry, "shard_group": ""}]}),
+    )
+    refused(
+        "needs its own shard_group",
+        *CLOUD,
+        *groups({"name": "heavy", "groups": ["heavy", "vllm"], "repos": [entry]}),
+    )
+    refused("must be an object", *CLOUD, *groups({"name": "heavy", "repos": ["o/a"]}))
+    # the release's own list is untouched: its unnamed entries are the default group's
+    release = json.dumps([entry])
+    found = objects(
+        render(*CLOUD, *groups({"name": "heavy"}), "--set-json", f"workers.extraEnv={release}")
+    )
+    assert "StatefulSet/loom-workers-heavy" in found
+
+
+def check_main_workers_budget_ignores_group_pods() -> None:
+    """The workers PodDisruptionBudget selects the workers pods and none of a group's:
+    draining a group's pod does not spend the workers' one unavailable pod. With no group
+    the budget is as it always was."""
+    two = sets("workers.replicaCount=2")
+    plain = objects(render(*CLOUD, *two))["PodDisruptionBudget/loom-workers"]
+    assert "matchExpressions" not in plain["spec"]["selector"], plain["spec"]["selector"]
+    found = objects(render(*CLOUD, *two, *groups({"name": "heavy", "replicaCount": 2})))
+    main = found["PodDisruptionBudget/loom-workers"]["spec"]["selector"]
+    own = found["PodDisruptionBudget/loom-workers-heavy"]["spec"]["selector"]
+    main_pod = found["StatefulSet/loom-workers"]["spec"]["template"]["metadata"]["labels"]
+    group_pod = found["StatefulSet/loom-workers-heavy"]["spec"]["template"]["metadata"]["labels"]
+    assert selects(main, main_pod) and not selects(main, group_pod), (main, group_pod)
+    assert selects(own, group_pod) and not selects(own, main_pod)
+    # the workers StatefulSet's selector is immutable and stays as it was: its pods are
+    # the ones it owns, and a controller adopts no pod another controller owns
+    assert (
+        found["StatefulSet/loom-workers"]["spec"]["selector"]
+        == objects(render(*CLOUD, *two))["StatefulSet/loom-workers"]["spec"]["selector"]
+    )
+
+
 def main() -> None:
     check_statefulset(render(*WORKERS))
     for what, args in (
@@ -347,6 +433,8 @@ def main() -> None:
     check_hosted()
     check_single_pod_forms_no_cell()
     check_groups()
+    check_group_repos_are_stamped()
+    check_main_workers_budget_ignores_group_pods()
     print("workers: a StatefulSet with a claim per pod; web cache unchanged; refusals hold")
 
 

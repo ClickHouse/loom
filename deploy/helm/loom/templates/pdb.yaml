@@ -30,4 +30,11 @@ spec:
     matchLabels:
       {{- include "loom.selectorLabels" . | nindent 6 }}
       app.kubernetes.io/component: workers
+    {{- if include "loom.workerGroups" . | fromJsonArray }}
+    {{- /* The workers groups' pods carry the same component label: this budget is the
+    workers StatefulSet's own, and a group's budget is its own. */}}
+    matchExpressions:
+      - key: loom.clickhouse.com/workers-group
+        operator: DoesNotExist
+    {{- end }}
 {{- end }}

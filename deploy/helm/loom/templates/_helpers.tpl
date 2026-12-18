@@ -445,9 +445,30 @@ owns. Each group is a StatefulSet of its own beside the workers one. */}}
 {{- range $k, $_ := ($g.env | default dict) }}
 {{- if or (has $k $guarded) (has $k $own) }}{{ fail (printf "%s.env.%s is set by the chart: use its own value (groups, repos, image) or the chart's setting" $at $k) }}{{ end }}
 {{- end }}
-{{- $item := dict "name" $name "index" $i "groups" $served "replicaCount" $replicas "resources" ($g.resources | default $w.resources) "image" ($g.image | default dict) "env" ($g.env | default dict) "repos" ($g.repos | default list) "claim" (merge (dict) ($g.claim | default dict) ($w.claim | default dict)) -}}
+{{- $repos := list -}}
+{{- range $j, $r := ($g.repos | default list) -}}
+{{- if not (kindIs "map" $r) }}{{ fail (printf "%s.repos[%d] must be an object" $at $j) }}{{ end -}}
+{{- $stamped := deepCopy $r -}}
+{{- $own := toString (get $r "namespace" | default (printf "#%d" $j)) -}}
+{{- if hasKey $r "shard_group" -}}
+{{- $named := toString $r.shard_group | replace "default" "" -}}
+{{- if not (has $named (include "loom.shardNames" $served | fromJsonArray)) }}{{ fail (printf "%s.repos[%d] (%s) names shard_group %q, which this group does not serve (%s)" $at $j $own (toString $r.shard_group) (join "," $served)) }}{{ end -}}
+{{- else if eq (len $served) 1 -}}
+{{- $_ := set $stamped "shard_group" (index $served 0) -}}
+{{- else }}{{ fail (printf "%s.repos[%d] (%s) needs its own shard_group: the group serves several (%s)" $at $j $own (join "," $served)) }}{{ end -}}
+{{- $repos = append $repos $stamped -}}
+{{- end -}}
+{{- $item := dict "name" $name "index" $i "groups" $served "replicaCount" $replicas "resources" ($g.resources | default $w.resources) "image" ($g.image | default dict) "env" ($g.env | default dict) "repos" $repos "claim" (merge (dict) ($g.claim | default dict) ($w.claim | default dict)) -}}
 {{- $out = append $out $item -}}
 {{- end -}}
+{{- toJson $out -}}
+{{- end }}
+
+{{/* The stored names of shard groups, as the server reads them: `default` is the default
+group, \"\". */}}
+{{- define "loom.shardNames" -}}
+{{- $out := list -}}
+{{- range . }}{{ $out = append $out (toString . | replace "default" "") }}{{ end -}}
 {{- toJson $out -}}
 {{- end }}
 
