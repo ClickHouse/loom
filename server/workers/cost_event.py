@@ -97,8 +97,8 @@ def _worker_event(
     embed_tokens = int(getattr(snap, "embed_tokens", 0) or 0)
     llm_in = int(getattr(snap, "llm_input_tokens", 0) or 0)
     llm_out = int(getattr(snap, "llm_output_tokens", 0) or 0)
-    # A pass awaited inside a request books to that request's turn; a background pass
-    # has none.
+    # A pass a request runs or starts books to that request's turn, after the request
+    # has returned too; a pass no request started has none.
     turn = turn_identity()
     return AgentEvent(
         ts=datetime.now(UTC),

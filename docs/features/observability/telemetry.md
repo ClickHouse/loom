@@ -237,8 +237,9 @@ recall an MCP `initialize` runs writes none ([MCP](../../reference/mcp.md)).
 `X-Loom-Prompt-Id` and `X-Loom-Tool-Call-Id` headers over HTTP, or `prompt_id` and
 `tool_call_id` in an MCP call's `_meta.loom`. Each is up to 128 characters of letters,
 digits, `_`, `.`, `:` and `-`; a malformed id reads `''` and the call goes on. The worker
-row of a pass awaited inside a request carries that request's ids. `bot` and `audience`
-name the bot a call ran as and the principal its answer reached, `''` when unrecorded.
+row of a pass a request runs or starts carries that request's ids, also when the pass ends
+after the request has returned. `bot` and `audience` name the bot a call ran as and the
+principal its answer reached, `''` when unrecorded.
 `cost_by_model` books each model's share of `upstream_cost_usd`
 ([cost accounting](../../architecture/llm-architecture.md#cost-accounting)).
 `unpriced_calls`, and each entry's `unpriced`, are for the calls of a model the price

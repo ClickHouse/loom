@@ -1,7 +1,7 @@
 """A ledger row carries the prompt and the tool call its caller declared: the
 X-Loom-Prompt-Id and X-Loom-Tool-Call-Id headers over HTTP, `_meta.loom` over MCP. A
 malformed id reads '' and never fails the call, a row outside a call names none, and the
-worker row of a pass awaited inside a request books to that request's turn.
+worker row of a pass a request runs or starts books to that request's turn.
 
 The ops run behind the real router and MCP dispatch with stub handlers
 (`tests.unit.test_op_transport_contract`), and each row is appended to a list in place
@@ -120,20 +120,24 @@ def test_outside_a_call_the_turn_is_undeclared() -> None:
     assert ledger.turn_identity() == ledger.TurnIdentity("", "", "", "")
 
 
-def test_a_worker_pass_inside_a_request_books_to_its_turn(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+_DECLARED = {"x-loom-prompt-id": "prompt-4", "x-loom-tool-call-id": "call-4"}
+
+
+@pytest.fixture
+def worker_rows(monkeypatch: pytest.MonkeyPatch) -> list[AgentEvent]:
     rows: list[AgentEvent] = []
     monkeypatch.setattr(
         "server.observability.events.get_emitter", lambda: SimpleNamespace(emit=rows.append)
     )
+    return rows
+
+
+def _ingest_pass() -> None:
+    """The ingest pass with the worker identity it binds, one LLM and one embedding call."""
     from server.workers.cost_event import emit_worker_cost_event_for
     from server.workers.status import record_pass
 
-    declared = {"x-loom-prompt-id": "prompt-4", "x-loom-tool-call-id": "call-4"}
-    # As `code.refresh wait=true` runs it: the ingest pass, and the worker identity it
-    # binds, inside the request.
-    with invocation.http_call(declared, "code.refresh"), record_pass("code_ingest"):
+    with record_pass("code_ingest"):
         assert invocation.declared("origin") == "worker"
         acc = cost_accumulator.begin_op()
         acc.add_llm("gpt-4o-mini", 1000, 100)
@@ -144,9 +148,36 @@ def test_a_worker_pass_inside_a_request_books_to_its_turn(
             operation="worker.code_ingest",
             started=time.monotonic(),
         )
-    (row,) = rows
+
+
+def test_a_worker_pass_inside_a_request_books_to_its_turn(worker_rows: list[AgentEvent]) -> None:
+    # As `code.refresh wait=true` runs it: inside the request.
+    with invocation.http_call(_DECLARED, "code.refresh"):
+        _ingest_pass()
+    (row,) = worker_rows
     assert (row.kind, row.prompt_id, row.tool_call_id) == ("worker", "prompt-4", "call-4")
     assert [(e.model, e.kind) for e in row.cost_by_model] == [
         ("gpt-4o-mini", "llm"),
         ("text-embedding-3-small", "embedding"),
     ]
+
+
+def test_a_pass_a_request_starts_books_to_its_turn_after_it_returns(
+    worker_rows: list[AgentEvent],
+) -> None:
+    from server.core.background import TaskSet
+
+    async def _ingest() -> None:
+        _ingest_pass()
+
+    async def _refresh() -> None:
+        # As `code.refresh` without `wait` runs it: spawned, and run once the request is done.
+        with invocation.http_call(_DECLARED, "code.refresh"):
+            task = TaskSet().spawn(_ingest(), name="code-refresh")
+        assert not task.done()
+        assert invocation.declared("prompt_id") == ""
+        await task
+
+    asyncio.run(_refresh())
+    (row,) = worker_rows
+    assert (row.kind, row.prompt_id, row.tool_call_id) == ("worker", "prompt-4", "call-4")

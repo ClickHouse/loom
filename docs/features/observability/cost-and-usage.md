@@ -41,7 +41,8 @@ flowchart LR
    ([cost accounting](../../architecture/llm-architecture.md#cost-accounting)).
 2. **Ledger row.** When the op finishes, the accumulator drains into its `agent_events`
    row: `input_tokens`, `output_tokens`, `embedding_tokens`, `upstream_cost_usd`, `model`,
-   `llm_calls`, plus identity, latency and outcome ([the ledger](./telemetry.md#the-ledger)).
+   `llm_calls`, `unpriced_calls` and `cost_by_model`, plus identity, latency and outcome
+   ([the ledger](./telemetry.md#the-ledger)).
 3. **Worker spend.** A worker pass that spent calls `emit_worker_cost_event_for`
    (`server/workers/cost_event.py`): an `agent_events` row with `kind='worker'` under the
    `(org, namespace)` the work was for, plus the `loom.cost.usd` and `loom.tokens`
