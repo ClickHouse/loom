@@ -2939,7 +2939,7 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "that did not run. The `detail` names the op that would repair a hit; report it as "
         "a step for the person to review, never as something done."
     ),
-    # The connection lists five rows of one kind a call (`ASSISTANT_FORCED_ARGS`,
+    # The connection lists at most five rows of one kind a call (`ASSISTANT_FORCED_ARGS`,
     # `ASSISTANT_LIST_CAPS`), so the text offers no limit and sends the reader to each
     # kind's count.
     "namespace.worklist": (

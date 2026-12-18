@@ -759,3 +759,44 @@ def test_an_assistant_worklist_result_is_cut_to_the_tool_result_bound(
     assert len(whole["entries"]) == 5
     (row,) = (k for k in whole["kinds"] if k["kind"] == "upstream_changed")
     assert row["truncated"] is False
+
+
+def test_an_assistant_worklist_replay_is_cut_as_the_served_answer_was(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an idempotent replay of an assistant connection's `namespace.worklist`
+    call returns the stored answer whole, over the bound its first answer was cut to."""
+    import contextvars
+    from types import SimpleNamespace
+
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.settings import settings
+    from server.transport import gates
+    from server.transport.assistant_call import set_assistant_call
+    from tests.unit.test_native_assistant import _widest_worklist_answer
+
+    stored = _widest_worklist_answer("upstream_changed", 5)
+
+    async def hit(*args: Any, **kwargs: Any) -> Any:
+        return SimpleNamespace(
+            conflict=False, hit=SimpleNamespace(body=stored), scope=None, body_hash=None
+        )
+
+    monkeypatch.setattr(gates, "idempotency_check", hit)
+    op = OPERATIONS_BY_NAME["namespace.worklist"]
+    arguments = {"org": "acme", "namespace": "team", "kinds": ["upstream_changed"], "limit": 5}
+    target = gates.authz_target(op, org="acme", namespace="team", auth=None)
+    call = mcp_call._AdmittedCall(
+        1, op, op.input_model(**arguments), arguments, None, "req-1", "", "team", "acme", target
+    )
+
+    def replayed(on_assistant: bool) -> dict[str, Any]:
+        set_assistant_call(on_assistant)
+        reply, _scope, _hash = asyncio.run(mcp_call._idempotency_gate(call, "k", "k"))
+        assert reply is not None and reply["result"]["_meta"]["idempotentReplay"] is True
+        return reply["result"]["structuredContent"]  # type: ignore[no-any-return]
+
+    cut = contextvars.copy_context().run(replayed, True)
+    assert len(json.dumps(cut, ensure_ascii=False)) <= settings.assistant_max_tool_result_chars
+    assert 0 < len(cut["entries"]) < 5
+    assert len(contextvars.copy_context().run(replayed, False)["entries"]) == 5

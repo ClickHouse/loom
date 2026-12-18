@@ -3030,7 +3030,7 @@
             }
           ],
           "default": null,
-          "description": "Estimated price of one GiB-month of ClickHouse storage, USD, for cost.summary's `estimated_cost_usd` and the Usage page. Unset: no cost figure, the bytes alone."
+          "description": "Estimated price of one GiB-month of ClickHouse storage, USD, for cost.summary's `estimated_cost_usd` and the Usage page. Unset: the figure leaves it out."
         },
         "curator_cadence_seconds": {
           "default": 86400,

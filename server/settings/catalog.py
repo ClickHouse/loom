@@ -6679,7 +6679,7 @@ class RuntimeSettings(BaseModel):
     # Fraction of a cap that warns its namespace's configured inbox on the next check.
     cost_budget_alert_share: Annotated[float, LIVE] = Field(default=0.8, gt=0, le=1)
     # Estimated price of one GiB-month of ClickHouse storage, USD, for cost.summary's
-    # `estimated_cost_usd` and the Usage page. Unset: no cost figure, the bytes alone.
+    # `estimated_cost_usd` and the Usage page. Unset: the figure leaves it out.
     cost_unit_price_storage_gib_month: Annotated[float | None, LIVE] = Field(default=None, ge=0)
     # Estimated price of one GiB-month of loaded vector index memory, USD, for
     # cost.summary's `estimated_cost_usd` and the Usage page. Unset: the figure leaves it out.
