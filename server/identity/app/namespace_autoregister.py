@@ -6,10 +6,11 @@ retention policy and no kind.
 
 The first write a principal makes into an unregistered namespace inserts the registry row
 `namespace.register` would have written for it, with that op's defaults: owner = the person
-behind the token (`row_owner`: a person's own subject, or the creator of a token made from
-another), or none when the name is already in use (`IdentityDirectory.in_use`), the token is
-a service account no person made, or it is of another org (a platform admin's); the
-description names the token that wrote; `kind = 'bench'` when the name is under one of
+who uses the token (`row_owner`), or none when the name is already in use
+(`IdentityDirectory.in_use`), the token is a service account's or delegated (which writes
+only where its creator's grant already puts the name in use), or it is of another org (a
+platform admin's); the description names the token that wrote; `kind = 'bench'` when the
+name is under one of
 `namespace_bench_prefixes` (else `memory`); `retention_days = 0`. The row is the only
 write: no TTL clause is touched (a per-namespace retention is a clause in eight tables' TTL
 expressions, and setting one re-issues `MODIFY TTL` on all of them), no ALTER is issued,
@@ -29,9 +30,7 @@ Best-effort: a registry failure never fails the write, and the process
 cache is filled only on success so the next write retries; a retry that finds
 the earlier write's data records no owner. One point read per (org, namespace) per
 process, plus the in-use check when no row exists (one ClickHouse statement, and a
-Postgres read under the Postgres authority) and, for a token made from another, its
-creator's grants, cached by the gate's read for the same request; the hot path is a set
-lookup.
+Postgres read under the Postgres authority); the hot path is a set lookup.
 """
 
 from __future__ import annotations
@@ -51,7 +50,7 @@ from server.operations.base import Operation, Role
 from server.settings import settings
 
 if TYPE_CHECKING:
-    from server.auth.jwt import AuthorizationClaims
+    from server.auth.jwt import AuthInfo
 
 log = logging.getLogger("loom.namespace_autoregister")
 
@@ -117,43 +116,41 @@ def forget_all() -> None:
     _known.clear()
 
 
-async def row_owner(org: str, auth: AuthorizationClaims) -> str:
+def row_owner(org: str, auth: AuthInfo) -> str:
     """The person a first write by `auth` into `org` names as the row's owner, '' for none.
 
     - A token of another org (a platform admin's): none, as a name in `org` is that org's.
-    - A request acting for a subject (`X-Loom-On-Behalf-Of`, an end user's token): that
-      subject, for whom the trusted caller or the issuer writes.
-    - A token delegated from another one (`creator`: a dashboard token, a "My coding agent"
-      token, an `admin/token.mint` token): its creator, when the creator holds a live grant
-      in `org`, which the gate read for this request (`authz._check_creator`); else none, as
-      for a platform admin of another org.
-    - Any other service-account token (`loom mint-token` without `--user-token`, a bot's
-      exchange): none, as no person stands behind it.
-    - Else the token's own subject: a sign-in, or a token minted with `--user-token`."""
+    - A request acting for a subject (`X-Loom-On-Behalf-Of` from a trusted caller, an end
+      user's token from its issuer): that subject, for whom the caller writes, unless it is
+      a service account's (`sa:`, a bot or one of its agents, which `check_acted_for` admits).
+      `person_behind` names nobody here, as it decides whose private reads a token may make.
+    - Any other token: `person_behind`, the person who uses it, a sign-in's subject or a
+      `--user-token` token's; a service account (`loom mint-token` without `--user-token`, a
+      bot's token, a dashboard token) and a token pinned to an end user's rows name nobody.
+
+    A delegated token's first write names nobody whatever this answers: the gate admits it
+    only through its creator's live grant on the name (`authz._check_delegated`), and that
+    grant puts the name in use."""
+    from server.auth.own_namespace import person_behind
+
     if auth.org not in ("*", org):
         return ""
     if auth.impersonated_by:
-        return str(auth.subject)
-    if auth.creator:
-        from server.auth.delegation import creator_best_grant
-
-        return auth.creator if await creator_best_grant(org, auth.creator) is not None else ""
-    return "" if auth.is_service_account else str(auth.subject)
+        return "" if auth.subject.lower().startswith("sa:") else str(auth.subject)
+    return person_behind(auth)
 
 
 async def ensure_registered(
     org: str,
     namespace: str,
     *,
-    subject: str,
+    auth: AuthInfo,
     op_name: str,
     ch: Any | None = None,
-    auth: AuthorizationClaims | None = None,
 ) -> bool:
     """Insert the registry row for (org, namespace) if none exists. Returns
-    True when a row was inserted. Never raises. The row names `subject` as its first
-    writer and, as owner, `row_owner(org, auth)`, read only when a row is written; with no
-    `auth`, `subject`."""
+    True when a row was inserted. Never raises. The row names the token `auth` as its first
+    writer and `row_owner(org, auth)` as its owner."""
     from server.auth.authz import identity_write
 
     if (org, namespace) in _known or reserved_for_sso(namespace):
@@ -186,7 +183,7 @@ async def ensure_registered(
         import server.operations  # noqa: F401 — wires handlers before importing one
         from server.identity.app.namespace import registry_row
 
-        owner = subject if auth is None else await row_owner(org, auth)
+        owner = row_owner(org, auth)
         # A name that already holds state (data written with auth off, a grant) is not its
         # first writer's to own: the row names no owner, so only an admin completes it.
         # Identity's own directory: the gate's seam takes no `skip`.
@@ -199,7 +196,7 @@ async def ensure_registered(
                 org=org,
                 namespace=namespace,
                 owner_email=owner,
-                description=f"Auto-registered on first write ({op_name}) by {subject}.",
+                description=f"Auto-registered on first write ({op_name}) by {auth.subject}.",
                 kind=None,  # classified by name (`classify_kind`), as `kind` above
                 tags=[AUTO_REGISTER_TAG] + (["bench"] if kind == "bench" else []),
                 retention_days=0,
@@ -252,6 +249,4 @@ async def maybe_autoregister(
     if not should_autoregister(op, org, namespace):
         return False
     assert org is not None and namespace is not None
-    return await ensure_registered(
-        org, namespace, subject=str(auth.subject), op_name=op.name, auth=auth
-    )
+    return await ensure_registered(org, namespace, auth=auth, op_name=op.name)

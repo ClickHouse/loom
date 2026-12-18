@@ -1313,7 +1313,7 @@ async def test_the_namespace_moved_to_is_registered_under_the_transports_rule(
 
     registered: list[tuple[str, str, Any]] = []
 
-    async def ensure(org: str, ns: str, *, subject: str, op_name: str, auth: Any = None) -> bool:
+    async def ensure(org: str, ns: str, *, auth: Any, op_name: str) -> bool:
         registered.append((ns, op_name, auth))
         return True
 

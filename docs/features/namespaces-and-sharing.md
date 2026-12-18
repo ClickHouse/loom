@@ -20,12 +20,13 @@ claim](../architecture/security.md#what-a-new-name-may-claim)). With `LOOM_NAMES
 (default), a first write into a namespace with no row registers it with `retention_days = 0` and names a person as
 owner, or nobody:
 
-| The token that writes first                                                                                                  | The owner                                                           |
-| ---------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
-| A person's own: a sign-in, `loom mint-token --user-token`                                                                    | its subject                                                         |
-| A `LOOM_TRUSTED_CALLERS` subject's, acting for someone (`X-Loom-On-Behalf-Of`)                                               | the subject it acts for                                             |
-| [Delegated](../guides/tokens-and-grants.md#delegated-tokens): **Settings → Tokens**, `loom token create`, `admin/token.mint` | the person it was delegated from, when they hold a grant in the org |
-| Any other service account: `loom mint-token` without `--user-token`, a bot's                                                 | nobody                                                              |
+| The token that writes first                                                                                                  | The owner                                                                                               |
+| ---------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| A person's own: a sign-in, `loom mint-token --user-token`                                                                    | its subject                                                                                             |
+| A `LOOM_TRUSTED_CALLERS` subject's, acting for someone (`X-Loom-On-Behalf-Of`)                                               | the subject it acts for, unless that is a bot or one of its agents (`sa:`)                              |
+| [Delegated](../guides/tokens-and-grants.md#delegated-tokens): **Settings → Tokens**, `loom token create`, `admin/token.mint` | nobody: it writes only where the person it was delegated from holds a grant, which puts the name in use |
+| Any other service account: `loom mint-token` without `--user-token`, a bot's                                                 | nobody                                                                                                  |
+| Pinned to one end user's rows (`--read-user-id`)                                                                             | nobody                                                                                                  |
 
 A token of another org, as a platform administrator's is, names nobody, and so does a first write into a name already
 in use. The row's description names the token that wrote first. The owner may complete the registration while nobody

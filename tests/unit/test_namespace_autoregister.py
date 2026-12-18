@@ -1,7 +1,7 @@
 """The first write into an unregistered namespace inserts the registry row
-`namespace.register` would have written — owner = the person behind the token (none on a
-name in use, for a service account no person made, or for a token of another org), kind
-by prefix, retention_days 0 — and nothing else: no ALTER, no TTL."""
+`namespace.register` would have written — owner = the person whose own token wrote (none
+on a name in use, for a service account's or a delegated token, or for a token of another
+org), kind by prefix, retention_days 0 — and nothing else: no ALTER, no TTL."""
 
 from __future__ import annotations
 
@@ -56,6 +56,41 @@ class _Auth:
         self.org = org
 
 
+def _principal(
+    subject: str,
+    org: str = "o",
+    *,
+    service_account: bool = False,
+    creator: str = "",
+    personal: bool = False,
+    acting_for: bool = False,
+) -> AuthInfo:
+    return AuthInfo(
+        subject=subject,
+        org=org,
+        namespaces=("*",),
+        roles=(Role.WRITER,),
+        is_service_account=service_account,
+        creator=creator,
+        reads_as_creator=personal,
+        impersonated_by="gateway" if acting_for else "",
+    )
+
+
+def _end_user(user: str) -> AuthInfo:
+    """An end user's token, which its issuer signs: `user:<id>`, pinned to the user's rows."""
+    return AuthInfo(
+        subject=f"user:{user}",
+        org="o",
+        namespaces=(),
+        roles=(Role.VIEWER,),
+        is_service_account=False,
+        impersonated_by="chat-app",
+        read_scope="own_user",
+        read_user_id=user,
+    )
+
+
 @pytest.fixture(autouse=True)
 def _fresh_cache() -> None:
     ar.forget_all()
@@ -68,8 +103,9 @@ def _texts(ch: _RecordingCH) -> str:
 @pytest.mark.asyncio
 async def test_first_write_inserts_the_register_row_with_no_ttl_side_effect() -> None:
     ch = _RecordingCH()
+    harness = _principal("b5-memo-bench", "clickhouse")  # a person's own token
     inserted = await ar.ensure_registered(
-        "clickhouse", "lme-e1-abc", subject="b5-memo-bench", op_name="memory.set", ch=ch
+        "clickhouse", "lme-e1-abc", auth=harness, op_name="memory.set", ch=ch
     )
     assert inserted is True
     tables = [t for t, _ in ch.inserts]
@@ -104,7 +140,9 @@ async def test_the_row_is_the_register_handlers_row() -> None:
     from server.identity.app.namespace import registry_row
 
     ch = _RecordingCH()
-    await ar.ensure_registered("o", "team-kb", subject="alice", op_name="memory.set", ch=ch)
+    await ar.ensure_registered(
+        "o", "team-kb", auth=_principal("alice"), op_name="memory.set", ch=ch
+    )
     auto = ch.inserts[0][1][0]
     form = registry_row(
         NamespaceRegisterInput(org="o", namespace="team-kb", owner_email="alice"),
@@ -139,7 +177,7 @@ async def test_register_and_first_write_classify_a_fresh_name_alike(name: str, k
     from server.identity.app.namespace import registry_row
 
     ch = _RecordingCH()
-    await ar.ensure_registered("o", name, subject="alice", op_name="memory.set", ch=ch)
+    await ar.ensure_registered("o", name, auth=_principal("alice"), op_name="memory.set", ch=ch)
     form = registry_row(
         NamespaceRegisterInput(org="o", namespace=name, owner_email="alice"),
         None,
@@ -183,43 +221,12 @@ class _InUseCH(_RecordingCH):
         return {"in_use": 1} if "AS in_use" in sql else None
 
 
-def _principal(
-    subject: str,
-    org: str = "o",
-    *,
-    service_account: bool = False,
-    creator: str = "",
-    acting_for: bool = False,
-) -> AuthInfo:
-    return AuthInfo(
-        subject=subject,
-        org=org,
-        namespaces=("*",),
-        roles=(Role.WRITER,),
-        is_service_account=service_account,
-        creator=creator,
-        impersonated_by="gateway" if acting_for else "",
-    )
-
-
-@pytest.fixture()
-def creator_grants(monkeypatch: pytest.MonkeyPatch) -> dict[tuple[str, str], Role]:
-    """The live grant each (org, creator) holds, as `delegation.creator_best_grant` reads
-    it; an absent pair holds none."""
-    from server.auth import delegation
-
-    held: dict[tuple[str, str], Role] = {}
-
-    async def best(org: str, creator: str) -> Role | None:
-        return held.get((org, creator))
-
-    monkeypatch.setattr(delegation, "creator_best_grant", best)
-    return held
-
-
-async def _first_write(monkeypatch: pytest.MonkeyPatch, auth: AuthInfo) -> dict[str, Any]:
-    """The row the transport hook registers for a `memory.set` by `auth` into a fresh name."""
-    ch = _RecordingCH()
+async def _first_write(
+    monkeypatch: pytest.MonkeyPatch, auth: AuthInfo, ch: _RecordingCH | None = None
+) -> dict[str, Any]:
+    """The row the transport hook registers for a `memory.set` by `auth` into a name with no
+    row (`ch` answers the reads; by default the name holds nothing)."""
+    ch = ch or _RecordingCH()
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     op = OPERATIONS_BY_NAME["memory.set"]
     assert await ar.maybe_autoregister(op, org="o", namespace="team", auth=auth)
@@ -238,54 +245,68 @@ async def test_a_service_accounts_first_write_names_no_owner(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """`loom mint-token --subject qa-agent-bot` without `--user-token` is a service account
-    made from no other token: nobody stands behind it, so nobody owns what it writes first."""
+    made from no other token: no person uses it as their own, so nobody owns what it writes
+    first."""
     row = await _first_write(monkeypatch, _principal("qa-agent-bot", service_account=True))
     assert (row["owner_email"], row["updated_at"]) == ("", ar.OWNERLESS_ROW_VERSION)
     assert row["description"] == "Auto-registered on first write (memory.set) by qa-agent-bot."
 
 
+class _GrantedCH(_RecordingCH):
+    """No registry row, and a live grant on the name: the one through which the gate
+    admitted a delegated token (`authz._check_delegated`)."""
+
+    async def query_one(self, sql: str, params: dict[str, Any] | None = None):
+        self.statements.append(("query_one", sql, params))
+        granted = "FROM loom.namespace_grants " in sql
+        return {"in_use": 1} if "AS in_use" in sql and granted else None
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("service_account", [True, False], ids=["dashboard-token", "child-token"])
-async def test_a_delegated_tokens_first_write_names_its_creator(
-    monkeypatch: pytest.MonkeyPatch,
-    creator_grants: dict[tuple[str, str], Role],
-    service_account: bool,
+@pytest.mark.parametrize(
+    ("service_account", "personal"),
+    [(True, False), (True, True), (False, False)],
+    ids=["dashboard-token", "my-coding-agent-token", "child-token"],
+)
+async def test_a_delegated_tokens_first_write_names_no_owner(
+    monkeypatch: pytest.MonkeyPatch, service_account: bool, personal: bool
 ) -> None:
-    creator_grants[("o", "alice")] = Role.ADMIN
-    token = _principal("sa:ci-0a1b2c", service_account=service_account, creator="alice")
-    row = await _first_write(monkeypatch, token)
-    assert (row["owner_email"], row["updated_at"]) == ("alice", ar.AUTO_ROW_VERSION)
+    """A delegated token writes only where its creator holds a live grant on the name, and
+    that grant puts the name in use: the row names nobody, the token in its description."""
+    token = _principal(
+        "sa:ci-0a1b2c", service_account=service_account, creator="alice", personal=personal
+    )
+    row = await _first_write(monkeypatch, token, _GrantedCH())
+    assert (row["owner_email"], row["updated_at"]) == ("", ar.OWNERLESS_ROW_VERSION)
     assert row["description"] == "Auto-registered on first write (memory.set) by sa:ci-0a1b2c."
 
 
 @pytest.mark.asyncio
-async def test_a_creator_of_another_org_owns_nothing(
-    monkeypatch: pytest.MonkeyPatch, creator_grants: dict[tuple[str, str], Role]
-) -> None:
-    """A platform admin of another org holds no grant in `o`, so the token it made for `o`
-    names no owner there: not the creator, and not the token."""
-    creator_grants[("ops", "root")] = Role.ADMIN
-    token = _principal("sa:ci-0a1b2c", service_account=True, creator="root")
-    row = await _first_write(monkeypatch, token)
-    assert (row["owner_email"], row["updated_at"]) == ("", ar.OWNERLESS_ROW_VERSION)
-
-
-@pytest.mark.asyncio
-async def test_a_request_acting_for_a_subject_names_that_subject(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    ("acted_for", "owner"),
+    [
+        ("alice", "alice"),
+        ("sa:deploy-bot", ""),
+        ("sa:deploy-bot:triage", ""),
+        ("SA:Deploy-Bot", ""),
+    ],
+)
+async def test_a_request_acting_for_a_subject_names_that_subject_unless_a_bot(
+    monkeypatch: pytest.MonkeyPatch, acted_for: str, owner: str
 ) -> None:
     """A trusted caller's service account acting for alice (`X-Loom-On-Behalf-Of`) writes
-    as alice, who owns the name."""
-    token = _principal("alice", service_account=True, acting_for=True)
+    as alice, who owns the name. Acting for a bot or one of its agents, which the acted-for
+    check admits, it names nobody."""
+    token = _principal(acted_for, service_account=True, acting_for=True)
     row = await _first_write(monkeypatch, token)
-    assert row["owner_email"] == "alice"
+    assert row["owner_email"] == owner
 
 
 @pytest.mark.asyncio
 async def test_a_first_write_from_another_org_records_no_owner() -> None:
     ch = _RecordingCH()
     assert await ar.ensure_registered(
-        "o", "team", subject="ann", op_name="memory.set", ch=ch, auth=_principal("ann", "a")
+        "o", "team", auth=_principal("ann", "a"), op_name="memory.set", ch=ch
     )
     [(_, [row])] = ch.inserts
     assert row["owner_email"] == "" and row["updated_at"] == ar.OWNERLESS_ROW_VERSION
@@ -296,7 +317,9 @@ async def test_a_first_write_into_a_name_in_use_records_no_owner() -> None:
     from server.identity.app.namespace import _is_auto_registered_owner
 
     ch = _InUseCH()
-    assert await ar.ensure_registered("o", "legacy", subject="w", op_name="memory.set", ch=ch)
+    assert await ar.ensure_registered(
+        "o", "legacy", auth=_principal("w"), op_name="memory.set", ch=ch
+    )
     [(_, [row])] = ch.inserts
     assert row["owner_email"] == ""
     assert not _is_auto_registered_owner(row, "w")
@@ -315,7 +338,9 @@ async def test_a_name_postgres_holds_memory_of_records_no_owner(
 
     monkeypatch.setattr(ledger_reads, "pg_holds_namespace", held)
     ch = _RecordingCH()
-    assert await ar.ensure_registered("o", "legacy", subject="w", op_name="memory.set", ch=ch)
+    assert await ar.ensure_registered(
+        "o", "legacy", auth=_principal("w"), op_name="memory.set", ch=ch
+    )
     [(_, [row])] = ch.inserts
     assert row["owner_email"] == ""
 
@@ -341,7 +366,9 @@ async def test_rows_a_read_left_do_not_take_the_name_from_its_first_writer() -> 
     for held, owner in cases:
         ar.forget_all()
         ch = _TracedCH(held)
-        assert await ar.ensure_registered("o", "n", subject="w", op_name="memory.set", ch=ch)
+        assert await ar.ensure_registered(
+            "o", "n", auth=_principal("w"), op_name="memory.set", ch=ch
+        )
         [(_, [row])] = ch.inserts
         assert row["owner_email"] == owner
 
@@ -349,19 +376,31 @@ async def test_rows_a_read_left_do_not_take_the_name_from_its_first_writer() -> 
 @pytest.mark.asyncio
 async def test_existing_row_is_not_rewritten_and_is_cached() -> None:
     ch = _RecordingCH(existing=True)
-    assert await ar.ensure_registered("o", "n", subject="s", op_name="memory.set", ch=ch) is False
+    assert (
+        await ar.ensure_registered("o", "n", auth=_principal("s"), op_name="memory.set", ch=ch)
+        is False
+    )
     assert ch.inserts == []
-    assert await ar.ensure_registered("o", "n", subject="s", op_name="memory.set", ch=ch) is False
+    assert (
+        await ar.ensure_registered("o", "n", auth=_principal("s"), op_name="memory.set", ch=ch)
+        is False
+    )
     assert len(ch.statements) == 1, "the second call is a set lookup, no read"
 
 
 @pytest.mark.asyncio
 async def test_registry_failure_never_raises_and_does_not_cache() -> None:
     ch = _RecordingCH(fail=True)
-    assert await ar.ensure_registered("o", "n", subject="s", op_name="memory.set", ch=ch) is False
+    assert (
+        await ar.ensure_registered("o", "n", auth=_principal("s"), op_name="memory.set", ch=ch)
+        is False
+    )
     assert ("o", "n") not in ar._known
     ch.fail = False
-    assert await ar.ensure_registered("o", "n", subject="s", op_name="memory.set", ch=ch) is True
+    assert (
+        await ar.ensure_registered("o", "n", auth=_principal("s"), op_name="memory.set", ch=ch)
+        is True
+    )
 
 
 def test_kind_follows_the_bench_prefix_setting(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -408,10 +447,10 @@ def test_disabled_by_setting(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.asyncio
 async def test_hook_requires_an_authenticated_subject(monkeypatch: pytest.MonkeyPatch) -> None:
-    calls: list[tuple[str, str, str, Any]] = []
+    calls: list[tuple[str, str, Any, str]] = []
 
-    async def _fake(org, ns, *, subject, op_name, ch=None, auth=None):
-        calls.append((org, ns, subject, auth))
+    async def _fake(org, ns, *, auth, op_name, ch=None):
+        calls.append((org, ns, auth, op_name))
         return True
 
     monkeypatch.setattr(ar, "ensure_registered", _fake)
@@ -421,7 +460,7 @@ async def test_hook_requires_an_authenticated_subject(monkeypatch: pytest.Monkey
     assert await ar.maybe_autoregister(op, org="o", namespace="n", auth=_Auth("")) is False
     assert await ar.maybe_autoregister(op, org="o", namespace="n", auth=bob) is True
     # The principal goes along: the row's owner is read from it only when a row is written.
-    assert calls == [("o", "n", "bob", bob)]
+    assert calls == [("o", "n", bob, "memory.set")]
 
 
 @pytest.mark.asyncio
@@ -483,7 +522,7 @@ async def test_a_personal_collection_registers_on_its_first_write() -> None:
     ch = _RecordingCH()
     name = personal_name("o", "user:a")
     assert await ar.ensure_registered(
-        "o", name, subject="user:a", op_name="knowledge.upsert", ch=ch
+        "o", name, auth=_end_user("a"), op_name="knowledge.upsert", ch=ch
     )
     [(table, [row])] = ch.inserts
     assert (table, row["namespace"], row["kind"], row["owner_email"]) == (

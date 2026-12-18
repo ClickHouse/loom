@@ -62,7 +62,7 @@ async def test_register_then_get(control_plane_url: str, admin_tok_for) -> None:
 async def test_get_unregistered_returns_none(control_plane_url: str, mint_test_token) -> None:
     """A namespace nobody has written to has no registry row. A data-plane
     write against an unknown namespace succeeds and is what registers it: the row names a
-    person's token as owner and no owner for a service account no person made (the suite's
+    person's token as owner and no owner for a service account's token (the suite's
     token), kind by prefix (memory here), retention 0, and grants nothing."""
     from loom import Agent
 
