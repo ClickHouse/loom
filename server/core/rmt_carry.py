@@ -388,7 +388,7 @@ def server_now() -> float | None:
     return server_s + (time.monotonic() - mono)
 
 
-def _lease_end() -> float | None:
+def lease_end() -> float | None:
     """When the first of the leases this task's sends are made under ends; None outside
     any."""
     ends = _lease_ends.get()
@@ -439,7 +439,7 @@ def lease_writes_end() -> float | None:
     """When (monotonic) a send made under the current lease can no longer be running on
     the server: the lease's end, the latest a send may start, plus `send_bound_s`; None
     outside a lease."""
-    end = _lease_end()
+    end = lease_end()
     return None if end is None else end + send_bound_s()
 
 
@@ -489,7 +489,7 @@ def clock_send_deadline(anchor: tuple[float, float]) -> float:
 
 
 def _deadline_at(now: float) -> float:
-    lease = _lease_end()
+    lease = lease_end()
     start = now if lease is None else min(now, now + lease - time.monotonic())
     return start + _TRANSIT_S
 

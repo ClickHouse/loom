@@ -67,8 +67,9 @@ def required_role_for_scope(scope: str) -> Role:
 
 def _require_scope_authority(scope: str, verb: str, row_org: str | None = None) -> None:
     """Raise AUTH_INSUFFICIENT unless the current principal holds the role
-    `scope` demands. For an org-scoped row the principal's org must also be
-    the row's org (or `*`): an ORG_ADMIN of one org is nothing in another.
+    `scope` demands. For an org-scoped row the principal must also be an org admin of the
+    row's org (`authz.org_admin_of`): an ORG_ADMIN of one org, or of `*`, is nothing in
+    another.
     No-op when auth is off (auth is None: nothing is enforced anywhere)."""
     if scope == "namespace":
         return
@@ -90,7 +91,7 @@ def _require_scope_authority(scope: str, verb: str, row_org: str | None = None) 
                 auth,
             )
         )
-    if scope == "org" and row_org is not None and not authz.may_act_in_org(auth, row_org):
+    if scope == "org" and row_org is not None and not authz.org_admin_of(auth, row_org):
         raise AuthInsufficientError(
             f"blacklist.{verb}: principal {auth.subject!r} (org {auth.org!r}) "
             f"cannot act on an org-scoped pattern of org {row_org!r}"

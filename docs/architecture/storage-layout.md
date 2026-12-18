@@ -426,7 +426,9 @@ table. Requirements, as the module meets them:
   commit: `enqueue` takes the commit's connection. A webhook event is not: a Postgres write
   commits in a group its announcement does not open, so `announce` enqueues its events in
   one transaction after the write, as the outbox row is inserted today, and an announcement
-  lost between the two is today's degradation.
+  lost between the two is today's degradation. A run's announcement enqueues only within
+  its lease, as its ClickHouse inserts land: an erasure that fenced the run finds an event
+  enqueued during its wait in the residue census, and one past the lease is not sent.
 - **Jobs of given ids.** A kind whose work has its own id (an event id, a queue id, a
   failure id) enqueues with `job_id`: a repeat inserts nothing and answers the same id.
   `enqueue_many` inserts many such jobs, with their index rows, in one statement for each

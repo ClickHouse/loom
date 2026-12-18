@@ -631,6 +631,19 @@ async def _check_authorized_claims(
     )
 
     if auth.has_role(required_role) and (covered or namespace is None):
+        scope_org = auth.org if org is None else org
+        if (
+            namespace is None
+            and required_role is Role.ORG_ADMIN
+            and not org_admin_of(auth, scope_org)
+        ):
+            raise _refusal(
+                f"an org admin of org {quoted_name(scope_org)} required; principal "
+                f"{quoted_name(auth.subject)} holds the role on a token of org "
+                f"{quoted_name(auth.org)}",
+                wielding_admits(auth),
+                auth,
+            )
         return
 
     # Grants are per-namespace; with no (org, namespace) to bind one to,
@@ -1179,6 +1192,23 @@ def org_reach(auth: AuthorizationClaims, org: str) -> bool:
         and auth.org == org
         and auth.has_role(Role.ORG_ADMIN)
         and auth.principal_own
+    )
+
+
+def org_admin_of(auth: AuthorizationClaims, org: str) -> bool:
+    """Whether `auth` holds an org admin's authority over the ops of `org` that name no
+    namespace: a token that wields platform_admin, or a token of `org` itself that holds
+    org_admin (or counts platform_admin as org_admin on an org host) and may act in it
+    (`may_act_in_org`). A token of `*` is the org admin of no org: an org admin administers
+    its own org, and only a platform admin spans orgs. Unlike `org_reach`, a token its
+    principal does not use itself keeps this authority."""
+    if auth.has_role(Role.PLATFORM_ADMIN):
+        return True
+    return (
+        org not in ORG_FREE
+        and auth.org == org
+        and auth.has_role(Role.ORG_ADMIN)
+        and may_act_in_org(auth, org)
     )
 
 
@@ -1871,6 +1901,7 @@ __all__ = [
     "may_be_restricted",
     "names_namespace",
     "note_admitted",
+    "org_admin_of",
     "org_reach",
     "own_reach",
     "platform_reach",

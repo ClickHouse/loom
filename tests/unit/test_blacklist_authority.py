@@ -155,10 +155,11 @@ def test_add_matrix(repo: _Repo, scope: str, role: str) -> None:
 
 
 def test_add_org_scope_is_bound_to_the_callers_org(repo: _Repo) -> None:
-    """An ORG_ADMIN of another org is nothing here; a PLATFORM_ADMIN is."""
-    set_current_auth(_auth("ORG_ADMIN", org="other", namespaces=("*",)))
-    with pytest.raises(AuthInsufficientError):
-        asyncio.run(h.handle_blacklist_add(_add("org")))
+    """An ORG_ADMIN of another org, or of `*`, is nothing here; a PLATFORM_ADMIN is."""
+    for org in ("other", "*"):
+        set_current_auth(_auth("ORG_ADMIN", org=org, namespaces=("*",)))
+        with pytest.raises(AuthInsufficientError):
+            asyncio.run(h.handle_blacklist_add(_add("org")))
     set_current_auth(_auth("PLATFORM_ADMIN", org="other", namespaces=("*",)))
     asyncio.run(h.handle_blacklist_add(_add("org")))
     assert len(repo.inserted) == 1
