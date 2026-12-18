@@ -905,7 +905,9 @@ async def _heal_phase(
     unindexable: dict[str, str] = dict(detail.get(_UNINDEXABLE) or {})
     in_scope = await _scope(cfg, head)
     record = await _owed_record(repo, cfg)
-    await _retire_error_payloads(repo, cfg, record)
+    unsettled = await _retire_error_payloads(repo, cfg, record, head, stop_after=stop_after)
+    if unsettled:
+        return unsettled + len(record)
 
     async def _record() -> None:
         merged: dict[str, Any] = {
@@ -1046,39 +1048,90 @@ async def _retire_payload(repo: Any, cfg: Any, paths: list[str], *, keep_row: bo
         )
 
 
-async def _retire_error_payloads(repo: Any, cfg: Any, owed: dict[str, Any]) -> None:
+async def _retire_error_payloads(
+    repo: Any, cfg: Any, owed: dict[str, Any], head: str, *, stop_after: float | None = None
+) -> int:
     """The payload a build that stopped between an ingest's error row and its tombstone
     left live: a file whose row carries `index_error` above the copy's mark with the
-    copy's chunks still under it. `_heal_batch` retires it in the call that wrote the
-    error, and a call that stopped there wrote the row and not the retire. The resume
+    copy's chunks still under it. `_heal_batch` settles it in the call that wrote the
+    error, and a call that stopped there wrote the row and not the settlement. The resume
     heals nothing (the error row names the head, so the reconcile reads the file as
     current), so a full build would leave the base's chunks and symbols publishing under
     the branch's head. The rows themselves say which paths carry such a row; the
     document's persisted verdicts say whether the ingest that wrote each one actually
     produced no usable payload, so a restart with mixed chunk versions retires only the
     file the ingest left empty and keeps the payload of one that kept a copied chunk,
-    wrote a new one and then degraded on a later stage. The phase settles it before its
-    first batch, and the callers named in the symbols that go re-resolve.
+    wrote a new one and then degraded on a later stage.
+
+    A path with no verdict is a path whose ingest ran and whose verdict write did not
+    land: that is not a negative verdict (the ingest may have kept a payload), so the
+    resume ingests it again (the ingest is idempotent over the head, and the same stats
+    decide as in the batch), records the verdict and only then retires. Returns the
+    paths it could not settle before `stop_after`; the heal stays owed for those. The
+    callers named in the symbols that go re-resolve.
     """
     from server.code.app.index import reconcile
+    from server.embedding.embedder import get_embedder
 
     body = await seed_state.body(cfg.org, cfg.namespace)
     mark = int(body.get("copy_mark") or 0)
     if mark <= 0:
         raise seed_state.SeedMoved(f"{cfg.namespace}: the copy mark is gone")
     paths = await repo.seed_error_payloads(cfg.org, cfg.namespace, mark)
-    # A path the batch decided before it stopped has its verdict recorded; one whose
-    # call died between the error row and the record is the crash this resume exists
-    # for, and goes as before.
-    verdicts = body.get(_PAYLOAD_EMPTY) or {}
-    paths = [p for p in paths if verdicts.get(p, 1)]
+    verdicts = dict(body.get(_PAYLOAD_EMPTY) or {})
+    unknown = [p for p in paths if p not in verdicts]
+    left = 0
+    if unknown:
+        healed = await reconcile.heal(
+            repo, cfg, head, unknown, embedder=get_embedder(), stop_after=stop_after
+        )
+        degraded, empty = _classify_errors(healed.file_stats)
+        await _record_verdicts(cfg, degraded, empty)
+        verdicts.update(dict.fromkeys(degraded, 0))
+        verdicts.update(dict.fromkeys(empty, 1))
+        left = max(0, len(unknown) - healed.attempted)  # a clean re-ingest needs no verdict
+    paths = [p for p in paths if verdicts.get(p)]
     if not paths:
-        return
+        return left
     await reconcile.owe_dependents(repo, cfg, owed, paths)
     await _retire_payload(repo, cfg, paths, keep_row=True)
     logger.info(
         "seed: %s: %d file(s) kept an error row and lost the copy's payload", cfg.label, len(paths)
     )
+    return left
+
+
+def _classify_errors(file_stats: list[Any]) -> tuple[list[str], list[str]]:
+    """The (degraded, empty) paths among an ingest's file stats: a nonempty error can
+    mean only parsing or edge extraction degraded (the Ruby parser fallback writes usable
+    line chunks, and edge extraction can fail after chunks and symbols were written), so
+    such a file keeps its payload, as a full build leaves it; only a file that wrote no
+    payload would publish the base's chunks under the branch's head."""
+    degraded: list[str] = []
+    empty: list[str] = []
+    for s in file_stats:
+        if not getattr(s, "error", ""):
+            continue
+        wrote = sum(
+            int(getattr(s, k, 0) or 0)
+            for k in ("chunks_new", "chunks_kept", "chunks_moved", "symbols_new", "symbols_moved")
+        )
+        (degraded if wrote else empty).append(s.path)
+    return degraded, empty
+
+
+async def _record_verdicts(cfg: Any, degraded: list[str], empty: list[str]) -> None:
+    """Persist the per-file verdicts before anything is retired: the resume of a call that
+    stopped between the error row and the tombstone decides from what an ingest produced,
+    not from chunk versions a later pass cannot tell apart after a restart with mixed
+    chunk versions."""
+    if not (degraded or empty):
+        return
+    doc = await seed_state.body(cfg.org, cfg.namespace)
+    verdicts = dict(doc.get(_PAYLOAD_EMPTY) or {})
+    verdicts.update(dict.fromkeys(degraded, 0))
+    verdicts.update(dict.fromkeys(empty, 1))
+    await seed_state.note(cfg.org, cfg.namespace, payload_empty=verdicts)
 
 
 async def _heal_batch(
@@ -1135,21 +1188,9 @@ async def _heal_batch(
         repo, cfg, head, missing, limit=left, embedder=embedder, stop_after=stop_after
     )
     took = healed.attempted + (backfilled.attempted if backfilled else 0)
-    degraded: list[str] = []
-    empty: list[str] = []
-    for s in [*healed.file_stats, *((backfilled.file_stats) if backfilled else [])]:
-        if not getattr(s, "error", ""):
-            continue
-        # A nonempty error can mean only parsing or edge extraction degraded: the Ruby
-        # parser fallback writes usable line chunks, and edge extraction can fail after
-        # chunks and symbols were written. Such a file keeps its payload, as a full
-        # build leaves it; only a file that wrote no payload would publish the base's
-        # chunks under the branch's head.
-        wrote = sum(
-            int(getattr(s, k, 0) or 0)
-            for k in ("chunks_new", "chunks_kept", "chunks_moved", "symbols_new", "symbols_moved")
-        )
-        (degraded if wrote else empty).append(s.path)
+    degraded, empty = _classify_errors(
+        [*healed.file_stats, *((backfilled.file_stats) if backfilled else [])]
+    )
     if degraded:
         # The payload is the branch's own; the error row stands as a full build leaves
         # it, and the reconcile reads the file as current.
@@ -1158,16 +1199,7 @@ async def _heal_batch(
             cfg.label,
             len(degraded),
         )
-    if degraded or empty:
-        # The batch's per-file verdict is persisted before it retires anything: the
-        # resume of a call that stopped between the error row and the tombstone decides
-        # from what THIS ingest produced, not from chunk versions a later pass cannot
-        # tell apart after a restart with mixed chunk versions.
-        doc = await seed_state.body(cfg.org, cfg.namespace)
-        verdicts = dict(doc.get(_PAYLOAD_EMPTY) or {})
-        verdicts.update(dict.fromkeys(degraded, 0))
-        verdicts.update(dict.fromkeys(empty, 1))
-        await seed_state.note(cfg.org, cfg.namespace, payload_empty=verdicts)
+    await _record_verdicts(cfg, degraded, empty)
     if empty:
         # The ingest wrote the target's blob, the target's commit and the error over a row
         # whose chunks failed: the reconcile reads that file as current, so the base's
