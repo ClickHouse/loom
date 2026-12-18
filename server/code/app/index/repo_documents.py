@@ -132,7 +132,8 @@ class _Keeps:
     retirements are done: a `store_retired` deferral under its repository's `repo:<id>`
     name with the numbers of the holds covering it, owned by the retirement queue, so the
     release leg cancels it once no hold covers the address and a later comparison
-    retires the document. The record keeps the leg's actor."""
+    retires the document. The record keeps the leg's actor. `result` also records where
+    the comparison was cut."""
 
     result: CodeIngestResult
     kept: set[str] = dataclasses.field(default_factory=set)  # the addresses a hold kept
@@ -274,9 +275,7 @@ async def run(cfg: Any, repo: Any, head: str, budget: PassBudget, result: CodeIn
             cfg.org, cfg.namespace, docs.HEAD_KEY, unnamed.head, detail=unnamed.detail()
         )
     keeps = _Keeps(result)
-    counts = await _bring_over(
-        cfg, rid, options, head, on, was.repo_id != rid, budget, result, keeps
-    )
+    counts = await _bring_over(cfg, rid, options, head, on, was.repo_id != rid, budget, keeps)
     # Recorded for a cut comparison too, and before the head row, which names the version
     # of the holds that kept them.
     await keeps.record(cfg)
@@ -317,13 +316,13 @@ async def _bring_over(
     on: bool,
     renamed: bool,
     budget: PassBudget,
-    result: CodeIngestResult,
     keeps: _Keeps,
 ) -> tuple[int, int, int, int] | None:
     """Compare the files the option selects at `head` (none when not `on`) with the
     stored documents, write the changed ones and retire the rest: (documents current,
     files written, paths left out, documents retired); None when the budget ended first,
-    with the cut recorded. `renamed`: the entry's id is not the one the head row names."""
+    with the cut recorded on `keeps.result`. `renamed`: the entry's id is not the one the
+    head row names."""
     wanted: dict[str, str] = {}
     left_out = 0
     if on:
@@ -337,26 +336,26 @@ async def _bring_over(
     # An entry with no id has no prefix of its own to compare.
     compared = await _compare(cfg, rid, options, wanted, budget) if rid else (0, {}, [])
     if compared is None:
-        result.cut(f"{cfg.namespace}:documents", cfg=cfg)
+        keeps.result.cut(f"{cfg.namespace}:documents", cfg=cfg)
         return None
     kept, changed, gone = compared
     retired = 0
     for done, uri in enumerate(gone):
         if budget.exhausted():
-            result.cut(f"{cfg.namespace}:documents@retire {done}/{len(gone)}", cfg=cfg)
+            keeps.result.cut(f"{cfg.namespace}:documents@retire {done}/{len(gone)}", cfg=cfg)
             return None
         retired += await _retire(cfg, uri, keeps)
     # The row names the entry's id only once a pass ended: from then on a file has its
     # document under that id or is a new one, so nothing it writes replaces another.
     moved = await _moved(cfg, rid, changed, budget) if changed and renamed else {}
     if moved is None:
-        result.cut(f"{cfg.namespace}:documents", cfg=cfg)
+        keeps.result.cut(f"{cfg.namespace}:documents", cfg=cfg)
         return None
-    brought = await _bring(cfg, rid, options, head, changed, moved, budget, result, keeps)
+    brought = await _bring(cfg, rid, options, head, changed, moved, budget, keeps)
     if brought is None:
         return None
     written, replaced = brought
-    former = await _retire_former(cfg, rid, budget, result, keeps)
+    former = await _retire_former(cfg, rid, budget, keeps)
     if former is None:
         return None
     return kept, written, left_out, retired + replaced + former
@@ -396,7 +395,6 @@ async def _bring(
     changed: Mapping[str, str],
     moved: Mapping[str, Sequence[str]],
     budget: PassBudget,
-    result: CodeIngestResult,
     keeps: _Keeps,
 ) -> tuple[int, int] | None:
     """Write each file of `changed` (path -> blob id), and right after a file's write
@@ -409,7 +407,7 @@ async def _bring(
     kept = False
     for i, path in enumerate(changed):
         if budget.exhausted():
-            result.cut(f"{cfg.namespace}:documents@{i}/{len(changed)}", cfg=cfg)
+            keeps.result.cut(f"{cfg.namespace}:documents@{i}/{len(changed)}", cfg=cfg)
             return None
         former = moved.get(path, ())
         if kept and former:
@@ -426,9 +424,7 @@ async def _bring(
     return written, retired
 
 
-async def _retire_former(
-    cfg: Any, rid: str, budget: PassBudget, result: CodeIngestResult, keeps: _Keeps
-) -> int | None:
+async def _retire_former(cfg: Any, rid: str, budget: PassBudget, keeps: _Keeps) -> int | None:
     """Retire the leg's documents of the namespace at a `repo-doc:` address whose id is
     not `rid`, read in keyset pages: the ones written under an id the entry no longer
     holds, and every one of them for an entry with no id. How many it retired; None
@@ -443,14 +439,14 @@ async def _retire_former(
         read += len(uris)
         for uri in uris:
             if budget.exhausted():
-                result.cut(f"{cfg.namespace}:documents@former {done}/{read}", cfg=cfg)
+                keeps.result.cut(f"{cfg.namespace}:documents@former {done}/{read}", cfg=cfg)
                 return None
             retired += await _retire(cfg, uri, keeps)
             done += 1
         if len(uris) < COPIES_PAGE:
             return retired
         after = uris[-1]
-    result.cut(f"{cfg.namespace}:documents@former {done}/{read}", cfg=cfg)
+    keeps.result.cut(f"{cfg.namespace}:documents@former {done}/{read}", cfg=cfg)
     return None
 
 

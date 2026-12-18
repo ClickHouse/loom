@@ -16,6 +16,7 @@ import logging
 import time
 from collections import Counter
 from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -1578,16 +1579,15 @@ async def handle_knowledge_legal_hold_list(
     )
 
 
-def _target_of(hold: Hold, tags: Sequence[str], uri: str) -> str:
-    """The target of `hold` that covers a document: its first source tag the hold names,
-    else its address, else the repository whose document set holds it."""
-    names = {t.value for t in hold.targets if t.kind == "source"}
+def _target_of(keys: AbstractSet[str], tags: Sequence[str], uri: str) -> str:
+    """The target that covers a document, of the hold whose target keys are `keys` (a
+    source target's key is the tag it names): the document's first source tag the hold
+    names, else its address, else the repository whose document set holds it."""
     for tag in tags:
-        if tag.startswith("source:") and tag.removeprefix("source:") in names:
+        if tag.startswith("source:") and tag in keys:
             return tag
-    named = {t.key() for t in hold.targets}
     rid = rid_of(uri)
-    if f"document:{uri}" not in named and f"repository:{rid}" in named:
+    if f"document:{uri}" not in keys and f"repository:{rid}" in keys:
         return f"repository:{rid}"
     return f"document:{uri}"
 
@@ -1652,12 +1652,13 @@ async def handle_knowledge_legal_hold_get(
         also = await held_documents(org, ns, uris, held=held_set_of(others))
     except HoldsUnreadable as e:
         raise _unreadable(e) from e
+    keys = {t.key() for t in hold.targets}  # once for the page
     out.documents = [
         HeldDocument(
             source_uri=uri,
             title=str(r["title"] or ""),
             item_time=r["item_time"],
-            target=_target_of(hold, r["tags"], uri),
+            target=_target_of(keys, r["tags"], uri),
             deferred_cause=causes.get(uri),
             also_held_by=[hold_label(n) for n in also.get(uri, ())],
             waiting_erasure=erasures.get(uri),

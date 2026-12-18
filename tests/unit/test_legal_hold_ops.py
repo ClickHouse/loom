@@ -521,6 +521,19 @@ def test_a_repository_target_is_stored_by_id_and_counts_its_document_set(
     assert out.hold.documents == 2  # the address inside the set is counted once
 
 
+def test_get_names_the_target_that_covers_each_document(held_elsewhere: HoldsWorld) -> None:
+    """A held document's target is its source tag the hold names, else its address, else
+    the repository whose document set holds it."""
+    inside = address(RID, "docs/a.md")
+    held_elsewhere.seed(7, ("source", "b"), ("repository", RID), ("document", inside))
+    out = _get(documents=True)
+    assert {d.source_uri: d.target for d in out.documents} == {
+        "docs://b/0": "source:b",
+        inside: f"document:{inside}",
+        address(RID, "README.md"): f"repository:{RID}",
+    }
+
+
 def test_a_repository_with_no_documents_in_the_namespace_is_refused(
     held_elsewhere: HoldsWorld,
 ) -> None:

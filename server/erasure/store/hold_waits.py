@@ -203,9 +203,9 @@ async def waiting_rows_held_otherwise(
 ) -> list[dict[str, Any]]:
     """The waiting rows of the erasures in `namespaces` that an active hold of their
     namespace keeps otherwise than through the source they recorded: at a `document`
-    target, or through another `source:` tag of their head when no hold targets the
-    recorded source. The holds are read inside the statement, so only the namespaces are
-    bound."""
+    target, through another `source:` tag of their head when no hold targets the recorded
+    source, or in the document set of a `repository` target, whose rows record no source.
+    The holds are read inside the statement, so only the namespaces are bound."""
     if not erasure_ids or not namespaces:
         return []
     rows = await query_all_sliced(
