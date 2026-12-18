@@ -13,6 +13,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
+from server.core import pg, pg_registry
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.grant_sql import LIVE_GRANT
 from server.identity.app import me_callers, me_service_accounts
@@ -294,15 +295,23 @@ async def me_sharing_summary(request: Request) -> dict[str, object]:
         )
         member_counts = {r["namespace"]: int(r["members"]) for r in member_rows}
 
-        vis_rows = await ch.query_all(
-            """
-            SELECT namespace, toString(visibility) AS visibility
-            FROM loom.namespaces FINAL
-            WHERE org = {org:String}
-              AND namespace IN {ns:Array(String)}
-            """,
-            params={"org": org, "ns": my_ns_set},
-        )
+        if pg.enabled():
+            vis_rows = await pg_registry.select(
+                ("namespace", "visibility"),
+                "org = $1 AND namespace = ANY($2::text[])",
+                org,
+                my_ns_set,
+            )
+        else:
+            vis_rows = await ch.query_all(
+                """
+                SELECT namespace, toString(visibility) AS visibility
+                FROM loom.namespaces FINAL
+                WHERE org = {org:String}
+                  AND namespace IN {ns:Array(String)}
+                """,
+                params={"org": org, "ns": my_ns_set},
+            )
         visibilities = {r["namespace"]: r["visibility"] for r in vis_rows}
 
         # 3. Per-namespace activity (writes + recalls last 7d).

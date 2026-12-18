@@ -44,7 +44,7 @@ from server.auth.passwords import (
     PASSWORD_MIN_LENGTH,
     hash_password_off_loop,
 )
-from server.core import grant_cache, leases, pg, write_deadline
+from server.core import grant_cache, leases, pg, pg_mirrors, pg_registry, write_deadline
 from server.core.ch import get_client, sequential_reads, set_query_tag
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import GrantBusyError
@@ -56,6 +56,7 @@ _EMAIL_ATOM = r"(?:[a-z0-9!#$%&'*+/=?^_`{|}~-]|[^\x00-\x7f])+"
 _SIGNUP_EMAIL_LOCAL = re.compile(rf"{_EMAIL_ATOM}(?:\.{_EMAIL_ATOM})*")
 
 
+@pg_registry.landing()
 async def provision_account(
     *,
     org: str,
@@ -76,7 +77,9 @@ async def provision_account(
     can't drift. password_hash="" = no password sign-in. `ch` defaults to
     the server's client. An account with a contact email gets its row in the router's
     email-to-org index first (`identity_index.account_added`), as `index_role`: `owner`
-    for an org's first owner, '' for a caller that posted it already.
+    for an org's first owner, '' for a caller that posted it already. Under Postgres the
+    registry write waits for its mirror row after the grant, or at the end of the caller's
+    `pg_registry.landing()`.
     """
     from server.auth import identity_index
     from server.auth.authz import identity_write
@@ -88,30 +91,29 @@ async def provision_account(
             await identity_index.account_added(
                 contact_email, org, role=index_role, verified=not password_hash
             )
-        with identity_write(org):
-            await ch.insert(
-                "loom.namespaces",
-                [
-                    {
-                        "org": org,
-                        "namespace": namespace,
-                        "owner_email": subject,
-                        "contact_email": contact_email,
-                        "password_hash": password_hash,
-                        "description": description,
-                        "tags": list(tags or []),
-                        "active": True,
-                        "conflict_threshold": None,
-                        "retention_days": 0,
-                        "warm_days": 0,
-                        "visibility": "private",
-                        "classification": "standard",
-                        "join_policy": "inherit",
-                        "created_at": now,
-                        "updated_at": now,
-                    }
-                ],
-            )
+        row = {
+            "org": org,
+            "namespace": namespace,
+            "owner_email": subject,
+            "contact_email": contact_email,
+            "password_hash": password_hash,
+            "description": description,
+            "tags": list(tags or []),
+            "active": True,
+            "conflict_threshold": None,
+            "retention_days": 0,
+            "warm_days": 0,
+            "visibility": "private",
+            "classification": "standard",
+            "join_policy": "inherit",
+            "created_at": now,
+            "updated_at": now,
+        }
+        if pg.enabled():
+            await pg_registry.write([row])
+        else:
+            with identity_write(org):
+                await ch.insert("loom.namespaces", [row])
     await insert_owner_grant(org, namespace, subject, ch=ch)
 
 
@@ -252,16 +254,20 @@ def valid_signup_email(email: str) -> bool:
 async def _claim_checked(
     input: SelfSignupInput, org: str, namespace: str, subject: str, ch: Any
 ) -> SelfSignupOutput:
-    existing = await ch.query_one(
-        """
-        SELECT toString(ifNull(owner_email, '')) AS owner
-        FROM loom.namespaces FINAL
-        WHERE org = {org:String} AND namespace = {ns:String}
-        LIMIT 1
-        """,
-        params={"org": org, "ns": namespace},
-    )
-    if existing is not None or await directory().in_use(org, namespace, ch=ch):
+    if pg.enabled():
+        taken = await pg_registry.exists(org, namespace)
+    else:
+        existing = await ch.query_one(
+            """
+            SELECT toString(ifNull(owner_email, '')) AS owner
+            FROM loom.namespaces FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+            LIMIT 1
+            """,
+            params={"org": org, "ns": namespace},
+        )
+        taken = existing is not None
+    if taken or await directory().in_use(org, namespace, ch=ch):
         raise _name_claimed(namespace)
     await refuse_empowered(ch, org, namespace)
 
@@ -325,6 +331,13 @@ async def email_in_use(ch: Any, org: str, contact_email: str) -> bool:
     """Whether an active password account of `org` already has `contact_email`. One email
     is one human: sharing it across accounts lets login pick one arbitrarily, an
     account-takeover surface."""
+    if pg.enabled():
+        return await pg_registry.matches(
+            f"org = $1 AND {pg_registry.folded('contact_email')} = $2 "
+            "AND active AND password_hash <> ''",
+            org,
+            contact_email,
+        )
     existing = await ch.query_one(
         """
         SELECT count() AS n
@@ -488,7 +501,9 @@ async def refuse_empowered(ch: Any, org: str, name: str) -> None:
         sql = _HELD_ACCOUNTS + _HELD_TASKS + _CH_TASK_EVENT_POSTED
     else:
         sql = _HELD_ACCOUNTS + _HELD_TOKENS + _HELD_TASKS + _CH_TASK_POSTED
-    if await ch.query_one(sql + admins, params={"org": org, "name": name}) is not None:
+    with pg_mirrors.reading(pg_mirrors.orgs([org])):
+        held = await ch.query_one(sql + admins, params={"org": org, "name": name})
+    if held is not None:
         raise _name_claimed(name)
 
 
@@ -719,22 +734,27 @@ async def _single_user_agent(input: AgentSignupInput, request: Request) -> Agent
     )
 
 
+@pg_registry.landing()
 async def _provision_agent(
     input: AgentSignupInput, request: Request, org: str, namespace: str
 ) -> AgentSignupOutput:
     from server.auth.authz import identity_write
 
     ch = get_client()
-    existing = await ch.query_one(
-        """
-        SELECT 1 AS x
-        FROM loom.namespaces FINAL
-        WHERE org = {org:String} AND namespace = {ns:String}
-        LIMIT 1
-        """,
-        params={"org": org, "ns": namespace},
-    )
-    if existing is not None or await directory().in_use(org, namespace, ch=ch):
+    if pg.enabled():
+        taken = await pg_registry.exists(org, namespace)
+    else:
+        existing = await ch.query_one(
+            """
+            SELECT 1 AS x
+            FROM loom.namespaces FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+            LIMIT 1
+            """,
+            params={"org": org, "ns": namespace},
+        )
+        taken = existing is not None
+    if taken or await directory().in_use(org, namespace, ch=ch):
         raise _name_claimed(namespace)
     # A person claims the account later under the name, as its subject.
     await refuse_empowered(ch, org, namespace)

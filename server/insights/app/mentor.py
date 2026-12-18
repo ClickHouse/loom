@@ -36,8 +36,12 @@ A profile counts the calls every user made under the agent, and its hints quote
 counts from them. So it reaches only a call that reads the
 whole namespace. A call narrowed to one user or session gets no `mentor` section
 and only the hints fired by its own arguments and result, and its session's
-earlier calls for the same user, and none of those that points at an op the read
-scope list refuses to a token narrowed to one user or session. Such a token gets
+earlier calls under the same token subject for the same user (the subject the
+call acts as: under `X-Loom-On-Behalf-Of`, the one it acts for). Of those it is told one
+only when the read scope list serves every op the hint points at to a token
+narrowed to one user or session, the call's own scope completes on each of them
+(the transport hands `call_hint` the gate's answer; with none, no hint), and the
+hint's advice is not namespace-wide (`NAMESPACE_WIDE_ADVICE`). Such a token gets
 no mentor line at the MCP handshake and is refused `mentor.brief`.
 
 Nothing here writes, refuses or rewrites a call. The rules are the checks a
@@ -71,6 +75,7 @@ from server.insights.app.mentor_rules import (
     GETS,
     HUGE_VALUE_CHARS,
     LARGE_VALUE_CHARS,
+    NAMESPACE_WIDE_ADVICE,
     PACKS,
     READS,
     RECORDS_MIN_SAME_PREFIX,
@@ -88,6 +93,7 @@ from server.insights.app.mentor_rules import (
 )
 from server.insights.store import mentor as mentor_store
 from server.insights.store.mentor import ProfileReads
+from server.memory.app.provenance import writer_actor
 from server.memory.domain.excerpt import EXCERPT_LIMIT
 from server.memory.domain.namespace_shapes import EPISODIC_BLOB_CHARS
 from server.observability import degradations
@@ -155,12 +161,14 @@ _reading: SingleFlight[tuple[str, str, str, int], _AgentRead] = SingleFlight()
 _cache: TtlCache[tuple[str, str, str, int, AuthInfo | None, str], _Kept] = TtlCache(
     lambda: settings.mentor_ttl_seconds, name="insights.mentor_profiles", maxsize=8192
 )
-# (org, namespace, user, session key) -> the per-call channel's state: the codes shown,
-# the hints sent and, for at most `SET_KEYS_MAX` keys, how often each was set, counted
-# under a digest of the key (`mentor_rules._set_key_digest`). It holds no memory key. The
-# first three are the tenant part of the identity the call is filed under, so one session
-# id sent by two of them is two states.
-_sessions: TtlCache[tuple[str, str, str, str], dict[str, Any]] = TtlCache(
+# (org, namespace, caller, user, session key) -> the per-call channel's state: the codes
+# shown, the hints sent and, for at most `SET_KEYS_MAX` keys, how often each was set,
+# counted under a digest of the key (`mentor_rules._set_key_digest`). It holds no memory
+# key. The org, namespace and user are the tenant part of the identity the call is filed
+# under, and the caller is the actor of the subject the call acts as (`writer_actor`, ""
+# with no token), so one session id sent by two of them, or by calls that act as two
+# subjects, is two states, and two bearers that act for one subject share one.
+_sessions: TtlCache[tuple[str, str, str, str, str], dict[str, Any]] = TtlCache(
     6 * 3600.0, name="insights.mentor_sessions", maxsize=8192, fresh_s=RECENT_USE_S
 )
 _inflight: dict[tuple[str, str, str], asyncio.Task[Any]] = {}
@@ -266,8 +274,10 @@ def profile_read_applies(org: str, namespace: str) -> bool:
     return _ttl() > 0 and bool(org) and bool(namespace)
 
 
-def _session(org: str, namespace: str, user_id: str, session_key: str) -> dict[str, Any]:
-    key = (org, namespace, user_id, session_key)
+def _session(
+    org: str, namespace: str, caller: str, user_id: str, session_key: str
+) -> dict[str, Any]:
+    key = (org, namespace, caller, user_id, session_key)
     st = _sessions.get(key)
     if st is None:
         st = {"shown": set(), "count": 0, "set_counts": {}}
@@ -362,7 +372,10 @@ class _Read:
         # row read in a loop is a memory recalled by key (a 1.8 KB finding
         # read 75× during a curation pass is not coordination state).
         if hot["hot_get_key"]:
-            self.facts["hot_get_key_chars"] = await self.store.live_value_chars(hot["hot_get_key"])
+            # A key no live row holds counts as one of unknown length: the rule is about
+            # the reads, a miss among them.
+            chars = await self.store.live_value_chars(hot["hot_get_key"])
+            self.facts["hot_get_key_chars"] = chars or 0
 
     async def id_prefixes(self) -> None:
         """How many numbered writes share the most common prefix; the prefix is not kept."""
@@ -693,16 +706,21 @@ def warm_profile(org: str, namespace: str, agent: str, *, auth: AuthInfo | None)
 
 async def _loop_key(evidence: dict[str, Any], reads: ProfileReads) -> str:
     """The key a brief names for a `coordination_loop` hint, under what the rule fires
-    on: a read key only while its live value is short, a length read for that key."""
+    on and only while a live row of the namespace holds it: a read key only while its
+    live value is short too. One length read for that key."""
     key = coordination_key(evidence, await reads.hot_keys())
-    if not key or fired_on_writes(evidence):
-        return key
-    return key if coordination_sized(await reads.live_value_chars(key)) else ""
+    if not key:
+        return ""
+    chars = await reads.live_value_chars(key)
+    if chars is None:
+        return ""
+    return key if fired_on_writes(evidence) or coordination_sized(chars) else ""
 
 
 async def named_keys(profile: MentorProfile) -> dict[str, dict[str, str]]:
     """What `mentor.brief` adds to the evidence of the two hints that are about one key
-    or one key prefix, by hint code: read from the ledger for this brief, never kept."""
+    or one key prefix, by hint code: read from the ledger for this brief, never kept, and
+    named only while a live row holds the key, or a numbered key under the prefix."""
     reads = _profile_reads(profile.org, profile.namespace, profile.agent, profile.window_seconds)
     named: dict[str, dict[str, str]] = {}
     loop = profile.hint("coordination_loop")
@@ -710,8 +728,13 @@ async def named_keys(profile: MentorProfile) -> dict[str, dict[str, str]]:
         named["coordination_loop"] = {"key": key}
     if profile.hint("records_for_identities") is not None:
         top = await reads.top_id_prefix()
-        if top["top_prefix"] and top["top_prefix_sets"] >= RECORDS_MIN_SAME_PREFIX:
-            named["records_for_identities"] = {"top_prefix": top["top_prefix"]}
+        prefix = top["top_prefix"]
+        if (
+            prefix
+            and top["top_prefix_sets"] >= RECORDS_MIN_SAME_PREFIX
+            and await reads.prefix_is_live(prefix)
+        ):
+            named["records_for_identities"] = {"top_prefix": prefix}
     return named
 
 
@@ -792,11 +815,16 @@ def _max_per_session() -> int:
     return int(settings.mentor_max_hints_per_session)
 
 
-def _narrowed_may_follow(code: str) -> bool:
-    """Whether no op the per-call hint `code` points at is refused to a token narrowed
-    to one user or session. A code the table does not name counts as refused."""
+def _narrowed_may_follow(code: str, completes: Callable[[str], bool] | None) -> bool:
+    """Whether a call narrowed to one user or session is told the per-call hint `code`:
+    its advice is not namespace-wide, and every op it points at is served to a token
+    narrowed to one user or session and is one the caller's own scope completes on
+    (`completes`, asked only for an op the list serves). A code the table does not name
+    and a caller handed no `completes` are told nothing."""
     ops = CALL_HINT_OPS.get(code)
-    return ops is not None and all(honours_read_scope(op) for op in ops)
+    if ops is None or completes is None or code in NAMESPACE_WIDE_ADVICE:
+        return False
+    return all(honours_read_scope(op) and completes(op) for op in ops)
 
 
 def call_hint(
@@ -809,18 +837,22 @@ def call_hint(
     namespace: str,
     agent: str,
     user_id: str = "-",
+    scope_completes: Callable[[str], bool] | None = None,
 ) -> tuple[str, str] | None:
     """(code, text) for this successful call, or None. One hint per call,
     each code at most once per session, at most `mentor_max_hints_per_session`
-    per session, a session's state held in the org and namespace of the call
-    and for the user it is filed under (`user_id`, "-" for a call that names
-    none); a profile hint at most once per agent per profile TTL, and only on
-    a call about the agent's work. A call narrowed to one user or session
-    (`request_narrowed`) is handed no profile: no profile hint, no profile fact
-    for a per-call rule, and no profile read is started for it. Such a call is
-    told no per-call hint that points at an op refused to a token narrowed to
-    one user or session (`_narrowed_may_follow`); the next rule that fires
-    takes its turn. Cheap: the call's own arguments and result, plus the
+    per session, a session's state held in the org and namespace of the call,
+    for the actor of the subject the call acts as and for the user it is filed
+    under (`user_id`, "-" for a call that names none); a profile hint at most once per agent per
+    profile TTL, and only on a call about the agent's work. A call narrowed to
+    one user or session (`request_narrowed`) is handed no profile: no profile
+    hint, no profile fact for a per-call rule, and no profile read is started
+    for it. Such a call is told a per-call hint only when every op it points at
+    is served to a token narrowed to one user or session, the caller's own scope
+    completes on each of them (`scope_completes`, the gate's answer for an op,
+    which the transports hand over; with none it is told no hint) and its advice
+    is not namespace-wide (`_narrowed_may_follow`); otherwise the next rule that
+    fires takes its turn. Cheap: the call's own arguments and result, plus the
     calling token's cached profile — never a read. Never raises."""
     try:
         if not public_diagnostics():
@@ -833,7 +865,9 @@ def call_hint(
         # shown and never reach the agent.
         if startup_recall():
             return None
-        st = _session(org, namespace, user_id, session_key or f"{org}/{namespace}/{agent}")
+        st = _session(
+            org, namespace, writer_actor(), user_id, session_key or f"{org}/{namespace}/{agent}"
+        )
         res = (
             result.model_dump()
             if hasattr(result, "model_dump")
@@ -851,7 +885,11 @@ def call_hint(
         candidate: tuple[str, str] | None = None
         for rule in CALL_RULES:
             candidate = rule(op_name, arguments, res, facts, st)
-            if candidate is not None and narrowed and not _narrowed_may_follow(candidate[0]):
+            if (
+                candidate is not None
+                and narrowed
+                and not _narrowed_may_follow(candidate[0], scope_completes)
+            ):
                 candidate = None
             if candidate is not None:
                 break

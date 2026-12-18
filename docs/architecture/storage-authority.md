@@ -1861,15 +1861,16 @@ once done or cancelled and no run of them may send;
 deliveries, ingestion jobs no run has saved for 30 days and uploads 7 days past their
 expiry, and walks the conversation thread heads namespace by namespace, deleting each one
 unchanged for longer than its namespace's conversation retention window whose thread holds
-no live turn (`server/knowledge/app/thread_retention.py`); `auth_pg_retention_sweep`
-deletes sign-in and sign-up attempt counts once past the longest window their kind counts
-over, a day for the kinds that count over a day and an hour for every other, and sign-in
-state keys once expired; `identity_pg_retention_sweep` deletes namespace invitations a week
-past their expiry; `code_pg_retention_sweep` deletes compiler-tier uploads (`code_scip`
-jobs) 30 days after their enqueue, whatever their state. They run whatever
-`LOOM_PG_DELIVERY_ENABLED` says, so delivery switched off does not stop retention, on the
-delivery passes' busy and idle intervals, and run only under the Postgres authority. One
-worker per plane, because each plane's sweeps live in its own store.
+no live turn (`server/knowledge/app/thread_retention.py`), then the conversation message
+heads and projection rows whose message is gone (`server/knowledge/app/state_retention.py`);
+`auth_pg_retention_sweep` deletes sign-in and sign-up attempt counts once past the longest
+window their kind counts over, a day for the kinds that count over a day and an hour for
+every other, and sign-in state keys once expired; `identity_pg_retention_sweep` deletes
+namespace invitations a week past their expiry; `code_pg_retention_sweep` deletes
+compiler-tier uploads (`code_scip` jobs) 30 days after their enqueue, whatever their state.
+They run whatever `LOOM_PG_DELIVERY_ENABLED` says, so delivery switched off does not stop
+retention, on the delivery passes' busy and idle intervals, and run only under the Postgres
+authority. One worker per plane, because each plane's sweeps live in its own store.
 
 Each sweep is one statement in the module that owns its table (`DELETE ... WHERE ctid IN
 (SELECT ... ORDER BY <time> LIMIT n FOR UPDATE SKIP LOCKED)`), except

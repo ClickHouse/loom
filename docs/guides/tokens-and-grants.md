@@ -39,7 +39,7 @@ refuses to start with it (except the `make dev` stack).
 | -------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `--subject`                | _(required)_ | The principal (`sub`), recorded on every ledger row. `-`, an empty or padded name and a grant principal's spelling (`user:`, `group:`, `agent:`, `everyone`) are refused.       |
 | `--org`                    | _(required)_ | The org. `*` is a cross-org wildcard.                                                                                                                                           |
-| `--namespaces`             | none         | Readable namespaces, space- or comma-separated; `*` reads every namespace of the org. Exclusive with `--namespace-role`.                                                        |
+| `--namespaces`             | none         | Readable namespaces, space- or comma-separated; `*` reads every namespace of the org. `-` names no namespace and is refused. Exclusive with `--namespace-role`.                 |
 | `--roles`                  | `writer`     | `viewer`, `writer` and/or `admin`, applied to every namespace the token names.                                                                                                  |
 | `--namespace-role NS=ROLE` | none         | Repeatable. Makes a **scoped** token: exactly these namespaces, in this order (the read priority), each with its own role (`ns_roles` claim).                                   |
 | `--saves-to NAMESPACE`     | none         | Where the token's calls that name no namespace save (`saves_to` claim): a memory namespace it names and may write. Not with `*` ([where it saves](#one-token-for-every-use)).   |
@@ -198,7 +198,9 @@ Roles are ordered; a higher role satisfies every check for a lower one. Each op 
 Grants carry only `viewer`, `writer` or `admin`, and so do tokens, except a
 `platform_admin` one: a bot's ([Bots and CI](../operations/sso.md#bots-and-ci)) or
 `loom mint-token --platform-admin --subject sa:<name> --ttl-days <n>`, which refuses a token
-that never expires. The role spans every org.
+that never expires. The role spans every org, so `/v1/admin/bots.create` registers such a
+bot only for a person every org of the namespace directory admits, and an operator on the
+host registers it otherwise (`loom bot create --platform-admin`).
 
 ### Org admins
 
@@ -535,6 +537,13 @@ what was asked for, cut to what the caller's token allows and to the caller's li
   as written and refuses any other spelling (another case, white space around the name)
   with 422, `VALIDATION_FAILED` for a `roles` entry and the list of failed checks for an
   `ns_roles` value; `org_admin` and `platform_admin` are never delegated;
+- namespaces as written: an entry that is empty, blank, padded with white space or `-`
+  names no namespace and is refused with 422 on every mint route, before a grant is
+  read, as is an entry of `service_accounts.create` that is neither a name nor an
+  object with a `namespace`. A mint route takes at most 500 namespaces
+  (`admin/token.mint` in `namespaces`, in `ns_roles` and in the two together), and
+  `admin/token.mint` at most three `roles` entries. `loom mint-token` trims each name
+  and refuses `-` with exit 2;
 - on each named namespace, at most the person's live grant; a namespace without one is
   refused (403 naming it). A per-namespace child of a sign-in token (or of a flat
   `loom mint-token` token) takes that grant, as the gate admits the token there on its

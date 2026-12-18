@@ -93,6 +93,8 @@ M_RECS = "FROM loom.memory_records"
 M_SHAPES = "AS json_prefix"
 # The hot read key's live value length.
 M_HOTCHARS = "AS hot_key_chars"
+# Whether a live row has a numbered key under the shared prefix.
+M_LIVEPREFIX = "AS live_prefix"
 # Reliance: what run.complete credited, and whether reads answered.
 M_RELY = "AS credited_keys"
 M_MISS = "AS keys_asked"
@@ -189,6 +191,7 @@ def _store(usage: list[dict[str, Any]], sessions: int, **facts: Any) -> dict[str
             }
         ],
         M_HOTCHARS: [{"hot_key_chars": f["hot_key_chars"]}],
+        M_LIVEPREFIX: [{"live_prefix": 1}],
         M_RELY: [
             {k: f[k] for k in ("credited_keys", "credited_chunk_keys", "credited_unresolvable")}
         ],
@@ -1163,7 +1166,7 @@ def test_the_dashboard_and_the_assistant_get_no_call_hint() -> None:
 def test_get_miss_says_nothing_when_the_answer_names_the_user_that_holds_the_key() -> None:
     """A miss whose answer names the user the key is live under is no "no row at that
     key": the answer's own `next` says how to read it."""
-    held = {"found": False, "next": "No live row of this key without a user_id; ..."}
+    held = {"found": False, "next": "No live, unexpired row of this key without a user_id; ..."}
     assert _call("memory.get", {"memory_key": "deploy_window"}, held, session="held") is None
 
 
@@ -1264,7 +1267,7 @@ def test_a_sessions_state_counts_the_sets_of_a_bounded_number_of_keys() -> None:
     assert _call("memory.set", hot, stored) is None
     for i in range(mentor_rules.SET_KEYS_MAX + 10):
         assert _call("memory.set", {"memory_key": f"k{i}", "value": "v"}, stored) is None
-    held = m._session("o", "ns", "-", "s1")["set_counts"]
+    held = m._session("o", "ns", "", "-", "s1")["set_counts"]
     digest = mentor_rules._set_key_digest
     assert len(held) == mentor_rules.SET_KEYS_MAX and digest("hot") in held
     late = {"memory_key": "late", "value": "v"}
@@ -1650,8 +1653,10 @@ def test_a_sessions_hints_are_counted_for_each_user_of_a_namespace(
     finally:
         ledger.set_hint_context("")
     digest = mentor_rules._set_key_digest("hot")
-    assert m._session("o", "ns", "u1", "s1")["set_counts"] == {digest: 5}
-    assert m._session("o", "ns", "u2", "s1")["set_counts"] == {digest: 1}
+    # The caller of a state's address: the pinned token's actor, none for a body's user.
+    callers = {u: f"process:sa:{u}" if way == "token" else "" for u in ("u1", "u2")}
+    assert m._session("o", "ns", callers["u1"], "u1", "s1")["set_counts"] == {digest: 5}
+    assert m._session("o", "ns", callers["u2"], "u2", "s1")["set_counts"] == {digest: 1}
 
 
 @_transports

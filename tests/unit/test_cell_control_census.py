@@ -240,6 +240,8 @@ GENERIC_SQL_EXCLUSIONS = {
         ("_mark_sql", "INSERT INTO", "{unconfirmed.TABLE}"): 1,
         ("delete_markers", "DELETE FROM", "{unconfirmed.TABLE}"): 1,
     },
+    # The boot copy into one of the two Postgres calibration tables.
+    "server/memory/store/pg_calibration.py": {("copy", "INSERT INTO", "{table}"): 1},
     # The secret reseal over its fixed list of sealed Postgres columns.
     "server/cli/secrets.py": {("reseal_postgres", "UPDATE", "{table}"): 1},
     # Each index table, emptied when a re-embedding publishes.
@@ -258,6 +260,12 @@ GENERIC_SQL_EXCLUSIONS = {
     },
     # On chDB, the old table a boot stopped after its exchange left.
     "server/core/schema/block_columns.py": {("apply", "DROP TABLE", "loom.{twin}"): 1},
+    # The namespace registry mirror's twin, filled from the head and exchanged for it by
+    # `loom reconcile`.
+    "server/core/pg_registry.py": {
+        ("rebuild_mirror", "CREATE TABLE", "{twin}"): 1,
+        ("rebuild_mirror", "DROP TABLE IF EXISTS", "{twin}"): 2,
+    },
     "server/erasure/store/mutations.py": {
         ("run_mutation", "ALTER TABLE", "{table}"): 1,
         ("submit_mutation", "ALTER TABLE", "{table}"): 1,

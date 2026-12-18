@@ -25,7 +25,7 @@ from server.auth.aliases import lowered, subject_aliases
 from server.auth.claim_codes import CLAIMED_TAG
 from server.auth.grant_claims import account_change, retention_clauses_change
 from server.auth.sharing import PERSONAL_ALIAS, is_collection, is_personal
-from server.core import grant_cache, request_work
+from server.core import grant_cache, pg, pg_mirrors, pg_registry, request_work
 from server.core.ch import CHClient, get_client
 from server.core.ch_params import none_of
 from server.core.cursors import decode_bound_key, encode_bound_key
@@ -780,11 +780,30 @@ async def refuse_taken_name(org: str, namespace: str, caller: str, ch: Any) -> N
         raise await registration.not_admin_error(org, namespace, caller)
 
 
+async def _write_registered(
+    ch: CHClient, org: str, row: dict[str, Any], *, rule_changed: bool
+) -> None:
+    """Write a registered row. Under Postgres the claim cap's account ties move with it, and
+    it waits for its mirror row at the end of the handler (`pg_registry.landing`)."""
+    from server.auth.authz import identity_write
+
+    if pg.enabled():
+        await pg_registry.write([row], grants=True)
+        return
+    with identity_write(org):
+        # A changed rule is in the table before the call answers: the next write, through
+        # any replica, reads it.
+        await ch.insert(
+            "loom.namespaces",
+            [row],
+            settings={"async_insert": 0, "wait_for_async_insert": 1} if rule_changed else None,
+        )
+
+
+@pg_registry.landing()
 async def handle_namespace_register(
     input: NamespaceRegisterInput,
 ) -> NamespaceRegisterOutput:
-    from server.auth.authz import identity_write
-
     ch = get_client()
     caller = resolve_subject()
     refuse_unwritable_name(input.namespace)
@@ -856,14 +875,7 @@ async def handle_namespace_register(
         async with retention_admitted(row, existing, lengthens, ch), indexed:
             if revived:
                 await identity_index.account_reactivated(revived, input.org)
-            with identity_write(input.org):
-                # A changed rule is in the table before the call answers: the next
-                # write, through any replica, reads it.
-                await ch.insert(
-                    "loom.namespaces",
-                    [row],
-                    settings={"async_insert": 0, "wait_for_async_insert": 1} if rule_by else None,
-                )
+            await _write_registered(ch, input.org, row, rule_changed=bool(rule_by))
         if rule_by:
             await audit.emit(
                 "namespace.review_policy",
@@ -876,8 +888,9 @@ async def handle_namespace_register(
                 },
             )
     retention_stamp.forget(input.org, input.namespace)
-    # The claim cap reads which accounts tie a person's spellings from this table.
-    await grant_cache.changed(input.org)
+    if not pg.enabled():
+        # The claim cap reads which accounts tie a person's spellings from this table.
+        await grant_cache.changed(input.org)
     if existing is not None and existing.get("active") and not row["active"]:
         await identity_index.account_gone(str(existing.get("contact_email") or ""), input.org)
     # The class this row implies is what the next request in this process runs as — no
@@ -950,8 +963,98 @@ async def _document_rules_set(
     )
 
 
+# The columns `namespace.list` answers with, read from either store.
+_LISTED = (
+    "namespace",
+    "kind",
+    "owner_email",
+    "description",
+    "tags",
+    "active",
+    "conversation_logging_enabled",
+    "capture_generation_io",
+    "coverage_sweep",
+    "consolidation_enabled",
+    "daily_cost_cap_usd",
+    "daily_user_cost_cap_usd",
+    "budget_alert_inbox",
+    "reminder_inbox",
+    "conflict_threshold",
+    "retention_days",
+    "warm_days",
+    "visibility",
+    "curator_mode",
+    "review_policy",
+    "user_corrections",
+    "link_suggestions",
+    "created_at",
+    "updated_at",
+)
+
+
+async def _listed_in_head(
+    input: NamespaceListInput, readable: list[str] | None, hidden: list[str], after: str | None
+) -> list[dict[str, Any]]:
+    """`namespace.list`'s page from the Postgres head, and one row past it."""
+    args: list[Any] = [input.org]
+
+    def bound(value: Any) -> str:
+        args.append(value)
+        return f"${len(args)}"
+
+    where = ["org = $1"]
+    if readable is not None:
+        prefix, names = bound(COLLECTION_PREFIX), bound(readable)
+        where.append(f"(NOT starts_with(namespace, {prefix}) OR namespace = ANY({names}::text[]))")
+    where.append(f"namespace <> ALL({bound(hidden)}::text[])")
+    if after is not None:
+        where.append(f"namespace > {bound(after)}")
+    if input.active_only:
+        where.append("active")
+    if input.tags:
+        where.append(f"tags && {bound(input.tags)}::text[]")
+    return await pg_registry.select(
+        _LISTED, " AND ".join(where), *args, order=("namespace",), limit=input.limit + 1
+    )
+
+
+async def _listed_in_clickhouse(
+    input: NamespaceListInput, readable: list[str] | None, hidden: list[str], after: str | None
+) -> list[dict[str, Any]]:
+    """`namespace.list`'s page from ClickHouse, and one row past it."""
+    from server.auth.context import collections_where
+
+    collections, params = collections_where(readable)
+    # Always bound, the empty list included, so a list that fits one parameter adds no
+    # second statement text.
+    not_hidden, bound = none_of("namespace", hidden, "ns_hidden")
+    where = ["org = {org:String}" + collections, not_hidden]
+    params.update({"org": input.org, "lim": input.limit + 1, **bound})
+    if after is not None:
+        where.append("namespace > {after:String}")
+        params["after"] = after
+    if input.active_only:
+        where.append("active = true")
+    if input.tags:
+        where.append("hasAny(tags, {tags:Array(String)})")
+        params["tags"] = input.tags
+    columns = ", ".join(
+        "toString(visibility) AS visibility" if c == "visibility" else c for c in _LISTED
+    )
+    return await get_client().query_all(
+        f"""
+        SELECT {columns}
+        FROM loom.namespaces FINAL
+        WHERE {" AND ".join(where)}
+        ORDER BY namespace
+        LIMIT {{lim:UInt32}}
+        """,
+        params=params,
+    )
+
+
 async def handle_namespace_list(input: NamespaceListInput) -> NamespaceListOutput:
-    from server.auth.context import collection_clause, restricted_namespaces_hidden_from
+    from server.auth.context import readable_collections, restricted_namespaces_hidden_from
     from server.code.domain.index.repos import derived_once
 
     # A restricted namespace shows only to whom its gate admits at viewer, org and
@@ -965,45 +1068,13 @@ async def handle_namespace_list(input: NamespaceListInput) -> NamespaceListOutpu
         return NamespaceListOutput(rows=[])
     # A collection shows only to whom its grants reach, org admins included;
     # a platform admin sees every one.
-    collections_where, params = await collection_clause(input.org)
-    # Always bound, the empty list included, so a list that fits one parameter adds no
-    # second statement text.
-    not_hidden, bound = none_of("namespace", hidden, "ns_hidden")
-    where = ["org = {org:String}" + collections_where, not_hidden]
-    params.update({"org": input.org, "lim": input.limit + 1, **bound})
+    readable = await readable_collections(input.org)
     scope = ("namespace.list", input.org, str(input.active_only), *input.tags)
-    if input.cursor:
-        where.append("namespace > {after:String}")
-        params["after"] = decode_bound_key(input.cursor, scope)
-    if input.active_only:
-        where.append("active = true")
-    if input.tags:
-        where.append("hasAny(tags, {tags:Array(String)})")
-        params["tags"] = input.tags
-    rows = await get_client().query_all(
-        f"""
-        SELECT namespace, kind, owner_email, description, tags, active,
-               conversation_logging_enabled,
-               capture_generation_io,
-               coverage_sweep,
-               consolidation_enabled,
-               daily_cost_cap_usd, daily_user_cost_cap_usd, budget_alert_inbox,
-               reminder_inbox,
-               conflict_threshold,
-               retention_days, warm_days,
-               toString(visibility) AS visibility,
-               curator_mode,
-               review_policy,
-               user_corrections,
-               link_suggestions,
-               created_at, updated_at
-        FROM loom.namespaces FINAL
-        WHERE {" AND ".join(where)}
-        ORDER BY namespace
-        LIMIT {{lim:UInt32}}
-        """,
-        params=params,
-    )
+    after = decode_bound_key(input.cursor, scope) if input.cursor else None
+    if pg.enabled():
+        rows = await _listed_in_head(input, readable, hidden, after)
+    else:
+        rows = await _listed_in_clickhouse(input, readable, hidden, after)
     page = rows[: input.limit]
     next_cursor = None
     if len(rows) > input.limit:
@@ -1044,42 +1115,43 @@ async def handle_namespace_list(input: NamespaceListInput) -> NamespaceListOutpu
 
 
 async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
-    row = await get_client().query_one(
-        """
-        SELECT namespace, kind, owner_email, description, tags, active,
-               conversation_logging_enabled, conversation_logging_set_at,
-               capture_generation_io,
-               coverage_sweep,
-               consolidation_enabled,
-               daily_cost_cap_usd, daily_user_cost_cap_usd, budget_alert_inbox,
-               reminder_inbox,
-               conflict_threshold,
-               retention_days, warm_days,
-               toString(visibility) AS visibility,
-               requires_approval,
-               toString(join_policy) AS join_policy,
-               retrieval_defaults,
-               ifNull(rerank_endpoint, '') AS rerank_endpoint,
-               ifNull(classify_endpoint, '') AS classify_endpoint,
-               ifNull(default_conflict_policy, '') AS default_conflict_policy,
-               ifNull(captured_conflict_policy, 'manual_review') AS captured_conflict_policy,
-               ifNull(captured_conflict_confidence, 0.98) AS captured_conflict_confidence,
-               proposal_policy,
-               code_change_policy,
-               curator_mode,
-               review_policy,
-               user_corrections,
-               link_suggestions,
-               toString(classification) AS classification,
-               created_at, updated_at,
-               (SELECT any(retention_days) FROM loom.org_retention FINAL
-                WHERE org = {org:String}) AS org_retention_days
-        FROM loom.namespaces FINAL
-        WHERE org = {org:String} AND namespace = {ns:String}
-        LIMIT 1
-        """,
-        params={"org": input.org, "ns": input.namespace},
-    )
+    with pg_mirrors.reading(pg_mirrors.orgs([input.org])):
+        row = await get_client().query_one(
+            """
+            SELECT namespace, kind, owner_email, description, tags, active,
+                   conversation_logging_enabled, conversation_logging_set_at,
+                   capture_generation_io,
+                   coverage_sweep,
+                   consolidation_enabled,
+                   daily_cost_cap_usd, daily_user_cost_cap_usd, budget_alert_inbox,
+                   reminder_inbox,
+                   conflict_threshold,
+                   retention_days, warm_days,
+                   toString(visibility) AS visibility,
+                   requires_approval,
+                   toString(join_policy) AS join_policy,
+                   retrieval_defaults,
+                   ifNull(rerank_endpoint, '') AS rerank_endpoint,
+                   ifNull(classify_endpoint, '') AS classify_endpoint,
+                   ifNull(default_conflict_policy, '') AS default_conflict_policy,
+                   ifNull(captured_conflict_policy, 'manual_review') AS captured_conflict_policy,
+                   ifNull(captured_conflict_confidence, 0.98) AS captured_conflict_confidence,
+                   proposal_policy,
+                   code_change_policy,
+                   curator_mode,
+                   review_policy,
+                   user_corrections,
+                   link_suggestions,
+                   toString(classification) AS classification,
+                   created_at, updated_at,
+                   (SELECT any(retention_days) FROM loom.org_retention FINAL
+                    WHERE org = {org:String}) AS org_retention_days
+            FROM loom.namespaces FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+            LIMIT 1
+            """,
+            params={"org": input.org, "ns": input.namespace},
+        )
     if row is None:
         return NamespaceGetOutput(found=False, namespace=input.namespace)
     # Per-tag registry rows live on a sibling table (loom.namespace_types).
@@ -1264,6 +1336,7 @@ async def handle_namespace_delete(
     return await delete_namespace(input.org, input.namespace)
 
 
+@pg_registry.landing()
 async def delete_namespace(org: str, namespace: str) -> NamespaceDeleteOutput:
     """`namespace.delete`'s write, and `collection.delete`'s once its purge ran."""
     from server.auth.authz import identity_write
@@ -1293,7 +1366,13 @@ async def delete_namespace(org: str, namespace: str) -> NamespaceDeleteOutput:
                 deleted=closed, namespace=namespace, updated_at=now, sources_retired=retired
             )
         active = bool(existing.get("active", False))
-        if active:
+        if active and pg.enabled():
+            # The claim cap reads which accounts tie a person's spellings from this row.
+            await pg_registry.change(
+                org, namespace, lambda held: held and {**held, "active": False}, grants=True
+            )
+            namespace_kinds.forget(org, namespace)
+        elif active:
             row = dict(existing)
             row["active"] = False
             # Never behind the row it replaces: on a tie the row inserted last wins.
@@ -1312,8 +1391,9 @@ async def delete_namespace(org: str, namespace: str) -> NamespaceDeleteOutput:
             return NamespaceDeleteOutput(
                 deleted=False, namespace=namespace, updated_at=now, sources_retired=retired
             )
-    # The claim cap reads which accounts tie a person's spellings from this table.
-    await grant_cache.changed(org)
+    if not pg.enabled():
+        # The claim cap reads which accounts tie a person's spellings from this table.
+        await grant_cache.changed(org)
     await identity_index.account_gone(str(existing.get("contact_email") or ""), org)
     return NamespaceDeleteOutput(
         deleted=True, namespace=namespace, updated_at=now, sources_retired=retired
@@ -1489,32 +1569,33 @@ async def handle_namespace_browse(
         if input.kinds:
             where.append("ifNull(n.kind, 'memory') IN {kinds:Array(String)}")
             params["kinds"] = list(input.kinds)
-        rows = await get_client().query_all(
-            f"""
-            SELECT
-                n.namespace AS namespace,
-                n.description AS description,
-                n.kind AS kind,
-                n.owner_email AS owner_email,
-                n.requires_approval AS requires_approval,
-                toString(n.visibility) AS visibility,
-                toString(n.join_policy) AS join_policy,
-                n.created_at AS created_at,
-                ifNull(g.member_count, 0) AS member_count
-            FROM (SELECT * FROM loom.namespaces FINAL) AS n
-            LEFT JOIN (
-                SELECT org, namespace, count(DISTINCT subject) AS member_count
-                FROM loom.namespace_grants FINAL
-                WHERE revoked_at IS NULL
-                GROUP BY org, namespace
-            ) AS g
-            ON g.org = n.org AND g.namespace = n.namespace
-            WHERE {" AND ".join(where)}
-            ORDER BY member_count DESC, namespace
-            LIMIT {{lim:UInt32}}
-            """,
-            params=params,
-        )
+        with pg_mirrors.reading(pg_mirrors.orgs([input.org])):
+            rows = await get_client().query_all(
+                f"""
+                SELECT
+                    n.namespace AS namespace,
+                    n.description AS description,
+                    n.kind AS kind,
+                    n.owner_email AS owner_email,
+                    n.requires_approval AS requires_approval,
+                    toString(n.visibility) AS visibility,
+                    toString(n.join_policy) AS join_policy,
+                    n.created_at AS created_at,
+                    ifNull(g.member_count, 0) AS member_count
+                FROM (SELECT * FROM loom.namespaces FINAL) AS n
+                LEFT JOIN (
+                    SELECT org, namespace, count(DISTINCT subject) AS member_count
+                    FROM loom.namespace_grants FINAL
+                    WHERE revoked_at IS NULL
+                    GROUP BY org, namespace
+                ) AS g
+                ON g.org = n.org AND g.namespace = n.namespace
+                WHERE {" AND ".join(where)}
+                ORDER BY member_count DESC, namespace
+                LIMIT {{lim:UInt32}}
+                """,
+                params=params,
+            )
         guides = await namespace_guides.summaries(input.org, [str(r["namespace"]) for r in rows])
 
         out: list[_BrowseEntry] = []

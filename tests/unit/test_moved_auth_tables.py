@@ -172,6 +172,34 @@ MOVED: dict[str, dict[str, str]] = {
         "server/erasure/store/census.py:<module>": "classification",
         "server/erasure/store/org_scope.py:<module>": "classification",
     },
+    "namespace_calibration_result": {
+        # NAMESPACE_TABLE, which only the ClickHouse insert loads.
+        "server/memory/store/calibration.py:<module>": "ch_only",
+        "server/memory/store/calibration.py:fetch_namespace_calibration": (
+            "pg:server.memory.store.pg_calibration.namespace_row"
+        ),
+        "server/memory/store/calibration.py:fetch_namespace_model": (
+            "pg:server.memory.store.pg_calibration.namespace_model"
+        ),
+        "server/memory/store/calibration.py:write_namespace_calibration": (
+            "pg:server.memory.store.pg_calibration.upsert_namespace"
+        ),
+        "server/memory/app/calibration_boot.py:namespaces_step": "copy",
+        "server/erasure/store/census.py:<module>": "classification",
+    },
+    "embedder_calibration": {
+        # TABLE, which only the ClickHouse insert loads.
+        "server/memory/store/calibration.py:<module>": "ch_only",
+        "server/memory/store/calibration.py:fetch_global_calibration": (
+            "pg:server.memory.store.pg_calibration.embedder_row"
+        ),
+        "server/memory/store/calibration.py:write_global_calibration": (
+            "pg:server.memory.store.pg_calibration.upsert_embedder"
+        ),
+        "server/memory/app/calibration_boot.py:embedders_step": "copy",
+        "server/erasure/store/census.py:<module>": "classification",
+        "server/erasure/store/org_scope.py:<module>": "classification",
+    },
 }
 
 
