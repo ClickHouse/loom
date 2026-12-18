@@ -143,6 +143,25 @@ def tools_sha256(tools: Sequence[dict[str, Any]]) -> str:
     return hashlib.sha256(canonical_json(list(tools)).encode()).hexdigest()
 
 
+def definition_sha256(descriptors: Sequence[Mapping[str, Any]]) -> str:
+    """sha256 of a tool listing as its client fetched it: `{name, description,
+    input_schema}` per tool in listing order, as canonical JSON, from MCP descriptors
+    (`inputSchema`) or model tools (`input_schema`). A client's name prefix is not part
+    of it: hash the descriptors the server listed, not the prefixed model tools."""
+    return tools_sha256(
+        [
+            {
+                "name": str(d["name"]),
+                "description": str(d.get("description") or ""),
+                "input_schema": d.get("inputSchema")
+                or d.get("input_schema")
+                or {"type": "object", "properties": {}},
+            }
+            for d in descriptors
+        ]
+    )
+
+
 def forced_args(op: str, observation_date: str, *, credit: bool = False) -> dict[str, Any]:
     """The arguments the harness sends on every call of `op`, over the model's own (a
     memory.search at another time goes without `legs`: `HttpDispatcher.call`)."""
@@ -518,16 +537,30 @@ class McpError(Exception):
 
 
 class McpSession:
-    """One MCP connection to the plugin endpoint, opened as Claude Code opens it."""
+    """One MCP connection to the plugin endpoint, opened as Claude Code opens it.
+    `endpoint_query` and `headers` mount another client's profile in place of the
+    recorded plugin's endpoint query and `x-loom-*` headers."""
 
-    def __init__(self, client: httpx.AsyncClient, base_url: str, token: str, *, name: str) -> None:
+    def __init__(
+        self,
+        client: httpx.AsyncClient,
+        base_url: str,
+        token: str,
+        *,
+        name: str,
+        endpoint_query: str | None = None,
+        headers: Mapping[str, str] | None = None,
+    ) -> None:
         self.client = client
         recorded = claude_code()["mcp"]
-        self.url = f"{base_url.rstrip('/')}/mcp?{recorded['endpoint_query']}"
+        query = recorded["endpoint_query"] if endpoint_query is None else endpoint_query
+        self.url = f"{base_url.rstrip('/')}/mcp" + (f"?{query}" if query else "")
         # The plugin's own headers (its loading header and the tool-call headers).
-        self.plugin_headers = {
-            k: v for k, v in recorded["headers"].items() if k.lower().startswith("x-loom-")
-        }
+        self.plugin_headers = (
+            {k: v for k, v in recorded["headers"].items() if k.lower().startswith("x-loom-")}
+            if headers is None
+            else dict(headers)
+        )
         self.token = token
         self.name = name  # clientInfo.name: the server reads it as the caller's agent
         self.session_id = ""

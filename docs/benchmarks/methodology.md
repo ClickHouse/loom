@@ -653,6 +653,77 @@ internal too and do not go to [results](./results.md).
 | Primer or Loom-initiated cost grows with no fewer corrections | A Loom arm that does not reduce corrections injects more tokens or starts more Loom turns over tasks 5–8 than over tasks 1–4 (t lower bound above 0) | The session-start budget is cut for that arm's surface.                                                                                   |
 | Unresolved                                                    | No arm reduces corrections, and some arm's gain interval still reaches the minimal effect or has too few pairs                                       | No default change. Here the owner may add repeats through a relaunch with a raised --repeats; that is a second look at the same question. |
 
+## Read surface against per-system tools
+
+`bench/read_surface.py` asks whether an agent answers as well, and for less, through
+Loom's read tools as through the per-system tools it calls today. A cohort is one
+population of agents or answer apps, described in a cohort file: how its client mounts
+Loom (endpoint query, headers and tool-name prefix), the Loom listing its client fetched,
+the listing it mounts at cutover, its per-system tools with their kinds (read, write or
+lookup), and the recordings that serve them. The arms:
+
+| Arm  | Tools                                                                                                                                                                              |
+| ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `a0` | The per-system tools as deployed, served from recordings                                                                                                                           |
+| `a5` | `a0` with the client's techniques: tool search over at most 5 main tools, a parallel-call instruction and a programmatic reduce path, each recorded or named omitted with a reason |
+| `b`  | The cohort's recorded Loom listing plus the per-system write and lookup tools it keeps (its residual tools), with the same techniques as `a5`                                      |
+| `aa` | `b` again on 20% of the items, to measure the noise band                                                                                                                           |
+
+Every arm reads one system prompt; the tool-surface description is the only difference
+between the arms' prompts.
+
+**Items and strata.** Each item names its cohort and one stratum: `single_fact`,
+`cross_source`, `live_investigation`, `precedent`, `identifier` or `no_answer`. It carries
+a gold record (an answer, nuggets or `no_answer`, and its evidence, each with a source
+URI), a bootstrap cluster and the number of links the question walks. An item without a
+gold record, such as an identifier question, is not judged. An item id is a declared id
+of at most 64 characters, so each trial's `<run>:<item>:<arm>:<trial>` id stays one.
+
+**Hold-out.** Each stratum's items take a seeded order, and its first 30%, rounded up, are
+frozen as the hold-out.
+
+**Margins and the judged-set size.** A plan states its non-inferiority margin in points,
+7 or 5 for the tighter claim, and has no default. A judge's errors shrink a paired delta
+by its Youden J, so a weaker judge needs more judged questions:
+`ceil(12250 / (margin² · J²))`, 250 at 7 points and 490 at 5 with a perfect judge
+(`judged_set_size` in `bench/_gate.py`, computed exactly). No gate runs under a judge
+whose J is below 0.6 (`JUDGE_J_FLOOR`). With `--judge-j` the plan records the size the
+gate needs. Every judged gate gives one of the four verdicts of
+[the verdict](#the-verdict) (`Verdict` in `bench/_gate.py`).
+
+**The listing hash.** A listing's hash is sha256 over `{name, description,
+input_schema}` per tool, in listing order, as canonical JSON (sorted keys, no whitespace,
+UTF-8), over the names the server listed, before any client prefix
+(`definition_sha256` in `bench/agent_arms.py`). It reads the MCP form (`inputSchema`) and
+the model-tool form (`input_schema`) alike. Arm B's hash covers the recorded listing
+followed by the residual tools.
+
+**What the plan pins.** The model, its effort and the loop limits, the system prompt,
+the items (by a hash of their records, gold included), the strata, the hold-out and the
+A/A sample, the arms and trials, the margin, the judge (the `longmemeval` judge under
+`--judge-model`), the budget against the high estimate, and per cohort the recorded,
+cutover and per-system listings, the residual tools, arm B's tools and which of them are
+offered before a tool search, the surface text, the recordings file and the A5 record.
+The instruction is pinned by its hash and length, not its text.
+
+**Refusals.** `plan` writes no plan, and `check` lets no run start, while any of these
+holds. Every line prints together, and the exit code is 2.
+
+- No margin, or no budget.
+- A model the price table lacks, or a high estimate above the budget.
+- An item id that is not a declared id of at most 64 characters.
+- Arm B's recorded listing differs from the listing the cohort mounts at cutover. The line
+  names the cohort, both listings and the tools that moved.
+- An A5 record without its tool-search configuration, instruction or reduce path, unless
+  it names that technique omitted with a reason; more than 5 main tools, or a main tool
+  that is not a per-system tool; a reduce path whose tool type is not a dated
+  code-execution type.
+- A judge J below 0.6.
+- At `check` only: a plan flag given with another value than the plan's; any pinned entry
+  this checkout or these inputs compute differently; arm B's tools other than the recorded
+  listing plus the residual tools; and with `--base-url`, a cohort whose client fetches
+  another listing than the recorded one, or whose fetch fails.
+
 ## When two numbers compare
 
 All of these must match. If one differs, label the comparison non-comparable.
