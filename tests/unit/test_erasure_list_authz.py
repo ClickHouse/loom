@@ -259,8 +259,9 @@ _OPS = _auth("ops", ("personal",), (Role.ORG_ADMIN,))
 @pytest.fixture
 def classified(monkeypatch):
     """`vault` and `board` are restricted in `dev`, `code-vault` a restricted repository of
-    it and `code-private` a standard one no claim names; no grant names anyone, and the
-    repository registry holds no row. Returns the restricted set's read."""
+    it, `code-private` a standard one no claim names and `code-open` an org-readable one; no
+    grant names anyone, and the repository registry holds no row. Returns the restricted
+    set's read."""
     from unittest.mock import AsyncMock
 
     from server.auth import authz
@@ -273,6 +274,7 @@ def classified(monkeypatch):
     entries = [
         repo_config(org="dev", namespace="code-vault", repo="o/vault", classification="restricted"),
         repo_config(org="dev", namespace="code-private", repo="o/private", org_readable=False),
+        repo_config(org="dev", namespace="code-open", repo="o/open", org_readable=True),
     ]
     by_name = {(e.org, e.namespace): e for e in entries}
     monkeypatch.setattr(repos, "config_entry", lambda org, ns: by_name.get((org, ns)))
@@ -538,18 +540,27 @@ async def test_a_delegated_star_token_is_served_a_repository_only_through_its_cr
 ):
     """A `*` claim spares a delegated token no repository: erasure.status serves it a
     namespace-list saga naming `code-private` only while its creator holds a grant there,
-    as the gate admits it."""
+    and one naming `code-open` by its org-wide readability, as the gate admits them. The
+    restricted `code-vault` is refused, and a creator's grant map that cannot be read
+    refuses as the server's."""
     from unittest.mock import AsyncMock
 
     import server.auth.context as ctx
     from server.auth import delegation
+    from server.core import grant_cache
+    from server.core.errors import BackendUnavailableError
 
     monkeypatch.setattr(ctx, "current_auth", lambda: _delegated("*"))
     monkeypatch.setattr(delegation, "creator_account_active", AsyncMock(return_value=True))
     assert (await _decided(_status_row("mine")))[0]
+    assert (await _decided(_status_row("mine", "code-open")))[0]
     assert await _decided(_status_row("mine", "code-private")) == (False, False)
+    assert await _decided(_status_row("mine", "code-vault")) == (False, False)
     _creator_holds(monkeypatch, "code-private")
     assert (await _decided(_status_row("mine", "code-private")))[0]
+    unread = AsyncMock(side_effect=BackendUnavailableError("grants could not be read"))
+    monkeypatch.setattr(grant_cache, "grant_map", unread)
+    assert await _decided(_status_row("mine", "code-private")) == (False, True)
 
 
 @pytest.mark.asyncio
@@ -672,7 +683,8 @@ async def test_a_person_list_reads_the_admin_namespaces_once(monkeypatch) -> Non
 _COL_READ = "col-team"  # a collection every caller below may read
 _COL_OTHER = "col-board"  # one none of them may
 # A speaker saga's stored scope per namespace set; R is restricted and hidden from every
-# caller below. The last is a scope that does not parse.
+# caller below, and the repositories are the `classified` fixture's. The last is a scope
+# that does not parse.
 _SPEAKER_SCOPES = [
     ["A"],
     ["B"],
@@ -680,6 +692,8 @@ _SPEAKER_SCOPES = [
     ["A", "B"],
     ["A", _COL_READ],
     ["A", _COL_OTHER],
+    ["A", "code-private"],
+    ["A", "code-open"],
     None,
 ]
 _SPEAKER_CALLERS = {
@@ -700,6 +714,8 @@ _SPEAKER_CALLERS = {
         ["A", "B"],
     ),
     "viewer_of_a": (_auth("vic", ("A",), (Role.VIEWER,)), set(), ["A"]),
+    # Its creator administers A alone, and holds no grant on a repository.
+    "delegated_star": (_delegated("*"), {"A"}, ["A"]),
 }
 
 
@@ -712,8 +728,10 @@ def _speaker_value(namespaces: list[str] | None) -> str:
 
 
 def _speaker_world(monkeypatch, who: str) -> None:
+    from unittest.mock import AsyncMock
+
     import server.auth.context as ctx
-    from server.auth import authz, sharing
+    from server.auth import authz, delegation, sharing
 
     auth, admin_of, member = _SPEAKER_CALLERS[who]
 
@@ -735,6 +753,7 @@ def _speaker_world(monkeypatch, who: str) -> None:
     monkeypatch.setattr(ctx, "rollup_member_namespaces", _member)
     monkeypatch.setattr(sharing, "readable", _readable)
     monkeypatch.setattr(authz, "row_in_scope", _row_in_scope)
+    monkeypatch.setattr(delegation, "creator_account_active", AsyncMock(return_value=True))
 
 
 async def _served(namespaces: list[str] | None) -> bool:
@@ -746,20 +765,25 @@ async def _served(namespaces: list[str] | None) -> bool:
 
 # What erasure.status serves each caller, per scope of `_SPEAKER_SCOPES`: an org-wide admin
 # by its view alone (R hidden, the unreadable collection refused, a platform admin reads
-# every collection), an admin of a scope namespace when its view reaches all of them.
+# every collection), an admin of a scope namespace when its view reaches all of them. A
+# view leaves out a repository the gate does not admit the caller to; only a token's own
+# `*` claim reads `code-private` unasked.
 _SERVED = {
-    "org_admin": [True, True, False, True, True, False, True],
-    "platform_admin": [True, True, False, True, True, True, True],
-    "wildcard_admin": [True, True, False, True, True, False, False],
-    "admin_of_a": [True, False, False, True, True, False, False],
-    "admin_of_a_and_b": [True, True, False, True, True, False, False],
-    "viewer_of_a": [False, False, False, False, False, False, False],
+    "org_admin": [True, True, False, True, True, False, True, True, True],
+    "platform_admin": [True, True, False, True, True, True, True, True, True],
+    "wildcard_admin": [True, True, False, True, True, False, True, True, False],
+    "admin_of_a": [True, False, False, True, True, False, False, True, False],
+    "admin_of_a_and_b": [True, True, False, True, True, False, False, True, False],
+    "viewer_of_a": [False, False, False, False, False, False, False, False, False],
+    "delegated_star": [True, False, False, True, True, False, False, True, False],
 }
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("who", sorted(_SPEAKER_CALLERS))
-async def test_the_status_of_a_speaker_saga_is_served_by_saga_visible(monkeypatch, who) -> None:
+async def test_the_status_of_a_speaker_saga_is_served_by_saga_visible(
+    monkeypatch, classified, who
+) -> None:
     _speaker_world(monkeypatch, who)
     assert [await _served(ns) for ns in _SPEAKER_SCOPES] == _SERVED[who]
 
@@ -767,7 +791,9 @@ async def test_the_status_of_a_speaker_saga_is_served_by_saga_visible(monkeypatc
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 @pytest.mark.asyncio
 @pytest.mark.parametrize("who", sorted(_SPEAKER_CALLERS))
-async def test_a_speaker_saga_is_listed_exactly_when_its_status_is_served(monkeypatch, who) -> None:
+async def test_a_speaker_saga_is_listed_exactly_when_its_status_is_served(
+    monkeypatch, classified, who
+) -> None:
     """`_list_scope`'s SQL is `saga_visible`'s set form: a saga is listed to a caller
     exactly when erasure.status serves it to them."""
     from server.erasure.app import handlers as h
@@ -792,16 +818,17 @@ async def test_a_speaker_saga_is_listed_exactly_when_its_status_is_served(monkey
 
 @pytest.mark.asyncio
 async def test_a_speaker_saga_naming_a_hidden_namespace_or_unreadable_collection_is_not_listed(
-    monkeypatch,
+    monkeypatch, classified
 ) -> None:
-    """Without clickhouse-local: the list binds the caller's hidden namespaces and readable
-    collections to the speaker terms, for an org admin and a namespace admin alike."""
+    """Without clickhouse-local: the list binds the caller's hidden namespaces, the
+    repositories the gate does not admit it to among them, and its readable collections to
+    the speaker terms, for an org admin and a namespace admin alike."""
     from server.erasure.app import handlers as h
 
-    for who in ("org_admin", "admin_of_a"):
+    for who, hidden in (("org_admin", ["R"]), ("admin_of_a", ["R", "code-private", "code-vault"])):
         _speaker_world(monkeypatch, who)
         where, params = await h._list_scope("dev")
-        assert "{sp_hidden:Array(String)}" in where and params["sp_hidden"] == ["R"], who
+        assert "{sp_hidden:Array(String)}" in where and params["sp_hidden"] == hidden, who
         assert params["sp_col_readable"] == [_COL_READ] and params["sp_col_prefix"] == "col-"
     _speaker_world(monkeypatch, "platform_admin")
     where, params = await h._list_scope("dev")

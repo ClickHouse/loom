@@ -407,43 +407,42 @@ async def rollup_member_namespaces(org: str) -> list[str]:
 
 
 def _wildcard_claim(auth: AuthInfo, org: str) -> bool:
-    return "*" in auth.namespaces and auth.org in ("*", org)
+    """Whether `auth`'s claim is `*` in `org`, which the gate takes to cover every
+    repository the claim does not name. A delegated token's does not: the gate admits it to
+    a repository only through its creator's grant or the repository's org-wide readability
+    (`authz._check_delegated`)."""
+    return not auth.creator and "*" in auth.namespaces and auth.org in ("*", org)
 
 
 def _reads_repository_unasked(auth: AuthInfo, org: str, ns: str) -> bool:
     """Whether an org-wide read by `auth` shows the repository `ns` of `org` without the
     gate being asked: a platform admin's, whose repository reads the gate admits whatever
     its claim (`authz._standard_code_read`), and a `*` claim's of `org` where the claim
-    does not also name `ns`. A claim that names a namespace is capped at the subject's
-    live grant there (`authz.claim_cap`), and a delegated token reads a repository only
-    through its creator's grant (`authz._check_delegated`), so the gate decides those."""
+    does not also name `ns` (`_wildcard_claim`). A claim that names a namespace is capped
+    at the subject's live grant there (`authz.claim_cap`), so the gate decides it."""
     from server.auth.authz import names_namespace
     from server.operations.base import Role
 
     if auth.has_role(Role.PLATFORM_ADMIN):
         return True
-    return not auth.creator and _wildcard_claim(auth, org) and not names_namespace(auth, org, ns)
+    return _wildcard_claim(auth, org) and not names_namespace(auth, org, ns)
 
 
 async def repositories_hidden(auth: AuthInfo, org: str) -> list[str]:
     """The repositories of `org` an org-wide view that `auth` holds by an org admin's own
     reach leaves out, as the gate does (`authz.org_reach` covers no repository): every one
-    its claim, a grant or org-wide readability does not admit. Of a `*` claim's only one
-    it names whose grant is not live can be left out (`authz.claim_cap`, from the cached
-    grant map), so only those are looked up in the registry. `["*"]` when the repository
-    registry cannot be read."""
+    its claim, a grant or org-wide readability does not admit. Of a `*` claim's
+    (`_wildcard_claim`) only one it names whose grant is not live can be left out
+    (`authz.claim_cap`, from the cached grant map), so only those are looked up in the
+    registry. `["*"]` when the repository registry cannot be read."""
     from server.auth.authz import CachedGate, claim_cap
-    from server.operations.base import Role, rank_role
+    from server.operations.base import Role
 
     if auth.has_role(Role.PLATFORM_ADMIN):
         return []
     try:
         if _wildcard_claim(auth, org):
-            capped = [
-                ns
-                for ns in named_claims(auth, org)
-                if (cap := await claim_cap(auth, org, ns)) is not None and rank_role(cap) is None
-            ]
+            capped = [ns for ns in named_claims(auth, org) if await claim_cap(auth, org, ns) == 0]
             names = [
                 ns
                 for ns in capped

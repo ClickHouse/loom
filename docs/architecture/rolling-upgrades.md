@@ -8506,21 +8506,22 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      every repository the token's claim, a grant or org-wide readability does not admit
      (`context.repositories_hidden`): those rollups, an export of a user or of a namespace
      list, `erasure.speaker_preview` across namespaces and the sagas `erasure.list` shows
-     (`context.org_wide_read_hidden`), and the namespace-list sagas `erasure.status` serves,
-     decided by the names each holds (`context.org_wide_read_shows`), where N-1's export,
-     speaker preview, legal hold list and hold waits show an org admin every repository. A
-     repository there is a configured entry or a registry row whether or not code
-     self-service is on, where platform reach counts a registry row only with self-service
-     on: an org admin is narrowed, so it fails closed, and a registry Loom could not read
-     leaves every one of those reads refused or empty. `ops.incidents` answers
-     `not_permitted` on N where a repository is left out. A request reads the org's
-     repositories once (`directory.repositories_read_once`), then makes one gate check per
-     repository. An erasure of a user still reaches every namespace that holds the user's
-     rows, repositories included, and a speaker erasure admits a repository it names, on
-     both builds: deleting a user's rows is not reading them. The widening needs no opt-in
-     and no new token: every token that carries `org_admin` and qualifies gains it at the
-     upgrade, a token a trusted gateway or issuer signed with `org_admin` included, though
-     no `loom.org_admins` row names its subject. The other way, N refuses a token holding
+     (`context.org_wide_read_hidden`), the speaker sagas `erasure.status` serves
+     (`speaker_authz.org_wide_view`) and the namespace-list sagas it serves, decided by the
+     names each holds (`context.org_wide_read_shows`), where N-1's export, speaker preview,
+     legal hold list and hold waits show an org admin every repository. A repository there
+     is a configured entry or a registry row whether or not code self-service is on, where
+     platform reach counts a registry row only with self-service on: an org admin is
+     narrowed, so it fails closed, and a registry Loom could not read leaves every one of
+     those reads refused or empty. `ops.incidents` answers `not_permitted` on N where a
+     repository is left out. A request reads the org's repositories once
+     (`directory.repositories_read_once`), then makes one gate check per repository. An
+     erasure of a user still reaches every namespace that holds the user's rows,
+     repositories included, and a speaker erasure admits a repository it names, on both
+     builds: deleting a user's rows is not reading them. The widening needs no opt-in and no
+     new token: every token that carries `org_admin` and qualifies gains it at the upgrade,
+     a token a trusted gateway or issuer signed with `org_admin` included, though no
+     `loom.org_admins` row names its subject. The other way, N refuses a token holding
      `org_admin` that its principal does not use itself (a scoped, delegated or
      impersonated token, or a third-party client's session) what N-1 admits it:
      `org.sso.set`, `org.sso.delete`, `org.issuers.set`, `org.issuers.delete`,
@@ -8544,12 +8545,13 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      direct grant cannot be read, and with a 503 while the repository registry or a
      repository's cached grant map cannot be read; N-1 admits each. On N a `*` claim covers
      every repository except one it names where its subject's grant row is not live
-     (`authz.claim_cap`). A delegated token's `*` claim covers none: on N `erasure.status`
-     serves it a namespace-list saga naming a repository only where its creator holds a live
-     grant there, and `erasure.list` shows it the sagas of the namespaces its creator holds
-     a live grant on, where N-1 serves the first and lists it every namespace's sagas but
-     the hidden ones. A platform admin and the namespace's admins erase it on both builds.
-     N's `erasure.list` and `erasure.status` leave out a namespace-list saga that names a
+     (`authz.claim_cap`). A platform admin and the namespace's admins erase it on both
+     builds. A delegated token's `*` claim covers no repository: on N `erasure.status`
+     serves it a namespace-list or speaker saga naming a repository only where its creator
+     holds a live grant there or the repository is readable org-wide, and `erasure.list`
+     shows it the sagas of the namespaces its creator holds a live grant on, where N-1
+     serves the first and lists it every namespace's sagas but the hidden ones. N's
+     `erasure.list` and `erasure.status` leave out a namespace-list saga that names a
      namespace an org-wide read hides from the caller, which N-1 lists to an org admin and
      serves by id to any flat token of the org; a platform admin that the restricted gate
      does not admit to a restricted namespace other than a repository no longer sees its own

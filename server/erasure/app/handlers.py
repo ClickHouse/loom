@@ -1012,10 +1012,15 @@ async def _list_scope(org: str) -> tuple[str, dict[str, Any]] | None:
     params = {"nslist": ns_list, "me": me}
     speaker = ""
     if hidden != ["*"]:
-        speaker = (
-            f" OR (scope_type = 'speaker' AND hasAny({_SCOPE_NS}, {{admin_ns:Array(String)}}))"
-        )
-        params["admin_ns"] = await _admin_namespaces(org)
+        params["admin_ns"] = admin_ns = await _admin_namespaces(org)
+        # A speaker saga is listed as `saga_visible` serves it: through the caller's view,
+        # which also leaves out the repositories the gate does not admit it to.
+        repositories = await auth_context.repositories_hidden(auth, org) if admin_ns else []
+        if repositories != ["*"]:
+            hidden = sorted({*hidden, *repositories})
+            speaker = (
+                f" OR (scope_type = 'speaker' AND hasAny({_SCOPE_NS}, {{admin_ns:Array(String)}}))"
+            )
     where = (
         " AND ((scope_type = 'namespace' AND scope_value IN {nslist:Array(String)})"
         " OR (scope_type = 'session' AND requester = {me:String}"
@@ -1045,8 +1050,9 @@ def _person_where(org: str, email: str, org_admin: bool, params: dict[str, Any])
 
 def _flat_wildcard(auth: AuthInfo) -> bool:
     """A flat token whose namespaces are `*`: it reaches every namespace with its roles. A
-    delegated one does not: the gate admits it only where its creator holds a live grant
-    (`authz._check_delegated`), the namespaces `rollup_member_namespaces` reads for it."""
+    delegated one does not: the gate admits it only where its creator holds a live grant,
+    or to a repository readable org-wide (`authz._check_delegated`), and
+    `rollup_member_namespaces` reads the namespaces of those grants for it."""
     return not auth.creator and not auth.has_ns_roles() and "*" in (auth.namespaces or ())
 
 
