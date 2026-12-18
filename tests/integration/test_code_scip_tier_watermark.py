@@ -2174,6 +2174,8 @@ async def test_a_late_batch_leaves_the_files_a_later_build_wrote(
         result = scip_apply.CodeScipApplyResult()
         with own_scip_batches(monkeypatch, org), monkeypatch.context() as patch:
             patch.setattr(CodeRepo, "upsert_scip_batch", unrecorded)
+            patch.setattr(store_base, "_now", lambda: _ago(90))
+            patch.setattr(scip_apply, "naive_utc_now_seconds", lambda: _ago(90))
             await scip_apply._run(result)
         assert result.batches_failed == 1
         assert await repo.get_state(org, ns, "scip_commit_ts") == c["a"]  # the move landed

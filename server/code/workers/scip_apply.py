@@ -621,7 +621,8 @@ async def _give_key_up(repo: CodeRepo, batch: PendingScipBatch, tier: str) -> No
     gone, as every record is 30 days on, reads expired (`named_batch`). Under the Postgres
     authority it is emptied once the watermark moved, before the job ends, while the
     job's lease bounds the write: a run stopped between the two applies the batch again,
-    as a late batch, whose move marks the rows a pass wrote since that its commit lacks.
+    late where a mirror here holds its commit (`_apply_held`), and its move marks the rows
+    a pass wrote since that its commit lacks.
     A write that fails is logged, and the key keeps the ID, which the tier's next batch
     replaces."""
     org, ns = str(batch["org"]), str(batch["namespace"])
