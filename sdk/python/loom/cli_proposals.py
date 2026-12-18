@@ -108,8 +108,9 @@ rejected. It reads nothing, since no operation lists a rejected proposal. A serv
 release behind cannot reopen: the command says so, changes nothing and exits 1.
 
 Off a terminal, or with `--sha256` or `--from`, nothing is sent without `--apply`: the
-command prints each key it would decide and the hash it would send, or with `--json` the
-operation's arguments.
+command prints each key it would decide and the hash it would send, then who decides a
+proposal, which the server checks only when the decision is sent; with `--json` it prints
+the operation's arguments.
 
 A decision prints one line per key: the status of a key it decided, `proposed` for one it
 reopened, and for a key left as it is its code and the server's reason. The line of an
@@ -118,8 +119,10 @@ were not found in the cited revision, or that they were not checked and why. `--
 prints the operation's answer. The server refuses a decision from a caller who is not an
 administrator of the namespace, except in a namespace that is the caller's own
 (namespace.get `own`), where a writer keeps, drops or reopens the session memories it
-wrote; an acceptance by an administrator needs a signed-in person, other than the proposer
-where the namespace requires independent review.
+wrote; an acceptance by an administrator needs a person, other than the proposer where the
+namespace requires independent review. On a single-user server its one user decides every
+proposal. The operation admits a writer at its gate, so the server's refusal of a viewer
+names writer: the command follows that refusal with who decides.
 
 After its output, `list`, `show`, a decision and `review-policy` print on standard error
 the fields the server did not apply and the parts of an answer that could not be read.
@@ -169,13 +172,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from loom import cli_docs
+from loom import cli_docs, cli_output
 from loom.cli_apply import APPLY_HINT, add_apply_flags
 from loom.cli_curator import _count, _line, _plural, _session, _session_options, _titled
 from loom.cli_fields import FieldError, with_flags
 from loom.cli_output import _entries, print_notes, printed_command, session_words
 from loom.cli_skill import _text
-from loom.errors import ValidationError
+from loom.errors import AuthInsufficient, ValidationError
 
 LIST_OP = "memory.proposals"
 GET_OP = "memory.get_by_id"
@@ -196,6 +199,19 @@ REVIEW_COVERS = (
 # operation reads a rejected proposal, so a reopen sends the hash its rejection sent.
 _READ_HASH = "the content_sha256 of the text you read"
 _REJECTED_HASH = "the content_sha256 the proposal held when it was rejected"
+# Who decides a proposal (`proposals.decider_for`, `reviewers.reviewer_subjects`). The
+# operation's gate admits a writer, so its refusal of a viewer names writer; the server
+# checks the rest only when a decision is sent, so a dry run checks none of it.
+_DECIDERS = (
+    "an administrator of the namespace decides a proposal, and accepting needs one who is a "
+    "person, other than its proposer where the namespace requires independent review; in a "
+    "namespace that is yours alone, a writer keeps, drops and reopens the session memories it "
+    "wrote; on a single-user server its one user decides every proposal"
+)
+# The gate's refusal names the operation's least role, which reads as enough to decide. The
+# handler's own refusals already say who decides, and a refusal of the namespace's reach is
+# about the namespace, so only this one is followed by `_DECIDERS`.
+_ROLE_GATE_REFUSAL = "WRITER required"
 
 
 def add_parser(sub: Any) -> None:
@@ -861,7 +877,13 @@ def _named(args: argparse.Namespace) -> list[tuple[str, str]]:
         if not args.key or not args.sha256:
             read = f"{_READ_HASH} (`loom proposals show` prints it)"
             held = _REJECTED_HASH if args.action == "reopen" else read
-            raise ValueError(f"name a KEY with --sha256, {held}, or a batch with --from")
+            # `_decide` asks about a key alone only at a terminal.
+            asks = (
+                "; at a terminal, `accept KEY` alone shows the proposal and asks"
+                if args.action == "accept" and args.key
+                else ""
+            )
+            raise ValueError(f"name a KEY with --sha256, {held}, or a batch with --from{asks}")
         return [(args.key, args.sha256)]
     if args.key or args.sha256:
         raise ValueError("--from takes its keys and hashes from the file: name no KEY or --sha256")
@@ -972,10 +994,15 @@ def _decide(args: argparse.Namespace, base_url: str | None) -> int:
             print(APPLY_HINT, file=sys.stderr)
         else:
             would = [f"would {args.action} {_line(key)}  {_line(sha256)}" for key, sha256 in named]
-            print("\n".join([*would, APPLY_HINT]))
+            print("\n".join([*would, f"not checked with the server: {_DECIDERS}", APPLY_HINT]))
         return 0
     try:
         answer = asyncio.run(_send(args, base_url, body))
+    except AuthInsufficient as e:
+        cli_output.report("proposals", e)
+        if _ROLE_GATE_REFUSAL in str(e):
+            print(f"loom proposals {args.action}: {_DECIDERS}", file=sys.stderr)
+        return 1
     except ValidationError as e:
         if args.action != "reopen" or not _refuses_the_decision(e):
             raise

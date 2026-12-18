@@ -61,10 +61,14 @@ _EXPECTED_MUTATIONS = Counter(
         # conflicts.allowlist_remove's tombstone, under the ClickHouse authority alone: under
         # the Postgres authority the remove deletes the Postgres row and sends no mutation.
         ("server/memory/store/conflicts.py", "conflict_allowlist", "UPDATE"): 1,
-        # conversation.compact's tombstone_messages.
+        # ClickHouse-only: conversation.compact's tombstone_messages. Under the Postgres
+        # authority a tombstone is a head, and a save or an unsave of an embedding row a
+        # version row (mark_message_saved and unsave_message name their table through a
+        # variable, which this inventory does not match).
         ("server/knowledge/store/conversations.py", "conversations", "UPDATE"): 1,
-        # conversation.undo_import tombstones one page of an import batch per call (<=10 threads,
-        # keys in one bound parameter) and waits, so the next page's read does not return it again.
+        # ClickHouse-only: conversation.undo_import tombstones one page of an import batch per
+        # call (<=10 threads, keys in one bound parameter) and waits, so the next page's read
+        # does not return it again.
         ("server/knowledge/store/conversation_batches.py", "conversations", "UPDATE"): 1,
         # The first boot under the Postgres authority empties the uploads table once
         # its unexpired rows are in Postgres, not waited for: no path of that authority
