@@ -53,7 +53,6 @@ from typing import Any
 from urllib.parse import urljoin
 
 from server.cli._client import (
-    NOT_APPLIED_LINE,
     THEN_RETRY,
     UNDECLARED_HINT,
     add_client_options,
@@ -67,6 +66,7 @@ from server.cli._client import (
     post_op,
     print_notes,
     printed_command,
+    refuse_unapplied,
     refused_for_agent,
     sdk_words,
     server_shown,
@@ -1221,15 +1221,6 @@ _TELL_MEMBERS = (
     "--members-notified."
 )
 _NO_NOTICE = "Loom could not build the notice. Check again."
-# The fields an add or update sends that an older server may not apply.
-_CHECKED = (
-    "members_notified",
-    "backfill_days",
-    "read_again",
-    "recording_links",
-    "retention",
-    "rules",
-)
 # The line an add prints after the not-applied line for a field it has a remedy for.
 _REMEDY: Mapping[str, str] = {
     "recording_links": _LINKS_NOT_ADDED,
@@ -1305,11 +1296,11 @@ def _slack_dry_run(args: argparse.Namespace, body: dict[str, Any]) -> int:
 
 
 class _AppliedCheck:
-    """An answer's `show`: the answer as JSON, then on stderr, for the fields of `_CHECKED`
-    the request sent and the answer's `ignored_args` names (an older server answers without
-    applying them), one not-applied line for them all. `stored`: the request was an add
-    that made the source, which now stands without them, so the line says so, never asks
-    for the add again, and each field's `_REMEDY` and line of `after` follow it."""
+    """An answer's `show`: the answer as JSON, then on stderr one not-applied line for the
+    fields the request sent and the answer's `ignored_args` names (an older server answers
+    without applying them). `stored`: the request was an add that made the source, which
+    now stands without them, so the line says so, never asks for the add again, and each
+    field's `_REMEDY` and line of `after` follow it."""
 
     def __init__(
         self, body: dict[str, Any], after: Mapping[str, str] | None = None, *, stored: bool = False
@@ -1321,13 +1312,9 @@ class _AppliedCheck:
 
     def __call__(self, out: dict[str, Any]) -> None:
         print(json.dumps(out, indent=2, sort_keys=True))
-        self.missed = unapplied(out, [f for f in _CHECKED if f in self.body])
-        if not self.missed:
-            return
+        self.missed = unapplied(out, self.body)
         then = stored_without(self.missed, "the source") if self.stored else THEN_RETRY
-        sys.stdout.flush()  # the answer, whole, before the line
-        print(NOT_APPLIED_LINE.format(fields=", ".join(self.missed), then=then), file=sys.stderr)
-        if not self.stored:
+        if refuse_unapplied(out, self.missed, then=then) is None or not self.stored:
             return
         for field in self.missed:
             for line in (_REMEDY.get(field), self.after.get(field)):

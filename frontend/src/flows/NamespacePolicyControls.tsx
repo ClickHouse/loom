@@ -16,7 +16,8 @@ interface Props {
   locked: boolean;
   /** Why the dialog is locked for the caller; null for a caller who may change it. */
   lockedReason: string | null;
-  save: (patch: Partial<NamespaceRegisterFields>) => Promise<void>;
+  /** Saves the patch: the fields the server answered without, whose drafts stay typed. */
+  save: (patch: Partial<NamespaceRegisterFields>) => Promise<string[]>;
   /** Saves the review rule and reads the row again: the refusal's words, or null once saved. */
   saveReviewPolicy: (value: ReviewPolicy) => Promise<string | null>;
 }
@@ -179,14 +180,15 @@ export const NamespacePolicyControls = forwardRef<PolicyControlsHandle, Props>(f
 
   // Blur (and Enter, which blurs) commits a whole number in the count's range that differs
   // from the stored one; anything else reverts without a request. The server replaces the
-  // policy whole, so the other three fields go with it.
+  // policy whole, so the other three fields go with it. A count the server answered without
+  // stays typed.
   const commit = async (count: Count) => {
     const text = drafts[count];
     if (text === null) return;
     const value = Number(text);
     const inRange = Number.isInteger(value) && value >= LOWEST[count] && value <= HIGHEST;
     if (text.trim() !== "" && inRange && value !== policy[count]) {
-      await save({ proposal_policy: { ...policy, [count]: value } });
+      if ((await save({ proposal_policy: { ...policy, [count]: value } })).length) return;
     }
     setDrafts((current) => ({ ...current, [count]: null }));
   };

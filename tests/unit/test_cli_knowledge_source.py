@@ -1589,7 +1589,7 @@ def test_an_add_that_missed_two_fields_prints_one_line_and_each_remedy(
     argv = [*ADD_ZOOM, "--credential-file", _zoom_key(tmp_path), "--recording-links"]
     assert _run([*argv, "--retention-days", "30"]) == 1
     lines = capsys.readouterr().err.splitlines()
-    # In the order the command checks them, each remedy after the one line.
+    # In the order the request sent them, each remedy after the one line.
     assert lines[:3] == [
         "not applied by this server: recording_links, retention; the server stored the source "
         "without them",
@@ -1598,6 +1598,34 @@ def test_an_add_that_missed_two_fields_prints_one_line_and_each_remedy(
     ]
     assert shlex.split(lines[3])[:3] == ["loom", "sources", "retention"]
     assert len(lines) == 4
+
+
+def test_any_field_an_older_server_did_not_apply_ends_with_1(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a field the command sent outside a fixed list (the mining switch, the
+    file kinds) reads as applied, or one it did not send is reported."""
+    answer = {"name": "decks", "kind": "gdrive", "ignored_args": ["mine_decisions", "include"]}
+    _answers(monkeypatch, 200, answer)
+    update = ["update", "--namespace", "docs", "--org", "acme", "--name", "decks"]
+    assert _run([*update, "--no-mining", "--include", "pdf"]) == 1
+    printed = capsys.readouterr()
+    assert json.loads(printed.out) == answer
+    assert printed.err.splitlines() == [
+        "not applied by this server: include, mine_decisions; try again after the upgrade"
+    ]
+    # An add made the source: the line says it stands without the switch, with no retry.
+    key = tmp_path / "key.json"
+    key.write_text("k", encoding="utf-8")
+    add = ["add", "--namespace", "docs", "--org", "acme", "--name", "decks", "--kind", "gdrive"]
+    add += ["--link", LINK, "--credential-file", str(key)]
+    assert _run([*add, "--no-mining"]) == 1
+    assert capsys.readouterr().err.splitlines() == [
+        "not applied by this server: mine_decisions; the server stored the source without it"
+    ]
+    # Neither command sent a named field here.
+    assert _run(add) == 0 and _run([*update, "--link", LINK]) == 0
+    assert capsys.readouterr().err == ""
 
 
 def test_update_takes_no_recording_links_flag(

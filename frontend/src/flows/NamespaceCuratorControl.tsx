@@ -14,7 +14,7 @@ interface Props {
   org: string;
   namespace: NamespaceInfo;
   locked: boolean;
-  save: (patch: Partial<NamespaceRegisterFields>) => Promise<void>;
+  save: (patch: Partial<NamespaceRegisterFields>) => Promise<unknown>;
 }
 
 // The modes this dashboard sets, with the words the control shows for each.

@@ -32,7 +32,7 @@ import {
 import { retireEffects } from "../lib/deletedDocuments";
 import { ApiError, writeWarning } from "../lib/errors";
 import { humanizeError } from "../lib/errorWords";
-import { notApplied, NotAppliedError } from "../lib/notApplied";
+import { notApplied, notAppliedLine } from "../lib/notApplied";
 import { canCallOwnConnections } from "../lib/ownConnections";
 import { useStore } from "../lib/state";
 import { useAbortableEffect, useMounted } from "../lib/hooks";
@@ -255,8 +255,15 @@ type AddSourceProps = DialogProps & {
   /** What the copy calls the place the source is added to. */
   noun: PlaceNoun;
   /** `to`: with a `destination`, where the source was added. `shared`: the stored source's
-   *  answer says everyone who can see that place reads the copies. */
-  onAdded: (name: string, to: { namespace: string; title: string } | undefined, shared: boolean) => void;
+   *  answer says everyone who can see that place reads the copies. `complete`: false when
+   *  the server stored the source without a field the form sent, which the dialog says,
+   *  so the caller shows no success. */
+  onAdded: (
+    name: string,
+    to: { namespace: string; title: string } | undefined,
+    shared: boolean,
+    complete: boolean,
+  ) => void;
   /** A source was assigned to a worker subject. `answered`: the server answered the save;
    *  false when its answer was lost, so the source may or may not be stored. */
   onAssigned?: (name: string, to: { namespace: string; title: string } | undefined, answered: boolean) => void;
@@ -359,8 +366,9 @@ function SourceRegistration({
   const [busy, setBusy] = useState<"check" | "add" | null>(null);
   const [error, setError] = useState<string | null>(null);
   // An add an older server stored without some of the fields it was sent: the source
-  // exists, so the dialog says what it lacks and offers Close, never Add again.
-  const [addedWithout, setAddedWithout] = useState<NotAppliedError | null>(null);
+  // exists, so the dialog says what it lacks and offers Close, never Add again. `governance`:
+  // the line shows as a failure.
+  const [addedWithout, setAddedWithout] = useState<{ line: string; governance: boolean } | null>(null);
   const set: SetField = (key, value) => {
     // The credential and last error belong to the kind and account mode they were entered for.
     const switched = (key === "kind" && value !== form.kind) || key === "credentialMode";
@@ -518,24 +526,20 @@ function SourceRegistration({
         });
       else {
         const shared = out.access_rule?.reader_policy === "collection_wide";
-        onAdded(out.name, destination ? { namespace, title: destination.title } : undefined, shared);
         // A server a release behind adds the source without the fields it does not read.
         const missed = notApplied(out, sourceAddSent(form));
+        const to = destination ? { namespace, title: destination.title } : undefined;
+        onAdded(out.name, to, shared, missed.length === 0);
         // It also drops `retention.follow_store` without naming it (the key is nested): the
         // reloaded source says whether it follows Zoom's deletions.
         if (!missed.includes("retention") && formFollowStore(form)) void followStoreRead(out.name);
         if (missed.length) {
           // A source kept without its retention or its links switch holds what the person
           // asked to delete or keep private: a failure, not a warning.
-          const governance = missed.includes("retention") || missed.includes("recording_links");
-          setAddedWithout(
-            new NotAppliedError("knowledge.source.add", missed, {
-              governance,
-              stored: "Added",
-              labels: SOURCE_FIELD_LABELS,
-              then: SOURCE_FIELD_THEN,
-            }),
-          );
+          setAddedWithout({
+            line: notAppliedLine(missed, { stored: "Added", labels: SOURCE_FIELD_LABELS, then: SOURCE_FIELD_THEN }),
+            governance: missed.includes("retention") || missed.includes("recording_links"),
+          });
           return;
         }
         onOpenChange(false);
@@ -569,9 +573,9 @@ function SourceRegistration({
         footer={<CancelButton label="Close" />}
       >
         {addedWithout.governance ? (
-          <ErrorNote>{addedWithout.message}</ErrorNote>
+          <ErrorNote>{addedWithout.line}</ErrorNote>
         ) : (
-          <Alert role="status" state="warning" text={addedWithout.message} />
+          <Alert role="status" state="warning" text={addedWithout.line} />
         )}
       </DialogFrame>
     );

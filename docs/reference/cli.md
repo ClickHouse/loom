@@ -132,8 +132,9 @@ Commands fall into three kinds:
     `knowledge source update` sent and the server served the call without is no such note:
     after the answer the command prints
     `not applied by this server: <field>, ...; try again after the upgrade` (after an add,
-    which made the source, `...; the server stored the source without it`, then how to set
-    the field after the upgrade) and exits 1. `ingest-transcript`, `import-native-memory`,
+    which made the source, `...; the server stored the source without it`, then, for
+    recording links, retention and exclusion rules, how to set them after the upgrade) and
+    exits 1. `ingest-transcript`, `import-native-memory`,
     `export-okf`, `import-okf` and `reextract`, and `import-recall` and `import-brain` with
     `--base-url`, send many calls and print counts, so each prints, on standard error
     after its own output, one line for each distinct note its answers carried and the

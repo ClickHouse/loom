@@ -47,6 +47,7 @@ from typing import Any
 import httpx
 
 from loom._address import server_shown
+from loom._not_applied import not_applied
 from loom.cli_declaration import WITHHELD_HINT, refusal_hint
 from loom.cli_docs import _escaped, refused_lines
 from loom.credentials import config_value, held_elsewhere, signed_in_server
@@ -222,10 +223,17 @@ def stored_without(fields: Sequence[str], what: str = "the call") -> str:
     return f"the server stored {what} without {'them' if len(fields) > 1 else 'it'}"
 
 
+def not_applied_line(fields: Sequence[str], then: str = THEN_RETRY) -> str:
+    """`NOT_APPLIED_LINE` for `fields`, or for 'a field' when none is named."""
+    return NOT_APPLIED_LINE.format(fields=", ".join(fields) or "a field", then=then)
+
+
 def unapplied(answer: object, sent: Iterable[str]) -> list[str]:
-    """The fields of `sent` that the answer's `ignored_args` names, in the order sent."""
-    named = {name for name in _entries(answer, "ignored_args") if isinstance(name, str)}
-    return [field for field in sent if field in named]
+    """`not_applied` for an answer of any shape: none unless it is an object whose
+    `ignored_args` is a list."""
+    if isinstance(answer, Mapping) and isinstance(answer.get("ignored_args"), list):
+        return not_applied(answer, sent)
+    return []
 
 
 def refuse_unapplied(answer: object, sent: Iterable[str], *, then: str = THEN_RETRY) -> int | None:
@@ -237,7 +245,7 @@ def refuse_unapplied(answer: object, sent: Iterable[str], *, then: str = THEN_RE
         return None
     # A script reads standard output alone, and reads it whole before this line.
     sys.stdout.flush()
-    print(NOT_APPLIED_LINE.format(fields=", ".join(missed), then=then), file=sys.stderr)
+    print(not_applied_line(missed, then), file=sys.stderr)
     return 1
 
 
@@ -248,9 +256,11 @@ def report(cmd: str, e: Exception) -> None:
     call sent that the server did not apply is the one line of `NOT_APPLIED_LINE`; a write
     left unguarded (`OlderReplicaError`) keeps its own words, since it means another thing."""
     if isinstance(e, NotAppliedError) and not isinstance(e, OlderReplicaError):
-        fields = ", ".join(_escaped(f) for f in e.fields) or "a field"
         then = stored_without(e.fields) if e.stored else THEN_RETRY
-        print(f"loom {cmd}: {NOT_APPLIED_LINE.format(fields=fields, then=then)}", file=sys.stderr)
+        print(
+            f"loom {cmd}: {not_applied_line([_escaped(f) for f in e.fields], then)}",
+            file=sys.stderr,
+        )
         return
     print(f"loom {cmd}: {_escaped(e)}", file=sys.stderr)
     if isinstance(e, SessionProtectionUnavailable):

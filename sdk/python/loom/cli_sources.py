@@ -695,11 +695,10 @@ def _not_applied(e: NotAppliedError) -> int:
     """A field of the change that the server answered without: the line both CLIs print
     for it, and exit 1. The same change sent after the upgrade applies the field and leaves
     what the server applied as it is, so the line asks for that, whatever the error counts
-    as stored."""
-    line = cli_output.NOT_APPLIED_LINE.format(
-        fields=", ".join(e.fields) or "a field", then=cli_output.THEN_RETRY
-    )
-    print(f"loom sources: {line}", file=sys.stderr)
+    as stored. It names the setting, not the `confirm` that only guards it, as the
+    dashboard does."""
+    fields = [f for f in e.fields if f != "confirm"] or e.fields
+    print(f"loom sources: {cli_output.not_applied_line(fields)}", file=sys.stderr)
     return EXIT_REFUSED
 
 

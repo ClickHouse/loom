@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { CodeRepoSummary } from "../api";
 import type { LegalHoldList } from "../api/legalHolds";
 import { ConfirmViewport } from "../components/ConfirmDialog";
 import { toast, toastError } from "../components/Toast";
@@ -55,6 +56,12 @@ const holds = vi.hoisted(() => ({
 vi.mock("../api/legalHolds", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/legalHolds")>()),
   ...holds,
+}));
+// No repository is offered to describe unless a case lists one.
+const repos = vi.hoisted(() => ({ sharedCodeRepos: vi.fn(async (): Promise<CodeRepoSummary[]> => []) }));
+vi.mock("../lib/sharedReads", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../lib/sharedReads")>()),
+  ...repos,
 }));
 vi.mock("../components/Toast", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../components/Toast")>()),
@@ -170,6 +177,7 @@ describe("SourcesList", () => {
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
+    repos.sharedCodeRepos.mockReset();
     useStore.setState({ whoami: null, sessionExpired: false });
     history.replaceState(null, "", "/");
   });
@@ -2533,8 +2541,11 @@ describe("SourcesList", () => {
   });
 
   /** The Library's list of Team library, with Research to pick, for an admin who adds with a
-   *  shared credential. `answers`: whether sync is on, and who the add says reads the copies. */
-  function library(answers = { enabled: true, policy: "collection_wide" }) {
+   *  shared credential. `answers`: whether sync is on, who the add says reads the copies, and
+   *  the fields an older server stores the source without. */
+  function library(
+    answers: { enabled: boolean; policy: string; ignored?: string[] } = { enabled: true, policy: "collection_wide" },
+  ) {
     // A service account has no connected account of its own: the form opens on a shared credential.
     useStore.setState({
       whoami: { authenticated: true, subject: "sa:loader", org: "acme", roles: ["admin"], is_service_account: true },
@@ -2549,6 +2560,7 @@ describe("SourcesList", () => {
         probe: { documents: 3, more: false, sample: [] },
         dry_run,
         access_rule: { reader_policy: answers.policy, stores_copy: true, later_matches: true },
+        ...(dry_run || !answers.ignored ? {} : { ignored_args: answers.ignored }),
       }),
     );
     grants.listGrants.mockResolvedValue({ rows: [], next_cursor: null });
@@ -2569,13 +2581,18 @@ describe("SourcesList", () => {
         destinations={destinations}
       />,
     );
-    const addTo = async (label: string) => {
+    /** Adds design-docs to `label`, describing `repo` when given, and waits for the dialog
+     *  to close or to say what the source was added without. */
+    const addTo = async (label: string, repo?: string) => {
+      const item = (text: string) =>
+        [...document.querySelectorAll<HTMLElement>("[cui-select-item]")].find((i) => i.textContent === text);
+      const pick = async (text: string) => {
+        await waitFor(() => expect(item(text)).toBeTruthy());
+        await userEvent.click(item(text) as HTMLElement);
+      };
       await userEvent.click(await screen.findByRole("button", { name: "Add a source" }));
       await userEvent.click(await screen.findByRole("button", { name: /Destination/ }));
-      const item = () =>
-        [...document.querySelectorAll<HTMLElement>("[cui-select-item]")].find((i) => i.textContent === label);
-      await waitFor(() => expect(item()).toBeTruthy());
-      await userEvent.click(item() as HTMLElement);
+      await pick(label);
       // One input event a field: each typed key would draw the dialog again.
       await userEvent.click(screen.getByLabelText(/^Name/));
       await userEvent.paste("design-docs");
@@ -2583,11 +2600,17 @@ describe("SourcesList", () => {
       await userEvent.paste("1AbCdEfGhIjKlMnOp");
       await userEvent.click(screen.getByLabelText(/^Service account key/));
       await userEvent.paste('{"type": "service_account"}');
+      if (repo) {
+        await userEvent.click(await screen.findByLabelText("Repository its documents describe"));
+        await pick(repo);
+      }
       await waitFor(() => expect(screen.getByRole("button", { name: "Check" })).toBeEnabled());
       await userEvent.click(screen.getByRole("button", { name: "Check" }));
       await screen.findByText(/lists 3 documents/);
       await userEvent.click(screen.getByRole("button", { name: "Add source" }));
-      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+      await waitFor(() =>
+        expect(screen.queryByRole("dialog") === null || screen.queryByText(/^Added without/) !== null).toBe(true),
+      );
     };
     const listed = (namespace: string) =>
       sources.listKnowledgeSources.mock.calls.filter(([id]) => id.namespace === namespace).length;
@@ -2618,6 +2641,33 @@ describe("SourcesList", () => {
     await addTo("Team library");
     expect(added().message).toBe(ADDED_IN_VIEW);
     await waitFor(() => expect(listed("col-team")).toBe(2));
+    // Two passes through the add dialog.
+  }, 15_000);
+
+  // Fails when the page toasts success beside the dialog's line for a source an older
+  // server stored without a field the form sent.
+  it("toasts no success for a source added without a field, and keeps Open for one elsewhere", async () => {
+    repos.sharedCodeRepos.mockResolvedValue([
+      { namespace: "code-api", repo: "acme/api", repo_key: "github.com/acme/api" } as CodeRepoSummary,
+    ]);
+    const { addTo, listed, added } = library({ enabled: true, policy: "collection_wide", ignored: ["repo"] });
+    await addTo("Team library", "acme/api");
+    expect(screen.getByRole("status", { name: "" })).toHaveTextContent(
+      "Added without the repository. Set it on the source after the upgrade.",
+    );
+    expect(toast).not.toHaveBeenCalled();
+    // The list shows the stored source.
+    await waitFor(() => expect(listed("col-team")).toBe(2));
+    const close = within(screen.getByRole("dialog"))
+      .getAllByRole("button", { name: "Close" })
+      .find((b) => b.textContent === "Close") as HTMLElement;
+    await userEvent.click(close);
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+
+    // Elsewhere Open still leads to it, in a toast that is no success.
+    await addTo("Research", "acme/api");
+    expect([added().message, added().action?.label]).toEqual(["Added design-docs to Research", "Open"]);
+    expect(vi.mocked(toast).mock.lastCall?.[1]).toBe("info");
     // Two passes through the add dialog.
   }, 15_000);
 

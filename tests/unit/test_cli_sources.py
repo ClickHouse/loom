@@ -625,14 +625,14 @@ def test_links_flags_that_do_not_go_together_exit_2(
 def test_a_server_without_recording_links_changes_nothing(
     wired: Wire, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # An answer that names the fields it ignored: the line both CLIs print, and exit 1.
+    # An answer that names the fields it ignored: the line both CLIs print, naming the
+    # setting and not the confirm that guards it, and exit 1.
     ignored = _updated(ignored_args=["recording_links", "confirm"])
     wired(ScriptedServer(knowledge_source_update=[ignored]))
     code, out, err = _links(capsys, "--on", "--confirm", WEEKLY)
     assert code == 1 and out == ""
     assert err.strip() == (
-        "loom sources: not applied by this server: recording_links, confirm; "
-        "try again after the upgrade"
+        "loom sources: not applied by this server: recording_links; try again after the upgrade"
     )
     # A replica that refuses the update for the source's kind keeps its own words.
     unsupported = (
@@ -1223,8 +1223,7 @@ def test_an_older_server_or_a_refusal_changes_nothing(
     code, out, err = _optout(capsys, "--reaction", "no_entry_sign", "--confirm", BOARD)
     assert code == 1 and out == ""
     assert err.strip() == (
-        "loom sources: not applied by this server: confirm, optout_reaction; "
-        "try again after the upgrade"
+        "loom sources: not applied by this server: optout_reaction; try again after the upgrade"
     )
     scope = _refused(422, "BAD_CONFIG", reason="scope_missing")
     scope[1]["detail"]["message"] = "optout_reaction: the token lacks reactions:read"

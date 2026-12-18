@@ -854,8 +854,12 @@ function ScopedSourcesList({
   };
   // A source added to this place. Its first sync waits for the sync worker's pass; where
   // everyone who can see the place reads the copies (`shared`), a request starts the turn
-  // sooner, so the toast offers one. With sync off nothing runs, and the list says so.
-  const added = (name: string, shared: boolean) => {
+  // sooner, so the toast offers one. With sync off nothing runs, and the list says so. One
+  // stored without a field the form sent (`complete` false) gets no toast: the dialog says
+  // what it lacks.
+  const added = (name: string, shared: boolean, complete: boolean) => {
+    reload();
+    if (!complete) return;
     const syncs = state.kind === "ready" && state.enabled;
     const requestSync = () => {
       syncKnowledgeSourceNow(id, name, false).then(
@@ -871,7 +875,6 @@ function ScopedSourcesList({
       "ok",
       syncs && shared ? { action: { label: "Sync now", run: requestSync } } : {},
     );
-    reload();
   };
 
   // A recording source's Zoom check that failed or went stale: another one starts.
@@ -1087,14 +1090,15 @@ function ScopedSourcesList({
             onOpenChange={(v) => {
               if (!v) setAdding(false);
             }}
-            onAdded={(name, to, shared) => {
+            onAdded={(name, to, shared, complete) => {
               if (to.namespace === namespace) {
-                added(name, shared);
+                added(name, shared, complete);
                 return;
               }
               // It landed elsewhere: the list in view holds nothing new to read, and Open
-              // is the toast's one action. Sync now is on the source's row there.
-              toast(`Added ${name} to ${to.title}`, "ok", {
+              // is the toast's one action. Sync now is on the source's row there. One stored
+              // without a field keeps Open in a toast that is no success.
+              toast(`Added ${name} to ${to.title}`, complete ? "ok" : "info", {
                 action: { label: "Open", run: () => destinations.onOpenPlace(to.namespace) },
               });
             }}
@@ -1114,7 +1118,7 @@ function ScopedSourcesList({
             onOpenChange={(v) => {
               if (!v) setAdding(false);
             }}
-            onAdded={(name, _to, shared) => added(name, shared)}
+            onAdded={(name, _to, shared, complete) => added(name, shared, complete)}
             onAssigned={assigned}
           />
         </Suspense>

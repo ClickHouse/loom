@@ -133,8 +133,9 @@ const codeRepo = (name: string, over: Partial<CodeRepoSummary> = {}) =>
   }) as CodeRepoSummary;
 
 /** The dialog after an add an older server stored without a field: Close only, no success
- *  toast, and no line offers a retry or shows a wire name. */
-function expectAddedWithout() {
+ *  toast, no line offers a retry or shows a wire name, and `onAdded` was told the add is
+ *  not complete, so the page toasts no success either. */
+function expectAddedWithout(onAdded: ReturnType<typeof vi.fn>) {
   const dialog = screen.getByRole("dialog");
   // The footer's Close, beside the frame's own close button.
   expect(
@@ -145,6 +146,8 @@ function expectAddedWithout() {
   expect(within(dialog).queryByRole("button", { name: "Add source" })).toBeNull();
   expect(dialog.textContent).not.toMatch(/Try again|_/);
   expect(toast).not.toHaveBeenCalledWith(expect.anything(), "ok");
+  expect(onAdded).toHaveBeenCalledTimes(1);
+  expect(onAdded.mock.lastCall?.[3]).toBe(false);
 }
 
 function renderAdd(onAdded = vi.fn()) {
@@ -178,7 +181,7 @@ describe("AddSourceDialog", () => {
     expect(add).toBeEnabled();
     fireEvent.click(add);
     // The stored source's answer says everyone who can see the place reads the copies.
-    await waitFor(() => expect(onAdded).toHaveBeenCalledWith("design-docs", undefined, true));
+    await waitFor(() => expect(onAdded).toHaveBeenCalledWith("design-docs", undefined, true, true));
     expect(vi.mocked(addKnowledgeSource).mock.calls[1]?.[2]).toBe(false);
     expectKeyNowhere();
     expect(unlabeledControls(document.body)).toEqual([]);
@@ -297,7 +300,7 @@ describe("AddSourceDialog", () => {
       await screen.findByText("Nobody can read the copies while sign-in is off on this deployment."),
     ).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Add source" }));
-    await waitFor(() => expect(onAdded).toHaveBeenCalledWith("design-docs", undefined, false));
+    await waitFor(() => expect(onAdded).toHaveBeenCalledWith("design-docs", undefined, false, true));
   });
 
   it.each<[string, { access_rule?: AccessRule | null }]>([
@@ -384,12 +387,12 @@ describe("AddSourceDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "Check" }));
     await screen.findByText(/lists 12 documents/);
     fireEvent.click(screen.getByRole("button", { name: "Add source" }));
-    await waitFor(() => expect(onAdded).toHaveBeenCalledWith("design-docs", undefined, true));
+    await waitFor(() => expect(onAdded).toHaveBeenCalledWith("design-docs", undefined, true, false));
     expect(sentBody(1)).toMatchObject({ repo: "github.com/acme/api", dry_run: false });
     expect(await screen.findByRole("status", { name: "" })).toHaveTextContent(
       "Added without the repository. Set it on the source after the upgrade.",
     );
-    expectAddedWithout();
+    expectAddedWithout(onAdded);
   });
 
   it("keeps the form-changed line for a form that changed, not for a missing rule", async () => {
@@ -601,7 +604,7 @@ describe("AddSourceDialog's kinds", () => {
   });
 
   it("sends a Zoom source's recording links, on unless turned off, and fails when they were not added", async () => {
-    renderAdd();
+    const onAdded = renderAdd();
     fireEvent.click(screen.getByRole("radio", { name: "Zoom transcripts" }));
     fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "standups" } });
     await typeInto(/^Meetings/, "81234567890");
@@ -622,7 +625,7 @@ describe("AddSourceDialog's kinds", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Added without recording links. Turn recording links on once every replica runs this build.",
     );
-    expectAddedWithout();
+    expectAddedWithout(onAdded);
   });
 
   it("adds a Zoom source with its links off and warns of nothing an older server ignored", async () => {
@@ -646,7 +649,7 @@ describe("AddSourceDialog's kinds", () => {
   // Fails when a retention switched on is not sent, sent off, or when a server that
   // ignored it is not reported while the source keeps every document.
   it("sends a retention switched on, and fails when the server did not apply it", async () => {
-    renderAdd();
+    const onAdded = renderAdd();
     fireEvent.click(screen.getByRole("radio", { name: "Zoom transcripts" }));
     fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "standups" } });
     await typeInto(/^Meetings/, "81234567890");
@@ -668,14 +671,14 @@ describe("AddSourceDialog's kinds", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Added without retention. Open Privacy and retention… after the upgrade.",
     );
-    expectAddedWithout();
+    expectAddedWithout(onAdded);
     expect(toast).not.toHaveBeenCalledWith(expect.stringContaining("Retention 30 days"), expect.anything());
   });
 
   // Fails when one line per field, a repeated next step or a retry is shown for an add an
   // older server stored without both its retention and its links.
   it("says once what an add stored without two fields, each next step once", async () => {
-    renderAdd();
+    const onAdded = renderAdd();
     fireEvent.click(screen.getByRole("radio", { name: "Zoom transcripts" }));
     fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "standups" } });
     await typeInto(/^Meetings/, "81234567890");
@@ -690,7 +693,7 @@ describe("AddSourceDialog's kinds", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Added without recording links and retention. Turn recording links on once every replica runs this build. Open Privacy and retention… after the upgrade.",
     );
-    expectAddedWithout();
+    expectAddedWithout(onAdded);
   });
 
   // Fails when a Zoom add drops `follow_store`, keeps saying the transcripts stay until

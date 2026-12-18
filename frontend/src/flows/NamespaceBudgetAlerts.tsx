@@ -7,7 +7,8 @@ import { NAMESPACE_FIELD_LABELS } from "../lib/namespaceFields";
 interface Props {
   namespace: NamespaceInfo;
   locked: boolean;
-  save: (patch: Partial<NamespaceRegisterFields>) => Promise<void>;
+  /** Saves the patch: the fields the server answered without, whose drafts stay typed. */
+  save: (patch: Partial<NamespaceRegisterFields>) => Promise<string[]>;
 }
 
 export interface BudgetAlertsHandle {
@@ -39,7 +40,7 @@ export const NamespaceBudgetAlerts = forwardRef<BudgetAlertsHandle, Props>(funct
     if (userCap === null) return;
     const value = Number(userCap);
     if (userCap.trim() && Number.isFinite(value) && value >= 0 && value !== (namespace.daily_user_cost_cap_usd ?? 0)) {
-      await save({ daily_user_cost_cap_usd: value });
+      if ((await save({ daily_user_cost_cap_usd: value })).length) return;
     }
     setUserCap(null);
   };
@@ -48,7 +49,7 @@ export const NamespaceBudgetAlerts = forwardRef<BudgetAlertsHandle, Props>(funct
     if (inbox === null) return;
     const value = inbox.trim();
     if (value.length <= 128 && value !== (namespace.budget_alert_inbox ?? "")) {
-      await save({ budget_alert_inbox: value });
+      if ((await save({ budget_alert_inbox: value })).length) return;
     }
     setInbox(null);
   };

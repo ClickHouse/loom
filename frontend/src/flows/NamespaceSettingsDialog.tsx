@@ -97,8 +97,9 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
   const capDraft = capEdit?.key === key ? capEdit.text : null;
   const [captureConfidenceEdit, setCaptureConfidenceEdit] = useState<{ key: string; text: string } | null>(null);
   const captureConfidenceDraft = captureConfidenceEdit?.key === key ? captureConfidenceEdit.text : null;
-  // The line of the last save an older server answered without a field it sent.
-  const [unapplied, setUnapplied] = useState<string | null>(null);
+  // The fields an older server answered a save without, until a later save of each is
+  // applied: the dialog's warning names them all.
+  const [unapplied, setUnapplied] = useState<readonly string[]>([]);
 
   useAbortableEffect(
     async (signal, live) => {
@@ -106,7 +107,7 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
       // blur (overlay click, parent-driven close) must not bring it back on reopen.
       setCapEdit(null);
       setCaptureConfidenceEdit(null);
-      setUnapplied(null);
+      setUnapplied([]);
       if (!open) return;
       const info = await getNamespace({ org, namespace }, { signal }).catch(() => null);
       if (!live()) return;
@@ -185,19 +186,17 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
       setSaving(false);
     }
   };
-  // Saves `patch` and returns the fields the server answered without, which the dialog's
-  // warning names; none for a save that was applied, failed or answered after the dialog
-  // moved on.
-  const saveMissed = async (patch: Partial<NamespaceRegisterFields>): Promise<string[]> => {
+  // Saves `patch` and returns the fields the server answered without, whose drafts stay
+  // under the dialog's warning; none for a save that was applied, failed or answered after
+  // the dialog moved on.
+  const save = async (patch: Partial<NamespaceRegisterFields>): Promise<string[]> => {
     const savedKey = key;
     const answer = await register(patch);
     if (!answer || keyRef.current !== savedKey) return [];
-    const missed = notApplied(answer, Object.keys(patch));
-    setUnapplied(missed.length ? notAppliedLine(missed, { labels: NAMESPACE_FIELD_LABELS }) : null);
+    const sent = Object.keys(patch);
+    const missed = notApplied(answer, sent);
+    setUnapplied((held) => [...held.filter((f) => !sent.includes(f)), ...missed]);
     return missed;
-  };
-  const save = async (patch: Partial<NamespaceRegisterFields>) => {
-    await saveMissed(patch);
   };
 
   // The review rule's own save: a refusal is answered in words for the control to show
@@ -270,7 +269,7 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
     const v = Number(capDraft);
     // A cap the server answered without stays typed under the dialog's warning.
     if (capDraft.trim() !== "" && Number.isFinite(v) && v >= 0 && v !== (ns.daily_cost_cap_usd ?? 0)) {
-      if ((await saveMissed({ daily_cost_cap_usd: v })).length) return;
+      if ((await save({ daily_cost_cap_usd: v })).length) return;
     }
     setCapEdit(null);
   };
@@ -285,7 +284,7 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
       value <= 1 &&
       value !== (ns.captured_conflict_confidence ?? 0.98)
     ) {
-      if ((await saveMissed({ captured_conflict_confidence: value })).length) return;
+      if ((await save({ captured_conflict_confidence: value })).length) return;
     }
     setCaptureConfidenceEdit(null);
   };
@@ -631,7 +630,13 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
             {/* Read-only, for every kind of namespace: who reads it through the SQL views. */}
             <SqlAccessLine key={`${key}:${open}`} org={org} namespace={namespace} />
 
-            {unapplied && <Alert role="status" state="warning" text={unapplied} />}
+            {unapplied.length > 0 && (
+              <Alert
+                role="status"
+                state="warning"
+                text={notAppliedLine(unapplied, { labels: NAMESPACE_FIELD_LABELS })}
+              />
+            )}
 
             <div className="mt-2 border-t border-border pt-4">
               <div className="mb-2 text-xs font-medium text-danger">Danger zone</div>

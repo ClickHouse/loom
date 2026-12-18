@@ -188,9 +188,9 @@ describe("adding a slack source", () => {
     });
   });
 
-  // Fails when an add an older server stored without the statement reads as a success, or
-  // offers a retry of an add the server would now refuse.
-  it("says an add stored without the statement, with the step that confirms it", async () => {
+  // Fails when an add an older server stored without the statement reads as a success,
+  // offers a retry of an add the server would now refuse, or names a step no control takes.
+  it("says an add stored without the statement, and offers no step", async () => {
     vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => ({
       ...addAnswer(dryRun),
       ...(dryRun ? {} : { ignored_args: ["members_notified"] }),
@@ -199,9 +199,7 @@ describe("adding a slack source", () => {
     fireEvent.click(screen.getByRole("button", { name: "Check" }));
     fireEvent.click(await screen.findByRole("checkbox", { name: /I've told the members/ }));
     fireEvent.click(screen.getByRole("button", { name: "Add source" }));
-    const line = await screen.findByText(
-      "Added without the statement that members were told. Confirm it from Edit items… once every replica runs this build.",
-    );
+    const line = await screen.findByText("Added without the statement that members were told.");
     expect(line.closest('[role="status"]')).not.toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.queryByRole("button", { name: "Add source" })).toBeNull();

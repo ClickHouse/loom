@@ -1,7 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { humanizeError } from "./errorWords";
 import { ApiError } from "./errors";
-import { NotAppliedError, notApplied, notSupportedLine, refusedField, requireApplied } from "./notApplied";
+import {
+  NotAppliedError,
+  notApplied,
+  notAppliedLine,
+  notSupportedLine,
+  refusedField,
+  requireApplied,
+} from "./notApplied";
 
 // FR-81: a field a server a release behind ignored or refused is reported, never served.
 
@@ -61,7 +68,6 @@ describe("requireApplied", () => {
     const e = caught as NotAppliedError;
     expect(e.op).toBe("knowledge.source.update");
     expect(e.fields).toEqual(["recording_links", "optout_reaction"]);
-    expect(e.governance).toBe(false);
     expect(e.message).toBe(
       "Not applied by this server: recording links and optout reaction. Try again after the upgrade.",
     );
@@ -74,16 +80,11 @@ describe("requireApplied", () => {
         "op",
         { ignored_args: ["entries[].auto_anchors", "replaces"] },
         ["replaces", "entries[].auto_anchors"],
-        { labels: { replaces: "Documents this one replaces" }, governance: true },
+        { labels: { replaces: "Documents this one replaces" } },
       );
     expect(missed).toThrow(
       "Not applied by this server: Documents this one replaces and auto anchors. Try again after the upgrade.",
     );
-    try {
-      missed();
-    } catch (e) {
-      expect((e as NotAppliedError).governance).toBe(true);
-    }
   });
 
   // Fails when a write the server stored offers a retry, or a field's next step repeats.
@@ -103,6 +104,11 @@ describe("requireApplied", () => {
     expect(new NotAppliedError("op", ["repo"], { stored: "Saved", then: "Set it later." }).message).toBe(
       "Saved without repo. Set it later.",
     );
+    // A field with no next step ends the line at what the write lacks.
+    expect(notAppliedLine(["members_notified", "repo"], { stored: "Added", then: { repo: "Set it later." } })).toBe(
+      "Added without members notified and repo. Set it later.",
+    );
+    expect(notAppliedLine(["members_notified"], { stored: "Added", then })).toBe("Added without members notified.");
   });
 
   // Fails when the dashboard's error words replace the line with a generic fault.

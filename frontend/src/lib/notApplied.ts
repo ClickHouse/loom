@@ -31,45 +31,39 @@ export const notSupportedLine = (field: string) => docsText("ui.not_supported", 
 
 /** How a control words a write the server answered without applying some of its fields. */
 export interface AppliedOpts {
-  /** A governance control: the line shows as a failure and the confirm step stays open. */
-  governance?: boolean;
   /** The words the control shows for each sent field ("recording_links" → "recording links").
    *  A field without an entry shows its name with spaces for underscores, never the raw name. */
   labels?: Readonly<Record<string, string>>;
   /** The next step: one line for every field, or one per field (the lines of the missed
-   *  fields, each once, in sent order). Default: "Try again after the upgrade." */
-  then?: string | Readonly<Record<string, string>>;
+   *  fields, each once, in sent order). Default: "Try again after the upgrade.", or none
+   *  with `stored`. */
+  then?: string | Readonly<Partial<Record<string, string>>>;
   /** Set when the server stored the write without the fields (an add that made the source):
    *  the line starts "Added without …" or "Saved without …" and never offers a retry. */
   stored?: "Added" | "Saved";
 }
 
 /** "Not applied by this server: a and b. Try again after the upgrade."; with `stored`,
- *  "Added without a and b. <then>". */
+ *  "Added without a and b. <then>", which ends at the fields when none has a next step. */
 export function notAppliedLine(fields: readonly string[], opts: AppliedOpts = {}): string {
   const words = andList(fields.map((f) => opts.labels?.[f] ?? f.replace(/^entries\[\]\./, "").replaceAll("_", " ")));
-  const { then: per } = opts;
-  const then =
-    typeof per === "string"
-      ? per
-      : [...new Set(fields.flatMap((f) => per?.[f] ?? []))].join(" ") || docsText("ui.not_applied.then");
-  return opts.stored
-    ? docsText("ui.not_applied.stored", { verb: opts.stored, fields: words, then })
-    : docsText("ui.not_applied", { fields: words, then });
+  const { then: per, stored } = opts;
+  const then = typeof per === "string" ? per : [...new Set(fields.flatMap((f) => per?.[f] ?? []))].join(" ");
+  return stored
+    ? docsText("ui.not_applied.stored", { verb: stored, fields: words, then }).trimEnd()
+    : docsText("ui.not_applied", { fields: words, then: then || docsText("ui.not_applied.then") });
 }
 
 /** A write the server answered without applying `fields` (wire names). Its message is the
  *  line the control shows, and its name stays "Error", so `humanizeError`, which shows a
  *  plain Error's own words, shows the line unchanged. */
 export class NotAppliedError extends Error {
-  readonly governance: boolean;
   constructor(
     readonly op: string,
     readonly fields: readonly string[],
     opts: AppliedOpts = {},
   ) {
     super(notAppliedLine(fields, opts));
-    this.governance = opts.governance === true;
   }
 }
 

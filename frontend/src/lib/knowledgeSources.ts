@@ -2399,24 +2399,25 @@ export const SOURCE_FIELD_LABELS: Readonly<Record<string, string>> = {
   mine_decisions: MINE_DECISIONS_LABEL,
 };
 
+/** The fields an add sends that an older server may store the source without. */
+const SOURCE_ADD_FIELDS = ["repo", "members_notified", "recording_links", "retention"] as const;
+
 /** The next step after an add stored without the field: the source exists, so adding it
- *  again answers 409. */
-export const SOURCE_FIELD_THEN: Readonly<Record<string, string>> = {
+ *  again answers 409. The members' statement has none: no control gives it for channels
+ *  the source already reads, so its line ends at what the source lacks. */
+export const SOURCE_FIELD_THEN: Readonly<Partial<Record<(typeof SOURCE_ADD_FIELDS)[number], string>>> = {
   repo: "Set it on the source after the upgrade.",
-  members_notified: "Confirm it from Edit items… once every replica runs this build.",
   recording_links: "Turn recording links on once every replica runs this build.",
   retention: "Open Privacy and retention… after the upgrade.",
 };
 
-/** The fields of an add that an older server may store the source without: each of the
- *  four the form sends with a value the server's default does not give (a repository, the
- *  members' statement, links on, a retention). One left at the default is not counted: the
- *  source stands as asked without it. */
+/** The fields of an add that an older server may store the source without: each the form
+ *  sends with a value the server's default does not give (a repository, the members'
+ *  statement, links on, a retention). One left at the default is not counted: the source
+ *  stands as asked without it. */
 export function sourceAddSent(f: SourceForm): string[] {
   const body: Record<string, unknown> = sourceAddBody("", "", f, false);
-  return ["repo", "members_notified", "recording_links", "retention"].filter(
-    (k) => body[k] !== undefined && body[k] !== false,
-  );
+  return SOURCE_ADD_FIELDS.filter((k) => body[k] !== undefined && body[k] !== false);
 }
 
 /** The add form's Recording links switch: its label and its help. */
