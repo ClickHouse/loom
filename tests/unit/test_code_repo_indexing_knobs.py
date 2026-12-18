@@ -606,6 +606,81 @@ async def test_an_abandoned_commit_the_mirror_lacks_waits_for_a_full_backfill(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("failing", "how"),
+    [(".loomignore", "timeout"), (".gitattributes", "timeout"), (".loomignore", "missing")],
+    ids=["ignore-file-timed-out", "gitattributes-timed-out", "ignore-blob-missing"],
+)
+async def test_the_settle_keeps_the_row_until_it_reads_the_head_s_ignore_files(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch, failing: str, how: str
+) -> None:
+    """b stopped ignoring gen.py and wrote it before the branch rewound to a, whose ignore
+    file refuses it. Read as empty, an ignore file whose read timed out or whose blob the
+    mirror lacks would put gen.py in scope: the settle would read it again in place of
+    retiring it, and clear the row. The row stays, and the next pass retires gen.py."""
+    from server.code.app.index import dependents, gitrepo, ingest_pass, reconcile
+    from server.code.app.index.pass_budget import CodeIngestResult
+    from server.code.domain.git_blob import blob_sha
+
+    files = {
+        "x.py": "x = 1\n",
+        "gen.py": "g = 1\n",
+        ".loomignore": "gen.py\n",
+        ".gitattributes": "*.snap linguist-generated\n",
+    }
+    a = _commit(tmp_path, dict(files))
+    b = _commit(tmp_path, {"x.py": "x = 2\n", "gen.py": "g = 2\n", ".loomignore": "\n"})
+    _rewind(tmp_path, a)
+    cursor = f"{a}..{b}:1"
+    state = {"git_head": a, ABANDONED: cursor}
+    repo = AsyncMock()
+    repo.get_states.side_effect = lambda org, ns, keys: {k: state.get(k, "") for k in keys}
+    repo.set_state.side_effect = lambda org, ns, key, value, detail="": state.__setitem__(
+        key, value
+    )
+    repo.file_manifest.side_effect = _manifest(
+        {p: _blob(tmp_path, f"{b}:{p}") for p in ("x.py", "gen.py")}
+    )
+    repo.all_state.return_value = {}  # nothing owed yet
+    heal = AsyncMock(return_value=reconcile.HealResult(files=1, attempted=1))
+    gone = AsyncMock(side_effect=lambda repo, cfg, head, paths: [object() for _ in paths])
+    monkeypatch.setattr(reconcile, "symbol_keys", AsyncMock(return_value={}))
+    monkeypatch.setattr(dependents, "owe", AsyncMock())
+    monkeypatch.setattr(reconcile, "heal", heal)
+    monkeypatch.setattr(ingest_pass, "_tombstone_gone", gone)
+    obj = tmp_path / ".git" / "objects" / "unused"
+    kept = b""
+    if how == "timeout":
+        show_file = gitrepo.show_file
+        fail_once = [failing]
+
+        async def flaky(git_dir: str, sha: str, path: str, max_bytes: int = 0) -> bytes | None:
+            if path in fail_once:
+                fail_once.remove(path)
+                raise gitrepo.GitTimedOut(f"git cat-file {path} timed out")
+            return await show_file(git_dir, sha, path, max_bytes=max_bytes)
+
+        monkeypatch.setattr(gitrepo, "show_file", flaky)
+    else:
+        oid = blob_sha(files[failing].encode())
+        obj = tmp_path / ".git" / "objects" / oid[:2] / oid[2:]
+        kept = obj.read_bytes()
+        obj.unlink()
+    cfg = _Entry(git_dir=str(tmp_path / ".git"))
+    result = CodeIngestResult()
+    await ingest_pass._settle_abandoned(repo, cfg, a, result)
+    assert state[ABANDONED] == cursor
+    assert heal.await_count == 0 and gone.await_count == 0
+    assert len(result.errors) == 1 and ": settle: " in result.errors[0]
+    if kept:
+        obj.write_bytes(kept)
+    await ingest_pass._settle_abandoned(repo, cfg, a, CodeIngestResult())
+    assert heal.await_args.args[3] == ["x.py"]
+    assert gone.await_args.args[3] == ["gen.py"]
+    assert state[ABANDONED] == ""
+
+
+@pytest.mark.asyncio
 async def test_a_tree_that_cannot_be_read_is_not_published() -> None:
     """The mirror cannot list the commit. It has landed, so the pass goes on; the row keeps
     naming the older commit, which reads as unknown."""

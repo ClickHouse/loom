@@ -686,8 +686,10 @@ async def _settle_abandoned(
     prefixes: a live row whose blob is not the head's, or a tombstone of a path the head
     has, is read again (`heal`); a live row of a path the head lacks or the entry's rules
     refuse is tombstoned. A heal the budget cuts leaves the row, and the next pass finds
-    only what is still wrong. A commit the mirror lacks stays in the row until a full
-    `loom code backfill` run from the first file with no failed file."""
+    only what is still wrong. A failed read of the head's ignore file or `.gitattributes`
+    keeps the row too, as the paths they refuse would stay live; the next pass reads them
+    again. A commit the mirror lacks stays in the row until a full `loom code backfill` run
+    from the first file with no failed file."""
     from server.code.app.index import gitrepo
     from server.code.app.index.denylist import under_prefixes
     from server.core.ch import own_write_reads
@@ -745,7 +747,8 @@ async def _settle_paths(
 
     org, ns = cfg.org, cfg.namespace
     tree = await gitrepo.ls_tree_blobs(cfg.git_dir, head)
-    in_scope = await _scope_of(cfg, head)
+    # Read as empty, a failed ignore file would keep the paths it refuses live
+    in_scope = await _scope_of(cfg, head, strict=True)
     live = await repo.file_manifest(org, ns, paths=paths)
     dead = await repo.file_manifest(org, ns, paths=paths, deleted=True)
     present = [
@@ -778,14 +781,16 @@ async def _settle_paths(
 _UNINDEXABLE_KEPT = 2000
 
 
-async def _scope_of(cfg: Any, head: str) -> Any:
+async def _scope_of(cfg: Any, head: str, *, strict: bool = False) -> Any:
     """The entry's scope as a path predicate: under a configured prefix and not
     refused by the path layers of its denylist (content rules need the bytes). A path
-    refused only as generated is in scope, as ingest keeps its declarations."""
+    refused only as generated is in scope, as ingest keeps its declarations. With `strict`
+    a failed read of the ignore file or `.gitattributes` raises (`load_denylist`)."""
     from server.code.app.index import gitrepo
     from server.code.app.index.denylist import load_denylist, takes_path
 
-    denylist = await load_denylist(cfg, head, gitrepo.show_file)
+    read = gitrepo.file_at if strict else gitrepo.show_file
+    denylist = await load_denylist(cfg, head, read, strict=strict)
     return lambda path: takes_path(cfg.path_prefixes, denylist, path, declared=True)
 
 
