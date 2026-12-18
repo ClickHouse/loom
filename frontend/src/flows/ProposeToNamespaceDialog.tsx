@@ -1,7 +1,14 @@
 import { useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Select } from "@clickhouse/click-ui/Select";
-import { proposeMemoryTo, type Identity, type MemoryDetail, type MyNamespaceEntry, type WhoAmI } from "../api";
+import {
+  getNamespace,
+  proposeMemoryTo,
+  type Identity,
+  type MemoryDetail,
+  type MyNamespaceEntry,
+  type WhoAmI,
+} from "../api";
 import { callReason } from "../lib/callReason";
 import { humanizeError, toastCommitted } from "../lib/errorWords";
 import { ApiError, isPublicationPending } from "../lib/errors";
@@ -90,7 +97,11 @@ export function ProposeToNamespaceDialog({ onClose, source, memoryKey, row }: Pr
     setBusy(true);
     setError(null);
     try {
-      const r = await proposeMemoryTo(source.org, source.namespace, target, memoryKey, row);
+      // A restricted namespace reads as missing to whoever holds no grant on it, so the
+      // proposal names its source only when the source reads as standard.
+      const from = await getNamespace(source).catch(() => null);
+      const named = from?.classification === "standard" ? source.namespace : null;
+      const r = await proposeMemoryTo(source.org, named, target, memoryKey, row);
       // A namespace that already holds the fact absorbs the write as a restatement.
       if (r.status === "proposed") toast(waits(target), "ok", { action: openProposals(target, memoryKey) });
       else toast(`${target} already holds this memory: nothing waits for review.`, "info");

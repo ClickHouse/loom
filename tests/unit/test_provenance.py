@@ -219,6 +219,11 @@ def test_trace_conventions_imply_a_class() -> None:
     assert prov.class_from_trace("consolidate.dense") == "derived"
     assert prov.class_from_trace("okf:root/path.md") == "imported"
     assert prov.class_from_trace("memory:team-a/deploy-window") == "imported"
+    # An app's address is no memory source, and keeps the class of its op.
+    for app in ("memory://x/y", "memory:/x", "memory:"):
+        assert prov.class_from_trace(app) == ""
+        assert prov.classify_trace(app).kind != "memory"
+    assert prov.classify_trace("memory://x/y").kind == "app"
     assert prov.class_from_trace("clickgap://finding/detected") == ""
     assert prov.class_from_trace("") == ""
 
@@ -351,7 +356,7 @@ def test_no_trace_is_not_recorded() -> None:
         ("contrast:s-bad<" + "s" * 513, "contrast"),
         ("memory:team-a", "memory"),
         ("memory:team-a/", "memory"),
-        ("memory:/deploy-window", "memory"),
+        ("memory:team-a/" + "k" * 512, "memory"),
     ],
 )
 def test_a_trace_that_names_nothing_has_no_reference(trace: str, kind: str) -> None:

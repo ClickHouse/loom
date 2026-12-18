@@ -1357,8 +1357,9 @@ export interface MemoryProvenance {
   written_at: string;
   source_resource_id: string; // primary cited source (file/doc/URL), if stamped
   links: MemoryProvenanceLink[]; // authored derived_from/etc. edges (memory.link)
-  /** The namespace this memory was copied from; "" for a memory no copy created, and absent
-   *  from a server a release behind. */
+  /** The namespace a copy wrote this key from, which later writes to the key keep; "" for a
+   *  key no copy wrote or a namespace the caller does not read, and absent from a server a
+   *  release behind. */
   copied_from_namespace?: string;
   /** The source memory's key while it is live where the caller reads it; "" otherwise. */
   copied_from_key?: string;

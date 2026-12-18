@@ -436,6 +436,12 @@ describe("proposeMemoryTo", () => {
       proposed: true,
       if_match_sha256: "absent",
     });
+
+    // A source whose name must not be stated: the proposal states no source.
+    await proposeMemoryTo("dev", null, "ops", "deploy/freeze", row);
+    const sent = JSON.parse(String(fetchMock.mock.calls[1]![1]?.body));
+    expect(sent.source_trace).toBeUndefined();
+    expect(sent.source_class).toBe("imported");
   });
 });
 

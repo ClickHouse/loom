@@ -4,11 +4,11 @@ op refuses the caller, and never failing the listing."""
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from server.auth.authz import Role
 from server.core import ch_params
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.knowledge.app import conversations as conversations_app
@@ -182,34 +182,44 @@ async def test_a_memory_is_readable_where_the_caller_reads_its_namespace_and_key
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a stated memory of another namespace is served `readable` to a caller
-    who may not read that namespace, or whose key is not live there, or when the key is
-    read in the request's namespace, or a namespace's role is asked once a reference."""
-    asked: list[str] = []
-    keys: list[tuple[str, str, str, ReadFilters]] = []
+    who may not read that namespace, or whose key is not live there, when the key is read
+    in the request's namespace, or when a namespace is checked or read more than once for
+    the page instead of once, in one bulk read of its keys."""
+    asked: list[tuple[str, str, str]] = []
+    reads: list[tuple[str, str, list[str], ReadFilters]] = []
 
-    async def _reads(org: str, namespace: str, role: Role, **_: Any) -> bool:
-        assert (org, role) == ("o", Role.VIEWER)
-        asked.append(namespace)
+    async def _reads(org: str, namespace: str, *, op: str, transport: str) -> bool:
+        assert org == "o"
+        asked.append((namespace, op, transport))
         return namespace != "secret"
 
-    async def _head(identity: Any, key: str, *, scope: ReadFilters, **_: Any) -> Any:
-        keys.append((identity.namespace, identity.agent, key, scope))
-        return object() if key != "gone" else None
+    async def _heads(identity: Any, keys: list[str], *, scope: ReadFilters, **_: Any) -> Any:
+        reads.append((identity.namespace, identity.agent, keys, scope))
+        return [SimpleNamespace(memory_key=k) for k in keys if k != "gone"]
 
-    monkeypatch.setattr(proposal_sources, "row_in_scope", _reads)
-    monkeypatch.setattr("server.memory.store.get_by_key", _head)
-    traces = ["memory:team-a/deploy/window", "memory:team-a/gone", "memory:secret/plan"]
+    monkeypatch.setattr(proposal_sources, "reads_named_namespace", _reads)
+    monkeypatch.setattr("server.memory.store.get_many_by_keys", _heads)
+    traces = [
+        "memory:team-a/deploy/window",
+        "memory:team-a/gone",
+        "memory:secret/plan",
+        "memory:team-b/owner",
+        "memory:team-a/deploy/window",
+    ]
     assert await _read([*traces, "memory:team-a", "memory:/k"], _OWN_USER) == [
         ("memory", ("team-a/deploy/window",), "readable"),
         ("memory", (), "unavailable"),
         ("memory", (), "unavailable"),
+        ("memory", ("team-b/owner",), "readable"),
+        ("memory", ("team-a/deploy/window",), "readable"),
         ("memory", (), "none"),
-        ("memory", (), "none"),
+        ("other", (), "none"),
     ]
-    assert asked == ["team-a", "secret"]
-    assert keys == [
-        ("team-a", "*", "deploy/window", _OWN_USER),
-        ("team-a", "*", "gone", _OWN_USER),
+    source = ("memory.proposals", "proposal_source")
+    assert asked == [("team-a", *source), ("secret", *source), ("team-b", *source)]
+    assert reads == [
+        ("team-a", "*", ["deploy/window", "gone"], _OWN_USER),
+        ("team-b", "*", ["owner"], _OWN_USER),
     ]
 
 

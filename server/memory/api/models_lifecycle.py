@@ -526,7 +526,9 @@ class MemoryProvenanceOutput(BaseModel):
     actor: str = ""
     # The row's stamped provenance class (`asserted`, `extracted`, …); see `actor` above.
     source_class: str = ""
-    source_label: str = ""  # human-readable origin
+    # Human-readable origin. A `memory` source names its namespace and key only to a
+    # reader of that namespace.
+    source_label: str = ""
     # The conversation thread id, set only when `source_trace` is `conversation:<id>`.
     thread_id: str = ""
     # Whether the source conversation is live for the caller: one of its turns is still
@@ -545,11 +547,14 @@ class MemoryProvenanceOutput(BaseModel):
     source_resource_id: str = ""
     # Authored "derived_from"/etc. edges (memory.link) touching this memory.
     links: list[MemoryProvenanceLink] = Field(default_factory=list)
-    # The namespace and id of the memory this one was copied from (`memory.copy_to`,
-    # `memory.cross_promote`, a copy rule's run); both "" for a memory no copy created.
+    # The namespace a copy wrote this key from (`memory.copy_to`, `memory.cross_promote`,
+    # a copy rule's run). Later writes to the key keep it, so it is the key's history,
+    # not the live version's source. "" for a key no copy wrote, and for a namespace the
+    # caller does not read: a restricted one is answered as a name that does not exist.
     copied_from_namespace: str = ""
+    # The id of the memory the copy was made from; "" whenever `copied_from_namespace` is.
     copied_from_memory_id: str = ""
-    # That memory's key while it is live where the caller reads it; "" otherwise.
+    # That memory's key while it is live there; "" otherwise.
     copied_from_key: str = ""
 
 

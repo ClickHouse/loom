@@ -443,17 +443,17 @@ describe("the provenance of a copy", () => {
   const copy = {
     found: true,
     source_kind: "manual",
-    source_label: "Copied from team-a",
+    source_label: "Added manually",
     copied_from_namespace: "team-a",
     copied_from_key: "release-process",
     links: [],
   } as unknown as Awaited<ReturnType<typeof getProvenance>>;
 
-  /** The value of the drawer's Copied from row once Provenance is open. */
+  /** The value of the drawer's Key copied from row once Provenance is open. */
   async function copiedFrom(): Promise<Element | null> {
     await open();
     await userEvent.click(screen.getByRole("button", { name: /Provenance/ }));
-    return (await screen.findByText("Copied from", { selector: "dt" })).nextElementSibling;
+    return (await screen.findByText("Key copied from", { selector: "dt" })).nextElementSibling;
   }
 
   // Fails when a copy of a memory added by hand shows an empty Provenance.

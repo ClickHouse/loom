@@ -3888,6 +3888,90 @@ def test_a_copy_rule_preview_reads_the_source_only_for_its_readers(
     assert r.status_code == 200 and r.json()["deleted"] is True, r.text
 
 
+def test_a_copy_and_a_stated_memory_name_their_source_only_to_its_readers(
+    control_plane_url, seed, tokens
+) -> None:
+    """A writer of A and B copies a row of A into B and proposes a row in B that states a
+    memory of A. A reader of B alone gets no lineage of the copy and no label that names
+    A, and `memory.proposals` answers the stated memory of A as it answers a key A does
+    not hold. The writer, who reads A, gets both named."""
+    from server.auth.jwt import mint_token
+
+    nonce = _canary()
+    seed.nonces.append(nonce)
+    both = mint_token(
+        subject=f"{nonce}-both",
+        org=seed.org,
+        namespaces=[seed.ns_a, seed.ns_b],
+        roles=["writer"],
+        ttl_seconds=600,
+        is_service_account=False,
+    )
+    source = {"org": seed.org, "namespace": seed.ns_a, "agent": "-"}
+    r = _post(
+        control_plane_url,
+        both,
+        "memory.set",
+        {**source, "memory_key": f"src/{nonce}", "value": f"canary {nonce}"},
+    )
+    assert r.status_code == 200, r.text
+    copy = {
+        "from_org": seed.org,
+        "from_namespace": seed.ns_a,
+        "memory_key": f"src/{nonce}",
+        "to_namespace": seed.ns_b,
+        "target_key": f"copy/{nonce}",
+    }
+    r = _post(control_plane_url, both, "memory.copy_to", copy)
+    assert r.status_code == 200, r.text
+    in_b = {"org": seed.org, "namespace": seed.ns_b, "agent": "-"}
+    for key, trace in ((f"held/{nonce}", f"src/{nonce}"), (f"absent/{nonce}", "absent")):
+        r = _post(
+            control_plane_url,
+            both,
+            "memory.set",
+            {
+                **in_b,
+                "memory_key": key,
+                "value": f"proposed {key}",
+                "source_trace": f"memory:{seed.ns_a}/{trace}",
+                "proposed": True,
+            },
+        )
+        assert r.status_code == 200, r.text
+
+    def provenance(token: str) -> dict[str, Any]:
+        r = _post(
+            control_plane_url, token, "memory.provenance", {**in_b, "memory_key": f"copy/{nonce}"}
+        )
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    def stated(token: str) -> dict[str, Any]:
+        keys = [f"held/{nonce}", f"absent/{nonce}"]
+        r = _post(
+            control_plane_url,
+            token,
+            "memory.proposals",
+            {"org": seed.org, "namespace": seed.ns_b, "memory_keys": keys},
+        )
+        assert r.status_code == 200, r.text
+        return {p["memory_key"]: p["source"] for p in r.json()["proposals"]}
+
+    named = provenance(both)
+    assert named["copied_from_namespace"] == seed.ns_a, named
+    assert named["copied_from_key"] == f"src/{nonce}", named
+    assert stated(both)[f"held/{nonce}"]["state"] == "readable"
+    for who in ("b_writer", "b_viewer", "b_scoped"):
+        out = provenance(tokens[who])
+        lineage = [out[f] for f in ("copied_from_namespace", "copied_from_memory_id")]
+        assert lineage + [out["copied_from_key"]] == ["", "", ""], f"{who}: {out}"
+        assert seed.ns_a not in out["source_label"], f"{who}: {out['source_label']}"
+        sources = stated(tokens[who])
+        assert sources[f"held/{nonce}"] == sources[f"absent/{nonce}"], f"{who}: {sources}"
+        assert sources[f"held/{nonce}"]["refs"] == [], f"{who}: {sources}"
+
+
 def test_a_requested_copy_rule_run_tells_a_non_reader_of_the_source_nothing_of_it(
     control_plane_url, ch_client, mint_test_token
 ) -> None:

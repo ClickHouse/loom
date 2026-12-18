@@ -19,8 +19,8 @@ import logging
 from collections.abc import Awaitable, Callable, Sequence
 
 import server.memory.store as memory_repo
-from server.auth.authz import Role, row_in_scope
 from server.core import ch_params
+from server.identity.app.restricted_access import reads_named_namespace
 from server.identity.domain.read_scope import ReadFilters
 from server.knowledge.app import conversations, document_reads
 from server.knowledge.domain.assigned_source import is_copy_address
@@ -81,21 +81,28 @@ async def _documents(org: str, namespace: str, refs: list[str], scope: ReadFilte
 
 
 async def _memories(org: str, namespace: str, refs: list[str], scope: ReadFilters) -> set[str]:
-    """The `<namespace>/<key>` references whose key is live in a namespace the caller
+    """The `<namespace>/<key>` references whose key is undeleted in a namespace the caller
     reads, under any agent, user and session its read scope reaches. Not the request's
-    namespace: the one each reference names, which `memory.get` would read."""
-    found: set[str] = set()
-    reads: dict[str, bool] = {}
+    namespace: the one each reference names, checked once and read in one bulk read,
+    every named namespace side by side."""
+    keys: dict[str, list[str]] = {}
     for ref in refs:
         named, _, key = ref.partition("/")
-        if named not in reads:
-            reads[named] = await row_in_scope(org, named, Role.VIEWER, hides_answer=False)
-        if not reads[named]:
-            continue
+        keys.setdefault(named, []).append(key)
+
+    async def held(named: str, wanted: list[str]) -> set[str]:
+        if not await reads_named_namespace(
+            org, named, op="memory.proposals", transport="proposal_source"
+        ):
+            return set()
         at = memory_repo.Identity(org=org, namespace=named, agent="*", user_id="*", session_id="*")
-        if await memory_repo.get_by_key(at, key, scope=scope, include_expired=False) is not None:
-            found.add(ref)
-    return found
+        found: set[str] = set()
+        for part in ch_params.chunks(wanted):
+            rows = await memory_repo.get_many_by_keys(at, part, scope=scope)
+            found |= {f"{named}/{r.memory_key}" for r in rows}
+        return found
+
+    return set().union(*await asyncio.gather(*(held(n, k) for n, k in keys.items())))
 
 
 _Read = Callable[[str, str, list[str], ReadFilters], Awaitable[set[str]]]

@@ -70,8 +70,6 @@ _TRACE_PREFIXES: Final[tuple[tuple[str, str], ...]] = (
     ("reflection:", "derived"),
     ("okf:", "imported"),
     ("curated_doc://", "imported"),
-    # A memory of another namespace its writer took the text from (`memory:<ns>/<key>`).
-    ("memory:", "imported"),
 )
 
 
@@ -120,6 +118,13 @@ def _contrast_refs(text: str) -> tuple[str, ...]:
     return refs if all(r and r != "-" for r in refs) else ()
 
 
+def _states_memory(trace: str) -> bool:
+    """Whether `trace` states a memory of another namespace its writer took the text from,
+    `memory:<namespace>/<key>`: `memory:` then a namespace, so an app's `memory://` address
+    is no memory source."""
+    return trace.startswith("memory:") and trace[7:8] not in ("", "/")
+
+
 def _memory_ref(text: str) -> str:
     """`<namespace>/<key>` as a reference: '' unless both are named. A namespace name holds
     no `/`, so the key is everything after the first one."""
@@ -157,7 +162,7 @@ def classify_trace(source_trace: str) -> TraceSource:
         return TraceSource("contrast", _contrast_refs(s.removeprefix("contrast:")))
     if s.startswith("curated_doc://"):
         return TraceSource("document", _document_refs(s.removeprefix("curated_doc://")))
-    if s.startswith("memory:"):
+    if _states_memory(s):
         ref = _memory_ref(s.removeprefix("memory:"))
         return TraceSource("memory", (ref,) if ref else ())
     if s.startswith(("extract:", "pipeline:set_from_messages")):
@@ -287,7 +292,7 @@ def class_from_trace(source_trace: str) -> str:
     for prefix, cls in _TRACE_PREFIXES:
         if s.startswith(prefix):
             return cls
-    return ""
+    return "imported" if _states_memory(s) else ""
 
 
 def source_class_for(

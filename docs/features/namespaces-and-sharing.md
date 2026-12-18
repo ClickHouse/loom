@@ -226,6 +226,8 @@ row the drawer shows. Its source is the memory it was proposed from,
 its own namespace and which the review of the other one could not read. The review shows
 it as "A memory of another namespace: team-a/deploy-window" to a reviewer who reads that
 namespace while the key is live there, and as a source that cannot be read to anyone else.
+A proposal from a restricted namespace, or one whose classification could not be read,
+states no source, so no reader of the other namespace learns its name.
 The proposal is the namespace's (agent, user and session `-`) and is declared `imported`,
 as a copy is. A key the namespace already holds as an accepted memory refuses it (409
 `KEY_HOLDS_FACT`), as does a key whose namespace-wide row there is a proposal, a rejected
@@ -254,10 +256,11 @@ served under (`target_key`, else the source's key). The refusal names that key a
 under, and writes nothing; the same promotion goes through once the results are recorded. Text the shared row already
 holds is not held, and `memory.demote` never is. When the suites cannot be read, a promotion of new text answers 503.
 
-A copy keeps the namespace and id of the memory it was copied from (`cross_promoted_from_*`).
+A copy keeps the namespace and id of the memory it was copied from (`cross_promoted_from_*`),
+and later writes to the key keep them.
 [`memory.provenance`](memory/history-and-provenance.md#who-wrote-it-actor-and-source-class)
-answers them, and the drawer's **Provenance** shows **Copied from** with the namespace and,
-for a reader of that namespace while the source is live, its key.
+answers them to a reader of that namespace, and the drawer's **Provenance** shows **Key
+copied from** with the namespace and, while the source is live, its key.
 
 `memory.copy_to` reads the source row by key and records the caller as the copy's actor, so it needs a caller: with
 sign-in on, a token that reads the source and writes the target; with sign-in off, the one user of a single-user

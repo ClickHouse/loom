@@ -2972,10 +2972,10 @@ function shortUrl(u: string): string {
 }
 
 /** One grouped "Provenance" block: where a memory came from and what led to it —
- *  Source (origin/stage or conversation), the memory it was copied from, Trigger (run_id),
- *  Cited source, and authored derived_from/etc. Links. Renders nothing when there's no
- *  signal. A pull request cited (`pr:`) is a link to it, with the decision's outcome quote
- *  under it. */
+ *  Source (origin/stage or conversation), the memory a copy wrote the key from (which later
+ *  writes to the key keep), Trigger (run_id), Cited source, and authored derived_from/etc.
+ *  Links. Renders nothing when there's no signal. A pull request cited (`pr:`) is a link to
+ *  it, with the decision's outcome quote under it. */
 function ProvenanceSection({
   provenance,
   quote = null,
@@ -3047,7 +3047,7 @@ function ProvenanceSection({
         )}
         {copiedFrom && (
           <>
-            <dt className="text-text-muted">Copied from</dt>
+            <dt className="text-text-muted">Key copied from</dt>
             <dd className="break-all font-mono">
               {p.copied_from_key ? `${copiedFrom} · ${p.copied_from_key}` : copiedFrom}
             </dd>
