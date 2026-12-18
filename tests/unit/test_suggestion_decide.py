@@ -63,11 +63,12 @@ def stored(
     memory: MemoryRow, target: MemoryRow | None = None, *, relation: str = "", **over: Any
 ) -> dict[str, Any]:
     """A pending suggestion as the store reads it, bound to its rows' revisions: a link from
-    `memory` to `target` (`relation`, depends_on by default), else the kind `suggested_kind`
-    for `memory`."""
+    `memory` to `target` (`relation`, depends_on by default; `ends=(from_key, to_key)` lists
+    it under its to end), else the kind `suggested_kind` for `memory`."""
+    from_key, to_key = over.pop("ends", (memory.memory_key, target.memory_key if target else ""))
     if target is not None:
         relation = relation or "depends_on"
-        fp = domain.fingerprint_link(ORG, NS, memory.memory_key, relation, target.memory_key)
+        fp = domain.fingerprint_link(ORG, NS, from_key, relation, to_key)
     else:
         fp = domain.fingerprint_kind(ORG, NS, memory.memory_key, over.get("suggested_kind", ""))
     row: dict[str, Any] = {
@@ -86,8 +87,8 @@ def stored(
         "suggested_kind": "",
         "suggested_status": "",
         "relation": relation,
-        "from_key": memory.memory_key,
-        "to_key": target.memory_key if target else "",
+        "from_key": from_key,
+        "to_key": to_key,
         "target_key": target.memory_key if target else "",
         "target_memory_id": target.memory_id if target else "",
         "target_sha256": target.content_sha256 if target else "",
@@ -567,6 +568,16 @@ async def test_needs_kind_unless_accepted_together(world: World) -> None:
     assert codes(out) == [(True, "accepted", ""), (True, "accepted", "")]
     assert out[1].recorded_kind == "hypothesis"
     assert world.live == {("bench/run", "cache/warm", "refutes")}
+
+
+async def test_needs_kind_reads_the_to_end_a_link_is_listed_under(world: World) -> None:
+    # A new hypothesis is the row a supports link from a stored run is listed under.
+    h, e = head("m-1", "cache/warm", memory_type="hypothesis"), head("m-2", "bench/run")
+    world.add(h, e)
+    s = stored(h, e, relation="supports", ends=("bench/run", "cache/warm"))
+    world.rows = [s]
+    assert codes(await decide([s])) == [(True, "accepted", "")]
+    assert world.live == {("bench/run", "cache/warm", "supports")}
 
 
 async def test_needs_kind_reads_the_bound_row_of_a_shared_key(world: World) -> None:

@@ -162,11 +162,11 @@ def _visible(
     return shown, examined
 
 
-def _direction(s: _Shown) -> domain.Direction | None:
+def _direction(r: Mapping[str, Any]) -> domain.Direction | None:
     """Which way a link runs from the row it is listed under; None for a kind suggestion."""
-    if s.target is None:
+    if r["type"] == "kind":
         return None
-    return "out" if s.row["memory_key"] == s.row["from_key"] else "in"
+    return "out" if r["memory_key"] == r["from_key"] else "in"
 
 
 def _required_kinds(r: Mapping[str, Any]) -> list[tuple[str, str]]:
@@ -175,7 +175,7 @@ def _required_kinds(r: Mapping[str, Any]) -> list[tuple[str, str]]:
     link. By id, since another identity's row at the same key holds its own kind."""
     from_kind, to_kind = domain.EVIDENCE_KINDS.get(r["relation"], ("", ""))
     ends = (r["memory_id"], r["target_memory_id"])
-    if r["memory_key"] != r["from_key"]:  # listed under its to end (`_direction`)
+    if _direction(r) == "in":
         ends = ends[::-1]
     return [(end, kind) for end, kind in zip(ends, (from_kind, to_kind), strict=True) if kind]
 
@@ -217,7 +217,7 @@ def _suggestion(s: _Shown, me: str | None, kind_rows: Sequence[Mapping[str, Any]
         suggested_kind=r["suggested_kind"],
         suggested_status=r["suggested_status"],
         relation=r["relation"],
-        direction=_direction(s),
+        direction=_direction(r),
         target_key=r["target_key"],
         target_excerpt=""
         if target is None or target.sensitivity == "high"
