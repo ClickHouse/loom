@@ -1205,12 +1205,13 @@ def _bearer_from_headers(headers: Any) -> str:
 # The hook bounds derive from a measured round trip; these env values
 # override them.
 _HOOK_BOUND_DEFAULT_MS = 3000
+_HOOK_BOUND_MAX_MS = 8000
 _HOOK_OVERRIDES = ("LOOM_HOOK_TIMEOUT_MS", "LOOM_HOOK_EXIT_MS", "LOOM_SHUNT_READ_CAP")
 
 
 _JS_RADIX_NUMBER = re.compile(r"0[xX][0-9a-fA-F]+|0[oO][0-7]+|0[bB][01]+")
 _JS_DECIMAL_NUMBER = re.compile(
-    r"[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?|[+-]?Infinity"
+    r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?|[+-]?Infinity"
 )
 # JavaScript's whitespace differs from Python's both ways: it has U+FEFF, and lacks the
 # U+001C..U+001F and U+0085 that `str.strip` removes.
@@ -1235,6 +1236,51 @@ def _js_number(raw: str) -> float:
     return float(text.replace("Infinity", "inf"))
 
 
+def _ms(value: float) -> str:
+    return f"{value:.15g} ms"
+
+
+def _timeout_beside_exit(timeouts: dict[str, str], labels: list[str], source: str) -> float | None:
+    """The LOOM_HOOK_TIMEOUT_MS the hooks read with a LOOM_HOOK_EXIT_MS from `source`,
+    None when none is set or the hooks ignore it. `timeouts` maps a source to its raw
+    value, `labels` lists the sources as `hook_override_check` builds them. The same
+    source comes first. Whether the environment or a settings file's `env` wins is not
+    documented, so the environment is next; among settings files a later one wins."""
+    for where in (source, labels[0], *reversed(labels[1:])):
+        if where in timeouts:
+            value = _js_number(timeouts[where])
+            return value if math.isfinite(value) and value > 0 else None
+    return None
+
+
+def _exit_grace_message(setting: str, grace: float, timeout: float | None) -> str:
+    """What a valid LOOM_HOOK_EXIT_MS does, judged against the grace the hooks use
+    without it: the request bound `timeout` when it is known, else the measured one.
+    The grace bounds how long a hook stays up after its last send; it leaves the
+    request bound alone."""
+    bound = "the measured 3–8 s bound" if timeout is None else f"the {_ms(timeout)} bound"
+    if timeout is not None and grace == timeout:
+        return (
+            f"{setting} equals the {_ms(timeout)} grace LOOM_HOOK_TIMEOUT_MS gives without "
+            "it; it is redundant — remove it."
+        )
+    if grace < (_HOOK_BOUND_DEFAULT_MS if timeout is None else timeout):
+        return (
+            f"{setting}: a hook exits {_ms(grace)} after its last send, before a request "
+            f"it sent can run out {bound}, so captures over a slow link are dropped — "
+            "remove it."
+        )
+    if timeout is None and grace <= _HOOK_BOUND_MAX_MS:
+        return (
+            f"{setting} replaces the grace the measured round trip sets (3–8 s) — "
+            "remove it and let the round trip set it."
+        )
+    return (
+        f"{setting}: a hook process can stay up to {_ms(grace)} after its last send "
+        f"while its requests still abort at {bound} — remove it."
+    )
+
+
 def hook_override_check(home: Path, env: dict[str, str], project: Path | None) -> list[Check]:
     """One WARN per hook override found in the environment or in a settings
     file's `env` (which Claude Code applies to its hooks), saying what each
@@ -1250,6 +1296,8 @@ def hook_override_check(home: Path, env: dict[str, str], project: Path | None) -
             raw = str((where or {}).get(name) or "")
             if raw:
                 found.append((name, raw, source))
+    labels = [source for _, source in sources]
+    timeouts = {source: raw for name, raw, source in found if name == "LOOM_HOOK_TIMEOUT_MS"}
     out: list[Check] = []
     for name, raw, source in found:
         value = _js_number(raw)
@@ -1265,6 +1313,9 @@ def hook_override_check(home: Path, env: dict[str, str], project: Path | None) -
             )
         elif not (math.isfinite(value) and value > 0):
             why = f"{setting} is not a finite positive number; the hooks ignore it — remove it."
+        elif name == "LOOM_HOOK_EXIT_MS":
+            timeout = _timeout_beside_exit(timeouts, labels, source)
+            why = _exit_grace_message(setting, value, timeout)
         elif value == _HOOK_BOUND_DEFAULT_MS:
             why = f"{setting} equals the built-in floor; it is redundant — remove it."
         elif value > _HOOK_BOUND_DEFAULT_MS:

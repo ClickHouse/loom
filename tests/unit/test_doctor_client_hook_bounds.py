@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import math
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -45,7 +46,9 @@ def test_each_override_is_named_with_its_source_and_effect(tmp_path: Path) -> No
     out = _texts(dc.hook_override_check(tmp_path, {"LOOM_HOOK_EXIT_MS": "3000"}, None))
     assert len(out) == 3
     exit_line = next(t for t in out if t.startswith("LOOM_HOOK_EXIT_MS=3000"))
-    assert "the environment" in exit_line and "redundant" in exit_line
+    # 3000 is no floor for the grace: the timeout in the settings file is 8000
+    assert "the environment" in exit_line and "redundant" not in exit_line
+    assert "exits 3000 ms after its last send" in exit_line and "the 8000 ms bound" in exit_line
     timeout_line = next(t for t in out if t.startswith("LOOM_HOOK_TIMEOUT_MS=8000"))
     assert "~/.claude/settings.json env" in timeout_line
     assert "hold a tool call for 8 s" in timeout_line and "round trip" in timeout_line
@@ -112,7 +115,8 @@ def test_a_radix_literal_the_hooks_read_is_not_named_as_ignored(
     tmp_path: Path, name: str, raw: str
 ) -> None:
     (out,) = _texts(dc.hook_override_check(tmp_path, {name: raw}, None))
-    assert "below the built-in floor" in out
+    read = "below the built-in floor" if name == "LOOM_HOOK_TIMEOUT_MS" else "exits"
+    assert read in out
     assert "not a finite positive number" not in out and "hooks ignore it" not in out
 
 
@@ -145,11 +149,126 @@ def test_a_radix_literal_the_hooks_read_is_not_named_as_ignored(
         ("inf", math.nan),
         ("nan", math.nan),
         ("1 2", math.nan),
+        ("1.", 1),
+        ("1.e-3", 0.001),
+        ("-.5", -0.5),
+        (".", math.nan),
+        ("1.5.", math.nan),
     ],
 )
 def test_the_hook_bound_is_parsed_as_javascript_number_parses_it(raw: str, expected: float) -> None:
     got = dc._js_number(raw)
     assert math.isnan(got) if math.isnan(expected) else got == expected
+
+
+def test_a_long_run_of_digits_that_is_no_number_is_rejected_at_once(tmp_path: Path) -> None:
+    start = time.perf_counter()
+    assert math.isnan(dc._js_number("9" * 200_000 + "ms"))
+    assert time.perf_counter() - start < 1
+
+
+def _settings(home: Path, env: dict[str, str], name: str = "settings.json") -> None:
+    (home / ".claude").mkdir(parents=True, exist_ok=True)
+    (home / ".claude" / name).write_text(json.dumps({"env": env}))
+
+
+def _exit_line(home: Path, env: dict[str, str], project: Path | None = None) -> str:
+    texts = _texts(dc.hook_override_check(home, env, project))
+    (line,) = (t for t in texts if t.startswith("LOOM_HOOK_EXIT_MS="))
+    return line
+
+
+@pytest.mark.parametrize("exit_ms", ["0xbb8", "3000"])
+def test_a_grace_below_the_request_bound_is_not_redundant(tmp_path: Path, exit_ms: str) -> None:
+    env = {"LOOM_HOOK_TIMEOUT_MS": "8000", "LOOM_HOOK_EXIT_MS": exit_ms}
+    texts = _texts(dc.hook_override_check(tmp_path, env, None))
+    assert len(texts) == 2
+    line = next(t for t in texts if t.startswith("LOOM_HOOK_EXIT_MS="))
+    assert "redundant" not in line
+    assert "exits 3000 ms after its last send" in line and "the 8000 ms bound" in line
+    assert "captures over a slow link are dropped" in line
+    timeout_line = next(t for t in texts if t.startswith("LOOM_HOOK_TIMEOUT_MS="))
+    assert "hold a tool call for 8 s" in timeout_line
+
+
+def test_a_grace_equal_to_the_request_bound_is_redundant(tmp_path: Path) -> None:
+    env = {"LOOM_HOOK_TIMEOUT_MS": "8000", "LOOM_HOOK_EXIT_MS": "8000"}
+    line = _exit_line(tmp_path, env)
+    assert "equals the 8000 ms grace LOOM_HOOK_TIMEOUT_MS gives without it" in line
+    assert "redundant" in line
+
+
+def test_a_grace_past_the_request_bound_leaves_the_requests_aborting_at_it(tmp_path: Path) -> None:
+    env = {"LOOM_HOOK_TIMEOUT_MS": "8000", "LOOM_HOOK_EXIT_MS": "20000"}
+    line = _exit_line(tmp_path, env)
+    assert "stay up to 20000 ms after its last send" in line
+    assert "requests still abort at the 8000 ms bound" in line
+    assert "redundant" not in line
+
+
+def test_a_grace_alone_is_never_redundant_at_the_floor(tmp_path: Path) -> None:
+    line = _exit_line(tmp_path, {"LOOM_HOOK_EXIT_MS": "3000"})
+    assert "redundant" not in line
+    assert "replaces the grace the measured round trip sets (3–8 s)" in line
+
+
+def test_a_grace_alone_below_the_floor_exits_before_the_measured_bound(tmp_path: Path) -> None:
+    line = _exit_line(tmp_path, {"LOOM_HOOK_EXIT_MS": "2500"})
+    assert "exits 2500 ms after its last send" in line
+    assert "the measured 3–8 s bound" in line and "redundant" not in line
+
+
+def test_a_grace_alone_past_the_measured_bound_stays_up_longer(tmp_path: Path) -> None:
+    line = _exit_line(tmp_path, {"LOOM_HOOK_EXIT_MS": "20000"})
+    assert "stay up to 20000 ms after its last send" in line
+    assert "requests still abort at the measured 3–8 s bound" in line
+
+
+def test_a_grace_beside_an_ignored_timeout_is_judged_against_the_measured_bound(
+    tmp_path: Path,
+) -> None:
+    env = {"LOOM_HOOK_TIMEOUT_MS": "abc", "LOOM_HOOK_EXIT_MS": "5000"}
+    texts = _texts(dc.hook_override_check(tmp_path, env, None))
+    timeout_line = next(t for t in texts if t.startswith("LOOM_HOOK_TIMEOUT_MS="))
+    assert "not a finite positive number" in timeout_line
+    exit_line = next(t for t in texts if t.startswith("LOOM_HOOK_EXIT_MS="))
+    assert "replaces the grace the measured round trip sets" in exit_line
+    assert "redundant" not in exit_line
+
+
+def test_a_timeout_in_a_settings_file_bounds_a_grace_in_the_environment(tmp_path: Path) -> None:
+    _settings(tmp_path, {"LOOM_HOOK_TIMEOUT_MS": "8000"})
+    line = _exit_line(tmp_path, {"LOOM_HOOK_EXIT_MS": "8000"})
+    assert "equals the 8000 ms grace LOOM_HOOK_TIMEOUT_MS gives without it" in line
+
+
+def test_the_timeout_of_the_graces_own_source_wins(tmp_path: Path) -> None:
+    project = tmp_path / "repo"
+    _settings(project, {"LOOM_HOOK_TIMEOUT_MS": "8000", "LOOM_HOOK_EXIT_MS": "5000"})
+    _settings(tmp_path, {"LOOM_HOOK_TIMEOUT_MS": "4000"})
+    line = _exit_line(tmp_path, {"LOOM_HOOK_TIMEOUT_MS": "6000"}, project)
+    assert "the 8000 ms bound" in line and "exits 5000 ms" in line
+
+
+def test_without_one_in_its_source_the_environment_timeout_bounds_the_grace(
+    tmp_path: Path,
+) -> None:
+    _settings(tmp_path, {"LOOM_HOOK_EXIT_MS": "9000"})
+    project = tmp_path / "repo"
+    _settings(project, {"LOOM_HOOK_TIMEOUT_MS": "8000"}, "settings.local.json")
+    line = _exit_line(tmp_path, {"LOOM_HOOK_TIMEOUT_MS": "6000"}, project)
+    assert "still abort at the 6000 ms bound" in line
+
+
+def test_without_one_in_its_source_or_the_environment_the_later_settings_file_wins(
+    tmp_path: Path,
+) -> None:
+    project = tmp_path / "repo"
+    _settings(tmp_path, {"LOOM_HOOK_EXIT_MS": "9000"})
+    _settings(project, {"LOOM_HOOK_TIMEOUT_MS": "4000"})
+    _settings(project, {"LOOM_HOOK_TIMEOUT_MS": "8000"}, "settings.local.json")
+    line = _exit_line(tmp_path, {}, project)
+    assert "still abort at the 8000 ms bound" in line
 
 
 def test_an_ignored_value_in_the_managed_settings_names_who_changes_it(tmp_path: Path) -> None:
