@@ -57078,7 +57078,8 @@
      "add_help": true,
      "allow_abbrev": true,
      "defaults": {
-      "func": "server.cli.serve:_cmd_lite"
+      "func": "server.cli.serve:_cmd_lite",
+      "port": 7777
      },
      "groups": [
       {
@@ -57314,7 +57315,7 @@
                ],
                "dest": "port",
                "action": "_StoreAction",
-               "default": 7777,
+               "default": "==SUPPRESS==",
                "const": null,
                "choices": null,
                "nargs": null,
@@ -57329,7 +57330,7 @@
                ],
                "dest": "path",
                "action": "_StoreAction",
-               "default": null,
+               "default": "==SUPPRESS==",
                "const": null,
                "choices": null,
                "nargs": null,

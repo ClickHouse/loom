@@ -70,12 +70,8 @@ def _cmd_lite_service(args: argparse.Namespace) -> int:
 
 
 def _lite_location(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument(
-        "--port", type=int, default=7777, help="Loopback port to serve on (default: 7777)"
-    )
-    parser.add_argument(
-        "--path", default=None, help="Data directory (default: LOOM_CHDB_PATH, ~/.loom/lite)"
-    )
+    parser.add_argument("--port", type=int, help="Loopback port to serve on (default: 7777)")
+    parser.add_argument("--path", help="Data directory (default: LOOM_CHDB_PATH, ~/.loom/lite)")
 
 
 def _add_lite_service(parser: argparse.ArgumentParser) -> None:
@@ -84,7 +80,11 @@ def _add_lite_service(parser: argparse.ArgumentParser) -> None:
     )
     service.set_defaults(func=_cmd_lite_service)
     commands = service.add_subparsers(dest="subcommand", required=True)
-    _lite_location(commands.add_parser("install", help="Install and start the user service."))
+    # Keep the location parsed before `service install` unless explicitly overridden.
+    install = commands.add_parser(
+        "install", help="Install and start the user service.", argument_default=argparse.SUPPRESS
+    )
+    _lite_location(install)
     commands.add_parser("status", help="Show the service, its data directory and server health.")
     commands.add_parser("start", help="Start the installed service.")
     commands.add_parser("stop", help="Stop the service until the next login or start.")
@@ -219,7 +219,7 @@ def _add_serve_and_migrate_parsers(sub: Any) -> None:
     p_lite.add_argument(
         "--apply", action="store_true", help="With --restore-cleanup: apply the cleanup"
     )
-    p_lite.set_defaults(func=_cmd_lite)
+    p_lite.set_defaults(func=_cmd_lite, port=7777)
     _add_lite_service(p_lite)
 
     p_migrate = sub.add_parser(

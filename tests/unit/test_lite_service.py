@@ -42,6 +42,23 @@ def test_lite_entry_points(
     assert "not installed" in capsys.readouterr().out
 
 
+def test_install_keeps_the_location_on_either_side_of_the_subcommand(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    parsed: list[tuple[str | None, int]] = []
+
+    def capture(args: argparse.Namespace) -> int:
+        parsed.append((args.path, args.port))
+        return 0
+
+    monkeypatch.setattr(service, "run", capture)
+    flags = ["--path", str(tmp_path), "--port", "7612"]
+    assert _entrypoint.main(["lite", *flags, "service", "install"]) == 0
+    assert _entrypoint.main(["lite", "service", "install", *flags]) == 0
+    assert _entrypoint.main(["lite", "service", "install"]) == 0
+    assert parsed == [(str(tmp_path), 7612), (str(tmp_path), 7612), (None, 7777)]
+
+
 def _args(action: str, data: Path, port: int = 7777) -> argparse.Namespace:
     return argparse.Namespace(
         subcommand=action,
