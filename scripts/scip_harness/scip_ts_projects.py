@@ -1455,6 +1455,59 @@ def _dropped_reference(path: str, base: dict[str, Any], entry: dict[str, Any] | 
     return not base_refs.issubset(head_refs)
 
 
+def _fallback_base_config(checkout: Path, base_rev: str, relpath: str) -> dict[str, Any] | None:
+    """A changed config's raw object at BASE, read only when the oracle could
+    not run: the conservative fallback's view of an umbrella or a shrink."""
+    proc = subprocess.run(
+        ["git", "-C", str(checkout), "show", f"{base_rev}:{relpath}"],
+        capture_output=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return None
+    try:
+        return parse_tsconfig_text(proc.stdout.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+
+
+def _raw_field_set(data: dict[str, Any], key: str) -> tuple[bool, set[str] | None]:
+    value = data.get(key)
+    if value is None:
+        return True, None
+    if isinstance(value, list) and all(isinstance(item, str) for item in value):
+        return True, set(value)
+    return False, None
+
+
+def _raw_only_grows(base: dict[str, Any], head: dict[str, Any]) -> bool:
+    """Conservative fallback for a changed config with no oracle: True only
+    when every raw membership field can only add files over BASE."""
+    if base.get("extends") != head.get("extends"):
+        return False
+    if base.get("compilerOptions") != head.get("compilerOptions"):
+        return False
+    for key, subset in (("files", True), ("include", True), ("exclude", False)):
+        ok_base, base_set = _raw_field_set(base, key)
+        ok_head, head_set = _raw_field_set(head, key)
+        if not ok_base or not ok_head:
+            return False
+        if key == "include" and base_set is None:
+            if head_set is not None:
+                return False
+            continue
+        if key == "exclude" and base_set is None:
+            if head_set is not None:
+                return False
+            continue
+        if subset:
+            if base_set is not None and (head_set is None or not base_set <= head_set):
+                return False
+        elif head_set is not None and (base_set is None or not head_set <= base_set):
+            return False
+    return True
+
+
 def _select_fallback(
     projects: list[str],
     paths: list[str],
@@ -1485,6 +1538,13 @@ def _select_fallback(
                     path, base, tree.entry(path) if not tree.fallback else None
                 ):
                     return list(projects)
+                if base is not None and checkout is not None:
+                    try:
+                        head_data = load_tsconfig(checkout / path)
+                    except (OSError, ValueError):
+                        head_data = None
+                    if head_data is not None and not _raw_only_grows(base, head_data):
+                        return list(projects)
                 if "/" in path:
                     directory = _config_dir(path)
                     if any(
@@ -2013,17 +2073,29 @@ def main(argv: list[str] | None = None) -> int:
             tree = _Tree(configs={}, fallback="no tree")
             expanded = None
         base_tree = None
+        base_configs: dict[str, dict[str, Any]] | None = None
         if args.base_rev and args.checkout is not None:
             base_tree = read_tree_file(args.base_tree) if args.base_tree is not None else None
             if base_tree is None:
                 base_tree = build_base_tree(args.checkout, args.base_rev)
                 if args.base_tree is not None:
                     save_tree(base_tree, args.base_tree)
+            if tree.fallback and base_tree.fallback:
+                base_configs = {}
+                stop_configs = {_member_stop_config(project) for project in projects}
+                for path in changed:
+                    name = PurePosixPath(path).name
+                    if (name.startswith("tsconfig") and name.endswith(".json")) or (
+                        path in stop_configs
+                    ):
+                        parsed = _fallback_base_config(args.checkout, args.base_rev, path)
+                        if parsed is not None:
+                            base_configs[path] = parsed
         dropped: list[str] = []
         projects = select_projects_for_delta(
             projects,
             changed,
-            None,
+            base_configs,
             expanded,
             None,
             tree,
