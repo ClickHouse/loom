@@ -267,6 +267,10 @@ export function tabWork(work: Work, kinds: readonly string[]): "hidden" | "unkno
   return n === 0 && capped ? "unknown" : { n, capped, settleRole: "" };
 }
 
+/** Whether a To decide tab's count says something waits in it. */
+const waits = (w: ReturnType<typeof tabWork> | undefined): w is KindCount =>
+  w !== null && typeof w === "object" && w.n > 0;
+
 /** Who decides a tab's kinds, for a role that reads them and settles none; null otherwise.
  *  Where the role still decides some of them (`own`), it names who decides the rest. */
 export function whoDecides(
@@ -419,7 +423,7 @@ export function ReviewQueue() {
   // a role not known to be refused it.
   const offered = (d: (typeof DECIDE)[number]) => {
     const w = tabWork(work, d.kinds);
-    return w === "unknown" ? !(roleKnown && reads[d.tab] === false) : w !== null && w !== "hidden" && w.n > 0;
+    return w === "unknown" ? !(roleKnown && reads[d.tab] === false) : waits(w);
   };
   // A queue that holds more than what waits is under Browse while nothing of it waits, and
   // while the counts are read, for a role that reads it.
@@ -445,7 +449,6 @@ export function ReviewQueue() {
   // count is not known (a count cut short before it found any is not known), so a
   // namespace switch does not keep the previous namespace's tab. It waits for the role, so
   // a queue whose count is not known is not opened for a role refused it.
-  const waits = (w: ReturnType<typeof tabWork> | undefined) => w !== null && typeof w === "object" && w.n > 0;
   const first = (DECIDE.find((d) => waits(tabWork(work, d.kinds))) ?? DECIDE.find(offered))?.tab ?? null;
   const counted = !wholeNamespace || readFor === scopeKey;
   useEffect(() => {
@@ -558,7 +561,7 @@ export function ReviewQueue() {
                 ? decide.map((d) => (
                     <TabTrigger key={d.tab} value={d.tab} icon={d.icon}>
                       {QUEUE_TABS[d.tab]}
-                      {d.work !== null && typeof d.work === "object" && d.work.n > 0 && (
+                      {waits(d.work) && (
                         <span className="tabular-nums">
                           {fmtInt(d.work.n)}
                           {d.work.capped ? "+" : ""}

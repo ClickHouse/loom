@@ -270,7 +270,9 @@ export function UpstreamChangesPanel() {
       )}
       {groups.length === 0 && (
         <p tabIndex={-1} data-focus-target="empty" className="m-0 text-sm text-text-muted">
-          {U.EMPTY}
+          {/* A list emptied by settles made here found rows: only a read that found none
+              and was cut short is not known to be empty. */}
+          {capped && all.length === 0 ? U.CUT_SHORT : U.EMPTY}
         </p>
       )}
       {groups.map((g, index) => {

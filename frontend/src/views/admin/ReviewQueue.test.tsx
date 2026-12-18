@@ -1107,10 +1107,20 @@ describe("ReviewQueue", () => {
     const work = counted({});
     work.counts.upstream_changed = { n: 0, capped: true, settleRole: "writer" };
     vi.mocked(readReviewWork).mockResolvedValue(work);
+    // The tab's own list walks with the same budget, so it comes back empty and cut short.
+    const empty = { entries: [], total: 0, groups: 0, capped: false, unknownKind: false, failed: null };
+    vi.mocked(listUpstreamChanges).mockResolvedValue({ ...empty, capped: true });
+    onTestFinished(() => {
+      vi.mocked(listUpstreamChanges).mockImplementation(async () => empty);
+    });
     seed("ns-a", "admin");
     render(<ReviewQueue />);
     await waitFor(() => expect(tabNames()).toEqual(["Upstream changes"]), WAIT);
     expect(screen.queryByText(/Nothing waits for a decision/)).toBeNull();
+    expect(
+      await screen.findByText("The read was cut short before it found any changed upstream.", {}, WAIT),
+    ).toBeVisible();
+    expect(screen.queryByText("Nothing here rests on a change any more")).toBeNull();
   });
 
   // Fails when a count cut short before it found any opens a panel that says nothing waits:
@@ -1148,6 +1158,29 @@ describe("ReviewQueue", () => {
     expect(
       await screen.findByText("Evidence changed: the count was cut short before it found any.", {}, WAIT),
     ).toBeVisible();
+    expect(screen.queryByText("Nothing else waits for a decision.")).toBeNull();
+  });
+
+  // Fails when Other says nothing else waits under a note that part of its answer is missing.
+  it("says on Other that nothing waits in what was read when a kind went unread", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(readReviewWork).mockResolvedValue(counted({ review: 1 }, "writer"));
+    vi.mocked(namespaceWorklist).mockResolvedValue({
+      org: ORG,
+      namespace: "ns-a",
+      computed_at: "2026-09-19T08:00:00",
+      window_days: 30,
+      kinds: [],
+      items: [],
+      entries: [],
+      degraded: ["review: unavailable"],
+      served_recorded: true,
+      served_covers: "",
+    });
+    seed("ns-a", "writer");
+    render(<ReviewQueue />);
+    await waitFor(() => selected(/Other/), WAIT);
+    expect(await screen.findByText("Nothing waits in what was read.", {}, WAIT)).toBeVisible();
     expect(screen.queryByText("Nothing else waits for a decision.")).toBeNull();
   });
 

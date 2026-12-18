@@ -5,6 +5,7 @@ import { TableSkeleton } from "../../components/Skeleton";
 import { DegradedNotes } from "../../components/ui/DegradedNotes";
 import { useAbortableEffect } from "../../lib/hooks";
 import { useIdentity } from "../../lib/state";
+import { NOTHING_IN_WHAT_WAS_READ } from "../../lib/worklistWords";
 import { KindSection, worklistKindLabel } from "../assistant/cards/WorklistBody";
 import { CardSection } from "../assistant/cards/section";
 
@@ -50,7 +51,8 @@ export function OtherDecisionsPanel({ kinds }: { kinds: string[] }) {
         ))}
         {waiting.length === 0 && cut.length === 0 ? (
           <p className="m-0 text-sm text-text-muted" role="status">
-            Nothing else waits for a decision.
+            {/* A kind that went unread is never one where nothing waits. */}
+            {notes.length > 0 ? NOTHING_IN_WHAT_WAS_READ : "Nothing else waits for a decision."}
           </p>
         ) : (
           waiting.map((k) => (
