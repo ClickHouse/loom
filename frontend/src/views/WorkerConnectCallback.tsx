@@ -13,7 +13,7 @@ import { PageContainer } from "../layout/PageContainer";
 import { isModifiedClick } from "../lib/graphLink";
 import { useMounted } from "../lib/hooks";
 import { replacePage } from "../lib/navigation";
-import { navigationHref, useStore } from "../lib/state";
+import { loadHref, useStore } from "../lib/state";
 import { consumeWorkerConnectReturn, type WorkerConnectReturn } from "../lib/workerConnect";
 
 // The finish route's own bounds: a longer value is refused there, so it is not sent.
@@ -58,9 +58,8 @@ export function WorkerConnectCallback() {
     finishWorkerConnect(body).then(
       (out) => {
         if (out.namespace && RETURNS.has(out.status)) {
-          const query = new URLSearchParams({ namespace: out.namespace, sources: "open", worker_account: out.status });
           // A page load: every build serves /library, and the page moves it to /documents.
-          replacePage(`/library?${query}`);
+          replacePage(loadHref("knowledge", { sources: "open", worker_account: out.status }, out.namespace));
         } else if (mounted.current) setShown(out.status === "expired" ? "expired" : "failed");
       },
       () => {
@@ -80,7 +79,7 @@ export function WorkerConnectCallback() {
             {ENDED[shown]}
           </p>
           <Link
-            href={navigationHref("knowledge", {})}
+            href={loadHref("knowledge", {})}
             size="sm"
             onClick={(e: MouseEvent) => {
               if (isModifiedClick(e)) return;

@@ -2143,9 +2143,10 @@ A run the server closed, which `metadata.closed_by` names (the
 or idle close), judged nothing, so its client's close replaces it and says how the run
 ended. Two closes that both read the run active both apply as the first, and each credits
 what it reports. For two client closes, or a client's close and its MCP session's, the row
-that lands last keeps its status, `confidence` and `memories_used`. The idle sweep writes
-its close one second (in ns) above the version it read, below any client close's, so a
-client's close racing it stands whichever lands last.
+that lands last keeps its status, `confidence` and `memories_used`: a row's version is
+the time it lands. The idle sweep's close takes the version of the row it read plus 1 s,
+below that of any client close since, so a client's close racing it stands whichever row
+lands last.
 
 ## A run its client never completes
 

@@ -306,10 +306,11 @@ MCP `tools/call` runs the same sequence, but for the single-user fill, which is 
 - An idempotent replay is looked up only after authorization and policy admit
   the call, so a stored answer never reaches another principal; its key also holds the
   end user the token is pinned to, so it never reaches another end user of the same
-  subject. The stored answer of a call addressed by a row's id is served once the
-  caller holds the op's role on the namespace that held the row; otherwise the call
-  runs as one sent with no key ([Idempotency](#idempotency)). A replayed call judged in
-  its handler is served from the stored answer and asks no rule.
+  subject. A stored answer is served once the caller holds each role the first call's
+  handler was admitted at on a namespace, and that of a call addressed by a row's id
+  once the caller also holds the op's role on the namespace that held the row;
+  otherwise the call runs as one sent with no key ([Idempotency](#idempotency)). A
+  replayed call judged in its handler is served from the stored answer and asks no rule.
 - The history policy step of this sequence judges a call by the rules of the
   namespace the role gate checked the caller's role on, and of no other. The
   history policy of a call addressed by a row's id, and of a copy into a
@@ -593,7 +594,8 @@ Ops the registry marks idempotent (`GET /v1/operations` says which) accept an
 
 - The first successful response is stored in `loom.idempotency` for 24 hours,
   keyed by the caller's org, its subject and the end user its token is pinned to
-  (`read_user_id`), the op and the key.
+  (`read_user_id`), the op and the key. It is filed under the org the call acted in,
+  and an erasure in that org removes it.
 - A retry with the same key and the same body gets the stored body with
   `X-Idempotent-Replay: true`. The same key with a different body is
   `409 IDEMPOTENT_CONFLICT`.
@@ -602,6 +604,19 @@ Ops the registry marks idempotent (`GET /v1/operations` says which) accept an
   Under any other token of the subject the call runs and stores its own answer.
 - "The same body" is the op's validated input, so a key sent over HTTP replays
   over MCP (as the `_idempotency_key` argument) and back.
+- A stored answer records each namespace the call's handler was admitted on by the
+  gate's check, with the role, beside the namespace the role gate checks: the pattern's
+  namespace of `blacklist.sweep`, `from_namespace` of `skill.fork`, the name
+  `namespace.register` registers. A retry gets the stored answer while its caller holds
+  each recorded role there. Otherwise the call runs as one sent with no key: the handler
+  answers, with no `X-Idempotent-Replay`, and the stored answer stays for a caller who
+  holds them. A retry of `tracker.source.remove` that runs this way answers
+  `NOT_A_SOURCE` once the removal landed, and a client reads that as done; one of
+  `tracker.source.set_mapping` that its handler still admits (a token that does not name
+  a restricted namespace of the source) writes the same mapping again. A call whose
+  handler was admitted on more than 32 such namespaces stores no answer, so its retry
+  runs: a retry of `code.repo.remove_all` past the bound answers `NOT_A_REPO` once the
+  named branch is retired, and a client reads that as done.
 - The stored answer of a call addressed by a row's id (`memory.update_by_id`,
   `memory.apply_everywhere`, `memory.verify`, `memory.redact`, `blacklist.remove`,
   `decision.review`) records the namespace that held the row. A retry gets it once

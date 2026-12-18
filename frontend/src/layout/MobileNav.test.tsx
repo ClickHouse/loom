@@ -179,6 +179,8 @@ describe("MobileNav", () => {
     render(<MobileNav />);
     expect(screen.getByRole("link", { name: "Documents" })).toHaveAttribute("aria-current", "page");
     expect(screen.getByRole("link", { name: "Memories" })).not.toHaveAttribute("aria-current");
+    // A new tab loads Documents as /library, which every build serves.
+    expect(screen.getByRole("link", { name: "Documents" })).toHaveAttribute("href", "/library");
   });
 
   // Fails if a route of the Memories section leaves no tab current, or marks More.

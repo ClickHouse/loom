@@ -1,4 +1,5 @@
 import "./temp-home.mjs";
+import { bestOfThree } from "./best-of-three.mjs";
 import { noIds } from "./recalled-block.mjs";
 import { test } from "node:test";
 import { pathUnder, repoIdentity } from "../lib/loom-client.mjs";
@@ -106,18 +107,6 @@ test("the generated ranges are the characters that render as nothing", () => {
     }
   }
 });
-
-/** The best time of up to three runs of `read`, in milliseconds, so one pause
- *  of the host fails nothing. */
-function bestOfThree(read) {
-  let best = Infinity;
-  for (let run = 0; run < 3 && best >= 500; run++) {
-    const start = performance.now();
-    read();
-    best = Math.min(best, performance.now() - start);
-  }
-  return best;
-}
 
 test("a repository address is read in one pass", () => {
   // The units of the Python case (tests/unit/test_checkout.py): a reader that

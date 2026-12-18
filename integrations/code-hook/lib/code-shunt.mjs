@@ -315,8 +315,9 @@ function declarationLines(declarations) {
 // way to the original call. The adapter places it in its client's reply.
 
 // Not a setting: Claude Code keeps 10,000 characters of a hook's text and
-// Codex spills hook text over 2,500 tokens to a file, so the whole refusal
+// Codex spills hook text over 2,500 tokens to a file, so the refusal as built
 // stays under both; a read answer's declarations are cut from the end to fit.
+// The escapes of lib/host-text.mjs are written after the count.
 export const MAX_REFUSAL_CHARS = 9_000;
 
 const REPEAT_LINE = "To run the original anyway, repeat the identical call once.";

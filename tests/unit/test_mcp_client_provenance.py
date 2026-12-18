@@ -139,7 +139,7 @@ def test_past_its_callers_share_a_recent_session_without_a_slug_keeps_its_client
     monkeypatch,
 ) -> None:
     """A session id the client chose carries no slug: only the cache names its agent, so
-    past its caller's share of the cap, two sessions of 128, the least recent session is
+    past its holder's share of the cap, two sessions of 128, the least recent session is
     dropped, never every one."""
     monkeypatch.setattr(_MCP_AGENT_BY_SESSION, "_maxsize", 128)
     call = {"method": "tools/call", "params": {"name": "loom_memory_set"}}

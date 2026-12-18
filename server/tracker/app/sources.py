@@ -1117,7 +1117,12 @@ async def _admits(auth: AuthInfo, org: str, namespace: str, *, flagged: bool) ->
         return False
     if not restricted:
         return await authz.row_in_scope(org, namespace, Role.ADMIN, hides_answer=False)
-    return await _administers_restricted(auth, org, namespace)
+    administers = await _administers_restricted(auth, org, namespace)
+    if administers:
+        # Decided here and not by the gate, which notes what it admits: a stored answer
+        # of the call records this check too.
+        authz.note_admitted(auth, org, namespace, Role.ADMIN)
+    return administers
 
 
 async def _administers_restricted(auth: AuthInfo, org: str, namespace: str) -> bool:

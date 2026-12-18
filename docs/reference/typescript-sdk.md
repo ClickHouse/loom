@@ -57,7 +57,8 @@ or delete it, or names the `loom login` that a call then sends instead. While th
 default profile holds a session for another server, no message names a `loom login` of
 that profile, which would end the session: it names the `loom whoami --profile` that
 asks that session and the `loom login` that signs in beside it under another profile,
-as the Python SDK does.
+as the Python SDK does, and `login()` refuses that profile's placeholder `<name>`.
+`login()` answers what `whoami()` does, with the `profile` it signed in.
 `login()` takes the server's address alone, an `@` in its path written `%40`,
 and refuses any other before it sends a request: one that holds a
 `user:password@`, a query or a fragment. A session stored under an address that

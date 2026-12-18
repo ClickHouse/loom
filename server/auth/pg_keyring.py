@@ -63,7 +63,7 @@ async def listing() -> list[dict[str, Any]]:
     return [_naive(r) for r in found]
 
 
-async def now() -> datetime:
+async def store_now() -> datetime:
     """The Postgres clock, which a rotation's activate_at and a retire's retired_at use."""
     at: datetime = await pg.fetchval("SELECT clock_timestamp()")
     return at.astimezone(UTC).replace(tzinfo=None)

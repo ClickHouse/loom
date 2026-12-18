@@ -37,7 +37,7 @@ refuses to start with it (except the `make dev` stack).
 
 | Flag                       | Default      | Meaning                                                                                                                                                                         |
 | -------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--subject`                | _(required)_ | The principal (`sub`), recorded on every ledger row.                                                                                                                            |
+| `--subject`                | _(required)_ | The principal (`sub`), recorded on every ledger row. `-`, an empty or padded name and a grant principal's spelling (`user:`, `group:`, `agent:`, `everyone`) are refused.       |
 | `--org`                    | _(required)_ | The org. `*` is a cross-org wildcard.                                                                                                                                           |
 | `--namespaces`             | none         | Readable namespaces, space- or comma-separated; `*` reads every namespace of the org. Exclusive with `--namespace-role`.                                                        |
 | `--roles`                  | `writer`     | `viewer`, `writer` and/or `admin`, applied to every namespace the token names.                                                                                                  |
@@ -128,7 +128,7 @@ loom mint-token --service-account --subject sa:ci --org acme \
 
 | Claim                                                  | Meaning                                                                                                                                                                                                                                       |
 | ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `sub`                                                  | The principal. Service-account subjects created from the dashboard start with `sa:`.                                                                                                                                                          |
+| `sub`                                                  | The principal. Service-account subjects created from the dashboard start with `sa:`. A token whose `sub` is `-`, is empty or has whitespace around it, or is spelled like a grant principal is refused (401 `AUTH_INVALID`).                  |
 | `org`                                                  | The org; `*` reaches every org.                                                                                                                                                                                                               |
 | `namespaces`                                           | The readable set, in order; `["*"]` reads every namespace of the org.                                                                                                                                                                         |
 | `roles`                                                | The flat role list, applied to every readable namespace.                                                                                                                                                                                      |
@@ -143,10 +143,10 @@ loom mint-token --service-account --subject sa:ci --org acme \
 | `exp`                                                  | Expiry, when minted with a TTL.                                                                                                                                                                                                               |
 | `iss`, `aud`, `iat`                                    | `LOOM_JWT_ISSUER` (`loom`), `LOOM_JWT_AUDIENCE` (`loom-platform`), issued-at.                                                                                                                                                                 |
 
-`sub` is never empty or blank and never starts or ends with whitespace. A flat token
-leaves `ns_roles` out or sends null; any other `ns_roles` is an object with at least one
-entry. `loom mint-token` signs no other token, and the server answers one with 401
-`AUTH_INVALID`.
+`sub` is never empty or blank, never starts or ends with whitespace and is never `-`. A
+flat token leaves `ns_roles` out or sends null; any other `ns_roles` is an object with at
+least one entry. `loom mint-token` signs no other token, and the server answers one with
+401 `AUTH_INVALID`.
 
 The JWT header's `kid` names the signing key. `GET /v1/whoami` shows what the server
 verified for a token: the first thing to check when a call is refused. Its `roles` are
@@ -562,7 +562,14 @@ TOKEN_NAME_TAKEN`, which does not say whose it is), free again once the token is
   or has expired; names starting `agent · ` are agents' own, and a name holds no `:`;
 - `parents` (every ancestor's token id, and the sign-in session of a third-party MCP
   client that minted it), `parent_subjects` (every ancestor's `sub`),
-  `parent_iats` (every ancestor's `iat`) and `creator` (the person at the root).
+  `parent_iats` (every ancestor's `iat`) and `creator` (the person at the root). Over MCP
+  a delegated token's sessions count toward the
+  [share of the kept session agents](../reference/mcp.md#sessions-and-identity) of the
+  root of its chain, the first of its `parent_subjects`: the person at the root of a
+  token, or the workload trust of an agent. The agents of one workload trust keep one
+  share between them in each server process, a sixty-fourth of the cap
+  `LOOM_PROCESS_CACHE_ENTRIES` sets for `transport.mcp_agents`, and a session under an id
+  the server assigned loses nothing.
 
 On every request the gate rechecks a delegated token: the person's live grant must still
 reach the role, inside the token's own claim (the token subject's own grants do not widen
@@ -778,7 +785,9 @@ classification cannot be read, access is denied.
   handler, as a call sent with no key does. `memory.verify` by key answered from a
   stored result writes the row as a call by a row's id does. A stored result of any
   other op, `blacklist.sweep` with a pattern of another namespace included, runs no
-  handler and writes none from a handler's check.
+  handler and writes none from a handler's check. It is served while the caller holds
+  each role its handler was admitted at on a namespace, the pattern's namespace of that
+  sweep included; a caller who lost one has the call run, and its handler answers.
   Code search traces keep only the query digest.
 - A restricted namespace cannot be made public; its directory row changes only for a caller
   who passes the four checks at `admin`.
@@ -927,7 +936,9 @@ person sign up again, under a new subject.
 `X-Loom-On-Behalf-Of: <subject>`: the call runs as that subject and every ledger row records
 the real caller in `impersonated_by`. A subject spelled like a grant principal (`user:`,
 `group:`, `agent:`, `everyone`, in any case, bare or after a `/`) is refused: end users are
-signed in by their own issuer. A subject revoked outright (`loom revoke-token --subject`) or
+signed in by their own issuer. `-` is refused too (403): it stands for no caller, and a
+call that names it is not run as the trusted caller itself. A subject revoked outright
+(`loom revoke-token --subject`) or
 deprovisioned through SCIM is not acted for (403), nor is a bot that `loom bot disable` has
 disabled, or one of its agents (`sa:<bot>`, `sa:<bot>:<agent>`): a disable leaves the
 agents' grants and ends the bot's tokens with a cutoff. Revoking a bot outright refuses
@@ -1051,8 +1062,10 @@ also marks revoked, in their token lists, the service accounts and MCP tokens th
 made, directly or through its tokens, so their names come free, and it reports how many of
 those tokens and of the subject's sign-in sessions it ends. Run again, it writes nothing and
 says the subject is already revoked: the first revocation's reason and author stay. A
-platform admin does the same from anywhere with `POST /v1/admin/revoke_subject`
-([Deprovisioning without SCIM](../operations/sso.md#deprovisioning-without-scim)), and reads
+platform admin every org admits does the same with `POST /v1/admin/revoke_subject`
+([Deprovisioning without SCIM](../operations/sso.md#deprovisioning-without-scim)); one that
+an org refuses is answered 403 `AUTH_INSUFFICIENT` for a subject that is not an end user's.
+A platform admin reads
 the revocations with `GET /v1/admin/revocations`, narrowed to one subject with
 `?subject=<subject>`. The route leaves out a row that names an org that refuses the caller
 (an org admin removal there, or a revocation of one of its end users) and a row of a bot

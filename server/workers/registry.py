@@ -361,9 +361,9 @@ _WORKERS: tuple[_Worker, ...] = (
         runs_under="postgres",
     ),
     # Postgres retention: idempotency keys, deletion evidence, settled deliveries,
-    # delete-version check jobs, expired ingestion jobs, attempt counts and sign-in state.
-    # Always on under the Postgres authority, whatever pg_delivery_enabled says: switching
-    # delivery off must not stop retention.
+    # delete-version check jobs, expired ingestion jobs, attempt counts, sign-in state and
+    # invitations. Always on under the Postgres authority, whatever pg_delivery_enabled
+    # says: switching delivery off must not stop retention.
     _Worker(
         "pg_retention_sweep",
         "server.memory.workers.pg_retention_sweep",
@@ -383,6 +383,14 @@ _WORKERS: tuple[_Worker, ...] = (
     _Worker(
         "auth_pg_retention_sweep",
         "server.auth.pg_retention_sweep",
+        None,
+        "pg_delivery_interval_seconds",
+        idle_interval="pg_delivery_idle_interval_seconds",
+        runs_under="postgres",
+    ),
+    _Worker(
+        "identity_pg_retention_sweep",
+        "server.identity.workers.pg_retention_sweep",
         None,
         "pg_delivery_interval_seconds",
         idle_interval="pg_delivery_idle_interval_seconds",
@@ -1251,6 +1259,7 @@ ORG_FREE_WORKERS: dict[str, str] = {
     "pg_retention_sweep": "deletes rows past their retention, by age",
     "knowledge_pg_retention_sweep": "deletes rows past their retention, by age",
     "auth_pg_retention_sweep": "deletes rows past their retention, by age",
+    "identity_pg_retention_sweep": "deletes rows past their retention, by age",
     "code_pg_retention_sweep": "deletes rows past their retention, by age",
     "tasks_pg_retention_sweep": "deletes tasks ended before their retention, by age",
     "pg_journal_partitions": (
@@ -1487,7 +1496,11 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "tracker_embed": _picks("server.tracker.workers.embed._run"),
     "code_backport_gaps": _picks("server.code.workers.backport_gaps._run"),
     "code_coverage_notify": _picks(
-        "server.code.store.coverage_watches.pending_watches", "server.code.app.watches.notify_once"
+        (
+            "server.code.store.coverage_watches.pending_watches",
+            "server.code.store.pg_coverage_watches.pending",
+        ),
+        "server.code.app.watches.notify_once",
     ),
     "code_coverage_import": _picks("server.code.workers.coverage_import.run_pass"),
 }
@@ -1503,6 +1516,12 @@ LANE_PICKS = _picks(
 NOT_PICKS: dict[str, str] = {
     "server.auth.pg_attempts._expire_sql": "deletes expired attempt counts",
     "server.auth.pg_claims.EXPIRE_SQL": "deletes expired sign-in state keys",
+    "server.code.store.pg_coverage_watches._EXPIRE_DELIVERED": (
+        "deletes watches delivered 3 days ago"
+    ),
+    "server.code.store.pg_coverage_watches._EXPIRE_UNDELIVERED": (
+        "deletes watches still undelivered 30 days after they were last watched"
+    ),
     "server.core.content_deliveries.sweep_expired": "deletes content sends' expired rows",
     "server.core.idempotency.sweep_expired": "deletes expired keys",
     "server.core.jobs._DELETE_QUIET": "deletes the quiet jobs a retention sweep read",
@@ -1517,6 +1536,7 @@ NOT_PICKS: dict[str, str] = {
     "owed, would keep a stale row that admits what its head took away",
     "server.core.scan_slots.CLAIM_SQL": "takes a scan slot for a search, no queued work",
     "server.erasure.store.pg_ledger.sweep": "deletes ledger rows by age",
+    "server.identity.store.pg_invites.EXPIRE_SQL": "deletes invitations a week past expiry",
     "server.knowledge.store.pg_documents.sweep_erasure_evidence": "deletes old evidence",
     "server.knowledge.store.pg_documents.sweep_settled": "deletes settled deliveries",
     "server.knowledge.store.pg_jobs._EXPIRE": "deletes expired jobs",
@@ -1611,6 +1631,15 @@ UNFENCED_LEADER_WRITES: dict[str, str] = {
         "(b) each row's lock: an overlapping pass skips the rows this one deletes"
     ),
     "server.auth.pg_claims.EXPIRE_SQL": (
+        "(b) each row's lock: an overlapping pass skips the rows this one deletes"
+    ),
+    "server.code.store.pg_coverage_watches._EXPIRE_DELIVERED": (
+        "(b) each row's lock: an overlapping pass skips the rows this one deletes"
+    ),
+    "server.code.store.pg_coverage_watches._EXPIRE_UNDELIVERED": (
+        "(b) each row's lock: an overlapping pass skips the rows this one deletes"
+    ),
+    "server.identity.store.pg_invites.EXPIRE_SQL": (
         "(b) each row's lock: an overlapping pass skips the rows this one deletes"
     ),
     "server.memory.store.pg_memory.claim_due": (

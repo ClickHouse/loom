@@ -55,6 +55,7 @@ class _Server:
         # path -> responses to give before answering normally
         self.queued: dict[str, list[httpx.Response]] = {}
         self.sent: list[tuple[str, dict[str, str]]] = []
+        self.hosts: list[str] = []  # the host of each request, in the order of `sent`
         self.pending = 1
         self.refresh_ok = True
         self.n = 0
@@ -75,6 +76,7 @@ class _Server:
     def answer(self, request: httpx.Request) -> httpx.Response:
         form = dict(httpx.QueryParams(request.content.decode()))
         self.sent.append((request.url.path, form))
+        self.hosts.append(request.url.host)
         path = request.url.path
         if self.queued.get(path):
             return self.queued[path].pop(0)
@@ -1345,6 +1347,21 @@ def test_login_refuses_such_an_address_read_from_the_environment(server, monkeyp
     assert not credentials.CREDENTIALS_FILE.exists()
 
 
+def test_login_refuses_the_profile_placeholder_a_message_prints(
+    server, monkeypatch, capsys
+) -> None:
+    """Fails when `login`, `loom login` or a LOOM_PROFILE signs in under the profile
+    placeholder that the held-session line prints for the person to replace."""
+    said = "profile '<name>' is the placeholder a message prints: write the profile's name"
+    assert str(_refused_login(server, _SERVER, profile="<name>")) == said
+    assert str(_refused_login(server, _SERVER, profile="<name>", org="acme")) == said
+    monkeypatch.setenv("LOOM_PROFILE", "<name>")
+    assert str(_refused_login(server, _SERVER)) == said
+    assert cli.main(["login", "--server", _SERVER, "--no-browser"]) == 1
+    assert capsys.readouterr().err == f"loom login: {said}\n"
+    assert server.sent == [] and not credentials.CREDENTIALS_FILE.exists()
+
+
 def test_a_refused_login_leaves_the_profile_s_session_as_it_is(server) -> None:
     """Fails when the refusal replaces, ends or rewrites the session the profile holds."""
     credentials._save("default", _SERVER, _TOKENS, session="s0")
@@ -2205,8 +2222,8 @@ def test_whoami_asks_with_a_bot_after_the_key_and_before_the_session(server, mon
 _HELD_ELSEWHERE = (
     f"profile 'default' is signed in to {_SERVER}, not https://other.example; ask it with "
     "`loom whoami --profile default`, or sign in here with "
-    "`loom login --server https://other.example --profile '<name>'` and give each command "
-    "`--profile '<name>'` (or set LOOM_PROFILE)"
+    "`loom login --server https://other.example --profile '<name>'` and give the commands "
+    "that call it `--profile '<name>'` (or set LOOM_PROFILE)"
 )
 
 
@@ -2223,20 +2240,29 @@ def test_whoami_names_the_session_held_for_another_server(server, monkeypatch) -
 
 
 def test_whoami_refused_token_file_names_no_sign_in_that_ends_a_session(
-    server, monkeypatch, tmp_path
+    server, monkeypatch, tmp_path, capsys
 ) -> None:
     """Fails when a refused `~/.loom/token` names the `loom login` of the default profile
-    while that profile holds a session for another server: the sign-in would end it."""
+    while that profile holds a session for another server: the sign-in would end it.
+    Fails too when the file is sent anywhere but the server asked, when the stored
+    session changes, or when `loom whoami` prints another line or exits other than 1."""
     credentials._save("default", _SERVER, _TOKENS, session="s")
+    held = _stored()
     (tmp_path / "token").write_text("sk-old\n")
     monkeypatch.setenv("LOOM_BASE_URL", "https://other.example")
-    server.queued["/v1/whoami"] = [httpx.Response(401)]
-    with pytest.raises(AuthInvalid) as refused:
-        credentials.whoami()
-    assert str(refused.value) == (
+    server.queued["/v1/whoami"] = [httpx.Response(401), httpx.Response(401)]
+    said = (
         "asking the server who you are: HTTP 401; the server refused ~/.loom/token; "
         f"replace or delete it; {_HELD_ELSEWHERE}"
     )
+    with pytest.raises(AuthInvalid) as refused:
+        credentials.whoami()
+    assert str(refused.value) == said
+    assert cli.main(["whoami"]) == 1
+    assert capsys.readouterr().err == f"loom whoami: {said}\n"
+    assert [path for path, _ in server.sent] == ["/v1/whoami", "/v1/whoami"]
+    assert server.hosts == ["other.example", "other.example"]
+    assert _stored() == held
 
 
 @pytest.mark.parametrize("address", ["https://ci:made-up@loom.example", "http://host/a@b"])

@@ -777,8 +777,11 @@ caller who cannot read a part's trunk code namespace, its commits, author, place
 former place are emptied and `change_readable` is false. A mark's first and latest
 commit and author are served only when the caller reads every repository of its parts,
 since they may name either one. A repository is named to such a caller as the document
-declares it (its `loom-repo:` value or tag), else as "a repository you cannot read",
-never by its stored id (`declared_label`). A non-reader's check views are built only for
+declares it (its `loom-repo:` value or tag); under the default of a namespace, by the
+name the administrator used for it when the code registry holds that name for the
+repository (`repo_scope.shown_reference`), else as "this namespace's default repository";
+and in every other case as "a repository you cannot read", never by its stored id
+(`declared_label`). A non-reader's check views are built only for
 the repositories the document's open code marks or tracking sections name, so a
 repository named only by the parse record's scope is not disclosed
 (`test_non_reader_check_views_only_for_marked_or_tracked_repositories`). A decision part
@@ -916,7 +919,10 @@ Only the judge reads that list; the parse still links them.
 text write carries them from the row it replaces (`carry_sticky`), a metadata edit
 rewrites the whole row, and a delete keeps them on the deleted version, so a restore or a
 new document at the address is judged as protected. A move carries the moved document's,
-or, when it has none, those of the deleted document it lands on. A repository file
+or, when it has none, those of the deleted document it lands on. No document moves from
+or to an address an erasure waits on
+([erasures and legal holds](legal-holds.md#erasures-and-legal-holds)), so a move carries
+no name the release leg still rewrites. A repository file
 written under a new repository id carries its former document's sticky columns the same
 way, unless the former document was under legal hold when the pass read the
 namespace's holds, or an erasure still waits on it. Only `update_metadata`

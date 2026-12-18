@@ -47,8 +47,9 @@ the Postgres tables).
 (`loom.chunk_vector_state`), after `chunk_vectors.drop` has dropped the index.
 
 `pg_working_memory.delete` removes the scope's working-memory blocks in pages, each under
-the same refusal locks a memory page takes. No publisher sends a block to ClickHouse, so
-it waits for nothing.
+the same refusal locks a memory page takes, and `pg_curation.delete` a namespace's conflict
+allowlist pairs the same way. ClickHouse holds none of the rows they remove, so they wait
+for nothing.
 
 `pg_threads.delete` removes the scope's conversation thread heads, and refuses while the
 copy of ClickHouse's thread rows into the heads has not ended (`ThreadsCopyOpen`): a copy
@@ -944,8 +945,9 @@ async def _erase_cell_jobs(org: str, namespaces: list[str] | None, user_id: str 
     first cancels the jobs the step deletes and scrubs the scope's part from the others,
     raising each token, so no run starts on what the step erases and a run in flight writes
     nothing more. Once those runs' leases have passed, the second deletes the cancelled jobs
-    and the scrubbed jobs' index rows of what their payloads no longer hold. A run of the
-    step after a crash between any two finds the rest and waits again."""
+    and the scrubbed jobs' index rows of what their payloads no longer hold, and a
+    namespace's coverage watches. A run of the step after a crash between any two finds
+    the rest and waits again."""
     finished = await jobs.erase_finished(org, namespaces=namespaces, user_id=user_id)
     async with pg.dedicated(session_class="long") as conn, conn.transaction():
         if user_id is None:
@@ -955,8 +957,24 @@ async def _erase_cell_jobs(org: str, namespaces: list[str] | None, user_id: str 
     await pg.wait_out(fenced.leases)
     async with pg.dedicated(session_class="long") as conn, conn.transaction():
         removed = await jobs.erase_fenced(conn, org, fenced, namespaces=namespaces, user_id=user_id)
+        if namespaces is not None:
+            removed += await _delete_coverage_watches(conn, org, namespaces)
         await _mark_step(conn, org)
     return finished + removed
+
+
+async def _delete_coverage_watches(conn: Any, org: str, namespaces: list[str]) -> int:
+    """The namespaces' coverage watches (`loom.code_coverage_watches`), which name commits
+    of their code indexes. Deleted under this Postgres step's mark: a replay after a
+    Postgres restore deletes them again, and one after a ClickHouse restore leaves the
+    watches made since alone."""
+    gone = await conn.fetchval(
+        "WITH gone AS (DELETE FROM loom.code_coverage_watches"
+        " WHERE org = $1 AND namespace = ANY($2::text[]) RETURNING 1) SELECT count(*) FROM gone",
+        org,
+        namespaces,
+    )
+    return int(gone)
 
 
 # The namespaces' upload jobs whose parts sit under a bucket prefix (`parts_at`, drawn when
@@ -1062,7 +1080,7 @@ async def scrub_pg_schema_checks_by_user(org: str, spellings: Sequence[str]) -> 
     return int(status.split()[-1])
 
 
-# A page of a scope's working-memory blocks deleted by primary key: `{pred}` binds $2.
+# A page of a scope's rows deleted by primary key: `{pred}` binds $2.
 _DELETE_BLOCKS = """
 WITH gone AS (
     DELETE FROM loom.working_memory
@@ -1074,22 +1092,34 @@ WITH gone AS (
 )
 SELECT count(*) FROM gone
 """
+_DELETE_PAIRS = """
+WITH gone AS (
+    DELETE FROM loom.conflict_allowlist
+    WHERE (org, namespace, memory_key_a, memory_key_b) IN (
+        SELECT org, namespace, memory_key_a, memory_key_b
+        FROM loom.conflict_allowlist WHERE org = $1 AND {pred} LIMIT $3
+    )
+    RETURNING 1
+)
+SELECT count(*) FROM gone
+"""
 
 
-async def _erase_working_memory(
-    org: str, pred: str, values: Sequence[str], user_id: str | None
+async def _erase_in_pages(
+    org: str, delete: str, pred: str, values: Sequence[str], user_id: str | None
 ) -> int:
-    """The working-memory blocks matching `pred` ($2) for each of `values` out of Postgres,
-    in pages of at most `pg_erasure_page_rows`, each its own transaction under the
-    erasure's refusal locks: `lock_erasure`, and with no `user_id` (a namespace scope,
-    `values` its namespaces) each namespace's own lock. So a write of the scope answers
-    `RefusalLocked` while a page runs and none commits beside it. A page that deleted
-    fewer than it asked for ends its value, and only the last value's marks the step."""
+    """The scope's rows matching `pred` ($2) for each of `values` out of Postgres by the
+    statement `delete` (`_DELETE_BLOCKS`, `_DELETE_PAIRS`), in pages of at most
+    `pg_erasure_page_rows`, each its own transaction under the erasure's refusal locks:
+    `lock_erasure`, and with no `user_id` (a namespace scope, `values` its namespaces) each
+    namespace's own lock. So a write of the scope answers `RefusalLocked` while a page runs
+    and none commits beside it. A page that deleted fewer than it asked for ends its value,
+    and only the last value's marks the step."""
     from server.erasure.store.consent import current_policy
 
     refusals = current_policy()
     limit = settings.pg_erasure_page_rows
-    sql = _DELETE_BLOCKS.format(pred=pred)
+    sql = delete.format(pred=pred)
     removed = 0
     # A large scope outlasts a request's statement budget: its own connection, with none.
     async with pg.dedicated(session_class="long") as conn:
@@ -1108,24 +1138,26 @@ async def _erase_working_memory(
 
 
 async def delete_pg_working_memory_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
-    # A name Postgres cannot store holds no row there.
-    names = sorted(
-        {
-            n
-            for n in ([namespace] if isinstance(namespace, str) else namespace)
-            if not pg.unstorable(n)
-        }
-    )
+    names = sorted(set(_storable(namespace)))
     if pg.unstorable(org) or not names:
         return 0
-    return await _erase_working_memory(org, "namespace = $2", names, None)
+    return await _erase_in_pages(org, _DELETE_BLOCKS, "namespace = $2", names, None)
 
 
 async def delete_pg_working_memory_by_user(org: str, user_id: str) -> int:
     """The user's blocks in every namespace of the org."""
     if pg.unstorable((org, user_id)):
         return 0  # no row holds what Postgres cannot store
-    return await _erase_working_memory(org, "user_id = $2", [user_id], user_id)
+    return await _erase_in_pages(org, _DELETE_BLOCKS, "user_id = $2", [user_id], user_id)
+
+
+async def delete_pg_curation_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
+    """The namespaces' conflict allowlist pairs. They have no user axis, so a user scope
+    has no such step."""
+    names = sorted(set(_storable(namespace)))
+    if pg.unstorable(org) or not names:
+        return 0
+    return await _erase_in_pages(org, _DELETE_PAIRS, "namespace = $2", names, None)
 
 
 # The document catalog under the Postgres authority (server/knowledge/store/pg_blobs.py):
@@ -2067,8 +2099,9 @@ async def delete_pg_cell_jobs_by_session(org: str, namespace: str, session_id: s
 
 async def delete_pg_idempotency(org: str) -> int:
     """The org's replay answers: as loom.idempotency's step, the scope is the org (no
-    column names the end user, and `row_namespace` only the namespace that held the row
-    of a call addressed by a row's id). A claim a request in flight holds is
+    column names the end user; `row_namespace` names only the namespace that held the
+    row of a call addressed by a row's id, and `handler_checks` the namespaces the call's
+    handler checked). A claim a request in flight holds is
     fenced instead, its token advanced and its lease ended: that request's commit no
     longer matches it and is refused (`pg_memory.IdempotencyFenced`), so no answer
     it built from erased rows is stored, and a retry takes the claim over above it."""
@@ -2153,10 +2186,18 @@ PG_CENSUS: dict[str, str] = {
     # user scope counts only their upload records.
     f"pg:{_CATALOG}": "pg_document_catalog.delete",
     f"pg:{_UPLOADERS}": "pg_document_catalog.delete",
+    "pg:loom.conflict_allowlist": "pg_curation.delete",
 }
 # Substrates of PG_CENSUS a user scope holds no row of, so counts only in a namespace's.
 PG_NAMESPACE_ONLY = frozenset(
-    "pg:" + t for t in (*_PG_WORKER_METADATA, *_PG_SUITES, "loom.task_outbox", _CATALOG)
+    "pg:" + t
+    for t in (
+        *_PG_WORKER_METADATA,
+        *_PG_SUITES,
+        "loom.task_outbox",
+        _CATALOG,
+        "loom.conflict_allowlist",
+    )
 )
 # The substrates of PG_CENSUS a session scope counts: its thread head and its extraction
 # jobs, since its other rows are ClickHouse's under either authority, and its
@@ -2205,6 +2246,12 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.machine_identities": (
         "registered bots and workload trusts with their public keys; no memory content."
+    ),
+    "loom.namespace_invites": (
+        "invitations to a namespace: the email each was made for, the role it gives, who "
+        "made and who accepted it, keyed by the SHA-256 of the link's secret; a user's "
+        "erasure takes the user off the ones they made; swept a week past expiry, no "
+        "memory content."
     ),
     "loom.signing_keys": (
         "token signing keys sealed with the root secret, and the root secret's own record; "
@@ -2369,6 +2416,11 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "audit rows on their way to loom.audit_log, which outlives an erasure: keys and "
         "ids, never values; deleted once published, or parked with their last_error."
     ),
+    "loom.code_coverage_watches": (
+        "a commit, an inbox and its creator's subject per watch; no memory content; "
+        "deleted with its namespace (`pg_cell_jobs.delete`), with the org, and by the "
+        "notify pass 3 days after delivery or 30 days undelivered."
+    ),
     "loom.job_users": (
         "the users whose content a job's payload carries, by id; no content; deleted with "
         "its job (ON DELETE CASCADE) or by the erasure that scrubs the user's part "
@@ -2415,11 +2467,12 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
 
 # The Postgres tables a namespace's memory, knowledge documents, ingestion jobs, uploads,
 # datasets, source worker metadata, schema checks, originals' catalog and upload records,
-# jobs, learnings queue, thread heads or working-memory blocks live in, which the in-use
-# check reads. A redaction's row is not among them: it would hold the namespace in use for
-# the journal's horizon after its last memory went. The journal is: a namespace whose
-# memories all left their heads holds its revisions there alone, and a read of it plans and
-# locks every hourly partition (storage-authority.md, "The journal and the vector stage").
+# jobs, learnings queue, thread heads, working-memory blocks or conflict allowlist pairs
+# live in, which the in-use check reads. A redaction's row is not among them: it would
+# hold the namespace in use for the journal's horizon after its last memory went. The
+# journal is: a namespace whose memories all left their heads holds its revisions there
+# alone, and a read of it plans and locks every hourly partition (storage-authority.md,
+# "The journal and the vector stage").
 PG_IN_USE_TABLES = (
     "loom.memory_current",
     "loom.memory_journal",
@@ -2441,6 +2494,7 @@ PG_IN_USE_TABLES = (
     "loom.conversation_threads",
     "loom.tasks",
     "loom.working_memory",
+    "loom.conflict_allowlist",
 )
 
 # The PG_CENSUS tables whose rows a user step finds by who wrote them, not by `user_id`
@@ -2460,9 +2514,9 @@ async def pg_holds_namespace(org: str, namespace: str) -> bool:
     knowledge document head or delivery, an ingestion job, an upload, a dataset catalog row,
     a source worker enrollment challenge, approval, account or reader row, a schema-check
     definition, an original's catalog row or upload record, a job, a learning candidate or
-    supporter, a task, a conversation thread head, or a working-memory block of (org,
-    namespace): one committed but not yet delivered to ClickHouse is in no census table
-    there, and a block is in none."""
+    supporter, a task, a conversation thread head, a working-memory block or a conflict
+    allowlist pair of (org, namespace): one committed but not yet delivered to ClickHouse
+    is in no census table there, and a block or a pair is in none."""
     if not pg.enabled() or pg.unstorable(org) or pg.unstorable(namespace):
         return False
     branches = [f"SELECT 1 FROM {t} WHERE org = $1 AND namespace = $2" for t in PG_IN_USE_TABLES]
@@ -2700,6 +2754,7 @@ _WRITE_TIMES = {
     "loom.working_memory": "updated_at",
     _CATALOG: "written_at",
     _UPLOADERS: "created_at",
+    "loom.conflict_allowlist": "allowed_at",
 }
 # A journal row a drop's carry-forward (a late delivery's among them) or `loom migrate`
 # copied is stamped with the copy's now(). A revision with a row dated by the cut, in the

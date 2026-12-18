@@ -41,7 +41,8 @@ For a team server, pass `.token(...)` and your org and namespace, or build with
 
 Writes carry the client's agent. A read whose `agent` defaults to every agent's rows, such
 as `search(...)` and `call("procedure.list", ...)`, sends `"*"` unless the call names an
-`agent`; `conversationThreads(windowDays, limit, offset)` lists this agent's threads.
+`agent`, and so does `conversationThreads(windowDays, limit, offset)`: name an `agent` with
+`conversationThreads(Map)` for one agent's threads. `ConversationWindow` lists its agent's.
 
 The server's address is an http(s) URL with a host: an IP address, or a name of ASCII
 letters, digits, hyphens and dots; a name with an underscore or a non-ASCII letter is not

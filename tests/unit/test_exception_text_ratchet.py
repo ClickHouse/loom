@@ -31,6 +31,8 @@ _LOGGERS = frozenset({"log", "logger", "_log", "logging"})
 
 # {path: places inside `except ... as e` that format `e` outside a logging call}.
 BASELINE = {
+    # the model provider's HTTP status code, an integer: none of the response's text
+    "server/assistant/app/runtime.py": 1,
     "server/auth/bearer.py": 2,
     "server/auth/jwt.py": 6,
     "server/auth/login.py": 1,
@@ -95,6 +97,8 @@ BASELINE = {
     "server/identity/app/history_policy_ops.py": 2,
     "server/identity/app/namespace_classification.py": 1,
     "server/insights/app/admin_routes.py": 2,
+    # check_authorized's refusal: Loom-written, quoting the caller's own org and namespace.
+    "server/insights/app/ops.py": 1,
     "server/insights/app/provider_validation.py": 3,
     "server/insights/store/deploy_delta.py": 1,
     "server/knowledge/app/conversations.py": 1,

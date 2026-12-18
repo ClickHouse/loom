@@ -46,7 +46,7 @@ import server.memory.store as memory_repo
 from server.core import org_quota
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
-from server.core.errors import ChecksRequiredError, LoomServerError
+from server.core.errors import ChecksRequiredError, LoomServerError, ValidationError
 from server.core.hashing import served_content_sha256
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, row_in_read_scope
@@ -405,6 +405,8 @@ async def _destination_id(set_out: Any, set_input: Any, source: MemoryRow) -> st
 
 
 async def handle_memory_move(input: MemoryMoveInput) -> MemoryMoveOutput:
+    if input.agent == "*":
+        raise ValidationError("memory.move needs a concrete agent, not '*'")
     source = await _load_source(input)
     # A redirect changes the source row's lifecycle, not its value; a
     # `no_delete` lock permits it, `read_only` does not. The delete path
