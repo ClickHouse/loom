@@ -2933,9 +2933,9 @@ a longer `knowledge_source_sync_max_pass_seconds`, or a shorter
 The gauge `loom.knowledge.slack_follow_lag_seconds` (`check`: `walk` or `recent_replies`)
 reads the oldest follow time of the active Slack sources from their sync state. Under the
 Postgres authority the source sync worker reads those times from Postgres after each pass,
-since the ClickHouse rows are the first boot's frozen copy, and the gauge exports that
-reading while it is no older than twice the longer of the sync interval and the idle
-interval plus a whole pass.
+since the ClickHouse rows are the first boot's frozen copy. The process that runs the
+worker exports that reading while it is no older than twice the longest gap between two
+passes' ends: the longer of the sync interval and the idle interval, plus a whole pass.
 
 Rejected: the Events API, which needs a public signed endpoint; the MCP source worker,
 which lists no thread as JSON and is never mined; `conversations.list`, which names every

@@ -148,14 +148,6 @@ CodeSeries = dict[str, list[tuple[float, dict[str, str]]]]
 # (`loom.view`). Each row names the threshold an operator DROP step waits on.
 _STORAGE_GAUGES: tuple[tuple[str, str, str, str], ...] = (
     (
-        "loom.knowledge.slack_follow_lag_seconds",
-        "slack_follow_lag_s",
-        "Seconds since the oldest follow-the-store time of the active Slack sources, by "
-        "check (walk: slack_changes_reflected_at; recent_replies: "
-        "slack_reply_edits_reflected_at); nothing while source sync is off",
-        "s",
-    ),
-    (
         "loom.ch.table.rows_per_mark",
         "storage_rows_per_mark",
         "sum(rows) / sum(marks) over the active parts of a table ("
@@ -252,6 +244,22 @@ def _register_storage_gauges(meter: Any, probe: Callable[[], CodeSeries] | None)
             description=description,
             unit=unit,
         )
+
+
+def _register_slack_follow_gauge(meter: Any, probe: Callable[[], CodeSeries] | None) -> None:
+    """The Slack sources' follow lag. No probe, no gauge. Cached five minutes."""
+    if probe is None:
+        return
+    meter.create_observable_gauge(
+        name="loom.knowledge.slack_follow_lag_seconds",
+        callbacks=[_cached_series(_TTLCache(300.0, probe), "slack_follow_lag_s")],
+        description="Seconds since the oldest follow-the-store time of the active Slack "
+        "sources, by check (walk: slack_changes_reflected_at; recent_replies: "
+        "slack_reply_edits_reflected_at); nothing while source sync is off, nor under the "
+        "Postgres authority outside the process that runs the source sync worker or "
+        "without its fresh reading",
+        unit="s",
+    )
 
 
 def _register_agent_trust_gauges(meter: Any, probe: Callable[[], CodeSeries] | None) -> None:
@@ -1426,6 +1434,7 @@ def register_state_gauges(
     storage_probe: Callable[[], CodeSeries] | None = None,
     agent_trusts_probe: Callable[[], CodeSeries] | None = None,
     index_cache_probe: Callable[[], CodeSeries] | None = None,
+    slack_follow_probe: Callable[[], CodeSeries] | None = None,
 ) -> None:
     """Register observable gauges for system state.
 
@@ -1451,6 +1460,7 @@ def register_state_gauges(
 
         _register_storage_gauges(meter, storage_probe)
         _register_agent_trust_gauges(meter, agent_trusts_probe)
+        _register_slack_follow_gauge(meter, slack_follow_probe)
         _register_index_cache_gauges(meter, index_cache_probe)
         _register_backlog_gauges(meter, reading)
         _register_process_gauges(meter)

@@ -847,15 +847,18 @@ def test_the_follow_gauge_reads_the_oldest_time_of_each_check(
             _Client.sql = sql
             return type("R", (), {"result_rows": rows[:1]})()
 
+    monkeypatch.setattr(otel_probes, "_probe_client", _Client)
     monkeypatch.setattr(otel_probes.settings, "knowledge_source_sync_enabled", True)
-    assert otel_probes._probe_slack_follow(_Client(), now) == [
-        (86400.0, {"check": "walk"}),
-        (3600.0, {"check": "recent_replies"}),
-    ]
+    assert otel_probes._probe_slack_follow(now) == {
+        "slack_follow_lag_s": [
+            (86400.0, {"check": "walk"}),
+            (3600.0, {"check": "recent_replies"}),
+        ]
+    }
     assert "source_kind = 'slack'" in _Client.sql and "active" in _Client.sql
     monkeypatch.setattr(otel_probes.settings, "knowledge_source_sync_enabled", False)
     _Client.sql = ""
-    assert otel_probes._probe_slack_follow(_Client(), now) == []
+    assert otel_probes._probe_slack_follow(now) == {"slack_follow_lag_s": []}
     assert _Client.sql == ""
 
 
@@ -863,8 +866,9 @@ def test_under_postgres_a_sync_pass_feeds_the_follow_gauge(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the gauge reads ClickHouse under the Postgres authority, whose sources and
-    sync state rows there are the first boot's frozen copy, when a pass leaves the reading
-    unread, or when the gauge exports a reading no pass refreshes."""
+    sync state rows there are the first boot's frozen copy; when a pass leaves the reading
+    unread; when the process that ran the pass, holding no workers lease (the workers
+    child), does not export it; or when it exports a reading no pass refreshes."""
     from datetime import UTC
 
     from server.core import pg, pg_cursors
@@ -874,9 +878,8 @@ def test_under_postgres_a_sync_pass_feeds_the_follow_gauge(
 
     now = datetime(2026, 12, 15, 12, tzinfo=UTC)
 
-    class _Frozen:
-        def query(self, sql: str) -> Any:
-            raise AssertionError(f"a read of ClickHouse's frozen copy: {sql}")
+    def _frozen() -> Any:
+        raise AssertionError("a read of ClickHouse's frozen copy")
 
     async def _details(*, limit: int) -> list[str]:
         times = {
@@ -896,13 +899,20 @@ def test_under_postgres_a_sync_pass_feeds_the_follow_gauge(
     monkeypatch.setattr(pg_cursors, "require_done", _copied)
     monkeypatch.setattr(pg_sources, "slack_follow_details", _details)
     monkeypatch.setattr(sync_worker, "run_sync", _sync)
+    monkeypatch.setattr(otel_probes, "_probe_client", _frozen)
     monkeypatch.setattr(otel_probes, "_slack_follow", None)
-    assert otel_probes._probe_slack_follow(_Frozen(), now) == []
+    # This process holds no workers lease, as the workers child never does.
+    monkeypatch.setattr(otel_probes, "_census_reads_here", lambda: False)
+    probe = otel_probes._state_gauge_probes()["slack_follow_probe"]
+    assert not probe.reads_here() and probe(now) is None
     assert asyncio.run(sync_worker.run_pass()) == source_sync.PassResult()
-    assert otel_probes._probe_slack_follow(_Frozen(), now) == [
-        (86400.0, {"check": "walk"}),
-        (3600.0, {"check": "recent_replies"}),
-    ]
+    assert probe.reads_here()
+    assert probe(now) == {
+        "slack_follow_lag_s": [
+            (86400.0, {"check": "walk"}),
+            (3600.0, {"check": "recent_replies"}),
+        ]
+    }
     # Fresh for twice the longest gap between two passes' ends: the longer of the interval
     # and the idle interval, plus a whole pass.
     monkeypatch.setattr(otel_probes.settings, "knowledge_source_sync_interval_seconds", 900)
@@ -911,9 +921,23 @@ def test_under_postgres_a_sync_pass_feeds_the_follow_gauge(
     held = otel_probes._slack_follow
     assert held is not None
     monkeypatch.setattr(otel_probes.time, "monotonic", lambda: held[1] + 2 * 1500 - 1)
-    assert len(otel_probes._probe_slack_follow(_Frozen(), now)) == 2
+    assert probe.reads_here() and probe(now) is not None
     monkeypatch.setattr(otel_probes.time, "monotonic", lambda: held[1] + 2 * 1500 + 1)
-    assert otel_probes._probe_slack_follow(_Frozen(), now) == []
+    assert not probe.reads_here() and probe(now) is None
+
+
+def test_under_clickhouse_alone_the_follow_gauge_is_the_lease_holder_s_census(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when, under ClickHouse alone, a process off the workers lease reads the
+    follow times."""
+    from server.core import pg
+    from server.observability import otel_probes
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(otel_probes, "_census_reads_here", lambda: False)
+    probe = otel_probes._state_gauge_probes()["slack_follow_probe"]
+    assert not probe.reads_here() and probe() is None
 
 
 def test_under_postgres_a_failed_follow_read_does_not_fail_the_pass(
