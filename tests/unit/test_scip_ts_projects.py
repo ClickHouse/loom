@@ -812,6 +812,29 @@ def test_plan_keeps_a_reference_whose_files_may_leave_its_directory(tmp_path: Pa
     assert merge == [(0, "packages/app"), (1, "packages/app"), (2, "packages/app")]
 
 
+def test_a_reference_written_with_backslashes_names_the_project_tsc_builds(
+    tmp_path: Path,
+) -> None:
+    """The root references `app` and `./lib`, and `app` references `../config`, whose
+    project holds `app/consumer.ts`, both references written with backslashes: tsc 5.9.3
+    `-b --dry --verbose` reads a backslash as a `/` and builds `config`, `app` and `lib`.
+    Discovery names `lib`, and the plan runs `config` for `app`."""
+    root = {"files": [], "references": [{"path": "app"}, {"path": ".\\lib"}]}
+    _write(tmp_path, "tsconfig.json", json.dumps(root))
+    app = {"files": ["main.ts"], "references": [{"path": "..\\config"}]}
+    _write(tmp_path, "app/tsconfig.json", json.dumps(app))
+    _write(tmp_path, "config/tsconfig.json", json.dumps({"files": ["../app/consumer.ts"]}))
+    _write(tmp_path, "lib/tsconfig.json", json.dumps({"include": ["src"]}))
+    members = discover_umbrella_projects(tmp_path)
+    assert members == ["app", "lib"]
+    runs, merge = plan_project_runs(tmp_path, ["app"], members)
+    assert [(run.target, run.drop_references) for run in runs] == [
+        (str(tmp_path / "config"), False),
+        ("app", True),
+    ]
+    assert merge == [(0, "app"), (1, "app")]
+
+
 def test_plan_keeps_a_members_run_alone_when_its_tsconfig_references_a_sibling(
     tmp_path: Path,
 ) -> None:
@@ -1046,8 +1069,9 @@ def test_a_tracked_config_that_is_a_link_counts_the_file_it_names(tmp_path: Path
     assert _run("has-config", tmp_path, "project.json").returncode == 0
 
 
+@pytest.mark.parametrize("sep", ["/", "\\"])
 def test_a_tsconfig_a_members_references_reach_outside_it_rebuilds_every_member(
-    tmp_path: Path,
+    tmp_path: Path, sep: str
 ) -> None:
     """The root references `app` and `lib`, and `app` references `../config` and `../lib`.
     `config`'s project holds `app/consumer.ts` and both targets of its alias, whose import
@@ -1056,10 +1080,12 @@ def test_a_tsconfig_a_members_references_reach_outside_it_rebuilds_every_member(
     only that alias rebuilds every member, and so does one that changes `lib`'s
     tsconfig.json: the merge keeps `lib`'s documents for `app` while its files reach into
     `app`, before the change or after it. One that changes `app`'s, which only the root
-    references, selects `app` alone."""
+    references, selects `app` alone. TypeScript reads a backslash in a reference as a
+    `/`."""
     root = {"files": [], "references": [{"path": "app"}, {"path": "lib"}]}
     _write(tmp_path, "tsconfig.json", json.dumps(root))
-    app = {"files": ["main.ts"], "references": [{"path": "../config"}, {"path": "../lib"}]}
+    references = [{"path": f"..{sep}config"}, {"path": f"..{sep}lib"}]
+    app = {"files": ["main.ts"], "references": references}
     _write(tmp_path, "app/tsconfig.json", json.dumps(app))
     aliases = {"baseUrl": "../app", "paths": {"@t": ["./red.ts"]}}
     files = ["../app/consumer.ts", "../app/red.ts", "../app/blue.ts"]

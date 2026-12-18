@@ -1880,7 +1880,7 @@ def walk(root):
         print(e, end="\\n\\n")
         return
     for ref in data.get("references", []):
-        walk(os.path.join(os.path.dirname(config), ref["path"]))
+        walk(os.path.join(os.path.dirname(config), ref["path"].replace("\\\\", "/")))
     for file in roots(config, data):
         document(os.path.relpath(file))
 
@@ -2161,6 +2161,42 @@ def test_a_file_a_reference_names_with_backslashes_outside_it_keeps_its_document
     delta = _compiled_delta(tmp_path, repo, base, head)
     assert delta["deleted_files"] == []
     assert "app/consumer.ts" in [f["path"] for f in delta["files"]]
+
+
+@pytest.mark.parametrize("mode", ["worker", "upload"])
+def test_a_reference_written_with_backslashes_keeps_the_documents_of_its_project(
+    tmp_path: Path, mode: str
+) -> None:
+    """The root names `app` and `lib`. `app` lists main.ts and references `../config`,
+    written with a backslash, whose project lists consumer.ts in `app`: tsc 5.9.3
+    `-b --dry --verbose` reads the backslash as a `/` and builds `config`. A window that
+    edits consumer.ts runs `config` for `app`, and the merged index keeps consumer.ts, in
+    an upload as in the worker's delta."""
+    app = {"files": ["main.ts"], "references": [{"path": "..\\config"}]}
+    repo, base = _layout(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps(
+                {"files": [], "references": [{"path": "app"}, {"path": "lib"}]}
+            ),
+            "app/tsconfig.json": json.dumps(app),
+            "app/main.ts": "export const m = 1;\n",
+            "app/consumer.ts": "export const c = 1;\n",
+            "config/tsconfig.json": json.dumps({"files": ["../app/consumer.ts"]}),
+            "lib/tsconfig.json": json.dumps({"include": ["src"]}),
+            "lib/src/b.ts": "export const b = 1;\n",
+        },
+    )
+    (repo / "app/consumer.ts").write_text("export const c = 2;\n")
+    head = _commit(repo, "edit consumer.ts")
+    if mode == "worker":
+        delta = _compiled_delta(tmp_path, repo, base, head)
+    else:
+        proc = _uploaded_status(tmp_path, repo, base)
+        assert proc.returncode == 0, proc.stderr
+        delta = json.loads((tmp_path / "uploaded.json").read_text())
+    assert delta["deleted_files"] == []
+    assert [f["path"] for f in delta["files"]] == ["app/consumer.ts"]
 
 
 # Upload mode's reads of the server, stubbed: the identity query answers `FAKE_IDENT`, and

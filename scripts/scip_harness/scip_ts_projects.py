@@ -188,11 +188,11 @@ class DiscoveryUnbounded(RuntimeError):
 
 
 def _reference_path(entry: object) -> str | None:
-    if isinstance(entry, str):
-        return entry
-    if isinstance(entry, dict) and isinstance(entry.get("path"), str):
-        return entry["path"]
-    return None
+    """The path a `references` entry names, a backslash in it a `/`, as TypeScript reads
+    it."""
+    if isinstance(entry, dict):
+        entry = entry.get("path")
+    return entry.replace("\\", "/") if isinstance(entry, str) else None
 
 
 def discover_umbrella_projects(
