@@ -316,11 +316,23 @@ async def test_run_retention_keeps_the_keys_with_a_live_shared_head(heads: Heads
     assert got == {"kept"}
 
 
-async def test_an_export_counts_the_live_shared_heads_it_leaves_behind(heads: Heads) -> None:
+async def test_an_export_counts_the_live_shared_heads_it_leaves_behind(
+    heads: Heads, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from server.cli import instance_export
+    from server.core import pg_code_repos
+    from server.knowledge.store import pg_sources
+
+    async def no_rows(*_: Any) -> list[Any]:
+        return []
+
+    # The repository and source registries are read apart from the counts.
+    monkeypatch.setattr(pg_code_repos, "active_entries", no_rows)
+    monkeypatch.setattr(pg_sources, "resynced_tags", no_rows)
+    monkeypatch.setattr(pg_sources, "to_register", no_rows)
 
     class Counts:
-        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+        async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
             assert "loom.shared FINAL" not in sql
             return []
 
