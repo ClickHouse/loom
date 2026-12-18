@@ -21,6 +21,7 @@ from server.cli import lite_service as service
 @pytest.fixture
 def home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     monkeypatch.setattr(os, "geteuid", lambda: 501, raising=False)
     monkeypatch.setattr(os, "getuid", lambda: 501, raising=False)
@@ -35,11 +36,37 @@ def test_lite_entry_points(
     monkeypatch.setattr(sys, "argv", ["clickhouse-loom-lite"])
     assert _entrypoint.lite_main() == 42
     assert _entrypoint.main(["lite"]) == 42
+    monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(sys, "argv", ["clickhouse-loom-lite", "service", "status"])
     assert _entrypoint.lite_main() == 0
     assert "not installed" in capsys.readouterr().out
     assert _entrypoint.main(["lite", "service", "status"]) == 0
     assert "not installed" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("platform", "label", "separate"),
+    [
+        ("darwin", "com.clickhouse.loom-lite", False),
+        ("darwin", "terminal", True),
+        ("linux", "com.clickhouse.loom-lite", True),
+    ],
+)
+def test_launchd_can_reap_both_children_after_a_supervisor_crash(
+    monkeypatch: pytest.MonkeyPatch, platform: str, label: str, separate: bool
+) -> None:
+    sessions: list[bool] = []
+
+    def spawn(argv: list[str], **kwargs: Any) -> None:
+        sessions.append(kwargs.get("start_new_session", False))
+
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setattr(lite, "_WINDOWS", False)
+    monkeypatch.setenv("XPC_SERVICE_NAME", label)
+    monkeypatch.setattr(subprocess, "Popen", spawn)
+    for module in ("loom_extractor", "server.cli"):
+        lite._child(module, [], {})
+    assert sessions == [separate, separate]
 
 
 def test_install_keeps_the_location_on_either_side_of_the_subcommand(

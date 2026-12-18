@@ -20,7 +20,6 @@ from xml.parsers.expat import ExpatError
 from server.cli import lite
 from server.cli._paths import write_private
 
-_LABEL = "com.clickhouse.loom-lite"
 _UNIT = "loom-lite.service"
 _TIMEOUT = int(lite._STOP_S) + 5
 _MANUAL = "Run clickhouse-loom-lite in a terminal to serve in the foreground."
@@ -90,14 +89,14 @@ def _control(*command: str) -> str:
 
 class _LaunchAgent:
     def __init__(self) -> None:
-        self.path = Path.home() / "Library/LaunchAgents" / f"{_LABEL}.plist"
+        self.path = Path.home() / "Library/LaunchAgents" / f"{lite.LAUNCH_AGENT_LABEL}.plist"
         self.domain = f"gui/{os.getuid()}"
-        self.target = f"{self.domain}/{_LABEL}"
+        self.target = f"{self.domain}/{lite.LAUNCH_AGENT_LABEL}"
 
     def definition(self, config: _Config) -> str:
         return plistlib.dumps(
             {
-                "Label": _LABEL,
+                "Label": lite.LAUNCH_AGENT_LABEL,
                 "ProgramArguments": config.command(),
                 "RunAtLoad": True,
                 "KeepAlive": True,
@@ -109,7 +108,7 @@ class _LaunchAgent:
 
     def arguments(self, text: str) -> list[str]:
         plist = plistlib.loads(text.encode())
-        if plist["Label"] != _LABEL:
+        if plist["Label"] != lite.LAUNCH_AGENT_LABEL:
             raise ValueError("unexpected launch agent label")
         return list(plist["ProgramArguments"])
 

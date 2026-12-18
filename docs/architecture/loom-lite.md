@@ -97,8 +97,8 @@ and a loopback ClickHouse HTTP endpoint over the same engine
 chDB lets one process open a data directory; a second one is refused by the engine
 (`Cannot lock file`). Lite is therefore one local daemon per data directory, not a
 library that each client loads. `loom lite` (`server/cli/lite.py`) supervises two
-children. Each runs in its own process group so that the supervisor can stop both
-when it receives Ctrl-C.
+children. In the foreground each runs in its own process group so that the supervisor
+can stop both when it receives Ctrl-C.
 
 - It loads the settings first, so a refused setting stops it before anything starts.
 - On Linux and macOS it makes the directory owner-only (`0700`). On Windows it checks
@@ -176,8 +176,9 @@ definition.
 
 - On macOS, launchd loads `~/Library/LaunchAgents/com.clickhouse.loom-lite.plist`
   in the user's graphical login session. It keeps the supervisor running and sends
-  both output streams to `logs/lite.log` under the data directory. A stop unloads
-  the agent so launchd cannot immediately restart it.
+  both output streams to `logs/lite.log` under the data directory. The children stay
+  in the agent's process group so launchd can reap them if the supervisor dies.
+  A stop unloads the agent so launchd cannot immediately restart it.
 - On Linux, `systemctl --user` enables `loom-lite.service` for `default.target`.
   The unit lives in `~/.config/systemd/user/` under the default configuration root.
   It restarts on failure and logs to the user journal. `KillMode=mixed` sends
