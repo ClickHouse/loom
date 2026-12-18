@@ -6,7 +6,7 @@ import asyncio
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, overload
 
 from server.auth.answer_tokens import is_answer_token
 from server.auth.context import current_auth
@@ -63,6 +63,9 @@ class LiveResult:
     # One per named source, in the request's order; None when the request named none.
     outcomes: tuple[Outcome, ...] | None = None
     reason: Refusal = ""
+    # An unnamed search's deadline left sources unasked; the hits of those that answered
+    # are served.
+    cut: bool = False
     _checked: bool = False
 
     @property
@@ -208,10 +211,11 @@ async def search(
     A refused request answers a result with no hits that names the refusal (`reason`),
     which is not published. With no `selection` the answer is None when the caller has
     no connected source there to search, and a result with no hits when none answered;
-    a failure raises `BackendUnavailableError`, and the search's own deadline
-    `TimeoutError`. With a `selection` of `(namespace, name)` the sources searched are
-    the ones it names, in its order, and the answer is never None: it carries one
-    outcome per name."""
+    a failure raises `BackendUnavailableError`. The search's own deadline raises
+    `TimeoutError`, unless it left sources unasked after others answered with hits: the
+    answer then holds those hits and is marked `cut`. With a `selection` of
+    `(namespace, name)` the sources searched are the ones it names, in its order, and
+    the answer is never None: it carries one outcome per name."""
     auth = current_auth()
     refusal = _refusal(auth, org, query)
     if not refusal and not request_work.mark_mirrored():
@@ -248,8 +252,10 @@ async def search(
             contributions: list[Contribution] = []
             remaining = min(top_k, settings.knowledge_live_search_max_hits)
             for i, source in enumerate(selected):
-                if remaining <= 0 or time.monotonic() >= search_deadline:
+                if remaining <= 0:
                     break
+                if time.monotonic() >= search_deadline:
+                    return _cut_short(contributions, deadline)
                 sources_left = len(selected) - i
                 quota = (remaining + sources_left - 1) // sources_left
                 search_timeout = asyncio.timeout_at(search_deadline)
@@ -264,11 +270,9 @@ async def search(
                             search_deadline=search_deadline,
                         )
                 except TimeoutError:
-                    # The sources that answered in time are served; none is a timeout.
-                    if not search_timeout.expired() or not contributions:
+                    if not search_timeout.expired():
                         raise
-                    degradations.partial("knowledge", "live_results_dropped")
-                    break
+                    return _cut_short(contributions, deadline)
                 if part is not None and part.hits:
                     contributions.append(part)
                     remaining -= len(part.hits)
@@ -277,6 +281,15 @@ async def search(
             raise TimeoutError from None  # its own deadline, without a provider's text
         except Exception:  # noqa: BLE001 — optional private search never exposes account/provider detail
             raise BackendUnavailableError("the live sources could not be searched") from None
+
+
+def _cut_short(contributions: list[Contribution], deadline: float) -> LiveResult:
+    """An unnamed search whose deadline left sources unasked: with no hit gathered, its
+    timeout; otherwise the hits gathered, marked `cut` and named in `degraded`."""
+    if not contributions:
+        raise TimeoutError
+    degradations.partial("knowledge", "live_results_dropped")
+    return LiveResult(tuple(contributions), deadline, cut=True)
 
 
 async def _own_sources(auth: AuthInfo, org: str) -> tuple[str, list[KnowledgeSource]] | None:
@@ -400,13 +413,16 @@ async def _unlisted(
     return "unavailable", ""  # the caller's own, registered after the registry was read
 
 
+@overload
+async def publish(result: LiveResult) -> LiveResult: ...
+@overload
+async def publish(result: None) -> None: ...
 async def publish(result: LiveResult | None) -> LiveResult | None:
     """Only selected, current contributions retain a final-response obligation. A result
-    with no hits, or with outcomes, is always returned: one whose hits cannot be confirmed
-    serves none."""
-    if result is None:
-        return None
-    if not result.contributions:
+    with no hits is returned as it is. One whose hits cannot be confirmed serves none: a
+    result with outcomes is returned without them, and any other raises (`_unconfirmed`),
+    so its leg says why."""
+    if result is None or not result.contributions:
         return result
     with private_work():
         try:
@@ -415,11 +431,21 @@ async def publish(result: LiveResult | None) -> LiveResult | None:
                 result, result.check, result.fresh
             )
         except Exception:  # noqa: BLE001 — expired or revoked live results leave indexed search intact
+            if result.outcomes is None:
+                raise _unconfirmed(result) from None
             degradations.partial("knowledge", "live_results_dropped")
             kept = False
         if kept:
             return result
         if result.outcomes is None:
-            return None
+            raise _unconfirmed(result)
         result.drop(late=_expired(result.deadline))
         return result
+
+
+def _unconfirmed(result: LiveResult) -> Exception:
+    """Why an unnamed search serves none of its hits, with no account or provider
+    detail: its deadline passed before they were confirmed, or they could not be."""
+    if _expired(result.deadline):
+        return TimeoutError()
+    return BackendUnavailableError("the live search's hits could not be confirmed")

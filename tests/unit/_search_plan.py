@@ -9,11 +9,13 @@ Consent is not narrowed: a test that checks it patches `narrow_to` and calls the
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from types import SimpleNamespace
 from typing import Any, Literal
 from unittest import mock
 
-from server.core.read_envelope import Coverage
+from server.core.read_envelope import Coverage, fanout_coverage
+from server.knowledge.api.models_conversations import ConversationSearchOutput
 from server.memory.api.models_loom_search import SearchInput
 from server.memory.app.loom_search.sections import SearchPlan
 from server.memory.app.loom_search.tracker_leg import TrackerSearchPlan
@@ -80,6 +82,14 @@ async def search_plan(
         mock.patch.object(capture_consent, "narrow_to", no_consent),
     ):
         return await plan.build_plan(input)
+
+
+def turns_found(hits: Sequence[Any] = ()) -> ConversationSearchOutput:
+    """What a stand-in for the conversation search returns: `hits`, with the coverage
+    block the search always finishes."""
+    return ConversationSearchOutput(
+        hits=list(hits), coverage=fanout_coverage("conversations", unread=[], hits=len(hits))
+    )
 
 
 def answered(payload: dict[str, Any]) -> tuple[dict[str, Any], Coverage]:

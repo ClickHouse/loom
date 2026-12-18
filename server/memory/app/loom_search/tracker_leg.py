@@ -170,15 +170,13 @@ async def prepare_tracker_search(
     query: str, *, org: str, top_k: int = TRACKER_LEG_TOP_K, timeout_s: float | None = None
 ) -> TrackerSearchPlan | None:
     """Resolve authorized targets before sibling legs inherit capture consent; None when
-    the caller reads no tracker namespace. A discovery that fails or runs past the
-    tracker timeout raises, and the tracker section reports it."""
+    the caller reads no tracker namespace. A read scoped below the namespace prepares
+    none (`build_plan`). A discovery that fails or runs past the tracker timeout raises,
+    and the tracker section reports it."""
     from server.code.domain.scope import current_code_scope
-    from server.identity.app.request_scope import request_scope
     from server.settings import settings
     from server.tracker.app.dupcheck_fanout import readable_tracker_namespaces
 
-    if request_scope().narrowed:
-        return None
     deadline = asyncio.get_running_loop().time() + (
         settings.mcp_loom_search_tracker_timeout_s if timeout_s is None else timeout_s
     )

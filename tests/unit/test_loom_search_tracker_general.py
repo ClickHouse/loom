@@ -7,7 +7,6 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.app.loom_search import tracker_leg as leg
 from server.memory.app.loom_search.answer_first import HELD_BACK, answer_first
 from server.tracker.api.models import TrackerSimilarOutput
@@ -24,7 +23,6 @@ async def _run(
 @pytest.fixture
 def trackers(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     monkeypatch.setattr("server.code.domain.scope.current_code_scope", lambda: None)
-    monkeypatch.setattr("server.identity.app.request_scope.request_scope", lambda: WHOLE_NAMESPACE)
     monkeypatch.setattr(
         "server.tracker.app.dupcheck_fanout.readable_tracker_namespaces",
         AsyncMock(return_value=["tracker-one", "tracker-two"]),
@@ -64,17 +62,6 @@ async def test_ordinary_question_searches_readable_trackers_without_code_scope(
     lines = "\n".join(leg.tracker_text_lines(result))
     assert "Retention decision" in lines and "[tracker-two] #7" in lines
     assert "duplicate" not in lines.lower()
-
-
-async def test_read_narrowed_search_reads_no_tracker(
-    trackers: AsyncMock, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(
-        "server.identity.app.request_scope.request_scope",
-        lambda: ReadFilters(scope="own_user", user_id="u", session_id=None),
-    )
-    assert await _run("retention decision", org="o") is None
-    trackers.assert_not_awaited()
 
 
 async def test_empty_tracker_results_add_no_section(trackers: AsyncMock) -> None:

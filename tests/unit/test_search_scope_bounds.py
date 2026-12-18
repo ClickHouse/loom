@@ -19,7 +19,7 @@ from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import scan_ceiling
 from server.observability import degradations
 from server.settings import settings
-from tests.unit._search_plan import NO_DEADLINE, search_plan
+from tests.unit._search_plan import NO_DEADLINE, search_plan, turns_found
 from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, run
 from tests.unit.clock_fake import ManualClock
 from tests.unit.memory_search_fakes import install_search_fakes
@@ -2189,7 +2189,7 @@ async def test_search_query_drops_its_memory_leg_on_a_refusal_and_names_it(
         return []
 
     async def conversations(*_args: Any, **_kwargs: Any) -> ConversationSearchOutput:
-        return ConversationSearchOutput(hits=[])
+        return turns_found()
 
     monkeypatch.setattr(knowledge_search, "resolve_search", resolve)
     monkeypatch.setattr(knowledge_search, "run_checked_search", leaf)

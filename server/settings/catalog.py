@@ -4646,10 +4646,11 @@ class MemorySearchSettings(BaseModel):
     # are reached by name or their own tools (measured sweep of 24 namespaces: 6.2 s).
     memory_search_fanout_kinds: Annotated[str, LIVE] = "memory"
     # Upper bound on how many of the caller's namespaces an all_mine fan-out
-    # reads besides the addressed one; a search names the rest in
-    # `namespaces_skipped`. Every memory leg issues at least one statement per
-    # namespace. A guard, not a tuning knob: set well above what one person
-    # holds, so it bounds a runaway sweep rather than trimming normal ones.
+    # reads besides the addressed one; memory.search names the rest in
+    # `namespaces_skipped`, and search.query, conversation.search and skill.list
+    # in a `fanout_limit` coverage leg. Every memory leg issues at least one
+    # statement per namespace. A guard, not a tuning knob: set well above what one
+    # person holds, so it bounds a runaway sweep rather than trimming normal ones.
     memory_search_fanout_max_namespaces: Annotated[int, LIVE] = Field(default=32, ge=1)
     # Seconds memory.search's reranker (a named endpoint of rerank_endpoints_json,
     # builtin:cohere or builtin:openai) may take to answer, connect included; past it the

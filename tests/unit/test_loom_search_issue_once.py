@@ -20,7 +20,7 @@ from server.memory.app.loom_search import fanout, tracker_leg
 from server.memory.app.loom_search.answer_first import Lead
 from server.observability import degradations
 from server.tracker.api.models import TrackerSimilarOutput
-from tests.unit._search_plan import NO_DEADLINE, search_plan
+from tests.unit._search_plan import NO_DEADLINE, search_plan, turns_found
 
 ISSUE = "https://tracker.example.test/acme/widgets/issues/7"
 OTHER = "https://tracker.example.test/acme/widgets/issues/8"
@@ -176,7 +176,7 @@ def _install(monkeypatch: pytest.MonkeyPatch, links: list[str | None]) -> None:
         return []
 
     async def conversations(*_args: Any, **_kwargs: Any) -> ConversationSearchOutput:
-        return ConversationSearchOutput(hits=[])
+        return turns_found()
 
     monkeypatch.setattr(knowledge_search, "resolve_search", resolve)
     monkeypatch.setattr(knowledge_search, "run_checked_search", leaf)

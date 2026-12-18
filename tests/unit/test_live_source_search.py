@@ -21,6 +21,7 @@ from server.core.read_envelope import Coverage
 from server.knowledge.app import live_search
 from server.knowledge.domain.sources import MIRRORED_ACCESS
 from server.memory.api.models_loom_search import SearchInput
+from tests.unit._search_plan import turns_found
 from tests.unit.principals import acting_as, principal
 
 
@@ -289,7 +290,6 @@ def indexed(monkeypatch):
     """`search.query`'s handler with every indexed section answering empty, so the live
     section is the one under test."""
     from server.auth import fanout as auth_fanout
-    from server.knowledge.api.models_conversations import ConversationSearchOutput
     from server.knowledge.app.source_access import ReadPlan
     from server.memory.api.models_search import MemorySearchOutput
     from server.memory.app.loom_search import fanout, handler
@@ -322,7 +322,7 @@ def indexed(monkeypatch):
         return []
 
     async def no_turns(*args, **kwargs):
-        return ConversationSearchOutput(hits=[])
+        return turns_found()
 
     monkeypatch.setattr(auth_fanout, "namespaces_to_search", namespaces)
     monkeypatch.setattr("server.memory.app.loom_search.plan.repo_namespace_in_scope", nothing)
@@ -364,22 +364,35 @@ async def test_delivered_live_answer_prevents_an_otherwise_recorded_gap(
         ("none_connected", ("skipped", "not_configured")),
         ("store_fails", ("unavailable", "BACKEND_UNAVAILABLE")),
         ("provider_hangs", ("cut_off", "timeout")),
+        ("recheck_refuses", ("unavailable", "BACKEND_UNAVAILABLE")),
+        ("recheck_hangs", ("cut_off", "timeout")),
     ],
 )
 async def test_a_live_search_that_cannot_answer_says_why_in_coverage(
     native, indexed, monkeypatch, change, leg
 ):
     """Fails when a live search with no connected source to search, one that failed or
-    one that ran out of time is reported searched, when it leaves the answer complete,
-    or when the failure's text reaches the answer."""
+    ran out of time, or one whose hits failed or outlived their publication check is
+    reported searched, when it leaves the answer complete, or when the failure's text
+    reaches the answer."""
 
     async def fails(*_args):
         raise RuntimeError("store detail")
+
+    async def refuses(*_args, **_kwargs):
+        return False
+
+    async def hangs(*_args, **_kwargs):
+        await asyncio.Event().wait()
 
     if change == "none_connected":
         native.sources = []
     elif change == "store_fails":
         monkeypatch.setattr(live_search.source_store, "connected_sources", fails)
+    elif change.startswith("recheck"):
+        recheck = refuses if change == "recheck_refuses" else hangs
+        monkeypatch.setattr(live_search.live_provider_search, "revalidate", recheck)
+        monkeypatch.setattr(live_search.settings, "knowledge_live_search_timeout_s", 0.2)
     else:
         native.block = True
         monkeypatch.setattr(live_search.settings, "knowledge_live_search_timeout_s", 0.2)
@@ -591,6 +604,11 @@ async def test_live_search_rebalances_quota_and_publishes_earlier_hits(
         ["private-id"] if second_times_out else ["private-id", "hit-2-0", "hit-2-1", "hit-2-2"]
     )
     assert [hit.id for hit in output.live.results] == expected
+    # A source the deadline cut leaves the leg partly searched, and the answer incomplete.
+    [live] = [leg for leg in output.coverage.legs if leg.leg == "live"]
+    cut = ("partial", "timeout") if second_times_out else ("searched", None)
+    assert (live.state, live.reason, live.hits) == (*cut, len(expected))
+    assert output.coverage.complete is not second_times_out
 
 
 # --- named sources: `search(..., selection=[(namespace, name), ...])` ---

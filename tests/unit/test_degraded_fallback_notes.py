@@ -116,8 +116,16 @@ async def _spans(mp: pytest.MonkeyPatch) -> Any:
 async def _live_publish(mp: pytest.MonkeyPatch) -> Any:
     from server.knowledge.app import live_search as ls
 
-    held = SimpleNamespace(check=_boom, outcomes=None, contributions=(object(),))
-    return await ls.publish(held)  # type: ignore[arg-type]
+    # A search of named sources keeps its outcomes and serves none of its hits; an
+    # unnamed one raises, and its leg says why.
+    held = SimpleNamespace(
+        check=_boom,
+        outcomes=(),
+        contributions=(object(),),
+        deadline=float("inf"),
+        drop=lambda *, late: None,
+    )
+    return await ls.publish(held)  # type: ignore[call-overload]
 
 
 async def _repo_docs_renewal(mp: pytest.MonkeyPatch) -> Any:

@@ -22,7 +22,7 @@ from server.memory.domain.request_repo import (
     set_request_repo,
 )
 from server.observability import degradations
-from tests.unit._search_plan import NO_DEADLINE, answered, search_plan
+from tests.unit._search_plan import NO_DEADLINE, answered, search_plan, turns_found
 from tests.unit.ch_fake import RecordingCH
 
 REPO = "0123456789"
@@ -278,9 +278,7 @@ async def _loom_search(
         return []
 
     async def conversations(*_: Any) -> Any:
-        from server.knowledge.api.models_conversations import ConversationSearchOutput
-
-        return ConversationSearchOutput(hits=[])
+        return turns_found()
 
     async def home(org: str, ns: str, scope: Any) -> tuple[list[str], list[str]]:
         return [ns], []

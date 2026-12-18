@@ -11,7 +11,6 @@ import pytest
 
 from server.core import request_tail
 from server.core.diagnostics import private_work
-from server.knowledge.api.models_conversations import ConversationSearchOutput
 from server.knowledge.api.models_knowledge import (
     KnowledgeSearchInput,
     KnowledgeSearchOutput,
@@ -25,7 +24,7 @@ from server.memory.api.models_search import MemorySearchOutput
 from server.memory.app.loom_search import fanout
 from server.memory.domain.assistant_rules import hits_to_ask
 from server.observability import degradations
-from tests.unit._search_plan import NO_DEADLINE, search_plan
+from tests.unit._search_plan import NO_DEADLINE, search_plan, turns_found
 
 
 def hit(uri, *, other=False):
@@ -127,7 +126,7 @@ async def test_independently_cancelled_knowledge_child_is_propagated(monkeypatch
         return []
 
     async def conversations(*_args, **_kwargs):
-        return ConversationSearchOutput(hits=[])
+        return turns_found()
 
     async def namespaces(org, namespace, *_args, **_kwargs):
         return [namespace], []

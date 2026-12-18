@@ -30,7 +30,7 @@ from server.memory.app.search_tag_filter import stamp_row_tags
 from server.memory.domain import code_change
 from server.memory.domain.search_types import SearchHit
 from server.transport.mcp_runs import caller_session
-from tests.unit._search_plan import NO_DEADLINE, answered, search_plan
+from tests.unit._search_plan import NO_DEADLINE, answered, search_plan, turns_found
 from tests.unit.checked_repo_search_fakes import install_repo_search
 from tests.unit.memory_search_fakes import install_search_fakes
 
@@ -89,9 +89,7 @@ def _svc_hit(key: str, *, sim: float, mtype: str) -> SearchHit:
 
 
 async def _no_conversations(*a: Any) -> Any:
-    from server.knowledge.api.models_conversations import ConversationSearchOutput
-
-    return ConversationSearchOutput(hits=[])
+    return turns_found()
 
 
 def _output(hits: list[_MemorySearchHit]) -> MemorySearchOutput:

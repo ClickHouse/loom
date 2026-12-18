@@ -61,9 +61,12 @@ Live search runs only on the first page, without tags, for queries of at most
 1,000 characters. It ignores memory retrieval recipes. An unavailable or timed-out
 leg contributes no live section and leaves indexed sections unchanged. On
 `search.query` its coverage leg reads `unavailable` with `BACKEND_UNAVAILABLE` and no
-cause, `cut_off` with `timeout` when no registration answered in time, and `skipped`
-with `not_configured` when the caller has no connected registration to search.
-Cancellation or failure of indexed search cancels and joins its owned live task.
+cause when the search fails or its hits fail the publication check, `cut_off` with
+`timeout` when no registration answered with a hit in time or the check ran past the
+deadline, `partial` with `timeout` when the deadline left registrations unasked after
+others answered, whose hits are served, and `skipped` with `not_configured` when the
+caller has no connected registration to search. Cancellation or failure of indexed
+search cancels and joins its owned live task.
 
 ## Named sources on `knowledge.search`
 

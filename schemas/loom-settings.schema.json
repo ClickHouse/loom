@@ -6121,7 +6121,7 @@
           "default": 32,
           "minimum": 1,
           "type": "integer",
-          "description": "Upper bound on how many of the caller's namespaces an all_mine fan-out reads besides the addressed one; a search names the rest in `namespaces_skipped`. Every memory leg issues at least one statement per namespace. A guard, not a tuning knob: set well above what one person holds, so it bounds a runaway sweep rather than trimming normal ones."
+          "description": "Upper bound on how many of the caller's namespaces an all_mine fan-out reads besides the addressed one; memory.search names the rest in `namespaces_skipped`, and search.query, conversation.search and skill.list in a `fanout_limit` coverage leg. Every memory leg issues at least one statement per namespace. A guard, not a tuning knob: set well above what one person holds, so it bounds a runaway sweep rather than trimming normal ones."
         },
         "memory_search_floor_mode": {
           "default": "readmit",

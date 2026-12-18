@@ -6,14 +6,13 @@ import asyncio
 from types import SimpleNamespace
 
 from server.core.diagnostics import codes_only
-from server.knowledge.api.models_conversations import ConversationSearchOutput
 from server.knowledge.api.models_knowledge import KnowledgeSearchOutput, _SearchHit
 from server.knowledge.app import knowledge_search, repo_docs, source_access
 from server.knowledge.app.source_corpus import LostCorpus
 from server.memory.api.models_search import MemorySearchOutput
 from server.memory.app.loom_search import fanout
 from server.memory.app.loom_search.answer_first import Lead
-from tests.unit._search_plan import NO_DEADLINE, search_plan
+from tests.unit._search_plan import NO_DEADLINE, search_plan, turns_found
 
 
 def hit(uri, score):
@@ -100,7 +99,7 @@ def install(monkeypatch, *, ordinary_needs_widen=False, fail_ordinary_wider=Fals
         return []
 
     async def conversations(*_args, **_kwargs):
-        return ConversationSearchOutput(hits=[])
+        return turns_found()
 
     async def tracker(*_args, **_kwargs):
         return {}

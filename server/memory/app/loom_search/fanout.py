@@ -579,11 +579,10 @@ class _ConversationsSection:
 
     async def run(self, plan: SearchPlan) -> SectionResult:
         found = await _conversation_leg(_conversation_input(plan))
-        leg = LegCoverage(leg=self.name, state="searched")
-        if found.coverage is not None:
-            # The search's own leg names what its own fan-out left unread; the hits are
-            # counted once the answer-first rules served them.
-            leg = found.coverage.legs[0].model_copy(update={"hits": None})
+        assert found.coverage is not None  # the conversation search always finishes one
+        # The search's own leg names what its own fan-out left unread; the hits are
+        # counted once the answer-first rules served them.
+        leg = found.coverage.legs[0].model_copy(update={"hits": None})
         return SectionResult(self.name, _conversations_section(found), leg)
 
 
@@ -610,8 +609,9 @@ class _TrackerSection:
 
 class _LiveSection:
     """The asker's connected sources, read live and never stored. A caller with no
-    connected source to search is skipped, a failed search raises, and hits whose
-    publication check fails are dropped."""
+    connected source to search is skipped. A failed search, or one whose hits fail their
+    publication check, raises; one whose deadline left sources unasked after others
+    answered serves their hits, partly searched."""
 
     name = "live"
     parkable = False
@@ -630,7 +630,7 @@ class _LiveSection:
             return SectionResult(self.name, None, _skipped(self.name, "not_permitted"))
         with private_work() if request_work.mirror_marked() else nullcontext():
             found = await live_search.publish(found)
-            if found is None or not found.hits:
+            if not found.hits:
                 return _searched(self.name, None)
             bodies = plan.input.bodies != "none"
             hits = [
@@ -643,7 +643,10 @@ class _LiveSection:
                 )
                 for hit in found.hits
             ]
-            return _searched(self.name, LiveSearchResults(results=hits))
+            served = _searched(self.name, LiveSearchResults(results=hits))
+            if found.cut:
+                served.leg = LegCoverage(leg=self.name, state="partial", reason="timeout")
+            return served
 
 
 for _section in (

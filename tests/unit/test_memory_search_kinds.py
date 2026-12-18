@@ -26,7 +26,7 @@ from server.memory.app.search.payload import _apply_bodies
 from server.memory.domain.context_block import keeps_served_place
 from server.memory.domain.memory_kinds import kind_tags, serve_kinds_first
 from server.memory.domain.search_types import SHARED_AGENT, SearchHit
-from tests.unit._search_plan import NO_DEADLINE, search_plan
+from tests.unit._search_plan import NO_DEADLINE, search_plan, turns_found
 from tests.unit.memory_search_fakes import install_search_fakes
 
 LESSONS = kind_tags(["false_positive", "maintainer_preference"])
@@ -535,7 +535,6 @@ def test_the_reader_block_ends_each_summary_served_short_with_its_call(search_st
 
 
 def _stub_loom_search_legs(monkeypatch: pytest.MonkeyPatch, conversations: list[Any]) -> None:
-    from server.knowledge.api.models_conversations import ConversationSearchOutput
     from server.knowledge.api.models_knowledge import KnowledgeSearchOutput
     from server.memory.app.loom_search import fanout
     from tests.unit.checked_repo_search_fakes import install_repo_search
@@ -547,7 +546,7 @@ def _stub_loom_search_legs(monkeypatch: pytest.MonkeyPatch, conversations: list[
         return hits
 
     async def conversation_leg(*a: Any) -> Any:
-        return ConversationSearchOutput(hits=conversations)
+        return turns_found(conversations)
 
     async def namespaces(org: str, ns: str, scope: Any) -> tuple[list[str], list[str]]:
         return [ns, "other"], []

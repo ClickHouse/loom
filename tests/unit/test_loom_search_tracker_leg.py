@@ -86,9 +86,6 @@ async def test_the_duplicate_verdict_runs_only_for_a_scoped_defect_and_raises_it
 ) -> None:
     from unittest.mock import AsyncMock
 
-    from server.identity.domain.read_scope import WHOLE_NAMESPACE
-
-    monkeypatch.setattr("server.identity.app.request_scope.request_scope", lambda: WHOLE_NAMESPACE)
     monkeypatch.setattr(
         "server.tracker.app.dupcheck_fanout.readable_tracker_namespaces", AsyncMock(return_value=[])
     )

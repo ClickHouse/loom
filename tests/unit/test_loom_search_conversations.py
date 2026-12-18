@@ -35,7 +35,7 @@ from server.memory.api.models_search import MemorySearchOutput, _MemorySearchHit
 from server.memory.app.loom_search.sections import SearchPlan
 from server.transport.mcp_runs import caller_session
 from server.transport.mcp_tools import search_answer
-from tests.unit._search_plan import NO_DEADLINE, answered, search_plan
+from tests.unit._search_plan import NO_DEADLINE, answered, search_plan, turns_found
 from tests.unit.test_session_search import World, _stats, world  # noqa: F401 — fixture reuse
 
 HOME = "alice"
@@ -100,7 +100,7 @@ def legs(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     async def conversations(inp: ConversationSearchInput, **_: Any) -> ConversationSearchOutput:
         legs["asked"].append(inp)
-        return ConversationSearchOutput(hits=[_turn(1), _turn(2), _turn(3)])
+        return turns_found([_turn(1), _turn(2), _turn(3)])
 
     monkeypatch.setattr(knowledge_search, "resolve_search", resolve)
     monkeypatch.setattr(knowledge_search, "run_checked_search", knowledge)

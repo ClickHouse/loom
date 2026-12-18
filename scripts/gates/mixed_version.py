@@ -546,6 +546,12 @@ def _no_such_op(refusal: AssertionError, op: str) -> bool:
     return f"{op}: 404 " in str(refusal).partition("\n")[0].partition("{")[0]
 
 
+def _answers_past_time(answer: dict[str, Any]) -> bool:
+    """Whether `answer` carries a past-time coverage block, one whose `clock` is set, as
+    the SDKs check: some ops answer a present-time block on every request."""
+    return isinstance((answer.get("coverage") or {}).get("clock"), str)
+
+
 class Scenario:
     """The checks, each run in both directions between the two builds."""
 
@@ -1036,13 +1042,14 @@ class Scenario:
 
     def past_time_search_across(self) -> None:
         """A search and an ask at another time on each build. N answers from the version
-        history with a `coverage` block. A base build that searches only today's rows
-        answers a time field it has no argument for (`known_as_of` on the three ops,
-        `as_of` on `search.query`) in one of two ways: it refuses the field, or it
-        serves today's rows and names the field in `ignored_args`. It answers `as_of`
-        on `memory.search` and `memory.ask` with a date filter on today's rows. None of
-        the three carries `coverage`, which is how a caller tells that the time asked
-        was not answered."""
+        history with a past-time `coverage` block, one whose `clock` is set. A base
+        build that searches only today's rows answers a time field it has no argument
+        for (`known_as_of` on the three ops, `as_of` on `search.query`) in one of two
+        ways: it refuses the field, or it serves today's rows and names the field in
+        `ignored_args`. It answers `as_of` on `memory.search` and `memory.ask` with a
+        date filter on today's rows. None of the three carries a `coverage.clock`, which
+        is how a caller tells that the time asked was not answered: `search.query`
+        answers a present-time block on every request."""
         asked = (datetime.now(UTC) - timedelta(seconds=1)).isoformat()
         scope = {"org": self.org, "namespace": self.ident["namespace"]}
         for op in ("memory.search", "memory.ask", "search.query"):
@@ -1052,8 +1059,8 @@ class Scenario:
                     body["allow_synthesis"] = False
                 new = self.call("N", op, body)
                 self.check(
-                    isinstance(new.get("coverage"), dict),
-                    f"N answers {op} with {field} with a coverage block",
+                    _answers_past_time(new),
+                    f"N answers {op} with {field} with a past-time coverage block",
                 )
                 try:
                     old = self.call("N-1", op, body)
@@ -1063,7 +1070,7 @@ class Scenario:
                         f"N-1 refuses {op} with {field} only as a time field it cannot read",
                     )
                     continue
-                if "coverage" in old:
+                if _answers_past_time(old):
                     continue
                 date_filter = field == "as_of" and op != "search.query"
                 self.check(
