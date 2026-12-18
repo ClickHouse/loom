@@ -8533,27 +8533,29 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      at viewer, so N refuses a restricted namespace or a repository that N-1 reads for
      any org admin; with none, N counts the org only for a caller that reads it whole, as
      `ops.incidents` does, and answers each count as a `warn` check with `data.read`
-     otherwise, where N-1 counts it for any org admin. N refuses an org admin's
-     namespace, session or namespace-list erasure that names a restricted namespace it
-     holds no grant and claim for, or a repository its reach does not cover, with 404
+     otherwise, where N-1 counts it for any org admin. N refuses an org admin's namespace,
+     session or namespace-list erasure that names a restricted namespace it holds no grant
+     and claim for, or a repository its reach does not cover, with 404
      `NAMESPACE_NOT_FOUND`; it reads only the names the erasure sends, refuses a name it
      refuses for sure whatever else could not be read, and otherwise refuses with a
-     retryable 403 `AUTH_INSUFFICIENT` while the restricted set or a named namespace's
-     grant cannot be read, and with a 503 while the repository registry or a grant map
-     cannot be read; N-1 admits each. A platform admin and the namespace's admins erase it
-     on both builds. N's `erasure.list` and `erasure.status` leave out a namespace-list saga
-     that names a namespace an org-wide read hides from the caller, which N-1 lists to an
-     org admin and serves by id to any flat token of the org; a platform admin that the
-     restricted gate does not admit to a restricted namespace other than a repository no
-     longer sees its own namespace-list saga naming it, as for a namespace saga. N's
-     `erasure.export` that cannot tell what to leave out refuses with a retryable 403, N-1's
-     with one that is not. N also serves `org.admin.add`, `org.admin.remove`, `org.update`'s
-     `add_org_admin` and `admin.users`' `is_org_admin`: N-1 answers the two ops as unknown,
-     names `add_org_admin` in `ignored_args` and refuses that update as one that
-     makes no change, and lists no `is_org_admin`, so the dashboard offers no org admin
-     change on an answer from N-1. Both builds read and write the same `loom.org_admins`
-     rows, so an org admin N made carries `org_admin` from a sign-in on either; after a
-     rollback it reaches what N-1 gives the role. No fleet gate.
+     retryable 403 `AUTH_INSUFFICIENT` while the restricted set or a restricted namespace's
+     direct grant cannot be read, and with a 503 while the repository registry or a
+     repository's cached grant map cannot be read; N-1 admits each. On N a `*` claim's reach
+     covers every repository but one the claim also names, which the gate caps at the
+     subject's live grant (`authz.claim_cap`). A platform admin and the namespace's admins
+     erase it on both builds. N's `erasure.list` and `erasure.status` leave out a
+     namespace-list saga that names a namespace an org-wide read hides from the caller,
+     which N-1 lists to an org admin and serves by id to any flat token of the org; a
+     platform admin that the restricted gate does not admit to a restricted namespace other
+     than a repository no longer sees its own namespace-list saga naming it, as for a
+     namespace saga. N's `erasure.export` that cannot tell what to leave out refuses with a
+     retryable 403, N-1's with one that is not. N also serves `org.admin.add`,
+     `org.admin.remove`, `org.update`'s `add_org_admin` and `admin.users`' `is_org_admin`:
+     N-1 answers the two ops as unknown, names `add_org_admin` in `ignored_args` and refuses
+     that update as one that makes no change, and lists no `is_org_admin`, so the dashboard
+     offers no org admin change on an answer from N-1. Both builds read and write the same
+     `loom.org_admins` rows, so an org admin N made carries `org_admin` from a sign-in on
+     either; after a rollback it reaches what N-1 gives the role. No fleet gate.
      `tests/unit/test_org_admin_reach.py`, `tests/unit/test_org_scope_binding.py`,
      `tests/unit/test_erasure_authz_matrix.py`, `tests/unit/test_erasure_list_authz.py`,
      `tests/unit/test_erasure_export_restricted.py`, `tests/unit/test_speaker_authz.py`,
