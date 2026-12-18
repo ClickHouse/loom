@@ -63,10 +63,11 @@ client = Loom::Client.new(namespace: "user-42") # an argument wins over the conf
 An argument to `Client.new` wins over `Loom.configure`, which wins over the environment.
 `Client.new` raises `ArgumentError` for a `base_url` that is no http(s) URL with a host,
 for one with `user:password@` before its host, and for one with an `@` after its host,
-which is written `%40`; the message does not repeat the value. It raises `ArgumentError` too for an `api_key` (the argument, the
-configured key, `LOOM_API_KEY` or `~/.loom/token`) that holds a character outside
-printable ASCII once it is stripped, such as a line break or a tab inside it, or a byte
-order mark at the start of the token file; the message holds no part of the key.
+which is written `%40`; the message does not repeat the value. It raises `ArgumentError`
+too for an `api_key` (the argument, the configured key, `LOOM_API_KEY` or `~/.loom/token`)
+that holds a character outside printable ASCII once it is stripped, such as a line break
+or a tab inside it, or a byte order mark at the start of the token file; the message
+holds no part of the key.
 
 ### Tokens
 
