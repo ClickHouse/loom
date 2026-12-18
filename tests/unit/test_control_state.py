@@ -872,6 +872,102 @@ async def test_mutate_detects_a_json_type_change_as_a_real_write() -> None:
         assert keys.sends == 1, f"{old!r} -> {new!r}"
 
 
+@pytest.mark.parametrize(
+    ("name", "body", "path"),
+    [
+        ("int_key", {1: "a"}, "$[1]"),
+        ("bool_key", {True: "a"}, "$[True]"),
+        ("none_key", {None: "a"}, "$[None]"),
+        ("float_key", {1.5: "a"}, "$[1.5]"),
+        ("nested", {"m": {"xs": [{"k": {0: "a"}}]}}, "$.m.xs[0].k[0]"),
+        ("mixed_keys", {1: "a", "b": 2}, "$[1]"),
+    ],
+)
+async def test_a_non_string_object_key_is_refused_on_every_write_entry(
+    monkeypatch: pytest.MonkeyPatch, name: str, body: dict[str, Any], path: str
+) -> None:
+    from server.core import pg_control_state
+    from server.core.pg_control_state import PgControlState
+
+    ch = _Ch()
+    keeper = cs.KeeperControlState(ch)
+    with pytest.raises(ValueError) as err:
+        await keeper.create("f:k", body)
+    assert path in str(err.value) and "must be a string" in str(err.value)
+    with pytest.raises(ValueError):
+        await keeper.cas("f:k", 1, "g1", body)
+    assert ch.sent == []
+
+    sent: list[Any] = []
+
+    async def fetchrow(*args: Any, **_kwargs: Any) -> dict[str, Any]:
+        sent.append(args)
+        return {"rev": 2}
+
+    monkeypatch.setattr(pg_control_state.pg, "fetchrow", fetchrow)
+    pg_store = PgControlState()
+    with pytest.raises(ValueError) as pg_err:
+        await pg_store.create("f:k", body)
+    assert path in str(pg_err.value)
+    with pytest.raises(ValueError):
+        await pg_store.cas("f:k", 1, "g1", body)
+    assert sent == []
+
+    keys = _Keys()
+
+    async def decide(_cur: cs.Versioned | None) -> cs.Change[str]:
+        return cs.write(body, "bad")
+
+    with pytest.raises(ValueError) as mutate_err:
+        await cs.mutate(keys, "f:k", decide)
+    assert path in str(mutate_err.value)
+    assert keys.sends == 0
+
+
+def test_the_body_validator_accepts_string_keyed_json_and_names_nested_paths() -> None:
+    cs._validate_body({"a": {"b-c": [1, 2.5, "x", None, True, {"d": []}]}})
+    with pytest.raises(ValueError) as err:
+        cs._validate_body({"a": {"b-c": [{2: "x"}]}})
+    assert "$.a['b-c'][0][2]" in str(err.value)
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf"), 1e309])
+async def test_a_non_finite_number_is_refused_with_the_validators_own_message(
+    monkeypatch: pytest.MonkeyPatch, value: float
+) -> None:
+    from server.core import pg_control_state
+    from server.core.pg_control_state import PgControlState
+
+    keys = _Keys()
+
+    async def decide(_cur: cs.Versioned | None) -> cs.Change[str]:
+        return cs.write({"m": [{"n": value}]}, "bad")
+
+    with pytest.raises(ValueError) as err:
+        await cs.mutate(keys, "f:k", decide)
+    assert "control-state body number at $.m[0].n is not finite" in str(err.value)
+    assert "invalid literal" not in str(err.value)
+    assert keys.sends == 0
+
+    ch = _Ch()
+    with pytest.raises(ValueError) as keeper_err:
+        await cs.KeeperControlState(ch).create("f:k", {"n": value})
+    assert "control-state body number at $.n is not finite" in str(keeper_err.value)
+    assert ch.sent == []
+
+    sent: list[Any] = []
+
+    async def fetchrow(*args: Any, **_kwargs: Any) -> dict[str, Any]:
+        sent.append(args)
+        return {"rev": 1}
+
+    monkeypatch.setattr(pg_control_state.pg, "fetchrow", fetchrow)
+    with pytest.raises(ValueError) as pg_err:
+        await PgControlState().create("f:k", {"n": value})
+    assert "control-state body number at $.n is not finite" in str(pg_err.value)
+    assert sent == []
+
+
 async def test_mutate_reports_the_revive_revision_when_the_revived_key_vanishes() -> None:
     """A tombstone appears between the outer read and `create`: the create revives it at
     rev 3, then a third writer tombstones the key again before the read-back. `Done.rev` is

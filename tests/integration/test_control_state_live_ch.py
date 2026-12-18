@@ -441,6 +441,64 @@ async def test_a_boolean_stays_distinct_from_a_number_across_the_numeric_round_t
     assert (done.result, done.rev) == ("still", 2)
 
 
+@pytest.mark.parametrize(
+    ("name", "body", "path"),
+    [
+        ("int_key", {1: "a"}, "$[1]"),
+        ("bool_key", {True: "a"}, "$[True]"),
+        ("none_key", {None: "a"}, "$[None]"),
+        ("float_key", {1.5: "a"}, "$[1.5]"),
+        ("nested", {"m": {"xs": [{"k": {0: "a"}}]}}, "$.m.xs[0].k[0]"),
+        ("mixed_keys", {1: "a", "b": 2}, "$[1]"),
+    ],
+)
+async def test_non_string_object_keys_are_refused_on_every_write_entry(
+    store: ControlStore, name: str, body: dict[str, Any], path: str
+) -> None:
+    key = _key()
+    assert await store.read(key) is None
+    with pytest.raises(ValueError) as err:
+        await store.create(key, body)
+    assert path in str(err.value) and "must be a string" in str(err.value)
+    assert await store.read(key) is None, f"{name}: a refused create wrote"
+
+    assert await store.create(key, {"n": 0}) == 1
+    doc = await store.read(key)
+    assert doc is not None
+    with pytest.raises(ValueError):
+        await store.cas(key, doc.rev, doc.gen, body)
+    now = await store.read(key)
+    assert now is not None and (now.rev, now.body) == (doc.rev, {"n": 0})
+
+    async def bad(_cur: Versioned | None) -> Change[str]:
+        return write(body, "bad")
+
+    with pytest.raises(ValueError):
+        await mutate(store, key, bad)
+    after = await store.read(key)
+    assert after is not None and (after.rev, after.body) == (doc.rev, {"n": 0})
+
+
+async def test_a_string_keyed_body_round_trips_unchanged(store: ControlStore) -> None:
+    key = _key()
+    body = {"a": {"b-c": [1, 2.5, "x", None, True, {"d": []}]}}
+    assert await store.create(key, body) == 1
+    got = await store.read(key)
+    assert got is not None and got.body == body
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf"), 1e309])
+async def test_a_non_finite_number_is_refused_with_the_validators_own_message(
+    store: ControlStore, value: float
+) -> None:
+    key = _key()
+    with pytest.raises(ValueError) as err:
+        await store.create(key, {"n": value})
+    assert "control-state body number at $.n is not finite" in str(err.value)
+    assert "invalid literal" not in str(err.value)
+    assert await store.read(key) is None
+
+
 async def test_a_tombstone_body_is_refused_as_a_feature_body(store: ControlStore) -> None:
     key = _key()
     with pytest.raises(ValueError):

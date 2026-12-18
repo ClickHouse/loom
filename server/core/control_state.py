@@ -55,6 +55,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import random
 import secrets
 import time
@@ -154,6 +155,37 @@ def is_tombstone(body: Any) -> bool:
 def _reject_tombstone_body(body: dict[str, Any]) -> None:
     if is_tombstone(body):
         raise ValueError("the reserved tombstone body cannot be written as a feature body")
+
+
+def _validate_body(value: Any, path: str = "$") -> None:
+    """Refuse what a JSON control-state document cannot round-trip: an object key that is
+    not a string (JSON stringifies keys, so a typed key never compares equal to its
+    read-back) and a non-finite number (NaN or Infinity, which no JSON number holds). Both
+    are refused at any depth with a `ValueError` naming the path of the offending key or
+    value, before a body is compared or written."""
+    if isinstance(value, bool) or value is None or isinstance(value, str):
+        return
+    if isinstance(value, (int, float)):
+        if isinstance(value, float) and not math.isfinite(value):
+            raise ValueError(f"control-state body number at {path} is not finite: {value!r}")
+        return
+    if isinstance(value, dict):
+        for k, v in value.items():
+            key_path = (
+                f"{path}.{k}" if isinstance(k, str) and k.isidentifier() else f"{path}[{k!r}]"
+            )
+            if not isinstance(k, str):
+                raise ValueError(
+                    f"control-state body object key at {key_path} must be a string, "
+                    f"got {type(k).__name__}"
+                )
+            _validate_body(v, key_path)
+        return
+    if isinstance(value, list):
+        for i, v in enumerate(value):
+            _validate_body(v, f"{path}[{i}]")
+        return
+    raise TypeError(f"not a JSON body value at {path}: {type(value).__name__}")
 
 
 def _landed(now: Versioned | None, rev: int, by: str, gen: str) -> bool:
@@ -329,6 +361,7 @@ class KeeperControlState:
         decides again from the key it reads next, so `decide` must be idempotent given the
         key as read."""
         _reject_tombstone_body(body)
+        _validate_body(body)
         by = _nonce()
         gen = _nonce()
         params = {"key": key, "by": by, "gen": gen, "body": _body_json(body)}
@@ -350,6 +383,7 @@ class KeeperControlState:
     ) -> int | Literal[False]:
         from server.core.ch import checked_attempts
 
+        _validate_body(body)
         params = {
             "key": key,
             "rev": tombstone.rev,
@@ -385,6 +419,7 @@ class KeeperControlState:
         from server.core.ch import checked_attempts
 
         _reject_tombstone_body(body)
+        _validate_body(body)
         by = _nonce()
         params = {
             "key": key,
@@ -575,6 +610,7 @@ async def mutate[T](
         body = change.body
         if body is not None:
             _reject_tombstone_body(body)
+            _validate_body(body)
             body = _canonical_body(body)
         if body is None or (cur is not None and _body_key(body) == original):
             return Done(change.result, cur.rev if cur is not None else 0)
