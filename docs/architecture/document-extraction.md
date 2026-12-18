@@ -548,10 +548,19 @@ characters. A block it cut is marked (`attrs.keys_truncated`, `attrs.section_tru
 ## The transcriber
 
 The reference extractor started with `LOOM_EXTRACTOR_STT=on` (the image target `stt`) transcribes speech instead of
-parsing documents: it declares the formats `audio` and `video` alone, each with a `media` block of what its
-transcripts hold, and answers with an artifact of no blocks whose `transcript` is in the transcript upload form
-([the contract](../reference/extractor-contract.md#the-transcriber)). The Loom server routes neither format, so it reads
-no format from a transcriber's capabilities. The document mode never loads the decoder or a model runtime.
+parsing documents: it declares no format but `audio` and `video`, each only once its qualification record passes
+([transcriber qualification](#transcriber-qualification)) and with a `media` block of what its transcripts hold, and
+answers with an artifact of no blocks whose `transcript` is in the transcript upload form
+([the contract](../reference/extractor-contract.md#the-transcriber)). The document mode never loads the decoder or a model
+runtime.
+
+**The server's side.** The extraction client sends audio and video only to a route that names them, never to
+`LOOM_DOCUMENT_EXTRACTOR_URL`, and streams the media with its size under a deadline its caller gives. `checked_transcript`
+holds a transcript to the upload parser's form and bounds, speaker labels that name no one, no field that names a
+person, a title, a start or a link, and losses it counts again itself
+([what the server checks](../reference/extractor-contract.md#what-the-server-checks)). No server path sends media to
+a transcriber: an uploaded audio file is read by its name as any other file, and the reference extractor refuses it as
+`unsupported_format`.
 
 **A job.** The service spools the body into a directory of its own under `LOOM_EXTRACTOR_STT_WORK_DIR` (mode 0700, the
 file 0600, refused as `too_large` past `LOOM_EXTRACTOR_STT_MAX_BYTES`), then runs three children, each in its own
@@ -599,7 +608,8 @@ SHA-256 (`extractor/loom_extractor/stt/models.py`; the service never downloads o
 directory is not and does not hold the home directory (every model process reads it), and the working directory is a
 writable directory at, above or under no directory a child reads (Python's, the system's, the models), from which it
 removes the job directories a stopped process left. With `LOOM_EXTRACTOR_PRIVATE_DIR` both children close that directory
-as a document child does, and the models directory may not hold it. Then it transcribes its bundled clip
+as a document child does, and the models directory may not hold it. It reads its qualification record and declares what
+the record qualifies, and with no format declared the check ends there. Then it transcribes its bundled clip
 (`extractor/loom_extractor/stt/fixtures/`, a synthesized minute of two voices reading public-domain text) under a call's
 limits and stops the start when a declared capability does not come back: two speakers of at least 5 s each, word times
 in order inside their turns with a median error against the reference of at most 0.5 s, a confidence on every word, at
@@ -784,6 +794,74 @@ large picture where the extractor image carries the engine, and the scanned and 
 read as read, but no floor measures its text yet), text inside smaller images, charts and diagrams (named in
 `attrs.images_unread` and the artifact's warnings, never read), and a Markdown pipe table as a typed table (its rows
 stay one paragraph, as written).
+
+### Transcriber qualification
+
+The transcriber declares a format, and each of `speakers` and `word_times`, only when its profile's qualification record
+passes the floors below (`extractor/loom_extractor/stt/qualify.py`). `bench/transcriber.py` writes the record: it runs
+each recording of a held-out set through the transcriber's own job with every capability of the profile, timed, and
+scores the transcript against the recording's reference. The set is held out: it is never committed, never used to
+tune a model or set a floor, and never changed after a result is seen. The harness refuses a recording equal to a
+committed media fixture.
+
+| Format | Slice                      | Metric                           | Floor |
+| ------ | -------------------------- | -------------------------------- | ----- |
+| audio  | clean long-form            | word accuracy                    | 0.85  |
+| audio  | with speakers              | speaker accuracy                 | 0.75  |
+| audio  | three or more speakers     | speaker-attributed word accuracy | 0.75  |
+| audio  | over 300 s with word times | words timed within 0.5 s         | 0.90  |
+| audio  | every slice                | announced loss                   | 1.00  |
+| video  | held-out video             | word accuracy                    | 0.85  |
+| video  | held-out video             | announced loss                   | 1.00  |
+
+The metrics, each a share where higher passes and summed over the slice's recordings:
+
+- **word accuracy**: one less the word errors (substitutions, deletions and insertions of words compared in lower case
+  without punctuation) over the reference's words.
+- **speaker accuracy**: one less the missed, false-alarm and confused speech over the reference's speech, in 10 ms frames
+  with no collar, under the one-to-one mapping of speaker labels that matches the most frames in the recording.
+- **speaker-attributed word accuracy**: one less the word errors of each reference speaker's words against one transcript
+  speaker's, under the pairing of speakers with the fewest errors (a speaker left unpaired counts each of its words), over
+  the reference's words.
+- **words timed within 0.5 s**: the share of matched words whose start is within 0.5 s of the reference's, so 0.90 is a
+  90th-percentile start error of 0.5 s. Words match by their compared text, each once and in order, with starts at most
+  2 s apart.
+- **announced loss**: of the capabilities a transcript lacks (`speakers` with fewer than two labels for a reference of
+  two or more speakers, `word_times` with a word that has no time, and `visual` for every video), the share its
+  artifact names in `coverage.lost`; 1.00 when it lacks none.
+
+Every audio recording is in `every slice` and every video in `held-out video`. The set's manifest puts audio recordings
+in the other slices, and the harness refuses a reference that cannot be scored in its slice: fewer than two speakers
+`with speakers`, fewer than three in `three or more speakers`, and a word with no start or no speech past 300 s in
+`over 300 s with word times`.
+
+**The verdict.** A row's value is a ratio of sums over its recordings, with a 95% interval from 10,000 resamples of the
+recordings, widened where a percentile misses the value by a rounding step so that it holds the value. A row passes when its lower bound is above the floor, fails when its upper bound is below it, and is
+unresolved otherwise. A floor of 1.00 is an exact check: the share must be 1. A row measured on fewer than 8 recordings,
+or a word-time row whose matched words are under 70% of the reference's timed words, is withheld. Only a pass counts:
+`audio` is declared when its clean long-form word accuracy and its announced loss pass, `video` when both video rows
+pass, `speakers` when the profile has it and both speaker rows pass, and `word_times` when the profile has it and the
+word-time row passes. `word_confidence` has no floor; the startup check verifies it.
+
+**The record.** It names the build it measured (the profile, backend and model, `pins_sha256` over the pinned model
+files and the recognition package's version, and the artifact's `parser_version`), the held-out set's digest and each
+recording's SHA-256, each row's value, interval, recordings and verdict, the word-time row's matched share, the
+real-time factor (wall seconds per decoded second) with the architecture, logical cores and threads it was measured on,
+and how many recordings the run failed on.
+It holds no date, host, path or name from the set. The transcriber recomputes each verdict from the record's intervals
+against its own floors, which `tests/unit/test_extraction_gates.py` holds equal to this table, so a raised floor voids
+an old record at once. It declares no format when there is no record, when the run failed on a recording, when any
+build field differs from the running build (a model or pin change ships with a new record, or that build declares
+nothing), or when the real-time factor is over 1.0. One log line at start says what it declares and which rows fall
+short.
+
+The image carries each profile's record in `extractor/loom_extractor/stt/qualification/`, committed only from an
+approved run and never edited by hand; while none is committed, the transcriber declares no format.
+`LOOM_EXTRACTOR_STT_QUALIFICATION_FILE` names an operator's record to read instead, and one that cannot be read or is
+not a valid record stops the start (exit 78): a field missing, extra, of the wrong type or out of its range, a row whose
+interval does not hold its value, and a matched share missing from the word-time row or present on another row each
+make it invalid. Each pod declares what its own record qualifies, so during a rolling
+upgrade pods of two builds may declare different sets.
 
 ## Retrieval floors
 
@@ -1048,6 +1126,8 @@ runs alone (`LOOM_EXTRACTOR_CONCURRENCY` 1, the default) ([deployment](../operat
 - An artifact is addressed by the SHA-256 of its bytes and never edited; a parser change bumps that parser's
   `PARSER_VERSION`, so its output is a new artifact.
 - Extraction never executes what it parses.
+- A transcriber declares a format or a capability only when its qualification record, measured on held-out recordings
+  by the build it runs, passes that row's floors; without one it declares nothing.
 - The server parses no original: every format goes to an extractor service, and nothing it returns is used before
   `parse_artifact` accepts it. The one container the server opens is a chat workspace export, under the bounds in
   [the service boundary](#the-service-boundary).
@@ -1059,7 +1139,8 @@ runs alone (`LOOM_EXTRACTOR_CONCURRENCY` 1, the default) ([deployment](../operat
 | The artifact               | `server/knowledge/domain/extract/artifact.py` (`Artifact`, `Block`, `Locator`, `Coverage`)      |
 | Checks on a response       | `server/knowledge/domain/extract/validate.py` (`parse_artifact`)                                |
 | Format routing             | `server/core/document_formats.py` (`format_of`)                                                 |
-| Calls to extractors        | `server/knowledge/app/extractors.py` (`extract`, `available_formats`)                           |
+| Calls to extractors        | `server/knowledge/app/extractors.py` (`extract`, `available_formats`, `media_route`)            |
+| Transcript checks          | `server/knowledge/domain/media.py` (`checked_transcript`, `request_options`)                    |
 | Structural chunks          | `server/knowledge/domain/extract/structural.py` (`chunk_artifact`)                              |
 | Dataset schemas and typing | `server/knowledge/domain/datasets.py` (`infer`, `typed_rows`)                                   |
 | Dataset publish, approval  | `server/knowledge/app/datasets.py`, rows in `server/knowledge/store/datasets.py`                |
@@ -1067,6 +1148,7 @@ runs alone (`LOOM_EXTRACTOR_CONCURRENCY` 1, the default) ([deployment](../operat
 | The reference service      | `extractor/loom_extractor/service.py`, one extraction per `child.py` process                    |
 | Format detection, decoding | `extractor/loom_extractor/source.py` (`detect_format`, `decode`, `extract`)                     |
 | The transcriber            | `extractor/loom_extractor/stt/` (`app.py`, `pipeline.py`, `decode.py`, `model.py`)              |
+| Transcriber qualification  | `extractor/loom_extractor/stt/qualify.py` (`declared`), the record by `bench/transcriber.py`    |
 | SQL                        | `extractor/loom_extractor/sql.py` (`extract_sql`, `detect_dialect`)                             |
 | TOML                       | `extractor/loom_extractor/tomlfile.py`                                                          |
 | Markdown, plain text, HTML | `extractor/loom_extractor/text.py`, heading rules in `markdown.py`                              |

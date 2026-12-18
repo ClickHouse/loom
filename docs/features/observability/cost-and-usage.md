@@ -159,7 +159,7 @@ callers skip their paid step, or refuse where noted:
 
 | Where        | Gated                                                                                                                                                                      |
 | ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| workers      | entity extractor, code summarizer, code ingest, conflict resolver, knowledge gaps, query history, document source sync                                                     |
+| workers      | entity extractor, code summarizer, code ingest, conflict resolver, link suggestions, knowledge gaps, query history, document source sync                                   |
 | request path | `memory.ask` and `code.ask` synthesis (retrieval still answers), `knowledge.synthesize`, the `expand` leg and pick call of `code.search`, `knowledge.gaps.draft` (refuses) |
 
 Callers not in the table do not check the cap, for example embeddings in direct
@@ -168,6 +168,14 @@ Callers not in the table do not check the cap, for example embeddings in direct
 knowledge gaps, query history, document source sync and the definition drafting step
 that query history and `knowledge.gaps.draft` share pass `fail_open=False` and instead
 fail closed: a failed spend read skips that model work.
+
+The link suggestion pass checks its own share of the cap
+(`LOOM_MEMORY_LINK_SUGGESTIONS_CAP_SHARE`) and leaves the same share to every other caller:
+it skips its call once its own spend reaches its share or the namespace's spend reaches
+the rest of the cap, and, in an uncapped namespace, once its own spend reaches
+`LOOM_MEMORY_LINK_SUGGESTIONS_FALLBACK_CAP_USD`
+([link suggestions](../memory/link-suggestions.md#model-and-cost)). A failed spend read
+makes no call either, but is not a reached cap: the job waits for the next pass.
 
 The native assistant checks its own share of the cap (`LOOM_ASSISTANT_BUDGET_SHARE`)
 instead. It refuses a question with a retry hint once its share or the namespace's whole

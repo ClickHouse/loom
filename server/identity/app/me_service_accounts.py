@@ -350,7 +350,10 @@ def _personal_session_required() -> HTTPException:
         status_code=403,
         detail={
             "code": "AUTH_INSUFFICIENT",
-            "message": "connect your own agent from your signed-in dashboard session",
+            "message": (
+                "sign in with your password or SSO to connect your own agent; a token "
+                "opened in the dashboard cannot make one"
+            ),
         },
     )
 

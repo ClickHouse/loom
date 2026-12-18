@@ -557,3 +557,17 @@ async def test_pending_for_keys_drops_what_the_caller_may_not_see(
     narrowed(monkeypatch, "ana")
     shown = await link_suggestions.pending_for_keys(ORG, NS, ["auth/login"])
     assert [s.target_key for s in shown] == ["auth/session"]
+
+
+@pytest.mark.parametrize("ask", [{}, {"count_only": True}, {"memory_keys": ["nowhere"]}])
+async def test_every_answer_says_why_suggestions_are_paused(
+    world: World, monkeypatch: pytest.MonkeyPatch, ask: dict[str, Any]
+) -> None:
+    """Fails when an answer, the count alone or a key nobody reads included, leaves out why
+    the pass makes no suggestions."""
+
+    async def paused(org: str, namespace: str) -> str | None:
+        return "cost_cap"
+
+    monkeypatch.setattr(link_suggestions, "paused_reason", paused)
+    assert (await page(**ask)).paused_reason == "cost_cap"

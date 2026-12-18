@@ -102,6 +102,7 @@ _question_events: Any = None
 _op_cost: Any = None
 _op_tokens: Any = None
 _llm_fallback: Any = None
+_provider_retries: Any = None
 _tracker_sections: Any = None
 _tracker_section_ms: Any = None
 _llm_response_cache: Any = None
@@ -387,7 +388,7 @@ def _init_memory_instruments(meter: Any) -> None:
             description=f"Link and kind suggestions {event}, by type and relation",
             unit="1",
         )
-        for event in ("accepted", "rejected", "expired", "dropped")
+        for event in ("made", "accepted", "rejected", "expired", "dropped")
     }
 
 
@@ -609,6 +610,7 @@ def _init_cost_instruments(meter: Any) -> None:
     """The spend, token, tracker and LLM instruments."""
     global _op_cost, _op_tokens, _tracker_sections, _tracker_section_ms, _llm_fallback
     global _llm_response_cache, _budget_backoff_served, _budget_unverified, _listing_tokens
+    global _provider_retries
     # --- Cost / tokens ------------------------------------------------
     # Authoritative spend stays in loom.agent_events; these put it in the
     # same store as latency and retrieval quality so a spend spike and a
@@ -629,6 +631,14 @@ def _init_cost_instruments(meter: Any) -> None:
     _llm_fallback = meter.create_counter(
         name="loom.llm.fallback",
         description="LLM calls answered by the fallback model after a provider outage",
+        unit="1",
+    )
+    # A model or embedding provider call's retry decision (server/clients/_retry.py), by
+    # `upstream` (the provider id) and `outcome`: `sent`, `budget_spent` (the call's time
+    # budget leaves no room for the wait) or `share_exhausted` (past the retry share).
+    _provider_retries = meter.create_counter(
+        name="loom.provider.retries",
+        description="Model and embedding provider retries, sent or refused, by outcome",
         unit="1",
     )
     # The exact-prompt response cache (server/llm/cache.py):
@@ -1093,7 +1103,9 @@ def record_search_quality(
                         query=query,
                         hits=hits,
                         org=org,
-                        namespace=_short_label(namespace),
+                        # The whole name, uncut: the judge's call is consented, judged
+                        # and metered by it.
+                        namespace=namespace or "-",
                     )
         except Exception:  # noqa: BLE001 — judging is additive
             pass
@@ -1269,6 +1281,19 @@ def record_llm_fallback(*, from_model: str, to_model: str, reason: str) -> None:
         pass
 
 
+@public_only
+def record_provider_retry(upstream: str, outcome: str) -> None:
+    """One retry decision of a provider call. Bounded labels: `upstream` is a provider id
+    (`anthropic`, `openai`, `compatible`, ...), `outcome` one of `sent`, `budget_spent`,
+    `share_exhausted`."""
+    if _provider_retries is None:
+        return
+    try:
+        _provider_retries.add(1, attributes={"upstream": upstream, "outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 def _extraction_histograms(meter: Any) -> tuple[Any, Any]:
     """The two build-side histograms: `loom.memory.extraction_yield` (prompt
     tokens per memory written) and the marginal cost of construction —
@@ -1400,8 +1425,9 @@ def record_instruction_plan(*, outcome: str) -> None:
 @public_only
 def record_link_suggestions(event: str, *, type: str, relation: str = "", n: int = 1) -> None:
     """Count `n` suggestions of `type` (`kind` or `link`) and `relation` ("" for a kind)
-    by what became of them: "accepted", "rejected", "expired" (asked after their expiry)
-    or "dropped" (their row was rejected in review, changed or redacted)."""
+    by what became of them: "made" (stored pending by the pass), "accepted", "rejected",
+    "expired" (asked after their expiry) or "dropped" (their row was rejected in review,
+    changed or redacted)."""
     counter = _suggestion_events.get(event)
     if counter is None:
         return

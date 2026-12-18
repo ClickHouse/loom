@@ -31,11 +31,15 @@ import { PLACE_PICKER_LABEL } from "../lib/useTreeFocusHandoff";
 import { invalidateSharedCollections, onCollectionsChanged } from "../lib/collectionPlaces";
 import { ALL_DOCUMENTS } from "../lib/libraryPlace";
 import { needsRole, NO_NAMESPACE_PICKED } from "../lib/namespaceRole";
+import { hasPlatformAdminClaim } from "../lib/role";
 import { docsText } from "../lib/docsText";
 import { useStore } from "../lib/state";
 import { REGRESSION_SUITES } from "../lib/suiteCaseWords";
 import { suitesQuery } from "../lib/suitesPlace";
 
+const CollectionSettingsDialog = lazy(() =>
+  import("../flows/CollectionSettingsDialog").then((m) => ({ default: m.CollectionSettingsDialog })),
+);
 const CollectionBudgetDialog = lazy(() =>
   import("../flows/CollectionBudgetDialog").then((m) => ({ default: m.CollectionBudgetDialog })),
 );
@@ -290,6 +294,7 @@ export function LibraryCollections({
   // tracker namespace, where the Regression suites page opens.
   const picked = useStore((s) => s.identity?.namespace);
   const [moving, setMoving] = useState<CollectionEntry | null>(null);
+  const [setting, setSetting] = useState<CollectionEntry | null>(null);
   const [budgeting, setBudgeting] = useState<CollectionEntry | null>(null);
   const [ruling, setRuling] = useState<CollectionEntry | null>(null);
   const [protecting, setProtecting] = useState<CollectionEntry | null>(null);
@@ -300,11 +305,13 @@ export function LibraryCollections({
   useEffect(() => {
     setCreating(false);
     setMoving(null);
+    setSetting(null);
     setBudgeting(null);
     setRuling(null);
     setProtecting(null);
   }, [place]);
   useEffect(() => {
+    setSetting(null);
     setBudgeting(null);
     setRuling(null);
     setProtecting(null);
@@ -382,6 +389,16 @@ export function LibraryCollections({
     if (onTakeUp && collection.in_sessions === false && !takenUp?.has(collection.namespace)) {
       items.push({ label: docsText("ui.sessions.take_up"), icon: "check", onSelect: () => onTakeUp(collection) });
     }
+    // Its settings' tabs: for its admin, or a platform admin.
+    items.push({
+      label: "Settings…",
+      icon: "gear",
+      reason:
+        collection.role === "admin" || hasPlatformAdminClaim(whoami)
+          ? null
+          : needsRole("admin", collectionTitle(collection), whoami, collection.role),
+      onSelect: () => setSetting(collection),
+    });
     items.push({
       label: "Budget…",
       icon: "pie-chart",
@@ -525,6 +542,17 @@ export function LibraryCollections({
             Load collections again
           </Button>
         </p>
+      )}
+      {setting && (
+        <Suspense fallback={null}>
+          <CollectionSettingsDialog
+            key={`${org}/${setting.namespace}`}
+            org={org}
+            collection={setting}
+            open
+            onOpenChange={(open) => !open && setSetting(null)}
+          />
+        </Suspense>
       )}
       {budgeting && (
         <Suspense fallback={null}>

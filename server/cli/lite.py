@@ -30,6 +30,7 @@ from typing import Any
 
 from server.cli._paths import write_private
 from server.cli.up import _http_get_json, print_connect
+from server.core.document_formats import serves_documents
 from server.core.file_lock import lock_exclusive
 
 # Under the data directory: the root secret the server signs with and seals the keys
@@ -424,16 +425,21 @@ def restore_cleanup(args: argparse.Namespace) -> int:
 
 
 def _bundled_extractor(settings: Any, data: Path, env: dict[str, str]) -> _Extractor | None:
-    """The reference extractor, named in the server's `env`, unless the settings
-    name an extractor of their own or none is installed."""
-    if settings.document_extractor_url or settings.document_extractor_routes():
+    """The reference extractor, named in the server's `env` with its token, unless the
+    settings name a document extractor of their own or none is installed. A
+    transcriber's route alone keeps it: audio and video never go to it."""
+    routes = settings.document_extractor_routes()
+    if settings.document_extractor_url or any(map(serves_documents, routes)):
         return None
     if find_spec("loom_extractor") is None:
         print("! no extractor is installed: documents are stored but not extracted", flush=True)
         return None
     extractor = _Extractor(data / "extractor.log", _env_file(data))
     env["LOOM_DOCUMENT_EXTRACTOR_URL"] = extractor.url
-    env["LOOM_DOCUMENT_EXTRACTOR_TOKEN"] = extractor.token
+    # Its token by its URL: the shared token stays the operator's, which a transcriber's
+    # route reads, and this start's token goes to no other service.
+    tokens = settings.document_extractor_token_map() | {extractor.url: extractor.token}
+    env["LOOM_DOCUMENT_EXTRACTOR_TOKENS_JSON"] = json.dumps(tokens)
     return extractor
 
 

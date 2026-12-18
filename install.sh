@@ -481,11 +481,10 @@ main() {
     # hosted model's judgment: both off rather than on the small model.
     set_env LOOM_MEMORY_EXTRACT_VERIFY_MODELS ""
     set_env LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED false
-    # A CPU reads a long prompt for minutes; the hosted default would cut it short. A
-    # server that timed out once answers no faster on a retry, so a call is tried once,
-    # and the extraction queue's pass (its lease follows) outlasts several calls.
+    # A CPU reads a long prompt for minutes; the hosted default would cut it short. An
+    # attempt that long outlasts the retry budget, so a call that timed out is not tried
+    # again, and the extraction queue's pass (its lease follows) outlasts several calls.
     set_env LOOM_LLM_REQUEST_TIMEOUT_S 900
-    set_env LOOM_LLM_RETRY_ATTEMPTS 1
     set_env LOOM_EXTRACTION_QUEUE_MAX_BATCHES_PER_PASS 1
     set_env LOOM_EXTRACTION_QUEUE_MAX_PASS_SECONDS 3600
     # A replay too long for this machine fails on its second try rather than hold the
@@ -510,6 +509,15 @@ main() {
     [ "$(uname -s)" = Darwin ] \
       || printf 'With Docker Engine on Linux the container reaches Ollama only beyond loopback: run Ollama with OLLAMA_HOST=0.0.0.0 and keep port 11434 closed to the network\n'
   fi
+  # The model server on this machine answers the container over plain HTTP with no key,
+  # so restricted content goes to it only while this allowance names its host. A new
+  # local preset or an upgraded one gets it; an allowance already in .env stays as it is.
+  case $(get_env LOOM_LOCAL_LLM_BASE_URL) in
+    *://host.docker.internal | *://host.docker.internal[:/]*)
+      grep -q '^LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED=' "$INSTALL_DIR/.env" \
+        || set_env LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED '{"host.docker.internal":"the model server on this machine"}'
+      ;;
+  esac
   chmod 600 "$INSTALL_DIR/.env"
   umask "$saved_umask"
 

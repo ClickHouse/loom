@@ -246,8 +246,9 @@ jobs:
           exit-code: "1"
 
   transcriber:
-    # The extractor image's transcriber target on its real models: the startup check, a
-    # dialogue, music, a clip over its bound and a video (scripts/gates/docker_transcriber_smoke.py).
+    # The extractor image's transcriber target on its real models: no format declared without a
+    # qualification record, then with a test record the startup check, a dialogue, music, a clip
+    # over its bound and a video (scripts/gates/docker_transcriber_smoke.py).
     name: Transcriber image (${{ matrix.arch }})
     needs: clickhouse
     strategy:

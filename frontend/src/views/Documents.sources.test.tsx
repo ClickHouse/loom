@@ -396,8 +396,8 @@ describe("Library sources", () => {
     await user.click(button);
     expect(button).toHaveAttribute("aria-expanded", "true");
     expect(await screen.findByText("team-notes")).toBeInTheDocument();
-    // The heading takes the focus, so the list is next in the tab order.
-    expect(screen.getByRole("heading", { name: "Sources" })).toHaveFocus();
+    // The toggle keeps the focus, so a second press closes what the first opened.
+    expect(button).toHaveFocus();
     await user.click(button);
     expect(button).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByText("team-notes")).toBeNull();

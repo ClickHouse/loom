@@ -66,6 +66,7 @@ from server.knowledge.domain.search_order import (
     newest_first,
 )
 from server.knowledge.store.documents import PageDocument
+from server.llm import endpoint_posture
 from server.memory.app.log_once import LogOnce
 from server.memory.app.read_receipts import note_document
 from server.memory.domain.use_guidance import document_guidance
@@ -759,8 +760,9 @@ async def _rerank(
     """The first `top` fused hits in the reranker's order, the rest after it, and
     whether the reranker produced the order. Each candidate shows the chunk's context
     (title, description, breadcrumb) before its text. A held or refused model call fails
-    the search; on a timeout, or any other failure (the rerank service hands back its
-    input), the fused order is kept."""
+    the search, except one held for its endpoint's posture (`ModelEndpointInsecure`),
+    which keeps the fused order like a timeout or any other failure (the rerank service
+    hands back its input)."""
     from server.memory.app.rerank import RerankCandidate, rerank
 
     chars = settings.knowledge_search_rerank_excerpt_chars
@@ -781,15 +783,17 @@ async def _rerank(
             )
         )
     try:
-        # A slow provider costs the page its rerank, never the search its answer.
+        # A slow provider costs the page its rerank, never the search its answer. The call
+        # is judged by the namespace storing each candidate, a mirror's included.
         async with asyncio.timeout(settings.knowledge_search_rerank_timeout_s):
-            ordered = await rerank(
-                endpoint=endpoint,
-                prompt_template="",
-                query=query,
-                candidates=candidates,
-                excerpt_chars=chars,
-            )
+            with endpoint_posture.carrying(hit_documents.stored_at(h)[0] for h in head):
+                ordered = await rerank(
+                    endpoint=endpoint,
+                    prompt_template="",
+                    query=query,
+                    candidates=candidates,
+                    excerpt_chars=chars,
+                )
     except TimeoutError as e:
         # The search's own deadline, not the provider's failure: no health record.
         degradations.partial("rerank", "input_order_kept", e)

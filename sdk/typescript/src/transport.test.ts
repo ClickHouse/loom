@@ -146,6 +146,7 @@ describe("Transport", () => {
       "CODED_WIDTH_MISMATCH",
       "GATEWAY_REQUIRED",
       "MODEL_CALL_UNATTRIBUTED",
+      "MODEL_ENDPOINT_INSECURE",
       "TENANCY_REFUSED",
     ]) {
       sleeps.length = 0;
@@ -157,6 +158,24 @@ describe("Transport", () => {
       expect(calls.length).toBe(1);
       expect(sleeps.length).toBe(0);
     }
+  });
+
+  it("never resends a provider past the server's retry share: a resend adds to the load it sheds", async () => {
+    sleeps.length = 0;
+    const detail = {
+      code: "RETRY_BUDGET_EXHAUSTED",
+      message: "provider failing",
+      category: "dependency",
+      retryable: true,
+      retry_after_s: 57,
+    };
+    const { t, calls } = transport([
+      { status: 503, body: { detail } },
+      { status: 200, body: {} },
+    ]);
+    await expect(t.post("memory.set", {})).rejects.toMatchObject({ code: detail.code, retryable: true });
+    expect(calls.length).toBe(1);
+    expect(sleeps.length).toBe(0);
   });
 
   it("names the unreachable base URL and sets code NETWORK when fetch itself fails", async () => {

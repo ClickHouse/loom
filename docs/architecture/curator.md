@@ -663,7 +663,7 @@ A proposal is eligible when it is pending, may be sent, and has no stored opinio
 Each call:
 
 - is made for `(org, namespace, loom-curator, -, -)` under the operation `worker.curator`, at the stage `curator_advice`, with the namespace's capture consent. Its cost is the namespace's spend, recorded whether the call answers or fails;
-- runs alone and with no tool, for at most 60 output tokens and 15 s. The step asks once a pass for each proposal. The model client's own retries (`LOOM_LLM_RETRY_ATTEMPTS`) and its fallback model (`LOOM_LLM_FALLBACK_MODEL`) run inside the 15 s, so one question can be several requests to the provider;
+- runs alone and with no tool, for at most 60 output tokens and 15 s. The step asks once a pass for each proposal. The model client's own retries (within `LOOM_LLM_RETRY_TOTAL_S` and the retry share) and its fallback model (`LOOM_LLM_FALLBACK_MODEL`) run inside the 15 s, so one question can be several requests to the provider;
 - starts only in the first 60 s of the pass's 120 s.
 
 The model answers one JSON object, `{"verdict": ..., "reason": ...}`, with a `verdict` of `fits`, `does_not_fit` or `unclear` and a `reason` of `in_scope`, `outside_scope`, `not_durable`, `sensitive` or `unclear`. Any other answer is `invalid_output` and stores no opinion, and neither does a call that raised (`model_error`) or ran out of time (`timeout`). A call the inference gateway refuses for the curator's identity is one that raised. The worker notes each as a failure of the pass's leg, and the pass row lists the proposal under `unanswered`.

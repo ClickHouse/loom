@@ -1453,8 +1453,8 @@ in.
   their end. A long command keeps both ends, since the line that runs the tests
   comes after the script that writes a file. Every other tool's text keeps its
   start; input, output and error pass through client-side secret redaction first
-  (private keys, AWS/GitHub/Slack tokens, JWTs, bearer headers,
-  `password=`-style assignments: best effort, not a guarantee); Loom's own tools
+  (the common credential shapes, tested on the cases in
+  `sdk/testdata/secret_vectors.json`: best effort, not a guarantee); Loom's own tools
   and the harness's meta tools are skipped (`LOOM_OBSERVE_SKIP_TOOLS` overrides
   the list), and so is a shell call that runs `bin/loom-runs.mjs`, whose output
   is the person's runs and questions read back from Loom (`observesCall` in

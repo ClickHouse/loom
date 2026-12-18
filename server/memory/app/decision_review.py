@@ -78,7 +78,7 @@ from server.memory.app.decision_trust import (
     row_facts,
     skipped,
 )
-from server.memory.app.id_namespace import live_head_by_id, namespace_for_id
+from server.memory.app.id_namespace import live_head_by_id, namespace_for_id, refuse_wildcard_row
 from server.memory.app.log_once import LogOnce
 from server.memory.app.provenance import deciding_actor
 from server.memory.domain import trust
@@ -676,6 +676,7 @@ async def _reviewed_row(org: str, memory_id: str) -> MemoryRow:
     row = await live_head_by_id(org, ns, memory_id) if ns is not None else None
     if row is None:
         raise _not_found(memory_id)
+    refuse_wildcard_row(row.namespace)
     return row
 
 

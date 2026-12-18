@@ -98,19 +98,24 @@ async def resolve_namespaces(
     """(reached, refused, skipped). Each named namespace, in order, is reached at `role` or
     refused. Then, while fewer than `TAKEN_UP_FILL` are reached, each `optional` namespace,
     and with `include_taken_up` and a request not narrowed to one user, each memory namespace
-    the caller took up: reached at `role`, or skipped. `skipped` keeps the order tried."""
+    the caller took up: reached at `role`, or skipped. `skipped` keeps the order tried.
+    A write never reaches `*`, which names every namespace a token reaches."""
     reached: list[str] = []
     refused: list[str] = []
     skipped: list[str] = []
+
+    async def reaches(ns: str) -> bool:
+        return not (ns == "*" and role >= Role.WRITER) and await _reaches(org, ns, role)
+
     for ns in dict.fromkeys(named):
-        (reached if await _reaches(org, ns, role) else refused).append(ns)
+        (reached if await reaches(ns) else refused).append(ns)
 
     async def add_reached(candidates: Iterable[str]) -> None:
         for ns in candidates:
             if len(reached) >= TAKEN_UP_FILL:
                 return
             if ns not in reached and ns not in refused and ns not in skipped:
-                (reached if await _reaches(org, ns, role) else skipped).append(ns)
+                (reached if await reaches(ns) else skipped).append(ns)
 
     await add_reached(optional)
     if include_taken_up and reached and not request_narrowed():
@@ -147,8 +152,9 @@ async def _sync_namespaces(
     input: InstructionsSyncInput,
 ) -> tuple[list[str] | None, list[str], list[str]]:
     """(written, refused, skipped): the named namespaces as `resolve_namespaces` reaches them
-    at WRITER; without names, those the token writes but the soft-deleted ones (a call that
-    names none never lands in one), or None past `MAX_DEFAULT_NAMESPACES`."""
+    at WRITER; without names, those the token writes but the soft-deleted ones and a grant
+    on the literal `*` (a call that names none never lands in one), or None past
+    `MAX_DEFAULT_NAMESPACES`."""
     if input.namespaces:
         return await resolve_namespaces(
             input.org,
@@ -164,7 +170,7 @@ async def _sync_namespaces(
     deleted = await namespace_kinds.deleted(input.org)
     written: list[str] = []
     for ns in await resolve_my_namespaces(input.org):
-        if ns not in deleted and await _reaches(input.org, ns, Role.WRITER):
+        if ns != "*" and ns not in deleted and await _reaches(input.org, ns, Role.WRITER):
             written.append(ns)
             if len(written) > MAX_DEFAULT_NAMESPACES:
                 return None, [], []

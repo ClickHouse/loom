@@ -1170,8 +1170,8 @@ export async function listGrants(
 }
 
 /** The newest pending requests in the namespaces the caller administers, org-wide, in one call
- *  — instead of a `grants.list` per administered namespace. An org admin also gets the
- *  requests on namespaces with no admin that they may decide (`has_admin: false`). */
+ *  — instead of a `grants.list` per administered namespace. A flat admin token, an org admin's
+ *  too, also gets the requests on namespaces with no admin that it may decide (`has_admin: false`). */
 export interface PendingApproval {
   namespace: string;
   kind?: string;
@@ -1264,12 +1264,6 @@ export interface ReviewCounts {
   proposals?: number | null;
   backlog?: ConflictBacklog | null;
 }
-
-/** The open conflicts a count says wait, as a person counts them, or the conflicted rows
- *  from a replica a release behind, which answers no `open_conflicts`; null when it says
- *  neither. */
-export const openConflicts = (r: Pick<ReviewCounts, "total" | "open_conflicts">): number | null =>
-  r.open_conflicts ?? r.total ?? null;
 
 export interface ConflictSourceCounts {
   plugin_captured: number;
@@ -1654,42 +1648,6 @@ export async function listCodeRepos(org: string, opts: RequestOpts = {}): Promis
 
 export async function codeIndexStatus(id: CodeId, opts: RequestOpts = {}): Promise<CodeIndexStatus> {
   return post<CodeIndexStatus>("/v1/code.index_status", id, opts.signal);
-}
-
-export interface TaxonomyEntry {
-  value: string;
-  count: number;
-}
-export interface TaxonomyCommunity {
-  community_id: number;
-  label: string;
-  size: number;
-  top_entities: string[];
-}
-export interface TaxonomyResponse {
-  tags: TaxonomyEntry[];
-  entities: TaxonomyEntry[];
-  memory_types: TaxonomyEntry[];
-  memory_count: number;
-  communities: TaxonomyCommunity[];
-  communities_computed_at: string;
-}
-
-export async function getTaxonomy(
-  id: { org: string; namespace: string },
-  opts: { top_n_tags?: number; top_n_entities?: number; top_n_communities?: number } & RequestOpts = {},
-): Promise<TaxonomyResponse> {
-  return post<TaxonomyResponse>(
-    "/v1/namespace.taxonomy",
-    {
-      org: id.org,
-      namespace: id.namespace,
-      top_n_tags: opts.top_n_tags ?? 20,
-      top_n_entities: opts.top_n_entities ?? 40,
-      top_n_communities: opts.top_n_communities ?? 12,
-    },
-    opts.signal,
-  );
 }
 
 // The planes the shell does not call live in api/*.ts; the barrel re-exports them for every importer.

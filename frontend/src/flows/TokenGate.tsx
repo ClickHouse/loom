@@ -213,7 +213,8 @@ function PasswordGate({ onLogin, reason = null }: TokenGateProps) {
   // Sign-in fields
   const [signinIdent, setSigninIdent] = useState("");
   const [signinPassword, setSigninPassword] = useState("");
-  const [signinOrg, setSigninOrg] = useState("");
+  // A link may name the org (the page an org's owner claim ends on does).
+  const [signinOrg, setSigninOrg] = useState(() => new URLSearchParams(window.location.search).get("org") ?? "");
   // An org host names its own org; elsewhere a sign-in names one, or the default org.
   const onOrgHost = Boolean(window.__LOOM_HOST_ORG);
   // Sign-up fields

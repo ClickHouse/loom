@@ -3676,6 +3676,11 @@ fn memory_suggestions() {
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "memory.suggestions:hidden"
     );
+    assert_eq!(
+        encoded["paused_reason"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.suggestions:paused_reason"
+    );
 }
 #[test]
 fn memory_suggestion_decide() {

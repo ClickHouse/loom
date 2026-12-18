@@ -2,8 +2,9 @@
 
 authn → early rate charge (`charge_call`) and one of the org's in-flight slots
 (`tenant_slot`; a call whose token names no org takes its slot once authorized)
-→ authz target → authz → traffic class → namespace rate tier → what an admitted
-call leaves (`admitted`) → read scope → history policy → dispatch. HTTP and MCP
+→ authz target → authz → the namespace `*` refusal (`wildcard_refusal`) → traffic
+class → namespace rate tier → what an admitted call leaves (`admitted`) → read scope →
+history policy → dispatch. HTTP and MCP
 each verify the token and render refusals in their own protocol (a status +
 detail, an `isError` tool result); the decisions in between are made here, once:
 
@@ -41,6 +42,9 @@ detail, an `isError` tool result); the decisions in between are made here, once:
   refused default's own refusal instead, and where the deployment sets no default, its
   code call that names no namespace is told which code namespaces it reads; a refusal
   of a caller that reads the namespace ends with the op's `refused_instead`).
+- `wildcard_refusal`: right after `authorize`, VALIDATION_FAILED for a write-shaped op
+  whose namespace is `*` (`Operation.refuses_wildcard_namespace`), so a caller the gate
+  refuses gets its 403 first.
 - `admitted`: after the namespace rate tier, the restricted-access audit row and the
   first-write registration, so a call the limiter refuses leaves neither.
 - `handled`: the dispatch, then the restricted-access audit row of the namespace the
@@ -97,10 +101,16 @@ from server.code.app.common import (
     plane_org_for,
 )
 from server.core import fail_open, request_work
-from server.core.errors import IdentityIncompleteError, ProviderRefusedError
+from server.core.errors import IdentityIncompleteError, ProviderRefusedError, ValidationError
 from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
-from server.core.naming import RESERVED_REFUSED, SENTINEL, is_reserved_name, present
+from server.core.naming import (
+    RESERVED_REFUSED,
+    SENTINEL,
+    WILDCARD_REFUSED,
+    is_reserved_name,
+    present,
+)
 
 if TYPE_CHECKING:
     from server.auth.jwt import AuthInfo
@@ -191,7 +201,6 @@ def _plane_default(op: Operation, org: str | None) -> str:
     request: an op that skips the namespace check never needs the default, and one
     that reads it refuses (`resolve_code_identity`, `authorize`)."""
     from server.code.domain.index.repos import RegistryUnread
-    from server.core.errors import ValidationError
 
     try:
         return plane_namespace_for(op.name, org)
@@ -416,6 +425,15 @@ def with_target(op: Operation, input_obj: Any, target: Target) -> Any:
     ):
         update["namespace"] = target.register_namespace
     return input_obj.model_copy(update=update) if update else input_obj
+
+
+def wildcard_refusal(op: Operation, target: Target) -> ValidationError | None:
+    """VALIDATION_FAILED for a write-shaped op whose namespace is `*`
+    (`Operation.refuses_wildcard_namespace`), None for any other call. A string check: it
+    reads nothing."""
+    if target.register_namespace == "*" and op.refuses_wildcard_namespace:
+        return ValidationError(WILDCARD_REFUSED)
+    return None
 
 
 async def authorize(

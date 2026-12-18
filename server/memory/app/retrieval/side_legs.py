@@ -222,7 +222,7 @@ async def _search_memory_records(
     exact-state, temporal, needle, and aggregation-shaped queries. It is a
     lexical route over structured rows, not a replacement for vector facts.
     If a request uses a hard filter that records cannot currently honor
-    (tags, category, run_id, memory_type, or shared scope), skip records
+    (tags, category, run_id, memory_type or memory_types, or shared scope), skip records
     rather than leaking mismatched results.
     """
 
@@ -230,6 +230,7 @@ async def _search_memory_records(
         limit <= 0
         or q.scope != "private"
         or q.memory_type is not None
+        or q.memory_types
         or q.run_id is not None
         or q.tags
         or q.category

@@ -74036,6 +74036,8 @@ pub struct MemorySuggestionsOutput {
     pub next_cursor: String,
     #[serde(default = "default_memory_suggestions_output_hidden")]
     pub hidden: Integer,
+    #[serde(default = "default_memory_suggestions_output_paused_reason")]
+    pub paused_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -114074,6 +114076,9 @@ fn default_memory_suggestions_output_next_cursor() -> String {
 }
 fn default_memory_suggestions_output_hidden() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_suggestions_output_paused_reason() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_sweep_expired_output_scanned() -> Integer {
     serde_json::from_str("0").expect("schema default")

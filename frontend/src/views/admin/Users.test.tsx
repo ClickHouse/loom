@@ -88,6 +88,19 @@ describe("Users gate", () => {
     expect(adminListUsers).not.toHaveBeenCalled();
   });
 
+  // A token of `*` administers no org (`authz.org_admin_of`), whatever role it holds.
+  it("reads nothing for an org admin's token of org `*`, and says which token opens it", async () => {
+    useStore.setState({
+      whoami: { authenticated: true, subject: "op@example.com", org: "*", roles: ["ORG_ADMIN"], namespaces: [] },
+    });
+    render(<Users />);
+    expect(
+      screen.getByText("A token of org * administers no org: sign in, or use a token, of the org you administer."),
+    ).toBeInTheDocument();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(adminListUsers).not.toHaveBeenCalled();
+  });
+
   it("tells a caller without the role which accounts the view lists", () => {
     useStore.setState({
       whoami: { authenticated: true, subject: "op@example.com", org: "acme", roles: ["ADMIN"], namespaces: [] },
