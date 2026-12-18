@@ -1737,6 +1737,53 @@ def test_search_from_own_namespace_with_the_canary_text_finds_nothing(
             assert not seed.leaked(r.text), f"{who}/{scope}/{op}: {seed.leaked(r.text)}"
 
 
+@pytest.mark.parametrize("mode", ["lexical", "hybrid"])
+def test_a_lexical_search_pinned_to_one_user_finds_no_other_users_row(
+    control_plane_url, mint_test_token, mode: str
+) -> None:
+    """memory.search in a mode that runs the lexical pool, by a token pinned to user
+    u-a, for words only user u-b's row holds: the pool's ranking over the excerpt's text
+    indexes scopes by the token, so it ranks no row and u-a gets no hit. Only the ranking
+    runs under u-a's token here; that its two later reads carry the same scope is
+    `tests/unit/test_memory_lexical_pool.py`'s. Positive control: u-b's pinned token
+    finds the row by the same query."""
+    org, tag = unique_org("leak-lexical"), uuid.uuid4().hex[:6]
+    ns = f"lexical-{tag}"
+    ident = {"org": org, "namespace": ns, "agent": "a"}
+    nonce = _canary()
+    key = f"ledger-{tag}"
+
+    def pinned(user: str) -> str:
+        return mint_test_token(
+            org=org,
+            namespaces=[ns],
+            roles=["writer"],
+            subject=user,
+            read_scope="own_user",
+            read_user_id=user,
+        )
+
+    tokens = {user: pinned(user) for user in ("u-a", "u-b")}
+    value = f"The {nonce} ledger closes on the third weekday of each month"
+    row = {**ident, "user_id": "u-b", "memory_key": key, "memory_type": "semantic"}
+    written = _post(control_plane_url, tokens["u-b"], "memory.set", {**row, "value": value})
+    assert written.status_code == 200, written.text
+
+    def hits(user: str) -> list[dict[str, Any]]:
+        body = {**ident, "user_id": user, "query": f"{nonce} ledger closes", "top_k": 10}
+        r = _post(control_plane_url, tokens[user], "memory.search", {**body, "search_mode": mode})
+        assert r.status_code == 200, r.text[:300]
+        return list(r.json()["results"])
+
+    wait_until(
+        lambda: any(h.get("memory_key") == key for h in hits("u-b")),
+        max_wait=30,
+        interval=0.5,
+        description=f"u-b to find its own row in {mode} mode",
+    )
+    assert hits("u-a") == []
+
+
 def test_org_level_lookups_do_not_bypass_the_namespace(control_plane_url, seed, tokens) -> None:
     """Ops addressed by an org-wide id (memory_id) must still refuse or hide a
     row whose namespace the token cannot read. The gate admits a token scoped to

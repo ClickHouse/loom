@@ -654,11 +654,15 @@ to the next TTL merge.
 A part count that keeps rising almost always means merges are failing. A skip index a merge
 cannot build fails every merge of that table until inserts get `TOO_MANY_PARTS`. Loom keeps
 such indexes out of merges with `exclude_materialize_skip_indexes_on_merge`: inserted parts
-still build the index, merged parts do without it. The `clickhouse_parts` check of
-`ops.health` (`_clickhouse_parts_check`) reads `system.part_log` for failed `MergeParts`
-events in the last quarter hour and reports the error code and this repair; the exception's
-text stays in `system.part_log`. For the same reason memory-content tables carry no rows
-TTL. The runbook is in [troubleshooting](../operations/troubleshooting.md).
+still build the index, merged parts do without it. The three text indexes on
+`memory_embeddings`' excerpt columns stay in merges, so every part an insert or a merge
+writes carries them; a part written before migration 275 gets them from the out-of-band
+build ([upgrades](../operations/upgrades.md#memory-searchs-text-indexes)). The
+`clickhouse_parts` check of `ops.health` (`_clickhouse_parts_check`) reads
+`system.part_log` for failed `MergeParts` events in the last quarter hour and reports the
+error code and this repair; the exception's text stays in `system.part_log`. For the same
+reason memory-content tables carry no rows TTL. The runbook is in
+[troubleshooting](../operations/troubleshooting.md).
 
 On `chunks` the two text indexes, `content_text` and `context_text`, follow
 `LOOM_KNOWLEDGE_TEXT_INDEX_MERGES`. Off (the default), the exclusion names both, so a
@@ -960,7 +964,9 @@ Each class has a default method, the live setting `LOOM_VECTOR_METHOD_DEFAULT_<C
 column carries no codec (`code_chunks_prefix`, `query_nodes`, `events`, or every table of
 an install without the codec) exactly. A setting admits only the methods this release
 serves for its class: `exact`, `codes_first` and, for documents, `hnsw`.
-`knowledge.vector_search_status` reports every class's default; no search reads them yet.
+`knowledge.vector_search_status` reports every class's default. No search reads them yet;
+the memory default sets the method of a write's conflict check candidate read in a
+namespace with no `method` row.
 
 A class's slots are rows of `chunk_vector_state` (under the Postgres authority, its
 Postgres table), or of `memory_vector_state` for memory. The namespace-wide scope of
@@ -1762,16 +1768,19 @@ tables, which share ClickHouse's index cache.
 
 ## Text indexes and lexical search
 
-| Table             | Index                        | Indexed expression   | Tokenizer         | Merged parts                               |
-| ----------------- | ---------------------------- | -------------------- | ----------------- | ------------------------------------------ |
-| `chunks`          | `content_text`               | `content_lc`         | `splitByNonAlpha` | with `LOOM_KNOWLEDGE_TEXT_INDEX_MERGES` on |
-| `chunks`          | `context_text`               | `context_lc`         | `splitByNonAlpha` | with `LOOM_KNOWLEDGE_TEXT_INDEX_MERGES` on |
-| `code_chunks`     | `idx_code_chunks_content_ng` | `lower(content)`     | `ngrams(3)`       | yes                                        |
-| `code_chunks`     | `idx_code_chunks_lexemes`    | `lexemes`            | `splitByNonAlpha` | yes                                        |
-| `conversations`   | `content_text`               | `lowerUTF8(content)` | `splitByNonAlpha` | yes                                        |
-| `memory_evidence` | `content_lc_text`            | `content_lc`         | `splitByNonAlpha` | yes                                        |
+| Table               | Index                        | Indexed expression      | Tokenizer         | Merged parts                               |
+| ------------------- | ---------------------------- | ----------------------- | ----------------- | ------------------------------------------ |
+| `chunks`            | `content_text`               | `content_lc`            | `splitByNonAlpha` | with `LOOM_KNOWLEDGE_TEXT_INDEX_MERGES` on |
+| `chunks`            | `context_text`               | `context_lc`            | `splitByNonAlpha` | with `LOOM_KNOWLEDGE_TEXT_INDEX_MERGES` on |
+| `code_chunks`       | `idx_code_chunks_content_ng` | `lower(content)`        | `ngrams(3)`       | yes                                        |
+| `code_chunks`       | `idx_code_chunks_lexemes`    | `lexemes`               | `splitByNonAlpha` | yes                                        |
+| `conversations`     | `content_text`               | `lowerUTF8(content)`    | `splitByNonAlpha` | yes                                        |
+| `memory_embeddings` | `content_excerpt_text`       | `content_excerpt_lc`    | `splitByNonAlpha` | yes                                        |
+| `memory_embeddings` | `content_excerpt_stem_text`  | `content_excerpt_stem`  | `splitByNonAlpha` | yes                                        |
+| `memory_embeddings` | `content_excerpt_lemma_text` | `content_excerpt_lemma` | `splitByNonAlpha` | yes                                        |
+| `memory_evidence`   | `content_lc_text`            | `content_lc`            | `splitByNonAlpha` | yes                                        |
 
-All six use `GRANULARITY 100000000`: one granule per part, a per-part posting list.
+All nine use `GRANULARITY 100000000`: one granule per part, a per-part posting list.
 
 The `conversations` index serves `conversation.search`'s words ranking
 (`server/knowledge/store/session_lexical.py`). It is on the expression `lowerUTF8(content)`,
@@ -1796,14 +1805,23 @@ billions of turns. A search sums only the months inside the namespace's retentio
 and caches each answer for `LOOM_KNOWLEDGE_BM25_CORPUS_TTL_S` seconds, as the chunk
 statistics below are.
 
-`memory_embeddings` carries no text index: the lexical legs OR `content_excerpt_lc`,
-`content_excerpt_stem` and `content_excerpt_lemma` together, with a `memory_key` or cosine
-disjunct, so an index on one of them would keep every granule. `hasAnyTokens` and
-`hasAllTokens` run on the lowercase columns after the key prefix narrows the read.
-`memory_embeddings` also has `content_excerpt_stem` (`MATERIALIZED`, `stem(…, 'en')`) and
-`content_excerpt_lemma`, filled by `build_embedding_row` with the query side's lemmatizer,
-so no server-side dictionary is needed. The lexical legs match lowercase, stem and lemma
-forms; `bm25_hybrid` computes Okapi BM25 in SQL from the statistics tables.
+`memory_embeddings` indexes each of `content_excerpt_lc`, `content_excerpt_stem` and
+`content_excerpt_lemma`, because `memory.search`'s lexical pool
+(`server/memory/store/lexical_pool.py`) ORs a word match over the three: ClickHouse
+combines the three indexes over that disjunction, where an index on one alone would keep
+every granule. The pool ranks the rows that hold one of the query's words other than a
+stop word by how many of its words they hold, reading no vector, then reads the page's
+rows above the score at its cut by key and the rows at that score nearest first, codes
+first where that read applies. Each pool statement reads the skip indexes under `FINAL` in
+exact mode (`use_skip_indexes_if_final_exact_mode = 1`), which keeps every granule that
+holds a newer version of a kept row, and keeps the text index's direct read off. The fact
+statement of `search_mode: "lexical"` and of `bm25_hybrid` ORs a `memory_key` or cosine
+disjunct into its word match, which no index serves: its `hasAnyTokens` runs on the
+lowercase columns after the key prefix narrows the read. `content_excerpt_stem` is
+`MATERIALIZED` (`stem(…, 'en')`), and `content_excerpt_lemma` is filled by
+`build_embedding_row` with the query side's lemmatizer, so no server-side dictionary is
+needed. The lexical legs match lowercase, stem and lemma forms; `bm25_hybrid` computes
+Okapi BM25 in SQL from the statistics tables.
 
 `memory.search`'s query spelling (`server/memory/store/query_spellings.py`) reads
 `memory_spelling_freq`: per org, namespace, lowercase word and spelling, a

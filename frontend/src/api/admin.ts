@@ -610,6 +610,9 @@ export interface AdminUserRow {
   is_org_admin?: boolean | null;
   last_active: string | null;
   has_password_auth: boolean;
+  /** True for a service account's subject (`sa:…`), false with evidence of a person, null
+   *  without evidence either way; absent from a server a release behind. */
+  is_service_account?: boolean | null;
 }
 
 export interface AdminUsersResult {
@@ -618,6 +621,9 @@ export interface AdminUsersResult {
   total_pending_elevations: number;
   total_active_last_7d: number;
   platform_admins_configured: string[];
+  /** How many hold a live org admin row of the org; `org.admin.remove` keeps the last one.
+   *  Null or absent where the server keeps none or does not say. */
+  org_admin_count?: number | null;
   /** Pass as `cursor` for the next page; null on the last. */
   next_cursor?: string | null;
   /** Inputs this server does not know (a release behind), named rather than refused. */

@@ -9207,13 +9207,19 @@ in ClickHouse as before.
      (`decision_schema_across`).
 
 450. **The Review queue's badge and tab counts read one `namespace.worklist` answer** (no
-     migration): N's dashboard counts the rail's badge and each Review queue tab from one
-     `count_only` `namespace.worklist` answer, where N-1's read a count per tab. N takes
-     a new input, `fresh`, which reads the count with sequential consistency; the
-     dashboard sends it on the first count it reads after a decision taken in the Review
-     queue, a draft review or a skill's page. While both builds serve:
+     migration): N's dashboard counts the rail's badge and each Review queue tab but
+     Suggestions from one `count_only` `namespace.worklist` answer, where N-1's read a
+     count per tab. N takes a new input, `fresh`, which reads the count with sequential
+     consistency; the dashboard sends it on the first count it reads after a decision
+     taken in the Review queue, a draft review or a skill's page. The worklist does not
+     count suggestions: the page counts them with `memory.suggestions` and `count_only`
+     each time a worklist answer arrives, sending that op's `fresh` on the first count
+     after a decision. While both builds serve:
      - N-1 ignores `fresh` and names it in `ignored_args`: a count it answers right after
        a decision can miss that decision until the next read.
+     - N-1 does not serve `memory.suggestions` (rule 358) and answers its count 404, which
+       N's page reads as 0: the Suggestions tab shows only when its address names it, and
+       then says the server does not serve suggestions.
      - A dashboard bundle of N-1 reads the counts it read before, which N still serves.
      - Where N-1 predates rule 443, N's dashboard answered by it shows the Duplicates,
        Meetings and chat and Learnings queues with no count, leaves duplicates, meeting
@@ -9230,8 +9236,9 @@ in ClickHouse as before.
        lists.
 
      A rollback leaves nothing behind. `frontend/src/api/reviewWork.test.ts`,
-     `frontend/src/lib/sharedReads.test.ts` and `tests/unit/test_namespace_worklist.py`
-     check N's side. The mixed-version gate does not check this rule.
+     `frontend/src/lib/sharedReads.test.ts`, `frontend/src/api/suggestions.test.ts` and
+     `tests/unit/test_namespace_worklist.py` check N's side. The mixed-version gate does
+     not check this rule.
 
 451. **`memory.suggestion_decide` is served by N only** (no migration): N-1 answers it
      as an unknown operation, 404 on `/v1/memory.suggestion_decide` and through
@@ -10256,6 +10263,66 @@ in ClickHouse as before.
      leaves nothing behind. `tests/unit/test_mirror_reader_identity.py` and
      `frontend/src/lib/errorWords.test.ts` check N's side; the mixed-version gate does not
      check this rule.
+
+501. **`admin.users` says who is a person, and how many org admins the org has**
+     (`UserSummary.is_service_account`, `AdminUsersOutput.org_admin_count`; no
+     migration): without `include_service_accounts`, N leaves out, by form, the service
+     accounts Loom makes (`sa:…`) and the grant principals of collections (`user:`,
+     `group:`, `agent:`, `everyone`), and lists every other subject. N-1 lists only a
+     subject with a contact email or a password on a namespace it owns. So N lists, by
+     default, a person granted before their first call or signing in with a user token,
+     and a custom subject `loom mint-token` gave a service-account token (such as
+     `ci-bot`), whom N-1 lists only with `include_service_accounts`. N marks each listed
+     user with `is_service_account`: true for the `sa:` form, false with evidence of a
+     person (a contact email or a password on a namespace it owns, the namespace Loom
+     provisions for a person's token, `personal-…`, or a `human:` audit row), null
+     without evidence either way, which N's dashboard words "token / SA". N also answers
+     `org_admin_count`, the org's live org admins, where org admins are kept and the page
+     lists a user. N-1 answers neither field. While both builds serve, the same call lists
+     such a subject or not, by the replica that answered. On an N-1 answer N's dashboard
+     words every account that signs in without a password "token / SA", as N-1's does,
+     and leaves "Remove org admin" enabled for the only org admin, which
+     `org.admin.remove` refuses on either build. N-1's dashboard and SDKs ignore both
+     fields. Nothing is stored, so a rollback leaves nothing behind.
+     `tests/unit/test_admin_users_restricted_namespace.py`,
+     `tests/unit/test_admin_users_platform_list.py`, `tests/unit/test_list_ops_page.py`,
+     `tests/integration/test_grants.py` and `frontend/src/views/admin/Users.test.tsx`
+     check N's side; the mixed-version gate does not check this rule.
+
+502. **A page load of an unknown address answers the dashboard** (no migration): N
+     answers a browser's page load (a GET or HEAD that accepts HTML) of a path no route
+     serves, outside `/v1`, `/mcp` and `/.well-known`, with the dashboard and status
+     404, also where `dashboard_redirect_url` sends other page loads elsewhere, and the
+     dashboard says no page is at that address, with a button that opens Memories. A
+     path under a page's first segment (`/admin/nonexistent`) is served by that page's
+     route, so it answers 200 and shows the same page. Any other request keeps the JSON
+     404, as does such a page load where no bundle is built. N-1 answers the JSON 404, and
+     its dashboard opens the landing page for an unknown `/admin/…` address. While both
+     builds serve, a reload of such an address answers either way. Nothing is stored, so
+     a rollback leaves nothing behind. `tests/unit/test_dashboard_routes.py`,
+     `frontend/src/lib/state.test.ts`, `frontend/src/App.boot.test.tsx` and
+     `frontend/src/layout/Sidebar.test.tsx` check N's side; the mixed-version gate does
+     not check this rule.
+
+503. **The excerpt columns' text indexes, and a conflict check bounded to its candidates**
+     (migration `275_memory_excerpt_text_indexes.sql`; setting
+     `memory_conflict_candidates_max`): the migration adds three `text` indexes to
+     `loom.memory_embeddings`, metadata only, so nothing is gated. N-1's lexical pool
+     names no index; on N's schema ClickHouse reads them for its `hasAnyTokens` match,
+     under `FINAL` in exact mode by default, and its statement keeps the index's direct
+     read off, so it returns the rows it returned before. N's pool ranks through the
+     indexes, reads the distances of its page's rows above the cut by key and ranks the
+     rows at the cut's score by distance; a part written before the migration has no
+     index, and both builds read it whole until `scripts/ops/materialize_partitions.py`
+     builds them ([upgrades](../operations/upgrades.md#memory-searchs-text-indexes)). N's
+     conflict check reads at most the setting's nearest vectors and their rows, where N-1
+     widens its candidate read and then scans the scope, so while both serve a write whose
+     nearest vectors are all of dead rows may weigh peers on N-1 and fewer on N; a close
+     pinned row refuses it on both. N-1 does not know the setting and ignores an override
+     of it. Nothing is written by either read, and a rollback leaves the indexes, which
+     N-1 reads as above. `tests/unit/test_memory_lexical_pool.py` runs N's statements on
+     the table with and without the indexes, `tests/unit/test_conflict_peer_two_stage.py`
+     checks the bounded read, and the mixed-version gate does not check this rule.
 
 ## What checks them
 

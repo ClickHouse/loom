@@ -149,8 +149,6 @@ SITES = {
     "server/identity/app/admin_users.py::_contacts": "orgs: 503; beside sso_links (the verified-email clause)",
     "server/identity/app/admin_users.py::_memberships": "builder: _clickhouse_page",
     "server/identity/app/admin_users.py::_pg_memberships": "pg: the heads",
-    "server/identity/app/admin_users.py::_pg_page": "pg: the heads",
-    "server/identity/app/admin_users.py::_clickhouse_page": "ch_only: _pg_page reads the heads under Postgres",
     "server/identity/app/agent_claim.py::_write": "ch_only: the head's writer or reader under Postgres",
     "server/identity/app/claim_release.py::_release": "ch_only: the head's writer or reader under Postgres",
     "server/identity/app/collection_budgets.py::handle_collection_budget_set": "ch_only: the head's writer or reader under Postgres",
@@ -378,9 +376,6 @@ SKIP_SITES = {
 
 # A `ch_only` function that does not branch itself, and the caller that does.
 BRANCHED_BY = {
-    "server/identity/app/admin_users.py::_clickhouse_page": (
-        "server/identity/app/admin_users.py::handle_admin_users"
-    ),
     "server/auth/delegation.py::_clickhouse_account": "server/auth/delegation.py::_creator_account",
     "server/knowledge/store/connected_accounts.py::_clickhouse_standing": (
         "server/knowledge/store/connected_accounts.py::account_active"

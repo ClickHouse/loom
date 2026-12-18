@@ -7990,6 +7990,7 @@ class AdminUsersOutput(TypedDict, total=False):
     total_pending_elevations: NotRequired[int]
     total_active_last_7d: NotRequired[int]
     platform_admins_configured: Required[list[str]]
+    org_admin_count: NotRequired[Optional[int]]
 
 
 class UserSummary(TypedDict, total=False):
@@ -8000,6 +8001,7 @@ class UserSummary(TypedDict, total=False):
     is_org_admin: NotRequired[Optional[bool]]
     last_active: NotRequired[Optional[str]]
     has_password_auth: NotRequired[bool]
+    is_service_account: NotRequired[Optional[bool]]
 
 
 class UserNamespaceGrant(TypedDict, total=False):
@@ -28854,6 +28856,7 @@ class MemorySuggestionsInput(TypedDict, total=False):
     memory_keys: NotRequired[list[str]]
     workstream: NotRequired[str]
     count_only: NotRequired[bool]
+    fresh: NotRequired[bool]
     limit: NotRequired[int]
     cursor: NotRequired[str]
 
@@ -28868,6 +28871,7 @@ class MemorySuggestionsBody(TypedDict, total=False):
     memory_keys: NotRequired[list[str]]
     workstream: NotRequired[str]
     count_only: NotRequired[bool]
+    fresh: NotRequired[bool]
     limit: NotRequired[int]
     cursor: NotRequired[str]
 

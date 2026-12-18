@@ -10819,6 +10819,8 @@ pub struct UserSummary {
     pub last_active: Option<String>,
     #[serde(default = "default_user_summary_has_password_auth")]
     pub has_password_auth: bool,
+    #[serde(default = "default_user_summary_is_service_account")]
+    pub is_service_account: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -10835,6 +10837,8 @@ pub struct AdminUsersOutput {
     #[serde(default = "default_admin_users_output_total_active_last_7d")]
     pub total_active_last_7d: Integer,
     pub platform_admins_configured: Vec<String>,
+    #[serde(default = "default_admin_users_output_org_admin_count")]
+    pub org_admin_count: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -74181,6 +74185,12 @@ pub struct MemorySuggestionsInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub fresh: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub limit: Option<Integer>,
     #[serde(
         default,
@@ -74204,6 +74214,7 @@ impl MemorySuggestionsInput {
             memory_keys: None,
             workstream: None,
             count_only: None,
+            fresh: None,
             limit: None,
             cursor: None,
         }
@@ -74238,6 +74249,10 @@ impl MemorySuggestionsInput {
     }
     pub fn count_only(mut self, count_only: bool) -> Self {
         self.count_only = Some(count_only);
+        self
+    }
+    pub fn fresh(mut self, fresh: bool) -> Self {
+        self.fresh = Some(fresh);
         self
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
@@ -103173,6 +103188,9 @@ fn default_user_summary_last_active() -> Option<String> {
 fn default_user_summary_has_password_auth() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_user_summary_is_service_account() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_admin_users_output_next_cursor() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -103184,6 +103202,9 @@ fn default_admin_users_output_total_pending_elevations() -> Integer {
 }
 fn default_admin_users_output_total_active_last_7d() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_admin_users_output_org_admin_count() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_connected_agent_cost_usd() -> f64 {
     serde_json::from_str("0.0").expect("schema default")

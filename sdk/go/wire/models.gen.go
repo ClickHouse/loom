@@ -61,6 +61,7 @@ type AdminUsersOutput struct {
 	TotalPendingElevations   *int64             `json:"total_pending_elevations,omitempty"`
 	TotalActiveLast7D        *int64             `json:"total_active_last_7d,omitempty"`
 	PlatformAdminsConfigured []string           `json:"platform_admins_configured"`
+	OrgAdminCount            Optional[int64]    `json:"org_admin_count,omitempty"`
 }
 
 // AgentUseNote is a model used by Loom operations.
@@ -15114,6 +15115,7 @@ type MemorySuggestionsInput struct {
 	MemoryKeys *[]string        `json:"memory_keys,omitempty"`
 	Workstream *string          `json:"workstream,omitempty"`
 	CountOnly  *bool            `json:"count_only,omitempty"`
+	Fresh      *bool            `json:"fresh,omitempty"`
 	Limit      *int64           `json:"limit,omitempty"`
 	Cursor     *string          `json:"cursor,omitempty"`
 }
@@ -22971,13 +22973,14 @@ type UserNamespaceGrant struct {
 
 // UserSummary is a model used by Loom operations.
 type UserSummary struct {
-	Subject         string               `json:"subject"`
-	ContactEmail    string               `json:"contact_email"`
-	Grants          []UserNamespaceGrant `json:"grants"`
-	IsPlatformAdmin bool                 `json:"is_platform_admin"`
-	IsOrgAdmin      Optional[bool]       `json:"is_org_admin,omitempty"`
-	LastActive      Optional[string]     `json:"last_active,omitempty"`
-	HasPasswordAuth *bool                `json:"has_password_auth,omitempty"`
+	Subject          string               `json:"subject"`
+	ContactEmail     string               `json:"contact_email"`
+	Grants           []UserNamespaceGrant `json:"grants"`
+	IsPlatformAdmin  bool                 `json:"is_platform_admin"`
+	IsOrgAdmin       Optional[bool]       `json:"is_org_admin,omitempty"`
+	LastActive       Optional[string]     `json:"last_active,omitempty"`
+	HasPasswordAuth  *bool                `json:"has_password_auth,omitempty"`
+	IsServiceAccount Optional[bool]       `json:"is_service_account,omitempty"`
 }
 
 // ValidBasis is a model used by Loom operations.
