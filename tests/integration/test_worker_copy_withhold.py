@@ -1266,7 +1266,9 @@ async def test_gets_of_copy_addresses_read_a_namespaces_stamps_once_in_a_cache_l
     seconds, however many calls name the namespace; or when a get of an address that is
     no copy address, in a namespace that holds a withheld source, reads a stamp at all.
     The statements are counted in `system.query_log` by the org their text names and
-    the process that sent them, so another test's reads count for nothing here."""
+    the process that sent them, so another test's reads count for nothing here. Under
+    Postgres the stamps are Postgres rows, so only the answers are judged and the log
+    must hold no stamp statement."""
     from functools import partial
 
     from server.knowledge.app.copy_freshness import STAMP_CACHE_SECONDS
@@ -1365,13 +1367,19 @@ async def test_gets_of_copy_addresses_read_a_namespaces_stamps_once_in_a_cache_l
         "GROUP BY process, read, namespace",
         params={"orgs": [org, plain], "began": began_at},
     )
+    if pg.enabled():
+        # Both statements of the read are Postgres's, the registry's and the states', and
+        # this log holds neither: the ClickHouse run of this test counts them.
+        assert not logged, logged[:5]
+        return
     read = {str(row["namespace"]) for row in logged}
     assert aside.namespace not in read, "a stamp was read for an address that is no copy address"
-    # Every namespace's stamps were read in the run, by the two statements of the read; in
-    # Postgres mode the states' statement is Postgres's, which this log does not hold.
+    # Every namespace's stamps were read in the run, by the two statements of the read.
     assert read == set(names), sorted(read ^ set(names))[:5]
-    states = set() if pg.enabled() else {"loom.code_index_state"}
-    assert {str(row["read"]) for row in logged} == {"loom.knowledge_sources", *states}
+    assert {str(row["read"]) for row in logged} == {
+        "loom.knowledge_sources",
+        "loom.code_index_state",
+    }
     # One read when the run begins, and one more each time the kept stamps run out.
     allowed = int(took // STAMP_CACHE_SECONDS) + 1
     over = [row for row in logged if int(row["statements"]) > allowed]
