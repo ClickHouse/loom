@@ -3674,6 +3674,22 @@ class MemorySettings(BaseModel):
     memory_conflict_resolver_recheck_idle_seconds: Annotated[float, LIVE] = Field(
         default=300.0, ge=0
     )
+    # Suggest kinds and links for the rows coding captures write, for a person to accept or
+    # reject; off writes no job, runs no pass, and the suggestion list says off.
+    memory_link_suggestions_enabled: Annotated[bool, LIVE] = True
+    # Seconds the suggestion worker waits after a pass; at least 1.
+    memory_link_suggestions_interval_seconds: float = Field(default=15.0, ge=1.0)
+    # Seconds a suggestion pass may run before the supervisor abandons it; under the
+    # 180 s lease a job is claimed for, so no other pass takes a job this one still runs.
+    memory_link_suggestions_max_pass_seconds: float = Field(default=120.0, gt=0, lt=180)
+    # Model calls a suggestion pass makes at once.
+    memory_link_suggestions_concurrency: Annotated[int, LIVE] = Field(default=4, ge=1)
+    # Share (0, 1] of the namespace's daily cost cap the suggestion pass may spend; it also
+    # stops once the namespace has spent all but this share of the cap.
+    memory_link_suggestions_cap_share: Annotated[float, LIVE] = Field(default=0.25, gt=0.0, le=1.0)
+    # USD a day the suggestion pass may spend in a namespace with no daily cost cap;
+    # 0 leaves it unbounded.
+    memory_link_suggestions_fallback_cap_usd: Annotated[float, LIVE] = Field(default=0.25, ge=0.0)
     # Entries per bulk call that get the conflict check; later entries are written unchecked
     # and counted. 0 = none are checked. memory.import checks every entry whatever this says.
     bulk_conflict_check_max_entries: int = 200
@@ -5105,6 +5121,10 @@ class ModelSettings(BaseModel):
     # The conflict resolver's judge (memory_conflict_resolver_enabled). Its confidence
     # thresholds were set on this model; a cheaper one is only safe for clears.
     conflict_resolver_model: str = "gpt-6.1-sol"
+    # Chat model of the link and kind suggestion pass over coding captures. Its recorded
+    # precision was measured on this model at a pinned reasoning effort; "" = `llm_model`.
+    # Without this model's provider key the pass is off.
+    memory_link_suggestions_model: str = "gpt-6.1-sol"
     # Model of the profile fold, which consolidates an identity's memories into its
     # profile; "" = `llm_model`.
     profile_consolidation_model: str = ""

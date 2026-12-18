@@ -49,7 +49,7 @@ class MemorySuggestionsInput(BaseModel):
     # Only suggestions from captures on this workstream (the value of their `work:` tag);
     # "" (the default) lists every workstream.
     workstream: str = Field(default="", max_length=200)
-    # Answer `total` alone, with no suggestion read; default false.
+    # Answer `total` and `paused_reason` alone, with no suggestion read; default false.
     count_only: bool = False
     # At most this many suggestions returned; default 20.
     limit: int = Field(default=20, ge=1, le=100)
@@ -127,6 +127,10 @@ class MemorySuggestionsOutput(BaseModel):
     # The suggestions this page read past that name a row the caller cannot read, or one
     # whose text changed since the suggestion was made; they are never named.
     hidden: int = 0
+    # Why no new suggestions are being made in the namespace: `off` (switched off, or no
+    # model to call) or `cost_cap` (the day's share of the cost cap is spent); None when
+    # they are.
+    paused_reason: str | None = None
 
 
 class MemorySuggestionDecideInput(BaseModel):

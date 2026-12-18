@@ -15100,14 +15100,15 @@ type MemorySuggestionsInput struct {
 
 // MemorySuggestionsOutput is the response from memory.suggestions.
 type MemorySuggestionsOutput struct {
-	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored    *bool              `json:"mirrored,omitempty"`
-	Degraded    *[]string          `json:"degraded,omitempty"`
-	Suggestions *[]Suggestion      `json:"suggestions,omitempty"`
-	Total       *int64             `json:"total,omitempty"`
-	NextCursor  *string            `json:"next_cursor,omitempty"`
-	Hidden      *int64             `json:"hidden,omitempty"`
+	IgnoredArgs  *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean   *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored     *bool              `json:"mirrored,omitempty"`
+	Degraded     *[]string          `json:"degraded,omitempty"`
+	Suggestions  *[]Suggestion      `json:"suggestions,omitempty"`
+	Total        *int64             `json:"total,omitempty"`
+	NextCursor   *string            `json:"next_cursor,omitempty"`
+	Hidden       *int64             `json:"hidden,omitempty"`
+	PausedReason Optional[string]   `json:"paused_reason,omitempty"`
 }
 
 // MemorySweepExpiredInput is the request to memory.sweep_expired.

@@ -1,0 +1,36 @@
+{
+  "about": "Rows on nearby topics with no relation stated between them.",
+  "synthetic": true,
+  "negative": true,
+  "model": "gpt-6.1-sol",
+  "reasoning_effort": "none",
+  "prompt_version": "suggest-1",
+  "prompt_sha256": "55525619ab45332138d6d64460bd385d9f8bcb4fb65e7153be33b71dff6b8012",
+  "new_rows": [
+    {
+      "label": "N1",
+      "key": "parse_amount_callers",
+      "value": "parse_amount has three callers and each handles the ValueError it raises.",
+      "tags": [
+        "source_role:assistant"
+      ]
+    }
+  ],
+  "candidates": [
+    {
+      "label": "S1",
+      "key": "hyp:amount-parsing-slow",
+      "value": "Amount parsing is the slowest step of the import.",
+      "kind": "hypothesis",
+      "status": "open"
+    }
+  ],
+  "reply": {
+    "kinds": [],
+    "links": []
+  },
+  "gold": {
+    "kinds": [],
+    "links": []
+  }
+}

@@ -1,0 +1,158 @@
+---
+description: After a coding session saves memories, Loom suggests their kinds and how they link to the team's requirements, hypotheses, experiments and decisions, for a person to accept or reject.
+seo:
+  title: Link and kind suggestions for coding captures
+---
+
+# Link and kind suggestions
+
+After a coding session's capture writes memories, Loom asks a model how they relate to
+what the namespace already records: that a new memory is a requirement, a hypothesis, an
+experiment or a decision, or that it rests on, comes from, supports, refutes or tests
+another memory. Each answer is a suggestion. A suggestion is not an edge, sets no kind or
+status and raises no note until a person accepts it. This page covers when suggestions
+are made, what they can say, how they are reviewed and decided, how long they last, the
+model and its cost, and the switches.
+
+## When suggestions are made
+
+A capture from a coding plugin's session (`source:claude-code`, `source:codex` or
+`source:cursor`) that wrote or adopted at least one memory writes one suggestion job once
+its memories are stored. The job holds the memories' ids, the capture's repository, branch,
+lineage and workstream tags, and the read scope of the token that sent the capture, never
+any text. The `link_suggestions` worker, on the leader, takes each job within about 15
+seconds and makes one model call for it. No job is written for a capture outside a
+session, one that declares a derived, external or imported source, one in a namespace with
+suggestions [switched off](#switches), or one made while there is no key for the
+[model](#model-and-cost) or a replica still runs a build without the suggestion tables.
+
+The capture's extraction is untouched: the job is written after the capture's batch is
+stored, and the extraction call, its prompt and what it writes are the same with
+suggestions on or off.
+
+The model is shown up to 12 of the capture's memories, 400 characters of each, and up to
+30 stored memories, 300 characters of each, named by labels such as `N1` and `S3`, never
+by key, each fenced as data. The stored memories are the namespace's requirements,
+hypotheses, experiments and decisions nearest each new memory by meaning, those of the
+capture's [workstream](../plans-and-handoffs.md#workstreams) nearest all of them, and the memories with a kind
+suggestion waiting. The capture's workstream comes first, then its repository, then the
+rest, nearest first. Every memory is read with the capture's token's read scope, so the
+model sees nothing that token could not read. A memory labelled `high` is left out, and so
+is a new memory scoped to its session and a stored memory scoped to another session,
+branch or person than the capture's.
+
+A suggestion's reason may draw on any memory of its prompt, and every reader of its two
+memories may read it. So a prompt holds only memories every reader of every new memory can
+read: a team memory's prompt takes stored memories of any user, while a user's memory gets
+candidates only from that user's own memories. A new memory whose readers differ from
+those of the capture's first memory is left out of the prompt.
+
+## What a suggestion says
+
+A kind suggestion gives a new memory that has no kind one of the four
+[recorded kinds](../tasks-and-decisions.md#recorded-requirements-hypotheses-and-experiments):
+a requirement, a hypothesis (open), an experiment (planned or done) or a decision.
+
+A link suggestion joins a new memory and another memory of the prompt, new or stored, by
+one of five relations:
+
+| Relation       | Reads as   | From                                              | To                                    |
+| -------------- | ---------- | ------------------------------------------------- | ------------------------------------- |
+| `depends_on`   | rests on   | a requirement, hypothesis, experiment or decision | a requirement, hypothesis or decision |
+| `derived_from` | comes from | a requirement or decision                         | any memory                            |
+| `supports`     | supports   | any memory                                        | a hypothesis                          |
+| `refutes`      | refutes    | any memory                                        | a hypothesis                          |
+| `tests`        | tests      | an experiment                                     | a hypothesis                          |
+
+A memory's kind is its stored kind, else the kind the same reply suggests for it. A
+planned experiment has no outcome yet, so it may only test a hypothesis: a `supports` or
+`refutes` link from it is left out. `refutes` is evidence, never a conflict: once a
+person accepts it, a done experiment's `refutes` link sets the hypothesis to `refuted`,
+and each memory that rests on the hypothesis gets a `refuted` note
+([decisions that rest on assumptions](../tasks-and-decisions.md#decisions-that-rest-on-assumptions)).
+
+Each link quotes the new memory's own words, which the reviewer reads, and every
+suggestion carries a reason of at most 200 characters and who said the new memory: the
+person, the assistant, or both. A new memory takes at most 3 links from one reply, and a
+reply at most 20 suggestions. A suggestion is left out when its reason matches the
+namespace's blacklist or a value its writer deleted, when the same pair was rejected or
+accepted before, and when the edge already exists.
+
+## Review and decisions
+
+The coding plugins offer the suggestions from a person's sessions, ended ones included,
+and list them in the same "review Loom memories" flow as
+[capture review](../integrations/claude-code.md#suggestions), whether capture review is on
+or off. Any client lists them with `memory.suggestions` and decides them with
+`memory.suggestion_decide` ([operations](../../reference/operations/memory.md)).
+
+Any writer in the namespace who can read both memories of a suggestion may decide it. The
+session's person is the one offered it, and the list says who said each memory ("said by
+you" only in that person's own session).
+
+- **Accepting** a link writes the edge as `memory.link` does, with the acceptor as its
+  author and the suggestion and capture as its evidence. Accepting a kind sets the memory's
+  kind, and an experiment's or hypothesis's status. A link that needs a suggested kind is
+  accepted with that kind in the same call or not at all.
+- **Rejecting** writes nothing to the memories and stops the same suggestion for that pair
+  coming back.
+- **Held memories.** With capture review on, a suggestion on a memory held for review is
+  decided once the memory is kept; rejecting the memory drops its suggestions.
+
+A suggestion's memory that changed since the suggestion was made, or that the caller cannot
+read, is not listed.
+
+## Lifetime
+
+A pending suggestion expires 14 days after it was made; a later capture that makes the same
+suggestion again keeps it pending from then. A rejection stops the pair coming back until
+an erasure removes it. How long each table keeps its rows, and what an erasure and a
+redaction remove, is in [retention and erasure](retention-and-erasure.md).
+
+## Model and cost
+
+The pass calls `LOOM_MEMORY_LINK_SUGGESTIONS_MODEL` (`gpt-6.1-sol`) at a fixed reasoning
+effort, never a fallback model: the suggestions' precision was measured on that model at
+that effort. A deployment without that model's provider key makes no suggestions, and
+`memory.suggestions` answers `paused_reason: "off"`.
+
+A typical call is about 3,650 input and 250 output tokens, about $0.01 on the default model.
+A reply cut at its output cap is asked once more with twice the cap, and the complete
+suggestions of a reply cut twice are kept. The calls are billed to the namespace as
+`worker.link_suggestions`, under the identity of the capture's writer.
+
+The pass is the namespace's lowest-priority spender. With a
+[daily spend cap](../observability/cost-and-usage.md#daily-spend-caps), it stops for the
+day once its own spend reaches `LOOM_MEMORY_LINK_SUGGESTIONS_CAP_SHARE` (0.25) of the cap,
+and also once the namespace's whole spend reaches the rest of the cap, which it leaves to
+every other caller. A namespace whose other spend nears its cap gets no suggestions that
+day, even with the pass's own share unspent. With no cap, the pass stops once its own
+spend reaches `LOOM_MEMORY_LINK_SUGGESTIONS_FALLBACK_CAP_USD` ($0.25), about 25 calls a
+day. A spend read that fails skips the call. A capture whose job waits past its day ends
+unanswered.
+
+Every `memory.suggestions` answer carries `paused_reason`: `off` when suggestions are
+switched off or there is no key for the model, `cost_cap` when the pass's cap is reached,
+and null when suggestions are being made.
+
+## Switches
+
+- The namespace's `link_suggestions` switch, set by an administrator:
+  `loom namespace set <ns> link_suggestions=false --apply`
+  ([namespace settings](../namespaces-and-sharing.md)). Off, its captures write no job.
+- `LOOM_MEMORY_LINK_SUGGESTIONS_ENABLED`, for the deployment. Off, no capture writes a job
+  and no pass runs. The setting is live.
+
+## Settings
+
+| Setting                                         | Default       | What it does                                                                          |
+| ----------------------------------------------- | ------------- | ------------------------------------------------------------------------------------- |
+| `LOOM_MEMORY_LINK_SUGGESTIONS_ENABLED`          | `true`        | Make suggestions for coding captures; live.                                           |
+| `LOOM_MEMORY_LINK_SUGGESTIONS_MODEL`            | `gpt-6.1-sol` | The model the pass calls; without its provider key the pass is off.                   |
+| `LOOM_MEMORY_LINK_SUGGESTIONS_INTERVAL_SECONDS` | `15`          | Seconds the worker waits after a pass.                                                |
+| `LOOM_MEMORY_LINK_SUGGESTIONS_MAX_PASS_SECONDS` | `120`         | Seconds a pass may run; under the 180 seconds a job is claimed for.                   |
+| `LOOM_MEMORY_LINK_SUGGESTIONS_CONCURRENCY`      | `4`           | Model calls a pass makes at once; live.                                               |
+| `LOOM_MEMORY_LINK_SUGGESTIONS_CAP_SHARE`        | `0.25`        | The pass's share of the namespace's daily spend cap, and the share it leaves; live.   |
+| `LOOM_MEMORY_LINK_SUGGESTIONS_FALLBACK_CAP_USD` | `0.25`        | USD a day the pass may spend in a namespace with no cap; 0 leaves it unbounded; live. |
+
+The full list is in the [configuration reference](../../reference/configuration.md).

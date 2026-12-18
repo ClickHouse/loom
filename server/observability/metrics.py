@@ -387,7 +387,7 @@ def _init_memory_instruments(meter: Any) -> None:
             description=f"Link and kind suggestions {event}, by type and relation",
             unit="1",
         )
-        for event in ("accepted", "rejected", "expired", "dropped")
+        for event in ("made", "accepted", "rejected", "expired", "dropped")
     }
 
 
@@ -1400,8 +1400,9 @@ def record_instruction_plan(*, outcome: str) -> None:
 @public_only
 def record_link_suggestions(event: str, *, type: str, relation: str = "", n: int = 1) -> None:
     """Count `n` suggestions of `type` (`kind` or `link`) and `relation` ("" for a kind)
-    by what became of them: "accepted", "rejected", "expired" (asked after their expiry)
-    or "dropped" (their row was rejected in review, changed or redacted)."""
+    by what became of them: "made" (stored pending by the pass), "accepted", "rejected",
+    "expired" (asked after their expiry) or "dropped" (their row was rejected in review,
+    changed or redacted)."""
     counter = _suggestion_events.get(event)
     if counter is None:
         return

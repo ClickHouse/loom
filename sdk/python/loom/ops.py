@@ -28843,6 +28843,7 @@ class MemorySuggestionsOutput(TypedDict, total=False):
     total: NotRequired[int]
     next_cursor: NotRequired[str]
     hidden: NotRequired[int]
+    paused_reason: NotRequired[Optional[str]]
 
 
 class Suggestion(TypedDict, total=False):

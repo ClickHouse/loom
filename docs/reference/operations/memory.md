@@ -2874,7 +2874,7 @@ Pending link and kind suggestions in the caller's read scope, newest first.
 | `since` | `datetime \| None` | `None` | Only suggestions made or refreshed after this instant (UTC); None (the default) sets no bound. |
 | `memory_keys` | `list[str]` | *(computed)* | Only suggestions naming one of these keys at either end; empty (the default) filters no key. |
 | `workstream` | `str` | `''` | Only suggestions from captures on this workstream (the value of their `work:` tag); "" (the default) lists every workstream. |
-| `count_only` | `bool` | `False` | Answer `total` alone, with no suggestion read; default false. |
+| `count_only` | `bool` | `False` | Answer `total` and `paused_reason` alone, with no suggestion read; default false. |
 | `limit` | `int` | `20` | At most this many suggestions returned; default 20. |
 | `cursor` | `str` | `''` | The `next_cursor` of the answer before, sent with the same filters, to read the page after it; "" (the default) reads the first page. |
 
@@ -2884,6 +2884,7 @@ Pending link and kind suggestions in the caller's read scope, newest first.
 | `total` | `int` | The pending suggestions the filters match, whether or not the caller can read their rows, so `since` or `workstream` tells a token narrowed to one user whether other users' captures made such suggestions. |
 | `next_cursor` | `str` | Send it as `cursor` to read the next page; "" when the list ended. |
 | `hidden` | `int` | The suggestions this page read past that name a row the caller cannot read, or one whose text changed since the suggestion was made; they are never named. |
+| `paused_reason` | `str \| None` | Why no new suggestions are being made in the namespace: `off` (switched off, or no model to call) or `cost_cap` (the day's share of the cost cap is spent); None when they are. |
 
 ## `memory.sweep_expired`
 

@@ -1,0 +1,41 @@
+{
+  "about": "A claim only the assistant made: a hypothesis it said alone.",
+  "synthetic": true,
+  "negative": false,
+  "model": "gpt-6.1-sol",
+  "reasoning_effort": "none",
+  "prompt_version": "suggest-1",
+  "prompt_sha256": "b4bb8a086b522294751212735edf7df8cfdd175f489257f6c3d3b1fe1611bf87",
+  "new_rows": [
+    {
+      "label": "N1",
+      "key": "cache_unused_claim",
+      "value": "The cache is probably never read after the migration finishes.",
+      "tags": [
+        "source_role:assistant"
+      ]
+    }
+  ],
+  "candidates": [],
+  "reply": {
+    "kinds": [
+      {
+        "row": "N1",
+        "kind": "hypothesis",
+        "status": "open",
+        "reason": "An untested claim about the cache."
+      }
+    ],
+    "links": []
+  },
+  "gold": {
+    "kinds": [
+      {
+        "row": "N1",
+        "kind": "hypothesis",
+        "status": "open"
+      }
+    ],
+    "links": []
+  }
+}

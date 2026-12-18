@@ -15417,6 +15417,7 @@ export interface MemorySuggestionsOutput {
   total?: number;
   next_cursor?: string;
   hidden?: number;
+  paused_reason?: string | null;
 }
 
 export interface MemorySweepExpiredInput {
