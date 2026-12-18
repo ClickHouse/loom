@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -2450,6 +2451,40 @@ async def test_a_batch_that_deletes_a_file_a_later_commit_restored_keeps_its_row
     await _apply_uploads(org, monkeypatch, _ago(30))
     assert await _names(repo, org, ns, TS) == {"b.f"}
     assert await repo.scip_stale_paths(org, ns, [TS]) == set()
+
+
+@pytest.mark.asyncio
+async def test_a_go_deletion_of_a_name_that_is_not_utf8_leaves_the_file_it_decodes_to(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The tree holds `svc/m\\xff/x.go` and `svc/m\\ufffd/x.go`, and the window deletes only
+    the first, which is not UTF-8. Decoded with a replacement character it spells the
+    second, so retiring the window's deletions removed the live file's only symbol. No
+    tier holds a row under a name that is not UTF-8: the deletion retires nothing. Each
+    name is staged in the index alone, with no file on disk: a filesystem may refuse a name
+    that is not UTF-8 (APFS does)."""
+    root = tmp_path / "mirror"
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "main")
+    (tmp_path / "x.go").write_text("package m\n")
+    blob = _git(root, "hash-object", "-w", str(tmp_path / "x.go"))
+    raw, valid = os.fsdecode(b"svc/m\xff/x.go"), "svc/m\ufffd/x.go"
+    for name in (raw, valid):
+        _git(root, "update-index", "--add", "--cacheinfo", f"100644,{blob},{name}")
+    _git(root, "commit", "-q", "-m", "base")
+    base = _git(root, "rev-parse", "HEAD")
+    _git(root, "update-index", "--force-remove", raw)
+    _git(root, "commit", "-q", "-m", "delete the name that is not UTF-8")
+    target = _git(root, "rev-parse", "HEAD")
+    org, ns = unique_org("scip-go-raw-name"), "code-go-raw-name"
+    cfg = _entry(monkeypatch, org, ns, str(root / ".git"))
+    repo = await _repo()
+    _fast_tier_writes(ch_client, org, ns, [valid], _ago(180), target, {valid: blob})
+    published = ScipDelta(commit=target, files=[_symbol_file(valid, "m.X")])
+    await apply_delta(repo, org, ns, published, tier="go")
+    assert await _names(repo, org, ns, valid) == {"m.X"}
+    assert await go_worker._retire_deleted(repo, cfg, base, target) is True
+    assert await _names(repo, org, ns, valid) == {"m.X"}
 
 
 @pytest.mark.asyncio

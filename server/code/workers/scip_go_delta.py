@@ -368,7 +368,9 @@ async def _changed_paths(
     repo_dir: Path, base: str, head: str, *, deleted_only: bool = False
 ) -> list[str]:
     """Paths changed in `base..head` (with `deleted_only`, those it deletes), read in the
-    repository at `repo_dir`, the bare clone or a checkout. A base it cannot resolve is
+    repository at `repo_dir`, the bare clone or a checkout, but one whose name is not
+    UTF-8: no tier holds rows under it, and read with a replacement character it can spell
+    a live file, whose rows a deletion would retire. A base it cannot resolve is
     `BaseUnknown` (the next run indexes in full); any other git failure raises, so an
     empty answer never advances the watermark past a window."""
     proc = await asyncio.create_subprocess_exec(
@@ -393,7 +395,11 @@ async def _changed_paths(
         if not await _has_commit(repo_dir, base):
             raise BaseUnknown(f"base commit {base[:12]} not in {repo_dir}")
         raise RuntimeError(f"git diff {base[:12]}..{head[:12]} exit {proc.returncode}")
-    return nul_fields(out.decode("utf-8", "replace"))
+    paths: list[str] = []
+    for raw in filter(None, out.split(b"\0")):
+        with contextlib.suppress(UnicodeDecodeError):
+            paths.append(raw.decode())
+    return paths
 
 
 async def _has_commit(checkout: Path, sha: str) -> bool:
