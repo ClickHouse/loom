@@ -62,8 +62,9 @@ _UNRUN = "no step: its last census found the session empty before the point"
 SCRUBBED_WITH = "skipped: scrubbed with an earlier entry's redaction"
 # A redaction of the copy's head whose value the store's head serves (`_scrub_beside`).
 _VALUE_KEPT = "its value kept, which the store's head still serves"
-# The apply's exit code when nothing failed and it names an erasure it does not carry, or
-# the point is older than the session erasures the record holds.
+# The apply's exit code when nothing failed and it names an erasure it does not carry or a
+# key it leaves that the record does not prove a delete of, or the point is older than the
+# session erasures the record holds.
 UNCARRIED_EXIT = 3
 
 # Every org with a refusal or a memory version: a sweep's tombstone records no refusal.
@@ -83,11 +84,11 @@ _REFUSALS = (
 # own identity holds, a blacklist sweep's, which records none, or an apply's, which keeps
 # the value of the copy's head it tombstoned, older than the one the delete refused, and
 # a version of its own: its trace names the delete's (`_entries`). An expiry or
-# supersession tombstone of a value its identity also deleted under another key is read
-# as a delete too, and so is a move's, unless the row it moved to leads to a live head
-# the store still serves (`_moved_live`): `_DELETES` streams those that name no row, or
-# that a sweep or an apply wrote, and `_NAMED_DELETES` reads the others a page at a time
-# (`_named_deletes`).
+# supersession tombstone of a value its identity also deleted under another key matches
+# too: the entry of one no refusal of its own proves says so (`_unproven_deletes`). So
+# does a move's, unless the row it moved to leads to a live head the store still serves
+# (`_moved_live`): `_DELETES` streams those that name no row, or that a sweep or an apply
+# wrote, and `_NAMED_DELETES` reads the others a page at a time (`_named_deletes`).
 _DELETE_COLUMNS = (
     "SELECT namespace, agent, user_id, session_id, memory_key, memory_id, version, "
     "if(startsWith(expire_reason, {sweep:String}), expire_reason, '') AS swept, "
@@ -123,6 +124,48 @@ _NAMED_DELETES = (
     "LIMIT 1 BY namespace, agent, user_id, session_id, memory_key, version "
     "LIMIT {page:UInt32}"
 )
+# The tombstones of a value its identity holds a point refusal of that no mark proves a
+# removal of their key: not a sweep's, an apply's or a memory.delete_version's, each of
+# which names its own. A refusal names a value, never a key: an expiry or a supersession
+# of one key of the identity keeps the value another key's delete refused.
+_UNMARKED = (
+    "tombstoned_at IS NOT NULL AND NOT startsWith(expire_reason, {sweep:String}) "
+    "AND NOT startsWith(source_trace, {carried:String}) "
+    "AND NOT startsWith(source_trace, {checked:String})"
+)
+_UNMARKED_COLUMNS = (
+    "SELECT namespace, agent, user_id, session_id, toString(content_sha256) AS sha, "
+    "memory_key, version, tombstoned_at FROM loom.memory_versions WHERE org = {org:String} "
+    "AND " + _UNMARKED
+)
+# Those whose value its identity refused at more than one key, each with its key and time
+# (`_unproven_deletes`).
+_SHARED = (
+    _UNMARKED_COLUMNS + " AND (namespace, agent, user_id, session_id, content_sha256) IN ("
+    "SELECT namespace, agent, user_id, session_id, content_sha256 FROM loom.memory_versions "
+    "WHERE org = {org:String} AND " + _UNMARKED + " AND (namespace, agent, user_id, "
+    "session_id, content_sha256) IN (SELECT scope_value, agent, user_id, session_id, digest "
+    "FROM loom.memory_refusals WHERE org = {org:String} AND scope_kind = 'identity' "
+    "AND kind = 'value') GROUP BY namespace, agent, user_id, session_id, content_sha256 "
+    "HAVING uniqExact(memory_key) > 1) "
+    "LIMIT 1 BY namespace, agent, user_id, session_id, memory_key, version"
+)
+# Those of each of a list of an identity and the hash of a value.
+_UNMARKED_OF = (
+    _UNMARKED_COLUMNS + " AND (namespace, agent, user_id, session_id, content_sha256) IN "
+    "{keys:Array(Tuple(String, String, String, String, FixedString(64)))} "
+    "LIMIT 1 BY namespace, agent, user_id, session_id, memory_key, version"
+)
+# When each identity's point refusals of each of a list of values were recorded.
+_REFUSED_AT = (
+    "SELECT scope_value AS namespace, agent, user_id, session_id, toString(digest) AS sha, "
+    "groupUniqArray(created_at) AS times FROM loom.memory_refusals WHERE org = {org:String} "
+    "AND scope_kind = 'identity' AND kind = 'value' "
+    "AND (scope_value, agent, user_id, session_id, digest) IN "
+    "{keys:Array(Tuple(String, String, String, String, FixedString(64)))} "
+    "GROUP BY namespace, agent, user_id, session_id, sha"
+)
+_VALUE_GROUP = ("namespace", "agent", "user_id", "session_id", "sha")
 # The tombstones of rows stored with no hash of their value (written before the column, or
 # restored from a snapshot entry without one) in a scope with a point refusal: the
 # delete's refusal holds the hash of the value, matched in `_unhashed`. A redaction of one
@@ -764,7 +807,7 @@ async def _entries(
     ch: Any, erasures: list[dict[str, Any]], kept: Callable[[str], bool]
 ) -> AsyncIterator[dict[str, Any]]:
     from server.core.ch_stream import stream_rows
-    from server.memory.domain.delete_marks import RESTORE_CARRY_TRACE
+    from server.memory.domain.delete_marks import DELETE_VERSION_TRACE, RESTORE_CARRY_TRACE
     from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX
 
     for o in await ch.query_all(_ORGS):
@@ -774,12 +817,15 @@ async def _entries(
             at = r.pop("created_at")
             yield {"kind": "refusal", "at": _when(at), "org": org, **r}
         marks = {"org": org, "sweep": SWEEP_REASON_PREFIX, "carried": RESTORE_CARRY_TRACE}
+        # Read first, its rows held without their values: they hash a value only once read.
+        unhashed = [r async for r in _unhashed(ch, org)]
+        unproven = await _unproven_deletes(ch, marks | {"checked": DELETE_VERSION_TRACE}, unhashed)
         async for r in stream_rows(ch, _DELETES, marks):
-            yield _delete_entry(org, r)
+            yield _delete_entry(org, r, unproven)
         async for r in _named_deletes(ch, marks):
-            yield _delete_entry(org, r)
-        async for r in _unhashed(ch, org):
-            yield _delete_entry(org, r)
+            yield _delete_entry(org, r, unproven)
+        for r in unhashed:
+            yield _delete_entry(org, r, unproven)
         async for entry in _redaction_entries(ch, org):
             yield entry
     async for r in stream_rows(ch, _BLACKLIST, {}):
@@ -876,19 +922,76 @@ def _redaction_entry(
     return entry, key
 
 
-def _delete_entry(org: str, r: dict[str, Any]) -> dict[str, Any]:
+def _delete_entry(org: str, r: dict[str, Any], unproven: Collection[_KeyVersion]) -> dict[str, Any]:
     """A tombstone's `memory_delete` entry. A memory.delete_version names the version it
     checked, and removed no later one: a write it did not see is written again above its
     tombstone (`write_fence`). An apply's tombstone stands for the delete it carried, at
     that delete's version: a copy's head of a later one is a rewrite the delete never
-    removed."""
+    removed. One `unproven` names says so (`_unproven_deletes`)."""
     from server.memory.domain.delete_marks import delete_version_checked, restore_carry_delete
 
     at, trace = r.pop("tombstoned_at"), r.pop("source_trace")
+    r.pop("sha", None)
+    shared = _key_version(r, r["version"]) in unproven
     r["checked"] = delete_version_checked(trace)
     if (carried := restore_carry_delete(trace)) is not None:
         r["version"], r["checked"] = carried
-    return {"kind": "memory_delete", "at": _when(at), "org": org, **r}
+    entry = {"kind": "memory_delete", "at": _when(at), "org": org, **r}
+    return entry | {"unproven": True} if shared else entry
+
+
+async def _unproven_deletes(
+    ch: Any, marks: dict[str, str], unhashed: list[dict[str, Any]]
+) -> set[_KeyVersion]:
+    """The tombstones read as deletes by the refusal of their value alone that no refusal
+    of their own proves. A refusal names its identity and a value, never a key: when the
+    identity's tombstones of the value are at more than one key, an expiry or a
+    supersession of one keeps the value a delete of another refused. A delete draws its
+    tombstone's time before its fenced wait and insert, each bounded by the write limit
+    (`margin`), and records its refusal in them: a tombstone is proven by a refusal of its
+    value recorded from its second to that bound after it (`_proves`) that proves no
+    tombstone of the value at another key. The tombstones of rows stored with no hash
+    (`unhashed`) count by the hash of their value; a clear's, which share its time, prove
+    none of a value it cleared at two keys."""
+    from server.core.repo_base import query_all_sliced
+
+    members = list(await ch.query_all(_SHARED, params=marks))
+    hashed = [r for r in unhashed if r.get("sha")]
+    if hashed:
+        pairs = sorted({tuple(str(r[c]) for c in _VALUE_GROUP) for r in hashed})
+        params = {**marks, "keys": pairs}
+        members += await query_all_sliced(ch, _UNMARKED_OF, params, "keys")
+        members += hashed
+    groups: dict[tuple[str, ...], dict[_KeyVersion, datetime]] = {}
+    for m in members:
+        group = groups.setdefault(tuple(str(m[c]) for c in _VALUE_GROUP), {})
+        group[_key_version(m, m["version"])] = _at(m["tombstoned_at"])
+    shared = {g: tombs for g, tombs in groups.items() if len({t[4] for t in tombs}) > 1}
+    if not shared:
+        return set()
+    params = {"org": marks["org"], "keys": sorted(shared)}
+    times = {
+        tuple(str(r[c]) for c in _VALUE_GROUP): [_at(t) for t in r["times"]]
+        for r in await query_all_sliced(ch, _REFUSED_AT, params, "keys")
+    }
+    unproven: set[_KeyVersion] = set()
+    for group, tombs in shared.items():
+        for tomb, at in tombs.items():
+            owners = (
+                {t[4] for t, a in tombs.items() if _proves(a, refused)}
+                for refused in times.get(group, [])
+                if _proves(at, refused)
+            )
+            if not any(keys == {tomb[4]} for keys in owners):
+                unproven.add(tomb)
+    return unproven
+
+
+def _proves(tombstoned: datetime, refused: datetime) -> bool:
+    """Whether a refusal recorded at `refused` may be the one the delete that wrote a
+    tombstone at `tombstoned` recorded, each to the second: from the tombstone's second to
+    the write limit's bound after it (`margin`)."""
+    return tombstoned <= refused < tombstoned + margin() + timedelta(seconds=1)
 
 
 def _record_key(r: dict[str, Any]) -> tuple[str, str, str, str]:
@@ -1141,9 +1244,10 @@ async def _unhashed(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]:
     holds, or whose value a redaction replaced, a page at a time, each page's refusals
     read once the page is read. A redacted one cannot tell its value: it reads as a
     delete. Neither is one a move wrote to a row that leads to a live head in the store
-    (`_moved_live`), which removed nothing."""
+    (`_moved_live`), which removed nothing. Each read by its value's refusal alone, with
+    no memory.delete_version mark, names that value's hash (`sha`, `_unproven_deletes`)."""
     from server.core.repo_base import query_all_sliced
-    from server.memory.domain.delete_marks import RESTORE_CARRY_TRACE
+    from server.memory.domain.delete_marks import DELETE_VERSION_TRACE, RESTORE_CARRY_TRACE
     from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX
     from server.memory.store.sql import SERVED_VALUE
 
@@ -1173,7 +1277,8 @@ async def _unhashed(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]:
         for k, r in page:
             scrubbed, to = r.pop("scrubbed"), str(r.pop("moved_to"))
             if scrubbed or k in held:
-                deletes.append(r)
+                marked = str(r["source_trace"]).startswith(DELETE_VERSION_TRACE)
+                deletes.append(r | {"sha": "" if scrubbed or marked else k[4]})
                 named.append((_key_version(r, r["version"]), to))
         kept = await _moved_live(ch, org, [(at, to) for at, to in named if to])
         for r, (at, _) in zip(deletes, named, strict=True):
@@ -1717,13 +1822,19 @@ async def _apply_run(path: Path, run: _Apply, checkpoints_after_point: bool) -> 
             "`erasure.request` for each one named",
             file=sys.stderr,
         )
+    if run.deletes_left:
+        print(
+            f"loom restore-carry: {len(run.deletes_left)} keys are left that the record does "
+            "not prove a delete of: delete each one named whose writer deleted it",
+            file=sys.stderr,
+        )
     if sessions_left:
         print(
             "loom restore-carry: the record may lack session erasures since the point: "
             "send `erasure.request` for each session erased since then that no line names",
             file=sys.stderr,
         )
-    return UNCARRIED_EXIT if uncarried or sessions_left else 0
+    return UNCARRIED_EXIT if uncarried or sessions_left or run.deletes_left else 0
 
 
 # Entries a step reads the copy for at once.
@@ -1982,9 +2093,12 @@ class _Apply:
     # The delete of each key that removed the newest version (`_newest_deletes`).
     newest: dict[tuple[str, ...], tuple[int, int | None]] = field(default_factory=dict)
     fingerprints: set[tuple[str, tuple[str, ...]]] = field(default_factory=set)
-    # The session erasures this run named not carried, by id (`_erasure`): their removal
-    # is the operator's to send again.
+    # The erasures this run named not carried, by id (`_erasure`): their removal is the
+    # operator's to send again.
     not_carried: set[str] = field(default_factory=set)
+    # The keys of the delete entries the record does not prove (`_unproven_deletes`) whose
+    # head this run left: whether to delete each is the operator's call.
+    deletes_left: set[tuple[str, ...]] = field(default_factory=set)
 
 
 async def _status(carry: Awaitable[str]) -> str:
@@ -2083,6 +2197,8 @@ def _newest_deletes(path: Path) -> dict[tuple[str, ...], tuple[int, int | None]]
 
     newest: dict[tuple[str, ...], dict[str, Any]] = {}
     for e in _read(path, "memory_delete"):
+        if e.get("unproven"):  # the apply writes no tombstone for it
+            continue
         held = newest.get(key := identity_key(e))
         if held is None or (_removed(e), int(e["version"])) > (_removed(held), held["version"]):
             newest[key] = {"version": int(e["version"]), "checked": e["checked"]}
@@ -2103,10 +2219,13 @@ def _trace(run: _Apply, e: dict[str, Any]) -> str:
 def _own_tombstone(run: _Apply, e: dict[str, Any], head: Any) -> bool:
     """Whether `head` is a tombstone an earlier apply of the record wrote for the entry:
     its trace, with the entry's sweep marker or, for a delete's, none. A key the record
-    holds a sweep and a delete of is tombstoned by one of them."""
+    holds a sweep and a delete of is tombstoned by one of them. The apply writes none for
+    an entry the record does not prove (`_memory_delete`)."""
     from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX
 
-    if head is None or head.tombstoned_at is None or head.source_trace != _trace(run, e):
+    if e.get("unproven") or head is None or head.tombstoned_at is None:
+        return False
+    if head.source_trace != _trace(run, e):
         return False
     reason = str(head.expire_reason or "")
     return (reason if reason.startswith(SWEEP_REASON_PREFIX) else "") == str(e["swept"])
@@ -2145,6 +2264,13 @@ async def _memory_delete(run: _Apply, e: dict[str, Any], held: Any) -> str:
         return await _carried(run, e, head, finish=True)
     if int(head.version) > _removed(e):
         return "skipped: the copy holds a later version"
+    if e.get("unproven"):
+        run.deletes_left.add(identity_key(e))
+        return (
+            "not carried: its identity removed its value at another key too, and no refusal "
+            "tells which key a delete removed: an expiry or a supersession keeps the value; "
+            "the key is left: delete it if its writer did"
+        )
     over = " over the copy's lock" if lock.effective_mode(head) else ""
     return await _carried(run, e, head, finish=False) + over
 

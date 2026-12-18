@@ -941,9 +941,18 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   the last delete of its key it carried, and for a `memory.delete_version` the version it
   checked: the apply removes no later version, since a write that call did not see was
   written again above its tombstone. A delete is told by the hash of the value its refusal
-  holds, so another tombstone of a value its identity deleted under another key reads as
-  one too. A delete of a row stored with no hash is told by the hash of its value; once a
-  redaction replaced that value, any such tombstone in a scope with a point refusal is
+  holds, and a refusal names no key: an expiry or a supersession of a key keeps a value its
+  identity deleted under another key. Where the identity's tombstones of a value are at
+  more than one key, each needs a refusal of its own: one of that value recorded from the
+  tombstone's second to twice the write limit after it, the bound on a delete's fenced
+  wait and insert, that is in no other such key's bound. Its entry is a delete as any
+  other; one without says `unproven`, and the apply leaves the copy's head of its key,
+  names it and exits 3: delete it if its writer did. The tombstones a `memory.clear` wrote
+  share the clear's time, so two keys of one identity that held the same value when it
+  cleared them are both unproven. A tombstone a `memory.delete_version`, a sweep or an
+  apply wrote names its own removal and needs none. A delete of a row stored with no hash
+  is told by the hash of its value; once a redaction replaced that value, any such
+  tombstone in a scope with a point refusal is
   read as a delete. Neither holds for the tombstone `memory.move` wrote of the key it
   moved, whose row names the row it moved to (`duplicate_of`) where the version below it
   names none or another, when that row, followed through each later move under the
