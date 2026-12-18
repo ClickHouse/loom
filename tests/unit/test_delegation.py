@@ -1175,6 +1175,10 @@ async def test_a_mint_judges_each_ancestor_by_its_own_issue_time(world, monkeypa
     with pytest.raises(HTTPException) as e:
         await _child(parent, {"a": None})
     assert e.value.status_code == 401
+    assert e.value.detail["message"] == (
+        "this token or one it was made from is revoked; get a new token, or ask an org admin "
+        "if a new one is refused too"
+    )
 
 
 async def test_a_mint_from_an_ended_sign_in_session_is_refused(world, monkeypatch) -> None:

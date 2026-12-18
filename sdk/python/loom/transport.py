@@ -34,7 +34,7 @@ import re
 import sys
 import time
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC
 from email.utils import parsedate_to_datetime
@@ -57,6 +57,7 @@ from loom.credentials import (
     config_value,
     default_profile,
     held_elsewhere,
+    in_command_order,
     login_command,
     same_server,
     signed_in_server,
@@ -467,8 +468,8 @@ def checked_base_url(base_url: str) -> str:
 class Credential(NamedTuple):
     """What a call sends, and where (`resolve_credential`). `source` names it:
     `login:<profile>`, `api_key`, `LOOM_API_KEY`, `LOOM_CLIENT_ID`, `~/.loom/token`, in a
-    command's order the path `LOOM_API_KEY_FILE` names or the client config file's
-    (`credentials.config_source`), or "" when there is none."""
+    command's order (`credentials.command_order`) the path `LOOM_API_KEY_FILE` names or
+    the client config file's (`credentials.config_source`), or "" when there is none."""
 
     server: str
     key: str | None
@@ -489,8 +490,8 @@ def resolve_credential(
     `api_key=`, LOOM_API_KEY, a bot's LOOM_CLIENT_ID (loom.machine), the session of
     LOOM_PROFILE (else `default`) for that server, `~/.loom/token` (what
     `loom mint-token --save` writes); an `api_key=` or a LOOM_API_KEY that is empty or
-    only whitespace counts as not given. Inside `command_order` a `loom` command's
-    order applies."""
+    only whitespace counts as not given. Inside `credentials.command_order` a `loom`
+    command's order applies."""
     if profile:
         server = signed_in_server(profile)
         if server is None:
@@ -518,49 +519,39 @@ def resolve_credential(
         return Credential(base_url, key, None, "LOOM_API_KEY")
     if bot := machine_login(base_url):
         return Credential(base_url, None, bot, "LOOM_CLIENT_ID")
-    named = os.environ.get("LOOM_API_KEY_FILE") if _COMMAND_ORDER.get() else None
-    if named and (key := token_from_file(Path(named))):
+    command = in_command_order()
+    named = os.environ.get("LOOM_API_KEY_FILE") if command else None
+    if named and (key := named_file_token(named)):
         return Credential(base_url, key, None, str(Path(named)))
     if auth := stored_login(base_url):
         return Credential(base_url, None, auth, f"login:{auth.profile}")
-    if _COMMAND_ORDER.get() and (key := first_key(config_value("token"))):
+    if command and (key := first_key(config_value("token"))):
         return Credential(base_url, key, None, config_source())
     key = None if named else token_from_file()
     return Credential(base_url, key, None, "~/.loom/token" if key else "")
 
 
+def named_file_token(named: str) -> str | None:
+    """The token in the file `LOOM_API_KEY_FILE` names, read as the server package's
+    client commands and the plugin hooks read it: the path as written and the whole
+    file, stripped; None when it is missing, unreadable or blank."""
+    try:
+        return Path(named).read_text(encoding="utf-8").strip() or None
+    except (OSError, ValueError):
+        return None
+
+
 def _no_credential(server: str) -> str:
-    """What a call refused for sending no credential is told: where a token comes from,
-    or, where the default profile holds a session for another server, that session
+    """What a call refused for sending no credential is told: where a token comes from
+    (in a command with `LOOM_API_KEY_FILE` set, the file it names, which held none), or,
+    where the default profile holds a session for another server, that session
     (`credentials.held_elsewhere`)."""
     if held := held_elsewhere(server):
         return f"this call sent no token: {held}"
     login = login_command(default_profile(), server)
-    return (
-        f"this call sent no token: set LOOM_API_KEY, run `{login}`, "
-        "or save a token in ~/.loom/token"
-    )
-
-
-# Set while a `loom` command runs (`command_order`): its credential is looked up in the
-# order of the server package's client commands and of the plugin hooks.
-_COMMAND_ORDER: contextvars.ContextVar[bool] = contextvars.ContextVar(
-    "loom_command_order", default=False
-)
-
-
-@contextlib.contextmanager
-def command_order() -> Iterator[None]:
-    """Look up the credential of every call made inside in a command's order: the
-    library's (`resolve_credential`), with the file `LOOM_API_KEY_FILE` names ahead of a
-    stored session, the client config file's `token` after it, and `~/.loom/token` only
-    while `LOOM_API_KEY_FILE` is unset, as the server package's client commands and the
-    plugin hooks read them. The server such a command calls is `credentials.call_server`."""
-    reset = _COMMAND_ORDER.set(True)
-    try:
-        yield
-    finally:
-        _COMMAND_ORDER.reset(reset)
+    named = os.environ.get("LOOM_API_KEY_FILE") if in_command_order() else None
+    saved = f"{named} (LOOM_API_KEY_FILE)" if named else "~/.loom/token"
+    return f"this call sent no token: set LOOM_API_KEY, run `{login}`, or save a token in {saved}"
 
 
 class Transport:
@@ -636,6 +627,8 @@ class Transport:
             self._key_hint = f"login:{auth.profile}"
         else:
             self._key_hint = redact_secret(api_key) if api_key else "none"
+        # A call that sends no credential: its 401 says where one comes from.
+        self._anonymous = auth is None and not api_key
         # The credential lives in the httpx client's header set only; this
         # object's attributes and repr never carry it.
         self._hints_seen: set[str] = set()
@@ -1349,7 +1342,7 @@ class Transport:
         """The exception for an answer `_is_error` raises (`from_response`), with the
         request id and the server's bounded retry hint. A redirect's is built from
         `_redirect_detail` in place of its body. A 401 to a call that sent no credential
-        says where one comes from (`_no_credential`)."""
+        says, in place of the server's line, where one comes from (`_no_credential`)."""
         body: object
         if resp.status_code in _REDIRECTS:
             body = {"detail": _redirect_detail(resp.status_code)}
@@ -1358,11 +1351,13 @@ class Transport:
                 body = resp.json()
             except ValueError:  # a text or HTML error page
                 body = resp.text
+        if resp.status_code == 401 and self._anonymous:
+            detail = body.get("detail") if isinstance(body, dict) else None
+            kept = detail if isinstance(detail, dict) else {"code": "AUTH_INVALID"}
+            body = {"detail": {**kept, "message": _no_credential(self._base_url)}}
         err = from_response(body, resp.status_code, request_id=request_id)
         if hasattr(err, "retry_after_s"):
             err.retry_after_s = retry_after_from(resp, err.detail)
-        if resp.status_code == 401 and self._key_hint == "none":
-            err.args = (f"{err}; {_no_credential(self._base_url)}",)
         return err
 
 

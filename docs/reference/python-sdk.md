@@ -35,12 +35,14 @@ hour, or the bot's shorter maximum, that it renews itself), then the session
 (profile `LOOM_PROFILE`, default `default`; it refreshes itself), and finally
 the first line of `~/.loom/token`, the file `loom mint-token --save` writes. A
 stored session is used only for the server it signed in to. A call that sent no
-credential and is refused for it (401) says where one comes from. The `loom` commands
+credential and is refused for it (401) says, in place of the server's line, where one
+comes from. The `loom` commands
 also read the file `LOOM_API_KEY_FILE` names and `~/.loom/config.json`
 ([the order](../guides/without-the-dashboard.md#sign-in)). `loom.whoami()` asks
 who that credential is, in the same order, at `server=`, else `LOOM_BASE_URL`,
-else the server `loom login` signed in to, else `url` in `~/.loom/config.json`, else
-localhost, as `loom call` picks it; with `profile` named, who that session is. A session is asked at its own server,
+else the server `loom login` signed in to, else localhost, as an `Agent` picks it
+(`loom whoami` asks at the server `loom call` picks, `url` in `~/.loom/config.json`
+included); with `profile` named, who that session is. A session is asked at its own server,
 however an address the transport takes writes it. The answer names a session in `profile`, and any other
 credential in `credential` (`LOOM_API_KEY`, `LOOM_CLIENT_ID` or `~/.loom/token`) with
 no `profile`. A credential the server refuses, or answers that it verifies no one with

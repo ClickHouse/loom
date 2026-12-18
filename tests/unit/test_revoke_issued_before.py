@@ -99,8 +99,12 @@ def test_verify_kills_the_old_mint_and_keeps_the_re_mint(monkeypatch: pytest.Mon
     payload = {**_claims(fresh), "iat": cutoff - 3600, "jti": new_jti()}  # minted an hour before
     old = pyjwt.encode(payload, _SECRET, algorithm="HS256", headers={"kid": "override"})
     monkeypatch.setattr(revocation, "_revoked_before", {"sa:clickgap": cutoff})
-    with pytest.raises(TokenError, match="sub 'sa:clickgap' is revoked"):
+    with pytest.raises(TokenError, match="sub 'sa:clickgap' is revoked") as refused:
         verify_token(old, secret=_SECRET)
+    # A principal revoked outright gets no new token either, so the next step names both.
+    assert str(refused.value).endswith(
+        "is revoked; get a new token, or ask an org admin if a new one is refused too"
+    )
     assert verify_token(fresh, secret=_SECRET).subject == "sa:clickgap"
 
 

@@ -853,6 +853,9 @@ def _decode(
 
 # What a revoked token's refusal says to do next: the token never works again.
 _REVOKED_NEXT = "; it no longer signs in: sign in again or use another token"
+# The same for a revoked principal: one revoked outright gets no new token either, and a
+# cutoff leaves later ones working, which this refusal cannot tell apart.
+REVOKED_PRINCIPAL_NEXT = "; get a new token, or ask an org admin if a new one is refused too"
 
 
 def _check_not_revoked(decoded: dict[str, Any]) -> None:
@@ -881,11 +884,13 @@ def _check_not_revoked(decoded: dict[str, Any]) -> None:
         )
     (sub, issued_at), (creator, oldest), *chain = _holders(decoded)
     if sub and is_revoked(sub, issued_at=issued_at):
-        raise TokenError(f"token sub {sub!r} is revoked{_REVOKED_NEXT}", reason="revoked")
+        raise TokenError(f"token sub {sub!r} is revoked{REVOKED_PRINCIPAL_NEXT}", reason="revoked")
     if any(is_revoked(parent) for parent in _str_list(decoded, "parents")):
         raise TokenError(f"a parent of this token is revoked{_REVOKED_NEXT}", reason="revoked")
     if creator and is_revoked(creator, issued_at=oldest):
-        raise TokenError(f"token creator {creator!r} is revoked{_REVOKED_NEXT}", reason="revoked")
+        raise TokenError(
+            f"token creator {creator!r} is revoked{REVOKED_PRINCIPAL_NEXT}", reason="revoked"
+        )
     if any(is_revoked(parent, issued_at=iat) for parent, iat in chain):
         raise TokenError(f"a parent of this token is revoked{_REVOKED_NEXT}", reason="revoked")
 

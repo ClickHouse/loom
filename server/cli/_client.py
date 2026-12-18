@@ -909,8 +909,9 @@ def sdk_words(args: object, options: Sequence[tuple[str, str]] = SDK_OPTIONS) ->
     the name), beside the `--server-url` it was given. Any other run given no
     `--server-url` names the server `connect` resolved, unless that command, given no
     `--server`, resolves the same one from the default profile's stored session or the
-    default: it reads neither the config file nor the `.env` file, and its shell need
-    not hold the `LOOM_BASE_URL` or `LOOM_PROFILE` of this run."""
+    default. A server from the config file or the `.env` file is named: the shell the
+    line runs in need not read the same files, nor hold the `LOOM_BASE_URL` or
+    `LOOM_PROFILE` of this run."""
     if getattr(args, "profile", None):
         return session_words(args, options)
     profile = str(getattr(args, "profile_signed", None) or "")

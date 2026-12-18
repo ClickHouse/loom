@@ -2395,7 +2395,7 @@ def test_loom_whoami_reads_the_config_file_loom_init_writes(
 ) -> None:
     """Fails when `loom whoami`, with no LOOM_BASE_URL, key or session, asks another server
     or with another token than the `url` and `token` of `~/.loom/config.json`, which the
-    server package's client commands and the plugin hooks read; and when the library's
+    server package's client commands read; and when the library's
     `whoami()`, outside a command, reads its token."""
     config = tmp_path / "config.json"
     config.write_text(json.dumps({"url": "https://configured.example/", "token": "sk-cfg"}))
@@ -2416,16 +2416,27 @@ def test_loom_whoami_reads_the_config_file_loom_init_writes(
     assert asked == [("https://configured.example/v1/whoami", "Bearer sk-cfg")]
     with pytest.raises(AuthInvalid, match="not signed in"):
         credentials.whoami()
+    # Outside a command the library reads neither the file's token nor its url: the token
+    # file goes to the server an `Agent` sends it to, never to the configured one.
+    from loom import transport
+
+    transport.TOKEN_FILE.write_text("sk-file\n")
+    asked.clear()
+    assert credentials.whoami()["credential"] == "~/.loom/token"
+    assert asked == [(f"{credentials.DEFAULT_SERVER}/v1/whoami", "Bearer sk-file")]
 
 
-def test_a_call_that_sent_no_token_says_where_one_comes_from(monkeypatch) -> None:
-    """Fails when a 401 to a call that sent no credential reads `missing bearer token`
-    alone, with no word of LOOM_API_KEY, `loom login` or `~/.loom/token`; and when a call
-    that sent one gets that line."""
+def test_a_call_that_sent_no_token_says_where_one_comes_from(monkeypatch, tmp_path) -> None:
+    """Fails when a 401 to a call that sent no credential reads the server's missing-bearer
+    line, in place of or beside where a token comes from (LOOM_API_KEY, `loom login`,
+    `~/.loom/token`, or in a command the file LOOM_API_KEY_FILE names); and when a call
+    that sent one gets other than the server's line."""
     from loom import Agent
 
+    from server.auth.bearer import MISSING_BEARER
+
     def handler(request: httpx.Request) -> httpx.Response:
-        detail = {"code": "AUTH_INVALID", "message": "missing bearer token"}
+        detail = {"code": "AUTH_INVALID", "message": MISSING_BEARER}
         return httpx.Response(401, json={"detail": detail})
 
     async def call(api_key: str | None) -> str:
@@ -2440,11 +2451,20 @@ def test_a_call_that_sent_no_token_says_where_one_comes_from(monkeypatch) -> Non
             await agent.close()
         return str(refused.value)
 
+    login = f"`loom login --server {_SERVER} --profile default`"
     assert asyncio.run(call(None)) == (
-        "[AUTH_INVALID] missing bearer token; this call sent no token: set LOOM_API_KEY, "
-        f"run `loom login --server {_SERVER} --profile default`, or save a token in ~/.loom/token"
+        f"[AUTH_INVALID] this call sent no token: set LOOM_API_KEY, run {login}, or save a "
+        "token in ~/.loom/token"
     )
-    assert asyncio.run(call("sk-key")) == "[AUTH_INVALID] missing bearer token"
+    assert asyncio.run(call("sk-key")) == f"[AUTH_INVALID] {MISSING_BEARER}"
+    named = tmp_path / "missing.token"
+    monkeypatch.setenv("LOOM_API_KEY_FILE", str(named))
+    with credentials.command_order():
+        said = asyncio.run(call(None))
+    assert said == (
+        f"[AUTH_INVALID] this call sent no token: set LOOM_API_KEY, run {login}, or save a "
+        f"token in {named} (LOOM_API_KEY_FILE)"
+    )
 
 
 def test_whoami_asks_with_a_bot_after_the_key_and_before_the_session(server, monkeypatch) -> None:

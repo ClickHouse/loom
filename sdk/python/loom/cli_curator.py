@@ -90,6 +90,7 @@ from loom import cli_output
 from loom.cli_apply import APPLY_HINT, add_apply_flags
 from loom.cli_declaration import agent_options
 from loom.cli_output import _entries, notes, print_notes
+from loom.credentials import SERVER_HELP
 from loom.errors import LoomError
 
 # The sections `curator.status` computes, in the server's order: the names `--section`
@@ -339,7 +340,7 @@ def _session_options(p: argparse.ArgumentParser, **keywords: Any) -> None:
     p.add_argument("--org", help="its org (default: the token's)", **keywords)
     p.add_argument(
         "--server",
-        help="server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+        help=SERVER_HELP,
         **keywords,
     )
     p.add_argument(

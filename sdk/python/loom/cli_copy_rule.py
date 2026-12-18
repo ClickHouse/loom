@@ -108,6 +108,7 @@ from loom.cli_apply import APPLY_HINT, add_apply_flags
 from loom.cli_declaration import agent_options
 from loom.cli_fields import FieldError, with_flags
 from loom.cli_output import notes, option, printed_command, session_words
+from loom.credentials import SERVER_HELP
 from loom.errors import AuthInsufficient, NotFound
 from loom.ops import MemoryCopyRuleSetBody
 
@@ -150,7 +151,7 @@ def _add_target(p: Any, *, namespace: str) -> None:
     p.add_argument("--org", help="its org (default: the token's)")
     p.add_argument(
         "--server",
-        help="server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+        help=SERVER_HELP,
     )
     p.add_argument("--profile", help="credentials profile (default: LOOM_PROFILE or 'default')")
 

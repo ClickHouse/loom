@@ -82,6 +82,7 @@ from loom.cli_person import (
     table,
     terminal_width,
 )
+from loom.credentials import SERVER_HELP
 from loom.errors import AuthInsufficient, LoomError, NotAppliedError, NotFound
 from loom.fleet import Fleet, read_fleet
 from loom.questions import (
@@ -175,7 +176,7 @@ def _session_options(p: argparse.ArgumentParser, *, on_subcommand: bool) -> None
     p.add_argument("--org", help="its org (default: the token's)", **keywords)
     p.add_argument(
         "--server",
-        help="server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+        help=SERVER_HELP,
         **keywords,
     )
     p.add_argument(

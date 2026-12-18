@@ -43,8 +43,8 @@ order, the first found winning:
   on a server package command takes no saved token), the file `LOOM_API_KEY_FILE` names, the session when it signed in
   to that server, `token` in `~/.loom/config.json`, then, with `LOOM_API_KEY_FILE` unset, `~/.loom/token`.
 
-A command refused for sending no token names `LOOM_API_KEY`, the `loom login` to run and `~/.loom/token`; `loom whoami`
-exits 1 when the server verifies no one with the credential it found.
+An SDK command refused for sending no token names `LOOM_API_KEY`, the `loom login` to run and `~/.loom/token` (or the
+file `LOOM_API_KEY_FILE` names); `loom whoami` exits 1 when the server verifies no one with the credential it found.
 
 `--profile <name>` names the session to sign with and its server, ahead of the environment and of saved tokens. With a
 server flag that names another server no request is sent: an SDK command that needs one exits 1 (`loom rename-plan` and

@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import errno
 import json
 import math
@@ -1069,19 +1070,52 @@ def config_value(name: str) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
+# Set while a `loom` command runs (`command_order`): its server and credential are looked
+# up in the order of the server package's client commands.
+_COMMAND_ORDER: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "loom_command_order", default=False
+)
+
+
+@contextlib.contextmanager
+def command_order() -> Iterator[None]:
+    """Look up the server and credential of every call made inside in a command's order,
+    the server package's client commands': `call_server` takes the client config file's
+    `url` after a stored session, and `transport.resolve_credential` the file
+    `LOOM_API_KEY_FILE` names ahead of a stored session, the config file's `token` after
+    it, and `~/.loom/token` only while `LOOM_API_KEY_FILE` is unset. Outside it, the
+    library's order reads neither."""
+    reset = _COMMAND_ORDER.set(True)
+    try:
+        yield
+    finally:
+        _COMMAND_ORDER.reset(reset)
+
+
+def in_command_order() -> bool:
+    """Whether the caller runs inside `command_order`."""
+    return _COMMAND_ORDER.get()
+
+
+# What a command's `--server` defaults to (`call_server`).
+SERVER_HELP = (
+    "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else "
+    "`url` in ~/.loom/config.json)"
+)
+
+
 def call_server() -> str:
-    """The server a command calls when none is named: LOOM_BASE_URL, else the one
-    `loom login` signed in to, else the client config file's `url`, else localhost, the
-    order of the server package's client commands and of the plugin hooks. A session
-    stored under an address no request goes to is refused as one
-    (`check_stored_address`): the call is told the sign-in to run, not how to write a
-    `base_url` it never gave."""
+    """The server a call goes to when none is named: LOOM_BASE_URL, else the one
+    `loom login` signed in to, else, inside `command_order`, the client config file's
+    `url`, else localhost. A session stored under an address no request goes to is
+    refused as one (`check_stored_address`): the call is told the sign-in to run, not how
+    to write a `base_url` it never gave."""
     if given := os.environ.get("LOOM_BASE_URL"):
         return given
     profile = default_profile()
     held = signed_in_server(profile)
     if not held:
-        return config_value("url").rstrip("/") or DEFAULT_SERVER
+        return (in_command_order() and config_value("url").rstrip("/")) or DEFAULT_SERVER
     check_stored_address(profile, held)
     return held
 
@@ -1112,8 +1146,8 @@ def whoami(profile: str | None = None, server: str | None = None) -> dict[str, A
     (`loom.transport.resolve_credential`): with `profile` named, that session at the
     server it signed in to; otherwise at `server`, else `call_server()`, LOOM_API_KEY,
     else a bot's LOOM_CLIENT_ID, else the session stored for that server, else
-    `~/.loom/token` (inside `transport.command_order`, `loom whoami`'s, a command's
-    order). A key is not sent to an address the transport refuses. The answer names the
+    `~/.loom/token` (inside `command_order`, `loom whoami`'s, a command's order). A key
+    is not sent to an address the transport refuses. The answer names the
     credential (`profile` for a session, else `credential`) and the address asked,
     without any `user:password@`, query or fragment. A refused session names the
     sign-in to run; a refused key, bot or token file names that credential, whether the
