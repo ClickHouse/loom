@@ -1354,15 +1354,34 @@ export interface MyNamespaceEntry {
   in_sessions?: boolean | null;
 }
 
+/** A namespace whose registration the caller may complete as the owner a first write
+ *  named, whether or not it holds a role there (list_mine's `completes_registration`). */
+export interface CompletableEntry {
+  namespace: string;
+  kind: string;
+  visibility: Visibility;
+  title: string;
+  description: string;
+}
+
+/** list_mine's rows, with its `completes_registration` beside them on the array: one read
+ *  answers both, and a caller that reads only the rows sees an array. Absent from a server
+ *  a release behind. */
+export type MineRows = MyNamespaceEntry[] & { completes_registration?: CompletableEntry[] };
+
 /** POST /v1/namespace.mark_seen: the caller's visit to `namespace`, which takes it up:
  *  list_mine stops calling it new and answers it as in the caller's sessions. */
 export async function markNamespaceSeen(org: string, namespace: string): Promise<void> {
   return post("/v1/namespace.mark_seen", { org, namespace });
 }
 
-export async function listMine(org: string, opts: RequestOpts = {}): Promise<MyNamespaceEntry[]> {
-  const r = await post<{ rows: MyNamespaceEntry[] }>("/v1/namespace.list_mine", { org }, opts.signal);
-  return r.rows;
+export async function listMine(org: string, opts: RequestOpts = {}): Promise<MineRows> {
+  const r = await post<{ rows: MyNamespaceEntry[]; completes_registration?: CompletableEntry[] }>(
+    "/v1/namespace.list_mine",
+    { org },
+    opts.signal,
+  );
+  return Object.assign(r.rows, { completes_registration: r.completes_registration });
 }
 
 export interface MemoryProvenanceLink {

@@ -389,6 +389,7 @@ def test_boot_registers_every_check(monkeypatch) -> None:
     assert set(readiness.names()) == {
         "clickhouse",
         "migrations",
+        "clickhouse_floor",
         "revocation",
         "keyring",
         "grant_watermark",

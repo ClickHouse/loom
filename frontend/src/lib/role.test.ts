@@ -227,34 +227,23 @@ describe("holdsAdminGrant (grants.* from the namespace's own grant list)", () =>
 });
 
 describe("canUpdateNamespace (namespace.register's update path)", () => {
-  const autoRow = { owner_email: "v@example.com", tags: ["auto-registered"] };
+  const ownerRow = { classification: "standard" as const, completes_registration: true };
 
-  it("admits the owner of an auto-registered row, who holds no grant", () => {
-    expect(canUpdateNamespace(writerJwt, [], { org: "dev", namespace: "team-a" }, autoRow)).toBe(true);
+  it("admits the owner the server says completes the row, who holds no grant", () => {
+    expect(canUpdateNamespace(writerJwt, [], { org: "dev", namespace: "team-a" }, ownerRow)).toBe(true);
     expect(isNamespaceAdmin(writerJwt, [], "team-a")).toBe(false);
   });
 
-  it("needs both the tag and the owner match", () => {
-    expect(canUpdateNamespace(writerJwt, [], { org: "dev", namespace: "team-a" }, { ...autoRow, tags: [] })).toBe(
-      false,
-    );
+  it("refuses a caller the server does not say completes the row", () => {
     expect(
       canUpdateNamespace(
         writerJwt,
         [],
         { org: "dev", namespace: "team-a" },
-        { ...autoRow, owner_email: "other@example.com" },
+        { ...ownerRow, completes_registration: false },
       ),
     ).toBe(false);
     expect(canUpdateNamespace(writerJwt, [], { org: "dev", namespace: "team-a" }, null)).toBe(false);
-    expect(
-      canUpdateNamespace(
-        { ...writerJwt, subject: undefined },
-        [],
-        { org: "dev", namespace: "team-a" },
-        { ...autoRow, owner_email: "" },
-      ),
-    ).toBe(false);
   });
 
   it("is true for a namespace admin whatever the row says", () => {
@@ -266,16 +255,14 @@ describe("canUpdateNamespace (namespace.register's update path)", () => {
 });
 
 describe("canUpdateNamespace on a restricted row (the two-factor gate)", () => {
-  const restricted = { owner_email: "v@example.com", tags: ["auto-registered"], classification: "restricted" as const };
+  const restricted = { classification: "restricted" as const, completes_registration: true };
   const namedAdmin: WhoAmI = { ...adminJwt, namespaces: ["team-a"] };
 
   it("admits a token that names the namespace, carries ADMIN and holds a direct admin grant", () => {
     expect(
       canUpdateNamespace(namedAdmin, [row("team-a", "admin")], { org: "dev", namespace: "team-a" }, restricted),
     ).toBe(true);
-    expect(
-      canUpdateNamespace(authOff, null, { org: "dev", namespace: "local" }, { ...restricted, owner_email: "" }),
-    ).toBe(true);
+    expect(canUpdateNamespace(authOff, null, { org: "dev", namespace: "local" }, restricted)).toBe(true);
   });
 
   it("refuses the flat admin claim on a wildcard token, whatever the grants", () => {

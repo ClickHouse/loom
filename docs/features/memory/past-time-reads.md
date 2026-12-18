@@ -110,7 +110,9 @@ erasure that reaches the key removes its corrections with it.
 ## Coverage
 
 `coverage` says what the answer rests on. `memory.bulk_get` returns one block for the whole
-call and a `verdict` for each key; `missing` lists the keys with `found: false`.
+call and a `verdict` for each key; `missing` lists the keys with `found: false`. The block is
+the shared coverage model of the [read envelope](../../reference/read-envelope.md#coverage)
+with its past-time fields set.
 
 | Field            | Meaning                                                                                |
 | ---------------- | -------------------------------------------------------------------------------------- |

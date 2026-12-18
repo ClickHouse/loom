@@ -30,7 +30,7 @@ from pydantic import (
 from server.code.domain.index.remote import READ_REFERENCE, OptionalRepoReference, RepoReference
 from server.code.domain.run_links import COMMITS_PER_CALL, PR_NUMBER_MAX, SUBJECT_CHARS
 from server.core.naming import SENTINEL, named, names_session
-from server.core.past_time import Coverage
+from server.core.read_envelope import Coverage
 from server.knowledge.api.models_knowledge import NamedNamespaces
 from server.memory.api.models_common import IdentityName, version_number
 from server.memory.api.models_decision import DecisionRow

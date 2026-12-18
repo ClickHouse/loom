@@ -5,6 +5,7 @@
  */
 
 import { PROVIDER_LABELS } from "./connections";
+import { NotAppliedError, notApplied } from "./notApplied";
 import { listTimeTitle, momentAhead, relativeTime, utcDate } from "./format";
 import { parseChTime } from "./chTime";
 import { wieldedRoles } from "./role";
@@ -1066,8 +1067,24 @@ export const STORE_WORDS = {
   required: "Loom needs a finished Zoom check first.",
   stale: "The Zoom check is older than 7 days.",
   notApplied: "This server can't apply follow-the-store yet. Turn it on in Privacy and retention… after the upgrade.",
-  unsupported: "Not changed: the server that answered does not check Zoom yet. Try again after the upgrade.",
 } as const;
+
+/** The words of the follow-the-store fields, for a write an older server did not apply. */
+export const STORE_FIELD_LABELS: Readonly<Record<string, string>> = {
+  follow_store: STORE_WORDS.label,
+  start_store_check: "the Zoom check",
+};
+
+/** The Zoom check a `start_store_check` write started. An older server answers without
+ *  one, naming the field as ignored or not: a NotAppliedError, never a check. */
+export function startedStoreCheck(out: {
+  store_check?: StoreCheck | null;
+  ignored_args?: string[] | null;
+}): StoreCheck {
+  const sent = ["start_store_check"];
+  if (out.store_check && !notApplied(out, sent).length) return out.store_check;
+  throw new NotAppliedError("knowledge.source.set_retention", sent, { labels: STORE_FIELD_LABELS });
+}
 
 /** The read-only line of a kind whose documents deleted at the store always go; "" for a
  *  recording source, which has a switch, and for a kind that names none. */
@@ -1310,11 +1327,6 @@ export function retireRetentionLines(days: number, changes: readonly PendingChan
   return lines;
 }
 
-/** The answer of a server a release behind, which added a source without the retention it
- *  was sent: no value is shown as saved. */
-export const RETENTION_NOT_APPLIED =
-  "This server can't apply retention yet. Open Privacy and retention… after the upgrade.";
-
 /** Privacy and retention…'s words, by step. */
 export const PRIVACY_WORDS = {
   title: "Privacy and retention",
@@ -1351,8 +1363,6 @@ export const OPTOUT_WORDS = {
   cleared:
     "Loom stops removing threads for the reaction. Removals waiting on a legal hold are cancelled when the hold ends; removed threads come back at their channel's next read.",
   scope: "This token lacks reactions:read. Add the scope to the app, reinstall it, then rotate the credential.",
-  notApplied:
-    "The server that answered did not apply optout_reaction: a Loom process runs an older build; retry once the rollout is done.",
 } as const;
 
 /** A reaction as the server stores it (`slack.optout_name`): colons and spaces stripped,
@@ -2392,20 +2402,60 @@ export function slackErrorShown(
   return !channels.some((c) => c.status === "not_in_channel" && sync.error === `not_in_channel: #${c.name || c.id}`);
 }
 
-/** Read again answered by an older build, which does not read `read_again` and refuses an
- *  update that changes nothing else. */
-export const READ_AGAIN_NOT_APPLIED =
-  "The server that answered did not apply read_again: a Loom process runs an older build; retry once the rollout is done.";
+/** The words a source form shows for each field it sends that an older server may not
+ *  apply. */
+export const SOURCE_FIELD_LABELS: Readonly<Record<string, string>> = {
+  repo: "the repository",
+  members_notified: "the statement that members were told",
+  recording_links: "recording links",
+  retention: "retention",
+  optout_reaction: "the opt-out reaction",
+  read_again: "reading the channel again",
+  add_links: "the links to add",
+  remove_items: "the items to remove",
+  mine_decisions: MINE_DECISIONS_LABEL,
+  backfill_days: "the days of earlier threads to read",
+  include: "the file kinds to pull",
+};
 
-/** The answer a server that did not apply the members' statement gave: an older build
- *  names it in `ignored_args`. */
-export const MEMBERS_NOTIFIED_NOT_APPLIED =
-  "The server that answered did not apply members_notified: a Loom process runs an older build; retry once the rollout is done.";
+/** An add's words: it sends the mining switch only to turn mining off. */
+export const SOURCE_ADD_LABELS: Readonly<Record<string, string>> = {
+  ...SOURCE_FIELD_LABELS,
+  mine_decisions: "decision mining off",
+};
 
-/** The answer of a server that added a recording source without the links switch the form
- *  sent on: a build a release behind names `recording_links` in `ignored_args`. */
-export const RECORDING_LINKS_NOT_APPLIED =
-  "Added without recording links: the server that answered does not support them yet. Turn them on once every replica runs this build.";
+/** The next step after an add stored without the field: the source exists, so adding it
+ *  again answers 409. A field no dashboard control sets on every source that exists (the
+ *  repository, the members' statement, the mining switch, the days of earlier threads, the
+ *  file kinds) has none: its line ends at what the source lacks. */
+export const SOURCE_FIELD_THEN: Readonly<Partial<Record<string, string>>> = {
+  recording_links: "Turn recording links on once every replica runs this build.",
+  retention: "Open Privacy and retention… after the upgrade.",
+};
+
+/** The keys every add carries, which any server reads: where the source goes, its name and
+ *  kind, how it reads (a credential or the person's connection), what it reads, and
+ *  whether the add is a check. */
+const SOURCE_ADD_FRAME: ReadonlySet<string> = new Set([
+  "org",
+  "namespace",
+  "name",
+  "kind",
+  "credential",
+  "credential_mode",
+  "items",
+  "links",
+  "config",
+  "dry_run",
+]);
+
+/** The fields of an add that an older server may store the source without: every field of
+ *  the body `sourceAddBody` builds beside its frame. Recording links sent off are not
+ *  counted: off is the server's default, so the source stands as asked without them. */
+export function sourceAddSent(f: SourceForm): string[] {
+  const body: Record<string, unknown> = sourceAddBody("", "", f, false);
+  return Object.keys(body).filter((k) => !SOURCE_ADD_FRAME.has(k) && !(k === "recording_links" && body[k] === false));
+}
 
 /** The add form's Recording links switch: its label and its help. */
 export const RECORDING_LINKS_LABEL = "Recording links";

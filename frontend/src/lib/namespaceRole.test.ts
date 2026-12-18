@@ -1,13 +1,7 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MyNamespaceEntry, WhoAmI } from "../api";
-import {
-  canWrite,
-  needsRole,
-  roleOnNamespace,
-  resetNamespaceRoleCache,
-  useNamespaceRoleRead,
-} from "./namespaceRole";
+import { canWrite, needsRole, roleOnNamespace, resetNamespaceRoleCache, useNamespaceRoleRead } from "./namespaceRole";
 import { useStore } from "./state";
 import { useWriterReason } from "./callReason";
 import { canEditGuide } from "./namespaceUpdate";
@@ -200,8 +194,7 @@ describe("useNamespaceRoleRead", () => {
   });
 
   it("gives a scoped token the one line whichever of its own role and the grant limits it", () => {
-    const line =
-      `Needs writer on team. This token acts as viewer there: ${LIMITS}`;
+    const line = `Needs writer on team. This token acts as viewer there: ${LIMITS}`;
     const scoped = (role: string) => ({ ...user([]), ns_roles: { team: role } });
     // Its own role (viewer) below the person's admin grant.
     useStore.setState({

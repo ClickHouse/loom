@@ -23,6 +23,7 @@ import pytest
 
 from tests.integration import _lineage as lineage
 from tests.integration._resources import unique_org
+from tests.integration._sources import put_source
 
 ORG = unique_org("store-check")
 NAME = "board-calls"
@@ -46,22 +47,20 @@ def _live(url: str, token: str, ns: str, uri: str) -> bool:
 def _seed(ch_client: Any, ns: str, source_id: str) -> None:
     """A shared recording source, as an add stores it (an add needs a reachable store)."""
     config = {"provider": "zoom", "ids": [MEETING]}
-    row = [ORG, ns, NAME, source_id, "recording", json.dumps(config), "not-sealed", "ana"]
-    ch_client.insert(
-        "loom.knowledge_sources",
-        [[*row, True, "shared"]],
-        column_names=[
-            "org",
-            "namespace",
-            "name",
-            "source_id",
-            "kind",
-            "config_json",
-            "credential_enc",
-            "created_by",
-            "active",
-            "credential_mode",
-        ],
+    put_source(
+        ch_client,
+        {
+            "org": ORG,
+            "namespace": ns,
+            "name": NAME,
+            "source_id": source_id,
+            "kind": "recording",
+            "config_json": json.dumps(config),
+            "credential_enc": "not-sealed",
+            "created_by": "ana",
+            "active": True,
+            "credential_mode": "shared",
+        },
     )
 
 

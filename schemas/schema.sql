@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 270 tables + 6 views + 26 materialized views.
+-- Counts: 271 tables + 6 views + 26 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (270)
+-- Tables (271)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -6667,6 +6667,21 @@ CREATE TABLE IF NOT EXISTS loom.tasks
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, inbox, task_id)
 SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
+
+-- loom.upstream_budgets_km
+CREATE TABLE IF NOT EXISTS loom.upstream_budgets_km
+(
+    `budget_key` String,
+    `org` String,
+    `credential_id` String,
+    `upstream` String,
+    `method_class` String,
+    `fencing_token` UInt64,
+    `state` String,
+    `updated_at` DateTime64(3)
+)
+ENGINE = KeeperMap('/loom/upstream_budgets')
+PRIMARY KEY budget_key;
 
 -- loom.usage_acted_credits
 CREATE TABLE IF NOT EXISTS loom.usage_acted_credits

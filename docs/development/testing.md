@@ -255,7 +255,8 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   back from it.
 - **The oldest release.** The parts run on the release `latest` names. The
   `integration-oldest` job starts the newest patch release of the oldest minor Loom runs
-  on ([ClickHouse requirements](../operations/deployment.md#clickhouse-requirements)),
+  on, which is at or above that minor's floor patch
+  ([ClickHouse requirements](../operations/deployment.md#clickhouse-requirements)),
   migrates it from empty, boots the server with a numbered part's settings and runs
   `pytest tests/integration -m oldest_clickhouse`. It starts no reference extractor,
   end-user issuer or S3 store, so a marked file needs none of them.

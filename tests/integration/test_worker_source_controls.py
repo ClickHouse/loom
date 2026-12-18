@@ -23,7 +23,7 @@ from uuid import UUID
 import httpx
 import pytest
 
-from tests.integration._resources import unique_org
+from tests.integration._resources import in_postgres, seed_namespaces, unique_org
 from tests.integration._source_states import stored_detail
 from tests.integration._sources import NAME as NATIVE
 from tests.integration._sources import seed_source
@@ -80,24 +80,28 @@ def _registration(org: str, name: str = "handbook", **fields: Any) -> Any:
 
 def _store(row: Any) -> None:
     """Write `row` through the one writer of an active worker registration."""
+    from server.knowledge.store import sources
 
-    async def write() -> None:
-        from server.core.ch import get_client
-        from server.knowledge.store import sources
-
-        ch = get_client()
-        await ch.connect()
-        try:
-            await sources.insert_worker_registration(row)
-        finally:
-            await ch.disconnect()
-
-    asyncio.run(write())
+    asyncio.run(_connected(lambda: sources.insert_worker_registration(row)))
 
 
 def _version(ch_client: Any, org: str, namespace: str, name: str) -> int:
     """The version of the source's registry row, which every write of it raises. A count
     of the stored rows would not do: a merge folds older versions away."""
+    from server.core import pg
+
+    if pg.enabled():
+        return int(
+            in_postgres(
+                lambda conn: conn.fetchval(
+                    "SELECT version FROM loom.knowledge_sources"
+                    " WHERE org = $1 AND namespace = $2 AND name = $3",
+                    org,
+                    namespace,
+                    name,
+                )
+            )
+        )
     rows = ch_client.query(
         "SELECT version FROM loom.knowledge_sources FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} AND name = {name:String}",
@@ -121,10 +125,9 @@ def _assigned(
 
 def _assigned_in(base: str, mint_test_token: Any, ch_client: Any, org: str) -> tuple[str, str, str]:
     """`_assigned`, in the org given."""
-    ch_client.insert(
-        "loom.namespaces",
-        [[org, HOME, WORKER, ["machine:fleet"]]],
-        column_names=["org", "namespace", "owner_email", "tags"],
+    seed_namespaces(
+        ch_client,
+        [{"org": org, "namespace": HOME, "owner_email": WORKER, "tags": ["machine:fleet"]}],
     )
     ch_client.insert(
         "loom.namespace_grants",

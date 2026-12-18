@@ -38,7 +38,8 @@ from server.core.ch import own_write_reads
 from server.core.diagnostics import public_diagnostics
 from server.core.hashing import as_valid_unicode, hash_text
 from server.core.naming import is_reserved_name, named
-from server.core.past_time import Coverage, record_bound_ns
+from server.core.past_time import record_bound_ns
+from server.core.read_envelope import Coverage
 from server.memory.app import read_batch, recall_credit
 from server.memory.app.served_reads import reader, stack_keys
 from server.memory.domain.read_receipts import (
@@ -286,10 +287,11 @@ def as_of_ns(out: Any) -> int:
     """The record time an answer was read at, in epoch nanoseconds: that of its coverage
     block, which only a read that carried a time field has; 0 otherwise. The block is
     the answer's field typed as `Coverage`: `coverage`, or `history_coverage` on an
-    answer whose `coverage` is another report (a document's extraction)."""
+    answer whose `coverage` is another report (a document's extraction). A block that
+    names no record instant covers a read of the present."""
     for name in ("history_coverage", "coverage"):
         block = getattr(out, name, None)
-        if isinstance(block, Coverage):
+        if isinstance(block, Coverage) and block.known_as_of is not None:
             return record_bound_ns(block.known_as_of)
     return 0
 

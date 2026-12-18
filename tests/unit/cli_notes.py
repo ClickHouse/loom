@@ -1,6 +1,6 @@
 """The two keys any answer served over HTTP can carry, as the tests of the SDK's commands
 add them to a scripted answer, and the lines a text command prints for them on standard
-error."""
+error; and the answer of an older server to a command that sent a field it does not know."""
 
 from __future__ import annotations
 
@@ -14,6 +14,9 @@ import pytest
 NOTED: dict[str, Any] = {"ignored_args": ["zz_field"], "degraded": ["zz_part"]}
 NOTES = "not applied by the server: zz_field\ndegraded: zz_part\n"
 IGNORED_NOTE, DEGRADED_NOTE = NOTES.splitlines()
+# The answer of a server a release behind to a command that sent `retention`: it names the
+# one field it did not apply.
+UNAPPLIED: dict[str, Any] = {"ignored_args": ["retention"]}
 
 
 def in_calls(note: str, calls: int) -> str:

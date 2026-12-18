@@ -34,6 +34,7 @@ from server.knowledge.app import search, vector_index_read
 from server.knowledge.app.search import HybridSearchQuery, hybrid_search
 from server.knowledge.domain import vector_index as docs
 from server.knowledge.domain.date_range import DateRange
+from server.knowledge.domain.docset import DocSetFilter
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.observability import degradations, provider_health
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
@@ -377,7 +378,7 @@ _FILTERS: dict[str, Any] = {
     "block_types": ["paragraph"],
     "shared_only": True,
     "every_token": ["policy"],
-    "contains": "policy excerpt",
+    "docset": DocSetFilter(contains="policy excerpt"),
     "record_ns": record_bound_ns(datetime(2020, 1, 1, tzinfo=UTC)),
 }
 

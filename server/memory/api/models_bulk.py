@@ -16,7 +16,7 @@ from pydantic import (
 )
 
 from server.core.naming import SENTINEL
-from server.core.past_time import Coverage
+from server.core.read_envelope import Coverage
 from server.memory.api.models_common import (
     AS_OF_HELP,
     KNOWN_AS_OF_HELP,

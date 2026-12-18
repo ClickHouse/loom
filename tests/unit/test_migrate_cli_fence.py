@@ -178,11 +178,11 @@ def test_a_failed_postgres_file_says_so(postgres_step, monkeypatch, capsys) -> N
 def test_the_copies_share_one_client_and_one_deployment_check(
     postgres_step, monkeypatch, capsys, one_time_steps
 ) -> None:
-    """The document source sync states, then, with `one_time_steps`, the whole copy of the
-    conversation threads and the first Postgres boot's one-time steps, all on the client
-    the deployment check read."""
+    """The document source sync states, then, with `one_time_steps`, the whole copies of
+    the conversation threads and the saved messages and the first Postgres boot's one-time
+    steps, all on the client the deployment check read."""
     from server import boot
-    from server.knowledge.app import source_states_boot, threads_boot
+    from server.knowledge.app import saved_boot, source_states_boot, threads_boot
 
     client, order = postgres_step
 
@@ -198,6 +198,13 @@ def test_the_copies_share_one_client_and_one_deployment_check(
         say(threads_boot.Copied(pages=200, rows=1_000_000))
         return threads_boot.Copied(pages=201, rows=1_000_003, skipped=1)
 
+    async def saved(ch, *, say) -> saved_boot.Copied:
+        assert ch is client
+        order.append("saved")
+        say(saved_boot.Copied(pages=199, heads=995_000))
+        say(saved_boot.Copied(pages=200, heads=1_000_000))
+        return saved_boot.Copied(pages=201, heads=1_000_002, headless=1, left_out=2)
+
     async def steps(ch) -> list[str]:
         assert ch is client
         order.append("steps")
@@ -205,14 +212,21 @@ def test_the_copies_share_one_client_and_one_deployment_check(
 
     monkeypatch.setattr(source_states_boot, "copy_at_boot", states)
     monkeypatch.setattr(threads_boot, "walk", threads)
+    monkeypatch.setattr(saved_boot, "walk", saved)
     monkeypatch.setattr(boot, "carry_moved_queues", steps)
     assert _ch.run_postgres_copies(one_time_steps=one_time_steps) == 0
-    assert order == ["checked", "states", *(["threads", "steps"] if one_time_steps else [])]
+    copies = ["threads", "saved", "steps"] if one_time_steps else []
+    assert order == ["checked", "states", *copies]
     out = capsys.readouterr().out
     assert "2 document source sync state(s) copied" in out
     assert "995000 conversation thread" not in out
     assert ("1000000 conversation thread row(s) copied so far" in out) is one_time_steps
     assert ("1000003 conversation thread row(s) copied, 1 left" in out) is one_time_steps
+    assert "995000 saved" not in out
+    assert ("1000000 saved conversation message(s) copied so far" in out) is one_time_steps
+    copied = "1000002 saved conversation message(s) copied, 1 kept in ClickHouse alone"
+    assert (copied in out) is one_time_steps
+    assert ("2 left out for an erasure not completed" in out) is one_time_steps
     assert ("one-time steps run: table_copied:auth_attempts" in out) is one_time_steps
     client.connect.assert_awaited_once()
     client.disconnect.assert_awaited_once()
@@ -225,11 +239,12 @@ def test_a_failed_one_time_step_says_which_step_after_the_states_line(
     whose error text rarely does."""
     from server.core import mode_steps, pg
     from server.erasure.store import pg_ledger
-    from server.knowledge.app import source_states_boot, threads_boot
+    from server.knowledge.app import saved_boot, source_states_boot, threads_boot
 
     step = "table_copied:auth_attempts"
     monkeypatch.setattr(source_states_boot, "copy_at_boot", AsyncMock(return_value=2))
     monkeypatch.setattr(threads_boot, "walk", AsyncMock(return_value=threads_boot.Copied()))
+    monkeypatch.setattr(saved_boot, "walk", AsyncMock(return_value=saved_boot.Copied()))
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(mode_steps, "open_steps", AsyncMock(return_value=[step]))
     monkeypatch.setattr(pg_ledger, "uncompleted_scopes", AsyncMock(return_value=[]))
@@ -242,6 +257,10 @@ def test_a_failed_one_time_step_says_which_step_after_the_states_line(
     monkeypatch.setattr(mode_steps, "open_steps", AsyncMock(side_effect=OSError("down")))
     assert _ch.run_postgres_copies(one_time_steps=True) == 1
     assert "the first Postgres boot's one-time steps failed: down" in capsys.readouterr().err
+
+    monkeypatch.setattr(saved_boot, "walk", AsyncMock(side_effect=OSError("held")))
+    assert _ch.run_postgres_copies(one_time_steps=True) == 1
+    assert "the copy of the saved conversation messages failed: held" in capsys.readouterr().err
 
     monkeypatch.setattr(threads_boot, "walk", AsyncMock(side_effect=OSError("cut")))
     assert _ch.run_postgres_copies(one_time_steps=True) == 1

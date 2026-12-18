@@ -16,9 +16,7 @@ from typing import Any, Protocol
 
 from server.core import pg
 from server.core.ch import statement_timeout
-from server.core.ch_errors import error_code
 from server.core.repo_base import _CHClient, _default_client
-from server.core.schema import preflight
 from server.core.vectors.index import pg_state
 from server.core.vectors.index.domain import (
     COUNT_NAMES,
@@ -442,20 +440,6 @@ async def live_chunks(org: str, namespace: str, *, model: str, ch: _CHClient | N
         LIVE_CHUNKS, {"org": org, "ns": namespace, "model": model}
     )
     return int((row or {}).get("n") or 0)
-
-
-async def oldest_clickhouse_version(*, ch: _CHClient | None = None) -> str:
-    """The oldest version among ClickHouse's replicas: every replica of the configured
-    cluster must answer, and a server without that cluster is one node."""
-    client = ch or _default_client()
-    try:
-        rows = await client.query_all(preflight.replica_versions_sql())
-    except Exception as e:
-        if error_code(e) != preflight.CLUSTER_DOESNT_EXIST:
-            raise
-        rows = await client.query_all("SELECT version()")
-    versions = [str(value) for row in rows for value in row.values()]
-    return min(versions, key=preflight.version_key)
 
 
 async def sample(

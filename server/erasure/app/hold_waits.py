@@ -1,8 +1,8 @@
 """The documents an erasure skipped because a legal hold covered them: recorded by the
 saga's `erasure_hold_waits.record` step, shown to the admins of their namespaces on
-`erasure.request`, `erasure.status` and `erasure.list`, and finished by the release leg once no active hold
-covers them (`run_released`), which runs the erasure's document steps for exactly those
-documents. docs/architecture/legal-holds.md, "Erasures and legal holds".
+`erasure.request`, `erasure.status` and `erasure.list`, and finished by the release leg
+once no active hold covers them (`run_released`), which runs the erasure's document steps
+for exactly those documents. docs/architecture/legal-holds.md, "Erasures and legal holds".
 """
 
 from __future__ import annotations
