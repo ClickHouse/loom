@@ -27,6 +27,7 @@ from server.memory.api.models_apply import ApplyTarget
 from server.observability.audit import is_credential, is_vocabulary
 from server.operations.arguments import IDENTITY_KEYS
 from server.operations.registry import OPERATIONS_BY_NAME
+from server.tracker.api.models import TrackerSourceRotateInput, TrackerSourceRotateOutput
 from server.transport import arg_check, arg_feedback, mcp_op
 from server.transport._common import validation_errors
 from server.transport.arg_feedback import (
@@ -380,8 +381,12 @@ def test_the_example_over_the_endpoint_shows_a_placeholder_for_a_credential(
     """Fails when `POST /mcp` answers a refused call, sent by the op's listed tool or
     through `loom_op`, with an example that shows the value of a credential argument, in
     the text or in `structuredContent`, or without the line that says a value is hidden."""
-    op = dataclasses.replace(OPERATIONS_BY_NAME["tracker.source.rotate"], handler=_never_run)
+    # MCP serves no op that takes a credential: a probe with the rotate's input stands in.
+    op = probe(
+        "probe.tracker_rotate", TrackerSourceRotateInput, TrackerSourceRotateOutput, _never_run
+    )
     transports = wire(monkeypatch, [op])
+    monkeypatch.setitem(OPERATIONS_BY_NAME, op.name, op)  # `loom_op` routes by the registry
 
     async def _defaults(auth: Any, client_name: str | None = None) -> dict[str, str]:
         return dict(IDENT)

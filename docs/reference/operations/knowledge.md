@@ -944,7 +944,7 @@ Calculate over the live snapshots of ingested datasets with a typed plan: filter
 
 Register a read-only ClickHouse source: for definition drafts from its query log, or with `query_log` false for schema checks only.
 
-`POST /v1/knowledge.query_history.add` · MCP `loom_knowledge_query_history_add` · role `admin` · write · audited · not listed under the MCP `all` toolset
+`POST /v1/knowledge.query_history.add` · not served over MCP · role `admin` · write · audited
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -1338,7 +1338,7 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 
 Register a document source on a namespace, read with a shared credential, the caller's connected account, or a delegated Workspace crawl.
 
-`POST /v1/knowledge.source.add` · MCP `loom_knowledge_source_add` · role `writer` · write · audited · not listed under the MCP `all` toolset
+`POST /v1/knowledge.source.add` · not served over MCP · role `writer` · write · audited
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -1582,7 +1582,7 @@ Enable provider sync hints for an existing source, or disable its setup.
 
 Activate the exact pending setup.
 
-`POST /v1/knowledge.source.push_confirm` · MCP `loom_knowledge_source_push_confirm` · role `admin` · write · audited · not listed under the MCP `all` toolset
+`POST /v1/knowledge.source.push_confirm` · not served over MCP · role `admin` · write · audited
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -1659,7 +1659,7 @@ Retire a registered document source: its registry row goes inactive and its cred
 
 Replace a registered document source's credential.
 
-`POST /v1/knowledge.source.rotate` · MCP `loom_knowledge_source_rotate` · role `admin` · write · audited · not listed under the MCP `all` toolset
+`POST /v1/knowledge.source.rotate` · not served over MCP · role `admin` · write · audited
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

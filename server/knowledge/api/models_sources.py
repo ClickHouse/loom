@@ -39,6 +39,7 @@ from server.knowledge.domain.sources import (
     MAX_SLACK_CHANNELS,
     MAX_WALK_FOLDERS,
 )
+from server.operations.base import CREDENTIAL
 
 # A pasted link is short; anything longer is no link to a folder or a page.
 MAX_LINK_CHARS = 2048  # not a setting: the wire's bound on one link
@@ -1199,6 +1200,7 @@ class KnowledgeSourceAddInput(BaseModel):
         "scopes; slack: the bot token (xoxb-…) of an internal app with channels:history and "
         "channels:read, optionally users:read, users:read.email and reactions:read, and no "
         'other scope, bare or as {"bot_token": "xoxb-…"}); stored encrypted, never returned.',
+        json_schema_extra=CREDENTIAL,
     )
     mine_decisions: bool = Field(
         True,
@@ -1781,6 +1783,7 @@ class KnowledgeSourceRotateInput(BaseModel):
         ...,
         description="The replacement credential, of the same form as add's; stored "
         "encrypted, never returned.",
+        json_schema_extra=CREDENTIAL,
     )
 
 

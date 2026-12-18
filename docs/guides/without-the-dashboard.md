@@ -289,10 +289,10 @@ admin; `loom settings` and `loom instance` run on a server host.
 Give a shared credential only what the collection's least-privileged reader may read:
 everyone who can see the collection reads the copies it imports.
 
-An agent on MCP can check a Slack source but cannot say that a channel's members were
-told or set its opt-out reaction: MCP refuses `members_notified: true` and
-`optout_reaction` with `OP_NOT_ON_MCP`, so a person confirms over the CLI, HTTP, an SDK or
-the dashboard. The opt-out reaction is the clickhouse-loom CLI's
+An agent on MCP cannot add a Slack source, say that a channel's members were told or set
+its opt-out reaction: MCP serves no `knowledge.source.add`, since its input carries a
+credential, and refuses `members_notified: true` and `optout_reaction` on `update` with
+`OP_NOT_ON_MCP`, so a person acts over the CLI, HTTP, an SDK or the dashboard. The opt-out reaction is the clickhouse-loom CLI's
 `loom sources optout-reaction` (`pip install clickhouse-loom`, signed in with
 `loom login`); adding channels and Read again stay the server CLI's
 `loom knowledge source update`.

@@ -2458,9 +2458,10 @@ channels, answers `BAD_CONFIG` with `reason` `members_not_notified` and the noti
 notice as `notice`. It names the namespace's title and the window, and says whether a
 language model reads the messages. The audit row records the statement and the notice's
 SHA-256, never its text. When the namespace's title cannot be read the notice is empty,
-and a confirmed call answers 503 `BACKEND_UNAVAILABLE` without writing. MCP refuses
-`members_notified: true` with `OP_NOT_ON_MCP`, so an agent can check a Slack source and
-never confirm for a person.
+and a confirmed call answers 503 `BACKEND_UNAVAILABLE` without writing. MCP serves no
+`knowledge.source.add`, since its input carries a credential, and refuses
+`members_notified: true` on `update` with `OP_NOT_ON_MCP`, so an agent never confirms for
+a person.
 
 `add` and `update` of a `slack` source answer 503 `OVERLOADED` (`retry_after_s` 30)
 until every live Loom process runs the build that knows the kind.
