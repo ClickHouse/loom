@@ -90,23 +90,40 @@ async def test_the_admin_readers_are_driven_for_an_operator_a_long_pair_list_and
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The drive of the admin store passes its readers each value their statements branch
-    on: an operator's read and any other caller's, each grouping of `fleet_cost`, and for
-    every reader that takes hidden pairs, none and a pair list that needs two parameters."""
+    on: an operator's read and any other caller's, each grouping of `fleet_cost`, for
+    every reader that takes hidden pairs, none and a pair list that needs two parameters,
+    and for every reader that takes an org list, in every scoped combination, one org or
+    an org list that needs two parameters, as the combination says, which renders other
+    statements than the one org does."""
     import functools
     import inspect
 
-    from server.core.ch_params import fits
+    from server.core.ch_params import chunks, fits
     from server.insights.store import admin as admin_repo
 
     (case,) = [c for c in corpus.all_cases() if c.name == "admin_repo.readers"]
     driven: dict[str, set[Any]] = {"operator": set(), "group_by": set()}
     # reader -> the pair lists it was given; a reader the drive leaves out keeps an empty set
     pair_lists: dict[str, set[str]] = {}
+    # reader -> the org list it was given in the combination being driven, and the shapes
+    # it rendered over it; a reader the drive leaves out has no entry
+    org_readers: set[str] = set()
+    org_reads: dict[str, tuple[str, list[str]]] = {}
+
+    def org_list(orgs: Any) -> str:
+        """An org list as the `orgs` axis names it; None is a read of every org."""
+        if orgs is None:
+            return "every org"
+        if len(orgs) == 1:
+            return "one"
+        return "two_parameters" if len(list(chunks(list(orgs)))) == 2 else "another list"
 
     def recording(reader_name: str, reader: Any) -> Any:
         signature = inspect.signature(reader)
         if "hidden" in signature.parameters:
             pair_lists[reader_name] = set()
+        if "orgs" in signature.parameters:
+            org_readers.add(reader_name)
 
         @functools.wraps(reader)
         async def called(*args: Any, **kwargs: Any) -> Any:
@@ -121,21 +138,44 @@ async def test_the_admin_readers_are_driven_for_an_operator_a_long_pair_list_and
                 pair_lists[reader_name].add(
                     "none" if not pairs else "one" if fits(pairs) else "two"
                 )
-            return await reader(*args, **kwargs)
+            if "orgs" not in given:
+                return await reader(*args, **kwargs)
+            calls = given["ch"].calls
+            first = len(calls)
+            try:
+                return await reader(*args, **kwargs)
+            finally:
+                rendered = [corpus.shape_of(sql) for _, sql, _ in calls[first:]]
+                org_reads[reader_name] = (org_list(given["orgs"]), rendered)
 
         return called
 
     for name, reader in inspect.getmembers(admin_repo, inspect.iscoroutinefunction):
         if not name.startswith("_"):
             monkeypatch.setattr(admin_repo, name, recording(name, reader))
+    # a scoped combination without its `orgs` value -> that value -> what each reader read
+    scoped: dict[str, dict[str, dict[str, tuple[str, list[str]]]]] = {}
     for combo in case.combos():
+        org_reads.clear()
         await case.drive(corpus.RecordingCH(case.rows), combo)
+        if combo["scoped"]:
+            rest = ", ".join(f"{axis}={combo[axis]}" for axis in sorted(combo) if axis != "orgs")
+            scoped.setdefault(rest, {})[combo["orgs"]] = dict(org_reads)
     assert driven == {
         "operator": {False, True},
         "group_by": {"namespace", "agent", "org"},
     }
     assert pair_lists, "no reader of the admin store takes hidden pairs"
     assert pair_lists == dict.fromkeys(pair_lists, {"none", "two"})
+    assert org_readers, "no reader of the admin store takes an org list"
+    assert scoped, "the drive has no scoped combination"
+    for rest, by_value in scoped.items():
+        for value, reads in by_value.items():
+            given = {reader: orgs for reader, (orgs, _) in reads.items()}
+            assert given == dict.fromkeys(org_readers, value), f"{rest}, orgs={value}"
+        one, two = by_value["one"], by_value["two_parameters"]
+        same = sorted(r for r in org_readers if one[r][1] == two[r][1])
+        assert not same, f"{rest}: the same statements over one org and over the list: {same}"
 
 
 def _require_migrated(ch_client) -> None:
