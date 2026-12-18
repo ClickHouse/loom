@@ -58836,12 +58836,13 @@
        "choices": [
         "viewer",
         "writer",
-        "admin"
+        "admin",
+        "org_admin"
        ],
        "nargs": "+",
        "type": null,
        "required": false,
-       "help": "Roles the token grants (default writer).",
+       "help": "Roles the token grants (default writer). org_admin is minted only for a subject that already is an org admin of --org (the dashboard's Users → Make org admin, or org.admin.add).",
        "metavar": null
       },
       {
