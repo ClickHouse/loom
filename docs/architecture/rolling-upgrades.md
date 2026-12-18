@@ -8942,7 +8942,7 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      gate does not check this rule.
 
 445. **The namespace registry's Postgres head** (`loom.namespaces`, Postgres migration
-     `092_namespaces.sql`): under the Postgres authority N writes every registry row to the
+     `095_namespaces.sql`): under the Postgres authority N writes every registry row to the
      head and owes its ClickHouse row to the mirror sender (rule 404), refuses any other
      ClickHouse write to `loom.namespaces`, and answers an explicit registry write 503
      `PUBLICATION_PENDING` with `committed: true` once the call's other steps ran and its

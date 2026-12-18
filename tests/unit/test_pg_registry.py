@@ -33,7 +33,7 @@ from server.core.errors import ValidationError
 from server.identity.app import namespace_classification
 
 ROOT = Path(__file__).resolve().parents[2]
-MIGRATION = ROOT / "schemas" / "pg_migrations" / "091_namespaces.sql"
+MIGRATION = ROOT / "schemas" / "pg_migrations" / "095_namespaces.sql"
 
 
 def _clickhouse_columns() -> list[tuple[str, str]]:
