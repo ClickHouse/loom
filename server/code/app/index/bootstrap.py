@@ -608,8 +608,12 @@ async def first_index_head(cfg: Any, repo: Any, tip: str) -> str:
 
     org, ns = cfg.org, cfg.namespace
     pinned = str(await repo.get_state(org, ns, HEAD_KEY) or "")
-    if pinned and await gitrepo.is_ancestor(cfg.git_dir, pinned, tip):
+    contained = await gitrepo.is_ancestor(cfg.git_dir, pinned, tip) if pinned else False
+    if contained:
         return pinned
+    if contained is None and await gitrepo.has_commit(cfg.git_dir, pinned):
+        # git could not answer for a commit the mirror holds: the next pass asks again
+        raise RuntimeError(f"cannot tell whether the branch still contains {pinned[:12]}")
     await owe_edge_pass(repo, org, ns)
     if pinned:
         await repo.set_state(org, ns, CURSOR_KEY, "")

@@ -321,18 +321,21 @@ def test_a_pass_the_ingest_worker_took_on_still_cannot_be_declined(
     assert plan["edges"] == 1 and store.state["backfill_edges_owed:index"] == ""
 
 
-@pytest.mark.parametrize("contained", [True, False])
+@pytest.mark.parametrize(("contained", "watermark"), [(True, ""), (False, ""), (True, "c" * 40)])
 def test_a_run_resumes_the_worker_s_first_index_at_its_pinned_commit(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, contained: bool
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, contained: bool, watermark: str
 ) -> None:
     """The worker's cursor counts the files of the commit it pinned: a run with no
     `--commit` indexes that commit while the branch contains it, so the commit walk
-    later indexes what landed since; after a force-push it takes the tip."""
+    later indexes what landed since. After a force-push the index starts over at the
+    tip, and a pin a finished index left beside its watermark is not read."""
     from server.code.app.index import gitrepo
 
     store, plan = _harness(monkeypatch, tmp_path, _PATHS)
     pinned, tip = "a" * 40, "f" * 40
     store.state |= {"backfill_cursor:index": str(len(_PATHS)), "backfill_head:index": pinned}
+    if watermark:
+        store.state["git_head"] = watermark
     seen: list[str] = []
     listed = code_backfill._backfill_paths
 
@@ -346,9 +349,11 @@ def test_a_run_resumes_the_worker_s_first_index_at_its_pinned_commit(
     monkeypatch.setattr(code_backfill, "_backfill_paths", _paths)
     monkeypatch.setattr(gitrepo, "is_ancestor", _contains)
     assert _backfill() == 0
-    at = pinned if contained else tip
+    at = pinned if contained and not watermark else tip
     assert seen == [at] and store.state["git_head"] == at
     assert store.state["backfill_head:index"] == ""
+    # the cursor counted the pinned tree's files: kept with it, started over without it
+    assert plan["batches"] == ([] if contained else ["f0.py", "f113.py", "f226.py", "f339.py"])
 
 
 def test_a_file_that_fails_in_the_edge_pass_does_not_keep_the_pass_owed(

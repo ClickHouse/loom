@@ -491,6 +491,28 @@ def test_a_pass_that_starts_a_first_index_over_counts_its_files_from_the_start(
     assert result.bootstrap_files == result.files_done == result.files_planned == 400
 
 
+def test_a_first_index_keeps_its_commit_when_git_cannot_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only a commit the branch no longer holds starts the index over; a mirror git
+    could not read for a commit it holds fails the pass, which asks again next time."""
+    from server.code.app.index import gitrepo
+
+    async def is_ancestor(_git_dir: str, _a: str, _b: str) -> None:
+        return None
+
+    async def has_commit(_git_dir: str, _sha: str) -> bool:
+        return True
+
+    monkeypatch.setattr(gitrepo, "is_ancestor", is_ancestor)
+    monkeypatch.setattr(gitrepo, "has_commit", has_commit)
+    repo = _Repo()
+    repo.state |= {bs.CURSOR_KEY: "800", bs.HEAD_KEY: "a" * 40}
+    with pytest.raises(RuntimeError, match="cannot tell"):
+        asyncio.run(bs.first_index_head(_cfg(), repo, "b" * 40))
+    assert repo.state[bs.CURSOR_KEY] == "800" and repo.state[bs.HEAD_KEY] == "a" * 40
+
+
 def test_a_slice_stores_stubs_while_the_breaker_is_open(monkeypatch: pytest.MonkeyPatch) -> None:
     calls = _wire(monkeypatch, ["a.cpp", "b.cpp"], _Real())
     bs.open_embed_breaker()
