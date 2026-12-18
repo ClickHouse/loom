@@ -60,8 +60,8 @@ deployment and overridden per request, so a change can be A/B-tested on one call
 > **Warning:** a threshold tuned on one embedder is wrong on the next. With
 > `LOOM_ADAPTIVE_THRESHOLDS=false`, or on a fake embedder, re-bench (`make bench-quick`,
 > `make bench-quality-gate`) after every embedder change. `calibration.get` shows which
-> tier (the namespace's calibration, the deployment's or the settings) gives a namespace
-> its gates.
+> tier (`namespace`, `cluster` or `scalar`) set the gates calibration gives a namespace;
+> the namespace's own thresholds and a search's `min_similarity` outrank them.
 
 ## Vector reads
 

@@ -221,7 +221,7 @@ calibration has no confidence scale. The 10th-percentile cap describes the probe
 pairs, not the namespace: it places no bound on how often search abstains for a function the
 sample did not draw, or for a query whose correct hit never enters the candidate set.
 
-Each search resolves thresholds in three tiers:
+Each search, and each write's conflict check, resolves thresholds in three tiers:
 
 1. a per-namespace calibration (`loom.namespace_calibration_result`, written by
    `code.calibrate`);
@@ -231,13 +231,13 @@ Each search resolves thresholds in three tiers:
    `LOOM_MEMORY_SEARCH_QUERY_REWRITE_THRESHOLD`, `LOOM_LLM_RERANK_SKIP_ABOVE`,
    `LOOM_CONFLICT_THRESHOLD`, `LOOM_DUPLICATE_THRESHOLD`).
 
-`calibration.get` shows a namespace's calibrated thresholds and the tier that set them,
-and `/v1/health` (`adaptive_thresholds`) the cluster calibration;
+`calibration.get` shows the thresholds these tiers give a namespace and the tier that set
+them, and `/v1/health` (`adaptive_thresholds`) the cluster calibration;
 `adaptive_thresholds.calibration_hash` is equal on every replica serving the same gates. A
 search's `min_similarity`, or the namespace's default for it, outranks the noise floor; a
 memory type's `dedup_threshold` and the namespace's `conflict_threshold` outrank the
-conflict threshold; and a duplicate threshold stored on the namespace row outranks the
-duplicate threshold.
+tiers' conflict threshold; and a duplicate threshold stored on the namespace row outranks
+the tiers' duplicate threshold.
 
 - Every replica serves one calibration. At boot a replica adopts the
   `loom.embedder_calibration` row of its embedder and probes only when there is none
