@@ -2634,8 +2634,8 @@ async def _source_controls(ch: RecordingCH, c: dict[str, Any]) -> None:
     """Every statement of a source's retention: its controls, change and kept-item rows
     and their versions, the namespace's change counter, the namespace delete of an
     erasure, the governance pass's deployment-wide reads, the plan, count and page reads
-    over a source's documents, and the governance rows' reads and re-reads (of one
-    namespace, and of several for a legal hold page's conflicts)."""
+    over a source's documents and its chat threads, and the governance rows' reads and
+    re-reads (of one namespace, and of several for a legal hold page's conflicts)."""
     from server.knowledge.domain.source_controls import StateDelta
     from server.knowledge.store import source_controls as store
     from server.knowledge.store import source_governance as gov
@@ -2660,10 +2660,17 @@ async def _source_controls(ch: RecordingCH, c: dict[str, Any]) -> None:
     await gov.counts(ORG, NS, tag, types=types, cutoff=_DT, ch=ch)
     await gov.counts(ORG, NS, tag, types=types, cutoff=_DT, held=["kb://a"], ch=ch)
     await gov.counts(ORG, NS, tag, types=types, cutoff=_DT, whole_source_held=True, ch=ch)
+    await gov.counts(
+        ORG, NS, tag, types=types, cutoff=_DT, held=["kb://a"], threads=True, held_tags=[tag], ch=ch
+    )
     after = (_DT, "zoom://rec/1")
     await gov.retention_page(
         ORG, NS, tag, "calls", types=types, cutoff=_DT, after=after, limit=500, ch=ch
     )
+    await gov.thread_page(
+        ORG, NS, tag, cutoff=_DT, after=after, limit=50, held=["kb://a"], held_tags=[tag], ch=ch
+    )
+    await gov.plan_threads(ORG, NS, tag, first_before=_DT, last_from=_DT, ch=ch)
     await gov.read_states(ORG, NS, names, ch=ch)
     await gov.read_states_across(ORG, [(NS, "calls"), ("n2", "decks")], ch=ch)
     await gov.update_state(ORG, NS, "calls", source_id=_UUID, delta=StateDelta(), ch=ch)

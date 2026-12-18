@@ -14184,6 +14184,8 @@ class CostSummaryRow(TypedDict, total=False):
     latency_p99_ms: Required[float]
     cache_hits: NotRequired[int]
     cache_saved_usd: NotRequired[float]
+    response_tokens: NotRequired[Optional[int]]
+    response_tokens_basis: NotRequired[Literal["estimated_bytes_by_class"]]
 
 
 class CuratorOpinionsRequestInput(TypedDict, total=False):
@@ -21560,6 +21562,8 @@ class WouldDelete(TypedDict, total=False):
     decisions_exact: NotRequired[bool]
     documents_on_hold: NotRequired[Optional[int]]
     unknown_time: Required[int]
+    shortened: NotRequired[int]
+    shortened_on_hold: NotRequired[Optional[int]]
     as_of: Required[str]  # date-time as ISO-8601 text
     expires_at: Required[str]  # date-time as ISO-8601 text
     preview_sha256: NotRequired[str]
@@ -31648,6 +31652,7 @@ class OrgListBody(TypedDict, total=False):
 class OrgListOutput(TypedDict, total=False):
     orgs: Required[list["Org"]]
     next_cursor: Required[str]
+    unregistered: NotRequired[list[str]]
 
 
 class OrgModelCallsInput(TypedDict, total=False):

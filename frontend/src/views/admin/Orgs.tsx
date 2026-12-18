@@ -125,6 +125,8 @@ export function Orgs() {
   const [refreshing, setRefreshing] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [dialog, setDialog] = useState<"create" | { displayName: Org } | { remove: Org } | null>(null);
+  // The name the create dialog opens with: an org in use that Register names.
+  const [preset, setPreset] = useState("");
   // The one-time owner claim the server just answered: shown in its dialog, kept nowhere else.
   const [claim, setClaim] = useState<{ org: OrgClaimed; reissued: boolean } | null>(null);
   // The orgs this page deleted, read again until they are deleted.
@@ -135,6 +137,11 @@ export function Orgs() {
   const generation = useRef(0);
   const rows = list?.orgs ?? null;
   const cursor = list?.next_cursor ?? "";
+  const unregistered = list?.unregistered ?? [];
+  const create = (name = "") => {
+    setPreset(name);
+    setDialog("create");
+  };
   const tableBox = useRef<HTMLDivElement | null>(null);
   // The last page removes Load more, which held the focus: the menu of the first row it
   // added takes it. A deleting or deleted row has no menu.
@@ -233,7 +240,7 @@ export function Orgs() {
         // Added only to the read the cursor came from: a refresh or a filter replaced it.
         setList((cur) =>
           cur && generation.current === at && cur.next_cursor === cursor
-            ? { orgs: [...cur.orgs, ...page.orgs], next_cursor: page.next_cursor }
+            ? { ...cur, orgs: [...cur.orgs, ...page.orgs], next_cursor: page.next_cursor }
             : cur,
         );
       })
@@ -311,7 +318,7 @@ export function Orgs() {
         icon="building"
         title="No orgs yet"
         description="An org is listed here once someone signs up for one, the deployment's configuration names it, or a platform admin creates it."
-        action={{ label: "Create org", onClick: () => setDialog("create") }}
+        action={{ label: "Create org", onClick: () => create() }}
       />
     );
   } else {
@@ -399,14 +406,14 @@ export function Orgs() {
       <div className="mb-6">
         <PageHeader
           title="Orgs"
-          description="Every org on this deployment: create one, suspend or reactivate it, give it a new owner claim, or delete a suspended one."
+          description="The orgs in this deployment's directory: create or register one, suspend or reactivate it, give it a new owner claim, or delete a suspended one."
           actions={
             <span className="inline-flex gap-2">
               <BusyButton type="secondary" htmlType="button" iconLeft="refresh" onClick={reload} busy={refreshing}>
                 Refresh
               </BusyButton>
               {!empty && (
-                <Button type="primary" htmlType="button" onClick={() => setDialog("create")}>
+                <Button type="primary" htmlType="button" onClick={() => create()}>
                   Create org
                 </Button>
               )}
@@ -443,9 +450,34 @@ export function Orgs() {
         </Select>
       </ListToolbar>
       {!!error && rows !== null && <Alert role="alert" state="danger" text={humanizeError(error, { read: true })} />}
+      {unregistered.length > 0 && (
+        <div className="mb-4">
+          <Alert
+            state="info"
+            title={`${unregistered.length.toLocaleString()} ${unregistered.length === 1 ? "org holds" : "orgs hold"} data with no directory row`}
+            text={
+              <div className="space-y-2">
+                <p>
+                  An org serves as the claim its tokens carry until it is registered. Registering one issues its owner
+                  claim: whoever redeems it becomes its org admin.
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {unregistered.map((name) => (
+                    <Button key={name} type="secondary" htmlType="button" onClick={() => create(name)}>
+                      Register {name}
+                    </Button>
+                  ))}
+                </div>
+              </div>
+            }
+          />
+        </div>
+      )}
       {body}
       {dialog === "create" && (
         <CreateDialog
+          preset={preset}
+          inUse={unregistered}
           onClose={() => setDialog(null)}
           onCreated={(org) => {
             setDialog(null);
@@ -489,8 +521,18 @@ export function Orgs() {
   );
 }
 
-function CreateDialog({ onClose, onCreated }: { onClose: () => void; onCreated: (org: OrgClaimed) => void }) {
-  const [name, setName] = useState("");
+function CreateDialog({
+  preset,
+  inUse,
+  onClose,
+  onCreated,
+}: {
+  preset: string;
+  inUse: string[];
+  onClose: () => void;
+  onCreated: (org: OrgClaimed) => void;
+}) {
+  const [name, setName] = useState(preset);
   const [displayName, setDisplayName] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -533,6 +575,12 @@ function CreateDialog({ onClose, onCreated }: { onClose: () => void; onCreated: 
             onChange={setDisplayName}
             maxLength={200}
           />
+          {inUse.includes(name) && (
+            <Alert
+              state="warning"
+              text={`${name} already holds data. Creating it registers that org with its data, and whoever redeems the owner claim becomes its org admin.`}
+            />
+          )}
           {error && <Alert role="alert" state="danger" text={error} />}
         </div>
         <ModalFooter>

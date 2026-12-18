@@ -112,7 +112,7 @@ function PrivacySummary({
         {detail.retention_unreadable ? <p>{BLOCKED_LINE.retention_unreadable}</p> : summary && <p>{summary}</p>}
         {effective && <p className="text-text-muted">{effective}</p>}
         {pending.map((c) => (
-          <p key={c.id}>{pendingChangeLine(c)}</p>
+          <p key={c.id}>{pendingChangeLine(c, detail.kind)}</p>
         ))}
         {cascade && <p className="text-text-muted">{cascade}</p>}
         {admin ? (
