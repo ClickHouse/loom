@@ -47,8 +47,12 @@ pytestmark = pytest.mark.asyncio
 async def _keeper() -> AsyncIterator[ControlStore]:
     from server.core.ch import get_client
 
-    await get_client().connect()
-    yield KeeperControlState()
+    client = get_client()
+    await client.connect()
+    try:
+        yield KeeperControlState()
+    finally:
+        await client.disconnect()
 
 
 @contextlib.asynccontextmanager
@@ -656,18 +660,18 @@ async def test_a_sweep_continues_past_a_live_page_into_the_next_prefix(
 
 async def test_a_deleted_key_keeps_its_keeper_row_as_a_tombstone(ch_client: Any) -> None:
     from server.core.ch import get_client
-    from server.core.control_state import TOMBSTONE_JSON, KeeperControlState
+    from server.core.control_state import TOMBSTONE_JSON
 
-    await get_client().connect()
-    store = KeeperControlState(get_client())
     key = _key()
-    assert await store.create(key, {"n": 0})
-    doc = await store.read(key)
-    assert doc is not None
-    assert await store.delete_if(key, doc.rev, doc.gen) is True
-    row = await get_client().query_one(
-        "SELECT rev, gen, body FROM loom.control_state WHERE key = {key:String}", {"key": key}
-    )
+    async with _keeper() as store:
+        assert await store.create(key, {"n": 0})
+        doc = await store.read(key)
+        assert doc is not None
+        assert await store.delete_if(key, doc.rev, doc.gen) is True
+        row = await get_client().query_one(
+            "SELECT rev, gen, body FROM loom.control_state WHERE key = {key:String}",
+            {"key": key},
+        )
     assert row is not None, "the physical KeeperMap key is kept"
     assert (int(row["rev"]), str(row["gen"]), str(row["body"])) == (
         doc.rev + 1,
@@ -1156,3 +1160,14 @@ async def test_true_one_and_one_float_are_distinct_writes_in_the_body_compare(
         got = await store.read(key)
         assert got is not None and got.rev == expected_rev and done.rev == expected_rev
         assert type(got.body["v"]) is type(body["v"]) and got.body == body
+
+
+@pytest.mark.parametrize("body", [{"v": "a\u0000b"}, {"a\u0000b": 1}], ids=["value", "key"])
+async def test_a_string_with_a_nul_is_refused_before_the_write_on_every_backend(
+    store: ControlStore, body: dict[str, Any]
+) -> None:
+    """Review 4984229987: KeeperMap would store it and Postgres refuses it (22P05)."""
+    key = _key()
+    with pytest.raises(ValueError, match="NUL"):
+        await store.create(key, body)
+    assert await store.read(key) is None
