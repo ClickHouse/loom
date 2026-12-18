@@ -535,13 +535,16 @@ async def named_batch(repo: CodeRepo, org: str, namespace: str, watermark: str) 
     in, as the apply worker takes a batch (`pending_scip_batches`), its parts counted in
     the bucket for a job placed there (`pg_scip_jobs.parts_kept`), or expired, pending
     with a part gone, recorded failed, or with no record left (`_batch_status`), the ID
-    kept: no pass applies it again. A native pass's apply that its move did not follow
+    kept: no pass applies it again. A record whose producer applies for another tier is an
+    upload sent under the ID since, which replaced the parts of the attempt the key names:
+    expired too, whatever its status. A native pass's apply that its move did not follow
     (`name_pass_apply`) reads expired too."""
     from server.code.domain.index.compiler_tiers import (
         PASS_APPLY,
         applying_key,
         named_detail_of,
         named_since,
+        watermark_key_for,
     )
     from server.code.store.index import pg_scip_jobs
     from server.core.ch import own_write_reads
@@ -558,8 +561,8 @@ async def named_batch(repo: CodeRepo, org: str, namespace: str, watermark: str) 
             return NamedBatch("", "", "")
         if batch_id.startswith(PASS_APPLY):  # a native pass's apply, its move not followed
             return NamedBatch(batch_id, commit, "expired", since, digest)
-        status, total, payload = await _batch_status(repo, org, namespace, batch_id)
-        if status in ("", "failed"):
+        status, total, payload, producer = await _batch_status(repo, org, namespace, batch_id)
+        if status in ("", "failed") or watermark_key_for(producer) != watermark:
             return NamedBatch(batch_id, commit, "expired", since, digest)
         if status != "pending":
             return NamedBatch(batch_id, commit, "", since, digest)
@@ -573,11 +576,11 @@ async def named_batch(repo: CodeRepo, org: str, namespace: str, watermark: str) 
 
 async def _batch_status(
     repo: CodeRepo, org: str, namespace: str, batch_id: str
-) -> tuple[str, int, dict[str, Any] | None]:
-    """The batch's status as `code.scip_status` names it, its part count, and the payload
-    of its job, which says where its parts are: read from its record under the ClickHouse
-    authority, with no payload, and from its job under Postgres's (`pg_scip_jobs`); ""
-    for none, or for a job an erasure cancelled."""
+) -> tuple[str, int, dict[str, Any] | None, str]:
+    """The batch's status as `code.scip_status` names it, its part count, the payload of
+    its job, which says where its parts are, and its producer: read from its record under
+    the ClickHouse authority, with no payload, and from its job under Postgres's
+    (`pg_scip_jobs`); "" for none, or for a job an erasure cancelled."""
     from server.code.domain.index.scip_jobs import BATCH_STATUS
     from server.code.store.index import pg_scip_jobs
     from server.core import pg
@@ -585,12 +588,15 @@ async def _batch_status(
     if pg.enabled():
         job = await pg_scip_jobs.status(org, namespace, batch_id)
         if job is None:
-            return "", 0, None
-        return BATCH_STATUS[job.state], int(job.payload.get("total_parts") or 0), job.payload
+            return "", 0, None, ""
+        fields = job.payload
+        total, producer = int(fields.get("total_parts") or 0), str(fields.get("producer") or "")
+        return BATCH_STATUS[job.state], total, fields, producer
     batch = await repo.get_scip_batch(org, namespace, batch_id)
     if batch is None:
-        return "", 0, None
-    return str(batch.get("status")), int(batch.get("total_parts") or 0), None
+        return "", 0, None, ""
+    total, producer = int(batch.get("total_parts") or 0), str(batch.get("producer") or "")
+    return str(batch.get("status")), total, None, producer
 
 
 async def mark_unmoved_rows(

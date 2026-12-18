@@ -88,6 +88,31 @@ def named_detail_of(detail: object) -> tuple[str, int, str]:
     )
 
 
+def moved_detail(batch_id: str, digest: str, past: str = "") -> str:
+    """The detail a batch's move writes beside its commit in its tier's watermark
+    (`scip_apply._publish`): its ID and the digest of the parts its apply read
+    (`scip_apply.parts_digest`), so the row names the attempt that moved, which other parts
+    sent under the ID do not match (`scip_apply._moved`, `CodeRepo._unmoved_applies`), and
+    for a late batch `past`, the later commit whose build it moved the watermark back from:
+    a later batch of a commit that one follows is late too (`scip_delta.watermark_past`)."""
+    held = {"batch": batch_id, "digest": digest}
+    if past:
+        held["past"] = past
+    return json.dumps(held, separators=(",", ":"))
+
+
+def moved_detail_of(detail: object) -> tuple[str, str, str]:
+    """The batch ID, the parts' digest and the later commit `moved_detail` wrote; "", ""
+    and "" for a detail it did not write, a native pass's or a build's before this one."""
+    try:
+        held = json.loads(str(detail or ""))
+    except ValueError:
+        return "", "", ""
+    if not isinstance(held, dict):
+        return "", "", ""
+    return str(held.get("batch") or ""), str(held.get("digest") or ""), str(held.get("past") or "")
+
+
 def named_since(version: int) -> int:
     """The version the rows of an apply a tier's `applying_key` names are read from, from
     `version`, which no row of the apply precedes: that version less the servers' clock

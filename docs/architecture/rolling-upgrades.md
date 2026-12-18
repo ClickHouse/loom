@@ -9898,16 +9898,26 @@ those tables in ClickHouse as before.
      before it names itself, and gives the key up once it is recorded applied. An N batch
      whose parts differ from those the key names it with (the key's detail holds their
      digest), as an upload sent again under the same ID leaves it, marks the files the
-     earlier attempt wrote the same way before it names itself again. An N batch whose
-     commit the entry's mirror reads an ancestor of the commit its tier's watermark holds
-     leaves each file whose compiler rows were written at a commit the batch's does not
-     contain, marked stale at its commit, and the marks of the files that build added,
-     and moves the watermark back to its commit, where N-1 applies every file and ends
-     those marks. N's apply of a compiler delta writes, retires and marks only the files
-     of the tier that owns them (`path_tier`), where N-1's takes every path the delta
-     names, so an N-1 upload whose producer names no tier, applied for the C++ tier, can
-     write or retire another tier's rows. N keeps the rows of a file a delta deletes
-     whose fast-tier row the delta's commit did not compile, by the entry's mirror,
+     earlier attempt wrote the same way before it names itself again; a batch whose key
+     names it with a record of another tier's producer, an upload sent under the ID since,
+     reads it as expired. An N batch's move writes its ID and the digest of its parts as
+     the watermark's detail, a JSON object, where N-1 writes the ID alone: N reads a key
+     whose attempt's digest the watermark does not hold as unmoved, so after an N-1 move of
+     a batch an N attempt named, its files read stale until a claim gives the key up. An N
+     batch whose commit the entry's mirror reads an ancestor of the commit its tier's
+     watermark holds, or of the later commit an N late batch's move kept in that detail,
+     leaves each file whose compiler rows' newest versions, a retirement's included, were
+     written at a commit the batch's does not contain, marked stale at its commit, and the
+     marks of the files that build added, and moves the watermark back to its commit,
+     keeping the later commit, where N-1 applies every file and ends those marks, and writes
+     the ID alone, so a batch of that commit that applies after an N-1 move reads as not
+     late. N writes a retired compiler row at the commit of the build that retired it, where
+     N-1 keeps the row's own commit, so a late N batch does not see an edge only an N-1
+     build retired and can restore it. N's apply of a compiler delta writes, retires and
+     marks only the files of the tier that owns them (`path_tier`), where N-1's takes every
+     path the delta names, so an N-1 upload whose producer names no tier, applied for the
+     C++ tier, can write or retire another tier's rows. N keeps the rows of a file a delta
+     deletes whose fast-tier row the delta's commit did not compile, by the entry's mirror,
      marked `revision:` and the commit, where N-1 retires them, and the file then reads
      current there with no compiler row. Under the Postgres authority the batch is a job
      (rule 408): N reads

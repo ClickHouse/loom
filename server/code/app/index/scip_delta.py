@@ -422,25 +422,18 @@ async def _restored(
 async def _written_past(
     repo: CodeRepo, org: str, ns: str, commit: str, asked: set[str]
 ) -> set[str]:
-    """Of `asked`, the paths holding a live compiler row a build wrote at a commit `commit`
-    does not contain, by the entry's mirror: a later build, whose rows a late delta of
-    `commit` leaves (`apply_delta`'s `late`). Raises where no mirror here reads `commit`,
-    which `watermark_past` read: the batch fails, its files marked."""
+    """Of `asked`, the paths whose compiler rows' newest versions, a retirement's included
+    (`scip_row_commits`), a build wrote at a commit `commit` does not contain, by the
+    entry's mirror: a later build, whose rows a late delta of `commit` leaves
+    (`apply_delta`'s `late`), as one that only retired an edge leaves no live row of its
+    commit. Raises where no mirror here reads `commit`, which `watermark_past` read: the
+    batch fails, its files marked."""
     from server.code.app.index import gitrepo
-    from server.code.domain.index.blame_range import sha_text
 
     if not asked:
         return set()
-    paths = sorted(asked)
     with own_write_reads():
-        rows = [
-            await repo.live_symbols_for_paths(org, ns, paths, "scip"),
-            await repo.live_edges_for_paths(org, ns, paths, "scip"),
-        ]
-    at: dict[str, set[str]] = {}
-    for held in rows:
-        for path, live in held.items():
-            at.setdefault(path, set()).update(sha_text(r.get("indexed_commit")) for r in live)
+        at = await repo.scip_row_commits(org, ns, sorted(asked))
     others = {c for commits in at.values() for c in commits if c and c != commit}
     if not others:
         return set()
@@ -626,35 +619,37 @@ async def watermark_stamp(repo: CodeRepo, org: str, ns: str, tier: str) -> datet
 
 
 async def watermark_past(repo: CodeRepo, org: str, ns: str, tier: str, commit: str) -> str:
-    """The commit `tier`'s watermark holds when it follows `commit` in the entry's history:
-    another commit, which the entry's mirror here reads `commit` an ancestor of. A batch
-    of `commit` that applies then is late (`apply_delta`'s `late`): moved back, the
-    watermark would vouch for its answers where the later build wrote others, as for a
-    file whose bytes the two commits share and whose imports `commit`'s configuration
-    resolved elsewhere, and its rows would replace that build's. '' when the watermark is
-    unset, holds `commit`, or holds a commit that does not follow it, and when no mirror
-    here holds both."""
+    """The commit that follows `commit` in the entry's history, by the entry's mirror
+    here: the one `tier`'s watermark holds, or the later commit a late batch's move kept
+    beside it (`moved_detail`), as that move took the watermark back from a later build
+    whose rows stand. A batch of `commit` that applies then is late (`apply_delta`'s
+    `late`): moved back, the watermark would vouch for its answers where the later build
+    wrote others, as for a file whose bytes the two commits share and whose imports
+    `commit`'s configuration resolved elsewhere, and its rows would replace that build's.
+    '' when the watermark is unset, when neither commit follows `commit`, and when no
+    mirror here holds them."""
     from server.code.app.index import gitrepo
+    from server.code.domain.index.compiler_tiers import moved_detail_of
 
     with own_write_reads():
-        held = str(await repo.get_state(org, ns, _WATERMARKS[tier]) or "")
-    if not held or not commit or held == commit:
+        entry = await repo.get_state_entry(org, ns, _WATERMARKS[tier]) or {}
+    held = str(entry.get("value") or "")
+    others = [c for c in (held, moved_detail_of(entry.get("detail"))[2]) if c and c != commit]
+    if not held or not commit or not others:
         return ""
     if not (git_dir := await _mirror_for(org, ns, commit)):
         return ""
-    try:
-        later = await gitrepo.is_ancestor(git_dir, commit, held)
-    except Exception as e:  # noqa: BLE001 — unread, the batch applies
-        logger.warning("compiler tier: %s: no ancestry read for %s: %s", ns, commit[:12], e)
-        return ""
-    if later is None:  # the mirror here lacks the watermark's commit
-        logger.info("compiler tier: %s: no mirror here holds %s", ns, held[:12])
-    return held if later else ""
-
-
-async def mirror_holds(org: str, ns: str, commit: str) -> bool:
-    """Whether the entry's mirror on this host holds `commit` (`_mirror_for`)."""
-    return bool(await _mirror_for(org, ns, commit))
+    for other in dict.fromkeys(others):
+        try:
+            later = await gitrepo.is_ancestor(git_dir, commit, other)
+        except Exception as e:  # noqa: BLE001 — unread, the batch applies
+            logger.warning("compiler tier: %s: no ancestry read for %s: %s", ns, commit[:12], e)
+            return ""
+        if later:
+            return other
+        if later is None:  # the mirror here lacks the later commit
+            logger.info("compiler tier: %s: no mirror here holds %s", ns, other[:12])
+    return ""
 
 
 async def uncovered_of(
@@ -1087,8 +1082,10 @@ async def _apply_file(
                     indexed_commit=commit,
                 )
             )
+    # a retirement is this build's row of the key, at its commit: a late delta reads it as
+    # a later build's (`_written_past`)
     tombstones = [
-        CodeRepo.tombstone_of("code_symbols", row)
+        CodeRepo.tombstone_of("code_symbols", row) | {"indexed_commit": commit}
         for key, row in existing_keys.items()
         if key not in new_keys
     ]
@@ -1189,7 +1186,7 @@ async def _diff_edges(
                 )
             )
     edge_tombstones = [
-        CodeRepo.tombstone_of("code_edges", row)
+        CodeRepo.tombstone_of("code_edges", row) | {"indexed_commit": commit}
         for ekey, row in existing_edge_keys.items()
         if ekey not in new_edge_keys
     ]

@@ -2795,14 +2795,19 @@ nothing can tie a row, and the rows read by their age alone.
 
 A batch whose commit the entry's mirror reads an ancestor of the commit its tier's
 watermark holds, such as an upload of an older commit that arrives after a later build, is
-late, and `code_scip_apply` logs it at info. It leaves each file whose compiler rows a
-build wrote at a commit the batch's commit does not contain, so a file whose bytes the two
-commits share keeps the later build's answers, whose imports the older commit's
-configuration may resolve elsewhere, and marks it stale at its commit; it leaves the stale
-marks of the files that build added too. It applies the other files of its window and
-takes the watermark back to its commit, which vouches for none of the later build's rows:
-the files it left read stale until a build applies them, as the tier's next build, from
-there, does for those the later build changed. Where no mirror here holds both commits,
+late, and `code_scip_apply` logs it at info. It leaves each file whose compiler rows' newest
+versions a build wrote at a commit the batch's commit does not contain, a retired row
+included (a retirement holds the commit of the build that retired it), so a file whose
+bytes the two commits share keeps the later build's answers, whose imports the older
+commit's configuration may resolve elsewhere, and marks it stale at its commit; it leaves
+the stale marks of the files that build added too. It applies the other files of its
+window and takes the watermark back to its commit, which vouches for none of the later
+build's rows, and keeps the later commit in the watermark's detail, so another batch of
+its commit, or of one that later commit follows, is late as well: the files it left read
+stale until a build applies them, as the tier's next build, from there, does for those the
+later build changed. A batch's move writes the watermark's detail as a JSON object of the
+batch's ID (`batch`), the digest of the parts it applied (`digest`) and, for a late batch,
+that later commit (`past`). Where no mirror here holds both commits,
 nothing orders them, and batches apply in upload order. A batch writes, retires and marks
 only the files of the tier it applies for, the one its producer names, or the C++ tier for
 a producer that names none. On a host whose mirror holds the batch's commit, a deletion of

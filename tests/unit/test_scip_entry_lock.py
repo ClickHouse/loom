@@ -965,10 +965,14 @@ class _Applying:
     """The watermark a pass read, the batch the `applying_key` of a tier names with the
     commit beside it, that batch's status (no record for None), how many of its `total`
     parts are still stored, the version of each file's newest compiler row, and of each
-    file's newest TypeScript mark row."""
+    file's newest TypeScript mark row. The record's producer is the key's tier's, or
+    `producer`, an upload of another tier sent under the ID since."""
 
-    def __init__(self, key: str, batch: str, status: str | None, parts: int, total: int) -> None:
+    def __init__(
+        self, key: str, batch: str, status: str | None, parts: int, total: int, producer: str = ""
+    ) -> None:
         self.key, self.batch, self.status, self.parts, self.total = key, batch, status, parts, total
+        self.producer = producer
         self.writes: list[tuple[str, Any, int | None]] = []
         # `b.ts` inside the servers' clock margin before the key, `c.ts` before it
         self.rows = {
@@ -1001,9 +1005,16 @@ class _Applying:
         return self.batch if key == self.key else ""
 
     async def get_scip_batch(self, org: str, ns: str, batch_id: str) -> dict[str, Any] | None:
+        from server.code.domain.index.compiler_tiers import TIERS, applying_key
+
         if batch_id != self.batch or self.status is None:
             return None
-        return {"batch_id": batch_id, "status": self.status, "total_parts": self.total}
+        # the producer of the key's tier, as the batch that named itself there uploaded
+        producer = self.producer or next(
+            t.producer for t in TIERS if applying_key(t.watermark_key) == self.key
+        )
+        record = {"status": self.status, "total_parts": self.total, "producer": producer}
+        return {"batch_id": batch_id, **record}
 
     async def scip_paths_written_since(
         self, org: str, ns: str, version: int, tier: str, *, limit: int, after: str
@@ -1036,12 +1047,13 @@ class _Applying:
         ("scip_commit_ts_applying", "pass", 0, False),
         ("scip_commit_py_applying", "pending", 2, False),
         ("", "", 0, False),
+        ("scip_commit_ts_applying", "applied", 2, True),
     ],
     ids=["pending", "a-part-expired", "parts-expired", "record-expired", "failed", "applied"]
-    + ["a-pass-unmoved", "another-tier", "none"],
+    + ["a-pass-unmoved", "another-tier", "none", "another-tier-s-record"],
 )
 async def test_a_pass_builds_nothing_past_a_batch_of_its_tier_whose_apply_began(
-    key: str, status: str | None, parts: int, held: bool
+    key: str, status: str | None, parts: int, held: bool, request: pytest.FixtureRequest
 ) -> None:
     """The batch its tier's `applying_key` names began its apply. While that batch is
     pending with every part in, its rows may stand under a watermark that does not vouch
@@ -1057,16 +1069,20 @@ async def test_a_pass_builds_nothing_past_a_batch_of_its_tier_whose_apply_began(
     pass's apply that its move did not follow is marked the same way, and the claim gives
     the key up and goes on. Once it is applied the claim gives the key up, which the
     batch did not, and goes on, as it does for another tier's batch or none. The claim
-    holds to the end of the run either way."""
+    holds to the end of the run either way. A record of another tier's producer, an upload
+    sent under the ID since, is not the attempt the key names, whose parts it replaced: it
+    reads expired, applied or not."""
     from server.code.app.index import entry_lock as el
     from server.code.domain.index.compiler_tiers import PASS_APPLY
 
+    retiered = request.node.callspec.id == "another-tier-s-record"
     batch = PASS_APPLY + "c" * 40 if status == "pass" else "b1" if key else ""
-    repo = _Applying(key, batch, status, parts, total=2)
+    producer = "scip-python" if retiered else ""
+    repo = _Applying(key, batch, status, parts, total=2, producer=producer)
     cfg = repo_config(org="o", namespace="n")
     async with el.tier_rows("scip_commit_ts", "o", "n"):
         await compiler_tier.read_watermark(repo, cfg, "scip_commit_ts")  # type: ignore[arg-type]
-        expired = held and (parts < 2 or status in ("failed", "pass"))
+        expired = held and (parts < 2 or status in ("failed", "pass") or retiered)
         raised = el.BatchExpired if expired else el.BatchPending
         with pytest.raises(raised) if held else contextlib.nullcontext():
             await el.claim_tier_rows(repo, "o", "n")  # type: ignore[arg-type]

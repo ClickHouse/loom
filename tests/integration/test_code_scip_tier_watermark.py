@@ -18,7 +18,14 @@ import pytest
 
 from server.code.app.index.compiler_tier import TierDegraded
 from server.code.app.index.output_mask import Unmasked
-from server.code.app.index.scip_delta import ScipDelta, ScipFile, ScipSymbol, apply_delta
+from server.code.app.index.scip_delta import (
+    ScipDelta,
+    ScipEdge,
+    ScipFile,
+    ScipSymbol,
+    apply_delta,
+)
+from server.code.domain.index.compiler_tiers import moved_detail, moved_detail_of
 from server.code.store.index import CodeRepo
 from server.code.store.index import base as store_base
 from server.code.store.index import rows as rows_module
@@ -920,6 +927,12 @@ async def _publish_batch(
     )
 
 
+def _moved_batch(detail: str) -> str:
+    """The batch a watermark's detail names: this build's move writes it with its parts'
+    digest (`moved_detail`), the previous build's the ID alone."""
+    return moved_detail_of(detail)[0] or detail
+
+
 # Who publishes the batch that meets a native pass's write, and whether the watermark row
 # that pass read is ahead of ClickHouse's clock, so the batch's write takes the version
 # floor (`_ahead_of_the_clock`). The previous build's floor is the row's version plus one,
@@ -1012,7 +1025,7 @@ async def test_a_batch_that_publishes_while_a_pass_restamps_the_watermark_keeps_
         await publish("after")
     got = await repo.get_state_entry(org, ns, worker.WATERMARK)
     assert got is not None
-    assert (got["value"], got["detail"]) == (commit, str(uuid.UUID(batch)))
+    assert (got["value"], _moved_batch(got["detail"])) == (commit, str(uuid.UUID(batch)))
 
 
 @pytest.mark.asyncio
@@ -1086,7 +1099,7 @@ async def test_a_batch_that_publishes_while_a_native_pass_builds_keeps_the_water
         await worker._run_repo(repo, cfg, getattr(worker, _RESULTS[tier])())
     got = await repo.get_state_entry(org, ns, worker.WATERMARK)
     assert got is not None
-    assert (got["value"], got["detail"]) == (C3, str(uuid.UUID(batch)))
+    assert (got["value"], _moved_batch(got["detail"])) == (C3, str(uuid.UUID(batch)))
 
 
 @pytest.mark.asyncio
@@ -1725,7 +1738,8 @@ async def test_a_file_an_apply_wrote_before_its_move_reads_stale_while_its_key_n
     await build(TS)
     await repo.set_states(org, ns, {mark: ""})
     if named == "moved":  # its move landed, and the key's give-up failed
-        await repo.set_state(org, ns, py_worker.WATERMARK, b, detail=value)
+        # a key a native pass or a build before the digest names no parts
+        await repo.set_state(org, ns, py_worker.WATERMARK, b, detail=moved_detail(value, ""))
     stale = set() if named == "moved" else {after, ended}
     assert await repo.scip_stale_paths(org, ns, paths) == stale
     await repo.set_state(org, ns, applying, "")
@@ -2186,6 +2200,140 @@ async def test_a_late_batch_leaves_the_files_a_later_build_wrote(
     assert await repo.scip_stale_paths(org, ns, [TS]) == {TS}
     assert await repo.scip_stale_marks(org, ns, "typescript", value=c["a"]) == {TS}
     assert (await repo.get_scip_batch(org, ns, batch) or {}).get("status") == "applied"
+    # Another batch of `a`, under its own ID, finds the watermark at `a`: the move back
+    # keeps `b`, which follows it, so this batch is late too and leaves the file as well.
+    again = ScipDelta(commit=c["a"], files=[_symbol_file(TS, "a.g")])
+    second = await _stage(repo, org, ns, again, producer="scip-typescript")
+    await _apply_uploads(org, monkeypatch, _ago(30))
+    assert await repo.get_state(org, ns, "scip_commit_ts") == c["a"]
+    assert await _names(repo, org, ns, TS) == {"b.f"}
+    assert await repo.scip_stale_paths(org, ns, [TS]) == {TS}
+    assert (await repo.get_scip_batch(org, ns, second) or {}).get("status") == "applied"
+
+
+@pytest.mark.asyncio
+async def test_a_late_batch_leaves_a_file_whose_later_build_only_retired_an_edge(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`a` and `b` hold the same bytes of `web/app.ts`, and `b` changes only the project's
+    `tsconfig.json`, so the file's call to `lib.g` resolves nowhere at `b`. The build of
+    `a` wrote the file's symbol and the call, and the build of `b` kept the symbol, which
+    did not change and so keeps `a`'s commit, and retired the call: no live row of the
+    file is `b`'s. A late batch of `a` then finds the retirement, which `b`'s build
+    wrote, and leaves the file without the call, marked stale at `a`."""
+    lib = "web/lib.ts"
+    git_dir, c, blobs = _history(tmp_path, ["web/tsconfig.json", TS, lib])
+    org, ns = unique_org("scip-ts-retired"), "code-ts-retired"
+    _entry(monkeypatch, org, ns, git_dir)
+    repo = await _repo()
+    _fast_tier_writes(ch_client, org, ns, [TS, lib], _ago(180), c["b"], blobs["b"])
+    call = ScipEdge(from_qualified_name="app.f", to_qualified_name="lib.g", line=1)
+
+    def importer(*edges: ScipEdge) -> ScipFile:
+        return ScipFile(path=TS, symbols=_symbol_file(TS, "app.f").symbols, edges=list(edges))
+
+    built = ScipDelta(commit=c["a"], files=[importer(call), _symbol_file(lib, "lib.g")])
+    await _stage(repo, org, ns, built, producer="scip-typescript")
+    await _apply_uploads(org, monkeypatch, _ago(150))
+    assert len(await repo.live_edges_for_path(org, ns, TS, "scip")) == 1
+    await _stage(
+        repo, org, ns, ScipDelta(commit=c["b"], files=[importer()]), producer="scip-typescript"
+    )
+    await _apply_uploads(org, monkeypatch, _ago(120))
+    assert await repo.live_edges_for_path(org, ns, TS, "scip") == []
+    late = ScipDelta(commit=c["a"], files=[importer(call)])
+    await _stage(repo, org, ns, late, producer="scip-typescript")
+    await _apply_uploads(org, monkeypatch, _ago(60))
+    assert await repo.get_state(org, ns, "scip_commit_ts") == c["a"]
+    assert await repo.live_edges_for_path(org, ns, TS, "scip") == []
+    assert await repo.scip_stale_paths(org, ns, [TS]) == {TS}
+    assert await repo.scip_stale_marks(org, ns, "typescript", value=c["a"]) == {TS}
+
+
+@pytest.mark.asyncio
+async def test_other_parts_under_a_moved_batch_s_id_read_stale_until_they_move(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A batch's first attempt applies `web/app.ts` and moves the watermark, and its
+    applied record does not land, so it stays pending. The uploader then sends other parts
+    under the same ID and commit, listing `web/b.ts`, and their attempt applies and is
+    held before its move. The watermark names the batch's ID, but it moved for the first
+    attempt's parts: `web/b.ts`, which only the second wrote, reads stale until its move,
+    and then current."""
+    org, ns = unique_org("scip-ts-reparted"), "code-ts-reparted"
+    other = "web/b.ts"
+    repo = await _repo()
+    _fast_tier_writes(ch_client, org, ns, [TS, other], _ago(180))
+    first = ScipDelta(commit=C1, files=[_symbol_file(TS, "app")])
+    batch = await _stage(repo, org, ns, first, producer="scip-typescript")
+    upsert = CodeRepo.upsert_scip_batch
+
+    async def unrecorded(self: CodeRepo, *args: Any, **kw: Any) -> None:
+        if kw.get("status") == "applied":
+            raise RuntimeError("the applied record did not land")
+        await upsert(self, *args, **kw)
+
+    result = scip_apply.CodeScipApplyResult()
+    with own_scip_batches(monkeypatch, org), monkeypatch.context() as patch:
+        patch.setattr(CodeRepo, "upsert_scip_batch", unrecorded)
+        patch.setattr(store_base, "_now", lambda: _ago(120))
+        patch.setattr(scip_apply, "naive_utc_now_seconds", lambda: _ago(120))
+        await scip_apply._run(result)
+    assert result.batches_failed == 1
+    assert await repo.get_state(org, ns, "scip_commit_ts") == C1  # the move landed
+    assert (await repo.get_scip_batch(org, ns, batch) or {}).get("status") == "pending"
+    second = ScipDelta(commit=C1, files=[_symbol_file(other, "b")])
+    await asyncio.sleep(1.1)  # a later second: `scip_parts` reads the newest part of a seq
+    await _stage(repo, org, ns, second, producer="scip-typescript", batch=batch)
+
+    async def held(*_args: Any, **_kw: Any) -> bool:
+        return False
+
+    with monkeypatch.context() as patch:
+        patch.setattr(scip_apply, "_publish", held)
+        await _apply_uploads(org, monkeypatch, _ago(90))
+    assert await _names(repo, org, ns, other) == {"b"}
+    assert await repo.scip_stale_paths(org, ns, [other]) == {other}
+    await _apply_uploads(org, monkeypatch, _ago(60))
+    assert (await repo.get_scip_batch(org, ns, batch) or {}).get("status") == "applied"
+    assert await repo.scip_stale_paths(org, ns, [TS, other]) == {TS}
+
+
+@pytest.mark.asyncio
+async def test_a_batch_s_id_taken_by_another_tier_leaves_the_first_tier_s_files_stale(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A TypeScript batch applies `web/app.ts` and is held before its move. The uploader
+    then sends a Python index under the same ID, which applies and moves the Python
+    watermark, and the batch's record is applied, the Python producer's. The TypeScript
+    key still names the ID: that record is not its attempt's, whose parts are gone, so the
+    next TypeScript batch, of `web/b.ts`, marks `web/app.ts` stale before it moves the
+    TypeScript watermark past its rows."""
+    org, ns = unique_org("scip-ts-retiered"), "code-ts-retiered"
+    other = "web/b.ts"
+    repo = await _repo()
+    _fast_tier_writes(ch_client, org, ns, [TS, other, PY], _ago(180))
+    first = ScipDelta(commit=C1, files=[_symbol_file(TS, "app")])
+    batch = await _stage(repo, org, ns, first, producer="scip-typescript")
+
+    async def held(*_args: Any, **_kw: Any) -> bool:
+        return False
+
+    with monkeypatch.context() as patch:
+        patch.setattr(scip_apply, "_publish", held)
+        await _apply_uploads(org, monkeypatch, _ago(120))
+    assert await _names(repo, org, ns, TS) == {"app"}
+    python = ScipDelta(commit=C1, files=[_symbol_file(PY, "run")])
+    await asyncio.sleep(1.1)  # a later second: `scip_parts` reads the newest part of a seq
+    await _stage(repo, org, ns, python, producer="scip-python", batch=batch)
+    await _apply_uploads(org, monkeypatch, _ago(90))
+    assert (await repo.get_scip_batch(org, ns, batch) or {}).get("status") == "applied"
+    assert await repo.get_state(org, ns, "scip_commit_py") == C1
+    later = ScipDelta(commit=C2, files=[_symbol_file(other, "b")])
+    await _stage(repo, org, ns, later, producer="scip-typescript")
+    await _apply_uploads(org, monkeypatch, _ago(60))
+    assert await repo.get_state(org, ns, "scip_commit_ts") == C2
+    assert await repo.scip_stale_paths(org, ns, [TS, other]) == {TS}
 
 
 @pytest.mark.asyncio

@@ -16,6 +16,7 @@ from server.code.domain.index.compiler_tiers import (
     INDEXED_AT_TIERS,
     TIERS,
     applying_key,
+    moved_detail_of,
     named_detail_of,
     named_since,
     owned_suffixes,
@@ -834,9 +835,10 @@ class SymbolsMixin(CodeRepoBase):
         followed, with the version the rows of the attempt the key names are read from
         (`named_since`). The key is written before the apply's first row and given up once
         its move has landed, or by the claim that marks its files
-        (`entry_lock._no_batch_unmoved`). A batch's move that landed names the batch beside
-        its commit in the watermark's row (`scip_apply._moved`), so a key whose give-up
-        failed after it reads no file stale."""
+        (`entry_lock._no_batch_unmoved`). A batch's move that landed names the batch and the
+        digest of its attempt's parts beside its commit in the watermark's row
+        (`moved_detail`, `scip_apply._moved`), so a key whose give-up failed after it reads
+        no file stale, and one that other parts under the ID named since does."""
         keys = {applying_key(w): w for w in sorted(watermarks)}
         rows = await self._ch.query_all(
             """
@@ -853,8 +855,9 @@ class SymbolsMixin(CodeRepoBase):
             if named is None or not named["state_value"]:
                 continue
             moved = state.get(watermark) or {}
-            commit = named_detail_of(named["detail"])[0]
-            if (moved.get("state_value"), moved.get("detail")) == (commit, named["state_value"]):
+            commit, _, digest = named_detail_of(named["detail"])
+            moved_by = moved_detail_of(moved.get("detail"))[:2]
+            if moved.get("state_value") == commit and moved_by == (named["state_value"], digest):
                 continue
             unmoved[watermark] = named_since(int(named["version"]))
         return unmoved
@@ -963,6 +966,36 @@ class SymbolsMixin(CodeRepoBase):
             },
         )
         return [str(r["path"]) for r in rows]
+
+    async def scip_row_commits(self, org: str, ns: str, paths: list[str]) -> dict[str, set[str]]:
+        """Path -> the commits of the newest version of each compiler-tier symbol and edge
+        row at it, live or a tombstone, which an apply writes at the commit of the build
+        that retired the row (`scip_delta`), for each of `paths` holding one. The paths
+        travel in lists that each fit one HTTP form field (`chunks`)."""
+        found: dict[str, set[str]] = {}
+        for part in chunks(list(dict.fromkeys(paths))):
+            rows = await self._ch.query_all(
+                """
+                SELECT path, groupUniqArray(toString(commit)) AS commits FROM (
+                    SELECT path, argMax(indexed_commit, version) AS commit
+                    FROM loom.code_symbols
+                    WHERE org = {org:String} AND namespace = {ns:String} AND tier = 'scip'
+                      AND path IN {paths:Array(String)}
+                    GROUP BY qualified_name, symbol_id, path
+                    UNION ALL
+                    SELECT path, argMax(indexed_commit, version) AS commit
+                    FROM loom.code_edges
+                    WHERE org = {org:String} AND namespace = {ns:String} AND tier = 'scip'
+                      AND path IN {paths:Array(String)}
+                    GROUP BY edge_kind, to_symbol_id, from_symbol_id, path, line
+                )
+                GROUP BY path
+                """,
+                {"org": org, "ns": ns, "paths": part},
+            )
+            for r in rows:
+                found[str(r["path"])] = {str(c or "").rstrip("\0") for c in r["commits"]}
+        return found
 
     async def file_revisions(
         self, org: str, ns: str, paths: list[str], *, held_to: datetime | None = None
