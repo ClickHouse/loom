@@ -703,10 +703,14 @@ address of both owners is mandatory. The positive witnesses are the verified add
 of the owner in the org asked, and that owner itself where it is an address. An account
 of the org asked that only shares the name is another person's and admits no one. The
 org asked admits the name only on a token issued after every live link
-(`loom.sso_links`) that verifies one of those addresses on an active password account
-of the same owner in the token's org. The compare is in whole seconds with the margin of
-a cutoff (`revocation.CLOCK_SKEW_S`): a token issued less than six seconds after the
-link's second is refused. An unlinked row, a row of an address its account no longer
+(`loom.sso_links`) of an active password account that the owner of that account holds
+in the token's org. The compare is in whole seconds, and a token issued inside a link's
+margin is refused (`scim_people.link_margin_seconds`). The margin is one second for
+the whole-second compare, the clock skew of a cutoff (`revocation.CLOCK_SKEW_S`), and
+the longer of `grant_cache_ttl_seconds` and the decision's deadline: a process that did
+not write the link answers that long from a decision it read before it, kept or in
+flight, and a refresh it answers so mints a token. At the defaults the margin is 36
+seconds. An unlinked row, a row of an address its account no longer
 names, a passwordless account's row and a row of another owner, an inactive account or
 another org do not count. A principal with no issue time is refused by every org but its
 own, and the token's own org reads no link time. An

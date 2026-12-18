@@ -73,9 +73,17 @@ class People:
         return namespace
 
     async def link(
-        self, email: str, namespace: str, at: datetime, *, org: str = "", linked: int = 1
+        self,
+        email: str,
+        namespace: str,
+        at: datetime,
+        *,
+        org: str = "",
+        linked: int = 1,
+        by: str = "test",
     ) -> None:
-        """One link row of `email` to the account `namespace`, written at `at`."""
+        """One link row of `email` to the account `namespace`, written at `at` by `by`.
+        A row written again for the same account is its newer version."""
         await self.client.insert(
             "loom.sso_links",
             [
@@ -84,7 +92,7 @@ class People:
                     "org": org or self.org,
                     "namespace": namespace,
                     "linked": linked,
-                    "linked_by": "test",
+                    "linked_by": by,
                     "linked_at": at,
                     "version": time.time_ns(),
                 }
@@ -305,23 +313,43 @@ async def test_another_org_admits_through_the_one_owner_that_holds_the_address_v
     assert await refused(asked)
 
 
+@pytest.fixture
+async def versions_kept(people: People) -> AsyncIterator[None]:
+    """Merges of the link and account tables paused for the case, so every version of a
+    row written twice is still a row when a statement reads it: a merge keeps only the
+    newest, as `FINAL` does."""
+    try:
+        await people.client.execute("SYSTEM STOP MERGES loom.sso_links")
+        await people.client.execute("SYSTEM STOP MERGES loom.namespaces")
+        yield
+    finally:
+        await people.client.execute("SYSTEM START MERGES loom.sso_links")
+        await people.client.execute("SYSTEM START MERGES loom.namespaces")
+
+
+@pytest.mark.usefixtures("versions_kept")
+@pytest.mark.parametrize("by", ["cli:operator", "self", "password-link"])
 async def test_another_org_reads_the_newest_link_of_the_persons_password_accounts(
-    people: People,
+    people: People, by: str
 ) -> None:
     """Another org admits a name of the token's org only on a token issued after every
-    live link that verifies one of the person's verified addresses on an active password
-    account of the person in the token's org: whole seconds of the link's time, from six
-    seconds after it on. An unlinked row, a live row of an address its account no longer
-    names, a passwordless account's row, another owner's, an inactive account's and
-    another org's row refuse no token. The token's own org reads no link time."""
+    live link of an active password account of the person in the token's org: whole
+    seconds of the link's time, from the end of its margin on
+    (`scim_people.link_margin_seconds`). The link counts whoever wrote it (`by`), and so
+    does one of an account stored under another letter case of its owner. A row
+    unlinked at its newest version, a live row of an address its account no longer
+    names, a passwordless account's row, another owner's, the row of an account inactive
+    at its newest version and another org's row refuse no token. The token's own org
+    reads no link time."""
     home, asked, third = people.org, unique_org("scim-asked"), unique_org("scim-third")
     address, old, more = people.email("linked"), people.email("old"), people.email("more")
+    margin = scim_people.link_margin_seconds()
     second = int(time.time()) - 5000
     newest = datetime.fromtimestamp(second + 0.9, UTC)
     never = datetime.fromtimestamp(second + 100_000, UTC)  # past every token asked below
 
-    account = await people.account("pat", address, password=True)
-    await people.link(address, account, newest)
+    account = await people.account("Pat", address, password=True)
+    await people.link(address, account, newest, by=by)
     earlier = await people.account("pat", more, password=True)
     await people.link(more, earlier, newest - timedelta(seconds=5000))
     await people.account("patricia", address, org=asked)
@@ -329,13 +357,16 @@ async def test_another_org_reads_the_newest_link_of_the_persons_password_account
         await people.provision(email)
 
     unlinked = await people.account("pat", address, password=True)
-    await people.link(address, unlinked, never, linked=0)
+    await people.link(address, unlinked, never)
+    await people.link(address, unlinked, never, linked=0)  # its newer version
     await people.link(old, account, never)  # the account names `address`, not `old`
     passwordless = await people.account("pat", old)
     await people.link(old, passwordless, never)
     another = await people.account("lee", address, password=True)
     await people.link(address, another, never)
-    inactive = await people.account("pat", address, password=True, active=False)
+    before = datetime.now(UTC) - timedelta(minutes=1)
+    inactive = await people.account("pat", address, password=True, at=before)
+    await people.account("pat", address, password=True, active=False, namespace=inactive)
     await people.link(address, inactive, never)
     elsewhere = await people.account("pat", address, password=True, org=third)
     await people.link(address, elsewhere, never, org=third)
@@ -350,9 +381,12 @@ async def test_another_org_reads_the_newest_link_of_the_persons_password_account
 
     assert not await refused(home, -600)
     assert link_times() == []
-    for after, refuses in [(-600, 1), (-1, 1), (0, 1), (1, 1), (5, 1), (6, 0), (300, 0)]:
-        assert await refused(asked, after) is bool(refuses), after
-        assert link_times() == [{"newer": 1} if refuses else None], after
+    for after in (-600, -1, 0, 1, margin - 1):
+        assert await refused(asked, after), after
+        assert link_times() == [{"newer": 1}], after
+    for after in (margin, margin + 300):
+        assert not await refused(asked, after), after
+        assert link_times() == [None], after
 
 
 @pytest.mark.parametrize("count,refused", [(1024, False), (1025, True)])

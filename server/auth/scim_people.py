@@ -61,6 +61,23 @@ def _decision_seconds() -> float:
     )
 
 
+def link_margin_seconds() -> int:
+    """Seconds from a link's second during which a token counts as issued before it.
+
+    One second, since a link's time and an issue time are compared in whole seconds.
+    `revocation.CLOCK_SKEW_S`, since another replica's clock stamps the issue time. Then
+    the longest a decision read before the link still answers on a process that did not
+    write it, which mints a token from that answer: `grant_cache_ttl_seconds` for an
+    answer the process keeps, or the decision's own deadline for a read in flight that
+    straddles the link. A life that is not finite keeps an answer for good: refused."""
+    from server.auth import revocation
+
+    kept = max(float(settings.grant_cache_ttl_seconds), _decision_seconds())
+    if not math.isfinite(kept):
+        raise _Refused
+    return 1 + revocation.CLOCK_SKEW_S + math.ceil(kept)
+
+
 def requires_provisioning() -> bool:
     return bool(settings.cell and tokens(settings.scim_token) and cell.mode() == "enforced")
 
@@ -85,7 +102,8 @@ async def refuses_subject(
 
     `issued_at` is the issue time of that token. An org other than `home` admits a name
     only on a token issued after the newest link of the password accounts of the name's
-    person in `home` (`_Decision.linked_since`), and refuses a token with no issue time.
+    person in `home` and that link's margin (`_Decision.linked_since`), and refuses a
+    token with no issue time.
 
     `verified_email` is the address a sign-in, a token issue or a refresh verified for
     `subject`. Where `org` holds an account under `subject`, an active account of its
@@ -125,7 +143,13 @@ async def refuses_subject(
     async def read(primary: str) -> bool:
         seconds = _decision_seconds()
         decision = _Decision(
-            org, primary, email, _now() + seconds, home=home, issued_at=issued_at, session=True
+            org,
+            primary,
+            email,
+            _now() + seconds,
+            home=home,
+            issued_at=issued_at,
+            asks_address=True,
         )
         try:
             async with asyncio.timeout(seconds):
@@ -147,7 +171,9 @@ class _Decision:
     deadline: float
     home: str = ""  # the org of the token, where it is a concrete org other than `org`
     issued_at: int | None = None  # the issue time of that token
-    session: bool = False  # set by `refuses_subject`: its address is asked of its account
+    # Set by `refuses_subject`: the account under the primary subject must name
+    # `verified_email`.
+    asks_address: bool = False
     visiting: set[str] = field(default_factory=set)
     completed: set[str] = field(default_factory=set)
     emails: set[str] = field(default_factory=set)
@@ -270,8 +296,8 @@ class _Decision:
                 named: set[str] = set()
                 owner = await self.account(self.org, folded, named, witnesses)
                 # A session keeps the address it verified only while the account under
-                # its subject names it; the provisioning census sets no `session`.
-                if self.session and subject == self.primary and self.verified_email:
+                # its subject names it; the provisioning census sets no `asks_address`.
+                if self.asks_address and subject == self.primary and self.verified_email:
                     if owner is not None and self.verified_email not in named:
                         raise _Refused
                 mandatory.update(named)
@@ -400,18 +426,18 @@ class _Decision:
         return self._sole_owner(rows)
 
     async def linked_since(self, owner: str, addresses: list[str]) -> bool:
-        """Whether the token was issued before the newest link of `owner`'s password
-        accounts in the token's org, among the live links that verify one of `addresses`.
+        """Whether the token was issued before the newest live link of an active
+        password account of `owner` in the token's org, or inside that link's margin
+        (`link_margin_seconds`).
 
         A link changes the address an account holds verified, and a token carries no
         address, so another org admits the person only on a token issued after every
-        such link. The compare is in whole seconds with the margin of a cutoff
-        (`revocation.past_every_token_before`), since another replica's clock stamps the
-        issue time. A passwordless account is verified without a link and its rows do
-        not count."""
-        from server.auth import revocation
-
+        such link. A passwordless account is verified without a link and its rows do
+        not count. `addresses` are the verified addresses of `owner`'s accounts in the
+        token's org, so every link that counts is of one of them."""
         with pg_mirrors.reading(pg_mirrors.orgs([self.home])):
+            # `email IN` and the inner `org` change no answer: they narrow
+            # `loom.sso_links` and `loom.namespaces` by their keys.
             row = await self.query(
                 """SELECT 1 AS newer FROM loom.sso_links FINAL
                 WHERE org = {org:String} AND linked = 1 AND email IN {addresses:Array(String)}
@@ -426,7 +452,7 @@ class _Decision:
                     "owner": owner,
                     "addresses": addresses,
                     "issued": self.issued_at,
-                    "margin": 1 + revocation.CLOCK_SKEW_S,
+                    "margin": link_margin_seconds(),
                 },
             )
         return row is not None

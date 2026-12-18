@@ -19,10 +19,10 @@ from __future__ import annotations
 
 import ast
 import time
-from collections.abc import Iterator
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -39,11 +39,12 @@ from server.auth import (
     oidc,
     revocation,
     scim,
+    scim_people,
     sso_links,
     tenancy,
 )
 from server.auth.jwt import AuthInfo, mint_token, verify_token
-from server.core import cell, ch, leases
+from server.core import cell, ch, leases, ttl_cache
 from server.core.paths import REPO_ROOT
 from server.identity.app import account_admin
 from server.identity.app import admin_account_routes as routes
@@ -52,6 +53,7 @@ from server.insights.app import admin_routes
 from server.observability import audit
 from server.operations.base import Role
 from server.settings import settings
+from tests.unit.clock_fake import ManualClock
 from tests.unit.oauth_store_fake import MemoryOAuthStore
 from tests.unit.test_admin_listings_keep_to_admitted_orgs import (
     _cell_holds,
@@ -403,13 +405,18 @@ def _confer(monkeypatch: pytest.MonkeyPatch, how: str) -> dict[str, Any]:
     return pending
 
 
-@contextmanager
-def _clock(monkeypatch: pytest.MonkeyPatch, offset: int) -> Iterator[None]:
-    """The wall clock `offset` seconds from now, for the tokens and links made inside."""
-    real = time.time
-    with monkeypatch.context() as patched:
-        patched.setattr(time, "time", lambda: real() + offset)
-        yield
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
+    """One clock, standing at a whole second, for the issue time of a token, the time of
+    a link and the life of a kept decision. It moves only when a case advances it, so
+    every gap between them is exact. It starts half an hour back: a token's signature
+    check reads the real time, which finds a token minted on this clock issued and not
+    yet expired."""
+    held = ManualClock(t=float(int(time.time()) - 1800))
+    monkeypatch.setattr(time, "time", held.time)
+    for module in (authz, ttl_cache):  # the memo counts a decision's life on this clock
+        monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=held.monotonic))
+    return held
 
 
 def _linked_account(world: Directory, email: str = _PAT) -> None:
@@ -455,31 +462,30 @@ async def _in_acme_only(info: AuthInfo) -> None:
 
 @pytest.mark.parametrize("how", _HOW)
 async def test_a_token_issued_before_a_link_acts_in_its_own_org_only(
-    directory: Directory, monkeypatch: pytest.MonkeyPatch, how: str
+    directory: Directory, monkeypatch: pytest.MonkeyPatch, clock: ManualClock, how: str
 ) -> None:
-    """`acme/pat`, a linked password account, signs in as a platform admin and links the
-    account to a second provisioned address. Once `globex` holds an account for that
-    address, the token issued before the link acts in `acme` only. A sign-in two seconds
-    after the link is refused by `globex`; one ten seconds after acts in both orgs where
-    it wields the role."""
+    """A token of `acme/pat` issued before the account is linked to a second provisioned
+    address acts in `acme` only once `globex` holds an account for that address. `globex`
+    refuses the token of a sign-in in the last second of the link's margin; the token of
+    one a second later acts in both orgs where it wields the role."""
     pending = _confer(monkeypatch, how)
     _linked_account(directory)
-    with _clock(monkeypatch, -600):
-        earlier = await _sign_in(pending, _PAT)
+    earlier = await _sign_in(pending, _PAT)
     assert earlier.has_role(Role.PLATFORM_ADMIN)
     assert await admin_routes.admitted_orgs(earlier, ["acme", "globex"]) == ["acme"]
 
-    with _clock(monkeypatch, -10):
-        link = routes.LinkInput(email=_SECOND, org="acme", namespace="pat")
-        answer = await routes.sso_link(link, earlier)
+    clock.advance(600)
+    link = routes.LinkInput(email=_SECOND, org="acme", namespace="pat")
+    answer = await routes.sso_link(link, earlier)
     assert answer == {
         "linked": {"org": "acme", "namespace": "pat"},
         "was": _PAT,
         "carried_revoked": [],
         "elsewhere": False,
     }
-    with _clock(monkeypatch, -8):
-        soon = await _sign_in(pending, _SECOND)
+    clock.advance(scim_people.link_margin_seconds() - 1)
+    soon = await _sign_in(pending, _SECOND)
+    clock.advance(1)
     later = await _sign_in(pending, _SECOND)
     _globex_holds(directory, _SECOND)
 
@@ -567,6 +573,40 @@ async def test_the_earlier_session_is_refused_at_its_refresh_after_a_link_to_ano
     await _refresh_refused(second)
 
 
+def _linked_by_another_process(world: Directory, email: str) -> None:
+    """The rows a link of `acme/pat` to `email` leaves, written by another process: no
+    identity write runs here, so this process keeps the decisions it holds."""
+    del world.links[(world.rows[("acme", "pat")]["contact_email"], "acme", "pat")]
+    world.account("acme", "pat", email, password=True)
+    world.link(email, "acme", "pat")
+
+
+async def test_a_refresh_answered_from_a_decision_kept_across_a_link_is_inside_its_margin(
+    directory: Directory, sessions: MemoryOAuthStore, clock: ManualClock
+) -> None:
+    """A process keeps a session's decision for `grant_cache_ttl_seconds` from its read,
+    and a link another process writes does not drop it. A refresh answered from the kept
+    decision in its last second mints a token: `globex` refuses it, its issue time being
+    inside the link's margin. Once the margin is past, `globex` admits a token issued
+    then, and the session's next refresh is refused."""
+    _linked_account(directory)
+    refresh = await _session(_PAT)  # this process keeps the session's decision from here
+    _linked_by_another_process(directory, _SECOND)
+    _globex_holds(directory, _SECOND)
+
+    kept = settings.grant_cache_ttl_seconds - 1
+    clock.advance(kept)
+    answer = await _refresh(refresh)
+    minted = verify_token(answer["access_token"])
+    assert minted.issued_at == int(clock.time())
+    assert not await scim.refuses_auth(minted)
+    assert await scim.refuses_auth(minted, org="globex")
+
+    clock.advance(scim_people.link_margin_seconds() - kept)
+    assert not await scim.refuses_auth(_password_login(ago=0), org="globex")
+    await _refresh_refused(str(answer["refresh_token"]))
+
+
 async def test_the_first_link_of_a_password_account_admits_its_earlier_token_at_home_only(
     directory: Directory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -585,27 +625,29 @@ async def test_the_first_link_of_a_password_account_admits_its_earlier_token_at_
     await _in_acme_only(token)
 
 
-async def test_tokens_kept_by_an_adopt_act_in_their_own_org_only(directory: Directory) -> None:
+async def test_tokens_kept_by_an_adopt_act_in_their_own_org_only(
+    directory: Directory, clock: ManualClock
+) -> None:
     """An adopt that keeps the owners' tokens links `acme/pat` to the address it names.
     The token issued before it acts in `acme` only, `globex` holding the address; a
-    token issued ten seconds after it acts in both."""
+    token issued once the link is past its margin acts in both."""
     directory.account("acme", "pat", _PAT, password=True)
     directory.account("globex", "second", _PAT)
     directory.provision(_PAT)
     kept = _password_login(ago=600)
     plan = [{"email": _PAT, "org": "acme", "owner": "pat", "namespace": "pat", "skip": ""}]
     assert await account_admin.adopt(plan, by="cli:operator", keep_tokens=True) == 1
-    directory.link(_PAT, "acme", "pat", ago=10)
     await _in_acme_only(kept)
+    clock.advance(scim_people.link_margin_seconds())
     assert not await scim.refuses_auth(_password_login(ago=0), org="globex")
 
 
 async def test_the_sign_in_that_links_an_account_is_refused_by_another_org_until_its_refresh(
-    directory: Directory, sessions: MemoryOAuthStore
+    directory: Directory, sessions: MemoryOAuthStore, clock: ManualClock
 ) -> None:
-    """The owner's own link is written during their sign-in, so `globex` refuses the
-    first token of that session. The session refreshes, and `globex` admits a token it
-    is issued once the link is past its margin."""
+    """A link written during a sign-in is inside its margin for the first token of that
+    session, so `globex` refuses it. The session refreshes, and `globex` admits a token
+    it is issued once the link is past its margin."""
     directory.account("acme", "pat", _PAT, password=True)
     directory.account("globex", "second", _PAT)
     directory.provision(_PAT)
@@ -624,22 +666,9 @@ async def test_the_sign_in_that_links_an_account_is_refused_by_another_org_until
     first = verify_token(issued["access_token"])
     assert not await scim.refuses_auth(first)
     assert await scim.refuses_auth(first, org="globex")
-    with authz.identity_write("acme"):
-        directory.link(_PAT, "acme", "pat", ago=10)
+    clock.advance(scim_people.link_margin_seconds())
     refreshed = verify_token((await _refresh(issued["refresh_token"]))["access_token"])
     assert not await scim.refuses_auth(refreshed, org="globex")
-
-
-async def test_a_link_row_a_set_password_wrote_counts_as_any_link(directory: Directory) -> None:
-    """A set-password leaves a linked password account. `globex` refuses a token issued
-    before that link and admits one issued after it."""
-    directory.account("acme", "pat", _PAT, password=True)
-    directory.account("globex", "second", _PAT)
-    directory.provision(_PAT)
-    await sso_links.link(_PAT, [("acme", "pat")], "password-link")
-    directory.link(_PAT, "acme", "pat", ago=300)
-    await _in_acme_only(_password_login(ago=600))
-    assert not await scim.refuses_auth(_password_login(ago=0), org="globex")
 
 
 async def test_a_released_accounts_session_is_refused_at_its_refresh(

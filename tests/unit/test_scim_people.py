@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from server.auth import authz, login, machines, scim
+from server.auth import authz, login, machines, revocation, scim, scim_people
 from server.core import cell, ch
 from server.settings import settings
 
@@ -903,47 +903,93 @@ def _link_time_reads(people: People) -> list[dict[str, Any]]:
     return [p for p in people.reads if "margin" in p]
 
 
+def _issued(origin: str, after: int) -> int:
+    """An issue time `after` seconds from the link's second (`link`) or from the end of
+    that link's margin (`margin`)."""
+    return _LINKED + after + (scim_people.link_margin_seconds() if origin == "margin" else 0)
+
+
 @pytest.mark.parametrize(
-    ("after", "refused"),
-    [(-600, True), (-1, True), (0, True), (5, True), (6, False), (300, False)],
+    ("origin", "after", "refused"),
+    [
+        ("link", -600, True),
+        ("link", -1, True),
+        ("link", 0, True),
+        ("margin", -1, True),
+        ("margin", 0, False),
+        ("margin", 300, False),
+    ],
 )
 async def test_another_org_admits_only_a_token_issued_after_the_persons_newest_link(
-    people, after, refused
+    people, origin, after, refused
 ):
     """`globex` admits `acme/pat` through their shared address only on a token issued
     after the newest link of the person's password accounts in `acme`: whole seconds,
-    with the margin of a cutoff, so from six seconds after the link's second on. `acme`
-    admits every one of them."""
+    from the end of the link's margin on (`link_margin_seconds`). `acme` admits every
+    one of them."""
     _shared_address(people)
     people.linked_at[("acme", "pat")] = _LINKED
-    token = _person(issued_at=_LINKED + after)
+    issued = _issued(origin, after)
+    token = _person(issued_at=issued)
     assert not await scim.refuses_auth(token, org="acme")
     assert await scim.refuses_auth(token, org="globex") is refused
     (read,) = _link_time_reads(people)
     assert (read["org"], read["owner"], read["addresses"]) == ("acme", "pat", [_PAT])
-    assert (read["issued"], read["margin"]) == (_LINKED + after, 6)
+    assert (read["issued"], read["margin"]) == (issued, scim_people.link_margin_seconds())
 
 
-@pytest.mark.parametrize(("after", "refused"), [(-1, True), (6, False)], ids=["before", "after"])
+@pytest.mark.parametrize(
+    ("ttl", "read_timeout", "kept"),
+    [(10.0, 30.0, 30), (45.0, 30.0, 45), (10.0, 2.5, 10), (0.5, 2.5, 3), (-1.0, 0.0, 30)],
+    ids=["defaults", "a longer memo", "a shorter read", "both short", "no memo, no read limit"],
+)
+def test_the_margin_of_a_link_covers_a_decision_another_process_still_answers(
+    monkeypatch, ttl, read_timeout, kept
+):
+    """The margin is the second of the whole-second compare, the clock skew of a cutoff
+    and the longer of the two lives a decision read before the link has on a process
+    that did not write it: the memo's (`grant_cache_ttl_seconds`) and a read in flight's
+    (the decision's deadline, 30 seconds or a shorter positive `ch_timeout_read_s`),
+    rounded up to a whole second."""
+    assert (settings.grant_cache_ttl_seconds, settings.ch_timeout_read_s) == (10.0, 30.0)
+    monkeypatch.setattr(settings, "grant_cache_ttl_seconds", ttl)
+    monkeypatch.setattr(settings, "ch_timeout_read_s", read_timeout)
+    assert scim_people.link_margin_seconds() == 1 + revocation.CLOCK_SKEW_S + kept
+
+
+@pytest.mark.parametrize("ttl", [float("inf"), float("nan")], ids=["inf", "nan"])
+async def test_a_memo_that_never_expires_admits_no_token_in_another_org(people, monkeypatch, ttl):
+    """A `grant_cache_ttl_seconds` that is not finite keeps a decision for good, so no
+    token is past a link's margin: another org refuses the person, and the token's own
+    org decides as ever."""
+    monkeypatch.setattr(settings, "grant_cache_ttl_seconds", ttl)
+    _shared_address(people)
+    token = _person()
+    assert not await scim.refuses_auth(token, org="acme")
+    assert await scim.refuses_auth(token, org="globex")
+    assert not _link_time_reads(people)
+
+
+@pytest.mark.parametrize("past", [False, True], ids=["before", "after"])
 @pytest.mark.parametrize(
     "behind",
     [{"creator": "lee"}, {"parent_subjects": ("lee",)}, {"impersonated_by": "lee"}],
     ids=["creator", "parent", "bearer"],
 )
-async def test_a_name_behind_a_token_is_decided_by_the_tokens_issue_time(
-    people, behind, after, refused
-):
+async def test_a_name_behind_a_token_is_decided_by_the_tokens_issue_time(people, behind, past):
     """The creator, a parent and the bearer of a token are decided with the token's
     issue time: `globex` refuses a token of `pat` with `acme/lee` behind it issued before
-    the newest link of `acme/lee`'s account and admits one issued after it."""
+    the newest link of `acme/lee`'s account and admits one issued past that link's
+    margin."""
     _shared_address(people)
     people.accounts.append(("acme", "lee", "lee@corp.test", True))
     people.accounts.append(("globex", "lee", "lee@corp.test", True))
     people.provision("lee@corp.test")
     people.linked_at[("acme", "lee")] = _LINKED
-    token = _person(issued_at=_LINKED + after, **behind)
+    issued = _issued("margin", 0) if past else _issued("link", -1)
+    token = _person(issued_at=issued, **behind)
     assert not await scim.refuses_auth(token, org="acme")
-    assert await scim.refuses_auth(token, org="globex") is refused
+    assert await scim.refuses_auth(token, org="globex") is not past
 
 
 async def test_another_org_refuses_a_principal_with_no_issue_time(people):

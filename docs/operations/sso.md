@@ -118,16 +118,15 @@ account keeps its subject, grants, namespaces and data; no new one is made.
   revokes every token the adopted subjects hold, so people sign in again, and
   that includes the service-account and MCP tokens they made from their
   sessions: CI using one of those breaks until it gets a bot of its own (see
-  below). `--keep-tokens` keeps them, and with them any tokens a squatter made;
-  on a cell that requires SCIM provisioning the kept tokens act in the account's
-  own org only, until the person signs in again
-  ([platform admins](#platform-admins)).
+  below). `--keep-tokens` keeps them, and with them any tokens a squatter made.
   That revocation holds in every org, so `/v1/admin/sso.adopt` applies without
   `keep_tokens` only with auth off or for a caller every org of the namespace
   directory, and on a cell every org the cell holds, admits: any other caller is
   answered 403 `AUTH_INSUFFICIENT`, the same for every body, with nothing linked
   or revoked, and sends it with `keep_tokens` or runs `loom sso adopt` on the
-  host.
+  host. On a cell that requires SCIM provisioning the kept tokens act in the
+  account's own org only; the person signs in again to act in another org
+  ([platform admins](#platform-admins)).
   A bot that signed up with a password at the domain is in the list too:
   leave it out with `--skip <its email>` (repeatable), so it keeps the tokens
   it runs on until it moves to `loom bot`. A `--skip` that matches no unlinked
@@ -140,11 +139,12 @@ account keeps its subject, grants, namespaces and data; no new one is made.
 link --email <their provider address> --org <org> --namespace <ns>` shows
   the account, and `--apply` makes that address its contact and links it, so
   their next SSO sign-in lands on it with its subject, grants, data and tokens
-  (none are revoked). On a cell that requires SCIM provisioning, a session
+  (none are revoked; `loom revoke-token --subject` ends them). On a cell that
+  requires SCIM provisioning, the account's own org decides those tokens by the
+  address the account now holds, an org other than the account's own admits the
+  person only on a token issued after the link and its margin, and a session
   signed in under the old address ends at its next refresh, so the person signs
-  in again under the new one, and an org other than the account's own admits the
-  person only on a token issued after the link
-  ([platform admins](#platform-admins)). The link
+  in again under the new one ([platform admins](#platform-admins)). The link
   needs SSO on, as adopt does: with self-signup closed,
   nobody can register the freed address and inherit what it named. The old
   address's links go, and a grant once revoked under it is carried to the
@@ -323,11 +323,17 @@ On a cell that requires SCIM provisioning, a platform admin whose subject is a h
 acts in an org other than the one they signed in to only where that org holds an account
 with their verified email, under any name, and every email of both accounts is
 provisioned. An account there with only the same name is another person's and admits no
-one. A link revokes no token, and the account's own org goes on admitting them. Another
-org admits the person only on a token issued after the newest link of their password
-account: a token issued before that link, or in the six seconds after it, acts in no
-other org, so a platform admin signs in again after a link. A session signed in under an
-address its account no longer names ends at its next refresh. A person whose accounts in
+one. A link revokes no token: the account's own org decides them by the address the
+account now holds, and `loom revoke-token --subject` ends them. Another org admits the
+person only on a token issued after the newest link of their password account and that
+link's margin: a token issued before the link, or inside the margin after it, acts in no
+other org, so a platform admin signs in again once the margin is past. The margin is one
+second for the whole-second compare, five seconds of clock skew, and the longer of
+`LOOM_GRANT_CACHE_TTL_SECONDS` and the deadline of a provisioning decision (30 seconds,
+or a smaller positive `LOOM_CH_TIMEOUT_READ_S`), which is how long a server process that
+did not write the link may still answer from a decision it read before it: 36 seconds by
+default. A session signed in under an address its account no longer names ends at its
+next refresh. A person whose accounts in
 two orgs share a name and no verified email signs in to
 each org on its own. A platform admin whose subject is their provisioned email is decided
 by that email in every org. A `--platform-admin` bot acts in every org.
@@ -1108,7 +1114,8 @@ a caller every org of the namespace directory, and on a cell every org the cell
 holds, admits. A platform admin that one
 of those orgs refuses (on a cell that requires SCIM provisioning, a person whose
 subject is a handle and for whom one of them holds no account with their verified
-email, or holds an email that is not provisioned:
+email, or holds an email that is not provisioned, or whose token was issued before
+the newest link of their password account or inside its margin:
 [platform admins](#platform-admins),
 [which orgs a cell asks](../architecture/cells.md#the-tenancy-check-and-placement))
 is answered 403 `AUTH_INSUFFICIENT`, the same

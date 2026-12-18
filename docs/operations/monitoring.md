@@ -313,7 +313,9 @@ extracting a deferred batch, indexing a commit.
   ([the tenancy check](../architecture/cells.md#the-tenancy-check-and-placement)). Any
   other caller (on such a cell, a person whose subject is a handle and for whom one of
   the orgs the cell asks holds no account with their verified email, or holds an email
-  that is not provisioned), and every token caller while
+  that is not provisioned, or whose token was issued before the newest link of their
+  password account or inside its margin:
+  [platform admins](sso.md#platform-admins)), and every token caller while
   the orgs or one org's decision cannot be
   read, gets each row without `last_error` and `namespace`, its outcome and detail cut
   to their numbers and flags; the state, `last_error_kind` and the counts are served to
