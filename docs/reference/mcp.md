@@ -363,13 +363,14 @@ What a client gets with and without a plugin is in
   `agent`, for a `code.*` call, for `memory.update`, which still resolves its key across
   agents, and for the reads across agents (`memory.search`, `memory.list`,
   `memory.search_trace`, `memory.history`, `memory.related`), which still read every
-  agent's rows. The span and the read receipt of an operation whose input has no `agent`
-  field carry that agent too; for an operation whose input declares `agent` they keep
-  the agent its handler receives (`*` for a read across agents, `-` for a `code.*` call
-  and for `memory.update`), and so does the `loom.code_search_trace` row of a served
-  `code.*` call. A call that names another agent, `*` included, is recorded under the
-  one it names. A row filed under no org and a refusal answered before the caller is
-  bound name no agent. The pre-dispatch namespace check reads a call's
+  agent's rows. The span of an operation whose input has no `agent` field carries that
+  agent too, and so does its read receipt where the request names no consumer; for an
+  operation whose input declares `agent` they keep the agent its handler receives (`*`
+  for a read across agents, `-` for a `code.*` call and for `memory.update`), and so
+  does the `loom.code_search_trace` row of a served `code.*` call. A call that names
+  another agent, `*` included, is recorded under the one it names. A row filed under no
+  org and a refusal answered before the caller is bound name no agent. The pre-dispatch
+  namespace check reads a call's
   `namespace` in the org the call acts in. The default workspace is a namespace of the
   caller's own org, so a call that names another org and no `namespace` (a blank or `-`
   one names none) gets none: an op whose `namespace` is required fails validation naming
