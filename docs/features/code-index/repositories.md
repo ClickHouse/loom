@@ -723,8 +723,9 @@ name by itself, since the text before an `@` can be a part of a user info and a 
 a fragment is no part of a repository's name. An operation that resolves a repository
 resolves it as it resolves an `owner/name`, by the name the code index holds for the
 caller, and answers one it does not find in its usual words (`decision.pr_block` its
-404); `instructions.sync`, whose `repo` is a `repo:<id>` tag or a remote, refuses it with
-its 422. A repository the code index holds keeps the id its
+404); `memory.instructions_sync` and `memory.instructions_plan`, whose `repo` is a
+`repo:<id>` tag or a remote, refuse it with a 422. A repository the code index holds
+keeps the id its
 remote derives, whatever the path of that remote holds: name one whose remote has no
 identity by its `repo:<id>`, its code namespace or its `owner/name`. A namespace's
 document rules (`document_repo`) store and show their repository under a name the code
@@ -754,7 +755,8 @@ action send the `host/owner/name` of the checkout's remote or of the value, or e
 value that holds none of `://`, `@`, `?` and `#` as given. A `--repo` with no identity
 that holds one of them exits 2 with nothing sent, and a checkout whose origin has no
 identity is read as one with no origin that names a repository: name the repository by
-its `repo:<id>`, its `owner/name` or `--namespace`. `loom pr decisions` sends the
+its `repo:<id>` or `--namespace`, or by its `owner/name` when that holds none of the
+three. `loom pr decisions` sends the
 `host/owner/name` of the value, of gh's default repository or of the checkout's remote,
 and exits 2 for a `--repo` with no identity. `loom ingest-sessions` and
 `loom import-native-memory` tag what they import from a checkout whose remote has no

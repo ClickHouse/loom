@@ -8345,8 +8345,9 @@ before.
      the host part is read after its last `@`, so for `login@host:path` with an `@` in
      its login N derives the id of the `host/owner/name` after it. From a reference
      with none N derives no `host/owner/name`, no id and no name, wherever it reads
-     one: the `repo` of `run.begin` and `run.progress`, of `instructions.sync`
-     (refused with its 422) and of `decision.pr_block`, a `loom-repo:` value, a
+     one: the `repo` of `run.begin` and `run.progress`, of `memory.instructions_sync`
+     and `memory.instructions_plan` (refused with a 422) and of `decision.pr_block`, a
+     `loom-repo:` value, a
      repository URL in a memory's text, and the remote of a checkout that
      `loom ingest-sessions` and `loom import-native-memory` tag by, which then carries
      its `project:` tag alone. N resolves such a reference as it resolves an
