@@ -220,12 +220,13 @@ async def test_a_key_too_long_for_an_index_refuses_naming_the_addresses_that_can
     """Fails when Postgres's refusal of an index entry's size, which names no row, reaches
     the operator without the scope and the row, or with the driver's detail and hint to
     change the schema; when it names a row whose index text is within `pg.KEY_MAX_BYTES`, an
-    address twice, two addresses alike in their first 100 characters and bytes once, by
-    their address or their user id, a row's text over the bound or its bytes wrongly, a
-    shorter dataset's bytes for a document's longest, or one text of a row over the bound in
-    both; or when it counts characters for bytes, or names more than five addresses or
-    miscounts the rest. With the scope's text, each named text but the multi-byte address
-    and the longer dataset is one byte over the bound, and the first row is at it in both
+    address twice or not as a Python string literal, two addresses alike in their first 100
+    characters and bytes once, by their address or their user id, a row's text over the
+    bound or its bytes wrongly, a shorter dataset's or user id's bytes for a document's
+    longest, a document once for each version, or one text of a row over the bound in both;
+    or when it counts characters for bytes, or names more than five addresses or miscounts
+    the rest. With the scope's text, each named text but the multi-byte address and the
+    longer dataset is one byte over the bound, and the first row is at it in both
     indexes."""
 
     class _Conn:
@@ -239,16 +240,18 @@ async def test_a_key_too_long_for_an_index_refuses_naming_the_addresses_that_can
 
     rows = [
         {"source_uri": "fits" + "u" * 2_554, "user_id": "x" * 2_559},
-        {"source_uri": "address" + "u" * 2_552, "user_id": "x"},
+        {"source_uri": "it's\naddress" + "u" * 2_547, "user_id": "x"},
         # Another address alike in its first 100 characters and its bytes: named apart.
-        {"source_uri": "address" + "u" * 2_551 + "v", "user_id": "x"},
-        {"source_uri": "dataset", "dataset_id": "d" * 2_552, "user_id": "x"},
+        {"source_uri": "it's\naddress" + "u" * 2_546 + "v", "user_id": "x"},
+        {"source_uri": "dataset", "dataset_id": "d" * 2_552, "doc_version": 1, "user_id": "x"},
         # A longer dataset of the same document, between two versions of the shorter one:
         # the document is named once, with the longest.
-        {"source_uri": "dataset", "dataset_id": "e" * 2_560, "user_id": "x"},
-        {"source_uri": "dataset", "dataset_id": "d" * 2_552, "user_id": "x", "version": 2},
-        # Fewer characters than the bound, more bytes.
-        {"source_uri": "user", "user_id": "é" * 1_280},
+        {"source_uri": "dataset", "dataset_id": "e" * 2_560, "doc_version": 1, "user_id": "x"},
+        {"source_uri": "dataset", "dataset_id": "d" * 2_552, "doc_version": 2, "user_id": "x"},
+        # Fewer characters than the bound, more bytes; a later version's longer user id is
+        # named with the same address, once.
+        {"source_uri": "user", "doc_version": 1, "user_id": "é" * 1_280},
+        {"source_uri": "user", "doc_version": 2, "user_id": "é" * 1_281},
         # Two more documents of that user, alike in their first 100 characters: named apart.
         {"source_uri": "person" + "p" * 150, "user_id": "é" * 1_280},
         {"source_uri": "person" + "p" * 149 + "q", "user_id": "é" * 1_280},
@@ -260,11 +263,13 @@ async def test_a_key_too_long_for_an_index_refuses_naming_the_addresses_that_can
     text = str(refused.value)
     both = "its address, 2,561 bytes of index text; its user id, 2,561 bytes of index text"
     person = f"{'person' + 'p' * 94!r} (its user id, 2,561 bytes of index text)"
+    # As a Python string literal: the quote and the newline escaped.
+    quoted = "\"it's\\naddress" + "u" * 88 + '" (its address, 2,561 bytes of index text)'
     named = [
-        f"{rows[1]['source_uri'][:100]!r} (its address, 2,561 bytes of index text)",
-        f"{rows[2]['source_uri'][:100]!r} (its address, 2,561 bytes of index text)",
+        quoted,
+        quoted,
         "'dataset' (its address and dataset, 2,569 bytes of index text)",
-        "'user' (its user id, 2,561 bytes of index text)",
+        "'user' (its user id, 2,563 bytes of index text)",
         person,
         person,
         f"{'地' * 100!r} (its address, 2,702 bytes of index text)",
@@ -281,6 +286,7 @@ async def test_a_key_too_long_for_an_index_refuses_naming_the_addresses_that_can
         return str(too_long).removeprefix("w: e; k is longer than a Postgres index entry holds")
 
     assert among(5) == "; it is among 0, 1, 2, 3, 4; then"
+    assert among(6) == "; it is among 0, 1, 2, 3, 4 and 1 more; then"
     assert among(7) == "; it is among 0, 1, 2, 3, 4 and 2 more; then"
 
 
@@ -669,13 +675,13 @@ async def test_a_refusal_key_too_long_for_an_index_refuses_naming_the_org_and_th
     """Fails when Postgres's refusal of a refusal's index entry, which names no row, reaches
     the operator without the org and the key, names a key whose text is within
     `pg.KEY_MAX_BYTES`, names a scope and user twice or with other than its longest key's
-    bytes, names one for two scope kinds, two scopes or two users, or names them out of key
-    order; a skipped refusal would let a write it refuses through. With the org's text, a
-    value's keys are read by kind: its `anchor` key is three bytes over the bound, its
-    `anchored` key five and its `text` key one, and another user's key is at it; the same
-    value and user under `erased_identity`, another user of the value and another value of
-    the user are over it too, the last a byte longer than the one before it, so the order by
-    size is not the key order."""
+    bytes, names one for two scope kinds, two scopes or two users, even alike in their first
+    100 characters, or names them out of key order; a skipped refusal would let a write it
+    refuses through. With the org's text, a value's keys are read by kind: its `anchor` key
+    is three bytes over the bound, its `anchored` key five and its `text` key one, and
+    another user's key is at it; the same value and user under `erased_identity`, another
+    user of the value and another value of the user are over it too, the last a byte longer
+    than the one before it, so the order by size is not the key order."""
 
     @asynccontextmanager
     async def dedicated(**_: Any) -> Any:
@@ -693,8 +699,9 @@ async def test_a_refusal_key_too_long_for_an_index_refuses_naming_the_org_and_th
     again = over | {"kind": "anchored", "digest": "cd" * 32}
     at = _refusal(scope_value="s" * 1_242, user_id="u" * 1_241)
     erased = over | {"scope_kind": "erased_identity"}
-    other_user = _refusal(scope_value="s" * 1_242, user_id="v" * 1_242)
-    other_scope = _refusal(scope_value="t" * 1_243, user_id="u" * 1_242)
+    # Another user and another value, each alike in its first 100 characters: named apart.
+    other_user = _refusal(scope_value="s" * 1_242, user_id="u" * 1_241 + "v")
+    other_scope = _refusal(scope_value="s" * 1_242 + "t", user_id="u" * 1_242)
     rows = _insert("memory_refusals", over, first, again, at, erased, other_user, other_scope)
     ch = LocalCH("USE loom", ddl("memory_refusals"), rows)
     with pytest.raises(mover.Refused) as refused:
@@ -702,14 +709,14 @@ async def test_a_refusal_key_too_long_for_an_index_refuses_naming_the_org_and_th
     text = str(refused.value)
     error = 'index row size 2912 exceeds btree version 4 maximum 2704 for index "k"'
     key = "a refusal's key is longer than a Postgres index entry holds"
-    s, t, u, v = (c * 100 for c in "stuv")
+    s, u = (c * 100 for c in "su")
     # In key order, not by size, each with its longest key's bytes.
     named = ", ".join(
         [
             f"erased_identity {s!r} of user {u!r} (2,568 bytes of index text)",
             f"identity {s!r} of user {u!r} (2,565 bytes of index text)",
-            f"identity {s!r} of user {v!r} (2,561 bytes of index text)",
-            f"identity {t!r} of user {u!r} (2,562 bytes of index text)",
+            f"identity {s!r} of user {u!r} (2,561 bytes of index text)",
+            f"identity {s!r} of user {u!r} (2,562 bytes of index text)",
         ]
     )
     kept = (

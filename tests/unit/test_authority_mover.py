@@ -40,6 +40,44 @@ def test_every_postgres_table_has_a_class() -> None:
     assert created == set(authority_copy.TABLE_CLASSES)
 
 
+# The tables the design page's two group rows stand for.
+_PAGE_GROUPS = {
+    "cell and tenancy tables": {
+        "cell_first",
+        "cell_probe",
+        "cell_readers",
+        "cell_self",
+        "org_admins",
+        "org_deletions",
+        "org_registry_state",
+        "org_sync_state",
+        "orgs",
+        "tenancy",
+        "tenancy_mode",
+    },
+    "MCP worker tables": {
+        "mcp_worker_accounts",
+        "mcp_worker_approvals",
+        "mcp_worker_enrollment_challenges",
+        "mcp_worker_source_readers",
+    },
+}
+
+
+def test_the_design_page_classes_every_table_as_the_mover_does() -> None:
+    """Fails when the design page's table of Postgres table classes leaves a table out,
+    names one the migrations do not create, or gives one another class than
+    `authority_copy.TABLE_CLASSES`."""
+    page = (DOCS_DIR / "architecture" / "authority-migration.md").read_text()
+    table = page.split("\n| Postgres table", 1)[1].split("\n\n", 1)[0]
+    classes: dict[str, str] = {}
+    for line in table.splitlines()[2:]:
+        name, cls = (cell.strip() for cell in line.split("|")[1:3])
+        for t in re.findall(r"`(\w+)`", name) or _PAGE_GROUPS[name]:
+            classes[t] = cls
+    assert classes == dict(authority_copy.TABLE_CLASSES)
+
+
 def test_an_erasure_reaches_every_table_the_pre_copy_fills_but_the_refusals() -> None:
     """A refusal outlives an erasure under the Postgres authority too."""
     assert set(authority_copy.SCOPE_TABLES) == {
