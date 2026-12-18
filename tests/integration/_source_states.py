@@ -21,6 +21,11 @@ _HEAD = (
     "SELECT source_id, value, detail FROM loom.cursors "
     "WHERE org = $1 AND consumer = $2 AND namespace = $3 AND scope = $4"
 )
+# The id of the active source registered under a name: the Postgres head's.
+_REGISTERED = (
+    "SELECT source_id::text FROM loom.knowledge_sources "
+    "WHERE org = $1 AND namespace = $2 AND name = $3 AND active"
+)
 _PUT_HEAD = """
 INSERT INTO loom.cursors (org, consumer, namespace, scope, source_id, value, detail, status,
     last_synced_at, verified_gap_s)
@@ -53,7 +58,7 @@ def rewrite_detail(
     """Store `change(detail)` as the detail of the sync state under `name`, its stamp
     kept, as a turn that wrote it would; a state not stored yet starts from {}."""
     if pg.enabled():
-        _blocking(_rewrite_head(ch_client, org, namespace, name, change))
+        _blocking(_rewrite_head(org, namespace, name, change))
         return
     value, text = _row(ch_client, org, namespace, name)
     detail = change(dict(json.loads(text)) if text else {})
@@ -91,7 +96,6 @@ async def _head(org: str, namespace: str, name: str) -> Any:
 
 
 async def _rewrite_head(
-    ch_client: Any,
     org: str,
     namespace: str,
     name: str,
@@ -107,7 +111,8 @@ async def _rewrite_head(
             detail = dict(json.loads(head["detail"])) if head["detail"] else {}
         else:
             # A state is read by the id of the source it was written for: the registry's.
-            source_id, value, detail = _registered(ch_client, org, namespace, name), "", {}
+            registered = await conn.fetchval(_REGISTERED, org, namespace, name)
+            source_id, value, detail = registered or name, "", {}
         row = state_row(source_id, value, change(detail))
         await conn.execute(
             _PUT_HEAD,
@@ -124,13 +129,3 @@ async def _rewrite_head(
         )
     finally:
         await conn.close()
-
-
-def _registered(ch_client: Any, org: str, namespace: str, name: str) -> str:
-    rows = ch_client.query(
-        "SELECT toString(source_id) FROM loom.knowledge_sources FINAL "
-        "WHERE org = {org:String} AND namespace = {ns:String} AND name = {name:String} "
-        "AND active",
-        parameters={"org": org, "ns": namespace, "name": name},
-    ).result_rows
-    return str(rows[0][0]) if rows else name

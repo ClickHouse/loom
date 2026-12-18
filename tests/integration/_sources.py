@@ -5,15 +5,12 @@ a seed leaves out; under the Postgres authority the registry is a Postgres head
 
 from __future__ import annotations
 
-import asyncio
 import json
-from collections.abc import Awaitable, Callable
-from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from server.core import pg
 from server.knowledge.store import pg_sources
-from server.settings import settings
+from tests.integration._resources import in_postgres
 
 NAME = "design-decks"
 CONFIG = {"folder_ids": ["1AbCdEfGhIjKlMnOp"], "include": ["slides"]}
@@ -62,13 +59,13 @@ def put_source(ch: Any, row: dict[str, Any]) -> None:
             )
             await pg_sources.copy(conn, stored)
 
-    _in_postgres(copy)
+    in_postgres(copy)
 
 
 def retirement(ch: Any, org: str, ns: str) -> list[tuple[bool, str]]:
     """Each source row of the namespace as (active, credential_enc)."""
     if pg.enabled():
-        rows = _in_postgres(
+        rows = in_postgres(
             lambda conn: conn.fetch(
                 f"SELECT active, credential_enc FROM {pg_sources.TABLE}"
                 " WHERE org = $1 AND namespace = $2",
@@ -83,20 +80,3 @@ def retirement(ch: Any, org: str, ns: str) -> list[tuple[bool, str]]:
             parameters={"org": org, "ns": ns},
         ).result_rows
     return [(bool(r[0]), str(r[1])) for r in rows]
-
-
-def _in_postgres[T](work: Callable[[Any], Awaitable[T]]) -> T:
-    """`work(conn)` on a connection and a loop of its own: a seed runs from a sync or an
-    async test alike, and leaves the pool of the test's own loop alone."""
-
-    async def run() -> T:
-        import asyncpg
-
-        conn = await asyncpg.connect(settings.pg_dsn)
-        try:
-            return await work(conn)
-        finally:
-            await conn.close()
-
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        return pool.submit(asyncio.run, run()).result()

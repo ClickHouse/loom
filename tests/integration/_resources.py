@@ -235,6 +235,54 @@ async def register_rows(ch: Any, rows: list[dict[str, Any]]) -> None:
         await ch.insert("loom.namespaces", rows)
 
 
+def seed_namespaces(ch_client: Any, rows: list[dict[str, Any]]) -> None:
+    """Namespace registry rows (one set of columns) where the server keeps them, from a
+    sync or an async test: in `loom.namespaces` through the sync client `ch_client`, its
+    defaults filling the columns the rows leave out, and under the Postgres authority each
+    stored row copied whole to the head. A seed names an org no server has read, so no
+    cache holds it and no generation moves; the mirror already holds the same row."""
+    from server.core import pg, pg_registry
+
+    ch_client.insert(
+        "loom.namespaces", [list(r.values()) for r in rows], column_names=list(rows[0])
+    )
+    if not pg.enabled():
+        return
+    stored = ch_client.query(
+        f"SELECT {', '.join(pg_registry.NAMES)} FROM loom.namespaces FINAL"
+        " WHERE (org, namespace) IN {keys:Array(Tuple(String, String))}",
+        parameters={"keys": sorted({(r["org"], r["namespace"]) for r in rows})},
+    ).named_results()
+    heads = [list(pg_registry.head_values(r).values()) for r in stored]
+    sets = ", ".join(f"{c} = EXCLUDED.{c}" for c in pg_registry.NAMES[2:])
+    sql = (
+        f"INSERT INTO {pg_registry.TABLE} ({', '.join(pg_registry.NAMES)}) VALUES "
+        f"({', '.join(f'${i}' for i in range(1, len(pg_registry.NAMES) + 1))}) "
+        f"ON CONFLICT (org, namespace) DO UPDATE SET {sets}"
+    )
+    in_postgres(lambda conn: conn.executemany(sql, heads))
+
+
+def in_postgres[T](work: Callable[[Any], Awaitable[T]]) -> T:
+    """`work(conn)` on a Postgres connection and a loop of its own, so a sync helper runs
+    it from a sync or an async test alike and leaves the pool of the test's loop alone."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    async def run() -> T:
+        import asyncpg
+
+        from server.settings import settings
+
+        conn = await asyncpg.connect(settings.pg_dsn)
+        try:
+            return await work(conn)
+        finally:
+            await conn.close()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(asyncio.run, run()).result()
+
+
 def memory_rows(client: Any, org: str) -> list[tuple[Any, ...]]:
     """Each of the org's loom.memory rows at its latest version (FINAL), as its identity
     and the fields a write changes, for a "wrote nothing" check that compares two of
