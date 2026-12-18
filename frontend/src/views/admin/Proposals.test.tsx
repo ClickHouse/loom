@@ -3996,6 +3996,36 @@ describe("a request for opinions on the Proposals tab", () => {
     expect(screen.queryByRole("dialog", { name: "Get opinions" })).toBeNull();
     expect(curatorOpinionsRequest).not.toHaveBeenCalled();
   });
+
+  it("Get an opinion is unavailable while the curator is off on the deployment, saying what it needs", async () => {
+    // Fails when the review opens a request the server refuses for a prerequisite that
+    // curator.status already answered, or reads the prerequisite as one that holds.
+    const setup = (code: string, needed_for: string, met: boolean, changed_by = "operator") => ({
+      code,
+      title: code === "deployment_on" ? "The curator is turned on for this deployment" : code,
+      needed_for,
+      met,
+      changed_by,
+    });
+    vi.mocked(curatorStatus).mockResolvedValue({
+      mode: "assist",
+      setup: [
+        setup("deployment_on", "pass", false),
+        setup("provider", "opinions", true),
+        setup("gaps_on", "repeated_questions", false),
+      ],
+      opinions: { items: [] },
+    });
+    await show([P]);
+    const ask = within(await open()).getByRole("button", { name: "Get an opinion" });
+    await waitFor(() => expect(ask).toHaveAttribute("aria-disabled", "true"));
+    expect(ask).toHaveAccessibleDescription(
+      "Opinions need this first: The curator is turned on for this deployment. An operator of this deployment can change this.",
+    );
+    await userEvent.click(ask);
+    expect(screen.queryByRole("dialog", { name: "Get opinions" })).toBeNull();
+    expect(curatorOpinionsRequest).not.toHaveBeenCalled();
+  });
 });
 
 describe("the session memories waiting for the caller's review", () => {

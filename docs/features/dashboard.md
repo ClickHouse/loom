@@ -3358,14 +3358,17 @@ selected row was passed over. A request that files nothing, because no proposal 
 plan is still to be asked about, reads the plan of every selected row again. The cost is
 estimated for the guide and the texts as the plan read them: a guide saved before the
 curator's check is the one sent. A prerequisite of the curator that is not met is
-shown with its title and who can change it, a namespace outside `assist` mode reads that
-opinions are asked for in that mode, a request that is already queued or running is said,
+said as what opinions need ("Opinions need this first: The curator is turned on for this
+deployment. An operator of this deployment can change this."), a namespace outside
+`assist` mode reads that opinions are asked for in that mode, a request that is already queued or running is said,
 and a busy curator offers **Retry**. The rows stay selected when the dialog closes.
 
 A proposal's review offers **Get an opinion** beside its decisions. It opens the same
 dialog on that one proposal, over the review, which stays open. It is unavailable, with the
 reason, for a role that cannot file a request and for a sensitive proposal, which is not
-sent to a model.
+sent to a model. It and **Get opinions…** are also unavailable while a prerequisite of
+opinions does not hold, with that line; the tab reads the prerequisites (`setup` and
+`mode`) from the `curator.status` answer that carries the rows' opinions.
 
 Under the toolbar the tab says how the namespace's newest
 [request for opinions](memory/writing.md#a-models-opinion-on-a-proposal) stands, whoever
