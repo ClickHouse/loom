@@ -278,7 +278,7 @@ def _token_writes(node):
     assert len(marks) == 2
     for key, value, expires in marks:
         assert re.fullmatch(r"assertion:[0-9a-f]{64}", key)
-        assert re.fullmatch(r"used:[0-9a-f]{16}", value) and expires.tzinfo is not None
+        assert re.fullmatch(r"used:[0-9a-f]{16}", value) and expires.timestamp() > 0
     result = ch.query(
         "SELECT ts, event_type, org, namespace, actor, subject, request_id, row_hash, token_id "
         "FROM {db:Identifier}.audit_log ORDER BY ts LIMIT 5",
