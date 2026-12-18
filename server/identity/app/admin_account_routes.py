@@ -15,6 +15,7 @@ from server.auth import agents, machines, oauth, revocation, subject_revocation
 from server.auth.jwt import AuthInfo
 from server.core.ch import set_query_tag
 from server.core.input_bounds import ClosedModel
+from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
 from server.core.principals import org_of_end_user_revocation, revocation_refusal
 from server.identity.app import account_admin
@@ -23,6 +24,7 @@ from server.insights.app.admin_routes import (
     admits_found_row,
     admitted_orgs,
     every_org_admits,
+    refuse_unsendable_namespace,
     require_admin,
 )
 
@@ -184,6 +186,7 @@ async def sso_link(input: LinkInput, info: Admin) -> dict[str, Any]:
     the account's org admits the subject the token acts for, and the address alone where
     it refuses."""
     await admit_org(info, input.org, "link an account in")
+    refuse_unsendable_namespace(input.namespace)  # before the account is looked up by it
     _only_a_person(info, "an account is linked to an SSO address", "loom sso link")
     try:
         was, carried, elsewhere = await account_admin.link_account(
@@ -448,7 +451,8 @@ async def revoke_subject(input: RevokeSubjectInput, info: Admin) -> dict[str, An
     set_query_tag("admin.revoke_subject")  # this route is not under the transports
     org, subject = input.org, input.subject.strip()
     if not org.strip() or "*" in org or org != org.strip():
-        raise _invalid(ValueError(f"org must name one org, got {org!r}"))
+        # Asked before the org is measured: the name is written as a refusal writes one.
+        raise _invalid(ValueError(f"org must name one org, got {quoted_name(org)}"))
     await admit_org(info, org, "revoke a subject in")
     problem = revocation_refusal(subject)
     if input.issued_before is not None and input.issued_before.tzinfo is None:
