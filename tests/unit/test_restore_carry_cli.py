@@ -3765,6 +3765,45 @@ def test_a_version_that_became_the_copys_head_since_it_was_read_fails(
     assert "failed: the version is the copy's head since it was read" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("marked", [False, True])
+def test_a_copy_s_head_without_its_history_row_is_scrubbed_by_its_own_mark(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    marked: bool,
+) -> None:
+    """A backup copies its tables one after another: the copy can hold a live head whose
+    history row it lacks. The store replaced that version and redacted it, so the head is
+    scrubbed in place; it is read by its own mark, and one that holds the store's mark,
+    which ended before the backup, is redacted in the copy."""
+    from server.memory.app import curation
+
+    ended = BEFORE - timedelta(hours=1)
+    redacted_at = ended.replace(tzinfo=None) if marked else None
+
+    def heads(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        head = {"served": '"approved"', "redacted_at": redacted_at} | _NOTHING_BESIDE
+        return [{"mid": m, "version": v} | head for m, v in params["pairs"]]
+
+    ch = RecordingCH().on("FROM loom.memory FINAL", heads)
+    copy = _Copy(monkeypatch, _copy(ch.on("FROM loom.memory_versions FINAL", [])))
+    scrubbed: list[dict[str, Any]] = []
+
+    async def redact(*args: Any, **kwargs: Any) -> Any:
+        scrubbed.append(kwargs)
+        return SimpleNamespace(redacted=True, refused_head=False), ()
+
+    monkeypatch.setattr(curation, "redact_version_with_copies", redact)
+    entry = _redaction(AFTER) | {"ended_at": _iso(ended)}
+    assert _run(_record(tmp_path, entry), apply=True, ch=copy.ch) == 0
+    out = capsys.readouterr().out
+    if marked:
+        assert scrubbed == [] and ": skipped: redacted in the copy\n" in out
+    else:
+        ((kwargs),) = scrubbed
+        assert kwargs["scrub_head"] is True and ": issued\n" in out
+
+
 # --------------------------------------------------------------------------- the SQL
 
 

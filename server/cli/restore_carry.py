@@ -325,9 +325,11 @@ _COPY_VERSIONS = (
     "AND (memory_id, version) IN {pairs:Array(Tuple(UUID, UInt64))} GROUP BY memory_id, version"
 )
 # The live heads among those versions, with the value each serves and, of what it holds
-# beside the value, whether it holds quotes and terms, and the digest of each.
+# beside the value, whether it holds quotes and terms, and the digest of each. With its
+# own mark: a backup copies its tables one after another, so the copy can hold a head
+# whose history row it lacks.
 _COPY_HEADS = (
-    "SELECT toString(memory_id) AS mid, version, {served} AS served, "
+    "SELECT toString(memory_id) AS mid, version, redacted_at, {served} AS served, "
     "{holds_quotes} AS holds_quotes, {holds_terms} AS holds_terms, {quotes} AS quotes, "
     "{terms} AS terms FROM loom.memory FINAL WHERE org = {{org:String}} "
     "AND (memory_id, version) IN {{pairs:Array(Tuple(UUID, UInt64))}} AND tombstoned_at IS NULL"
@@ -2078,7 +2080,8 @@ async def _versions(run: _Apply, entries: list[dict[str, Any]]) -> list[Any]:
     whether it is a key's live head in the copy, with the hash of the value it serves and,
     of what a redaction clears beside the value, whether it holds quotes and terms and
     the digest of each, and whether an apply's redaction of it ended since the export, or
-    an apply wrote its row since (`applied`)."""
+    an apply wrote its row since (`applied`). A head whose history row the copy lacks is
+    held by its own row, with its own mark."""
     from server.core.ch_params import chunks
     from server.memory.store import redaction
     from server.memory.store.sql import SERVED_VALUE
@@ -2100,15 +2103,16 @@ async def _versions(run: _Apply, entries: list[dict[str, Any]]) -> list[Any]:
                 terms=redaction.TERMS_DIGEST,
             )
             for r in await run.ch.query_all(heads, params=params):
-                if (at := (org, str(r["mid"]), int(r["version"]))) in held:
-                    held[at] |= {
-                        "head": True,
-                        "head_value": _value_sha(r["served"]),
-                        "holds_quotes": bool(r["holds_quotes"]),
-                        "holds_terms": bool(r["holds_terms"]),
-                        "quotes": str(r["quotes"]),
-                        "terms": str(r["terms"]),
-                    }
+                if (at := (org, str(r["mid"]), int(r["version"]))) not in held:
+                    held[at] = {"redacted_at": r["redacted_at"]}
+                held[at] |= {
+                    "head": True,
+                    "head_value": _value_sha(r["served"]),
+                    "holds_quotes": bool(r["holds_quotes"]),
+                    "holds_terms": bool(r["holds_terms"]),
+                    "quotes": str(r["quotes"]),
+                    "terms": str(r["terms"]),
+                }
             since_export = params | {"exported": to_naive_utc(run.exported)}
             for r in await run.ch.query_all(_REDACTED_BY_APPLY, params=since_export):
                 ended[(org, str(r["mid"]), int(r["version"]))] = as_aware_utc(r["last"])

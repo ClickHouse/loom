@@ -1136,7 +1136,9 @@ file wrote and stopped after (it retires the rows derived from the value and wri
 audit row), scrubs again a version the copy holds
 unredacted, or holds scrubbed by a redaction that may not have reached its derived rows
 and no apply has ended since, in place when it is the copy's head (the write that
-replaced it was lost with the restore) unless the store's head still serves its text,
+replaced it was lost with the restore), read by the head's own mark when the copy lacks
+its history row, which a backup that copied the tables apart can leave, unless the
+store's head still serves its text,
 which a redaction leaves: that head keeps its value, and loses its evidence, rejection
 reason and set-aside note, and its extracted terms, each where the store's head holds others,
 since equal values need not share them, and the typed records of the version (a
