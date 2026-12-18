@@ -7281,7 +7281,7 @@
           "default": 5,
           "minimum": 5,
           "type": "integer",
-          "description": "Seconds a publication lane holds the memory revisions' deliveries it claimed, for each send, before another may take them; also how long a memory write waits for the lanes to publish its commit (on a replicated ClickHouse, with their confirm) before it answers PUBLICATION_PENDING, holds the deliveries of a commit it writes ClickHouse rows of its own for, and how long a knowledge write holds its document's delivery and a session digest its delivery rows. At least 5, so a memory write waits at least 5 seconds before it answers PUBLICATION_PENDING."
+          "description": "Seconds a publication lane holds the memory revisions' deliveries it claimed, for each send, before another may take them; also how long a memory write waits for the lanes to publish its commit (on a replicated ClickHouse, with their confirm) before it answers PUBLICATION_PENDING, holds the deliveries of a commit it writes ClickHouse rows of its own for, and how long a knowledge write holds its document's delivery, a session digest its delivery rows, and a shared copy's promotion, demote or vector repair its `shared.publish` job for its own send (a demote adds its wait for the sends it scrubbed; a promotion or demote whose send outlasts the lease answers PUBLICATION_PENDING). At least 5, so a memory write waits at least 5 seconds before it answers PUBLICATION_PENDING."
         },
         "pg_restore_batch_rows": {
           "default": 500,

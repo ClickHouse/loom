@@ -86,6 +86,7 @@ import { memoryReadLimits } from "../../lib/readScope";
 import { useRowNav } from "../../lib/useRowNav";
 import {
   acceptAdds,
+  deleteAdds,
   LOADING as UPSTREAM_LOADING,
   restingNow,
   restOnThis,
@@ -1272,10 +1273,27 @@ function ConflictsPanel() {
   // The server's count is cached for a minute; it is never less than the conflicts on hand.
   const held = total === null ? null : Math.max(total, queued.length);
 
+  // Side B by key, for the delete's confirm and a decision's notice: the value that replaced
+  // a restated one, else the peer when the queue lists it.
+  const peerKey = restate?.successorKey ?? rows.find((r) => r.memory_id === peerId)?.memory_key;
+
   const decide = async (decision: ResolveDecision) => {
     if (decideReason) return;
     const myVisit = visit.current;
     const myQueue = queueKey;
+    // A contract deletes side A: it asks first, as every delete of a memory does.
+    if (decision === "contract") {
+      const resting = restingNow(identity, [current.memory_key]);
+      const yes = await confirmAction({
+        title: `Delete ${current.memory_key}?`,
+        message: `${peerKey ? `${peerKey} stays. ` : ""}${current.memory_key} can be restored for 14 days from Memories → Recently deleted.${
+          resting ? ` ${deleteAdds(resting.n)}` : ""
+        }`,
+        confirmLabel: "Delete",
+        danger: true,
+      });
+      if (!yes || visit.current !== myVisit || queueNow.current !== myQueue) return;
+    }
     setBusy(true);
     try {
       const res = await resolveConflict(
@@ -1296,7 +1314,7 @@ function ConflictsPanel() {
         setBacklog(null);
         setReason("");
       }
-      toast("Resolved", "ok");
+      toast(decidedLine(decision, current.memory_key, peerKey, res.affected_memory_ids.length - 1), "ok");
       // The decided row and the peers the resolve wrote (affected_memory_ids: superseded,
       // tombstoned or made active) leave every list, on any visit; ids are org-wide, so no
       // other queue loses a row. Each is remembered at the version on screen, so a later
@@ -1640,6 +1658,15 @@ function BacklogSummary({ backlog }: { backlog: ConflictBacklog | null }) {
       </p>
     </Panel>
   );
+}
+
+/** What a decision did, for its notice: memory A by key, B by key when known, and `others`,
+ *  how many memories besides A the resolve wrote. */
+function decidedLine(decision: ResolveDecision, a: string, b: string | undefined, others: number): string {
+  const rest = others > 1 ? `${others} memories` : (b ?? "the other memory");
+  if (decision === "revise") return others === 0 ? `Kept ${a}` : `Kept ${a}; ${rest} retired`;
+  if (decision === "contract") return `Deleted ${a}; ${rest} ${others > 1 ? "stay" : "stays"}`;
+  return others > 1 ? `${a} and ${rest} stand` : `${a} and ${rest} both stand`;
 }
 
 /** A suggestion in the words of the buttons above it; every suggestion is about A, the

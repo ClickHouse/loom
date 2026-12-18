@@ -656,6 +656,22 @@ leaves its unconfirmed markers, as every direct write does. A shared commit is n
 revision, and its erasure keeps today's rules: a user's copies are the heads its sources
 name, and the copies of the summaries the user's memories fed.
 
+A promotion, a definition and a demote commit the head and its job in one transaction, with
+no ClickHouse statement while it is open, and send the job's rows after the commit, and for
+a definition after its claim, as its first run (`jobs.enqueue_held`: the job is enqueued
+already held, under a lease of `LOOM_PG_PUBLISH_LEASE_SECONDS`). A send that fails or
+outruns the lease releases the job to `pg_delivery` and answers 503 `PUBLICATION_PENDING`
+with `committed: true`. A promotion locks the key's head, or inserts a placeholder that its
+commit fills, so two first promotions of a key make one head and keep its memory id. The
+definition checks read the heads, and a definition's version is drawn above the newest
+shared vector of its key, which ClickHouse is asked before the transaction opens. A demote's
+tombstone keeps the row's value and sources while those name provable users and no erasure
+refuses their value; otherwise the demote scrubs the key's pending versions from their jobs
+and leaves a version-only head, whose job deletes the key's rows below it once no scrubbed
+run can still land a send. A shared vector's repair commits a job that carries no row, so a
+later erasure, redaction or demote scrubs it and waits its lease out, and sends the vector
+after the commit.
+
 A `conversation_threads` head publishes only once it is `projected`: a commit that leaves it
 showing the titler's work (a title, or the titler's refusal mark) enqueues its job. A fresh
 untitled create, the SDK's once per session, publishes nothing, since the projection's
@@ -2263,6 +2279,19 @@ cleared a row of that org. A session scope they cannot read reaches no block or 
 `table_copied:namespace_calibration_result` and `table_copied:embedder_calibration` leave
 `loom.namespace_calibration_result` and `loom.embedder_calibration` frozen and copy every
 row whose key Postgres can store, since no erasure deletes them in either store.
+`shared_copy` makes a head of each key's newest `loom.shared` row
+(`server/memory/app/shared_boot.py`), with a new memory id, actor `process:boot-copy` and
+class `imported`, and a source per `promoted_from` entry with the memory id of the memory
+head it names; a tombstone's head keeps its sources and version but no value. It leaves a
+row out by its namespace, and, since a shared row has no user, by its sources: an entry
+naming the user of an unfinished user erasure, or one of a summary built from that user's
+memories, and like `heads_copied:working_memory` it refuses to run while the ledger holds a
+scope it cannot read. It writes no job and keeps `loom.shared`, the heads' projection.
+`shared_unpartition` then rebuilds `loom.shared` without the `PARTITION BY (org, namespace)`
+an older cell created it with: a hundred partitions a page into a twin, every stored row as
+it is, the twin exchanged in once the last page is copied and the old table dropped once the
+history's view reads the new one. A cell whose table has no partition key only drops a twin
+a stopped rebuild left.
 
 No erasure reaches the record, and a saga that ran between a page's read and its insert
 would find its scope's rows written back, so no saga runs while a step is open: no

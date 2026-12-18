@@ -726,42 +726,45 @@ async def _authorize_status_read(row: RequestStatusRow) -> bool:
     the namespace. A namespace list needs flat membership of the saga's org and no
     namespace it names hidden from an org-wide read by the caller, and without the org-wide
     view (an org-wide admin's, or a `*` claim's that is not delegated) every name one the
-    gate admits it to. False on refusal, and on a backend failure in a speaker or
-    namespace-list saga's view, so the caller answers found=False exactly as for an unknown
-    id — a 403, 503 or 504 would confirm the id exists and name its org. With auth disabled
-    (LOOM_AUTH_REQUIRED=false) a namespace or a session saga goes through the same row
-    check, which admits a call with no principal and notes the saga's namespace, so that
-    namespace's history rules judge the read; any other saga is True, but one whose scope
-    names mirrors and code stores only, which only a platform admin's token reads. A
-    namespace or a session saga of a namespace past the bound a call may send is read with
-    auth off, by a platform admin, and by an org-wide admin from whom an org-wide read does
-    not hide the namespace (`_reads_unnamed`).
+    gate admits it to. False on refusal, and on a backend failure in any saga's check, so
+    the caller answers found=False exactly as for an unknown id — a 403, 503 or 504 would
+    confirm the id exists and name its org. With auth disabled (LOOM_AUTH_REQUIRED=false) a
+    namespace or a session saga goes through the same row check, which admits a call with no
+    principal and notes the saga's namespace, so that namespace's history rules judge the
+    read; any other saga is True, but one whose scope names mirrors and code stores only,
+    which only a platform admin's token reads. A namespace or a session saga of a namespace
+    past the bound a call may send is read with auth off, by a platform admin, and by an
+    org-wide admin from whom an org-wide read does not hide the namespace (`_reads_unnamed`).
     """
     auth = auth_context.current_auth()
     if only_reserved(str(row["scope_type"]), str(row["scope_value"])):
         return authz.is_platform_admin(auth)
     row_org = str(row["org"])
-    if str(row["scope_type"]) == "namespace":
-        namespace = str(row["scope_value"])
-        if (verdict := await _reads_unnamed(auth, row_org, namespace)) is not None:
-            return verdict
-        # An org admin may erase a collection its grants do not open (a deleted
-        # one's documents go no other way), so it sees that erasure's status.
-        if (
-            auth is not None
-            and sharing.is_collection(namespace)
-            and authz.org_wide_admin(auth, row_org)
-        ):
-            return True
-        return await authz.row_in_scope(row_org, namespace, Role.VIEWER, files_row=True)
-    if str(row["scope_type"]) == "session":
-        namespace = parse_session_scope(str(row["scope_value"])).namespace
-        if (verdict := await _reads_unnamed(auth, row_org, namespace)) is not None:
-            return verdict
-        # With no principal the row check admits at either role: the viewer's is asked.
-        if auth is None or str(row["requester"]) == session_owner():
-            return await authz.row_in_scope(row_org, namespace, Role.VIEWER, files_row=True)
-        return await authz.row_in_scope(row_org, namespace, Role.ADMIN, files_row=True)
+    if str(row["scope_type"]) in ("namespace", "session"):
+        if str(row["scope_type"]) == "namespace":
+            namespace, role = str(row["scope_value"]), Role.VIEWER
+        else:
+            namespace = parse_session_scope(str(row["scope_value"])).namespace
+            # With no principal the row check admits at either role: the viewer's is asked.
+            own = auth is None or str(row["requester"]) == session_owner()
+            role = Role.VIEWER if own else Role.ADMIN
+        try:
+            if (verdict := await _reads_unnamed(auth, row_org, namespace)) is not None:
+                return verdict
+            # An org admin may erase a collection its grants do not open (a deleted
+            # one's documents go no other way), so it sees that erasure's status.
+            if (
+                str(row["scope_type"]) == "namespace"
+                and auth is not None
+                and sharing.is_collection(namespace)
+                and authz.org_wide_admin(auth, row_org)
+            ):
+                return True
+            return await authz.row_in_scope(row_org, namespace, role, files_row=True)
+        except (ClassificationUnavailable, *BACKEND_NOT_NOW):  # the registry, SCIM, a grant map
+            # Refused as the server's, never a 503 or 504 that would tell the id exists.
+            note_answered_unverified()
+            return False
     if auth is None:
         return True
     if str(row["scope_type"]) == "speaker":

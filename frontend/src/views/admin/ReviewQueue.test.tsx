@@ -2407,6 +2407,58 @@ describe("ReviewQueue", () => {
     expect(toast).not.toHaveBeenCalledWith("Resolved", "ok");
   });
 
+  it("Drop A deletes memory A only once the person confirms, naming the memory that stays", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({
+      rows: pairOf("cache.ttl", "cache.ttl.v2", 1),
+      next_before_version: null,
+    });
+    vi.mocked(resolveConflict).mockResolvedValue({
+      resolved: true,
+      affected_memory_ids: ["id-cache.ttl", "id-cache.ttl.v2"],
+    });
+    toast.mockClear();
+    confirmAction.mockResolvedValueOnce(false);
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await screen.findByText("value of cache.ttl", {}, WAIT);
+    await userEvent.click(screen.getByRole("button", { name: /Drop A/ }));
+    expect(confirmAction).toHaveBeenCalledWith({
+      title: "Delete cache.ttl?",
+      message: "cache.ttl.v2 stays. cache.ttl can be restored for 14 days from Memories → Recently deleted.",
+      confirmLabel: "Delete",
+      danger: true,
+    });
+    // Cancelled: nothing is sent.
+    expect(resolveConflict).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: /Drop A/ }));
+    await waitFor(
+      () => expect(resolveConflict).toHaveBeenCalledWith(expect.anything(), "id-cache.ttl", "contract", {}),
+      WAIT,
+    );
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Deleted cache.ttl; cache.ttl.v2 stays", "ok"), WAIT);
+  });
+
+  it("Keep A and Allow both send at once, and each notice says what the decision did", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({
+      rows: [...pairOf("region", "region.v2", 3), ...pairOf("window", "window.v2", 1)],
+      next_before_version: null,
+    });
+    vi.mocked(resolveConflict)
+      .mockResolvedValueOnce({ resolved: true, affected_memory_ids: ["id-region.v2", "id-region"] })
+      .mockResolvedValueOnce({ resolved: true, affected_memory_ids: ["id-window", "id-window.v2"] });
+    toast.mockClear();
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await screen.findByText("value of region", {}, WAIT);
+    await userEvent.click(screen.getByRole("button", { name: /Keep A/ }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Kept region; region.v2 retired", "ok"), WAIT);
+    await screen.findByText("value of window", {}, WAIT);
+    await userEvent.click(screen.getByRole("button", { name: /Allow both/ }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("window and window.v2 both stand", "ok"), WAIT);
+    // Neither takes a memory out of service for good: neither asks first.
+    expect(confirmAction).not.toHaveBeenCalled();
+  });
+
   it("a resolve takes the peers it wrote out of the queue too, and off the count", async () => {
     vi.mocked(countReview).mockResolvedValue({ total: 3 });
     onTestFinished(() => {
@@ -2621,6 +2673,13 @@ describe("ReviewQueue", () => {
         expect(screen.queryByRole("button", { name })).toBeNull();
       }
       await user.click(screen.getByRole("button", { name: "Remove this restatement" }));
+      // It deletes the restating row, so it asks first, naming the value that stays.
+      expect(confirmAction).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "Delete deploy_schedule_note?",
+          message: expect.stringMatching(/^staging_deploy_day stays\. /),
+        }),
+      );
       await waitFor(() => expect(resolveConflict).toHaveBeenCalledTimes(1), WAIT);
       expect(vi.mocked(resolveConflict).mock.calls[0]).toEqual([
         expect.anything(),
