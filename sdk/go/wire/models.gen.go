@@ -16473,6 +16473,7 @@ type NamespaceWorklistInput struct {
 	Kinds       Optional[[]string] `json:"kinds,omitempty"`
 	UpstreamKey Optional[string]   `json:"upstream_key,omitempty"`
 	CountOnly   *bool              `json:"count_only,omitempty"`
+	Fresh       *bool              `json:"fresh,omitempty"`
 }
 
 // NamespaceWorklistOutput is the response from namespace.worklist.

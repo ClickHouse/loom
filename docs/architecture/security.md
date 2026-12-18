@@ -472,20 +472,20 @@ An org admin administers its own org: every standard namespace of it, at each ro
 conditions platform reach takes: the namespace's org is the token's own (a `*` org reaches
 none), the token holds `org_admin`, and its principal uses it itself
 (`AuthorizationClaims.principal_own`: no `ns_roles`, no subject acted for, no `creator` or
-`parents`, and no third-party client's session). On any other token an `org_admin` admits
-on no namespace past the token's claim and grants, and changes neither who is or becomes
-an org admin nor how the org's people sign in (below), so an org admin cannot hand its
-reach to a client or an agent, nor reach it again through one. Such a token erases a
-namespace or a session only where its claim or a grant makes it the namespace's admin. It
-holds no org-wide view either (`authz.org_wide_admin`): it neither erases nor exports a
-user or a namespace list (`erasure.request`, `erasure.export`), previews or erases a
-speaker across namespaces or under `["*"]` (`erasure.speaker_preview`, `erasure.request`),
-lists the org's legal holds, adopts an orphaned namespace (`/v1/admin/namespace.adopt`),
-nor pushes the org's SCIM groups (`/scim/v2/Groups`, where the deployment's SCIM token
-still does), and `erasure.status` and `erasure.list` show it the sagas of the namespaces
-its claim and grants reach, not the org's. Such a token keeps the role for the org's other
-org-level ops, such as its accounts, settings and policies, and the org-wide rollups show
-it what its claim and grants reach. The reach never covers:
+`parents`, and no third-party client's session). On any other token, one whose org is `*`
+included, an `org_admin` admits on no namespace past the token's claim and grants, and
+changes neither who is or becomes an org admin nor how the org's people sign in (below), so
+an org admin cannot hand its reach to a client or an agent, nor reach it again through one.
+Such a token erases a namespace or a session only where its claim or a grant makes it the
+namespace's admin. It holds no org-wide view either (`authz.org_wide_admin`): it neither
+erases nor exports a user or a namespace list (`erasure.request`, `erasure.export`),
+previews or erases a speaker across namespaces or under `["*"]` (`erasure.speaker_preview`,
+`erasure.request`), lists the org's legal holds, adopts an orphaned namespace
+(`/v1/admin/namespace.adopt`), nor pushes the org's SCIM groups (`/scim/v2/Groups`, where
+the deployment's SCIM token still does), and `erasure.status` and `erasure.list` show it the
+sagas of the namespaces its claim and grants reach, not the org's. Such a token keeps the
+role for the org's other org-level ops, such as its accounts, settings and policies, and the
+org-wide rollups show it what its claim and grants reach. The reach never covers:
 
 - a restricted namespace, which is how an org keeps data from its own admins: the
   restricted gate runs first and asks for a token that names the namespace and a direct

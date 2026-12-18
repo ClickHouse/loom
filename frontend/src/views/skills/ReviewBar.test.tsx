@@ -234,8 +234,8 @@ describe("The decision bar", () => {
     await waitFor(() => expect(screen.queryByText(/saved by a newer build/)).toBeNull());
   });
 
-  // Fails if a decision that landed leaves the sidebar's Review queue badge at the count
-  // it held until the next minute's poll, or if a refused decision is counted as one.
+  // Fails if a decision that landed leaves the Review queue's counts as
+  // they were until the next poll, or if a refused decision is counted as one.
   it("has the sidebar count again after a decision, not after a refusal", async () => {
     const user = userEvent.setup();
     const decisions = () => useStore.getState().reviewDecisions;

@@ -63,6 +63,7 @@ from server.tasks.app.questions import questions_for_run
 from server.tasks.app.run import _parse_metadata
 from server.tasks.app.run_resolve import refuse_reserved, resolve_run
 from server.tasks.domain.intents import from_code_index
+from server.tasks.domain.repo_ref import run_repo_name
 from server.tasks.domain.run_states import (
     BRANCH_CHARS,
     CHECK_NAME_CHARS,
@@ -514,13 +515,13 @@ async def _link_ref(
     """What the run's links copy of it: its person, client, presence and branch from its
     live state, else the caller, its run row's client, presence off and the branch of its
     first commit that names one; its repository from its live state, else the one `repo`
-    names."""
+    names, either name as `run_repo_name` answers it."""
     ident = _identity(run)
     held = state or {}
-    repo_id, repo_name = str(held.get("repo_id") or ""), str(held.get("repo_name") or "")
+    repo_id, repo_name = str(held.get("repo_id") or ""), run_repo_name(held.get("repo_name"))
     if not repo_id and repo.strip():
         found = await repo_ref.resolve(ident["org"], repo)
-        repo_id, repo_name = found.repo_id, found.name
+        repo_id, repo_name = found.repo_id, run_repo_name(found.name)
     if state:
         actor, client = str(state.get("actor") or ""), str(state.get("client") or "")
         presence, branch = known_presence(state.get("presence")), str(state.get("branch") or "")
@@ -766,7 +767,7 @@ def _view(
         state=label,
         reason=reason,
         state_since=iso_utc_ms(since),
-        repo=str(stored.get("repo_name") or ""),
+        repo=run_repo_name(stored.get("repo_name")),
         repo_id=str(stored.get("repo_id") or ""),
         branch=str(stored.get("branch") or ""),
         head_sha=str(stored.get("head_sha") or ""),

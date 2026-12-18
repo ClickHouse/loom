@@ -217,7 +217,7 @@ async def _list(ch: _ListCH) -> str:
 
 
 # A namespace erasure needs admin on the target; user_id and namespace_list
-# need the org-wide view (a flat ORG_ADMIN of this org or of every org, or a
+# need the org-wide view (a flat ORG_ADMIN on a token of this org, never of `*`, or a
 # PLATFORM_ADMIN). An empty subject is checked like any other principal.
 REQUEST: dict[str, dict[str, str]] = {
     "admin": {"ns_own": "ok", "ns_other": "403", "user_id": "403", "ns_list": "403"},
@@ -230,7 +230,12 @@ REQUEST: dict[str, dict[str, str]] = {
         "ns_list": "403",
     },
     "org_admin_other_org": {"ns_own": "403", "ns_other": "403", "user_id": "403", "ns_list": "403"},
-    "org_admin_wildcard_org": {"ns_own": "ok", "ns_other": "ok", "user_id": "ok", "ns_list": "ok"},
+    "org_admin_wildcard_org": {
+        "ns_own": "ok",
+        "ns_other": "403",
+        "user_id": "403",
+        "ns_list": "403",
+    },
     "platform_admin": {"ns_own": "ok", "ns_other": "ok", "user_id": "ok", "ns_list": "ok"},
     "scoped": {"ns_own": "ok", "ns_other": "403", "user_id": "403", "ns_list": "403"},
     "viewer": {"ns_own": "403", "ns_other": "403", "user_id": "403", "ns_list": "403"},
@@ -246,7 +251,7 @@ EXPORT: dict[str, dict[str, str]] = {
     "org_admin": {"ns_own": "ok", "ns_other": "ok", "user_id": "ok"},
     "org_admin_client_session": {"ns_own": "ok", "ns_other": "403", "user_id": "403"},
     "org_admin_other_org": {"ns_own": "403", "ns_other": "403", "user_id": "403"},
-    "org_admin_wildcard_org": {"ns_own": "ok", "ns_other": "403", "user_id": "ok"},
+    "org_admin_wildcard_org": {"ns_own": "ok", "ns_other": "403", "user_id": "403"},
     "platform_admin": {"ns_own": "ok", "ns_other": "ok", "user_id": "ok"},
     "scoped": {"ns_own": "ok", "ns_other": "403", "user_id": "403"},
     "viewer": {"ns_own": "403", "ns_other": "403", "user_id": "403"},
@@ -276,7 +281,7 @@ STATUS: dict[str, dict[str, str]] = {
     "org_admin_wildcard_org": {
         "ns_own": "ok",
         "ns_other": "hidden",
-        "user_id": "ok",
+        "user_id": "hidden",
         "ns_list": "ok",
     },
     "platform_admin": {
@@ -298,7 +303,7 @@ LIST: dict[str, str] = {
     "org_admin": "org",
     "org_admin_client_session": "ns:['A']",
     "org_admin_other_org": "ns:['A']",
-    "org_admin_wildcard_org": "org",
+    "org_admin_wildcard_org": "ns:['A']",
     "platform_admin": "org",
     "scoped": "ns:['A']",
     "viewer": "ns:['A']",

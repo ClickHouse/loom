@@ -16796,6 +16796,7 @@ export interface NamespaceWorklistInput {
   kinds?: string[] | null;
   upstream_key?: string | null;
   count_only?: boolean;
+  fresh?: boolean;
 }
 
 export interface WorklistKind {

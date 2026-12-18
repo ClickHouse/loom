@@ -8321,6 +8321,29 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_collection_document_rules.py`,
      `tests/unit/test_automatic_anchor_switches.py`, `tests/unit/test_marks_read.py`,
      `tests/unit/test_anchoring.py` and `tests/unit/test_code_remote_spec.py` check
+     N's side.
+     A run's repository name holds no part with an `@`. In these sentences N-1 is the
+     build before them. For the `repo` of `run.begin` and `run.progress`, N stores the
+     run's `repo_name` as `""`, beside the repository id the value derives, when the
+     `owner/name` of the value, or a path part after it, holds an `@`; N-1 stores the
+     name cut from the value. A value that derives no id (`owner/name@v2` that the
+     code registry does not hold for the caller) leaves the run on N with no
+     repository. A repository the code registry holds, and the caller
+     reads, is stored under the registry's name on both builds, a name that holds an
+     `@` included. N answers a stored `repo_name` that holds an `@` as `""` (`repo` of
+     `run.get` and `run.active`, and in `repos_read` the name of a repository
+     `my_repos` asks for, where the registry gives the caller none), names the
+     repository by its id in `visible_to`, where the run has one, and copies `""`
+     for a name that holds an `@`, the run's stored one or the registry's for the
+     repository a report names, into the rows of `loom.code_run_links` a report or a
+     close writes for the run's commits and pull request; N-1 answers and copies the
+     name unchanged. The PR history pass carries the stored name of a link on both
+     builds, a link row is kept until its run is erased, and no op answers the name of
+     a link. No stored row is rewritten: `loom.run_state`
+     drops a row 30 days after its last update. After a rollback N-1 reads an empty
+     `repo_name` as one never set. `tests/unit/test_repo_ref.py`,
+     `tests/unit/test_run_begin_state.py`, `tests/unit/test_run_progress.py`,
+     `tests/unit/test_run_active.py` and `tests/unit/test_run_visibility_app.py` check
      N's side. The mixed-version gate does not check this rule.
 
 422. **An MCP `initialize` sent with a verified token draws its caller's rate limit on
@@ -8531,11 +8554,17 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      across namespaces or under `["*"]` and the org-wide legal hold list;
      `/v1/admin/namespace.adopt`; and a SCIM group push (`/scim/v2/Groups`), which the
      deployment's SCIM token still makes. `erasure.status` and `erasure.list` show such a
-     token on N the sagas of its claim alone. A retry that lands on N-1 is admitted there.
-     `ops.health` with a `namespace` reads it on N only where the gate admits the caller
-     at viewer, so N refuses a restricted namespace or a repository that N-1 reads for
-     any org admin; with none, N counts the org only for a caller that reads it whole, as
-     `ops.incidents` does, and answers each count as a `warn` check with `data.read`
+     token on N the sagas of its claim alone. A retry that lands on N-1 is admitted there. N
+     also refuses an org admin's token whose org is `*`, which N's gate gives no reach past
+     its claim and grants (`authz.org_reach`), the org-wide view of `authz.org_wide_admin`
+     that N-1 gives it: a namespace or session erasure outside its claim and grants, an
+     erasure or export of a user or of a namespace list, a speaker preview or erasure across
+     namespaces or under `["*"]`, and the org-wide legal hold list. On N, `erasure.status`
+     serves it no user's saga, and `erasure.list` shows it the sagas of the namespaces it
+     reads. `ops.health` with a `namespace` reads it on N only where the gate admits the
+     caller at viewer, so N refuses a restricted namespace or a repository that N-1 reads
+     for any org admin; with none, N counts the org only for a caller that reads it whole,
+     as `ops.incidents` does, and answers each count as a `warn` check with `data.read`
      otherwise, where N-1 counts it for any org admin. N refuses an org admin's namespace,
      session or namespace-list erasure that names a restricted namespace it holds no grant
      and claim for, or a repository its reach does not cover, with 404
@@ -9087,6 +9116,33 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_cli_memory_chain.py` check N's side, and the mixed-version gate
      checks that N serves a decision's record as `memory.chain`'s seed
      (`decision_schema_across`).
+
+450. **The Review queue's badge and tab counts read one `namespace.worklist` answer** (no
+     migration): N's dashboard counts the rail's badge and each Review queue tab from one
+     `count_only` `namespace.worklist` answer, where N-1's read a count per tab. N takes
+     a new input, `fresh`, which reads the count with sequential consistency; the
+     dashboard sends it on the first count it reads after a decision taken in the Review
+     queue, a draft review or a skill's page. While both builds serve:
+     - N-1 ignores `fresh` and names it in `ignored_args`: a count it answers right after
+       a decision can miss that decision until the next read.
+     - A dashboard bundle of N-1 reads the counts it read before, which N still serves.
+     - Where N-1 predates rule 443, N's dashboard answered by it shows the Duplicates,
+       Meetings and chat and Learnings queues with no count, leaves duplicates, meeting
+       and chat decisions and learnings out of the badge, and counts conflicted rows
+       where N counts open conflicts (`open_conflicts`). The page opens on the first
+       queue with a count above 0 and, where no queue has one, on Duplicates for an admin
+       and on Meetings and chat for another role that reads it, unless an earlier queue's
+       count could not be read or was cut short before it found any. That N-1 still
+       counts the curator's drafted answers (`curator_draft`), which the Learnings tab
+       holds beside the learnings it has no count of: an admin's badge counts them, so it
+       can be higher than the sum of the tab counts by those drafts. It also counts
+       another writer's captured session memory outside the caller's own namespace as a
+       proposal, so the Proposals count and badge can be higher than the Proposals tab
+       lists.
+
+     A rollback leaves nothing behind. `frontend/src/api/reviewWork.test.ts`,
+     `frontend/src/lib/sharedReads.test.ts` and `tests/unit/test_namespace_worklist.py`
+     check N's side. The mixed-version gate does not check this rule.
 
 ## What checks them
 
