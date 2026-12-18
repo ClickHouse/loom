@@ -5,11 +5,11 @@ recall pool, the records leg over loom.memory_records, and the
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from collections.abc import Sequence
 from typing import Any
 
+from server.core.background import gather_or_cancel
 from server.core.ch_params import fitting
 from server.core.hashing import hash_text
 from server.memory.app.retrieval.retry import _call_retrying_empty_block
@@ -26,6 +26,7 @@ from server.memory.domain.search_types import (
     row_identity,
 )
 from server.memory.store import lexical_pool
+from server.memory.store.rows import key_in_namespace
 from server.observability import degradations
 
 log = logging.getLogger("server.memory.app.retrieval")
@@ -147,13 +148,14 @@ async def _pool_page(
 ) -> list[dict[str, Any]]:
     """The pool's rows in the order `(lex_score DESC, distance, key)`. When the ranking
     fills `limit`, the score of its last row is the cut: the rows above it are read at
-    their keys, and the places left go to the rows at it nearest first. Otherwise every
-    ranked row is read at its key."""
+    their keys, and the places left go to the rows at it nearest first (in no order among
+    equal distances on a codes-first read). Otherwise every ranked row is read at its
+    key."""
     ranked = await _call_retrying_empty_block(
         lambda: lexical_pool.ranked(ch, where, params, limit=limit), leg="lexical"
     )
     level = float(ranked[-1]["lex_score"]) if len(ranked) == limit else None
-    above = [lexical_pool.key(r) for r in ranked if level is None or float(r["lex_score"]) > level]
+    above = [key_in_namespace(r) for r in ranked if level is None or float(r["lex_score"]) > level]
 
     async def at_keys() -> list[dict[str, Any]]:
         if not above:
@@ -172,7 +174,8 @@ async def _pool_page(
             leg="lexical",
         )
 
-    head, tied = await asyncio.gather(at_keys(), at_cut())
+    # a failing read stops its sibling, so neither outlives the leg's slot
+    head, tied = await gather_or_cancel(at_keys(), at_cut())
     head.sort(
         key=lambda r: (
             -float(r["lex_score"]),

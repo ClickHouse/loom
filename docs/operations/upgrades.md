@@ -262,6 +262,15 @@ python -P -m scripts.ops.materialize_partitions --table memory_embeddings \
 Each build reads the partition's three excerpt columns once and writes only the index
 files.
 
+## The conflict check's vector method
+
+A write's conflict check reads its candidate vectors on the namespace's memory vector
+method: the namespace's memory `method` row, or `LOOM_VECTOR_METHOD_DEFAULT_MEMORY` where
+it has none. No other read takes that method or that setting. On `exact`, every write
+reads its candidates at full precision, which on a large namespace costs several times
+the CPU of a codes-first read. An install that set the setting to `exact` sets it to
+`codes_first` before the upgrade unless it wants that cost on every write.
+
 ## Session search's word indexes and statistics
 
 Two migrations add what `conversation.search` ranks words with

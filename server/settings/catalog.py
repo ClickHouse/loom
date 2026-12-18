@@ -3647,10 +3647,9 @@ class MemorySettings(BaseModel):
     # for text-embedding-3-*; 1.0 disables. Per-namespace override:
     # loom.namespaces.conflict_threshold.
     conflict_threshold: float = 0.85
-    # Nearest vectors a write's conflict check reads from its namespace's vector method in
-    # one statement before it reads their memory rows; it reads no more when they hold
-    # fewer live peers than it weighs. A higher value costs both reads more, linearly.
-    memory_conflict_candidates_max: Annotated[int, LIVE] = Field(default=50, ge=8, le=1000)
+    # Nearest vectors a write's conflict check reads before it reads their rows; it never
+    # reads more. At least the 10 peers it weighs; a higher value costs both reads more.
+    memory_conflict_candidates_max: Annotated[int, LIVE] = Field(default=50, ge=10, le=1000)
     # The conflict resolver: a leader-only worker that judges each write marked for it
     # (a live peer of its type at cosine >= memory_conflict_resolver_min_similarity, or
     # flagged `conflicted`) against its nearest peers in one LLM call, then retires,

@@ -67,12 +67,12 @@ from server.memory.domain.memory_types import (
 )
 from server.memory.domain.temporal_sql import LIVE_STATUSES
 from server.memory.domain.vector_index import state_spec
-from server.memory.store import conflict_candidates
 from server.memory.store import conflicts as _conflicts_repo
 from server.memory.store.conflict_candidates import (
     _PEER_ROWS_SQL,
     PEER_LIMIT,
     not_renamed_key,
+    peer_candidates,
     pinned_peers_sql,
 )
 from server.settings import settings
@@ -306,10 +306,10 @@ async def nearest_peer_rows(
 
     Two statements, each read once. Stage A takes at most
     `memory_conflict_candidates_max` of the namespace's nearest vectors from the scope's
-    serving method (`conflict_candidates.peer_candidates`), in the shape the `Quantized`
-    codec answers codes-first (a bare distance ORDER BY + LIMIT and
-    `vector_search_settings()`), guarded on `embedding.size0` — `length(embedding)`
-    decodes the full-precision column and turns codes-first off. Stage B reads the
+    serving method (`peer_candidates`), in the shape the `Quantized` codec answers
+    codes-first (a bare distance ORDER BY + LIMIT and `vector_search_settings()`),
+    guarded on `embedding.size0` — `length(embedding)` decodes the full-precision
+    column and turns codes-first off. Stage B reads the
     candidates inside `max_dist` by sort key under `FINAL` and applies the row-side
     filters (type, status, tombstone), which is where the two tables can disagree
     (vectors of non-live rows, live rows whose vector says otherwise). When every
@@ -322,7 +322,7 @@ async def nearest_peer_rows(
     params = {**params, **fact_scope.peer_params(write_scope)}
     in_scope = scope_and(scope, params) + not_renamed_key(params)
     method = await _serving_method(params["org"], params["ns"])
-    cand = await conflict_candidates.peer_candidates(
+    cand = await peer_candidates(
         ch, params, in_scope, settings.memory_conflict_candidates_max, method=method
     )
     inside = [c for c in cand if float(c["dist"]) <= float(params["max_dist"])]

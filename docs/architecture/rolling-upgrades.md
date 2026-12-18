@@ -10304,8 +10304,9 @@ in ClickHouse as before.
      names no index; on N's schema ClickHouse reads them for its `hasAnyTokens` match,
      under `FINAL` in exact mode by default, and its statement keeps the index's direct
      read off, so it returns the rows it returned before. N's pool ranks through the
-     indexes and computes a distance only for the rows of its page; a part written before
-     the migration has no index, and both builds read it whole until
+     indexes, reads the distances of its page's rows above the cut by key and ranks the
+     rows at the cut's score by distance; a part written before the migration has no
+     index, and both builds read it whole until
      `scripts/ops/materialize_partitions.py` builds them ([upgrades](../operations/upgrades.md#memory-searchs-text-indexes)).
      N's conflict check reads at most the setting's nearest vectors and their rows, where
      N-1 widens its candidate read and then scans the scope, so while both serve a write

@@ -521,8 +521,8 @@ def test_peers_for_drops_rows_without_scope_tags() -> None:
 
 
 class _PeerCH:
-    """Stage A (the vectors), stage B (the rows, each with the scope tags of its key),
-    the pinned statement and the joined fallback, apart as ClickHouse keeps them."""
+    """Stage A (the vectors), stage B (the rows, each with the scope tags of its key) and
+    the pinned statement, apart as ClickHouse keeps them."""
 
     def __init__(self, rows: list[dict[str, Any]], pinned: list[dict[str, Any]] = ()) -> None:
         self.rows = {r["memory_key"]: r for r in rows}
@@ -536,8 +536,6 @@ class _PeerCH:
             return []
         if "m.pinned = 1" in sql:
             return self.pinned
-        if "JOIN" in sql:
-            return []
         if "loom.memory_embeddings FINAL" in sql:
             near = sorted(self.rows.values(), key=lambda r: r["dist"])[: int(params["k"])]
             return [
@@ -639,7 +637,7 @@ async def test_peer_rows_filters_by_write_scope(monkeypatch: pytest.MonkeyPatch)
     assert [r["memory_id"] for r in everywhere] == ["e"]
 
 
-async def test_peers_widen_past_other_scopes(
+async def test_other_scopes_take_no_peer_place(
     monkeypatch: pytest.MonkeyPatch, write_config: None
 ) -> None:
     """Ten nearer rows of another session do not take the ten places: the everywhere row

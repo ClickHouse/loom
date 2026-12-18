@@ -160,7 +160,8 @@ them all under `class_defaults`, each as `vector_class`, `method` and `exact_tab
 | `hnsw`        | A graph index. Documents only.                                                                                                                                 |
 
 The defaults are reported, and no search reads them: a namespace keeps the method
-its row stores, and one with no row is ranked by brute force. A default is changed by a
+its row stores, and one with no row is ranked by brute force. The memory default sets
+the method of a write's conflict check candidate read in a namespace with no row. A default is changed by a
 platform administrator (`/v1/admin/settings.set`), and a method this release does not
 serve for the class is refused.
 

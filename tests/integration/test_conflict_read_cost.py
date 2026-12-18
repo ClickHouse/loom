@@ -179,7 +179,13 @@ async def test_a_writes_conflict_check_reads_one_candidate_page_and_those_rows(
     check still reads the nearest vectors once, at most `memory_conflict_candidates_max`
     of them, then those candidates' memory rows by key, and answers no peer. Prints
     each read's rows, bytes and CPU: at this size the codes-first read's rescoring
-    touches most granules, so its bytes say little about a large scope's."""
+    touches most granules, so its bytes say little about a large scope's.
+
+    No CPU bound is asserted. At 10,000 rows any bound passes, and a scope large enough
+    to hold one to (250,000 vectors of 3,072 dimensions) writes about 3 GB and takes
+    minutes to seed, more than the integration job's ClickHouse is given. On such a scope
+    the candidate read costs a scan of every vector's codes in scope plus one
+    full-precision granule per row its short list rescores."""
     from server.core.ch import set_query_tag
     from server.memory.app import conflicts
 

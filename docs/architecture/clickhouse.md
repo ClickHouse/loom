@@ -961,7 +961,9 @@ Each class has a default method, the live setting `LOOM_VECTOR_METHOD_DEFAULT_<C
 column carries no codec (`code_chunks_prefix`, `query_nodes`, `events`, or every table of
 an install without the codec) exactly. A setting admits only the methods this release
 serves for its class: `exact`, `codes_first` and, for documents, `hnsw`.
-`knowledge.vector_search_status` reports every class's default; no search reads them yet.
+`knowledge.vector_search_status` reports every class's default. No search reads them yet;
+the memory default sets the method of a write's conflict check candidate read in a
+namespace with no `method` row.
 
 A class's slots are rows of `chunk_vector_state` (under the Postgres authority, its
 Postgres table), or of `memory_vector_state` for memory. The namespace-wide scope of

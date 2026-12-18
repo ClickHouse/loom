@@ -14,6 +14,7 @@ import pytest
 from server.memory.app.retrieval.side_legs import _lexical_recall_fallback
 from server.memory.domain.search_sql import _build_where
 from server.memory.store import lexical_pool
+from server.memory.store.rows import key_in_namespace
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.test_memory_search_service import _q
@@ -54,7 +55,7 @@ class _PoolCH:
             return self.cut
         if "{keys:" in sql:
             keys = set(params["keys"]) if params else set()
-            return [r for r in self.rows if lexical_pool.key(r) in keys]
+            return [r for r in self.rows if key_in_namespace(r) in keys]
         return self.ranked
 
     def sent(self, marker: str) -> list[tuple[str, dict[str, Any]]]:
@@ -132,7 +133,10 @@ async def test_every_pool_statement_carries_the_pool_settings(
         assert not any(name in sql for name in _INDEXES)
     ((cut, _),) = ch.sent("{level:Float64}")
     assert ("vector_search_use_quantized_codes = 1" in cut) is codes
-    assert "ORDER BY distance ASC\n" in cut
+    # Codes first, the order is the bare distance that read serves; at full precision
+    # equal distances go by key.
+    ties = "" if codes else ", e.memory_key ASC, e.agent, e.user_id, e.session_id"
+    assert f"ORDER BY distance ASC{ties}\n" in cut
 
 
 # -- on clickhouse-local -------------------------------------------------------------

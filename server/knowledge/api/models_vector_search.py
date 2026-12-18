@@ -11,9 +11,9 @@ ClickHouse memory. Filtered searches still use brute force.
 
 The set is closed: any other word is refused as an invalid value.
 
-The status also reports each vector class's default method, a platform setting. It is
-reported only: no search reads it, and a namespace with no `method` row is searched by
-brute force.
+The status also reports each vector class's default method, a platform setting. No
+search reads it: a namespace with no `method` row is searched by brute force. The memory
+default sets the method of a write's conflict check candidate read in such a namespace.
 """
 
 from __future__ import annotations
@@ -77,8 +77,9 @@ class VectorClassDefault(BaseModel):
 
     # The class: documents, memory, code, conversations, entities, tracker or other.
     vector_class: classes.VectorClass
-    # The class's default method. Reported only: a namespace with no `method` row is
-    # searched by brute force.
+    # The class's default method. No search reads it: a namespace with no `method` row is
+    # searched by brute force. The memory default sets the method of a write's conflict
+    # check candidate read in such a namespace.
     method: classes.Method
     # The class's tables read exactly although the method is codes_first: their vector
     # column carries no Quantized codec.

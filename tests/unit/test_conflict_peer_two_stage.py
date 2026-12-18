@@ -170,10 +170,15 @@ def test_the_serving_method_is_the_private_memory_scopes(
     assert asyncio.run(cf._serving_method("o", "n")) == serving
 
 
-@pytest.mark.parametrize("value", [7, 1001])
+@pytest.mark.parametrize("value", [conflict_candidates.PEER_LIMIT - 1, 1001])
 def test_the_candidates_max_is_bounded(value: int) -> None:
     with pytest.raises(ValidationError):
         Settings(memory_conflict_candidates_max=value)
+
+
+def test_the_candidates_max_can_hold_every_peer_the_check_weighs() -> None:
+    peers = conflict_candidates.PEER_LIMIT
+    assert Settings(memory_conflict_candidates_max=peers).memory_conflict_candidates_max == peers
 
 
 def test_the_gates_own_stage_a_reads_every_type() -> None:
