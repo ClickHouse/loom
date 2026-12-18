@@ -740,8 +740,9 @@ export interface MemoriesWrittenLeft {
   memories: number;
 }
 
-/** For a user erasure: the live memories the person wrote under their own account, filed
- *  under no user id, so outside its scope (`server/erasure/api/erasure.py`). */
+/** For a user erasure: the memories the person wrote under their own account, deleted ones
+ *  included, filed under another user id (usually '-'), so outside its scope
+ *  (`server/erasure/api/erasure.py`). */
 export interface MemoriesWrittenLeftFields {
   /** By namespace, at most 100; `[]` none; `null` could not be read; absent from a server
    *  a release behind. */

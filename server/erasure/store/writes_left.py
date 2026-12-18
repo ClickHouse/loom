@@ -1,9 +1,11 @@
-"""The live memories a person wrote under their own account, by namespace: what a user
-erasure leaves, since its scope is the rows filed under the user id and a person's own
-writes are filed under another one, usually `-`.
+"""The memories a person wrote under their own account, by namespace: what a user erasure
+leaves, since its scope is the rows filed under the user id and a person's own writes are
+filed under another one, usually `-`. A deleted (tombstoned) memory counts: its row and
+its versions keep the text until an erasure deletes them.
 
-A row is the person's when its writer (`actor`) is one of the user's spellings as a
-person, an end user or a service account's subject (`predicates.names_user`).
+A row is the person's when its writer (`actor`), its kind prefix stripped and lower-cased,
+is one of `writers`: the user's spellings, and the subjects of the tokens the person made
+(`predicates.names_user`).
 """
 
 from __future__ import annotations
@@ -22,17 +24,18 @@ NAMESPACES_MAX = 100  # not a setting: the wire contract
 async def memories_written_left(
     org: str,
     user_id: str,
-    spellings: list[str],
+    writers: list[str],
     *,
     shown: Shown,
     ch: _CHClient | None = None,
 ) -> tuple[list[tuple[str, int]], bool]:
-    """(namespace, live memories) for each namespace `shown` shows that holds a live
-    memory the user wrote and filed under another user id, by name, at most
-    `NAMESPACES_MAX`; and whether more namespaces hold one. Under the Postgres authority
-    its heads are read, so a write ClickHouse has not received is counted."""
+    """(namespace, memories) for each namespace `shown` shows that holds a memory one of
+    `writers` (lower-cased) wrote and filed under another user id, deleted ones included,
+    by name, at most `NAMESPACES_MAX`; and whether more namespaces hold one. Under the
+    Postgres authority its heads are read, so a write ClickHouse has not received is
+    counted."""
     if pg.enabled():
-        rows = await _pg_counts(org, user_id, spellings, shown)
+        rows = await _pg_counts(org, user_id, writers, shown)
     else:
         ch = ch or _default_client()
         shown_sql, shown_params = shown.clause()
@@ -41,7 +44,7 @@ async def memories_written_left(
             SELECT namespace, count() AS n
             FROM loom.memory FINAL
             WHERE org = {{org:String}} AND user_id != {{uid:String}}
-              AND tombstoned_at IS NULL AND {names_user("actor")}{shown_sql}
+              AND {names_user("actor")}{shown_sql}
             GROUP BY namespace
             ORDER BY namespace
             LIMIT {{lim:UInt64}}
@@ -49,7 +52,7 @@ async def memories_written_left(
             params={
                 "org": org,
                 "uid": user_id,
-                "spellings": spellings,
+                "spellings": writers,
                 "lim": NAMESPACES_MAX + 1,
                 **shown_params,
             },
@@ -59,7 +62,7 @@ async def memories_written_left(
 
 
 async def _pg_counts(
-    org: str, user_id: str, spellings: list[str], shown: Shown
+    org: str, user_id: str, writers: list[str], shown: Shown
 ) -> list[dict[str, Any]]:
     if pg.unstorable((org, user_id)):
         return []
@@ -68,12 +71,12 @@ async def _pg_counts(
         dict(r)
         for r in await pg.fetch(
             "SELECT namespace, count(*) AS n FROM loom.memory_current "
-            "WHERE org = $1 AND user_id <> $2 AND row->>'tombstoned_at' IS NULL "
+            "WHERE org = $1 AND user_id <> $2 "
             f"AND lower(regexp_replace(row->>'actor', '{PRINCIPAL_KINDS}', '')) = ANY($3)"
             f"{shown_sql} GROUP BY namespace ORDER BY namespace LIMIT $4",
             org,
             user_id,
-            [s for s in spellings if not pg.unstorable(s)],
+            [w for w in writers if not pg.unstorable(w)],
             NAMESPACES_MAX + 1,
             *shown_args,
         )

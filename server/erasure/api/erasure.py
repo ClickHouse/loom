@@ -55,7 +55,8 @@ class ErasureRequestInput(BaseModel):
     org: str
     # What `scope_value` names: `user_id` (the rows filed under one user id, the end user an
     # agent or an end-user token named, across the org's namespaces, org admin only; what a
-    # person writes under their own account is filed under `-` and stays),
+    # person writes under their own account is filed under another user id, usually `-`,
+    # and stays),
     # `namespace` (one namespace, admin on it), `namespace_list` (several, org admin only) or
     # `session` (one session's raw turns and its queued extraction, admin on its namespace)
     # or `speaker` (one person's turns in meetings and chats, from a speaker preview: admin
@@ -179,9 +180,9 @@ class _ErasureStepResult(BaseModel):
 
 
 class MemoriesWrittenLeft(BaseModel):
-    # A namespace holding live memories the erased user wrote under their own account.
+    # A namespace holding memories the erased user wrote under their own account.
     namespace: str
-    # How many live memories there.
+    # How many there, deleted ones included.
     memories: int
 
 
@@ -221,12 +222,13 @@ class ErasureRequestOutput(BaseModel):
     steps_completed: list[str] = Field(default_factory=list)
     # Request fields the server did not apply: the removed `purge`.
     ignored_args: list[str] = Field(default_factory=list)
-    # For a `user_id` erasure, the live memories the user wrote under their own account (as a
-    # person, or a service account whose subject is one of the user's spellings) and filed
-    # under another user id, usually '-', by namespace, at most 100: outside the scope, so
-    # the erasure left them. `[]` for none or another scope, `None` when it could not be
-    # read. Read at the call, less the namespaces the caller may not read; no part of the
-    # receipt.
+    # For a `user_id` erasure, the memories the user wrote under their own account (as a
+    # person, a service account whose subject is one of the user's spellings, or a general
+    # token the person made and has not revoked), deleted ones included, and filed under
+    # another user id, usually '-', by namespace, at most 100: outside the scope, so the
+    # erasure left them; a namespace erasure removes them. `[]` for none or another scope,
+    # `None` when it could not be read. Read at the call, less the namespaces the caller
+    # may not read; no part of the receipt.
     memories_written_left: list[MemoriesWrittenLeft] | None = Field(default_factory=list)
     # True when more namespaces hold such memories than the list names.
     memories_written_left_truncated: bool = False
@@ -322,12 +324,13 @@ class ErasureStatusOutput(BaseModel):
     # True when the list is not whole: the org's collections hold more than the 1000 sources
     # examined, or more than 100 of those have no reader.
     sources_without_reader_truncated: bool = False
-    # For a `user_id` erasure, the live memories the user wrote under their own account (as a
-    # person, or a service account whose subject is one of the user's spellings) and filed
-    # under another user id, usually '-', by namespace, at most 100: outside the scope, so
-    # the erasure left them. `[]` for none or another scope, `None` when it could not be
-    # read. Read at the call, less the namespaces the caller may not read; no part of the
-    # receipt.
+    # For a `user_id` erasure, the memories the user wrote under their own account (as a
+    # person, a service account whose subject is one of the user's spellings, or a general
+    # token the person made and has not revoked), deleted ones included, and filed under
+    # another user id, usually '-', by namespace, at most 100: outside the scope, so the
+    # erasure left them; a namespace erasure removes them. `[]` for none or another scope,
+    # `None` when it could not be read. Read at the call, less the namespaces the caller
+    # may not read; no part of the receipt.
     memories_written_left: list[MemoriesWrittenLeft] | None = Field(default_factory=list)
     # True when more namespaces hold such memories than the list names.
     memories_written_left_truncated: bool = False

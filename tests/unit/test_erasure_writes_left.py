@@ -16,6 +16,7 @@ import pytest
 
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
+from server.auth.service_accounts import RegistryUnreadable
 from server.core import pg
 from server.erasure.api.erasure import (
     ErasureRequestInput,
@@ -40,18 +41,25 @@ _ID = "00000000-0000-4000-8000-000000000001"
 # The read
 # ============================================================
 
+# A token the person made ("My coding agent"), as `inheriting_tokens_of` names it.
+_TOKEN = "sa:Ben-Agent-1a2b"
 # (namespace, agent, user_id, key, version, actor, tombstoned)
 _ROWS = [
     # The person's own writes, filed under no user id: counted.
     ("team-x", "a", "-", "ben-team-1", 1, "human:ben@adm.test", False),
     ("team-x", "a", "-", "ben-team-2", 1, "human:Ben@ADM.test", False),
+    # Deleted: its row and versions keep the text, so it is counted too.
+    ("team-x", "a", "-", "gone", 1, "human:ben@adm.test", True),
     # Through a service-account token whose subject is the person's spelling: counted.
     ("team-y", "a", "-", "ci-note", 1, "process:ben@adm.test", False),
+    # Through a token the person made: counted.
+    ("team-y", "a", "-", "agent-note", 1, f"process:{_TOKEN}", False),
     # Filed under the user id: the erasure's own scope, not counted here.
     ("team-x", "a", USER, "about-ben", 1, "human:ben@adm.test", False),
-    # Deleted, written by someone else, or last rewritten by someone else: not counted.
-    ("team-x", "a", "-", "gone", 1, "human:ben@adm.test", True),
+    # Written by someone else, by another person's token, or last rewritten by someone
+    # else: not counted.
     ("team-x", "a", "-", "ann-note", 1, "human:ann@adm.test", False),
+    ("team-y", "a", "-", "ann-agent-note", 1, "process:sa:ann-agent-9f9f", False),
     ("team-x", "a", "-", "taken-over", 1, "human:ben@adm.test", False),
     ("team-x", "a", "-", "taken-over", 2, "human:ann@adm.test", False),
     # A namespace hidden from the caller: not counted.
@@ -74,19 +82,18 @@ class _Local:
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-def test_the_read_counts_the_live_memories_the_person_wrote_outside_the_scope(
-    monkeypatch,
-) -> None:
-    """Run on clickhouse-local: the live heads whose writer is one of the user's spellings
-    in any case, as a person or a service account, filed under another user id, by
-    namespace, less a hidden namespace."""
+def test_the_read_counts_the_memories_the_person_wrote_outside_the_scope(monkeypatch) -> None:
+    """Run on clickhouse-local: the heads, deleted ones included, whose writer is one of the
+    writers in any case, as a person, a service account of the person's spelling or a token
+    the person made, filed under another user id, by namespace, less a hidden namespace.
+    Fails when a deleted memory or a write through the person's token is left out."""
     monkeypatch.setattr(pg, "enabled", lambda: False)
     counts, truncated = asyncio.run(
         writes_left.memories_written_left(
-            ORG, USER, [USER], shown=Shown(hidden=("vault",)), ch=_Local()
+            ORG, USER, [USER, _TOKEN.lower()], shown=Shown(hidden=("vault",)), ch=_Local()
         )
     )
-    assert counts == [("team-x", 2), ("team-y", 1)] and not truncated
+    assert counts == [("team-x", 3), ("team-y", 2)] and not truncated
 
 
 def test_the_read_lists_at_most_its_bound_and_says_more_exist(monkeypatch) -> None:
@@ -121,7 +128,7 @@ def test_under_postgres_the_read_counts_the_authoritys_heads(monkeypatch) -> Non
     assert counts == [("team-x", 2)]
     [(sql, args)] = seen
     assert "FROM loom.memory_current" in sql and "user_id <> $2" in sql
-    assert "row->>'tombstoned_at' IS NULL" in sql
+    assert "tombstoned_at" not in sql  # a deleted head keeps its text: it counts
     assert "regexp_replace(row->>'actor', '^(human:(user:)?|process:)', '')) = ANY($3)" in sql
     assert args[:4] == (ORG, USER, [USER], writes_left.NAMESPACES_MAX + 1)
     assert args[4] == ["vault"]
@@ -138,11 +145,13 @@ def test_under_postgres_the_read_counts_the_authoritys_heads(monkeypatch) -> Non
 
 
 class _Left:
-    """A stand-in for the read and the directory, recording what they were asked."""
+    """A stand-in for the read, the directory and the token registry, recording what the
+    read was asked."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.asked: list[tuple[str, str, list[str], Shown]] = []
         self.fail = False
+        self.registry_down = False
         self.hidden: list[str] = ["vault"]
 
         async def read(org: str, user_id: str, spellings: list[str], *, shown: Shown):
@@ -153,6 +162,11 @@ class _Left:
 
         async def spellings(org: str, user_id: str) -> list[str]:
             return [user_id.lower(), "ben"]
+
+        async def tokens(org: str, person: str) -> frozenset[str]:
+            if self.registry_down:
+                raise RegistryUnreadable("down")
+            return frozenset({_TOKEN}) if person == "ben" else frozenset()
 
         async def hidden(org: str) -> list[str]:
             return self.hidden
@@ -165,6 +179,7 @@ class _Left:
 
         monkeypatch.setattr(handlers.writes_left, "memories_written_left", read)
         monkeypatch.setattr(handlers, "folded_spellings", spellings)
+        monkeypatch.setattr(handlers, "inheriting_tokens_of", tokens)
         monkeypatch.setattr(handlers.auth_context, "org_wide_read_hidden", hidden)
         monkeypatch.setattr(handlers.auth_context, "readable_collections", collections)
         monkeypatch.setattr(handlers, "_sources_left", sources)
@@ -230,22 +245,25 @@ async def test_a_user_erasures_status_names_the_memories_the_person_wrote(
     out = await _status(monkeypatch, _row("user_id", USER))
     assert [(m.namespace, m.memories) for m in out.memories_written_left or []] == [("team-x", 2)]
     assert out.memories_written_left_truncated is False
-    [(org, user_id, spellings, shown)] = left.asked
-    assert (org, user_id, spellings) == (ORG, USER, [USER, "ben"])
+    [(org, user_id, writers, shown)] = left.asked
+    # The user's spellings, and the tokens the person made under any of them.
+    assert (org, user_id, writers) == (ORG, USER, ["ben", USER, _TOKEN.lower()])
     assert shown == Shown(hidden=("vault",), collections=("col-a", "col-b"))
     assert degradations.current() == []
 
 
-@pytest.mark.parametrize("cause", ["read", "hidden"])
+@pytest.mark.parametrize("cause", ["read", "hidden", "registry"])
 async def test_a_failed_read_answers_the_status_with_the_counts_null(
     monkeypatch: pytest.MonkeyPatch, left: _Left, cause: str
 ) -> None:
-    """A read that fails, or a hidden set that could not be read, answers null and notes
-    it: never "none"."""
+    """A read that fails, a hidden set that could not be read, or a token registry that
+    could not be read answers null and notes it: never "none"."""
     if cause == "read":
         left.fail = True
-    else:
+    elif cause == "hidden":
         left.hidden = ["*"]
+    else:
+        left.registry_down = True
     out = await _status(monkeypatch, _row("user_id", USER))
     assert out.memories_written_left is None and out.status == "completed"
     assert degradations.current() == ["erasure.status: memories_written_left_unread"]

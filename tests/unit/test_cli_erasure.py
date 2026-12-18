@@ -821,31 +821,35 @@ USER_STATUS = {
         (
             {},
             "Not erased: 3 memories ben@adm.test wrote under their own account, filed under "
-            "no user id (team-x 2, team-y 1)",
+            "another user id, usually '-' (team-x 2, team-y 1); a namespace erasure removes "
+            "them",
         ),
         (
             {"memories_written_left_truncated": True},
             "Not erased: 3 memories ben@adm.test wrote under their own account, filed under "
-            "no user id (team-x 2, team-y 1, and more namespaces)",
+            "another user id, usually '-' (team-x 2, team-y 1, and more namespaces); a "
+            "namespace erasure removes them",
         ),
         (
             {"memories_written_left": None},
             "Not erased: unknown; the memories this person wrote under their own account "
             "could not be counted",
         ),
-        ({"memories_written_left": []}, "Left behind: nothing"),
+        ({"memories_written_left": []}, "Left behind: nothing filed under this user id"),
     ],
 )
 def test_a_user_erasures_status_says_what_the_person_wrote_is_not_erased(
     wired: Any, capsys: pytest.CaptureFixture[str], over: dict[str, Any], last: str
 ) -> None:
-    """Fails when the status of a user erasure reads "Left behind: nothing" as its last
-    word while memories the person wrote under their own account stay."""
+    """Fails when the status of a user erasure says nothing is left behind, or says
+    nothing of the memories the person wrote under their own account while they stay:
+    its residue line speaks of what is filed under the user id only."""
     wired((200, {**USER_STATUS, **over}))
     assert cli.main(["erasure", "status", "9a0b"]) == 0
     out = capsys.readouterr().out.splitlines()
     assert out[-1] == last
-    assert "Left behind: nothing" in out
+    assert "Left behind: nothing filed under this user id" in out
+    assert "Left behind: nothing" not in out
 
 
 def test_list_by_email_refuses_an_answer_that_did_not_filter_by_it(

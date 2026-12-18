@@ -429,7 +429,8 @@ nothing in scope is left. To erase everything filed under one user id across the
 org admin requests the `user_id` scope, which deletes those rows in every namespace of the
 org (what it leaves is listed below). A row is filed under the end user an agent or app
 named when it wrote, or that an end-user token pins. What a person or a service account
-writes with their own token is filed under `-`, with them as its `actor`, and stays
+writes with their own token is filed under another user id, usually `-`, with them as its
+`actor`, and stays
 ([memories a person wrote under their own account](#memories-a-person-wrote-under-their-own-account)).
 Every erasure deletes the rows it reaches and tombstones none. `memory.clear` tombstones
 one agent's or user's memories in one namespace only
@@ -847,23 +848,26 @@ both fields.
 #### Memories a person wrote under their own account
 
 A `user_id` erasure deletes the rows filed under the user id. A memory a person writes
-with their own token is filed under `-`, with the person as its `actor` (`human:<subject>`,
-or `process:<subject>` for a service-account token), and the erasure leaves it. The
-answer of `erasure.request` and the status of a `user_id` erasure carry two fields that
-say what is left, read at the call:
+with their own token is filed under another user id, usually `-`, with the person as its
+`actor`, and the erasure leaves it. The answer of `erasure.request` and the status of a
+`user_id` erasure carry two fields that say what is left, read at the call:
 
 - `memories_written_left`: the `namespace` and the number of `memories` of each namespace
-  that holds a live memory written under one of the user id's spellings, case-folded as
-  the usage labels match them, and filed under another user id, in namespace order. A
-  namespace the caller is not shown elsewhere is left out. `[]` means none, and `null`
-  means the count could not be read: read the status again.
+  that holds a memory filed under another user id whose `actor`, lower-cased, is one of
+  the user id's spellings (`human:<spelling>`, or `process:<spelling>` for a
+  service-account token of that subject) or one of the general tokens a spelling made and
+  has not revoked (`process:sa:...`, the writers [session reach](../../architecture/security.md#session-reach)
+  counts as the person), in namespace order. A deleted memory counts: its row and its
+  versions keep the text until an erasure deletes them. A namespace the caller is not
+  shown elsewhere is left out. `[]` means none, and `null` means the count could not be
+  read: read the status again.
 - `memories_written_left_truncated`: true when more namespaces hold such memories than
   the 100 listed.
 
-Other scopes answer `[]` and `false`. To remove these memories, an org admin erases each
-namespace listed, or deletes the memories in it. `loom erasure status` prints them on a
-`Not erased` line, and the dashboard in the erasure's message and on the `Not erased` row
-of its **Details**.
+Other scopes answer `[]` and `false`. A `namespace` erasure of each namespace listed
+removes these memories; deleting one leaves its text in its row and versions.
+`loom erasure status` prints them on a `Not erased` line, and the dashboard in the
+erasure's message and on the `Not erased` row of its **Details**.
 
 #### Checking an erasure yourself
 

@@ -132,9 +132,13 @@ def person_text(identifiers: Mapping[str, Any]) -> str:
 
 
 def _waits(row: Mapping[str, Any]) -> str:
+    # A user erasure's census covers only what is filed under the user id.
+    nothing = (
+        "nothing filed under this user id" if row.get("scope_type") == "user_id" else "nothing"
+    )
     waiting = row.get("waiting_on_holds") or []
     if not waiting:
-        return "Left behind: nothing"
+        return f"Left behind: {nothing}"
     parts = []
     for w in waiting:
         hold = _line(w.get("hold_id")) if w.get("hold_id") else "a released hold"
@@ -143,7 +147,7 @@ def _waits(row: Mapping[str, Any]) -> str:
         parts.append(
             f"{what} on {hold}" + (f" ({_plural(turns, 'turn', 'turns')})" if turns else "")
         )
-    return f"Left behind: nothing outside legal holds{_DOT}{_DOT.join(parts)}"
+    return f"Left behind: {nothing} outside legal holds{_DOT}{_DOT.join(parts)}"
 
 
 def written_left_lines(s: Mapping[str, Any]) -> list[str]:
@@ -167,7 +171,8 @@ def written_left_lines(s: Mapping[str, Any]) -> list[str]:
     who = _line(s.get("scope_value"))
     return [
         f"Not erased: {_plural(total, 'memory', 'memories')} {who} wrote under their own "
-        f"account, filed under no user id ({where})"
+        f"account, filed under another user id, usually '-' ({where}); a namespace erasure "
+        "removes them"
     ]
 
 

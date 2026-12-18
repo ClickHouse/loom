@@ -240,7 +240,7 @@ describe("ErasuresPanel", () => {
     await userEvent.click(within(dialog).getByRole("radio", { name: "A person's words in meetings and chats" }));
     expect(
       within(dialog).getByText(
-        "Removes one person's turns and messages from meeting transcripts and Slack threads, and the decisions that quote them. Does not remove their memories, documents or agent conversations: use 'One user id, across the org'.",
+        "Removes one person's turns and messages from meeting transcripts and Slack threads, and the decisions that quote them. Does not remove their memories, documents or agent conversations: 'One user id, across the org' removes what is filed under their user id, and only an erasure of its namespace removes what they wrote with their own account.",
       ),
     ).toBeInTheDocument();
     await userEvent.click(within(dialog).getByRole("button", { name: "Continue" }));
@@ -309,7 +309,7 @@ describe("ErasuresPanel", () => {
     expect(within(dialog).queryByRole("radio", { name: "This namespace" })).toBeNull();
     expect(
       within(dialog).getByText(
-        /What a person wrote with their own account is filed under no user id and stays, as do their words in meetings and Slack threads: use 'A person's words in meetings and chats' for those\./,
+        /What a person wrote with their own account is filed under another user id and stays: only an erasure of its namespace removes it\. Their words in meetings and Slack threads stay too: 'A person's words in meetings and chats' removes those\./,
       ),
     ).toBeInTheDocument();
     await userEvent.type(within(dialog).getByLabelText("User id"), "bob");
@@ -575,7 +575,30 @@ describe("ErasuresPanel", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Erase" }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Erase data" })).toBeNull());
     expect(toast).toHaveBeenCalledWith(
-      "Erasure completed. Not erased: 3 memories bob wrote under their own account, filed under no user id (team-x 2, team-y 1, and more namespaces).",
+      "Erasure completed. Not erased: 3 memories bob wrote under their own account, filed under another user id, usually '-' (team-x 2, team-y 1, and more namespaces); a namespace erasure removes them.",
+      "info",
+    );
+  });
+
+  it("toasts that a user erasure could not count what the person wrote under their own account", async () => {
+    signIn(["org_admin"]);
+    vi.mocked(api.requestErasure).mockResolvedValueOnce({
+      erasure_id: "e2",
+      status: "completed",
+      steps: [],
+      residue_count: 0,
+      failure_reason: "",
+      memories_written_left: null,
+    });
+    render(<ErasuresPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "Erase data" }));
+    const dialog = await screen.findByRole("dialog", { name: "Erase data" });
+    await userEvent.click(within(dialog).getByRole("radio", { name: "One user id, across the org" }));
+    await userEvent.type(within(dialog).getByLabelText("User id"), "bob");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Erase" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Erase data" })).toBeNull());
+    expect(toast).toHaveBeenCalledWith(
+      "Erasure completed. Couldn't count the memories this person wrote under their own account: open its details in a moment.",
       "info",
     );
   });
@@ -779,7 +802,7 @@ describe("ErasuresPanel", () => {
     [
       "counts the memories the person wrote under their own account",
       [{ namespace: "team-x", memories: 1 }],
-      "1 memory dana wrote under their own account, filed under no user id (team-x 1)",
+      "1 memory dana wrote under their own account, filed under another user id, usually '-' (team-x 1); a namespace erasure removes them",
     ],
     [
       "says the count could not be read",
@@ -790,6 +813,9 @@ describe("ErasuresPanel", () => {
     const dialog = await openDetails(USER_ROW, userStatus({ memories_written_left: left }));
     expect(within(dialog).getByText("Not erased")).toBeInTheDocument();
     expect(within(dialog).getByText(text)).toBeInTheDocument();
+    // What is left behind speaks of the scope only, never "Nothing" beside what stays.
+    expect(within(dialog).getByText("Nothing filed under this user id")).toBeInTheDocument();
+    expect(within(dialog).queryByText("Nothing")).toBeNull();
   });
 
   it.each([
@@ -828,7 +854,7 @@ describe("ErasuresPanel", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Details of the erasure of/ }));
     const dialog = await screen.findByRole("dialog", { name: "Erasure details" });
     expect(await within(dialog).findByText("Left behind, in namespaces you can read")).toBeInTheDocument();
-    expect(within(dialog).getByText("Nothing")).toBeInTheDocument();
+    expect(within(dialog).getByText("Nothing filed under this user id")).toBeInTheDocument();
     expect(screen.queryByText(/on legal hold/)).toBeNull();
   });
 
