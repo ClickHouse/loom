@@ -69,6 +69,9 @@ from loom.errors import (
 )
 
 CREDENTIALS_FILE = Path("~/.loom/credentials")
+# The client config file `loom init` writes, which a command reads its server and token
+# from after a stored session (`call_server`, `transport.command_order`).
+CONFIG_FILE = Path("~/.loom/config.json")
 DEFAULT_SERVER = "http://localhost:7777"
 CLIENT_ID = "loom-cli"
 _DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
@@ -1040,17 +1043,45 @@ def header_token(profile: str, token: str) -> str:
     return _bearer(token, f"the token from login:{profile}").removeprefix("Bearer ")
 
 
+def config_file() -> Path:
+    """The client config file `loom init` writes: `LOOM_CONFIG_FILE`, else
+    `~/.loom/config.json` (`CONFIG_FILE`)."""
+    named = os.environ.get("LOOM_CONFIG_FILE")
+    return Path(named) if named else CONFIG_FILE.expanduser()
+
+
+def config_source() -> str:
+    """The config file as a line names the source of a value read from it: the path
+    `LOOM_CONFIG_FILE` holds, else `~/.loom/config.json`."""
+    named = os.environ.get("LOOM_CONFIG_FILE")
+    return str(Path(named)) if named else "~/.loom/config.json"
+
+
+def config_value(name: str) -> str:
+    """The text the client config file holds under `name` (`url`, `token`), stripped;
+    '' when the file is missing or unreadable, is not a JSON object, or holds no text
+    there."""
+    try:
+        loaded = json.loads(config_file().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    value = loaded.get(name) if isinstance(loaded, dict) else None
+    return value.strip() if isinstance(value, str) else ""
+
+
 def call_server() -> str:
-    """The server a call goes to when none is named: LOOM_BASE_URL, else the one
-    `loom login` signed in to, else localhost. A session stored under an address no
-    request goes to is refused as one (`check_stored_address`): the call is told the
-    sign-in to run, not how to write a `base_url` it never gave."""
+    """The server a command calls when none is named: LOOM_BASE_URL, else the one
+    `loom login` signed in to, else the client config file's `url`, else localhost, the
+    order of the server package's client commands and of the plugin hooks. A session
+    stored under an address no request goes to is refused as one
+    (`check_stored_address`): the call is told the sign-in to run, not how to write a
+    `base_url` it never gave."""
     if given := os.environ.get("LOOM_BASE_URL"):
         return given
     profile = default_profile()
     held = signed_in_server(profile)
     if not held:
-        return DEFAULT_SERVER
+        return config_value("url").rstrip("/") or DEFAULT_SERVER
     check_stored_address(profile, held)
     return held
 
@@ -1081,10 +1112,12 @@ def whoami(profile: str | None = None, server: str | None = None) -> dict[str, A
     (`loom.transport.resolve_credential`): with `profile` named, that session at the
     server it signed in to; otherwise at `server`, else `call_server()`, LOOM_API_KEY,
     else a bot's LOOM_CLIENT_ID, else the session stored for that server, else
-    `~/.loom/token`. A key is not sent to an address the transport refuses. The answer
-    names the credential (`profile` for a session, else `credential`) and the address
-    asked, without any `user:password@`, query or fragment. A refused session names the
-    sign-in to run; a refused key, bot or token file names that credential."""
+    `~/.loom/token` (inside `transport.command_order`, `loom whoami`'s, a command's
+    order). A key is not sent to an address the transport refuses. The answer names the
+    credential (`profile` for a session, else `credential`) and the address asked,
+    without any `user:password@`, query or fragment. A refused session names the
+    sign-in to run; a refused key, bot or token file names that credential, whether the
+    server refuses it or answers that it verifies no one (`authenticated: false`)."""
     # The transport imports this module.
     from loom.transport import checked_base_url, resolve_credential
 
@@ -1106,11 +1139,13 @@ def whoami(profile: str | None = None, server: str | None = None) -> dict[str, A
         server = checked_base_url(server)
         bearer, used = _bearer(key, source), {"credential": source}
         fix = "replace or unset it"
-        if source == "~/.loom/token":
-            # A session outranks only the token file, so only there does signing in help.
+        if source in ("~/.loom/token", config_source()):
+            # A session outranks only the saved tokens, so only there does signing in help.
             held = held_elsewhere(server)
             login = f"or run `{login_command(default_profile(), server)}`"
             fix = f"replace or delete it; {held}" if held else f"replace or delete it, {login}"
+        elif source not in ("api_key", "LOOM_API_KEY"):
+            fix = "replace or delete it, or unset LOOM_API_KEY_FILE"
     elif held := held_elsewhere(server):
         raise AuthInvalid(held)
     else:
@@ -1121,10 +1156,24 @@ def whoami(profile: str | None = None, server: str | None = None) -> dict[str, A
     with _server(server) as client:
         r = client.get("/v1/whoami", headers={"Authorization": bearer})
     if r.status_code == 200:
-        return {**used, "server": server_shown(server), **_json(r)}
+        answer = _json(r)
+        if answer.get("authenticated") is False:
+            # A token the server cannot verify: 200 so a browser shows its sign-in.
+            why = _shown_reason(answer.get("reason"))
+            again = fix or f"run `{login_command(profile or default_profile(), server)}`"
+            raise AuthInvalid(f"{doing}: the server verifies no one with {source}{why}; {again}")
+        return {**used, "server": server_shown(server), **answer}
     if fix and r.status_code in (401, 403) and _oauth_error(r) != "access_denied":
         raise AuthInvalid(f"{doing}: HTTP {r.status_code}; the server refused {source}; {fix}")
     raise _failed(r, doing, profile or default_profile(), server)
+
+
+def _shown_reason(reason: object) -> str:
+    """`: <reason>` for the server's reason text, its characters that are not printable
+    escaped; '' for none."""
+    if not isinstance(reason, str) or not reason.strip():
+        return ""
+    return ": " + "".join(c if c.isprintable() else repr(c)[1:-1] for c in reason.strip())
 
 
 def stored_login(server: str, profile: str | None = None) -> StoredLogin | None:

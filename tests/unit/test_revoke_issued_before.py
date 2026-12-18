@@ -68,8 +68,12 @@ def test_revoking_the_jti_kills_exactly_that_token(monkeypatch: pytest.MonkeyPat
     a = mint_token("sa:bot", "acme", ["shop"], ["viewer"], secret=_SECRET)
     b = mint_token("sa:bot", "acme", ["shop"], ["viewer"], secret=_SECRET)
     monkeypatch.setattr(revocation, "_revoked_jtis", frozenset({_claims(a)["jti"]}))
-    with pytest.raises(TokenError, match="jti .* is revoked"):
+    with pytest.raises(TokenError, match="jti .* is revoked") as refused:
         verify_token(a, secret=_SECRET)
+    # The refusal says what to do: the token never works again.
+    assert str(refused.value).endswith(
+        "is revoked; it no longer signs in: sign in again or use another token"
+    )
     assert verify_token(b, secret=_SECRET).subject == "sa:bot"
 
 

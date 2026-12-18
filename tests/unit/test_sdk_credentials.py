@@ -2370,6 +2370,83 @@ def test_whoami_refused_names_the_credential_and_what_to_do(
         credentials.whoami()
 
 
+def test_whoami_refuses_a_key_the_server_verifies_no_one_with(server, monkeypatch, capsys) -> None:
+    """Fails when `whoami()` answers, or `loom whoami` prints and exits 0, a whoami whose
+    200 says it verifies no one (a revoked or expired token), rather than refusing it with
+    the server's reason, the credential and what to do."""
+    monkeypatch.setenv("LOOM_API_KEY", "sk-old")
+    monkeypatch.setenv("LOOM_BASE_URL", _SERVER)
+    reason = "token sub 'sa:temp' is revoked"
+    answer = {"authenticated": False, "reason": reason}
+    server.queued["/v1/whoami"] = [httpx.Response(200, json=answer) for _ in range(2)]
+    said = (
+        "asking the server who you are: the server verifies no one with LOOM_API_KEY: "
+        f"{reason}; replace or unset it"
+    )
+    with pytest.raises(AuthInvalid) as refused:
+        credentials.whoami()
+    assert str(refused.value) == said
+    assert cli.main(["whoami"]) == 1
+    assert capsys.readouterr().err == f"loom whoami: {said}\n"
+
+
+def test_loom_whoami_reads_the_config_file_loom_init_writes(
+    server, monkeypatch, tmp_path, capsys
+) -> None:
+    """Fails when `loom whoami`, with no LOOM_BASE_URL, key or session, asks another server
+    or with another token than the `url` and `token` of `~/.loom/config.json`, which the
+    server package's client commands and the plugin hooks read; and when the library's
+    `whoami()`, outside a command, reads its token."""
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"url": "https://configured.example/", "token": "sk-cfg"}))
+    monkeypatch.setattr(credentials, "CONFIG_FILE", config)
+    asked: list[tuple[str, str]] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        asked.append((str(request.url), request.headers.get("authorization", "")))
+        return httpx.Response(200, json={"authenticated": True, "subject": "pat"})
+
+    server.answer = answer
+    assert cli.main(["whoami"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert (out["credential"], out["server"]) == (
+        "~/.loom/config.json",
+        "https://configured.example",
+    )
+    assert asked == [("https://configured.example/v1/whoami", "Bearer sk-cfg")]
+    with pytest.raises(AuthInvalid, match="not signed in"):
+        credentials.whoami()
+
+
+def test_a_call_that_sent_no_token_says_where_one_comes_from(monkeypatch) -> None:
+    """Fails when a 401 to a call that sent no credential reads `missing bearer token`
+    alone, with no word of LOOM_API_KEY, `loom login` or `~/.loom/token`; and when a call
+    that sent one gets that line."""
+    from loom import Agent
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        detail = {"code": "AUTH_INVALID", "message": "missing bearer token"}
+        return httpx.Response(401, json={"detail": detail})
+
+    async def call(api_key: str | None) -> str:
+        agent = Agent("acme", "team", "a", base_url=_SERVER, api_key=api_key)
+        agent.transport._client = httpx.AsyncClient(
+            base_url=_SERVER, transport=httpx.MockTransport(handler)
+        )
+        try:
+            with pytest.raises(AuthInvalid) as refused:
+                await agent.call("memory.get", {"memory_key": "k"})
+        finally:
+            await agent.close()
+        return str(refused.value)
+
+    assert asyncio.run(call(None)) == (
+        "[AUTH_INVALID] missing bearer token; this call sent no token: set LOOM_API_KEY, "
+        f"run `loom login --server {_SERVER} --profile default`, or save a token in ~/.loom/token"
+    )
+    assert asyncio.run(call("sk-key")) == "[AUTH_INVALID] missing bearer token"
+
+
 def test_whoami_asks_with_a_bot_after_the_key_and_before_the_session(server, monkeypatch) -> None:
     """Fails when `whoami()` asks for a bot (LOOM_CLIENT_ID) with another bearer than the
     token its exchange gave, names another credential, or takes the credentials in

@@ -851,6 +851,10 @@ def _decode(
     raise error
 
 
+# What a revoked token's refusal says to do next: the token never works again.
+_REVOKED_NEXT = "; it no longer signs in: sign in again or use another token"
+
+
 def _check_not_revoked(decoded: dict[str, Any]) -> None:
     """Refuse a token revoked by `jti` (one token), by `sid` (its sign-in
     session), by `sub` (every token of a principal) or by `sub` with an
@@ -869,19 +873,21 @@ def _check_not_revoked(decoded: dict[str, Any]) -> None:
         raise RevocationUnavailable("token revocation list is stale; retry shortly")
     jti = decoded.get("jti")
     if jti and is_revoked(str(jti)):
-        raise TokenError(f"token jti {jti!r} is revoked", reason="revoked")
+        raise TokenError(f"token jti {jti!r} is revoked{_REVOKED_NEXT}", reason="revoked")
     sid = decoded.get("sid")
     if sid and is_revoked(str(sid)):
-        raise TokenError("the sign-in session of this token has ended", reason="revoked")
+        raise TokenError(
+            f"the sign-in session of this token has ended{_REVOKED_NEXT}", reason="revoked"
+        )
     (sub, issued_at), (creator, oldest), *chain = _holders(decoded)
     if sub and is_revoked(sub, issued_at=issued_at):
-        raise TokenError(f"token sub {sub!r} is revoked", reason="revoked")
+        raise TokenError(f"token sub {sub!r} is revoked{_REVOKED_NEXT}", reason="revoked")
     if any(is_revoked(parent) for parent in _str_list(decoded, "parents")):
-        raise TokenError("a parent of this token is revoked", reason="revoked")
+        raise TokenError(f"a parent of this token is revoked{_REVOKED_NEXT}", reason="revoked")
     if creator and is_revoked(creator, issued_at=oldest):
-        raise TokenError(f"token creator {creator!r} is revoked", reason="revoked")
+        raise TokenError(f"token creator {creator!r} is revoked{_REVOKED_NEXT}", reason="revoked")
     if any(is_revoked(parent, issued_at=iat) for parent, iat in chain):
-        raise TokenError("a parent of this token is revoked", reason="revoked")
+        raise TokenError(f"a parent of this token is revoked{_REVOKED_NEXT}", reason="revoked")
 
 
 def _holders(decoded: dict[str, Any]) -> list[tuple[str, int | None]]:

@@ -253,6 +253,7 @@ from loom.cli_docs import _escaped
 from loom.errors import BackendUnavailable
 from loom.ops import OPS
 from loom.run import run_header
+from loom.transport import command_order
 
 
 class _Family(Protocol):
@@ -1005,13 +1006,15 @@ def _list_ops(args: argparse.Namespace) -> int:
 
 def run(args: argparse.Namespace) -> int:
     """Run one parsed command: prints the answer, returns the exit code. The command
-    runs inside its declaration scope, so every agent it builds declares or none does.
+    looks up its credential in a command's order (`transport.command_order`), and runs
+    inside its declaration scope, so every agent it builds declares or none does.
     `loom call --list` runs outside it and declares nothing: the operation list is a JSON
     list, which a declaring command's capsule withholds, and it is public."""
-    if args.cmd == "call" and args.list:
-        return _run(args)
-    with scope():
-        return _run(args)
+    with command_order():
+        if args.cmd == "call" and args.list:
+            return _run(args)
+        with scope():
+            return _run(args)
 
 
 def _run(args: argparse.Namespace) -> int:

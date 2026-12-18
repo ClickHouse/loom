@@ -34,13 +34,18 @@ hour, or the bot's shorter maximum, that it renews itself), then the session
 `loom.login()` / `loom login` stored in `~/.loom/credentials` for that server
 (profile `LOOM_PROFILE`, default `default`; it refreshes itself), and finally
 the first line of `~/.loom/token`, the file `loom mint-token --save` writes. A
-stored session is used only for the server it signed in to. `loom.whoami()` asks
+stored session is used only for the server it signed in to. A call that sent no
+credential and is refused for it (401) says where one comes from. The `loom` commands
+also read the file `LOOM_API_KEY_FILE` names and `~/.loom/config.json`
+([the order](../guides/without-the-dashboard.md#sign-in)). `loom.whoami()` asks
 who that credential is, in the same order, at `server=`, else `LOOM_BASE_URL`,
-else the server `loom login` signed in to, else localhost, as `loom call` picks
-it; with `profile` named, who that session is. A session is asked at its own server,
+else the server `loom login` signed in to, else `url` in `~/.loom/config.json`, else
+localhost, as `loom call` picks it; with `profile` named, who that session is. A session is asked at its own server,
 however an address the transport takes writes it. The answer names a session in `profile`, and any other
 credential in `credential` (`LOOM_API_KEY`, `LOOM_CLIENT_ID` or `~/.loom/token`) with
-no `profile`. A refused session names the `loom login` to run. A refused key or bot
+no `profile`. A credential the server refuses, or answers that it verifies no one with
+(`authenticated: false`, as for a revoked token), raises `AuthInvalid`. A refused session
+names the `loom login` to run. A refused key or bot
 says to replace or unset it, since a call sends it before any sign-in; a refused
 `~/.loom/token` says to replace or delete it, or names the `loom login` that a call
 then sends instead. While the default profile holds a session for another server, no
