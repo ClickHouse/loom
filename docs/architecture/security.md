@@ -3313,9 +3313,13 @@ The outbound calls of a server process pass one check, `egress_check` in
 - a repository job on a host without the sandbox runs as a plain process that no proxy
   sees: a git job's remote is checked before git starts, and a network job that names no
   remote (a dependency download, a submodule update) cannot have its hosts checked, so
-  `enforce` refuses it and `report` runs it unrecorded;
+  `enforce` refuses it and `report` runs it unrecorded. A refused clone, fetch or tier job
+  is its entry's failure, kind `egress`, with a fixed reason that names no host, and the
+  pass goes on to the other entries;
 - the object-store and analytics-export boto3 clients run it before each send, and the
-  local model download and the cloud credential refresh before they connect.
+  local model download and the cloud credential refresh before they connect. The
+  download checks each redirect's host before it follows it: the model hub redirects a
+  file to a file host on another domain.
 
 ClickHouse, Postgres, the SMTP relay, the telemetry exporter, DNS lookups and the cloud
 SDKs' own credential providers connect to what the deployment configures and are left to
@@ -3346,7 +3350,8 @@ well before `enforce` reaches it.
 A host that comes from a table and not a setting is not listed implicitly: a webhook
 receiver, a tracker or query-history source, a namespace's classifier, an org's issuer, a
 cell's address, a remote `code.repo.add` registered. Neither is a host no setting names:
-the model hub a local embedding model downloads from; the object store's AWS host
+the model hub a local embedding model downloads from and the file host it redirects to;
+the object store's AWS host
 (`<bucket>.s3.<region>.amazonaws.com`) while `document_s3_endpoint_url` is empty (with
 the setting, a request goes to the endpoint's own host); the STS host the analytics
 export's role assumption reaches; or the metadata or token service a cloud provider's
@@ -3356,7 +3361,9 @@ Each call to an unlisted host counts in `loom.egress.refused{host, mode, compone
 first 50 hosts by name, then `other`), and once a minute per host, component and mode a
 process logs it and writes a row to `loom.agent_events`: org and namespace `''`, kind
 `egress`, operation `egress.refused`, the host, component and mode in `args`. The row
-names no tenant and holds no content, no per-org read reaches it, and it is kept as
+names no tenant and holds no content, no per-org read reaches it, the reads across orgs
+that count ledger rows (`fleet.cost`, the deploy delta, the analytics export's `usage`)
+leave kind `egress` out, and it is kept as
 long as `LOOM_RETENTION_AGENT_EVENTS_DAYS` says, forever at its default of 0. `/v1/health` reads the last
 hour's rows across replicas: the `egress_refused` problem counts the hosts, is `warn`
 when a call was refused and `info` when every one was only reported, and names the hosts

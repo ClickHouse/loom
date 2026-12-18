@@ -28,7 +28,7 @@ _BOTO_GUARDED = {"server/core/object_store.py", "server/insights/app/analytics_e
 _BOTO_CREDENTIALS_ONLY = {"server/clients/bedrock.py"}
 _OTHER_SENDERS = {
     "server/llm/vertex_auth.py": ("_BoundedRequest", "__call__"),
-    "server/embedding/local_models.py": (None, "_fetch"),
+    "server/embedding/local_models.py": ("_EgressChecked", "https_request"),
 }
 
 

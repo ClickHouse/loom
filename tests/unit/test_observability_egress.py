@@ -19,6 +19,7 @@ from server.observability import egress, events, metrics
 from server.observability.egress import REFUSALS_READ, EgressRefusal
 from server.observability.problems import HealthState, collect_problems
 from server.settings import settings
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 ROOT = Path(__file__).resolve().parents[2]
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
@@ -265,6 +266,41 @@ def test_no_view_over_the_ledger_counts_a_refusal_row() -> None:
         if name and "FROM loom.agent_events" in statement:
             views[name.group(1)] = [k for k in _EXCLUDES if k in statement]
     assert views and all(views.values()), views
+
+
+# A tenant's request and a refusal row as `observe` writes it, both of one build's process.
+_LEDGER = (
+    ddl("agent_events"),
+    ddl("agent_events_private"),
+    "INSERT INTO loom.agent_events (ts, org, namespace, agent, user_id, session_id, operation,"
+    " request_id, latency_ms, success, error_code, kind, build_commit, args) VALUES"
+    " (now64(3), 'acme', 'team', 'bot', '-', '-', 'memory.set', 'r1', 5, true, '', 'request',"
+    " 'b1', map()),"
+    " (now64(3), '', '', '-', '-', '-', 'egress.refused', '', 0, false, 'EGRESS_REFUSED',"
+    " 'egress', 'b1', map('host', 'unlisted.example.com', 'component', 'web',"
+    " 'mode', 'enforce'))",
+)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+@pytest.mark.asyncio
+async def test_no_read_across_orgs_counts_a_refusal_row() -> None:
+    """The ledger reads that span every org and count its rows (the fleet cost rollup, the
+    deploy delta and the analytics export's usage) count the tenant's request alone."""
+    from server.insights.store import admin, analytics_export, deploy_delta
+
+    ch = LocalCH(*_LEDGER)
+    for operator in (False, True):
+        rows = await admin.fleet_cost(3600, 10, "org", operator=operator, ch=ch)  # type: ignore[arg-type]
+        assert [(r["key"], int(r["total_calls"])) for r in rows] == [("acme", 1)]
+    swap = {"swap": datetime.now(UTC).replace(microsecond=0), "window": 60}
+    ops = await ch.query_all(deploy_delta.OPS_SQL, swap)
+    assert [r["operation"] for r in ops] == ["memory.set"]
+    assert await ch.query_all(deploy_delta.ERRORS_SQL, swap) == []
+    (builds,) = await ch.query_all(deploy_delta.BUILDS_SQL, swap)
+    assert int(builds["calls"]) == 1
+    usage = await ch.query_all(analytics_export.USAGE_SQL, {"day": datetime.now(UTC).date()})
+    assert [(r["org"], r["kind"]) for r in usage] == [("acme", "request")]
 
 
 def test_the_gate_migration_holds_no_statement() -> None:

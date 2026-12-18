@@ -30,6 +30,7 @@ from typing import Any, Required, TypedDict, Unpack
 from server.code.app.index import git_proxy, output_mask
 from server.code.domain.index.remote import remote_host
 from server.code.domain.index.state import (
+    EGRESS_REMOTE_REFUSAL,
     GIT_PROXY_SANDBOX_REFUSAL,
     SANDBOX_REQUIRED_REFUSAL,
     UNCHECKED_NETWORK_REFUSAL,
@@ -1154,7 +1155,8 @@ async def run_job(argv: Sequence[str], **job: Unpack[JobOptions]) -> JobResult:
     (`git_proxy.job_env`) and the password taken out of what git says; GitProxyRefused
     when it cannot go through the proxy. A plain network job has no egress proxy to check
     its hosts, so it passes the outbound host check before it starts
-    (`_plain_egress_refusal`): EgressRefused when that refuses.
+    (`_plain_egress_refusal`): EgressRefused with one of `state.EGRESS_REFUSALS` when
+    that refuses.
 
     On either path the values in `forwarded` are masked in the job's output, once and
     in a worker thread, before a tier logs it, keeps it in the entry's tier-health record
@@ -1203,12 +1205,13 @@ def _plain_egress_refusal(job: JobOptions) -> str:
     """Why `job` may not reach the network as a plain process, '' when it may. No egress
     proxy sees its connections: a git job's remote passes `egress_check` before git
     starts, and a network job that names no remote (a harness, a submodule update) has no
-    host to check, so enforce refuses it."""
+    host to check, so enforce refuses it. A fixed sentence: the caller records it where
+    the entry's viewers read it, and the check's observers have the host."""
     if not job.get("network", False):
         return ""
     host = remote_host(job["network_git"].remote) if "network_git" in job else ""
     if host:
-        return hosts.egress_check(host)
+        return EGRESS_REMOTE_REFUSAL if hosts.egress_check(host) else ""
     return UNCHECKED_NETWORK_REFUSAL if settings.outbound_hosts_mode == "enforce" else ""
 
 

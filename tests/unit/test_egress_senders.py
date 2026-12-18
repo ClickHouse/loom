@@ -5,7 +5,12 @@ credential refresh before they open a connection."""
 
 from __future__ import annotations
 
+import hashlib
+import io
+import urllib.request
+import urllib.response
 from collections.abc import Iterator
+from email.message import Message
 from typing import Any
 
 import pytest
@@ -149,21 +154,70 @@ def test_a_bucket_request_goes_to_the_host_the_endpoint_setting_lists(
     assert enforce == ["acme-docs.s3.eu-west-1.amazonaws.com"]
 
 
-def test_the_model_download_checks_before_it_opens(
-    enforce: list[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Any
-) -> None:
+class _Hub(urllib.request.HTTPSHandler):
+    """The model hub redirects each file to its file host, which answers it; `asked`
+    holds each URL either was asked for."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.asked: list[str] = []
+
+    def https_open(self, req: urllib.request.Request) -> urllib.response.addinfourl:
+        self.asked.append(req.full_url)
+        headers, body, code = Message(), b"weights", 200
+        if req.host == "huggingface.co":
+            headers["Location"], body, code = "https://files.unlisted.example.com/f", b"", 302
+        answer = urllib.response.addinfourl(io.BytesIO(body), headers, req.full_url, code)
+        answer.msg = "Found" if code == 302 else "OK"  # type: ignore[attr-defined]
+        return answer
+
+
+@pytest.fixture
+def hub(monkeypatch: pytest.MonkeyPatch) -> _Hub:
+    """The download's opener, sending to `_Hub` instead of the network."""
     from server.embedding import local_models
 
-    def opened(*args: Any, **kwargs: Any) -> Any:
-        pytest.fail("urlopen ran for an unlisted host")
-
-    monkeypatch.setattr(local_models.urllib.request, "urlopen", opened)
-    model = local_models.PinnedModel(
-        revision="0" * 40, files={"model.onnx": "0" * 64}, max_input_tokens=512
+    hub = _Hub()
+    monkeypatch.setattr(
+        local_models, "_OPENER", urllib.request.build_opener(local_models._EgressChecked, hub)
     )
-    with pytest.raises(EgressRefused, match="is not on the outbound host allowlist"):
-        local_models._fetch("acme/model", model, "model.onnx", tmp_path / "model.onnx")
+    return hub
+
+
+def _download(dest: Any) -> None:
+    from server.embedding import local_models
+
+    body = hashlib.sha256(b"weights").hexdigest()
+    model = local_models.PinnedModel("0" * 40, {"model.onnx": body}, max_input_tokens=512)
+    local_models._fetch("acme/model", model, "model.onnx", dest)
+
+
+def test_the_model_download_checks_before_it_opens(
+    enforce: list[str], hub: _Hub, tmp_path: Any
+) -> None:
+    with pytest.raises(EgressRefused, match=r"^huggingface\.co is not on the outbound host"):
+        _download(tmp_path / "model.onnx")
+    assert hub.asked == [] and list(tmp_path.iterdir()) == []
+
+
+def test_the_model_download_checks_each_redirect_before_it_follows_it(
+    enforce: list[str], hub: _Hub, monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """A listed model hub that redirects to an unlisted file host is refused at the
+    redirect, before the file host is asked; in report mode the redirect is followed and
+    the file host reported."""
+    monkeypatch.setattr(settings, "outbound_hosts_allowlist", "huggingface.co")
+    hosts._allow_cache.clear()
+    dest = tmp_path / "model.onnx"
+    with pytest.raises(EgressRefused, match=r"^files\.unlisted\.example\.com is not"):
+        _download(dest)
+    assert hub.asked == [f"https://huggingface.co/acme/model/resolve/{'0' * 40}/model.onnx"]
     assert list(tmp_path.iterdir()) == []
+    monkeypatch.setattr(settings, "outbound_hosts_mode", "report")
+    _download(dest)
+    assert dest.read_bytes() == b"weights"
+    assert hub.asked[1:] == [hub.asked[0], "https://files.unlisted.example.com/f"]
+    assert enforce == ["files.unlisted.example.com"] * 2
 
 
 def test_the_credential_refresh_checks_each_request(enforce: list[str]) -> None:
@@ -220,8 +274,13 @@ async def _git_job(remote: str) -> Any:
 async def test_a_plain_git_job_to_an_unlisted_remote_is_refused_before_it_starts(
     remote: str, enforce: list[str], spawned: list[list[str]]
 ) -> None:
-    with pytest.raises(EgressRefused, match="unlisted.example.com"):
+    """The refusal is a fixed sentence an entry's viewers may read; the observers, which
+    feed Health, have the host."""
+    from server.code.domain.index.state import EGRESS_REMOTE_REFUSAL
+
+    with pytest.raises(EgressRefused) as refused:
         await _git_job(remote)
+    assert str(refused.value) == EGRESS_REMOTE_REFUSAL
     assert spawned == [] and enforce == ["unlisted.example.com"]
     await _git_job("https://hooks.example.com/acme/w.git")
     assert len(spawned) == 1
@@ -234,13 +293,20 @@ async def test_a_plain_network_job_that_names_no_remote_is_refused_under_enforce
     """No proxy sees a plain job's connections: a harness's downloads and a submodule
     update's remotes cannot be checked, so enforce refuses them and report runs them."""
     from server.code.app.index import compiler_tier, sandbox
+    from server.code.app.index.tier_health import ToolOutputError
     from server.code.domain.index.state import UNCHECKED_NETWORK_REFUSAL
 
     with pytest.raises(EgressRefused, match="names no remote"):
         await sandbox.run_job(["go", "mod", "download"], env={}, timeout_s=5, network=True)
-    with pytest.raises(EgressRefused) as submodules:
+    # a tier's jobs fail as the tier's own error, which its record keeps
+    with pytest.raises(ToolOutputError) as submodules:
         await compiler_tier.git(tmp_path, "submodule", "update", network=True)
-    assert str(submodules.value) == UNCHECKED_NETWORK_REFUSAL and spawned == []
+    with pytest.raises(ToolOutputError) as harness:
+        await compiler_tier.run_harness(
+            tmp_path / "run.sh", tmp_path, [], {}, out_dir=tmp_path, timeout_s=5, network=True
+        )
+    assert str(submodules.value) == str(harness.value) == UNCHECKED_NETWORK_REFUSAL
+    assert spawned == []
     await sandbox.run_job(["go", "build"], env={}, timeout_s=5)
     monkeypatch.setattr(settings, "outbound_hosts_mode", "report")
     await sandbox.run_job(["go", "mod", "download"], env={}, timeout_s=5, network=True)
@@ -260,5 +326,55 @@ async def test_a_refused_clone_answers_a_fixed_reason_without_the_host(
         git_dir=str(tmp_path / "clone.git"), git_remote="https://unlisted.example.com/acme/w.git"
     )
     reason = await bootstrap.clone_mirror(cfg)
-    assert reason == state.EGRESS_CLONE_REFUSAL and "unlisted" not in reason
+    assert reason == state.EGRESS_REMOTE_REFUSAL and "unlisted" not in reason
     assert state.shown_clone_reason(reason) == reason and spawned == []
+
+
+@pytest.mark.asyncio
+async def test_a_refused_mirror_fetch_fails_alone_and_the_pass_goes_on(
+    enforce: list[str], spawned: list[list[str]], tmp_path: Any
+) -> None:
+    """A shared mirror on an unlisted host fails its batched fetch with the fixed reason,
+    and its entry's own fetch is a fetch failure; the mirror on a listed host fetches."""
+    from server.code.app.index import pass_fetch
+    from server.code.app.index.pass_budget import CodeIngestResult
+    from server.code.domain.index.state import EGRESS_REMOTE_REFUSAL
+    from tests.unit.code_fixtures import repo_config
+
+    def entries(name: str, host: str) -> list[Any]:
+        (tmp_path / f"{name}.git").mkdir()
+        return [
+            repo_config(
+                namespace=f"{name}-{branch}",
+                git_dir=str(tmp_path / f"{name}.git"),
+                git_remote=f"https://{host}/acme/{name}.git",
+                git_branch=branch,
+            )
+            for branch in ("main", "next")
+        ]
+
+    refused, listed = entries("w", "unlisted.example.com"), entries("v", "hooks.example.com")
+    result = CodeIngestResult()
+    assert await pass_fetch.prefetch_mirrors([*refused, *listed], result) == 1
+    assert result.errors == [f"mirror fetch {refused[0].git_dir}: {EGRESS_REMOTE_REFUSAL}"]
+    assert [argv[-3:] for argv in spawned] == [
+        [
+            "https://hooks.example.com/acme/v.git",
+            *(f"+refs/heads/{b}:refs/heads/{b}" for b in ("main", "next")),
+        ]
+    ]
+    assert not await pass_fetch.fetch_entry(refused[0], refused[0].git_dir, None, result)
+    assert result.tier_outcomes[("o", "w-main", "fetch")].endswith(EGRESS_REMOTE_REFUSAL)
+    assert enforce == ["unlisted.example.com"] * 2 and len(spawned) == 1
+
+
+def test_an_outbound_host_refusal_reads_as_an_egress_failure_with_its_fix() -> None:
+    from datetime import UTC, datetime
+
+    from server.code.domain.index import tier_health
+    from server.code.domain.index.state import EGRESS_REFUSALS
+
+    for reason in EGRESS_REFUSALS:
+        record = tier_health.failed(None, "fetch", f"GitError: {reason}", datetime.now(UTC))
+        assert record.kind == "egress" and record.error.endswith(reason)
+        assert "outbound_hosts_allowlist" in record.fix and "git proxy" not in record.fix
