@@ -1268,6 +1268,9 @@ export interface ReviewCounts {
 export interface ConflictSourceCounts {
   plugin_captured: number;
   caller_written: number;
+  /** Written by an agent or a service (a `process:` actor); absent from a server one build
+   *  behind, which counts those rows as unknown. */
+  agent_written?: number;
   unknown: number;
 }
 
@@ -1289,6 +1292,11 @@ export interface BudgetStatus {
   over_cap: boolean;
   pct_of_cap: number | null;
   namespaces_with_spend?: number;
+  // An op in the window called a model with no price: the spend is a lower bound. Absent from
+  // a server that does not count unpriced calls.
+  partial?: boolean;
+  // Those ops; null when user spend is withheld.
+  unpriced_ops?: number | null;
 }
 
 /** Current 24h LLM spend vs the effective daily cap for a namespace.

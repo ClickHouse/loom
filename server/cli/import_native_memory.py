@@ -1145,7 +1145,8 @@ def _add_native_import_parser(sub: Any) -> None:
         "--namespace",
         default="",
         help="default: where the plugin hooks write: under LOOM_PROJECT_SCOPE=namespace the "
-        "project's own (LOOM_PROJECT_NAME, else the checkout's name), else LOOM_NAMESPACE, "
+        "project's own (LOOM_PROJECT_NAME as given, else the checkout's name lowercased with "
+        "each run of other characters one hyphen), else LOOM_NAMESPACE, "
         "~/.loom/config.json, the token's saves_to, its first namespace, coding",
     )
     p.add_argument(

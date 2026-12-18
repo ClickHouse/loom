@@ -5242,11 +5242,15 @@ class NamespaceSettings(BaseModel):
     # inserts one: owner = the person whose own token wrote (none on a name
     # already in use, for a service account's or delegated token, or from a token
     # of another org), `kind = 'bench'` under a bench prefix,
-    # `retention_days = 0` (never a TTL). No ALTER.
+    # `retention_days = 0` (never a TTL). No ALTER. A first write into a new name
+    # of another alphabet than lowercase letters, digits and hyphens, with no rows
+    # stored under it, answers 422; with this off, a write registers nothing, so
+    # that refusal does not apply.
     namespace_autoregister_enabled: bool = True
     # Op-name prefixes the auto-register hook ignores: ops on a namespace
     # rather than into it, the code plane (registers `kind = 'code'` itself),
-    # and the operator planes.
+    # and the operator planes. Their writes are not refused for a new name's
+    # alphabet either.
     namespace_autoregister_skip_prefixes: str = (
         "namespace.,code.,admin.,ops.,grants.,policy.,blacklist.,erasure.,stewardship."
     )
@@ -8539,9 +8543,14 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # One FINAL read of at most 500 pending suggestions, their count beside the two reads
     # of their ends by id, then the kind suggestions an evidence link needs.
     "memory.suggestions": 300,
-    # A fixed number of statements for up to 50 ids: the suggestions and their ends by id,
-    # the live edges, one kind write, two edge inserts and one status recompute (about 10
-    # sequential statements), then the rejections and the decided versions.
+    # For up to 50 ids: the suggestions and their ends by id, the live edges, one kind write,
+    # two edge inserts and one status recompute (about 10 sequential statements), then the
+    # rejections and the decided versions. Accepted `supersedes` links add a third edge
+    # insert and, per new decision they name (at most 2, `SUPERSEDE_CALLS` in
+    # server/memory/app/link_suggestions.py), one `decision_supersede.supersede_keys` call
+    # of about 25 sequential statements. Against a local server, 14 calls each retiring one
+    # decision measured 386-558 ms, of which the supersede_keys call took 335-490 ms.
+    # Priced as statements times a 40 ms statement p99: about 63 at most, about 2,500 ms.
     "memory.suggestion_decide": 3000,
     "memory.sweep_expired": 2000,
     "memory.timeline": 120,

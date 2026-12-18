@@ -9296,11 +9296,14 @@ in ClickHouse as before.
      `loom_op`, which a client reads as a server that predates the op. An accepted link
      is an ordinary `loom.operator_edges` row, written as `memory.link` writes one, and
      an accepted kind an ordinary version of its row (its `memory_type` and an
-     experiment's status tag), so N-1 serves both as it serves any edge or row. The
-     suggestion versions and rejection rows it writes use the columns of rule 347, which
-     N-1 reads. A kind is accepted only while the kinds gate of rule 346 is open; while
-     it is closed the kind answers `write_failed` and stays pending, and an evidence link
-     is written with the hypothesis's status left to the next write that reads the gate.
+     experiment's status tag), so N-1 serves both as it serves any edge or row. An
+     accepted `supersedes` link first retires the older decision through rule 368's
+     steps, then writes its edge; the superseded rows and closed record are rule 368's,
+     which N-1 reads as it reads any. The suggestion versions and rejection rows it
+     writes use the columns of rule 347, which N-1 reads. A kind is accepted only while
+     the kinds gate of rule 346 is open; while it is closed the kind answers
+     `write_failed` and stays pending, and an evidence link is written with the
+     hypothesis's status left to the next write that reads the gate.
      N's `memory.proposal_decide` drops the pending suggestions of a held row it rejects
      and clears `held` on those of one it keeps, and N's `memory.redact` drops the
      pending suggestions bound to the redacted version and deletes every stored version
@@ -10171,6 +10174,56 @@ in ClickHouse as before.
      does not save `enforce` once N-1 stops: the mode would refuse the other cases' calls
      on the shared processes.
 
+492. **A registry row or a grant for a new name of another alphabet answers 422** (no
+     migration, no stored form; wire change): N answers `VALIDATION_FAILED` to
+     `namespace.register`, a `namespace.restore` into a fresh target, a grant
+     (`grants.create`, an accepted invitation, an agent share), the target of
+     `memory.copy_to` and `memory.cross_promote`, a saved default
+     (`/v1/me/set-default-namespace`) and a first write that would register the name, over
+     HTTP, MCP and an upload, when the name is not of lowercase letters, digits and hyphens
+     starting with a letter or digit, no registry row holds it, and neither rows nor a live
+     grant are stored under it (`namespace_autoregister.refuse_new_name`). N-1 accepts each
+     of them, so during the overlap one replica may refuse what another accepts; once N-1
+     has stored rows under such a name, N writes to it too. N's plugins under
+     `LOOM_PROJECT_SCOPE=namespace` write to the project folder's name lowercased, with each
+     run of other characters one hyphen (`p-` and a hash when nothing is left), where N-1's
+     wrote to the name as given; both take `LOOM_PROJECT_NAME` as given. A project whose
+     folder name is not of that form writes to another namespace from the upgrade on, and
+     its earlier rows stay under the old name: `LOOM_PROJECT_NAME` set to the old name keeps
+     writing there, or `namespace.snapshot` and then `namespace.restore` into the new name
+     moves them. N-1's plugin hook writing for a new project whose folder name is not of
+     that form is refused by N, and the hook drops the refusal as it drops any failed
+     write. `loom ingest-sessions` reads the off-the-record ledger under both the new and
+     the old name, and `loom import-native-memory` writes by default where the plugin now
+     writes. Nothing new is stored, so a rollback leaves nothing behind.
+     `tests/unit/test_new_namespace_names.py` checks N's side; the mixed-version gate does
+     not check this rule.
+
+493. **N counts unpriced model calls** (no migration: `unpriced_calls` and the
+     `unpriced` element of `cost_by_model` come from rule 469): N fills both on a ledger
+     row for each model call with no price for the call's kind (`is_priced_for`), and
+     N's `cost.summary` answers `unpriced_ops` and `total_unpriced_ops`, and its
+     `cost.budget_status` answers `partial` and `unpriced_ops`. N-1 writes 0 in both, so
+     while both builds serve, and over every window that holds an N-1 row afterwards,
+     N's counts and `partial` cover only N's rows. N-1's answers lack the new fields;
+     N's dashboard reads a missing field as absent and shows the spend as before. A
+     rollback leaves the counts N wrote, which N-1 never reads.
+     `tests/unit/test_cost_summary_model_entries.py` and
+     `tests/unit/test_cost_budget_status.py` check N's side; the mixed-version gate
+     checks both builds' answers (`cost_by_model_across`).
+
+494. **The conflict backlog counts agents' and services' writes** (`agent_written` on
+     `conflicts.list`'s `backlog` and in `mentor.brief`'s `conflict_backlog`; no
+     migration, no stored form): N counts a conflicted row with a `process:` actor that no
+     plugin captured in `agent_written`, where N-1 counts it in `unknown`. While both
+     builds serve, the same namespace's split answers either way. N's dashboard leaves the
+     agent or service count out of a line an N-1 replica answered. N-1's dashboard and
+     SDKs ignore the field, so a tab on N-1's bundle shows those rows in no count, and
+     draws no backlog card when they are the namespace's only conflicted rows. Nothing is
+     stored, so a rollback leaves nothing behind. `tests/unit/test_conflicts_repo.py` and
+     `frontend/src/views/admin/ReviewQueue.test.tsx` check N's side; the mixed-version gate
+     does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
@@ -10262,9 +10315,11 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   knows the fields keeps them (`decision_schema_across`, rule 287);
 - `cost.summary` grouped by `model` on this build books the ledger row of an op each
   build served, which called no model, under `''`, and splits a row stored with
-  `cost_by_model` into one row per model whose costs sum to the op's, counting the op
-  once in `total_ops`; the base build reads that row as one op of the same cost
-  (`cost_by_model_across`, rule 469);
+  `cost_by_model` into one row per model whose costs sum to the op's, counting the op,
+  which called an unpriced model, once in `total_ops` and once in `total_unpriced_ops`;
+  the base build reads that row as one op of the same cost. This build answers the
+  namespace's `cost.budget_status` as `partial`, and the base build answers it without
+  the field (`cost_by_model_across`, rules 469 and 493);
 - a build on a ledger newer than itself logs the WARNING;
 - every asset each dashboard page names loads from a replica of the other build
   (rule 9);

@@ -42,6 +42,7 @@ from server.core.nesting import MAX_NESTING, nests_past
 from server.core.request_ids import bind_request
 from server.core.ttl_cache import TtlCache
 from server.identity.app.caller_home import home_namespace, search_home
+from server.identity.app.namespace_autoregister import NewNameRefused
 from server.observability import capture_consent, genai, invocation, otel
 from server.observability.budgets import request_time_left_s
 from server.observability.consumer import (
@@ -1399,7 +1400,12 @@ async def _admission_refusal(call: _AdmittedCall) -> dict[str, Any] | None:
     if refused is not None:
         return refused
     # A call the namespace tier refused leaves no audit row and registers nothing.
-    await gates.admitted(op, auth, target, transport="mcp")
+    try:
+        await gates.admitted(op, auth, target, transport="mcp")
+    except NewNameRefused as e:
+        # A first write into a new name of another alphabet: HTTP's 422, in the batch.
+        _emit_refused(op.name, arguments, error_code=e.code, request_id=request_id)
+        return _ok(req_id, refusal_result(e))
 
     # Read scope first, as HTTP: the policy never evaluates a rule for a user the
     # token is not pinned to, and it sees the pinned input.

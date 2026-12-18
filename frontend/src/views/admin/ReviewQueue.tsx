@@ -26,6 +26,7 @@ import {
   type AutoResolvedRow,
   type ConflictRow,
   type ConflictBacklog,
+  type ConflictSourceCounts,
   type AllowlistRow,
   type ResolveDecision,
   type LearningEntry,
@@ -1643,6 +1644,17 @@ function ConflictsPanel() {
   );
 }
 
+/** One resolver state's memories by where they came from. A server one build behind sends no
+ *  `agent_written` and counts those memories as unknown, so the line leaves that part out. */
+function sourcesLine(c: ConflictSourceCounts): string {
+  return [
+    `${fmtInt(c.plugin_captured)} captured in coding sessions`,
+    `${fmtInt(c.caller_written)} written by a person`,
+    ...(c.agent_written === undefined ? [] : [`${fmtInt(c.agent_written)} written by an agent or service`]),
+    `${fmtInt(c.unknown)} from an unknown source`,
+  ].join(" · ");
+}
+
 /** The memories in conflict by where they stand with the resolver and where they came from;
  *  nothing while every count is zero. */
 function BacklogSummary({ backlog }: { backlog: ConflictBacklog | null }) {
@@ -1652,7 +1664,8 @@ function BacklogSummary({ backlog }: { backlog: ConflictBacklog | null }) {
     ["Judged by the resolver, still open", backlog.resolver_judged],
     ["Flagged by similarity alone", backlog.cosine_only],
   ] as const;
-  if (states.every(([, c]) => c.plugin_captured + c.caller_written + c.unknown === 0)) return null;
+  if (states.every(([, c]) => c.plugin_captured + c.caller_written + (c.agent_written ?? 0) + c.unknown === 0))
+    return null;
   return (
     <Panel className="mb-4">
       <h2 className="m-0 mb-2 text-base">Memories in conflict, by where they stand</h2>
@@ -1660,10 +1673,7 @@ function BacklogSummary({ backlog }: { backlog: ConflictBacklog | null }) {
         {states.map(([label, counts]) => (
           <section key={label} aria-label={label}>
             <h3 className="m-0 text-sm">{label}</h3>
-            <p className="m-0 text-sm text-text-muted tabular">
-              {fmtInt(counts.plugin_captured)} captured in coding sessions · {fmtInt(counts.caller_written)} written by
-              a person · {fmtInt(counts.unknown)} from an unknown source
-            </p>
+            <p className="m-0 text-sm text-text-muted tabular">{sourcesLine(counts)}</p>
           </section>
         ))}
       </div>

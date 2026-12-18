@@ -58,12 +58,13 @@ flowchart LR
    keeps its own mark, a row with every key empty that commits with the rows it vouches
    for. `cost.summary` reads the roll-up and the marks in one scan and merges the ledger
    rows past each month's mark, so a readout is exact; when a refresh lands between its
-   two reads it reads again, and after three tries it answers `BACKEND_UNAVAILABLE`. A
-   ledger row dated before the previous month, or whose insert committed more than 70
-   seconds after ClickHouse took it, is never folded: `loom.cost.rollup_missed_rows`
-   counts them. Budgets read their own hourly roll-up
-   ([the spend read](../../architecture/cost-budgets.md#the-spend-read)) and are
-   unaffected. Any other dimension needs a ledger scan.
+   two reads it reads again, and after three tries it answers `BACKEND_UNAVAILABLE`. The
+   roll-up keeps no count of unpriced calls, so the same statement counts the window's
+   ops that made one from the ledger, by the caller's groups. A ledger row dated before
+   the previous month, or whose insert committed more than 70 seconds after ClickHouse
+   took it, is never folded: `loom.cost.rollup_missed_rows` counts them. Budgets read
+   their own hourly roll-up ([the spend read](../../architecture/cost-budgets.md#the-spend-read))
+   and are unaffected. Any other dimension needs a ledger scan.
 
 ## `cost.summary`
 
@@ -77,16 +78,25 @@ flowchart LR
 | `include_cache`                              | read the exact-prompt LLM response cache's totals (default on)                                                                                     |
 
 Each row carries `ops`, `errors`, `tokens` (LLM input plus output), `embed_tokens`,
-`cost_usd`, `latency_p50_ms` / `p95` / `p99`, `response_tokens` and
+`cost_usd`, `unpriced_ops`, `latency_p50_ms` / `p95` / `p99`, `response_tokens` and
 `response_tokens_basis`. `response_tokens` is what the row's ops handed back to the
 agent, in estimated tokens: UTF-8 bytes divided by four, by content class
 ([telemetry](telemetry.md#the-ledger)). `response_tokens_basis` names that basis,
 `estimated_bytes_by_class`; the figure is never a provider's count. Rows an older build
 wrote count JSON characters divided by four, so a window that spans an upgrade mixes
 the two (`build_commit` tells them apart). The output adds `total_ops`,
-`total_errors`, `total_cost_usd`, and `cache_hits` / `cache_saved_usd`: LLM calls served
-from the response cache and their estimated price-table savings. `total_cost_usd`
-sums recorded cost estimates, excluding those cache savings.
+`total_errors`, `total_cost_usd`, `total_unpriced_ops`, and `cache_hits` /
+`cache_saved_usd`: LLM calls served from the response cache and their estimated
+price-table savings. `total_cost_usd` sums recorded cost estimates, excluding those cache
+savings.
+
+`unpriced_ops` counts the ops that called a model the price table has no price for that
+kind of call (completion or embedding; see [unpriced models](#limits-and-failure-modes)).
+Their tokens count, their price does not, so when `total_unpriced_ops` is above 0,
+`cost_usd` and `total_cost_usd` leave part of the spend out. Group by `model` to name the
+models. A marked request, one that touched a [mirror](../../architecture/document-sources.md),
+counts in `unpriced_ops` only for a verified platform admin without namespace-role
+restrictions, since its model is shown to nobody else.
 
 Grouping or filtering by a dimension the roll-up lacks (`memory_key`, `user_id`, `model`,
 `traffic_class`, `instance_label`, `build_commit`) switches to a scan of `agent_events`:
@@ -98,8 +108,9 @@ ledger row's `cost_by_model`: an op that answers on a cheap model and escalates 
 stronger one books each model's share under that model, and its embedding calls under
 the embedding model, whose `embed_tokens` they fill. An op of two models counts in both
 rows' `ops` and `errors`, and once in `total_ops` and `total_errors`, under its costliest
-model, which also carries its `cache_hits` and `response_tokens`. An op that called no
-model reads under `''`.
+model, which also carries its `cache_hits`, its `response_tokens` and its count in
+`total_unpriced_ops`. A model row's `unpriced_ops` counts the ops whose calls of that
+model had no price. An op that called no model reads under `''`.
 A row without `cost_by_model` (written by a build that does not fill it) books its whole
 spend, embedding included, under the row's `model`, the LLM model it spent most on.
 
@@ -183,19 +194,22 @@ cap is spent, or when its spend cannot be read.
 
 `cost.budget_status` reports the same computation:
 
-| Output field             | Meaning                                                                                                                                                                                                            |
-| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `spent_24h_usd`          | Spend in USD over the current hour and the 24 before it for a namespace or user, over the last 24 hours org-wide; user mode withholds it as `null` except for a platform admin without namespace-role restrictions |
-| `cap_usd`, `cap_source`  | the effective cap and where it came from: `namespace`, `global`, `uncapped`, or `org` for the org-wide form                                                                                                        |
-| `over_cap`, `pct_of_cap` | Whether recorded estimated cost reaches the selected cap; share used (`null` when uncapped or user spend is withheld)                                                                                              |
-| `namespaces_with_spend`  | org-wide form only                                                                                                                                                                                                 |
+| Output field              | Meaning                                                                                                                                                                                                            |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `spent_24h_usd`           | Spend in USD over the current hour and the 24 before it for a namespace or user, over the last 24 hours org-wide; user mode withholds it as `null` except for a platform admin without namespace-role restrictions |
+| `cap_usd`, `cap_source`   | the effective cap and where it came from: `namespace`, `global`, `uncapped`, or `org` for the org-wide form                                                                                                        |
+| `over_cap`, `pct_of_cap`  | Whether recorded estimated cost reaches the selected cap; share used (`null` when uncapped or user spend is withheld)                                                                                              |
+| `namespaces_with_spend`   | org-wide form only                                                                                                                                                                                                 |
+| `partial`, `unpriced_ops` | `partial` is true when an op in the same window called a model with no price, so `spent_24h_usd` and `over_cap` count priced spend only; `unpriced_ops` counts those ops (`null` when user spend is withheld)      |
 
 Omit `namespace` for the org-wide form, which is always uncapped and sums the namespaces
 you can read. Supply both `namespace` and `user_id` for one user's allowance and verdict;
 `cap_source` then reads `namespace_user`, `global_user`, or `uncapped`.
 `namespace_over_cap` separately reports whether the namespace ceiling blocks that user.
 A token pinned to one user cannot select another user's status. Caps and routing count
-recorded estimated cost even when the response withholds its amount.
+recorded estimated cost even when the response withholds its amount. `partial` and
+`unpriced_ops` leave marked requests out except for a platform admin without
+namespace-role restrictions, since a marked request's model is shown to nobody else.
 
 Set `budget_alert_inbox` with `namespace.register` or the namespace settings dialog (for
 a collection, `collection.budget_set` or the Documents page's **Budget…**) to an existing task
@@ -420,7 +434,15 @@ See the [configuration reference](../../reference/configuration.md#runtime) for 
   Fallback matches require at least one nonzero input or output rate; exact zero-priced
   entries retain their behavior. Colon suffixes remain unchanged. An ID that does not
   resolve contributes zero to Loom's cost estimate. Its provider charge remains unknown
-  to Loom.
+  to Loom. A call counts as priced only when its model has a price for that kind of call:
+  a completion price for a completion, an embedding price for an embedding. A call on a
+  model priced only as the other kind still adds that kind's rate to the estimate. The
+  op's ledger row counts the calls with no price for their kind in `unpriced_calls`, even
+  when the caller reported a dollar figure, so `cost.summary` counts the op in
+  `unpriced_ops` and `cost.budget_status` answers `partial`. A row written by a build
+  that does not count them reads 0. The dashboard's **Spending** view names the models
+  with no price. Every price lives in that one table; `tests/unit/test_one_price_table.py`
+  fails on a rate table anywhere else in `server/` or `bench/`.
 - **Long-context rates.** A request whose input, cached tokens included, passes its
   model's long-context threshold is priced at that tier's rates for every token, from
   `server/observability/cost_accumulator.py` (`_LONG_CONTEXT`). A model that table does

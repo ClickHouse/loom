@@ -1667,6 +1667,15 @@ UNFENCED_LEADER_WRITES: dict[str, str] = {
     "server.auth.pg_claims.EXPIRE_SQL": (
         "(b) each row's lock: an overlapping pass skips the rows this one deletes"
     ),
+    "server.auth.pg_oauth_store.expire": (
+        "(b) each row's lock: an overlapping pass skips the rows this one deletes"
+    ),
+    "server.auth.pg_oauth_store.expire_used_clients": (
+        "(b) each row's lock: an overlapping pass skips the rows this one deletes"
+    ),
+    "server.auth.pg_revocation.expire": (
+        "(b) each row's lock: an overlapping pass skips the rows this one deletes"
+    ),
     "server.code.store.pg_coverage_watches._EXPIRE_DELIVERED": (
         "(b) each row's lock: an overlapping pass skips the rows this one deletes"
     ),

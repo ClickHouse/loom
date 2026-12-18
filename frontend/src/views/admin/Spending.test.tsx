@@ -560,6 +560,115 @@ describe("Spending totals", () => {
   });
 });
 
+describe("Spending unpriced models", () => {
+  beforeEach(() => {
+    vi.mocked(api.getBudgetStatus).mockResolvedValue(budget("team-a", 0.25, 5, "namespace"));
+  });
+
+  const unpricedAlert = () => screen.findByText(/called a model with no price\./);
+
+  it("says how many operations had no price, and offers the Model breakdown that names the models", async () => {
+    vi.mocked(api.listCostRollup)
+      .mockResolvedValueOnce({ ...read([{ ...cost("memory.ask", 0.25), unpriced_ops: 2 }]), total_unpriced_ops: 2 })
+      .mockResolvedValueOnce({
+        ...read(
+          [
+            { ...cost("memory.ask", 0.25), model: "model-priced", unpriced_ops: 0 },
+            { ...cost("memory.ask", 0), tokens: 900, model: "model-unpriced", unpriced_ops: 2 },
+            { ...cost("memory.ask", 0), tokens: 50, model: "embed-unpriced", unpriced_ops: 1 },
+          ],
+          3,
+        ),
+        total_unpriced_ops: 2,
+      });
+    render(<Spending />);
+    const alert = (await unpricedAlert()).closest("div") as HTMLElement;
+    expect(alert).toHaveTextContent("2 operations called a model with no price.");
+    expect(alert).toHaveTextContent("Their cost is missing from these totals.");
+    // It says what an operator can do, never to edit code.
+    expect(alert).toHaveTextContent("assistant_price_model");
+    expect(alert).toHaveTextContent("Any other model is priced by a Loom release that adds it.");
+    expect(alert.textContent).not.toMatch(/\.py\b|\/|PRICE_PER/);
+    fireEvent.click(screen.getByRole("button", { name: "Show by model" }));
+    await waitFor(() =>
+      expect(vi.mocked(api.listCostRollup).mock.lastCall?.[1]).toMatchObject({ groupBy: ["day", "model"] }),
+    );
+    expect(await screen.findByText(/Models with no price:/)).toHaveTextContent(
+      "Models with no price: model-unpriced, embed-unpriced.",
+    );
+    expect(screen.queryByRole("button", { name: "Show by model" })).toBeNull();
+    // Each unpriced model is marked in its $ cell, and the priced one is not.
+    const marked = (model: string) => screen.getByText(model).closest("tr")?.textContent ?? "";
+    expect(marked("model-unpriced")).toContain("no price");
+    expect(marked("embed-unpriced")).toContain("no price");
+    expect(marked("model-priced")).not.toContain("no price");
+  });
+
+  it("replaces the $0 alert when both would show", async () => {
+    vi.mocked(api.listCostRollup).mockResolvedValueOnce({
+      ...read([{ ...cost("memory.set", 0), tokens: 0, embed_tokens: 1200, unpriced_ops: 3 }]),
+      total_unpriced_ops: 3,
+    });
+    render(<Spending />);
+    expect(await unpricedAlert()).toHaveTextContent("3 operations called a model with no price.");
+    expect(screen.queryByText(/embed tokens but \$0 cost/)).toBeNull();
+  });
+
+  it("renders an answer without the unpriced fields as before", async () => {
+    vi.mocked(api.listCostRollup).mockResolvedValueOnce(read([cost("memory.ask", 0.25)]));
+    render(<Spending />);
+    await screen.findByText("memory.ask");
+    expect(screen.queryByText(/with no price/)).toBeNull();
+    expect(screen.queryByText(/Spend is a lower bound/)).toBeNull();
+  });
+
+  it("says on the budget card and the org's spend that they are lower bounds", async () => {
+    vi.mocked(api.getBudgetStatus).mockResolvedValue({
+      ...budget("team-a", 0.25, 5, "namespace"),
+      partial: true,
+      unpriced_ops: 2,
+    });
+    vi.mocked(api.getOrgBudgetStatus).mockResolvedValue({
+      ...budget("", 0.5, 1, "org"),
+      namespaces_with_spend: 2,
+      partial: true,
+      unpriced_ops: 1,
+    });
+    render(<Spending />);
+    expect(await screen.findByText("Spend is a lower bound: 2 operations had no price")).toBeInTheDocument();
+    expect(screen.getByText("Spend is a lower bound: 1 operation had no price")).toBeInTheDocument();
+  });
+
+  it("shows the org's spend when every model call in the window had no price", async () => {
+    vi.mocked(api.getOrgBudgetStatus).mockResolvedValue({
+      ...budget("", 0, 1, "org"),
+      namespaces_with_spend: 0,
+      partial: true,
+      unpriced_ops: 4,
+    });
+    render(<Spending />);
+    expect(await screen.findByText("Org-wide 24h spend")).toBeInTheDocument();
+    expect(screen.getByText("Spend is a lower bound: 4 operations had no price")).toBeInTheDocument();
+  });
+
+  it("offers no Model breakdown under the org-wide one, whose ops can lie in another namespace", async () => {
+    vi.mocked(api.listCostRollup)
+      .mockResolvedValueOnce(read([cost("memory.ask", 0.25)]))
+      .mockResolvedValueOnce({
+        ...read([{ ...cost("memory.ask", 0.25), namespace: "team-b", unpriced_ops: 2 }]),
+        total_unpriced_ops: 2,
+      });
+    render(<Spending />);
+    await screen.findByText("memory.ask");
+    fireEvent.click(screen.getByRole("button", { name: "Break down by" }));
+    await waitFor(() => expect(document.querySelector('[cui-select-item][data-value="namespace"]')).not.toBeNull());
+    fireEvent.click(document.querySelector('[cui-select-item][data-value="namespace"]') as HTMLElement);
+    expect(await unpricedAlert()).toHaveTextContent("2 operations called a model with no price.");
+    expect(screen.getByText("team-b")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Show by model" })).toBeNull();
+  });
+});
+
 // Fails if the clients that write to Loom are a page of their own again, if the address does
 // not open the tab it names, or if a tab another page left there stays.
 describe("Usage tabs", () => {

@@ -9,12 +9,13 @@ operations→handlers layering acyclic.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from server.core.ch import get_client
+from server.core.ch import CHClient, get_client
 from server.core.naming import named
 from server.insights.api.models_cost import (
     BudgetStatusInput,
@@ -95,7 +96,18 @@ def _summary_row(r: dict[str, Any], *, scan: bool) -> CostSummaryRow:
         cache_hits=int(r.get("cache_hits") or 0) if scan else 0,
         cache_saved_usd=float(r.get("cache_saved_usd") or 0.0) if scan else 0.0,
         response_tokens=int(r.get("response_tokens") or 0) if scan else None,
+        unpriced_ops=int(r["unpriced_ops"]),
     )
+
+
+async def _cache_totals(
+    input: CostSummaryInput, where: str, params: dict[str, Any], ch: CHClient
+) -> tuple[int, float]:
+    """The response cache's totals beside the roll-up, which has no `args`: none when the
+    filter leaves memory.ask out."""
+    if input.include_cache and input.operation in (None, "memory.ask"):
+        return await cost_store.ask_cache_totals(where, params, ch=ch)
+    return 0, 0.0
 
 
 async def handle_cost_summary(input: CostSummaryInput) -> CostSummaryOutput:
@@ -144,21 +156,26 @@ async def handle_cost_summary(input: CostSummaryInput) -> CostSummaryOutput:
             "instance_label": input.instance_label,
         },
     )
-    raw_rows = await cost_store.summary_rows(
+    summary = cost_store.summary_rows(
         where,
         params,
         dims=dim_cols,
         scan=needs_events_scan,
         include_cache=input.include_cache,
         include_marked=_marked_costs_allowed(input),
+        # The unpriced count derives from each op's model, which for a marked op goes to
+        # a platform admin alone: other callers' counts leave marked ops out.
+        unpriced_marked=_is_platform_admin(),
         ch=ch,
     )
-
     cache_hits_total = 0
     cache_saved_total = 0.0
-    if input.include_cache and not needs_events_scan and input.operation in (None, "memory.ask"):
-        cache_hits_total, cache_saved_total = await cost_store.ask_cache_totals(
-            where, params, ch=ch
+    if needs_events_scan:
+        raw_rows = await summary
+    else:
+        # The roll-up keeps no cache columns: their statement runs beside it.
+        raw_rows, (cache_hits_total, cache_saved_total) = await asyncio.gather(
+            summary, _cache_totals(input, where, params, ch)
         )
 
     # By model, an op of two models counts in both rows' `ops`: the totals count each op
@@ -167,12 +184,14 @@ async def handle_cost_summary(input: CostSummaryInput) -> CostSummaryOutput:
     rows: list[CostSummaryRow] = []
     total_ops = 0
     total_errors = 0
+    total_unpriced = 0
     total_cost = 0.0
     for r in raw_rows:
         row = _summary_row(r, scan=needs_events_scan)
         rows.append(row)
         total_ops += int(r["primary_ops"]) if by_model else row.ops
         total_errors += int(r["primary_errors"]) if by_model else row.errors
+        total_unpriced += int(r["primary_unpriced_ops"]) if by_model else row.unpriced_ops
         total_cost += row.cost_usd
         if needs_events_scan:
             cache_hits_total += row.cache_hits
@@ -182,6 +201,7 @@ async def handle_cost_summary(input: CostSummaryInput) -> CostSummaryOutput:
         rows=rows,
         total_ops=total_ops,
         total_errors=total_errors,
+        total_unpriced_ops=total_unpriced,
         total_cost_usd=total_cost,
         cache_hits=cache_hits_total,
         cache_saved_usd=round(cache_saved_total, 6),
@@ -191,8 +211,9 @@ async def handle_cost_summary(input: CostSummaryInput) -> CostSummaryOutput:
 async def handle_budget_status(input: BudgetStatusInput) -> BudgetStatusOutput:
     """Compute current 24h spend + effective cap.
 
-    namespace given → per-namespace cap evaluation (used by worker
-    guards + per-namespace Usage bar).
+    namespace given → per-namespace cap evaluation (the Usage view's budget bar
+    and the sidebar's over-cap badge; the worker guards read `budget_snapshot`
+    directly, not this op).
     namespace omitted → org-wide rollup (admin visibility into "what's
     this tenant spending across all namespaces").
     """
@@ -204,14 +225,20 @@ async def handle_budget_status(input: BudgetStatusInput) -> BudgetStatusOutput:
     user_id = named_user(input.user_id)
     if user_id and not input.namespace:
         raise ValidationError("namespace is required for a user budget")
+    # The unpriced counts derive from each op's model, which for a marked op goes to a
+    # platform admin alone: other callers' counts leave marked ops out.
+    admin = _is_platform_admin()
     if input.namespace:
-        snapshot = await budget_snapshot(
-            input.org, input.namespace, user_id=user_id, for_status=True
+        snapshot, unpriced = await asyncio.gather(
+            budget_snapshot(input.org, input.namespace, user_id=user_id, for_status=True),
+            cost_store.namespace_unpriced_ops_24h(
+                input.org, input.namespace, user_id, include_marked=admin, ch=ch
+            ),
         )
         cap = snapshot.user_cap if user_id else snapshot.cap
         spent = snapshot.user_spent if user_id else snapshot.spent
         source = snapshot.user_cap_source if user_id else snapshot.cap_source
-        disclose_spend = not user_id or _is_platform_admin()
+        disclose_spend = not user_id or admin
         return BudgetStatusOutput(
             namespace=input.namespace,
             user_id=user_id or None,
@@ -223,6 +250,9 @@ async def handle_budget_status(input: BudgetStatusInput) -> BudgetStatusOutput:
             cap_source=source,
             over_cap=(cap > 0 and spent >= cap),
             pct_of_cap=(round(min(1.0, spent / cap), 4) if cap > 0 and disclose_spend else None),
+            # `partial` qualifies `over_cap`, which is answered either way.
+            partial=unpriced > 0,
+            unpriced_ops=unpriced if disclose_spend else None,
         )
 
     # Org-wide rollup. Same scoping as cost.summary: a regular user
@@ -241,8 +271,14 @@ async def handle_budget_status(input: BudgetStatusInput) -> BudgetStatusOutput:
             pct_of_cap=None,
             namespaces_with_spend=0,
         )
-    spent, ns_count = await cost_store.org_spend_24h(
-        input.org, org_scope.where, dict(org_scope.params), ch=ch
+    scope_params = dict(org_scope.params)
+    # The count runs beside the spend read: folded into its scan, a filter on either
+    # column costs more than both statements together.
+    (spent, ns_count), unpriced = await asyncio.gather(
+        cost_store.org_spend_24h(input.org, org_scope.where, scope_params, ch=ch),
+        cost_store.org_unpriced_ops_24h(
+            input.org, org_scope.where, scope_params, include_marked=admin, ch=ch
+        ),
     )
     return BudgetStatusOutput(
         namespace="",
@@ -252,6 +288,8 @@ async def handle_budget_status(input: BudgetStatusInput) -> BudgetStatusOutput:
         over_cap=False,
         pct_of_cap=None,
         namespaces_with_spend=ns_count,
+        partial=unpriced > 0,
+        unpriced_ops=unpriced,
     )
 
 
