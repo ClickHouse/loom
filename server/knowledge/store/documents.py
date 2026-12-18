@@ -301,7 +301,9 @@ async def get_many_by_uris(
     consistency, was erased by such a build: it is dropped, not served.
 
     With `own_write` the read sees the caller's own acknowledged write on any replica
-    (`_first_read`)."""
+    (`_first_read`), and under the Postgres authority reads again, with sequential
+    consistency, every source with no head and every row newer than its head
+    (`_unanswered`)."""
     newest = await _newest(org, namespace, source_uris, include_superseded, ch, own_write=own_write)
     return [
         _hydrate(r) for r in newest.values() if include_superseded or r.get("superseded_at") is None
@@ -427,15 +429,14 @@ async def _newest(
         for u, h in heads.items()
         if not h.owed and int(newest.get(u, {}).get("version", 0)) < int(h.row["version"])
     ]
-    live = (u for u, r in newest.items() if r.get("superseded_at") is None)
-    headless = _headless(own_write, live, heads)
-    if unbacked or headless:
+    again = _unanswered(own_write, newest, heads)
+    if unbacked or again:
         with sequential_reads():
             confirmed = {
                 r["source_uri"]: r
-                for r in await _read(org, namespace, unbacked + headless, True, ch, columns)
+                for r in await _read(org, namespace, unbacked + again, True, ch, columns)
             }
-        _adopt(newest, headless, confirmed)
+        _adopt(newest, again, confirmed)
         for uri in unbacked:
             got = confirmed.get(uri)
             if got is not None and int(got["version"]) >= int(heads[uri].row["version"]):
@@ -475,17 +476,40 @@ def _first_read(own_write: bool, *, postgres: bool) -> AbstractContextManager[No
     sees the caller's own acknowledged write on any replica: under the ClickHouse
     authority it reads with sequential consistency; under the Postgres authority the
     source's head answers for the write, so it reads without, inside a caller's
-    sequential scope too, and a live source with no head is read again (`_headless`)."""
+    sequential scope too, and a source no head answers for is read again: by a read of
+    rows every source with no head and every row newer than its head (`_unanswered`),
+    by a read of heads alone the live sources with no head (`_headless`)."""
     if not own_write:
         return nullcontext()
     return plain_reads() if postgres else own_write_reads()
 
 
+def _unanswered(
+    own_write: bool, newest: Mapping[str, Mapping[str, Any]], heads: Mapping[str, Any]
+) -> list[str]:
+    """The sources of a read's first statement that no head answers for, which an
+    own-write read of rows under the Postgres authority reads again with sequential
+    consistency: a source with no head, live or deleted, and one whose ClickHouse row
+    is newer than its head. A lagging replica may still show such a row erased, taken
+    back, or with a name a user erasure replaced in place, and a write under the
+    source's claim stores what it reads. A source the first statement did not find
+    stays missing. Empty for a read that is no own write."""
+    if not own_write:
+        return []
+    return [
+        uri
+        for uri, row in newest.items()
+        if uri not in heads or int(row["version"]) > int(heads[uri].row["version"])
+    ]
+
+
 def _headless(own_write: bool, live: Iterable[str], heads: Collection[str]) -> list[str]:
-    """The live sources no head backs, which an own-write read under the Postgres
-    authority reads again with sequential consistency: a lagging replica may still show
-    one erased or taken back. Without a head a source only moves toward deleted, absent
-    or an earlier row, so a stale deleted or absent answer is left as missing."""
+    """The live sources no head backs, which an own-write read of heads alone
+    (`revision_heads`, `document_heads`) under the Postgres authority reads again with
+    sequential consistency: a lagging replica may still show one erased or taken back.
+    Without a head a source only moves toward deleted, absent or an earlier row, so a
+    stale deleted or absent answer is left as missing there; the read of rows reads a
+    deleted one again too (`_unanswered`)."""
     if not own_write:
         return []
     return [uri for uri in live if uri not in heads]
