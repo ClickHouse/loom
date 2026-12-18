@@ -20,14 +20,17 @@ import uuid
 from contextvars import ContextVar
 from typing import Any
 
-from server.auth import tenancy
 from server.auth.authz import acts_in_other_orgs
 from server.auth.context import caller_org
 from server.code.app.common import plane_org_for
 from server.core.listed_names import shown_name
 from server.core.naming import present, slugify
 from server.core.ttl_cache import TtlCache
-from server.identity.app.caller_home import default_and_readable, home_subject
+from server.identity.app.caller_home import (
+    answers_here,
+    default_and_readable,
+    home_subject,
+)
 from server.operations.base import Operation, Role
 from server.transport import access_refusal as ar
 from server.transport import gates
@@ -231,18 +234,9 @@ async def _caller_defaults(
     org = caller_org(auth)
     if org is None:
         return None
-    # A platform admin or org-wide token places no org: where the cell does not hold its
-    # own org, the cell check refuses it there (WRONG_CELL, or a 503), so it has no default
-    # here and the gate authorizes the org each call acts in. A cell that records new orgs
-    # (`tenancy.records_new_orgs`) records the org instead, at its defaults read as at its
-    # first call; one that cannot read the org's row answers 503.
-    here = (
-        auth is None
-        or tenancy.scoped_to(auth, org)
-        or await tenancy.records_new_orgs()
-        or await tenancy.is_held(org, unread_raises=True)
-    )
     on_assistant = assistant_call() if assistant is None else assistant
+    # The cell check MCP and `GET /v1/me/default-namespace` share.
+    here = await answers_here(auth, org)
     namespace, readable = (
         await default_and_readable(auth, org, assistant=on_assistant) if here else ("", [])
     )

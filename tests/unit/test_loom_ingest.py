@@ -89,8 +89,9 @@ class _Server:
         import httpx
 
         self.state = state
-        # What `/v1/me/default-namespace` names for the token.
+        # What `/v1/me/default-namespace` names for the token; `refused` answers it 503.
         self.default = default
+        self.asked = 0
         self.uploads: list[dict[str, Any]] = []
         self.ingests: list[dict[str, Any]] = []
         self.polls = 0
@@ -107,6 +108,9 @@ class _Server:
 
         op = req.url.path.removeprefix("/v1/")
         if op == "me/default-namespace":
+            self.asked += 1
+            if self.default == "refused":
+                return httpx.Response(503, json={"detail": {"code": "BACKEND_UNAVAILABLE"}})
             answer = {"org": "clickhouse", "namespace": self.default, "readable": []}
             return httpx.Response(200, json=answer)
         if op == "knowledge.upload":
@@ -456,3 +460,21 @@ def test_the_org_comes_from_the_token_and_the_namespace_from_the_server(
     assert loom_ingest.main([str(doc), "--base-url", "http://x", "--token", _fake_jwt()]) == 2
     assert server.uploads == [] and server.ingests == []
     assert capsys.readouterr().err.endswith("; pass --namespace\n")
+
+
+def test_a_dry_run_asks_no_default_and_a_refused_lookup_says_why(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a dry run asks the server for the token's default, or when a refused
+    lookup ends in a traceback rather than a line and exit 2."""
+    doc = tmp_path / "n.txt"
+    doc.write_text("hello")
+    token = ["--base-url", "http://x", "--token", _fake_jwt()]
+    server = _Server(monkeypatch, default="personal-ada")
+    assert loom_ingest.main([str(doc), *token, "--dry-run"]) == 0
+    assert server.asked == 0
+    capsys.readouterr()
+    server = _Server(monkeypatch, default="refused")
+    assert loom_ingest.main([str(doc), *token]) == 2
+    assert server.uploads == []
+    assert capsys.readouterr().err.startswith("✗ the token's default namespace: ")

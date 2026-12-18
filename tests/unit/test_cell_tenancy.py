@@ -1444,6 +1444,8 @@ ROUTES: dict[str, str] = {
     "/v1/me/personal_tokens.create POST": "token",
     "/v1/me/service_accounts.revoke POST": "token",
     "/v1/me/set-default-namespace POST": "token",
+    # For a `*` or org-less token it reads the caller's org only where this cell holds it
+    # (`caller_home.answers_here`), as MCP's defaults do.
     "/v1/me/default-namespace GET": "token",
     "/v1/me/sharing-summary GET": "token",
     "/v1/operations GET": "the op catalogue",

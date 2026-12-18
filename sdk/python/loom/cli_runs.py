@@ -749,7 +749,7 @@ async def _read(
         configured = agent.namespace
         fleet = await cli_runs_active.runs_fleet(agent, args.namespace)
         # An id is read where `--namespace` says, else in the token's namespace first.
-        order = args.namespace or list(dict.fromkeys([configured, *fleet.namespaces]))
+        order = args.namespace or list(dict.fromkeys(filter(None, [configured, *fleet.namespaces])))
         namespace, answer = await cli_run_ref.resolve_run(agent, fleet, args.run_id, order)
         if not args.served:
             return namespace, answer, None

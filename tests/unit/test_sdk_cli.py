@@ -230,6 +230,33 @@ def test_a_call_in_another_org_or_that_names_its_namespace_gets_no_default(
     assert capsys.readouterr().err == ""
 
 
+def test_a_code_or_tracker_call_gets_no_default_namespace(wire, capsys, monkeypatch) -> None:
+    """Fails when `loom call` fills a code or tracker op's namespace with the token's
+    default memory namespace, which MCP never does: a code op's comes from the code plane
+    and a tracker op names its tracker index."""
+    _signed_in(monkeypatch, sub="ada@example.test", org="acme", namespaces=["code-acme", "team"])
+    cli.main(["call", "code.search", "query=x"])
+    cli.main(["call", "tracker.flaky"])
+    assert [path for _, path, _ in wire.seen] == ["/v1/code.search", "/v1/tracker.flaky"]
+    assert [body.get("namespace") for _, _, body in wire.seen] == [None, None]
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("org", ["*", None], ids=["star-org", "no-org"])
+def test_a_star_or_org_less_token_acts_in_the_org_the_server_answers(
+    wire, capsys, monkeypatch, org: str | None
+) -> None:
+    """Fails when a token of every org, or of none, refuses the default the server names
+    because it is in the server's org and not in `*` or the CLI's `dev`."""
+    claims: dict[str, Any] = {"sub": "ada@example.test", "namespaces": ["*"], "roles": ["writer"]}
+    _signed_in(monkeypatch, **claims, **({"org": org} if org else {}))
+    wire.queue = [(200, {"org": "signups", "namespace": "personal-ada", "readable": []})]
+    assert cli.main(SET) == 0
+    sent = wire.seen[1][2]
+    assert (sent["org"], sent["namespace"]) == ("signups", "personal-ada")
+    assert "namespace personal-ada, this token's default" in capsys.readouterr().err
+
+
 def test_run_id_labels_an_op_call_with_the_header_and_changes_no_body_field(wire, capsys) -> None:
     """Fails when `--run-id` sends no header or untrimmed text, when it adds a body
     `run_id` (which on a recall read filters to the run's own rows), when a call

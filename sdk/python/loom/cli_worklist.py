@@ -515,7 +515,9 @@ async def _call(
     """The answer and the namespace it is of: `--namespace`, else the token's default."""
     async with _session(args, base_url) as agent:
         if not args.namespace:
-            agent.namespace = await default_namespace(agent, "loom worklist")
+            agent.namespace = await default_namespace(
+                agent, "loom worklist", org_named=bool(args.org)
+            )
         answer: dict[str, Any] = await agent.call(OP, body)
         return answer, agent.namespace
 

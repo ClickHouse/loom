@@ -405,10 +405,13 @@ def _server(args: argparse.Namespace) -> str | None:
     return str(args.server or credentials.call_server()).rstrip("/")
 
 
-def _takes_namespace(op: str) -> bool:
-    """Whether `op` takes a namespace; one this SDK does not know may."""
-    spec = OPS.get(op)
-    return spec is None or "namespace" in typing.get_type_hints(getattr(ops, spec.input))
+def _takes_default_namespace(op: str) -> bool:
+    """Whether the token's default namespace fills `op`'s, as MCP fills it: an op that
+    takes a namespace, but no code op, whose namespace comes from the code plane, and no
+    tracker op, which names a tracker index."""
+    if op.startswith(("code.", "tracker.")):
+        return False
+    return "namespace" in typing.get_type_hints(getattr(ops, OPS[op].input))
 
 
 async def _call(args: argparse.Namespace) -> tuple[Any, str]:
@@ -430,10 +433,12 @@ async def _call(args: argparse.Namespace) -> tuple[Any, str]:
             # The identity an op needs, from the token unless given.
             claims = agent.transport.token_claims()
             agent.org = args.org or (claims.org if claims else None) or "dev"
-            if not (args.namespace or "namespace" in (body or {})) and _takes_namespace(
+            if not (args.namespace or "namespace" in (body or {})) and _takes_default_namespace(
                 args.target
             ):
-                agent.namespace = await default_namespace(agent, "loom call")
+                agent.namespace = await default_namespace(
+                    agent, "loom call", org_named=bool(args.org)
+                )
             # A person's act only from a person's terminal: an agent's shell may hold
             # this session.
             body = await _person_only.checked(agent, args.target, body, tokenless=claims is None)

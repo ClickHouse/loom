@@ -113,6 +113,24 @@ async def default_namespace(auth: Any, org: str) -> str:
     return (await default_and_readable(auth, org))[0]
 
 
+async def answers_here(auth: Any, org: str) -> bool:
+    """Whether this cell answers a default namespace in `org`, the caller's own
+    (`caller_org`). A platform admin or org-wide token places no org: where the cell does
+    not hold its own org, the cell check refuses it there (WRONG_CELL, or a 503), so it has
+    no default here and the gate authorizes the org each call acts in. A cell that records
+    new orgs (`tenancy.records_new_orgs`) records the org instead, at its defaults read as
+    at its first call; one that cannot read the org's row answers 503. MCP's defaults and
+    `GET /v1/me/default-namespace` both ask this before `default_and_readable`."""
+    from server.auth import tenancy
+
+    return (
+        auth is None
+        or tenancy.scoped_to(auth, org)
+        or await tenancy.records_new_orgs()
+        or await tenancy.is_held(org, unread_raises=True)
+    )
+
+
 async def default_and_readable(
     auth: Any, org: str, *, assistant: bool = False
 ) -> tuple[str, list[str]]:

@@ -7,6 +7,7 @@ The server is an `httpx.MockTransport` that answers `ops.capabilities` and recor
 
 from __future__ import annotations
 
+import base64
 import json
 import sys
 from datetime import date
@@ -198,6 +199,20 @@ def test_a_server_without_the_op_exits_2(monkeypatch, tmp_path, outside, capsys)
     code, _, err = _catch_up(capsys, "src/", "--repo", "acme/api")
     assert code == 2 and err == "loom catch-up: the server does not serve code.catch_up\n"
     assert not server.sent
+
+
+def test_a_signed_in_token_asks_no_default_namespace(
+    monkeypatch, tmp_path, outside, capsys
+) -> None:
+    """Fails when catch-up asks the server for the token's default namespace (the fake
+    serves no such route) or prints one: the read names the namespace it asks."""
+    server = _wired(monkeypatch, tmp_path, _Server(LISTED))
+    claims = {"sub": "ada@example.test", "org": "acme", "namespaces": ["*"]}
+    payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+    monkeypatch.setenv("LOOM_API_KEY", f"e30.{payload}.sig")
+    code, _, err = _catch_up(capsys, "src/", "--repo", "acme/api")
+    assert (code, err) == (0, "")
+    assert "namespace" not in server.sent[0]
 
 
 def test_a_refusal_exits_2(monkeypatch, tmp_path, outside, capsys) -> None:

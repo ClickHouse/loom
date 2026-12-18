@@ -12,6 +12,13 @@ from fastapi.testclient import TestClient
 from server.auth.jwt import AuthInfo
 from server.identity.app import caller_home, me_routes
 from server.operations.base import Role
+from tests.unit.test_mcp_default_namespace import (  # noqa: F401 — fixture reuse
+    _grants,
+    _inputs,
+    _member,
+    _org_wide_writer,
+    _platform_admin,
+)
 
 PATH = "/v1/me/default-namespace"
 
@@ -69,3 +76,47 @@ def test_a_token_with_no_default_is_told_what_it_may_name(monkeypatch, asked) ->
 def test_no_bearer_is_refused(monkeypatch, asked) -> None:
     assert _client(monkeypatch, None).get(PATH).status_code == 401
     assert asked == []
+
+
+def _saves_to_personal() -> AuthInfo:
+    from tests.unit.principals import principal
+
+    return principal(
+        Role.WRITER,
+        org="o",
+        namespaces=("team", "personal-fred"),
+        subject="fred@example.com",
+        service_account=False,
+        saves_to="personal-fred",
+    )
+
+
+@pytest.mark.parametrize(
+    "make",
+    [_member, _org_wide_writer, _platform_admin, _saves_to_personal],
+    ids=["member", "org-wide", "platform-admin", "saves-to"],
+)
+def test_the_route_answers_what_mcp_fills_in_for_each_kind_of_token(
+    _inputs: dict[str, Any],  # noqa: F811 — the fixture imported above
+    monkeypatch: pytest.MonkeyPatch,
+    make: Any,
+) -> None:
+    """Fails when the route and MCP's defaults (`mcp_identity._caller_defaults`) disagree
+    on the org, the namespace or the readable names for a token: both run the one
+    resolver with its inputs (grants, saved pick, kinds) read alike."""
+    import asyncio
+
+    from server.transport import mcp_identity
+
+    _grants(monkeypatch, {"team": 2, "alice": 2})
+    _inputs["kinds"].update({"team": "memory"})
+    token = make()
+    defaults = asyncio.run(mcp_identity._caller_defaults(token, assistant=False))
+    assert defaults is not None
+    r = _client(monkeypatch, token).get(PATH, headers={"Authorization": "Bearer t"})
+    assert r.status_code == 200, r.text
+    assert r.json() == {
+        "org": defaults["org"],
+        "namespace": defaults["namespace"],
+        "readable": defaults.get("readable", []),
+    }

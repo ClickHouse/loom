@@ -754,7 +754,9 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
 
     async def go() -> int:
         try:
-            async with docs_session(args, base_url) as agent:
+            # `from-code` writes to the repository's trunk unless --namespace names one.
+            defaults = args.action != "from-code"
+            async with docs_session(args, base_url, defaults_namespace=defaults) as agent:
                 return await runner(args, agent)
         except Stop as e:
             return e.code
@@ -768,7 +770,12 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
 
 @contextlib.asynccontextmanager
 async def docs_session(
-    args: argparse.Namespace, base_url: str | None, *, consumer: str = "", quiet: bool = False
+    args: argparse.Namespace,
+    base_url: str | None,
+    *,
+    consumer: str = "",
+    quiet: bool = False,
+    defaults_namespace: bool = True,
 ) -> AsyncIterator[Agent]:
     """An agent with the stored session on `--namespace` and `--org`, each from the token
     unless given (as `loom call` reads them; the default namespace is said on standard
@@ -788,9 +795,12 @@ async def docs_session(
     try:
         claims = agent.transport.token_claims()
         agent.org = args.org or (claims.org if claims else None) or "dev"
-        agent.namespace = args.namespace or await default_namespace(
-            agent, _command_name(args), quiet=quiet
-        )
+        if args.namespace or not defaults_namespace:
+            agent.namespace = args.namespace or ""
+        else:
+            agent.namespace = await default_namespace(
+                agent, _command_name(args), org_named=bool(args.org), quiet=quiet
+            )
         yield agent
     finally:
         await agent.close()

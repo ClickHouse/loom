@@ -203,7 +203,8 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
 
 async def _run(args: argparse.Namespace, base_url: str | None, ask: _Ask) -> int:
     try:
-        async with person_session(args, base_url) as agent:
+        # The read names the namespace it asks; the session takes no default.
+        async with person_session(args, base_url, defaults_namespace=False) as agent:
             if (code := await require_op(agent, "catch-up", OP)) is not None:
                 return code
             answer = await agent.code.catch_up(

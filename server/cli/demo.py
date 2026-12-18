@@ -96,15 +96,30 @@ def _explain_http(op: str, status: int, body: dict[str, Any], base_url: str) -> 
 # ---- token + identity -----------------------------------------------------------
 
 
-def resolve_identity(args: argparse.Namespace, token: str) -> tuple[str, str]:
-    """org + namespace: flags, else the token's claims, else the stock
-    single-user pair `dev/local`."""
+def resolve_identity(args: argparse.Namespace, token: str, base_url: str) -> tuple[str, str, str]:
+    """org, namespace and why there is none: the flags; else with a token its org and the
+    namespace the server names as its default (`GET /v1/me/default-namespace`, never
+    `*`), a `*` or org-less token taking the org the server answers for it; else the
+    stock single-user pair `dev/local`. The namespace is '' when the token has none, and
+    the third value then says why."""
     claims = jwt_claims(token) if token else {}
-    org = args.org or str(claims.get("org") or "") or "dev"
-    ns_claim = claims.get("namespaces") or []
-    first_ns = str(ns_claim[0]) if isinstance(ns_claim, list) and ns_claim else ""
-    namespace = args.namespace or first_ns or "local"
-    return org, namespace
+    token_org = str(claims.get("org") or "")
+    org = args.org or token_org or "dev"
+    if args.namespace or not token:
+        return org, args.namespace or "local", ""
+    route = "GET /v1/me/default-namespace"
+    status, answer = _get_json(f"{base_url}/v1/me/default-namespace", token)
+    if status == 404:
+        return org, "", f"{route}: this server does not answer it — pass --namespace."
+    if status != 200:
+        return org, "", _explain_http(route, status, answer, base_url)
+    answered = str(answer.get("org") or "")
+    if answered and not args.org and token_org in ("", "*"):
+        org = answered
+    namespace = str(answer.get("namespace") or "") if answered == org else ""
+    if not namespace:
+        return org, "", f"this token has no default namespace in org {org} — pass --namespace."
+    return org, namespace, ""
 
 
 # ---- 1. ingest (upload, knowledge.ingest, poll) ----------------------------------
@@ -261,7 +276,9 @@ def _add_demo_flags(p: argparse.ArgumentParser) -> None:
     )
     p.add_argument("--org", default=None, help="Org (default: the token's, else dev).")
     p.add_argument(
-        "--namespace", default=None, help="Namespace (default: the token's first, else local)."
+        "--namespace",
+        default=None,
+        help="Namespace (default: the token's default namespace, else local).",
     )
     p.add_argument(
         "--root",
@@ -296,13 +313,16 @@ def _cmd_demo(args: argparse.Namespace) -> int:
     token, token_from = resolve_token(args.token)
     if refused_for_agent(token_from):
         return 2
-    org, namespace = resolve_identity(args, token)
     base_url = args.base_url.rstrip("/")
 
     status, health = _get_json(f"{base_url}/v1/health", token)
     if status != 200 or not health:
         print(f"✗ {_explain_http('GET /v1/health', status, health, base_url)}", file=sys.stderr)
         return 1
+    org, namespace, why = resolve_identity(args, token, base_url)
+    if not namespace:
+        print(f"✗ {why}", file=sys.stderr)
+        return 2
     fake_llm = bool(health.get("fake_llm"))
 
     path = _resolve_file(args)

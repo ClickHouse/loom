@@ -66781,7 +66781,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "Namespace (default: the token's first, else local).",
+       "help": "Namespace (default: the token's default namespace, else local).",
        "metavar": null
       },
       {

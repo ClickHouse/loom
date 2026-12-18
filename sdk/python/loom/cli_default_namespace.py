@@ -13,18 +13,22 @@ from loom.errors import NotFound
 if TYPE_CHECKING:
     from loom.agent import Agent
 
-# Where a call with no token lands: the namespace a server with auth off provisions.
+# The namespace a call with no token names: the stock single-user one. A server whose
+# LOOM_DEFAULT_NAMESPACE names another serves its own there, which --namespace names.
 NO_TOKEN = "local"
 
 
-async def default_namespace(agent: Agent, cmd: str, *, quiet: bool = False) -> str:
+async def default_namespace(agent: Agent, cmd: str, *, org_named: bool, quiet: bool = False) -> str:
     """The namespace `agent`'s calls take when the command `cmd` names none. With no
     token, `local`. With one, the namespace the server names for it in `agent.org`, said
-    on standard error unless `quiet`. With none (the token has no default, `agent.org` is
-    not the token's own org, or the server is older than the route), "" after a line that
-    says to pass --namespace: a call with "" names no namespace, which an op that needs
-    one refuses."""
-    if agent.transport.token_claims() is None:
+    on standard error unless `quiet`. A `*` or org-less token whose run names no org
+    (`org_named`) acts in the org the server answers for it, as MCP does, so `agent.org`
+    becomes that org. With none (the token has no default, `agent.org` is not the
+    answer's org, or the server is older than the route, which answers 404), "" after a
+    line that says to pass --namespace: a call with "" names no namespace, which an op
+    that needs one refuses. Any other refusal of the route is raised."""
+    claims = agent.transport.token_claims()
+    if claims is None:
         return NO_TOKEN
     answer: Mapping[str, Any]
     try:
@@ -32,6 +36,8 @@ async def default_namespace(agent: Agent, cmd: str, *, quiet: bool = False) -> s
     except NotFound:  # a server older than the route
         answer = {}
     org = str(answer.get("org") or "")
+    if org and not org_named and (claims.org or "*") == "*":
+        agent.org = org
     namespace = str(answer.get("namespace") or "") if org == agent.org else ""
     if namespace:
         if not quiet:

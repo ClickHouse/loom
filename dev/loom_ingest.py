@@ -347,8 +347,14 @@ async def _ingest_all(
 
     failures = 0
     async with Agent(org, namespace, "loom-ingest", base_url=args.base_url, api_key=token) as agent:
-        if not agent.namespace:
-            agent.namespace = await default_namespace(agent, "loom-ingest")
+        if not (agent.namespace or args.dry_run):
+            try:
+                agent.namespace = await default_namespace(
+                    agent, "loom-ingest", org_named=bool(args.org)
+                )
+            except LoomError as e:
+                print(f"✗ the token's default namespace: {e}", file=sys.stderr)
+                return 2
             if not agent.namespace:
                 return 2
         for uri in uris:

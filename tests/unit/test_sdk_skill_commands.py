@@ -14,6 +14,7 @@ standard error.
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import shlex
 import typing
@@ -59,8 +60,12 @@ class _Server:
         # The `degraded` entries a page of `rows` answers, by its cursor; a page whose
         # cursor is absent answers no such key.
         self.page_notes: dict[str, list[str]] = {}
+        # What `GET /v1/me/default-namespace` answers.
+        self.default: dict[str, Any] = {"org": "acme", "namespace": "personal-ada", "readable": []}
 
     async def __call__(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/me/default-namespace":
+            return httpx.Response(200, json=self.default)
         body = json.loads(request.content)
         op = request.url.path.removeprefix("/v1/")
         if op == "ops.capabilities":
@@ -578,6 +583,23 @@ def test_show_prints_what_the_namespace_token_names_before_the_text_that_holds_i
     assert out == f"{answer.notice}\nsource: Loom-managed\n\n{text}"
     assert f"`{NAMESPACE_TOKEN}` in its text names `team`" in answer.notice
     assert "may not write to it" in answer.notice and "\n" not in answer.notice
+
+
+def test_show_of_a_builtin_asks_no_default_namespace(
+    server: _Server, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `skill show --builtin`, which takes no --namespace, reads the skill in
+    the token's first claim (`*`) rather than its default, or tells the person to pass a
+    --namespace it does not take."""
+    claims = {"sub": "ada@example.test", "org": "acme", "namespaces": ["*"]}
+    payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+    monkeypatch.setenv("LOOM_API_KEY", f"e30.{payload}.sig")
+    assert cli.main(["skill", "show", "loom", "--builtin"]) == 0
+    assert capsys.readouterr().err == ""
+    assert [(op, sent["namespace"]) for op, sent in server.calls] == [("skill.get", "personal-ada")]
+    server.default = {"org": "acme", "namespace": "", "readable": []}
+    cli.main(["skill", "show", "loom", "--builtin"])
+    assert "--namespace" not in capsys.readouterr().err
 
 
 def test_show_with_files_prints_each_files_text_after_the_list(

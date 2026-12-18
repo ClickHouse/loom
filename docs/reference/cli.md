@@ -513,9 +513,13 @@ An op name is sent as `POST /v1/<op>` with the org of the token unless `--org` g
 one. An op that takes a namespace is sent the one `--namespace` gives, or, with none, the
 token's default namespace: the one a call that names none lands in over MCP, which the
 command asks the server for (`GET /v1/me/default-namespace`) and names on standard error.
-It is never the `*` of a claim. A token with no default namespace, a call in an org other
-than the token's, or a server that does not answer the route sends no namespace, and the
-command says on standard error to pass `--namespace`. A name the installed SDK's
+It is never the `*` of a claim. A code or tracker op gets no default, as over MCP: a code
+op's namespace comes from the code plane, and a tracker op names its tracker index. A
+token whose org is `*`, or that names none, acts in the org the server answers for it
+unless `--org` gives one. A token with no default namespace, a call in an org other than
+the one the server answers, or a server that answers the route 404 sends no namespace,
+and the command says on standard error to pass `--namespace`; any other refusal of the
+route fails the command. A name the installed SDK's
 op table lacks is refused (exit 2) with a line that names `loom call --list` and
 `loom call /v1/<name>`. A target that starts with `/` is sent as given, as a GET without a
 body and a POST with one: its `name=text` is sent as text and its `name:=json` as a JSON
