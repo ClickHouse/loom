@@ -438,7 +438,7 @@ class TtlCache[K, V]:
         """The live keys for which `keep(key)` is true, least recently used first: the
         order the bound drops them in. It reads nothing as used. O(size): the cap bounds it."""
         now = time.monotonic()
-        return [k for k, e in self._items.items() if e.expires > now and keep(k)]
+        return [k for k, e in self._items.items() if not self._gone(k, e, now) and keep(k)]
 
     def clear(self) -> None:
         self._items.clear()

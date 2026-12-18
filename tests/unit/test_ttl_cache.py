@@ -237,9 +237,29 @@ def test_a_voided_entry_is_treated_as_expired(clock: list[float]) -> None:
     c.put("c", 1)  # the voided head leaves first, not counted
     assert c.evicted == 0 and len(c) == 2 and "b" in c and "c" in c
     void.add("b")
+    assert c.keys_where(lambda _: True) == ["c"]
     assert c.get("b") is None and len(c) == 1  # the read dropped it
     void.add("c")
     assert c.pop("c") is None
+    c.put("d", 1)
+    void.add("d")
+    c.evict("d")
+    assert c.evicted == 0 and len(c) == 0
+
+
+def test_the_bound_does_not_count_a_voided_entry_behind_a_live_head(
+    clock: list[float],
+) -> None:
+    cap = [2]
+    c: TtlCache[str, int] = TtlCache(10.0, name="test", maxsize=lambda: cap[0])
+    void: set[str] = set()
+    c.is_voided = lambda key, _: key in void
+    c.put("live", 1)
+    c.put("b", 1)
+    void.add("b")
+    cap[0] = 1
+    c.put("new", 1)  # the head is live, so the bound drops it and then "b" behind it
+    assert c.evicted == 1 and c.keys_where(lambda _: True) == ["new"]
 
 
 def test_weight_drops_and_counts_the_least_recent_but_keeps_one_entry(
