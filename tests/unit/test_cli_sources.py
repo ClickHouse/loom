@@ -148,6 +148,37 @@ def test_at_a_terminal_it_previews_asks_and_sends_the_confirm(
     assert "--cancel-pending pc_31" in out
 
 
+def test_at_a_terminal_a_change_that_only_shortens_threads_shows_them_and_asks(
+    wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Nothing is deleted, so the server applies it at once: the terminal shows the
+    # threads and asks before the one request that applies it.
+    would = _would(documents=0) | {"shortened": 3}
+    server = wired(
+        ScriptedServer(
+            knowledge_source_set_retention=[
+                _answer(would_delete=would),
+                _answer(changed=True, retention_days=30, retention_scope="discussions"),
+            ],
+            knowledge_source_inspect=[_inspect(kind="slack")],
+        )
+    )
+    shown = terminal(monkeypatch, NAME)
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    code, out, _ = _run(capsys, "retention", "--retention-days", "30")
+    assert code == 0 and len(shown) == 1
+    preview, applied = _sent(server)
+    assert preview["dry_run"] is True
+    assert applied == {"name": NAME, "retention_days": 30, "confirm": NAME, "preview_sha256": HASH}
+    threads = "  3 threads lose older messages, from every earlier version too."
+    assert out.splitlines() == [
+        "Retention of board-calls: 30 days after the conversation (now: none).",
+        threads,
+        "Retention of board-calls: 30 days after the conversation.",
+        threads,
+    ]
+
+
 def test_a_mismatched_name_at_the_terminal_sends_nothing(
     wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

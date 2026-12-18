@@ -420,15 +420,18 @@ def would_delete_lines(would: Mapping[str, Any]) -> list[str]:
         lines.append(
             f"  {_plural(held, 'document')} on legal hold are deleted when the hold is released."
         )
-    lines += shortened_lines(would)
+    lines += shortened_lines(_shortened(would))
     if unknown := int(would.get("unknown_time") or 0):
         lines.append(f"  {_plural(unknown, 'document')} have no date and are kept.")
     return lines
 
 
-def shortened_lines(would: Mapping[str, Any]) -> list[str]:
-    """The chat threads a change keeps that lose their messages past retention."""
-    n = int(would.get("shortened") or 0)
+def _shortened(would: Mapping[str, Any]) -> int:
+    return int(would.get("shortened") or 0)
+
+
+def shortened_lines(n: int) -> list[str]:
+    """The `n` chat threads a change keeps that lose their messages past retention."""
     if not n:
         return []
     if n == 1:
@@ -582,7 +585,7 @@ def preview_lines(
     if found:
         lines += would_delete_lines(would)
     else:
-        lines += shortened_lines(would)
+        lines += shortened_lines(_shortened(would))
         if unknown := int(would.get("unknown_time") or 0):
             lines.append(f"  {_plural(unknown, 'document')} have no date and are kept.")
     if answer.get("retention_unreadable"):
@@ -600,9 +603,15 @@ def preview_lines(
 
 
 def answer_lines(
-    answer: Mapping[str, Any], namespace: str, args: argparse.Namespace, kind: str
+    answer: Mapping[str, Any],
+    namespace: str,
+    args: argparse.Namespace,
+    kind: str,
+    *,
+    shortened: int = 0,
 ) -> list[str]:
-    """What an applied call did."""
+    """What an applied call did; `shortened`, the threads its preview counted as losing
+    older messages."""
     name = str(answer.get("name") or args.name)
     lines: list[str] = []
     change = answer.get("pending_change") if args.cancel_pending == "" else None
@@ -630,10 +639,12 @@ def answer_lines(
             f"{lead}: {typed_counts(change.get('by_type'))} "
             f"will be deleted at {_when(change.get('deletes_at'))}."
         )
+        lines += shortened_lines(shortened)
         lines += _stop_line(namespace, name, args, change)
     elif answer.get("changed"):
         clause = retention_clause(answer.get("retention_days"), answer.get("retention_scope"), kind)
         lines.append(f"Retention of {_line(name)}: {clause}.")
+        lines += shortened_lines(shortened)
     else:
         clause = retention_clause(answer.get("retention_days"), answer.get("retention_scope"), kind)
         lines.append(f"Retention of {_line(name)} already reads {clause}; nothing was changed.")
@@ -648,6 +659,7 @@ async def _retention(args: argparse.Namespace, base_url: str | None) -> int:
         namespace = str(agent.namespace)
         body = _body(args)
         kind = ""
+        shortened = 0
         at_terminal = (
             not (args.dry_run or args.preview_sha256 or args.cancel_pending or args.check_store)
             and args.follow_store is not False
@@ -661,7 +673,10 @@ async def _retention(args: argparse.Namespace, base_url: str | None) -> int:
                 kind = await _kind(agent, args.name)
                 would = preview.get("would_delete") or {}
                 found = int(would.get("documents") or 0) + int(would.get("documents_on_hold") or 0)
-                if found:
+                shortened = _shortened(would)
+                # A change that only shortens threads is in force at once: shown and
+                # confirmed here as one that deletes documents is.
+                if found or shortened:
                     _say(out, preview_lines(preview, namespace, args, kind)[:-2])
                     with contextlib.redirect_stdout(out):  # input() prompts there
                         prompt = "Type the source's name to confirm: "
@@ -688,7 +703,7 @@ async def _retention(args: argparse.Namespace, base_url: str | None) -> int:
         if args.dry_run:
             _say(out, preview_lines(answer, namespace, args, kind))
         else:
-            _say(out, answer_lines(answer, namespace, args, kind))
+            _say(out, answer_lines(answer, namespace, args, kind, shortened=shortened))
     cli_output.print_notes(answer)
     return EXIT_OK
 

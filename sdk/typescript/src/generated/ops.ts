@@ -9820,7 +9820,7 @@ export interface KnowledgeSourceInspectOutput {
   effective_retention?: EffectiveRetention | null;
   /** Documents in scope with no item time, which retention never deletes, as of the source's last governance pass. */
   retention_unknown_time?: number;
-  /** Documents past retention and not deleted yet, as of the source's last governance pass; held documents count for namespace admins only. */
+  /** Documents past retention and not deleted yet, and held chat threads that lose their messages past it once the hold ends, as of the source's last governance pass */
   retention_pending?: number;
   /** Confirmed changes that delete the source's documents when their hour has passed; previous, next and confirmed_by for namespace admins only. */
   pending_changes?: PendingChange[];
@@ -9897,7 +9897,7 @@ export interface KnowledgeSourceEntry {
   effective_retention?: EffectiveRetention | null;
   /** Documents in scope with no item time, which retention never deletes, as of the source's last governance pass. */
   retention_unknown_time?: number;
-  /** Documents past retention and not deleted yet, as of the source's last governance pass; held documents count for namespace admins only. */
+  /** Documents past retention and not deleted yet, and held chat threads that lose their messages past it once the hold ends, as of the source's last governance pass */
   retention_pending?: number;
   /** Confirmed changes that delete the source's documents when their hour has passed; previous, next and confirmed_by for namespace admins only. */
   pending_changes?: PendingChange[];

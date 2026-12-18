@@ -207,11 +207,12 @@ Each is checked on what Slack lists, before a thread is read.
   thread, from every earlier version, its chunks and its vectors too. A thread on legal
   hold keeps them until the hold ends. A retention preview counts these threads apart
   from the documents it deletes (`would_delete.shortened`, "N threads lose older
-  messages"); a change that only shortens threads needs no confirmation and applies at
-  once. The daily read of a channel starts no earlier than the retention allows. A thread
-  Loom removed for retention that gets a new reply is read again within about a week, for
-  120 days after its removal; a thread Loom never held is not read, even when people reply
-  to it later.
+  messages"). A change that only shortens threads applies at once: the dashboard shows
+  the count before you save, and `loom sources retention` at a terminal asks for the
+  source's name first. The daily read of a channel starts no earlier than the retention
+  allows. A thread Loom removed for retention that gets a new reply is read again within
+  about a week, for 120 days after its removal; a thread Loom never held is not read, even
+  when people reply to it later.
 - **Exclusion rules**: a thread (its link from **Copy link**), a person (an email, which
   needs the `users:read.email` scope, a name, which needs `users:read`, or a Slack member
   ID, which needs neither), or words in the first 200 characters of a thread's first
@@ -230,8 +231,9 @@ Each is checked on what Slack lists, before a thread is read.
 
 A thread whose first message carries the opt-out reaction, from anyone, is not read, and
 is removed with its decisions if Loom holds it, its messages inside the retention
-included; an unthreaded message that carries it is left out of its day. The token needs `reactions:read`; setting a reaction on a token
-without it is refused with `BAD_CONFIG`, `reason` `scope_missing`.
+included; an unthreaded message that carries it is left out of its day. The token needs
+`reactions:read`; setting a reaction on a token without it is refused with `BAD_CONFIG`,
+`reason` `scope_missing`.
 
 Setting a new reaction is confirmed with the source's name: Loom cannot count the threads
 that carry it before it reads Slack, so the confirmation names how many documents the

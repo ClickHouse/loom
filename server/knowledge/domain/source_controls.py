@@ -475,6 +475,7 @@ class StateDelta:
     cursor_drop: tuple[str, ...] = ()
     rule_removed_add: Mapping[str, int] = field(default_factory=dict)  # added to stored counts
     retention_after: Mapping[str, Any] | None = None  # replaces when given; {} drops
+    thread_after: Mapping[str, Any] | None = None  # the same, for the thread leg
     reset: bool = False  # a source's removal: every field but `unsettled` emptied
 
     def __post_init__(self) -> None:
@@ -551,10 +552,14 @@ def apply_state_delta(
         for rule, n in delta.rule_removed_add.items():
             counted[rule] = counted.get(rule, 0) + n
         out["rule_removed"] = counted
-    if delta.retention_after is not None:
-        out.pop("retention_after", None)
-        if delta.retention_after:
-            out["retention_after"] = dict(delta.retention_after)
+    for key, after in (
+        ("retention_after", delta.retention_after),
+        ("thread_after", delta.thread_after),
+    ):
+        if after is not None:
+            out.pop(key, None)
+            if after:
+                out[key] = dict(after)
     return {"v": 1, **out, "unsettled": unsettled}
 
 
@@ -571,7 +576,15 @@ def counts_of(detail: Mapping[str, Any]) -> dict[str, int]:
 def retention_after_of(detail: Mapping[str, Any], version: int) -> tuple[datetime, str] | None:
     """Where the retention leg stopped, when it read under the controls `version`; None
     when the row holds none, or one of other controls."""
-    raw = detail.get("retention_after")
+    return _after_of(detail.get("retention_after"), version)
+
+
+def thread_after_of(detail: Mapping[str, Any], version: int) -> tuple[datetime, str] | None:
+    """Where the thread leg stopped, as `retention_after_of` reads the retention leg's."""
+    return _after_of(detail.get("thread_after"), version)
+
+
+def _after_of(raw: Any, version: int) -> tuple[datetime, str] | None:
     if not isinstance(raw, dict) or raw.get("version") != version:
         return None
     try:
@@ -583,7 +596,7 @@ def retention_after_of(detail: Mapping[str, Any], version: int) -> tuple[datetim
 
 
 def after_value(after: tuple[datetime, str], version: int) -> dict[str, Any]:
-    """`retention_after` as a governance row stores it."""
+    """A leg's keyset (`retention_after`, `thread_after`) as a governance row stores it."""
     return {"time": utc_instant(after[0]).isoformat(), "uri": after[1], "version": version}
 
 

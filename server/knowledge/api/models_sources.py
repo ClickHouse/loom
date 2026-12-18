@@ -982,8 +982,9 @@ class KnowledgeSourceEntry(BaseModel):
     )
     retention_pending: int = Field(
         0,
-        description="Documents past retention and not deleted yet, as of the source's last "
-        "governance pass; held documents count for namespace admins only.",
+        description="Documents past retention and not deleted yet, and held chat threads "
+        "that lose their messages past it once the hold ends, as of the source's last "
+        "governance pass; held ones count for namespace admins only.",
     )
     pending_changes: list[PendingChange] = Field(
         default_factory=list,
@@ -1675,8 +1676,9 @@ class KnowledgeSourceInspectOutput(BaseModel):
     )
     retention_pending: int = Field(
         0,
-        description="Documents past retention and not deleted yet, as of the source's last "
-        "governance pass; held documents count for namespace admins only.",
+        description="Documents past retention and not deleted yet, and held chat threads "
+        "that lose their messages past it once the hold ends, as of the source's last "
+        "governance pass; held ones count for namespace admins only.",
     )
     pending_changes: list[PendingChange] = Field(
         default_factory=list,

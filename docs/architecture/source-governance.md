@@ -38,9 +38,10 @@ The governance pass keeps one row per governed source in `loom.code_index_state`
 the key `knowledge_source_governance:<source name>`: when the source was last governed,
 its counts (`retention_pending`, `retention_unknown_time`), the ids of changes whose
 candidate records are not settled yet, the purges a chat thread's rewrite still owes
-(`purge_below:<revision>:<address>` in the same `unsettled` list), and for exclusion
-rules the rules swept, where an unfinished sweep goes on, and what each rule deleted. A recording source's store check
-keeps its row under `knowledge_source_store_check:<source name>`
+(`purge_below:<revision>:<address>` in the same `unsettled` list), where the retention
+and thread legs stopped, and for exclusion rules the rules swept, where an unfinished
+sweep goes on, and what each rule deleted. A recording source's store check keeps its
+row under `knowledge_source_store_check:<source name>`
 ([follow-the-store](#follow-the-store)). Neither prefix is `knowledge_source:`, so no
 sync state read finds them.
 
@@ -62,8 +63,9 @@ thread is left as it is and records no deferral, since a release removes a defer
 document whole; it counts in `retention_pending` and `retention_pending_held` until the
 hold ends, and the next pass rewrites it then. The preview counts these threads as
 `would_delete.shortened`, apart from the documents it deletes, and the count is in the
-hash; the confirm and the pending hour stay tied to deleted documents, so a change that
-only shortens threads is in force at once.
+hash. The confirm and the pending hour stay tied to deleted documents, so a change that
+only shortens threads is in force at once; the dashboard shows the count before the save,
+and `loom sources retention` at a terminal asks for the source's name first.
 
 The retention that deletes a source's documents first is answered as
 `effective_retention`: the source's own (counted from item time), or its namespace's or
@@ -287,7 +289,9 @@ For each source, under its turn lease:
    is deferred, not removed. Every removal of one call shares one pass id.
    On a chat source, once that step ends on a short page, rewrite each thread whose
    first message is past the cut-off and whose last is not, oldest first message first,
-   50 to a page and within the same per-source bound. Each is decided on its head and
+   50 to a page and within the same per-source bound. A visit that stops before a short
+   page keeps where it stopped (`thread_after`), and the next goes on from there, so a
+   thread the leg cannot rewrite is read once a sweep. Each is decided on its head and
    its turn map: its turns past the cut-off are cut (`speaker_text.remove_turns` with no
    placeholder, so the text reads as a write of the kept messages), and the new revision
    is stored through the document funnel against the version read, with the head's
@@ -295,12 +299,17 @@ For each source, under its turn lease:
    and audited as `knowledge.document.rewritten` with `cause` `retention`, the pass id and
    counts, never a word of the text. Then `document_purge.purge_documents` purges every
    version below it with `vectors="now"`. A head that moved since the read waits for the
-   next visit; a head whose map keeps no message is removed through `privacy_remove`.
-   A purge that fails, or a write the delivery worker has not published yet, leaves
-   `purge_below:<revision>:<address>` in `unsettled`; the next visit purges it first,
-   once readers have that revision and no hold covers the thread. The thread page leaves
-   out the held addresses and sources' documents in its statement, so held threads never
-   fill a page.
+   next sweep; a head whose map keeps no message is removed through `privacy_remove`.
+   Each rewrite's purge is recorded as `purge_below:<revision>:<address>` in `unsettled`
+   before the page's writes and leaves once the purge ran, so a visit that ends between
+   the two (an error, a stopped worker) leaves it to the next. A purge that fails stays
+   owed, and so does a write whose delivery to ClickHouse is still owed under the
+   Postgres authority, since a purge then would leave ClickHouse no live row of the
+   thread. The next visit runs each owed purge first, once no delivery of the head is
+   owed and no hold covers the thread; one whose document is gone, or whose head is below
+   its revision (the write never committed), is settled with nothing purged. The thread
+   page leaves out the held addresses and sources' documents in its statement, so held
+   threads never fill a page.
 3. Sweep each active exclusion rule not swept yet whose change is not pending. The rules,
    then their pending changes, are read again with sequential consistency, so a rule
    whose change the namespace read missed waits. A sweep scans the stored copies from
@@ -318,20 +327,20 @@ For each source, under its turn lease:
    step 5 cancels those candidates. A follow id in `unsettled` is a turn-off governance
    has not settled yet: step 5 cancels it, again if the op's own cancel finished, before
    the leg reads it again.
-5. Settle each of the row's `unsettled` ids (an owed purge is the thread leg's, above): an applied rule change once its rule is
-   swept or no longer active (removed, or never written); another applied change once
-   the visit's legs, the store leg among them, have finished (a short page, or nothing to
-   remove); either once it is more than 8 days old; a cancelled change, or an id with no
-   change row that reads (such as the follow and check ids that turning `follow_store`
-   off leaves), at once. Its candidate records are cancelled once, by the change id (a
-   Zoom store check's by its check id), and the id leaves the row. A change still pending
-   is left.
+5. Settle each of the row's `unsettled` change ids (an owed purge is the thread leg's,
+   above): an applied rule change once its rule is swept or no longer active (removed, or
+   never written); another applied change once the visit's legs, the store leg among
+   them, have finished (a short page, or nothing to remove); either once it is more than
+   8 days old; a cancelled change, or an id with no change row that reads (such as the
+   follow and check ids that turning `follow_store` off leaves), at once. Its candidate
+   records are cancelled once, by the change id (a Zoom store check's by its check id),
+   and the id leaves the row. A change still pending is left.
 6. Write the counts, and clear or set `blocked`.
 
 A source the pass cannot finish (its budget ran out) is first in the next pass. The
-pass's public counts are `removed`, `deferred`, `candidates_cancelled`, `sources` and
-`blocked`; the counters `loom.knowledge.governance.removed` and `.deferred` carry the
-source kind and the cause ([telemetry](../features/observability/telemetry.md)).
+pass's public counts are `removed`, `deferred`, `shortened`, `candidates_cancelled`,
+`sources` and `blocked`; the counters `loom.knowledge.governance.removed` and `.deferred`
+carry the source kind and the cause ([telemetry](../features/observability/telemetry.md)).
 
 ### Released holds
 

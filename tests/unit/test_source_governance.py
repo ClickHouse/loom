@@ -25,6 +25,7 @@ from server.knowledge.domain.source_controls import (
     StateDelta,
     apply_state_delta,
     epoch_after,
+    owed_entry,
 )
 from server.knowledge.domain.sources import KnowledgeSource, turn_lease_name
 from server.knowledge.store import source_governance as gov_store
@@ -347,6 +348,8 @@ def test_ids_added_during_a_visit_and_other_writers_fields_survive_it(w: GovWorl
 def test_the_rows_of_removed_sources_are_settled_and_emptied(w: GovWorld) -> None:
     for n, name in enumerate(("gone-a", "gone-b", "gone-c"), start=2):
         w.states[(ORG, NS, name)] = (sid(n), {"v": 1, "unsettled": [f"pc_{n}"]})
+    # A thread purge is no change id: dropped with no candidate records to cancel.
+    w.states[(ORG, NS, "gone-a")][1]["unsettled"].append(owed_entry("slack://T1/C1/1.0", 2))
     w.states[(ORG, "erased", "gone-d")] = (sid(9), {"v": 1, "unsettled": ["pc_9"]})
     w.inactive.add((ORG, "erased"))
     tally, _ = _pass(w)

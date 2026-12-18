@@ -447,6 +447,9 @@ export function groupLabel(
   const n = item.rows.length;
   const count = `${n.toLocaleString()}${item.more ? "+" : ""}`;
   const s = subjectRecord(first.subject);
+  // One pass id names a retention pass alone: an erasure's rewrite names its erasure.
+  if (retentionRewrite(first))
+    return { lead: `Older messages removed from ${count} ${plural(n, "thread")} for retention`, source: "", tail: "" };
   switch (first.event_type) {
     case REMOVED: {
       const types = new Set(item.rows.map((r) => text(subjectRecord(r.subject)["item_type"])));
@@ -463,15 +466,6 @@ export function groupLabel(
       return { lead: `${count} ${plural(n, "deletion")} deferred by a legal hold`, source: "", tail: "" };
     case PURGED:
       return { lead: `Purged ${count} ${plural(n, "document")}`, source: "", tail: "" };
-    case REWRITTEN:
-      // One pass id names a retention pass alone: an erasure's rewrite names its erasure.
-      if (retentionRewrite(first))
-        return {
-          lead: `Older messages removed from ${count} ${plural(n, "thread")} for retention`,
-          source: "",
-          tail: "",
-        };
-      return { lead: `${eventLabel(first.event_type)}: ${count} ${plural(n, "event")}`, source: "", tail: "" };
     case CASCADE: {
       const restored = item.rows.every((r) => subjectRecord(r.subject)["action"] === "restored");
       const what = restored ? "restored with their document" : "retired after their document was removed";

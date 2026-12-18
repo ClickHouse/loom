@@ -492,7 +492,7 @@ class Rewritten:
     participants_removed: int
     retitled: bool
     leaked: bool = False  # the post-condition refused the write
-    # Committed over the version read, not published yet: no reader has the revision.
+    # Committed over the version read, its delivery to ClickHouse still owed.
     pending: bool = False
 
 
@@ -691,6 +691,7 @@ async def audit_rewritten(
     """One `knowledge.document.rewritten` row for a stored rewrite, naming its erasure
     (`erasure_id`) or its retention pass (`pass_id`); never a title or a word of the
     text."""
+    id_key = "erasure_id" if cause == "erasure" else "pass_id"
     await audit.emit_many(
         REWRITTEN_EVENT,
         org=org,
@@ -700,7 +701,7 @@ async def audit_rewritten(
             {
                 "address_sha256": address_sha256(d.source_uri),
                 "cause": cause,
-                "erasure_id" if cause == "erasure" else "pass_id": run_id,
+                id_key: run_id,
                 "turns": r.turns_removed,
                 "participants": r.participants_removed,
                 "retitled": r.retitled,
