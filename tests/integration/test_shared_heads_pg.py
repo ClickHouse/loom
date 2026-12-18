@@ -448,7 +448,7 @@ async def test_a_no_publish_demote_of_a_finished_jobs_head_holds_its_job_a_full_
     from server.memory.app import promote
 
     # Well above the checks' 5 s slack, so a shorter lease fails them.
-    monkeypatch.setattr(settings, "pg_request_lease_seconds", 30)
+    monkeypatch.setattr(settings, "pg_publish_lease_seconds", 30)
 
     unprovable = "other/n/agent/alice/-/k"  # names another org: no source user is proved
     async with pg.transaction() as conn:
@@ -472,12 +472,12 @@ async def test_a_no_publish_demote_of_a_finished_jobs_head_holds_its_job_a_full_
     demote = MemoryDemoteInput(org="o", namespace="n", memory_key="k")
     retired = await promote._retire_head(demote, definition=False, bound_s=pg.insert_bound_s())
     assert retired is not None and retired.wait_s == 0
-    assert retired.job.deadline > time.monotonic() + settings.pg_request_lease_seconds - 5
+    assert retired.job.deadline > time.monotonic() + settings.pg_publish_lease_seconds - 5
     left = await pg.fetchval(
         "SELECT extract(epoch FROM lease_until - now()) FROM loom.jobs WHERE org = 'o' AND id = $1",
         retired.job.id,
     )
-    assert float(left) > settings.pg_request_lease_seconds - 5
+    assert float(left) > settings.pg_publish_lease_seconds - 5
     stored = await pg_shared.read_head("o", "n", "k")
     assert stored is not None and pg_shared.version_only(stored.row)
 

@@ -659,7 +659,7 @@ name, and the copies of the summaries the user's memories fed.
 A promotion, a definition and a demote commit the head and its job in one transaction, with
 no ClickHouse statement while it is open, and send the job's rows after the commit, and for
 a definition after its claim, as its first run (`jobs.enqueue_held`: the job is enqueued
-already held, under a lease of `LOOM_PG_REQUEST_LEASE_SECONDS`). A send that fails or
+already held, under a lease of `LOOM_PG_PUBLISH_LEASE_SECONDS`). A send that fails or
 outruns the lease releases the job to `pg_delivery` and answers 503 `PUBLICATION_PENDING`
 with `committed: true`. A promotion locks the key's head, or inserts a placeholder that its
 commit fills, so two first promotions of a key make one head and keep its memory id. The

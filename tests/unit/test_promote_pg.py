@@ -146,7 +146,7 @@ async def test_a_promotion_commits_over_its_heads_memory_id_and_above_its_versio
     assert done["content_sha256"] == sha256_value("the shared value")
     assert (done["actor"], done["source_class"]) == ("agent:a", "user")
     assert done["sources"] == {ENTRY: SOURCE}
-    assert done["lease_s"] == settings.pg_request_lease_seconds
+    assert done["lease_s"] == settings.pg_publish_lease_seconds
 
 
 async def test_a_definition_is_versioned_above_the_vectors_clickhouse_holds(
@@ -284,7 +284,7 @@ async def test_a_demote_whose_sources_are_provable_tombstones_the_value_with_the
     assert tomb["rationale"] == "retired"
     assert done["sources"] == {ENTRY: UUID(SOURCE)}
     assert done["content_sha256"] == "sha"
-    assert done["lease_s"] == settings.pg_request_lease_seconds
+    assert done["lease_s"] == settings.pg_publish_lease_seconds
     assert head["slept"] == []
 
 
@@ -310,7 +310,7 @@ async def test_a_demote_an_erasure_refuses_leaves_a_version_only_head(
     assert (done["sources"], done["content_sha256"]) == ({}, "")
     # The held job's lease outlasts every scrubbed run's send, and the demote waits as long
     # past its commit before its send.
-    assert done["lease_s"] == settings.pg_request_lease_seconds + 3.0 + 2.0
+    assert done["lease_s"] == settings.pg_publish_lease_seconds + 3.0 + 2.0
     assert head["slept"] == [3.0 + 2.0]
 
 
@@ -324,7 +324,7 @@ async def test_a_demote_whose_scrubbed_jobs_are_past_their_quiet_time_waits_for_
     head["scrubbed"] = left
     out = await promote.handle_memory_demote(_demote_input())
     assert out.demoted and "sleep" not in world.log and world.log[-1] == "send"
-    assert world.commits[0]["lease_s"] == settings.pg_request_lease_seconds
+    assert world.commits[0]["lease_s"] == settings.pg_publish_lease_seconds
     assert head["slept"] == []
 
 
@@ -374,7 +374,7 @@ async def test_a_definitions_demote_waits_and_sends_after_its_claim(
     out = await promote.handle_memory_demote(_demote_input("definition/term"))
     assert out.demoted
     assert world.log[-4:] == ["COMMIT", "unclaim", "sleep", "send"]
-    assert world.commits[0]["lease_s"] == settings.pg_request_lease_seconds + 3.0 + bound
+    assert world.commits[0]["lease_s"] == settings.pg_publish_lease_seconds + 3.0 + bound
     assert head["slept"] == [3.0 + bound]
 
 
@@ -411,7 +411,7 @@ async def test_a_held_job_is_sent_under_its_lease_then_completed(
     from server.core import rmt_carry
 
     async def send(batch: Any) -> None:
-        assert rmt_carry._lease_end.get() == batch[0].deadline
+        assert rmt_carry._lease_end() == batch[0].deadline
         sends.append("send")
 
     monkeypatch.setattr(shared_publish, "send", send)

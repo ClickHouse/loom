@@ -202,7 +202,7 @@ async def repair_shared_embeddings(
                 if head is None or head.row != shared:
                     continue
                 job = await pg_shared.enqueue_repair(
-                    pub.conn, *key, head, lease_s=settings.pg_request_lease_seconds
+                    pub.conn, *key, head, lease_s=settings.pg_publish_lease_seconds
                 )
             else:
                 if await fetch_shared(*key, strong=True, ch=ch) != shared:

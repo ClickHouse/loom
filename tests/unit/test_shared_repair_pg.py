@@ -58,12 +58,12 @@ def repair(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         _conn: Any, org: str, ns: str, key: str, head: Any, *, lease_s: float
     ) -> jobs.Job:
         assert key == "shared/k" and head.memory_id == HEAD
-        assert lease_s == settings.pg_request_lease_seconds
+        assert lease_s == settings.pg_publish_lease_seconds
         log.append("job")
         return jobs.Job(org, uuid4(), pg_shared.KIND, ns, {}, 1, 1, WHEN, 10**12)
 
     async def insert(rows: Any, *, ch: Any) -> None:
-        assert rmt_carry._lease_end.get() == 10**12
+        assert rmt_carry._lease_end() == 10**12
         if state["fail_send"]:
             raise ConnectionError("ClickHouse is down")
         log.append("insert")

@@ -286,7 +286,7 @@ async def _commit_head(row: dict[str, Any], vector: dict[str, Any] | None, held:
         source_class=src.source_class,
         sources={entry: src.memory_id or None for entry in row["promoted_from"]},
         vector=None if vector is None else {**vector, "version": version},
-        lease_s=settings.pg_request_lease_seconds,
+        lease_s=settings.pg_publish_lease_seconds,
     )
 
 
@@ -665,7 +665,7 @@ async def _retire_head(
             sources=sources,
             # The held job's lease outlasts every scrubbed run's send, so no claim sends
             # the delete while one may still land.
-            lease_s=settings.pg_request_lease_seconds + wait_s,
+            lease_s=settings.pg_publish_lease_seconds + wait_s,
         )
     return _Retired(
         job=job,
