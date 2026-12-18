@@ -180,11 +180,14 @@ async def _release_quietly(admitted: attempts.Admission) -> None:
 
 async def _head_credentials(ident: str, org: str) -> list[dict[str, Any]]:
     """`_check_credentials`' rows from the Postgres head: the active password accounts of
-    `org` whose email is `ident`, else the one it names, but an unclaimed agent's."""
+    `org` whose email is `ident`, else the one it names, but an unclaimed agent's. The
+    email is matched exactly, beside its folded form, which the org's index holds."""
     columns = ("namespace", "owner_email", "org", "password_hash", "contact_email", "tags")
-    for column in ("contact_email", "namespace"):
+    folded = pg_registry.folded
+    by_email = f"{folded('contact_email')} = {folded('$2::text')} AND contact_email = $2"
+    for match in (by_email, "namespace = $2"):
         rows = await pg_registry.select(
-            columns, f"org = $1 AND {column} = $2 AND active AND password_hash <> ''", org, ident
+            columns, f"org = $1 AND {match} AND active AND password_hash <> ''", org, ident
         )
         rows = [r for r in rows if not is_unclaimed(r)]
         if rows:

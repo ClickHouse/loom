@@ -93,6 +93,16 @@ def test_the_head_is_keyed_and_indexed_as_its_readers_read_it() -> None:
     assert "WHERE retention_days > 0 OR warm_days > 0" in sql
 
 
+def test_the_per_person_indexes_hold_what_the_reads_compare() -> None:
+    """An index on another expression than the reads' folded one would never be used
+    (tests/integration/test_person_indexes_pg.py reads the plans)."""
+    sql = " ".join((MIGRATION.parent / "117_namespaces_person_indexes.sql").read_text().split())
+    assert "namespaces_contact_active ON loom.namespaces (contact_email) WHERE active;" in sql
+    for column in ("owner_email", "contact_email"):
+        assert f"ON loom.namespaces (org, {pg_registry.folded(column)});" in sql
+    assert "USING gin (released_aliases) WHERE released_aliases <> '{}';" in sql
+
+
 def _row(**over: Any) -> dict[str, Any]:
     return {"org": "acme", "namespace": "ns", **over}
 

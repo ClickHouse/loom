@@ -676,7 +676,8 @@ def _held(read: list[str]) -> tuple[str, ...]:
 async def _ties(org: str, subject: str) -> tuple[list[str], list[str]]:
     """The spellings that tie to a person's `subject`, from the registry's and the links'
     heads, as `_TIES` reads them: those that set its rank, `subject` first, and those that
-    only cap it."""
+    only cap it. `released_aliases <> '{}'` is the predicate of the index that holds the
+    released spellings."""
     from server.core import pg, pg_grants, pg_registry
 
     owner, contact = pg_registry.folded("n.owner_email"), pg_registry.folded("n.contact_email")
@@ -686,7 +687,7 @@ async def _ties(org: str, subject: str) -> tuple[list[str], list[str]]:
         f" n.active AND {pg_grants.VERIFIED_EMAIL} AS holds"
         " FROM loom.namespaces AS n WHERE n.org = $1"
         f" AND ((n.contact_email <> '' AND ({owner} = $2 OR {contact} = $2))"
-        " OR n.released_aliases @> ARRAY[$2::text])",
+        " OR (n.released_aliases <> '{}' AND n.released_aliases @> ARRAY[$2::text]))",
         org,
         subject,
     )

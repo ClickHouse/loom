@@ -68,13 +68,15 @@ async def registry_row(org: str, namespace: str) -> dict[str, Any] | None:
 async def accounts_naming(org: str, ident: str) -> list[dict[str, Any]]:
     """Every registry row in `org` whose contact is `ident`, active or not
     (deleted ones keep it; a released one has it cleared), read as of every
-    write that landed."""
+    write that landed. Under Postgres the contact is matched exactly, beside its folded
+    form, which the org's index holds."""
     from server.core.ch import own_write_reads
 
     if pg.enabled():
+        folded = pg_registry.folded
         rows = await pg_registry.select(
             ("namespace", "owner_email", "active", "tags", "password_hash"),
-            "org = $1 AND contact_email = $2",
+            f"org = $1 AND {folded('contact_email')} = {folded('$2::text')} AND contact_email = $2",
             org,
             ident,
         )
