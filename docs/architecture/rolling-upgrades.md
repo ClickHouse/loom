@@ -8884,7 +8884,9 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      - An N-1 dashboard tab reading N shows the three kinds in the assistant's worklist
        card under their wire names in words ("Discussion decision", "Duplicate",
        "Learning"), whose keys and labels open nothing, above its sentence that says
-       learnings and duplicates are not listed there, until the tab reloads.
+       learnings and duplicates are not listed there, until the tab reloads. An N tab
+       reading N-1 lists none of the three kinds and no longer says they are not listed
+       there.
 
      The curator's pass stores what it counted in `loom.namespace_finding_counts`. An N
      pass stores the keys `worklist.discussion_decision`, `worklist.duplicate` and
