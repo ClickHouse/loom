@@ -439,7 +439,8 @@
     "passed": [
      "",
      "ok",
-     "provider_removed"
+     "provider_removed",
+     "upstream_budget_unavailable"
     ],
     "prefix": "knowledge_source:",
     "start": 18

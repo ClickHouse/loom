@@ -651,26 +651,39 @@ async def _flag_collateral(uid: str, subject: str, orgs: set[str]) -> None:
 
 async def _orgs_beyond(subject: str, orgs: set[str]) -> list[str]:
     """The orgs other than `orgs` where `subject` owns an account or holds a grant."""
-    # `orgs` are the ones left out, so the scope is declared, not read from them.
-    with pg_registry.patching(
-        ("org", "owner_email", "active"), "owner_email = $2 AND active", subject
-    ) as patch:
-        params: dict[str, Any] = {"s": subject, "orgs": sorted(orgs)}
-        source = await patch.source(params)
-        rows = await get_client().query_all(
-            f"""
-            SELECT DISTINCT org FROM (
-                SELECT org FROM {source} WHERE owner_email = {{s:String}} AND active = 1
-                UNION ALL
-                SELECT org FROM loom.namespace_grants FINAL
-                WHERE lower(subject) = lower({{s:String}}) AND {LIVE_GRANT}
-            )
-            WHERE org NOT IN {{orgs:Array(String)}}
-            ORDER BY org
-            """,
-            params=params,
+    if pg.enabled():
+        if pg.unstorable(subject):
+            return []
+        rows = await pg.fetch(_PG_ORGS_BEYOND, subject, sorted(orgs))
+        return [str(r["org"]) for r in rows]
+    rows = await get_client().query_all(
+        f"""
+        SELECT DISTINCT org FROM (
+            SELECT org FROM loom.namespaces FINAL WHERE owner_email = {{s:String}} AND active = 1
+            UNION ALL
+            SELECT org FROM loom.namespace_grants FINAL
+            WHERE lower(subject) = lower({{s:String}}) AND {LIVE_GRANT}
         )
+        WHERE org NOT IN {{orgs:Array(String)}}
+        ORDER BY org
+        """,
+        params={"s": subject, "orgs": sorted(orgs)},
+    )
     return [r["org"] for r in rows]
+
+
+# `_orgs_beyond` on the Postgres heads, on `namespaces_owner_active` and
+# `namespace_grants_by_subject`.
+_PG_ORGS_BEYOND = f"""
+SELECT DISTINCT org FROM (
+    SELECT org FROM loom.namespaces WHERE owner_email = $1 AND active
+    UNION ALL
+    SELECT org FROM loom.namespace_grants
+    WHERE lower(subject) = lower($1::text COLLATE "C") AND {LIVE_GRANT}
+) AS held
+WHERE NOT (org = ANY($2::text[]))
+ORDER BY org
+"""
 
 
 async def _lift(row: dict[str, Any], subjects: list[str], cutoff: datetime) -> bool:

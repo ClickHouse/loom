@@ -584,7 +584,8 @@ def test_a_rate_limit_in_a_listing_ends_the_turn_and_records_when_to_ask_again(
     world.slack.queue("conversations.history", httpx.Response(429, headers={"Retry-After": "60"}))
     result = _turn(world, src, monkeypatch)
     assert result.status == "rate_limited"
-    assert result.kind_state["next_due_at"] == (world.now[0] + timedelta(seconds=60)).isoformat()
+    paused = datetime.fromisoformat(result.paused_until).timestamp()
+    assert paused == pytest.approx(time.time() + 60, abs=2)
 
 
 def test_a_thread_past_the_message_bound_is_given_up(
@@ -847,16 +848,119 @@ def test_the_follow_gauge_reads_the_oldest_time_of_each_check(
             _Client.sql = sql
             return type("R", (), {"result_rows": rows[:1]})()
 
+    monkeypatch.setattr(otel_probes, "_probe_client", _Client)
     monkeypatch.setattr(otel_probes.settings, "knowledge_source_sync_enabled", True)
-    assert otel_probes._probe_slack_follow(_Client(), now) == [
-        (86400.0, {"check": "walk"}),
-        (3600.0, {"check": "recent_replies"}),
-    ]
+    assert otel_probes._probe_slack_follow(now) == {
+        "slack_follow_lag_s": [
+            (86400.0, {"check": "walk"}),
+            (3600.0, {"check": "recent_replies"}),
+        ]
+    }
     assert "source_kind = 'slack'" in _Client.sql and "active" in _Client.sql
     monkeypatch.setattr(otel_probes.settings, "knowledge_source_sync_enabled", False)
     _Client.sql = ""
-    assert otel_probes._probe_slack_follow(_Client(), now) == []
+    assert otel_probes._probe_slack_follow(now) == {"slack_follow_lag_s": []}
     assert _Client.sql == ""
+
+
+def test_under_postgres_a_sync_pass_feeds_the_follow_gauge(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the gauge reads ClickHouse under the Postgres authority, whose sources and
+    sync state rows there are the first boot's frozen copy; when a pass leaves the reading
+    unread; when the process that ran the pass, holding no workers lease (the workers
+    child), does not export it; or when it exports a reading no pass refreshes."""
+    from datetime import UTC
+
+    from server.core import pg, pg_cursors
+    from server.knowledge.store import pg_sources
+    from server.knowledge.workers import source_sync as sync_worker
+    from server.observability import otel_probes
+
+    now = datetime(2026, 12, 15, 12, tzinfo=UTC)
+
+    def _frozen() -> Any:
+        raise AssertionError("a read of ClickHouse's frozen copy")
+
+    async def _details(consumer: str, *, limit: int) -> list[str]:
+        times = {
+            "slack_changes_reflected_at": "2026-12-14T12:00:00+00:00",
+            "slack_reply_edits_reflected_at": "2026-12-15T11:00:00+00:00",
+        }
+        return [json.dumps(times), "not an object"]
+
+    async def _copied(record: str) -> None:
+        return None
+
+    async def _sync() -> source_sync.PassResult:
+        return source_sync.PassResult()
+
+    monkeypatch.setattr(otel_probes.settings, "knowledge_source_sync_enabled", True)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_cursors, "require_done", _copied)
+    monkeypatch.setattr(pg_sources, "slack_follow_details", _details)
+    monkeypatch.setattr(sync_worker, "run_sync", _sync)
+    monkeypatch.setattr(otel_probes, "_probe_client", _frozen)
+    monkeypatch.setattr(otel_probes, "_slack_follow", None)
+    # This process holds no workers lease, as the workers child never does.
+    monkeypatch.setattr(otel_probes, "_census_reads_here", lambda: False)
+    probe = otel_probes._state_gauge_probes()["slack_follow_probe"]
+    assert not probe.reads_here() and probe(now) is None
+    assert asyncio.run(sync_worker.run_pass()) == source_sync.PassResult()
+    assert probe.reads_here()
+    assert probe(now) == {
+        "slack_follow_lag_s": [
+            (86400.0, {"check": "walk"}),
+            (3600.0, {"check": "recent_replies"}),
+        ]
+    }
+    # Fresh for twice the longest gap between two passes' ends: the longer of the interval
+    # and the idle interval, plus a whole pass.
+    monkeypatch.setattr(otel_probes.settings, "knowledge_source_sync_interval_seconds", 900)
+    monkeypatch.setattr(otel_probes.settings, "knowledge_source_sync_idle_interval_seconds", 300)
+    monkeypatch.setattr(otel_probes.settings, "knowledge_source_sync_max_pass_seconds", 600)
+    held = otel_probes._slack_follow
+    assert held is not None
+    monkeypatch.setattr(otel_probes.time, "monotonic", lambda: held[1] + 2 * 1500 - 1)
+    assert probe.reads_here() and probe(now) is not None
+    monkeypatch.setattr(otel_probes.time, "monotonic", lambda: held[1] + 2 * 1500 + 1)
+    assert not probe.reads_here() and probe(now) is None
+
+
+def test_under_clickhouse_alone_the_follow_gauge_is_the_lease_holder_s_census(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when, under ClickHouse alone, a process off the workers lease reads the
+    follow times."""
+    from server.core import pg
+    from server.observability import otel_probes
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(otel_probes, "_census_reads_here", lambda: False)
+    probe = otel_probes._state_gauge_probes()["slack_follow_probe"]
+    assert not probe.reads_here() and probe() is None
+
+
+def test_under_postgres_a_failed_follow_read_does_not_fail_the_pass(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a failed read of the gauge's follow times fails the sync pass."""
+    from server.core import pg, pg_cursors
+    from server.knowledge.workers import source_sync as sync_worker
+    from server.observability import otel_probes
+
+    async def _sync() -> source_sync.PassResult:
+        return source_sync.PassResult()
+
+    async def _away(record: str) -> None:
+        raise RuntimeError("postgres is away")
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_cursors, "require_done", _away)
+    monkeypatch.setattr(sync_worker, "run_sync", _sync)
+    monkeypatch.setattr(otel_probes, "_slack_follow", None)
+    assert asyncio.run(sync_worker.run_pass()) == source_sync.PassResult()
+    assert otel_probes._slack_follow is None
 
 
 # ---- the rotation and the walk across turns ---------------------------------------------
@@ -1079,7 +1183,7 @@ def test_a_channel_without_the_app_fails_every_turn_and_runs_no_leg(
     assert docs.written() == [_day_uri(DESIGN, DAY)]
 
 
-def test_a_rate_limit_in_the_reply_round_keeps_its_place_and_sends_nothing_before_its_time(
+def test_a_rate_limit_in_the_reply_round_keeps_its_place_and_holds_replies_back_until_its_time(
     world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     src = _added(world)
@@ -1090,11 +1194,13 @@ def test_a_rate_limit_in_the_reply_round_keeps_its_place_and_sends_nothing_befor
     world.slack.queue("conversations.replies", httpx.Response(429, headers={"Retry-After": "60"}))
     limited = _turn(world, src, monkeypatch)
     assert limited.status == "rate_limited"
-    assert limited.kind_state["next_due_at"] == (world.now[0] + timedelta(seconds=60)).isoformat()
+    paused = datetime.fromisoformat(limited.paused_until).timestamp()
+    assert paused == pytest.approx(time.time() + 60, abs=2)
     assert limited.kind_state[source_sync_slack.OLDER]["after"] == ""
     world.advance(30)
     waiting = _turn(world, src, monkeypatch)
-    assert waiting.status == "rate_limited" and world.slack.requests == []
+    assert waiting.status == "rate_limited"
+    assert not _requests_of(world, "conversations.replies")
     world.advance(31)
     _turn(world, src, monkeypatch)
     assert [r.url.params["ts"] for r in _requests_of(world, "conversations.replies")] == [ts]

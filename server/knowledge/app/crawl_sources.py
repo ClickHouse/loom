@@ -36,7 +36,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceUpdateInput,
     KnowledgeSourceUpdateOutput,
 )
-from server.knowledge.app import crawl_authority, crawl_delegation, crawl_expansion
+from server.knowledge.app import crawl_authority, crawl_delegation, crawl_expansion, source_draw
 from server.knowledge.app import sources as ops
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.source_crawl import Options
@@ -247,7 +247,8 @@ async def add(
             created_by=acting_subject(),
         )
         source = _renew(source, input.credential)
-        source, draft = await _approve(source, input.credential, expected=None)
+        with source_draw.live_scope(source):  # the budget its turns draw on
+            source, draft = await _approve(source, input.credential, expected=None)
         if not input.dry_run:
             await _commit(source, draft)
         return KnowledgeSourceAddOutput(

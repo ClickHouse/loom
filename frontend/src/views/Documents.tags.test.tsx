@@ -76,7 +76,7 @@ describe("Library: filtering by tags", () => {
     await userEvent.click(within(row("Both")).getByRole("button", { name: "Filter by tag Specs" }));
     await settle();
     expect(shown()).toEqual(["Both", "Onboarding only"]);
-    await userEvent.click(within(bar).getAllByRole("button", { name: "Clear filters" })[0]);
+    await userEvent.click(within(bar).getByRole("button", { name: "Clear tags" }));
     await settle();
     expect(shown()).toEqual(["Both", "Specs only", "Onboarding only"]);
   });

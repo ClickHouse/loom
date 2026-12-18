@@ -294,6 +294,63 @@ def in_postgres[T](work: Callable[[Any], Awaitable[T]]) -> T:
         return pool.submit(asyncio.run, run()).result()
 
 
+# The columns a grant seed names, in this order.
+GRANT_COLUMNS = ("org", "namespace", "subject", "role", "granted_by", "version")
+
+
+async def grant_rows(ch: Any, rows: list[dict[str, Any]]) -> None:
+    """Grant rows as a server stores them: under the Postgres authority in the head, in a
+    transaction that moves each org's grants generation; else in `loom.namespace_grants`
+    through `ch`, a `server.core.ch` client."""
+    from server.core import pg, pg_grants
+
+    if pg.enabled():
+        await pg_grants.write(rows)
+    else:
+        await ch.insert("loom.namespace_grants", rows)
+
+
+async def stored_grants(ch: Any, org: str) -> list[dict[str, Any]]:
+    """Every grant row of `org` at its latest version, where a server stores it: the head
+    under the Postgres authority, else `loom.namespace_grants` read through `ch`."""
+    from server.core import pg, pg_grants
+
+    if pg.enabled():
+        columns = ", ".join(pg_grants.NAMES)
+        return await pg.fetch_rows(f"SELECT {columns} FROM {pg_grants.TABLE} WHERE org = $1", org)
+    sql = (
+        "SELECT * FROM loom.namespace_grants FINAL WHERE org = {org:String}"
+        " SETTINGS select_sequential_consistency = 1"
+    )
+    return list(await ch.query_all(sql, params={"org": org}))
+
+
+async def connected(work: Callable[[], Awaitable[Any]]) -> Any:
+    """`work()` with this process's ClickHouse client connected, as a worker's is, on the
+    loop `asyncio.run` gives it. Under the Postgres authority the work opens this process's
+    Postgres pool on that loop, and the pool is closed before the loop ends. It is kept in a
+    registry of its own: `pg.close_pool()` refuses while another loop holds a pool, and a
+    test that ran before may have left one on the loop the tests share."""
+    import weakref
+
+    from server.core import pg
+    from server.core.ch import get_client
+
+    ch = get_client()
+    with pytest.MonkeyPatch.context() as own:
+        if pg.enabled():
+            for registry in ("_pools", "_opening", "_closing"):
+                own.setattr(pg, registry, weakref.WeakKeyDictionary())
+        await ch.connect()
+        try:
+            return await work()
+        finally:
+            await ch.disconnect()
+            if pg.enabled():
+                await pg.close_pool()
+                assert not pg._pools and not pg._closing, "the pool outlives its loop"
+
+
 def memory_rows(client: Any, org: str) -> list[tuple[Any, ...]]:
     """Each of the org's loom.memory rows at its latest version (FINAL), as its identity
     and the fields a write changes, for a "wrote nothing" check that compares two of
@@ -421,6 +478,7 @@ _PG_TABLES = (
     "loom.idempotency_fences",
     "loom.cursor_entries",
     "loom.cursors",
+    "loom.namespace_grants",
 )
 
 

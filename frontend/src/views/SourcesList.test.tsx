@@ -3068,7 +3068,7 @@ describe("a slack source's row", () => {
         ...SLACK.sync,
         status: "rate_limited",
         error: "rate_limited",
-        next_due_at: due,
+        paused_until: due,
         slack_changes_reflected_at: behind,
         slack_reply_edits_reflected_at: new Date().toISOString(),
       },
@@ -3076,9 +3076,7 @@ describe("a slack source's row", () => {
     sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [limited] });
     render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
     const li = await row();
-    expect(
-      within(li).getByText(new RegExp(`^Slack limited the requests; continues at ${listTimeTitle(due)}`)),
-    ).toBeInTheDocument();
+    expect(within(li).getByText(new RegExp(`^Rate limited; continues at ${listTimeTitle(due)}`))).toBeInTheDocument();
     expect(
       within(li).getByText(
         `Behind: messages deleted or edited in Slack since ${listTimeTitle(behind)} may still show in Loom.`,

@@ -315,10 +315,12 @@ A session is skipped whole, with its reason on its line, when:
 - its record cannot be read (`its off-the-record record under ~/.loom/state cannot be read (<reason>)`);
 - the plugin could not write a span durably (`Loom could not record its off-the-record span durably`);
 - a run ledger marks it off and this machine holds no span record for it;
-- a run ledger cannot be read (`the run ledger could not be read to check for off-the-record marks`).
+- a run ledger cannot be read (`the run ledger of namespace '<namespace>' could not be read to check for off-the-record marks`), naming the first one that could not be read;
+- the plugin names its ledger after the session's project folder and the session records no folder (`the plugin names its run ledger after the session's project folder, which the session does not record, so its off-the-record marks could not be checked`).
 
 The ledgers read are those of the target namespace and of the namespace the plugin records
-to. Without a token, a dry run checks the local record only and its summary ends
+to; where the plugin names that namespace after the project folder, also the one of the
+folder's name as given, where an older plugin recorded. Without a token, a dry run checks the local record only and its summary ends
 `; run ledger not checked without a token`.
 
 ### How a store is read

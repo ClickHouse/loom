@@ -75,7 +75,7 @@ describe("CopyToNamespaceDialog", () => {
         searchable
       />,
     );
-    expect(screen.getByRole("dialog", { name: "Copy to namespace" })).toHaveTextContent(
+    expect(screen.getByRole("dialog", { name: "Copy live to namespace" })).toHaveTextContent(
       "Copies k from team into another namespace, where it is live at once, with no review. " +
         "It is searchable there as soon as the copy is made, and it keeps a link back to its source; the original stays where it is. " +
         "For a review by an administrator of that namespace first, use Propose to namespace… instead.",
@@ -94,7 +94,7 @@ describe("CopyToNamespaceDialog", () => {
         searchable={false}
       />,
     );
-    const dialog = screen.getByRole("dialog", { name: "Copy to namespace" });
+    const dialog = screen.getByRole("dialog", { name: "Copy live to namespace" });
     expect(dialog).toHaveTextContent("No search returns it there, as none returns it here, and it keeps a link back");
     expect(dialog).not.toHaveTextContent("searchable");
   });

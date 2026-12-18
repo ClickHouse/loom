@@ -23,6 +23,8 @@ from tests.unit.test_connected_source_publication import _MIRROR
 from tests.unit.test_connected_source_workers import _turn
 from tests.unit.test_connected_source_workers import _World as _NotionWorld
 
+pytestmark = pytest.mark.usefixtures("draw_scope")
+
 _PROJECT = "11111111-1111-4111-8111-111111111111"
 _TEAM = "22222222-2222-4222-8222-222222222222"
 _DOCUMENT = "33333333-3333-4333-8333-333333333333"

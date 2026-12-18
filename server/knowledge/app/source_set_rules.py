@@ -39,7 +39,7 @@ from server.knowledge.api.models_sources import (
     RuleUnchecked,
     WouldDelete,
 )
-from server.knowledge.app import document_removals, source_controls, source_rules
+from server.knowledge.app import document_removals, source_controls, source_draw, source_rules
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.source_controls import (
     DECISION_COUNT_MAX,
@@ -137,7 +137,8 @@ async def handle_knowledge_source_set_rules(
         # At call time: no Slack client at this module's load.
         from server.knowledge.app import slack_sources
 
-        await slack_sources.require_rule_scopes(source_ops._stored_credential(src), added)
+        with source_draw.live_scope(src):
+            await slack_sources.require_rule_scopes(source_ops._stored_credential(src), added)
     docs = [a for a in added if a.kind == "document"]
     copies = await _require_live_copies(src, docs)
     held = await source_controls._held(src)

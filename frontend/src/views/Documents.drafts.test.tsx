@@ -2,7 +2,9 @@
 // Has draft filter; a server a release behind ignores the filter, which is then dropped and
 // said; a review link (`?doc=&draft=`) and the Review queue open the draft's review over
 // its document's preview, and a link to a new document's draft opens its review alone.
+import userEvent from "@testing-library/user-event";
 import { act, cleanup, fireEvent, render, screen, within } from "../test/rtl";
+import { filterChoice, inForce } from "../test/libraryFilters";
 import { afterEach, expect, it, vi } from "vitest";
 import { ageSince, reviewQuery } from "../api/documentDrafts";
 import { docsText } from "../lib/docsText";
@@ -137,9 +139,9 @@ it("badges the document a draft waits on and lists only those under the filter",
   open();
   await settle();
   expect(screen.getAllByText(docsText("ui.review.draft_waiting"))).toHaveLength(1);
-  const filter = screen.getAllByRole("button", { name: docsText("ui.review.has_draft") })[0];
-  expect(filter).toHaveAttribute("aria-pressed", "false");
-  fireEvent.click(filter);
+  const filter = await filterChoice(docsText("ui.review.has_draft"));
+  expect(filter).toHaveAttribute("aria-checked", "false");
+  await userEvent.click(filter);
   await settle();
   expect(lists.at(-1)).toMatchObject({ has_open_draft: true });
   expect(lists[0]).not.toHaveProperty("has_open_draft");
@@ -157,7 +159,9 @@ it("offers a viewer of the namespace no Has draft filter, even from a link", asy
     }),
   );
   await settle();
-  expect(screen.queryByRole("button", { name: docsText("ui.review.has_draft") })).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "Filters" }));
+  const menu = await screen.findByRole("menu", { name: "Filters" });
+  expect(within(menu).queryByRole("menuitemcheckbox", { name: docsText("ui.review.has_draft") })).toBeNull();
   expect(lists.length).toBeGreaterThan(0);
   expect(lists.some((sent) => "has_open_draft" in sent)).toBe(false);
   expect(screen.getByText("Notes B")).toBeInTheDocument();
@@ -167,13 +171,10 @@ it("drops the filter and says why when the server ignores it", async () => {
   open();
   await settle();
   ignored = ["has_open_draft"];
-  fireEvent.click(screen.getAllByRole("button", { name: docsText("ui.review.has_draft") })[0]);
+  await userEvent.click(await filterChoice(docsText("ui.review.has_draft")));
   await settle();
   expect(toast).toHaveBeenCalledWith(docsText("ui.review.has_draft_ignored"), "info");
-  expect(screen.getAllByRole("button", { name: docsText("ui.review.has_draft") })[0]).toHaveAttribute(
-    "aria-pressed",
-    "false",
-  );
+  expect(inForce()).toBe(false);
 });
 
 // Fails if the review opens without its document's preview or under it (the preview's
