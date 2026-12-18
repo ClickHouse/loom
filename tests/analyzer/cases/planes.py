@@ -2318,6 +2318,8 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.cited_evidence(ORG, NS, [{"id": pin, "version": 1}], ch=ch)
     # The worklist's ranking with the facts whose cited document changed among its kinds.
     await worklist.ranked(ORG, NS, _DT.date(), 20, scope=WHOLE_NAMESPACE, evidence_ids=[pin], ch=ch)
+    # The ranking outside the caller's own namespace: the captures of others left out.
+    await worklist.ranked(ORG, NS, _DT.date(), 20, scope=WHOLE_NAMESPACE, visible_to="a", ch=ch)
     await store.served_days(ORG, NS, window_days=7, min_days=3, limit=20, ch=ch)
     await store.served_days_of(ORG, NS, [pin], window_days=7, ch=ch)
     await store.unpinned_ids(ORG, NS, [pin], statuses=("active",), ch=ch)
@@ -2923,6 +2925,7 @@ _EVIDENCE_TURN_ROWS = rows_by_substring(
 
 async def _definition_draft_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.knowledge.store import gaps, query_history
+    from server.memory.domain.definitions import PRIVATE_CANDIDATE_KINDS
     from server.memory.store import learnings
 
     await gaps.gap_for_draft(ORG, NS, "gap")
@@ -2937,6 +2940,10 @@ async def _definition_draft_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     # The worklist's drafts that wait: their count, then the oldest of them without text.
     await learnings.open_curator_drafts(ORG, NS, limit=20, ch=ch)
     await learnings.open_curator_draft_rows(ORG, NS, limit=20, ch=ch)
+    # The worklist's other learnings that wait, as a reader below admin is shown them:
+    # their count, then the newest of them.
+    await learnings.open_learnings(ORG, NS, excluded=PRIVATE_CANDIDATE_KINDS, limit=20, ch=ch)
+    await learnings.open_learning_rows(ORG, NS, excluded=PRIVATE_CANDIDATE_KINDS, limit=20, ch=ch)
     await query_history.find(ORG, NS, "metrics", ch=ch)
     await query_history.list_sources(ORG, NS, 10, ch=ch)
     await query_history.active_after(_UUID, 10, refused=["held"], ch=ch)

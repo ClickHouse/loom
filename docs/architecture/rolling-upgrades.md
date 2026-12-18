@@ -8600,7 +8600,10 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      `protected history unavailable`, and a shadow rule records the reason. A call is
      judged by the build of the replica it reaches, so this holds for every call once
      every replica runs N, and while two builds serve one call can be refused by one
-     replica and served by another. Nothing is stored in a new shape, and a rollback
+     replica and served by another. A `lead` answer of `code.symbol` and `code.grep` is
+     judged by the build its call reaches too: on N under the agent, user and session
+     the call's ledger row is filed under, which its decision row carries
+     (`tests/unit/test_code_lead.py`). Nothing is stored in a new shape, and a rollback
      needs no step. `tests/unit/test_policy_breadth.py` checks N's side; the
      mixed-version gate does not check this rule.
 
@@ -8637,9 +8640,10 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
 
      An N-1 tab's `/library` entries open Documents on N after the ReloadBar's reload.
      After a rollback every open N tab shows the ReloadBar. Each case above but the
-     sign-in, which lands on N-1's landing page, then always reaches N-1 and answers
-     the 404, as do the `/documents` addresses people kept; every link a server built
-     and every address the dashboard gives the browser to load still opens.
+     sign-in started on Documents, which lands on N-1's landing page, then always
+     reaches N-1 and answers the 404, as do the `/documents` addresses people kept;
+     every link a server built and every address the dashboard gives the browser to
+     load still opens.
      `tests/unit/test_dashboard_routes.py`, `frontend/src/lib/state.test.ts`,
      `frontend/src/components/PageLink.test.tsx`,
      `frontend/src/components/MemoryInspector.decision.test.tsx`,
@@ -8818,7 +8822,92 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/integration/test_pg_authority.py` the row's org under the Postgres
      authority; the mixed-version gate does not check this rule.
 
-442. **A narrowed call is told a per-call hint only when its scope completes on every
+442. **A delegated token's default asks the gate about a candidate when its pick reaches
+     it** (no migration): for a token with a creator, N-1 asks the gate about every
+     candidate of the default (the token's named claims and, under `*`, each namespace
+     its creator holds a live grant on) at viewer, and about each one it reads at writer,
+     before the pick starts. N asks about a candidate when a step reaches it
+     (`caller_home._among`): the pick, which stops at the first candidate the gate admits
+     for the write, else for the read, and, with no default, the list of the claims the
+     token may read. On the assistant toolset a call that names no namespace reads from
+     the first claim the token names and may read, so there N first asks for the read of
+     every claim the token names that is not soft-deleted, and picks only when the token
+     reads none of them (`caller_home.default_and_readable`). Both builds pick the same
+     default and list the same names when both answer. They differ while a read the gate
+     makes for a candidate that no step of N reaches cannot be made. For a shared
+     collection among the candidates the gate reads the collection tree, the subject's
+     groups and the grant maps of those groups, of everyone and of the token's agent
+     principal if any (`sharing.roles`). The write steps of such a token's pick ask about
+     no collection, so off the assistant toolset a token the gate lets write a memory
+     namespace among its candidates is never asked about a collection its claim lists or,
+     under `*`, one its creator holds a grant on: N-1 needs those reads for each default
+     of that token and N needs none of them. On the assistant toolset such a token is
+     asked about a collection among the claims N asks first, so N makes those reads as
+     N-1 does, and is never asked about one that no claim names and its creator holds a
+     grant on.
+
+     When a read N-1 makes and N does not answers a retry (a 503 or a 504, as the gate
+     raises it), N-1 answers the retry to every tool call of the token, whether or not
+     the call names a namespace and `code.*` included, as the transport reads the
+     defaults before it looks at the call's namespace (`mcp_call._bind_caller_identity`),
+     and to `loom_activate`, the `loom` prompt and the `loom://primer` resource. Its
+     `initialize` and `server/discover` answer without their instructions, and an
+     assistant answer that names no namespace answers the retry too: its route asks for
+     the default, as a call off the assistant toolset does. N answers each of them as its
+     pick does: with the default, or with no default and the names the token may read. A
+     connection on the assistant toolset gets from N the first claim the token names and
+     may read, else what its pick answers. The reads for a collection among the claims N
+     asks first there are reads both builds make, so both answer their retry. A service
+     account or personal token minted meanwhile is handed over on both builds: with
+     `saves_to: null` on N-1, and with the default as `saves_to` on N. A failure of the
+     collection tree or the groups read that is no retry refuses the collection on both
+     builds (`sharing.check`), so both pick the same default.
+
+     Nothing is stored, so a rollback needs no step, and on N-1 the retries come back.
+     `tests/unit/test_mcp_default_namespace.py` and
+     `tests/unit/test_default_namespace_gate_property.py` check N's side; the
+     mixed-version gate does not check this rule.
+
+443. **`namespace.worklist` counts duplicates, learnings, meeting and chat decisions, the
+     proposals `memory.proposals` lists and the open conflicts** (no migration): N
+     answers the kinds `discussion_decision`, `duplicate` and `learning`, the last listed
+     to every viewer with what `learnings.list` shows the caller; counts proposals as
+     `memory.proposals` lists them to the caller; and answers the open conflicts in a
+     new field of the conflict kind, `open_conflicts`. While both builds serve:
+     - N-1 leaves the three kinds out of an answer that names no kinds, and names them in
+       `unknown_kinds` when asked for one: `loom worklist --kind duplicate` says the
+       server does not know the kind.
+     - N-1 counts another writer's captured session memory outside the caller's own
+       namespace as a proposal, so a count it answers can hold more than
+       `memory.proposals` lists.
+     - N-1 answers `conflict` with no `open_conflicts`, and `loom worklist` of either
+       build prints its line with no count of conflicts. An N-1 `loom worklist` against
+       N prints the conflict line as before: it reads `groups_total`, which N sets only
+       under `upstream_changed`, as N-1 does.
+     - An N-1 dashboard tab reading N shows the three kinds in the assistant's worklist
+       card under their wire names in words ("Discussion decision", "Duplicate",
+       "Learning"), whose keys and labels open nothing, above its sentence that says
+       learnings and duplicates are not listed there, until the tab reloads. An N tab
+       reading N-1 lists none of the three kinds and no longer says that learnings and
+       duplicates are not listed there.
+
+     The curator's pass stores what it counted in `loom.namespace_finding_counts`. An N
+     pass stores the keys `worklist.discussion_decision`, `worklist.duplicate` and
+     `worklist.learning` at rule version 1, and `worklist.proposal` at rule version 2:
+     the pass reads with no caller, so where the deployment requires a token it counts
+     no captured session memory. An N-1 pass stores none of the three keys, and
+     `worklist.proposal` at rule version 1 with every capture counted.
+     `namespace.findings_history` on N reads an N-1 day's missing keys as not counted,
+     never as zero, and names `worklist.proposal` in `rule_changed`, never in `rose`, on
+     each day whose pass ran on the other build than the day before. On N-1 it serves
+     the three keys N stored with an empty meaning, to an admin only, as a kind its table
+     does not hold. N shows `worklist.learning` to an admin only, as it counts a caller
+     below admin no drafted definition. A rollback leaves the stored keys, which N-1
+     serves as above. `tests/unit/test_namespace_worklist.py` and
+     `tests/unit/test_cli_worklist.py` check N's side. The mixed-version gate does not
+     check this rule.
+
+444. **A narrowed call is told a per-call hint only when its scope completes on every
      operation the hint points at, and a brief names a key only while a live row holds
      it** (no migration, no stored form): on N a call narrowed to one user or session is
      told a per-call mentor hint only when its own read scope completes on every

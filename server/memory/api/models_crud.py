@@ -737,7 +737,8 @@ class MemoryDeleteOutput(BaseModel):
     # deleted, or never written.
     found: bool = True
     # When nothing was deleted, why, and the user_id the key is live under when the call
-    # named no user; "" when a row was deleted.
+    # named no user (under the `*` agent with a session named, in that session); "" when a
+    # row was deleted.
     next: str = ""
     # Consolidated summaries built from this row (tag `src:<key>`): retired
     # when none of their sources survive, else downgraded to `conflicted`.

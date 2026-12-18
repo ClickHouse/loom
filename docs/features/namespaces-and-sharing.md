@@ -820,7 +820,7 @@ member's own namespace starts with the team's standing rules without asking for 
 | Operation                                                                                      | Answers                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | [`namespace.inventory`](../reference/operations/namespace.md#namespaceinventory)               | What the namespace holds and who appears in it: live counts and newest write for memories, records, documents, runs and integrations; the member count; the agents, authors and subjects observed on memory rows; whether a real model and embedder serve the process that answered.                                                                                                                                                                                                                               |
-| [`namespace.worklist`](../reference/operations/namespace.md#namespaceworklist)                 | What waits for a person's decision, by kind (conflicts, disputed definitions, changed evidence, open reports, stale verifications, reviews, proposals, drafted answers, skill drafts, suite drafts, then corrections), a kind of memory rows with its most served key first, with each kind's whole count and the operation that settles it ([below](#the-worklist)).                                                                                                                                              |
+| [`namespace.worklist`](../reference/operations/namespace.md#namespaceworklist)                 | What waits for a person's decision, by kind (conflicts, disputed definitions, changed evidence, open reports, stale verifications, reviews, meeting and chat decisions, proposals, duplicates, learnings, drafted answers, skill drafts, suite drafts, then corrections), a kind of memory rows with its most served key first, with each kind's whole count and the operation that settles it ([below](#the-worklist)).                                                                                           |
 | [`namespace.findings_history`](../reference/operations/namespace.md#namespacefindings_history) | The finding counts stored once a day for the last 30 days, 90 at most: each day's counts by rule, the codes that rose against the previous stored day, and the rules that did not run ([below](#stored-findings)).                                                                                                                                                                                                                                                                                                 |
 | `namespace.summary`                                                                            | Counts by memory type, top entities, recent writes and recalls, memories served to agents in seven days (`served_7d`), distinct agents, last activity ([below](#memories-served-to-agents)).                                                                                                                                                                                                                                                                                                                       |
 | `namespace.validate`                                                                           | An integrity report: stuck conflicts, low-confidence rows, rows still waiting for an embedding. Run it after a batch of writes or when a recall looks wrong.                                                                                                                                                                                                                                                                                                                                                       |
@@ -978,14 +978,24 @@ its case and on no other, not how often a finding on a production namespace is r
 ### The worklist
 
 `namespace.worklist` (viewer) lists what waits for a person's decision in one namespace,
-in sections called kinds. Four kinds are live memories: `conflict` (rows marked
+in sections called kinds. Five kinds are memory rows: `conflict` (rows marked
 `conflicted`), `evidence_changed` (served facts that cite a document that changed or is
 gone, [below](#changed-evidence-in-the-worklist)), `stale_verification` (active or
 conflicted rows someone verified, whose content changed after the verification or whose
-stored content hash cannot confirm it) and `proposal` (rows written with `proposed`).
+stored content hash cannot confirm it), `proposal` (rows written with `proposed`, as
+`memory.proposals` lists them to the caller: outside the caller's own namespace, a
+session memory another writer captured waits for its writer and is not counted; the
+count the curator's scheduled pass [stores each day](#stored-findings) is read with no
+caller, so where the deployment requires a token it counts no captured session memory)
+and
+`duplicate` (rows marked duplicate of another, [below](#duplicates-in-the-worklist)).
 The `review` kind is the items under
 [stewardship](../architecture/stewardship.md) whose review waits for a person
-([below](#reviews-in-the-worklist)), the `definition_dispute` kind the names whose
+([below](#reviews-in-the-worklist)), the `discussion_decision` kind the decisions
+recorded from a meeting or a chat that wait for a person to confirm them
+([below](#meeting-and-chat-decisions-in-the-worklist)), the `learning` kind the
+candidates a seeder proposed that wait for an admin's review
+([below](#learnings-in-the-worklist)), the `definition_dispute` kind the names whose
 definitions disagree ([below](#disputed-definitions-in-the-worklist)), the
 `user_contradicted` kind the memories people said are wrong
 ([below](#memories-contradicted-by-users-in-the-worklist)), the `upstream_changed` kind
@@ -1007,12 +1017,14 @@ a person that wait for the answer ([below](#questions-in-the-worklist)), and the
 for review ([below](#corrections-in-the-worklist)). The order of kinds is fixed and
 every answer keeps it: conflicts, disputed definitions, memories contradicted by users,
 changed evidence, changed upstreams, stale document sections, reports, stale
-verifications, reviews,
-proposals, drafted answers, skill drafts, document drafts, suite drafts, questions,
-then corrections, so
+verifications, reviews, meeting and chat decisions,
+proposals, duplicates, learnings, drafted answers, skill drafts, document drafts, suite
+drafts, questions, then corrections, so
 what is served wrong comes first, then what waits unserved. The
-conflict total counts conflicted rows, as the Review queue's `total` does (its badge shows
-`open_conflicts`), and the proposal total is the badge's. A kind carries
+conflict total counts conflicted rows, and the kind's `open_conflicts` counts the open
+conflicts as `conflicts.list` counts them: two conflicted rows that name each other are
+one, and a conflicted row that none names back is one on its own. Under every other kind
+`open_conflicts` is null. A kind carries
 its whole count (`total`), `truncated` when it holds more than `limit` lists (10 per kind
 by default, at most 100), why its rows wait (`reason`), the operation and role that
 settle one (`settle_op`, `settle_role`), the lowest role that may list it
@@ -1048,7 +1060,7 @@ response's `degraded` list names it too, and the other kinds answer. A kind in
 `not_listed` has no total: nothing in the answer says
 whether anything of it waits. Every kind above is listed to every viewer, except
 `skill_draft`, `document_draft` and `correction`, which are listed to a writer, and
-`report`, `curator_draft` and `suite_draft`, which are listed to an admin.
+`report`, `duplicate`, `curator_draft` and `suite_draft`, which are listed to an admin.
 
 A server process runs one read of a kind of entries at a time for one namespace, limit
 and read scope (two under the Postgres memory authority, where a call that waited for
@@ -1057,8 +1069,9 @@ ClickHouse to catch up
 A call that asks while that read runs is answered by the read after it,
 together with every other call that asked meanwhile, whoever made it: forty such calls
 at once, from one member of the namespace or from forty, cost two reads of each kind.
-The `correction` kind is the exception: its answer depends on the caller, so its read is
-shared only by the calls of one caller under one principal.
+The `upstream_changed`, `learning`, `question` and `correction` kinds are the exception:
+their answers depend on the caller, so each one's read is shared only by the calls of one
+caller under one principal.
 That read starts after the call asked, so the answer holds what the caller wrote before
 the call. Its statements run under the request of the call that asked first, which is
 the caller whose ClickHouse quota they count against. A read that fails is `unavailable`
@@ -1143,6 +1156,30 @@ where that read fails: a namespace that holds more items under stewardship than 
 derives (`INTERNAL_ERROR`), or a memory that changed while its state was read
 (`OVERLOADED`). The kind is then in `not_listed` with `cause: unavailable` and that code,
 and the other kinds answer.
+
+#### Meeting and chat decisions in the worklist
+
+The `discussion_decision` kind lists the decisions mined from a meeting or a chat
+conversation in the last 30 days that no person confirmed yet, as
+[`decision.review_queue`](tasks-and-decisions.md#decisions-that-wait-for-review) lists
+them by default, newest meeting or conversation first. Readers are served such a decision
+as unconfirmed. Each one is an entry: `target_kind` is `memory`, `target_key` and `label`
+the decision's key, `ref` its memory id, which `decision.review` takes, `agent`
+`loom-decisions`, as the queue lists only the extractor's rows, `state` `meeting` or
+`chat` and `revision` null. `waiting_since` is the time of the meeting or conversation.
+An entry carries no quote and no outcome.
+
+`total` counts every decision that waits in the 30 days, whoever took part in its
+conversation: it is the op's `total` with no filter, before the op's review records drop
+from its page a decision a review confirmed moments ago, so it can hold such a decision.
+The kind is listed to every viewer and matches no caller's conversations, so every
+caller is answered the same. The dashboard's Meetings and chat tab opens on the decisions
+from conversations the caller took part in when any wait, and once none of those is left
+says how many others wait. A writer
+confirms a decision, corrects it or marks it wrong (`settle_op: decision.review`,
+`settle_role: writer`), and a person who took part in the conversation confirms it with
+read access. While a replica runs a build that reads no review record, the kind is in
+`not_listed` with `cause: unavailable` and `OVERLOADED`, as the op answers.
 
 #### Disputed definitions in the worklist
 
@@ -1351,6 +1388,50 @@ A report leaves the kind when an admin resolves or dismisses it (`settle_op:
 knowledge.reports.update`, `settle_role: admin`), and is listed again when it is
 reopened. The dashboard's review dialog files a report with a stewardship review that
 asks for a correction, so such an item is an entry of the `review` kind and of this one.
+
+#### Duplicates in the worklist
+
+The `duplicate` kind is the memory rows stored as a
+[duplicate](memory/conflicts-and-refusal.md#duplicates) of another live row of the
+namespace, the same fact in other words, which `memory.dedup_list` lists: readers are
+served the other row in its place. Each one is an item, like a conflicted row. It is
+listed to an admin (`listing_role: admin`), who keeps one of the two, which deletes the
+other (restorable for 14 days), or keeps both (`settle_op: memory.dedup_resolve`,
+`settle_role: admin`). A writer or a viewer gets the kind in `not_listed` with
+`cause: role`.
+
+A duplicate whose other row was deleted is counted too, as `memory.dedup_list` lists it
+under a canonical with no key. No pair holds it, so `memory.dedup_resolve` refuses it;
+`memory.resolve_orphan_duplicates` (the Duplicates tab's Repair orphaned duplicates)
+makes it an active row again, which takes it out of the kind.
+
+The kind counts memory rows alone. The documents of the namespace that hold the same
+content at two addresses, which `knowledge.dedup_list` lists, are found by grouping every
+live document by its content hash, a read that grows with the namespace's documents, so
+no worklist kind counts them.
+
+#### Learnings in the worklist
+
+The `learning` kind lists the
+[learning candidates](memory/procedures-and-learnings.md#learnings-review-queue) that
+wait for review, of every seeder but the curator's drafted answers, which wait as
+`curator_draft` ([below](#drafted-answers-in-the-worklist)): a fact several memories
+support (`memory_supporters`), a rule people told an assistant (`assistant_turn`), or a
+definition drafted from the query history or a knowledge gap. A candidate is no fact,
+and no reader is served it until an admin promotes or rejects it (`settle_op:
+learnings.review`, `settle_role: admin`). The kind is listed to every viewer, as
+`learnings.list` is, and holds what that op shows the caller: an admin of the namespace
+every seeder's candidates, a writer or a viewer all but the drafted definitions
+(`knowledge_gap`, `query_history`), which only an admin reads.
+
+Each one is an entry: `target_kind` is `memory`, `target_key` and `label` the key it
+would be written under, `ref` the candidate's id, `agent` the candidate's agent (`-`
+when it stores none), `state` its seeder and `revision` null. `waiting_since` is when it
+was proposed, and the entries are ordered by it, newest first, as `learnings.list` lists
+them, so `loom learnings show <ref> --source-kind <state>` finds each one. An entry
+carries no proposed value and no rationale. `total` counts the open candidates up to
+1,000; past that the kind is `capped` and its total a floor. The stored count is an
+admin's, so `namespace.findings_history` shows it to an admin only.
 
 #### Drafted answers in the worklist
 
@@ -1570,15 +1651,15 @@ days, ending today (30 by default, 90 at most), newest first:
 loom call namespace.findings_history namespace=<ns> days:=30
 ```
 
-| Field            | Holds                                                                                                                                                                                                            |
-| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `codes`          | Every code an answered day counted, once: its `key` (`<source>.<code>`, the source `audit`, `validate`, `worklist` or `knowledge`), its severity, its rule version and what the code means.                      |
-| `days[].counts`  | Each key counted above zero. A key of `codes` that is in neither `counts` nor `not_run` counted zero that day.                                                                                                   |
-| `days[].not_run` | The keys of `codes` whose rule did not run that day: not counted, which is not zero. `complete` is false on a day a rule or a whole report was skipped, named in `rules_skipped`.                                |
-| `days[].rose`    | The keys counted higher than on the previous stored day, whatever the gap between the two, under the same rule version. The oldest answered day is compared only with a row stored on the day before the window. |
-| `rule_changed`   | Per day, the keys whose rule version differs from the previous stored day's: the two counts do not compare, and the key is never in `rose`.                                                                      |
-| `not_shown`      | The worklist kinds the caller is not shown, by key: those above the caller's role, and `correction` below admin. Their counts are in no other field, and a day that skipped only such kinds is `complete`.       |
-| `scheduled`      | Whether a count is stored from now on. The days already stored are answered either way; `cadence_seconds` is the time between two passes.                                                                        |
+| Field            | Holds                                                                                                                                                                                                                                                                   |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `codes`          | Every code an answered day counted, once: its `key` (`<source>.<code>`, the source `audit`, `validate`, `worklist` or `knowledge`), its severity, its rule version and what the code means.                                                                             |
+| `days[].counts`  | Each key counted above zero. A key of `codes` that is in neither `counts` nor `not_run` counted zero that day.                                                                                                                                                          |
+| `days[].not_run` | The keys of `codes` whose rule did not run that day: not counted, which is not zero. `complete` is false on a day a rule or a whole report was skipped, named in `rules_skipped`.                                                                                       |
+| `days[].rose`    | The keys counted higher than on the previous stored day, whatever the gap between the two, under the same rule version. The oldest answered day is compared only with a row stored on the day before the window.                                                        |
+| `rule_changed`   | Per day, the keys whose rule version differs from the previous stored day's: the two counts do not compare, and the key is never in `rose`.                                                                                                                             |
+| `not_shown`      | The worklist kinds the caller is not shown, by key: those above the caller's role, and `learning`, `question` and `correction` below admin, whose stored count is an admin's. Their counts are in no other field, and a day that skipped only such kinds is `complete`. |
+| `scheduled`      | Whether a count is stored from now on. The days already stored are answered either way; `cadence_seconds` is the time between two passes.                                                                                                                               |
 
 The dashboard's audit card shows the stored days of the last 30 days as a table,
 **Over time**, or of the last 90 when its **Over time** select says so
