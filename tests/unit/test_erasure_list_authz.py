@@ -372,18 +372,70 @@ async def test_an_unread_grant_map_leaves_a_sure_status_refusal_unmarked(monkeyp
     unread.assert_awaited()
 
 
+_NAMES = [
+    ("mine",),
+    ("mine", "vault"),
+    ("mine", "code-vault"),
+    ("mine", "code-private"),
+    ("code-private", "code-vault"),
+]
+
+
+def _viewers() -> list[tuple[str, AuthInfo, object, list[tuple[str, ...]]]]:
+    """(label, token, its subject's grant map, the lists of `_NAMES` whose namespace-list
+    saga erasure.status serves it) for a caller with the org-wide view: an org admin whose
+    reach covers no repository; one with a `*` claim, which reads every repository but one
+    it also names while its grant there is gone (`authz.claim_cap`); and a platform admin,
+    which also reads a restricted repository, its named claim capped or not."""
+    from server.core import grant_cache
+
+    none = grant_cache.GrantMap({})
+    # The subject held a grant on `code-private` that is no longer live.
+    capped = grant_cache.GrantMap({"code-private": 0})
+    star = _auth("ops", ("*",), (Role.ORG_ADMIN,))
+    star_capped = _auth("ops", ("*", "code-private"), (Role.ORG_ADMIN,))
+    every = [n for n in _NAMES if "vault" not in n]
+    return [
+        ("ops", _OPS, none, [("mine",)]),
+        ("ops-star", star, none, [("mine",), ("mine", "code-private")]),
+        ("ops-star-capped", star_capped, capped, [("mine",)]),
+        ("root", _auth("root", ("personal",), (Role.PLATFORM_ADMIN,)), none, every),
+        ("root-capped", _auth("root", ("code-private",), (Role.PLATFORM_ADMIN,)), capped, every),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_namespace_list_saga_is_served_where_every_namespace_scope_shows_it(
+    monkeypatch, classified
+):
+    """erasure.status serves each caller of `_viewers` the namespace-list sagas it lists,
+    and leaves out a repository exactly where `every_namespace_scope` does."""
+    from unittest.mock import AsyncMock
+
+    import server.auth.context as ctx
+    from server.auth import sharing
+    from server.auth.directory import repositories_read_once
+    from server.core import grant_cache
+
+    monkeypatch.setattr(sharing, "readable", AsyncMock(return_value=[]))
+    for label, auth, grants, expected in _viewers():
+        monkeypatch.setattr(ctx, "current_auth", lambda auth=auth: auth)
+        monkeypatch.setattr(grant_cache, "grant_map", AsyncMock(return_value=grants))
+        served = [n for n in _NAMES if (await _decided(_status_row(*n)))[0]]
+        assert served == expected, label
+        with repositories_read_once():
+            rollup = await ctx.every_namespace_scope("dev")
+        assert ("code-private" in rollup.hidden) is (("mine", "code-private") not in served), label
+
+
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 @pytest.mark.asyncio
 async def test_a_namespace_list_saga_is_listed_exactly_when_its_status_is_served(
     monkeypatch, classified
 ):
-    """On the same reads, erasure.list keeps a namespace-list saga for a caller with the
-    org-wide view exactly when erasure.status serves it, and both hide a repository
-    exactly when `every_namespace_scope` does: an org admin whose reach covers no
-    repository; one with a `*` claim, which reads every repository but one it also names
-    while its grant there is gone (`authz.claim_cap`); and a platform admin, which also
-    reads a restricted repository, its named claim capped or not. (A member's flat token
-    lists no namespace-list saga, though it is served one by id.)"""
+    """On the same reads, erasure.list keeps a namespace-list saga for each caller of
+    `_viewers` exactly when erasure.status serves it. (A member's flat token lists no
+    namespace-list saga, though it is served one by id.)"""
     from unittest.mock import AsyncMock
 
     import server.auth.context as ctx
@@ -393,31 +445,9 @@ async def test_a_namespace_list_saga_is_listed_exactly_when_its_status_is_served
     from server.erasure.app import handlers as h
     from tests.unit.clickhouse_local import LocalCH
 
-    names = [
-        ("mine",),
-        ("mine", "vault"),
-        ("mine", "code-vault"),
-        ("mine", "code-private"),
-        ("code-private", "code-vault"),
-    ]
-    sagas = [("namespace_list", _named(*n), "human:root") for n in names]
+    sagas = [("namespace_list", _named(*n), "human:root") for n in _NAMES]
     monkeypatch.setattr(sharing, "readable", AsyncMock(return_value=[]))
-    expected = {
-        "ops": [("mine",)],
-        "ops-star": [("mine",), ("mine", "code-private")],
-        "ops-star-capped": [("mine",)],
-        "root": [n for n in names if "vault" not in n],
-        "root-capped": [n for n in names if "vault" not in n],
-    }
-    # The subject held a grant on `code-private` that is no longer live.
-    capped = grant_cache.GrantMap({"code-private": 0})
-    for label, auth, grants in (
-        ("ops", _OPS, grant_cache.GrantMap({})),
-        ("ops-star", _auth("ops", ("*",), (Role.ORG_ADMIN,)), grant_cache.GrantMap({})),
-        ("ops-star-capped", _auth("ops", ("*", "code-private"), (Role.ORG_ADMIN,)), capped),
-        ("root", _auth("root", ("personal",), (Role.PLATFORM_ADMIN,)), grant_cache.GrantMap({})),
-        ("root-capped", _auth("root", ("code-private",), (Role.PLATFORM_ADMIN,)), capped),
-    ):
+    for label, auth, grants, expected in _viewers():
         monkeypatch.setattr(ctx, "current_auth", lambda auth=auth: auth)
         monkeypatch.setattr(grant_cache, "grant_map", AsyncMock(return_value=grants))
         with repositories_read_once():
@@ -431,12 +461,120 @@ async def test_a_namespace_list_saga_is_listed_exactly_when_its_status_is_served
             f" WHERE 1 {where}",
             {**params, "sagas": sagas},
         )
-        served = [n for n in names if (await _decided(_status_row(*n)))[0]]
-        assert served == expected[label], label
-        assert sorted(r["scope_value"] for r in rows) == sorted(_named(*n) for n in served), label
-        with repositories_read_once():
-            rollup = await ctx.every_namespace_scope("dev")
-        assert ("code-private" in rollup.hidden) is (("mine", "code-private") not in served), label
+        assert sorted(r["scope_value"] for r in rows) == sorted(_named(*n) for n in expected), label
+
+
+@pytest.mark.asyncio
+async def test_a_star_claim_reads_the_registry_only_for_a_named_claim_whose_grant_is_gone(
+    monkeypatch, classified
+):
+    """An org-wide read by a `*` claim leaves out only a repository it names whose grant is
+    not live, so only such a name is looked up in the repository registry: a bare `*`, and
+    a claim whose named grant is live or was never held, read no registry and keep their
+    answer while it is down; one naming a namespace whose grant is gone answers `["*"]`."""
+    from unittest.mock import AsyncMock
+
+    import server.auth.context as ctx
+    from server.auth.directory import ClassificationUnavailable
+    from server.core import grant_cache
+
+    real = ctx.directory()
+    asked: list[str] = []
+
+    class _Down:
+        def __getattr__(self, name):
+            return getattr(real, name)
+
+        async def is_repository(self, org, namespace, **_):
+            asked.append(namespace)
+            raise ClassificationUnavailable("down")
+
+        async def repositories(self, org):
+            asked.append("*")
+            raise ClassificationUnavailable("down")
+
+    monkeypatch.setattr(ctx, "directory", lambda: _Down())
+    for claim, ranks, down in (
+        (("*",), {}, False),
+        (("*", "mine"), {"mine": 1}, False),
+        (("*", "mine"), {}, False),
+        (("*", "mine", "code-private"), {"mine": 1, "code-private": 0}, True),
+    ):
+        asked.clear()
+        monkeypatch.setattr(ctx, "current_auth", lambda c=claim: _auth("ops", c, (Role.ORG_ADMIN,)))
+        monkeypatch.setattr(
+            grant_cache, "grant_map", AsyncMock(return_value=grant_cache.GrantMap(ranks))
+        )
+        assert (await ctx.org_wide_read_hidden("dev") == ["*"]) is down, claim
+        assert asked == (["code-private"] if down else []), claim
+
+
+def _delegated(*namespaces: str) -> AuthInfo:
+    """A flat admin token that `human:carol` made: it reads only where she holds a live
+    grant (`authz._check_delegated`)."""
+    return AuthInfo(
+        subject="bot",
+        org="dev",
+        namespaces=namespaces,
+        roles=(Role.ADMIN,),
+        is_service_account=False,
+        creator="human:carol",
+    )
+
+
+def _creator_holds(monkeypatch, namespace: str) -> None:
+    """`human:carol` holds a live viewer grant on `namespace` alone."""
+    from server.core import grant_cache
+
+    async def maps(org, subject):
+        return grant_cache.GrantMap({namespace: 1} if subject == "human:carol" else {})
+
+    monkeypatch.setattr(grant_cache, "grant_map", maps)
+
+
+@pytest.mark.asyncio
+async def test_a_delegated_star_token_is_served_a_repository_only_through_its_creator(
+    monkeypatch, classified
+):
+    """A `*` claim spares a delegated token no repository: erasure.status serves it a
+    namespace-list saga naming `code-private` only while its creator holds a grant there,
+    as the gate admits it."""
+    from unittest.mock import AsyncMock
+
+    import server.auth.context as ctx
+    from server.auth import delegation
+
+    monkeypatch.setattr(ctx, "current_auth", lambda: _delegated("*"))
+    monkeypatch.setattr(delegation, "creator_account_active", AsyncMock(return_value=True))
+    assert (await _decided(_status_row("mine")))[0]
+    assert await _decided(_status_row("mine", "code-private")) == (False, False)
+    _creator_holds(monkeypatch, "code-private")
+    assert (await _decided(_status_row("mine", "code-private")))[0]
+
+
+@pytest.mark.asyncio
+async def test_a_delegated_star_token_lists_the_sagas_of_its_creators_namespaces(
+    monkeypatch, classified
+):
+    """erasure.list reads a delegated token's namespaces as the gate admits them, through
+    its creator's live grants, whatever its `*` claim: the namespace sagas of `mine`, the
+    one its creator holds a grant on, never every namespace's."""
+    from unittest.mock import AsyncMock
+
+    import server.auth.context as ctx
+    from server.auth import aliases, delegation
+    from server.erasure.app import handlers as h
+
+    monkeypatch.setattr(ctx, "current_auth", lambda: _delegated("*"))
+    monkeypatch.setattr(delegation, "creator_account_active", AsyncMock(return_value=True))
+    monkeypatch.setattr(aliases, "subject_aliases", AsyncMock(return_value=["human:carol"]))
+    monkeypatch.setattr(ctx, "_granted_namespaces", AsyncMock(return_value={"mine"}))
+    _creator_holds(monkeypatch, "mine")
+    scope = await h._list_scope("dev")
+    assert scope is not None
+    where, params = scope
+    assert params["nslist"] == ["mine"]
+    assert "scope_type = 'namespace' AND scope_value IN {nslist:Array(String)}" in where
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

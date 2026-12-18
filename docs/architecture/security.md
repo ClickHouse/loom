@@ -526,7 +526,10 @@ An org admin's org-wide reads of a person's data leave the same repositories out
 namespace-list and speaker sagas `erasure.list` shows and `erasure.status` serves, where a
 namespace-list saga's status reads only the names it holds (`context.org_wide_read_shows`);
 any flat token of the org reads a namespace-list saga only where it names none of the
-namespaces this read hides from that token. An export that cannot tell what to leave out is
+namespaces this read hides from that token. A delegated token reads a repository only
+through its creator's live grant, whatever its claim: a `*` claim does not spare it the
+gate there, and `erasure.list` shows it the sagas of the namespaces its creator holds a
+live grant on, as for a delegated token that names them. An export that cannot tell what to leave out is
 refused with a retryable 403 `AUTH_INSUFFICIENT`. An org admin's org-wide erasure does not
 leave them out: `erasure.request` of a user reaches every namespace that holds the user's
 rows, repositories included, and a speaker erasure's own check admits a repository it names
@@ -540,10 +543,10 @@ namespace it names to be one an org-wide read shows the caller
 (`handlers._refuse_hidden_namespace`). One that names a restricted namespace the caller
 holds no grant and claim for, or a repository its reach does not cover, is refused whole at
 the request, before any saga, with the 404 `NAMESPACE_NOT_FOUND` that
-`/v1/admin/namespace.adopt` gives an unknown name. A `*` claim's reach covers every
-repository but one the claim also names, where the gate caps the claim at the subject's
-live grant (`authz.claim_cap`): a `*` claim that names a repository whose grant is gone is
-refused it, and `erasure.list` and `erasure.status` leave out the sagas naming it. The 404
+`/v1/admin/namespace.adopt` gives an unknown name. A `*` claim covers every repository
+except one it names where its subject's grant row is not live (`authz.claim_cap`): such a
+repository is refused, and `erasure.list` and `erasure.status` leave out the sagas naming
+it. The 404
 names no reason, but an unknown name's erasure is admitted, so it does tell a hidden name
 from a missing one. Only the names sent are read, and a name refused for sure is refused
 whatever else could not be read. Otherwise a restricted namespace's direct grant that could

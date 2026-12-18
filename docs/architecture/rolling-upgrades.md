@@ -8504,9 +8504,10 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      and the token's own namespaces on N-1. On N an org admin's org-wide reads leave out
      every repository the token's claim, a grant or org-wide readability does not admit
      (`context.repositories_hidden`): those rollups, an export of a user or of a namespace
-     list, `erasure.speaker_preview` across namespaces and the sagas `erasure.status` and
-     `erasure.list` show (`context.org_wide_read_hidden`), where N-1's export, speaker
-     preview, legal hold list and hold waits show an org admin every repository. A
+     list, `erasure.speaker_preview` across namespaces and the sagas `erasure.list` shows
+     (`context.org_wide_read_hidden`), and the namespace-list sagas `erasure.status` serves,
+     decided by the names each holds (`context.org_wide_read_shows`), where N-1's export,
+     speaker preview, legal hold list and hold waits show an org admin every repository. A
      repository there is a configured entry or a registry row whether or not code
      self-service is on, where platform reach counts a registry row only with self-service
      on: an org admin is narrowed, so it fails closed, and a registry Loom could not read
@@ -8540,22 +8541,26 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      refuses for sure whatever else could not be read, and otherwise refuses with a
      retryable 403 `AUTH_INSUFFICIENT` while the restricted set or a restricted namespace's
      direct grant cannot be read, and with a 503 while the repository registry or a
-     repository's cached grant map cannot be read; N-1 admits each. On N a `*` claim's reach
-     covers every repository but one the claim also names, which the gate caps at the
-     subject's live grant (`authz.claim_cap`). A platform admin and the namespace's admins
-     erase it on both builds. N's `erasure.list` and `erasure.status` leave out a
-     namespace-list saga that names a namespace an org-wide read hides from the caller,
-     which N-1 lists to an org admin and serves by id to any flat token of the org; a
-     platform admin that the restricted gate does not admit to a restricted namespace other
-     than a repository no longer sees its own namespace-list saga naming it, as for a
-     namespace saga. N's `erasure.export` that cannot tell what to leave out refuses with a
-     retryable 403, N-1's with one that is not. N also serves `org.admin.add`,
-     `org.admin.remove`, `org.update`'s `add_org_admin` and `admin.users`' `is_org_admin`:
-     N-1 answers the two ops as unknown, names `add_org_admin` in `ignored_args` and refuses
-     that update as one that makes no change, and lists no `is_org_admin`, so the dashboard
-     offers no org admin change on an answer from N-1. Both builds read and write the same
-     `loom.org_admins` rows, so an org admin N made carries `org_admin` from a sign-in on
-     either; after a rollback it reaches what N-1 gives the role. No fleet gate.
+     repository's cached grant map cannot be read; N-1 admits each. On N a `*` claim covers
+     every repository except one it names where its subject's grant row is not live
+     (`authz.claim_cap`). A delegated token's `*` claim covers none: on N `erasure.status`
+     serves it a namespace-list saga naming a repository only where its creator holds a live
+     grant there, and `erasure.list` shows it the sagas of the namespaces its creator holds
+     a live grant on, where N-1 serves the first and lists it every namespace's sagas but
+     the hidden ones. A platform admin and the namespace's admins erase it on both builds.
+     N's `erasure.list` and `erasure.status` leave out a namespace-list saga that names a
+     namespace an org-wide read hides from the caller, which N-1 lists to an org admin and
+     serves by id to any flat token of the org; a platform admin that the restricted gate
+     does not admit to a restricted namespace other than a repository no longer sees its own
+     namespace-list saga naming it, as for a namespace saga. N's `erasure.export` that
+     cannot tell what to leave out refuses with a retryable 403, N-1's with one that is not.
+     N also serves `org.admin.add`, `org.admin.remove`, `org.update`'s `add_org_admin` and
+     `admin.users`' `is_org_admin`: N-1 answers the two ops as unknown, names
+     `add_org_admin` in `ignored_args` and refuses that update as one that makes no change,
+     and lists no `is_org_admin`, so the dashboard offers no org admin change on an answer
+     from N-1. Both builds read and write the same `loom.org_admins` rows, so an org admin N
+     made carries `org_admin` from a sign-in on either; after a rollback it reaches what N-1
+     gives the role. No fleet gate.
      `tests/unit/test_org_admin_reach.py`, `tests/unit/test_org_scope_binding.py`,
      `tests/unit/test_erasure_authz_matrix.py`, `tests/unit/test_erasure_list_authz.py`,
      `tests/unit/test_erasure_export_restricted.py`, `tests/unit/test_speaker_authz.py`,

@@ -410,36 +410,43 @@ def _wildcard_claim(auth: AuthInfo, org: str) -> bool:
     return "*" in auth.namespaces and auth.org in ("*", org)
 
 
-def reads_repository_unasked(auth: AuthInfo, org: str, ns: str) -> bool:
+def _reads_repository_unasked(auth: AuthInfo, org: str, ns: str) -> bool:
     """Whether an org-wide read by `auth` shows the repository `ns` of `org` without the
     gate being asked: a platform admin's, whose repository reads the gate admits whatever
     its claim (`authz._standard_code_read`), and a `*` claim's of `org` where the claim
     does not also name `ns`. A claim that names a namespace is capped at the subject's
-    live grant there (`authz.claim_cap`), so the gate decides it."""
+    live grant there (`authz.claim_cap`), and a delegated token reads a repository only
+    through its creator's grant (`authz._check_delegated`), so the gate decides those."""
     from server.auth.authz import names_namespace
     from server.operations.base import Role
 
     if auth.has_role(Role.PLATFORM_ADMIN):
         return True
-    return _wildcard_claim(auth, org) and not names_namespace(auth, org, ns)
+    return not auth.creator and _wildcard_claim(auth, org) and not names_namespace(auth, org, ns)
 
 
 async def repositories_hidden(auth: AuthInfo, org: str) -> list[str]:
     """The repositories of `org` an org-wide view that `auth` holds by an org admin's own
     reach leaves out, as the gate does (`authz.org_reach` covers no repository): every one
-    its claim, a grant or org-wide readability does not admit, but those it
-    `reads_repository_unasked`. Of a `*` claim's only those it names can be left out, so
-    only those are looked up. `["*"]` when the repository registry cannot be read."""
-    from server.auth.authz import CachedGate
-    from server.operations.base import Role
+    its claim, a grant or org-wide readability does not admit. Of a `*` claim's only one
+    it names whose grant is not live can be left out (`authz.claim_cap`, from the cached
+    grant map), so only those are looked up in the registry. `["*"]` when the repository
+    registry cannot be read."""
+    from server.auth.authz import CachedGate, claim_cap
+    from server.operations.base import Role, rank_role
 
     if auth.has_role(Role.PLATFORM_ADMIN):
         return []
     try:
         if _wildcard_claim(auth, org):
-            names = [
+            capped = [
                 ns
                 for ns in named_claims(auth, org)
+                if (cap := await claim_cap(auth, org, ns)) is not None and rank_role(cap) is None
+            ]
+            names = [
+                ns
+                for ns in capped
                 if await directory().is_repository(org, ns, self_service_off_too=True)
             ]
         else:
@@ -448,12 +455,7 @@ async def repositories_hidden(auth: AuthInfo, org: str) -> list[str]:
         note_answered_unverified()
         return ["*"]
     gate = CachedGate(auth, org)  # a repository's answer is the token's without its reach
-    return [
-        ns
-        for ns in sorted(names)
-        if not reads_repository_unasked(auth, org, ns)
-        and not await gate.admits_without_reach(ns, Role.VIEWER)
-    ]
+    return [ns for ns in sorted(names) if not await gate.admits_without_reach(ns, Role.VIEWER)]
 
 
 async def org_wide_read_hidden(org: str) -> list[str]:
@@ -474,7 +476,7 @@ async def org_wide_read_shows(gate: CachedGate, ns: str) -> bool | None:
     """Whether an org-wide read by `gate.auth` shows `ns`, decided for that one name as
     `org_wide_read_hidden` decides the whole org: a restricted namespace only where the
     restricted gate admits a viewer, a repository only where the token without its own
-    reach is admitted or it `reads_repository_unasked`. None when a grant or the restricted
+    reach is admitted or it `_reads_repository_unasked`. None when a grant or the restricted
     set could not be read. Raises `ClassificationUnavailable` when the repository registry
     cannot be read and `BackendUnavailableError` when a grant map cannot."""
     from server.auth.authz import restricted_verdict
@@ -488,7 +490,7 @@ async def org_wide_read_shows(gate: CachedGate, ns: str) -> bool | None:
                 return verdict
     except ClassificationUnavailable:
         return None
-    if reads_repository_unasked(gate.auth, org, ns):
+    if _reads_repository_unasked(gate.auth, org, ns):
         return True
     if not await directory().is_repository(org, ns, self_service_off_too=True):
         return True
@@ -608,7 +610,6 @@ __all__ = [
     "org_wide_read_shows",
     "readable_named_claims",
     "reads_every_namespace",
-    "reads_repository_unasked",
     "resolve_my_namespaces",
     "resolve_org_scope",
     "restricted_hidden",

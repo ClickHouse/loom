@@ -133,11 +133,12 @@ async def _refuse_hidden_namespace(input: ErasureRequestInput, auth: AuthInfo) -
     erasure is admitted, so it tells a hidden name from a missing one. No namespace saga
     is left that its requester cannot read; a session saga's status still asks admin of
     the namespace of anyone but the session's owner. Only the names sent are read, and a
-    name refused for sure is refused whatever else could not be read. Otherwise a grant
-    or a restricted set that could not be read answers a retryable 403 that names no
-    classification, as the gate's own refusal does, and an unread repository registry or
-    grant map the gate's 503. A user erasure reaches every namespace, and a collection is
-    erased though not read."""
+    name refused for sure is refused whatever else could not be read. Otherwise a
+    restricted namespace's direct grant or the restricted set that could not be read
+    answers a retryable 403 that names no classification, as the gate's own refusal does,
+    and the repository registry or a repository's cached grant map that could not be read
+    the gate's 503. A user erasure reaches every namespace, and a collection is erased
+    though not read."""
     names = _named_namespaces(input)
     gate = authz.CachedGate(auth, input.org)
     unverified = False
@@ -1036,8 +1037,10 @@ def _person_where(org: str, email: str, org_admin: bool, params: dict[str, Any])
 
 
 def _flat_wildcard(auth: AuthInfo) -> bool:
-    """A flat token whose namespaces are `*`: it reaches every namespace with its roles."""
-    return not auth.has_ns_roles() and "*" in (auth.namespaces or ())
+    """A flat token whose namespaces are `*`: it reaches every namespace with its roles. A
+    delegated one does not: the gate admits it only where its creator holds a live grant
+    (`authz._check_delegated`), the namespaces `rollup_member_namespaces` reads for it."""
+    return not auth.creator and not auth.has_ns_roles() and "*" in (auth.namespaces or ())
 
 
 async def _administers_any(auth: AuthInfo | None, org: str, params: Mapping[str, Any]) -> bool:
