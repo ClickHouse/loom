@@ -10135,6 +10135,16 @@ in ClickHouse as before.
      `tests/unit/test_audit_retention.py` and `tests/unit/test_retention_overrides.py`
      check N's side, and the mixed-version gate does not check this rule.
 
+490. **A delete's audit row names the tombstone it wrote** (no migration, no stored form,
+     no statement): N's `memory.delete` audit row adds `tombstoned` and `version`, the
+     tombstone's version as decimal text, from the call's answer, which N's
+     `loom restore-carry export` ties a call of another identity to. N-1 writes the input
+     alone and reads no subject field N adds. A row either build wrote is read the same
+     way by the export: one that names no answer, from N-1 or an older build, is matched
+     by its time, as before. The audit rows are ordinary ones: a rollback needs no step.
+     `tests/unit/test_delete_by_key.py` and `tests/unit/test_restore_carry_cli.py` check
+     N's side, and the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

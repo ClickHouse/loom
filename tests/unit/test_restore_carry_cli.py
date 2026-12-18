@@ -58,6 +58,11 @@ def _clickhouse_authority(monkeypatch: pytest.MonkeyPatch) -> None:
 # --------------------------------------------------------------------------- export
 
 
+def _unanswered(ts: str) -> list[Any]:
+    """A `_DELETE_CALLS` call at `ts` whose audit row names no answer, an older build's."""
+    return [f"{ts}.000", False, False, "0"]
+
+
 def _ms(at: datetime) -> int:
     return (at - EPOCH) // timedelta(milliseconds=1)
 
@@ -188,10 +193,10 @@ def _store(
     ch.on("duplicate_of AS moved_to FROM loom.memory_versions", [])
     # The calls that asked for the tombstones: a `memory.delete` of the store's one.
     deleted = [{"namespace": "n", "user_id": "u1", "memory_key": "k1"}]
-    deleted[0] |= {"agent": "a", "session_id": "-", "times": ["2000-01-01 00:00:01.000"]}
+    deleted[0] |= {"agent": "a", "session_id": "-", "calls": [_unanswered("2000-01-01 00:00:01")]}
     ch.on("event_type = 'memory.delete'", calls if calls is not None else deleted)
     ch.on("event_type = 'memory.clear'", [])
-    ch.on("created_at BETWEEN {since:DateTime}", [])  # no refusal near a call
+    ch.on("created_at BETWEEN w.3 AND w.4", [])  # no refusal near a call
     redacted = {
         "namespace": "n",
         "memory_id": "m-0",
@@ -1294,14 +1299,14 @@ def test_an_unhashed_tombstone_is_recorded_when_a_point_refusal_holds_its_value(
     ch.on("AS fingerprints", [])
     called: list[dict[str, Any]] = []
     calls = [{"namespace": "n", "user_id": "u1", "memory_key": "k1", "agent": "a"}]
-    calls[0] |= {"session_id": "-", "times": ["2000-01-01 00:00:00"]}
+    calls[0] |= {"session_id": "-", "calls": [_unanswered("2000-01-01 00:00:00")]}
 
     def delete_calls(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         called.append(params)
         return calls
 
     ch.on("event_type = 'memory.delete'", delete_calls)
-    ch.on("created_at BETWEEN {since:DateTime}", [])
+    ch.on("created_at BETWEEN w.3 AND w.4", [])
     ch.on("content_sha256 IN ('', '0')", page)
     ch.on("FROM loom.memory_versions", [])
     ch.on("FROM loom.audit_log", [])
@@ -1337,9 +1342,9 @@ def test_an_unhashed_tombstone_is_recorded_when_a_point_refusal_holds_its_value(
         return [e["memory_key"] for e in map(json.loads, lines) if e.get("unproven")]
 
     # A call of k3 before its tombstone asked for an earlier value; one after it proves it.
-    calls.append(calls[0] | {"memory_key": "k3", "times": ["1999-12-31 23:59:59"]})
+    calls.append(calls[0] | {"memory_key": "k3", "calls": [_unanswered("1999-12-31 23:59:59")]})
     assert unproven("before.jsonl") == ["k3", "k4"]
-    calls[-1]["times"] = ["2000-01-01 00:00:02"]
+    calls[-1]["calls"] = [_unanswered("2000-01-01 00:00:02")]
     assert unproven("after.jsonl") == ["k4"]
 
 
@@ -4305,6 +4310,28 @@ def test_a_tombstone_its_value_s_refusal_alone_matched_needs_a_call_that_asked_f
     refusals += [json.dumps(refusal | early | {"agent": "p", "user_id": "x2", "session_id": "s1"})]
     q2 = {"agent": "q2", "user_id": "x2", "session_id": "s4", "digest": alpha}
     refusals += [json.dumps(refusal | q2 | {"created_at": "2026-01-01 00:09:59"})]
+    # Under user x3: q's call removed an earlier life of p's N, whose refusal at 00:05 is
+    # all a retention window left of it, and a later life of N expired: N is unproven.
+    # Under x4, p's own refusal at N2's second is the one the call's removal of it wrote.
+    for user, key, refused_at in (("x3", "N", "2026-01-01 00:05:00"), ("x4", "N2", removed)):
+        gone = {"user_id": user, "session_id": "s1", "tombstoned_at": removed}
+        versions.append(_version_row("n", key, next(ids), 2, beta, agent="p", **gone))
+        who = {"agent": "p", "user_id": user, "session_id": "s1"}
+        refusals += [json.dumps(refusal | early | who)]
+        refusals += [json.dumps(refusal | who | {"digest": alpha, "created_at": refused_at})]
+    # Under user x5 the calls' rows name their answer: q's delete of O removed nothing,
+    # its delete of O2 removed p's, though j's went in the window, and of O3 another row.
+    x5 = {"user_id": "x5", "session_id": "s1"}
+    refusals += [json.dumps(refusal | early | x5 | {"agent": "p"})]
+    versions.append(
+        _version_row("n", "O", next(ids), 2, beta, agent="p", tombstoned_at=expired, **x5)
+    )
+    for key in ("O2", "O3"):
+        versions.append(
+            _version_row("n", key, next(ids), 2, beta, agent="p", tombstoned_at=removed, **x5)
+        )
+    j5 = x5 | {"tombstoned_at": "2026-01-01 00:09:59"}
+    versions.append(_version_row("n", "O2", next(ids), 5, alpha, agent="j", **j5))
     refusals += [json.dumps(refusal | {"agent": "k", "user_id": "y"})]
 
     def call(event: str, at: str, **subject: Any) -> str:
@@ -4328,6 +4355,25 @@ def test_a_tombstone_its_value_s_refusal_alone_matched_needs_a_call_that_asked_f
         call("memory.delete", later, agent="q", user_id="x", session_id="s2", memory_key="X"),
         call("memory.delete", later, agent="q", user_id="x", session_id="s2", memory_key="X2"),
         call("memory.delete", later, agent="q2", user_id="x2", session_id="s4", memory_key="P2"),
+        call("memory.delete", later, agent="q", user_id="x3", session_id="s2", memory_key="N"),
+        call("memory.delete", later, agent="q", user_id="x4", session_id="s2", memory_key="N2"),
+        *(
+            call(
+                "memory.delete",
+                later,
+                agent="q",
+                user_id="x5",
+                session_id="s2",
+                memory_key=key,
+                tombstoned=tombstoned,
+                version=version,
+            )
+            for key, tombstoned, version in (
+                ("O", False, "7"),
+                ("O2", True, "2"),
+                ("O3", True, "9"),
+            )
+        ),
         # An apply's own row of a delete proves nothing: its tombstones are marked.
         call(
             "memory.delete",
@@ -4378,16 +4424,17 @@ def test_a_tombstone_its_value_s_refusal_alone_matched_needs_a_call_that_asked_f
 
     every_a = [(agent, "A") for agent in removals]
     others = [("c2", "Y"), ("p", "P"), ("p", "P2"), ("p", "U"), ("p", "V"), ("p", "W")]
-    others += [("p", "X2")]
+    others += [("p", "X2"), ("p", "N"), ("p", "O"), ("p", "O3")]
     assert unproven() == sorted([*every_a, ("g", "K"), ("g", "M"), *others])
     # A clear of user w from after the tombstones proves K and M.
     audits.append(call("memory.clear", later, user_id="w", agent=None))
     assert unproven() == sorted([*every_a, *others])
     # Calls recorded while a build older than the write deadline ran have no window: any
-    # earlier tombstone or refusal of another identity they read holds each back. Q stays
-    # proven by the clear of agent h.
+    # earlier tombstone or refusal of another identity they read, or of the tombstone's own
+    # before it, holds each back; a row that names its answer needs none. Q stays proven
+    # by the clear of agent h.
     windowed = datetime(2026, 1, 2, tzinfo=UTC)
-    held = [("p", "R"), ("p", "U2"), ("p", "V2"), ("p", "X")]
+    held = [("p", "N2"), ("p", "R"), ("p", "U2"), ("p", "V2"), ("p", "X")]
     assert unproven() == sorted([*every_a, *others, *held, ("z", "W")])
 
 

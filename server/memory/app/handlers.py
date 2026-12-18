@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any, NamedTuple
 
@@ -944,6 +945,20 @@ def note_webhook_shape() -> None:
     noted `kinds`), since the last shape noted is the one judged."""
     kinds = current_budget_shape() in ("kinds", "webhook_kinds")
     note_budget_shape("webhook_kinds" if kinds else "webhook")
+
+
+def delete_audit_subject(input: MemoryDeleteInput, response: Any) -> dict[str, Any]:
+    """What a memory.delete's audit row records: the input as the default subject shapes
+    it, and whether the call tombstoned a row and that tombstone's version, as decimal
+    text, which `loom restore-carry export` ties the call to (`restore_carry._called`).
+    The input alone when the answer is not one."""
+    from server.observability import audit
+
+    subject = audit.input_subject(input)
+    if isinstance(response, Mapping) and isinstance(response.get("tombstoned"), bool):
+        subject["tombstoned"] = response["tombstoned"]
+        subject["version"] = str(int(response["version"]))
+    return subject
 
 
 async def handle_memory_delete(

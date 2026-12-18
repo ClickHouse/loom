@@ -30,13 +30,14 @@ import json
 import os
 import sys
 import tempfile
+from bisect import bisect_left, bisect_right
 from collections import Counter
-from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from itertools import batched
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, TextIO
+from typing import TYPE_CHECKING, Any, NamedTuple, TextIO
 
 from server.cli._apply import add_apply_flags
 from server.cli._ch import OrgFree, reads, run_connected, writes
@@ -135,14 +136,19 @@ _NAMED_DELETES = (
 # out or names `*`: `*` stands for any here, '' for the empty name. They prove a tombstone that no
 # mark names was a removal its writer asked for (`_proofs`): a refusal names its identity
 # and a value, never a key, and no time ties it to a key (a clear stamps every tombstone
-# with its start and records each page's refusals as it writes them). An apply's own
-# delete rows are left out: its tombstones are marked, and a run again writes the row
-# after a tombstone an earlier run wrote.
+# with its start and records each page's refusals as it writes them). A call's row from
+# this build on names its answer, whether it tombstoned a row and that tombstone's version
+# (`handlers.delete_audit_subject`): each call's time, whether its row names the answer,
+# and the answer. An apply's own delete rows are left out: its tombstones are marked, and
+# a run again writes the row after a tombstone an earlier run wrote.
 _DELETE_CALLS = (
     "SELECT namespace, JSONExtractString(subject, 'user_id') AS user_id, "
     "JSONExtractString(subject, 'memory_key') AS memory_key, "
     "JSONExtractString(subject, 'agent') AS agent, "
-    "JSONExtractString(subject, 'session_id') AS session_id, groupUniqArray(ts) AS times "
+    "JSONExtractString(subject, 'session_id') AS session_id, "
+    "groupUniqArray((ts, JSONType(subject, 'tombstoned') = 'Bool', "
+    "JSONExtractBool(subject, 'tombstoned'), "
+    "toUInt64OrZero(JSONExtractString(subject, 'version')))) AS calls "
     "FROM loom.audit_log WHERE org = {org:String} AND event_type = 'memory.delete' "
     "AND NOT JSONExtractBool(subject, 'restore_carry') "
     "AND (namespace, user_id, memory_key) IN {keys:Array(Tuple(String, String, String))} "
@@ -155,15 +161,17 @@ _KEY_TOMBSTONES = (
     "FROM loom.memory_versions WHERE org = {org:String} AND tombstoned_at IS NOT NULL "
     "AND (namespace, user_id, memory_key) IN {keys:Array(Tuple(String, String, String))}"
 )
-# The seconds in which each identity of a list of a namespace and a user recorded a
-# refusal, between two times: a delete records one of the value it removed under the row's
-# own identity, and no retention window drops it, as one may drop the tombstone with the
-# rest of the row's history (`retention_overrides`), or a decision purge.
+# The seconds in which each identity of a namespace and a user recorded a refusal, within
+# a list of windows of a namespace, a user and two times: a delete records one of the
+# value it removed under the row's own identity, and no retention window drops it, as one
+# may drop the tombstone with the rest of the row's history (`retention_overrides`).
 _CALL_REFUSALS = (
     "SELECT DISTINCT scope_value AS namespace, user_id, agent, session_id, created_at "
     "FROM loom.memory_refusals WHERE org = {org:String} AND scope_kind = 'identity' "
-    "AND (scope_value, user_id) IN {users:Array(Tuple(String, String))} "
-    "AND created_at BETWEEN {since:DateTime} AND {until:DateTime}"
+    "AND (scope_value, user_id) IN (SELECT w.1, w.2 FROM (SELECT arrayJoin({windows:Array("
+    "Tuple(String, String, DateTime, DateTime))}) AS w)) AND arrayExists(w -> w.1 = "
+    "scope_value AND w.2 = user_id AND created_at BETWEEN w.3 AND w.4, {windows:Array("
+    "Tuple(String, String, DateTime, DateTime))})"
 )
 # From when only builds that bound a call's writes by its write deadline ran: the newest
 # beat of a build below the session receipts migration, plus how long it may have taken
@@ -1013,28 +1021,36 @@ async def _proved(
     from server.core.repo_base import query_all_sliced
 
     asked = [r for r in page if not _marked(r)]
-    deletes: dict[_UserKey, list[tuple[str, str, datetime]]] = {}
+    deletes: dict[_UserKey, list[_Call]] = {}
     tombs: dict[_UserKey, list[tuple[str, str, datetime]]] = {}
-    refused: dict[tuple[str, str], list[tuple[str, str, datetime]]] = {}
+    refused: dict[tuple[str, str], list[tuple[datetime, str, str]]] = {}
     cleared: dict[tuple[str, str, str], datetime] = {}
     if asked:
         named = {(str(r["namespace"]), str(r["user_id"]), str(r["memory_key"])) for r in asked}
         params = {"org": org, "keys": sorted(named)}
-        for read, into in ((_DELETE_CALLS, deletes), (_KEY_TOMBSTONES, tombs)):
-            for c in await query_all_sliced(ch, read, params, "keys"):
-                times = c["times"] if read is _DELETE_CALLS else [c["tombstoned_at"]]
-                key = (str(c["namespace"]), str(c["user_id"]), str(c["memory_key"]))
-                who = (str(c["agent"]), str(c["session_id"]))
-                into.setdefault(key, []).extend((*who, _at(t)) for t in times)
-        if times_called := [t for calls in deletes.values() for *_, t in calls]:
-            since = min(_wrote_from(t, windowed_from) for t in times_called)
-            users = sorted({(ns, user) for ns, user, _ in deletes})
-            between = {"since": to_naive_utc(since), "until": to_naive_utc(max(times_called))}
-            asks: dict[str, Any] = {"org": org, "users": users, **between}
-            for c in await query_all_sliced(ch, _CALL_REFUSALS, asks, "users"):
-                who = (str(c["agent"]), str(c["session_id"]))
-                at = _at(c["created_at"])
-                refused.setdefault((str(c["namespace"]), str(c["user_id"])), []).append((*who, at))
+        for c in await query_all_sliced(ch, _DELETE_CALLS, params, "keys"):
+            key = (str(c["namespace"]), str(c["user_id"]), str(c["memory_key"]))
+            who = (str(c["agent"]), str(c["session_id"]))
+            deletes.setdefault(key, []).extend(_Call(*who, *_answer(*a)) for a in c["calls"])
+        for c in await query_all_sliced(ch, _KEY_TOMBSTONES, params, "keys"):
+            key = (str(c["namespace"]), str(c["user_id"]), str(c["memory_key"]))
+            who = (str(c["agent"]), str(c["session_id"]))
+            tombs.setdefault(key, []).append((*who, _at(c["tombstoned_at"])))
+        # The windows of the calls whose rows name no answer, read in disjoint spans.
+        spans = _spans(
+            (ns, user, _wrote_from(c.last, windowed_from), c.last)
+            for (ns, user, _), calls in deletes.items()
+            for c in calls
+            if c.removed is None
+        )
+        if spans:
+            windows = [(ns, u, to_naive_utc(a), to_naive_utc(b)) for ns, u, a, b in spans]
+            asks: dict[str, Any] = {"org": org, "windows": windows}
+            for c in await query_all_sliced(ch, _CALL_REFUSALS, asks, "windows"):
+                at, who = _at(c["created_at"]), (str(c["agent"]), str(c["session_id"]))
+                refused.setdefault((str(c["namespace"]), str(c["user_id"])), []).append((at, *who))
+            for times in refused.values():
+                times.sort()
         params = {"org": org, "namespaces": sorted({str(r["namespace"]) for r in asked})}
         for c in await query_all_sliced(ch, _CLEAR_CALLS, params, "namespaces"):
             scope = (str(c["namespace"]), str(c["user_id"]), str(c["agent"]))
@@ -1053,49 +1069,90 @@ async def _proved(
     return [_delete_entry(org, r, _marked(r) or called(r)) for r in page]
 
 
+class _Call(NamedTuple):
+    """A `memory.delete` call of a key: its agent and session, the time of its audit row,
+    and the version of the tombstone it wrote, 0 for none, or None when its row names no
+    answer (an older build's)."""
+
+    agent: str
+    session: str
+    last: datetime
+    removed: int | None
+
+
+def _answer(ts: Any, answered: Any, tombstoned: Any, version: Any) -> tuple[datetime, int | None]:
+    """A `_DELETE_CALLS` call's time and the version it removed (`_Call`)."""
+    if not answered:
+        return _at(ts), None
+    return _at(ts), int(version) if tombstoned else 0
+
+
+def _spans(
+    windows: Iterable[tuple[str, str, datetime, datetime]],
+) -> list[tuple[str, str, datetime, datetime]]:
+    """`windows` of each namespace and user merged where they overlap."""
+    merged: list[tuple[str, str, datetime, datetime]] = []
+    for ns, user, since, last in sorted(windows):
+        if merged and merged[-1][:2] == (ns, user) and since <= merged[-1][3]:
+            merged[-1] = (ns, user, merged[-1][2], max(merged[-1][3], last))
+        else:
+            merged.append((ns, user, since, last))
+    return merged
+
+
 def _called(
     r: dict[str, Any],
     at: datetime,
-    calls: list[tuple[str, str, datetime]],
+    calls: list[_Call],
     tombs: list[tuple[str, str, datetime]],
-    refused: list[tuple[str, str, datetime]],
+    refused: list[tuple[datetime, str, str]],
     windowed_from: datetime,
 ) -> bool:
     """Whether a `memory.delete` call of its key, from the tombstone's second `at` on,
     asked for the tombstone `r`. One under its own agent and session did. Any other call
     removes one row at most: under its own agent and session, else, when those hold no
     live row, under any of the user's; and one of any agent (`*`) reads only the session
-    it names, unless that is `*` or `-` (`handle_memory_delete`). It did only when `r`'s is
-    the user's latest tombstone of the key up to the call, no other identity's shares its
-    second, and the call may have written no other tombstone of the key it reads, its own
-    identity's included, from `_wrote_from` on: a delete retires what was derived from the row
-    after its tombstone and before the row of its call, so an expiry may land in between.
-    A tombstone a retention window dropped with its row's history leaves the refusal
-    `refused` holds of another identity the call reads in that time, which counts as one."""
+    it names, unless that is `*` or `-` (`handle_memory_delete`). A call whose row names
+    its answer asked for `r` when the tombstone it wrote is `r`'s version, and for none
+    when it wrote none: a token whose read scope is its own session reads that session
+    alone, which the row does not name. Of one whose row names none, it did only when
+    `r`'s is the user's latest tombstone of the key up to the call, no other identity's
+    shares its second, and the call may have written no other tombstone of the key it
+    reads, its own identity's included, from `_wrote_from` on: a delete retires what was
+    derived from the row after its tombstone and before the row of its call, so an expiry
+    may land in between. A tombstone a retention window dropped with its row's history
+    leaves the refusal its delete recorded, which `refused` holds sorted: one in that time
+    of another identity the call reads, or of `r`'s own before `r`'s second, counts as one."""
     agent, session = str(r["agent"]), str(r["session_id"])
-    for by_agent, by_session, last in calls:
-        if last < at:
+    for c in calls:
+        if c.last < at:
             continue
-        if (by_agent, by_session) == (agent, session):
+        if (c.agent, c.session) == (agent, session):
             return True
-        wide = by_agent != "*" or by_session in ("*", "-")
-        if not wide and by_session != session:
+        if c.removed is not None:
+            if c.removed == int(r["version"]):
+                return True
             continue
-        since = _wrote_from(last, windowed_from)
+        wide = c.agent != "*" or c.session in ("*", "-")
+        if not wide and c.session != session:
+            continue
+        since = _wrote_from(c.last, windowed_from)
         alone = not any(
-            at < t <= last
+            at < t <= c.last
             or ((a, s) != (agent, session) and t == at)
             or (
-                since <= t <= last
-                and (wide or s == by_session)
+                since <= t <= c.last
+                and (wide or s == c.session)
                 and (a, s, t) != (agent, session, at)
             )
             for a, s, t in tombs
-        ) and not any(
-            since <= t <= last and (wide or s == by_session) and (a, s) != (agent, session)
-            for a, s, t in refused
         )
-        if alone:
+        lo = bisect_left(refused, since, key=lambda x: x[0])
+        hi = bisect_right(refused, c.last, key=lambda x: x[0])
+        if alone and not any(
+            (wide or s == c.session) and ((a, s) != (agent, session) or t < at)
+            for t, a, s in refused[lo:hi]
+        ):
             return True
     return False
 

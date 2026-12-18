@@ -55,6 +55,7 @@ from server.memory.app.apply_ops import (
 from server.memory.app.auto_resolution import handle_memory_auto_retirements
 from server.memory.app.curation import handle_memory_redact
 from server.memory.app.handlers import (
+    delete_audit_subject,
     handle_memory_clear,
     handle_memory_delete,
     handle_memory_delete_version,
@@ -133,6 +134,7 @@ memory_delete = Operation(
     idempotent=True,
     required_role=Role.WRITER,
     audit=True,  # delete is auditable
+    audit_subject=delete_audit_subject,
 )
 
 memory_delete_version = Operation(
