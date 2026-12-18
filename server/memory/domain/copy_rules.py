@@ -65,6 +65,9 @@ SOURCE_FIELDS = ("from_namespace", "from_memory_id")
 # The arguments of such a call's ledger row that name the source: the request's
 # `from_namespace`, and a run answer's, which the ledger keeps as `out_from_namespace`.
 LEDGER_SOURCE_FIELDS = ("from_namespace", "out_from_namespace")
+# The ledger rows that name a source in those arguments: a copy's, and a skill fork's,
+# filed under the fork's namespace with the original's in `from_namespace`.
+LEDGER_SOURCE_EVENTS = SOURCE_NAMING_EVENTS | {"skill.fork"}
 # The fields of a run's subject that record a write into the destination, and who and
 # what made the run: every reader of the destination reads them, but the source's name,
 # which `unnamed_source` blanks for a caller who does not read the source.
