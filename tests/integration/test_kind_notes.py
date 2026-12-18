@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -47,27 +47,23 @@ DECISION = {
 CAPTURED = {"memory_type": "decision", "tags": ["decision", "decision:proposed"]}
 
 
-def _person(org: str, ns: str, subject: str) -> str:
-    """A signed-in writer's token: writer is the role that settles an upstream note."""
-    from server.auth.jwt import mint_token
-
-    return mint_token(
-        subject=subject,
-        org=org,
-        namespaces=[ns],
-        roles=["writer"],
-        ttl_seconds=600,
-        is_service_account=False,
-    )
-
-
 class _Team:
-    """One namespace of a fresh org and three people writing to it."""
+    """One namespace of a fresh org and three people writing to it, each signed in as a
+    writer: the role that settles an upstream note."""
 
-    def __init__(self, client: httpx.AsyncClient, label: str) -> None:
+    def __init__(self, client: httpx.AsyncClient, mint: Callable[..., str], label: str) -> None:
         self.client = client
         self.org, self.ns = unique_org(label), f"{label}-{uuid.uuid4().hex[:8]}"
-        self.tokens = {s: _person(self.org, self.ns, s) for s in (ANA, BO, CY)}
+        self.tokens = {
+            s: mint(
+                org=self.org,
+                namespaces=[self.ns],
+                roles=["writer"],
+                subject=s,
+                is_service_account=False,
+            )
+            for s in (ANA, BO, CY)
+        }
 
     async def call(self, op: str, who: str = ANA, **body: Any) -> dict[str, Any]:
         r = await self.client.post(
@@ -136,9 +132,12 @@ class _Team:
 
 
 @pytest.fixture
-async def client(control_plane_url: str) -> AsyncIterator[httpx.AsyncClient]:
+async def new_team(
+    control_plane_url: str, mint_test_token: Callable[..., str]
+) -> AsyncIterator[Callable[[str], _Team]]:
+    """A `_Team` per label, on one HTTP client."""
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=120.0) as c:
-        yield c
+        yield lambda label: _Team(c, mint_test_token, label)
 
 
 async def _second() -> None:
@@ -146,8 +145,8 @@ async def _second() -> None:
     await asyncio.sleep(1.1)
 
 
-async def test_a_refuting_experiment_notes_each_dependent(client: httpx.AsyncClient) -> None:
-    team = _Team(client, "kind-notes-refute")
+async def test_a_refuting_experiment_notes_each_dependent(new_team: Callable[[str], _Team]) -> None:
+    team = new_team("kind-notes-refute")
     await team.hypothesis()
     await team.requirement(depends_on=[HYP])
     decision = await team.decision(depends_on=[HYP])
@@ -167,9 +166,9 @@ async def test_a_refuting_experiment_notes_each_dependent(client: httpx.AsyncCli
 
 
 async def test_decision_record_depends_on_then_refutation_notes_the_decision(
-    client: httpx.AsyncClient,
+    new_team: Callable[[str], _Team],
 ) -> None:
-    team = _Team(client, "kind-notes-decision")
+    team = new_team("kind-notes-decision")
     await team.hypothesis()
     decision = await team.decision(depends_on=[HYP])
     await _second()
@@ -182,8 +181,10 @@ async def test_decision_record_depends_on_then_refutation_notes_the_decision(
     assert flags.get(decision) and flags[decision]["change"] == "refuted", flags
 
 
-async def test_the_worklist_lists_the_note_with_dependent_kind(client: httpx.AsyncClient) -> None:
-    team = _Team(client, "kind-notes-worklist")
+async def test_the_worklist_lists_the_note_with_dependent_kind(
+    new_team: Callable[[str], _Team],
+) -> None:
+    team = new_team("kind-notes-worklist")
     await team.hypothesis()
     await team.requirement(depends_on=[HYP])
     await team.call("memory.set", memory_key=FACT, value="The ledger rests on the hypothesis.")
@@ -205,9 +206,9 @@ async def test_the_worklist_lists_the_note_with_dependent_kind(client: httpx.Asy
 
 
 async def test_an_edge_written_after_the_refutation_by_another_person_is_noted(
-    client: httpx.AsyncClient,
+    new_team: Callable[[str], _Team],
 ) -> None:
-    team = _Team(client, "kind-notes-late")
+    team = new_team("kind-notes-late")
     await team.hypothesis()
     await team.refute()
     await team.requirement(key="req:ana")
@@ -224,9 +225,9 @@ async def test_an_edge_written_after_the_refutation_by_another_person_is_noted(
 
 
 async def test_a_settled_refuted_upstream_is_noted_again_only_for_a_new_edge(
-    client: httpx.AsyncClient,
+    new_team: Callable[[str], _Team],
 ) -> None:
-    team = _Team(client, "kind-notes-settled")
+    team = new_team("kind-notes-settled")
     await team.hypothesis()
     await team.requirement(key="req:cy", who=CY)
     await team.refute()
@@ -245,8 +246,10 @@ async def test_a_settled_refuted_upstream_is_noted_again_only_for_a_new_edge(
     assert await team.notes("req:cy") == []
 
 
-async def test_set_aside_notes_dependents_and_restore_clears(client: httpx.AsyncClient) -> None:
-    team = _Team(client, "kind-notes-aside")
+async def test_set_aside_notes_dependents_and_restore_clears(
+    new_team: Callable[[str], _Team],
+) -> None:
+    team = new_team("kind-notes-aside")
     await team.requirement(key="req:upstream")
     await team.requirement(depends_on=["req:upstream"])
     await _second()
@@ -264,9 +267,9 @@ async def test_set_aside_notes_dependents_and_restore_clears(client: httpx.Async
 
 
 async def test_setting_the_dependent_aside_settles_and_restoring_it_brings_the_note_back(
-    client: httpx.AsyncClient,
+    new_team: Callable[[str], _Team],
 ) -> None:
-    team = _Team(client, "kind-notes-restore")
+    team = new_team("kind-notes-restore")
     await team.hypothesis()
     await team.requirement(depends_on=[HYP])
     await _second()
@@ -280,8 +283,8 @@ async def test_setting_the_dependent_aside_settles_and_restoring_it_brings_the_n
     assert await team.notes(REQ) == [(HYP, "refuted")]
 
 
-async def test_a_decision_confirm_settles_its_state_note(client: httpx.AsyncClient) -> None:
-    team = _Team(client, "kind-notes-confirm")
+async def test_a_decision_confirm_settles_its_state_note(new_team: Callable[[str], _Team]) -> None:
+    team = new_team("kind-notes-confirm")
     await team.hypothesis()
     decision = await team.decision(depends_on=[HYP])
     await _second()
@@ -298,8 +301,8 @@ async def test_a_decision_confirm_settles_its_state_note(client: httpx.AsyncClie
     assert await team.notes(decision) == []
 
 
-async def test_the_cascade_moves_one_hop_per_set_aside(client: httpx.AsyncClient) -> None:
-    team = _Team(client, "kind-notes-cascade")
+async def test_the_cascade_moves_one_hop_per_set_aside(new_team: Callable[[str], _Team]) -> None:
+    team = new_team("kind-notes-cascade")
     await team.hypothesis()
     await team.requirement(depends_on=[HYP])
     await team.requirement(key="req:downstream", depends_on=[REQ])
@@ -321,9 +324,9 @@ def _at(version: str | int) -> str:
 
 
 async def test_a_namespace_without_kinds_reads_identical_upstream_json(
-    client: httpx.AsyncClient,
+    new_team: Callable[[str], _Team],
 ) -> None:
-    team = _Team(client, "kind-notes-plain")
+    team = new_team("kind-notes-plain")
     await team.call("memory.set", memory_key=FACT, value="The ledger uses row locks.")
     await team.call(
         "memory.set", memory_key="dec/ledger-reads", value="Reads go to the replica.", **CAPTURED

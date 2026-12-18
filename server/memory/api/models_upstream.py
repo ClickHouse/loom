@@ -86,11 +86,11 @@ class UpstreamChange(BaseModel):
     cause: UpstreamCause | None = None
     successor: SuccessorRef | None = None
     # The note's reference time: when the served row last stood behind its upstream (the
-    # edge's write or declaration, the first write of its current text, its attestation,
-    # or when it was set aside). Under refuted and set_aside, the state's own reference
-    # time: the same times counted only from the edge's declaration on, with the epoch in
-    # place of a declaration someone other than the row's writer made, since a state that
-    # began before such an edge still counts.
+    # edge's write, the first write of its current text, its attestation, or when it was
+    # set aside or refuted). Under refuted and set_aside, the state's own reference time:
+    # for the edge, its declaration when the row's writer made it, its write once it was
+    # written again, else the epoch, since a state that began before another person's
+    # edge still counts; the other times count only from the declaration on.
     since: datetime
     # The upstream version the served row stood behind, its write time and writer; null
     # for a row that was not live then. For a history read, never to print.

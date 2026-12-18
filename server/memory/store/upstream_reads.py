@@ -55,6 +55,7 @@ from server.memory.domain.upstream import (
     DecisionLapses,
     LapseCursor,
     Version,
+    VersionState,
     merge_change_reads,
 )
 from server.memory.store import pg_memory
@@ -200,8 +201,8 @@ async def ladder_versions(
         found = await version_states(org, namespace, sorted(stated), scope=scope, ch=ch)
         for key in stated:
             out[key] = [
-                replace(v, state=held[0], state_cause=held[1])
-                if (held := found.get((v.memory_id, v.version)))
+                replace(v, state=kind_state.state, state_cause=kind_state.cause)
+                if (kind_state := found.get((v.memory_id, v.version)))
                 else v
                 for v in out[key]
             ]
@@ -215,7 +216,7 @@ async def version_states(
     *,
     scope: ReadFilters,
     ch: _CHClient | None = None,
-) -> dict[tuple[str, int], tuple[Pursuit, str]]:
+) -> dict[tuple[str, int], VersionState]:
     """The kind state (`record_kinds.state_value`) and cause (`cause_value`) of each
     version of `keys` inside `scope` that holds a state, by (memory_id, version), every
     identity's newest `LADDER_VERSIONS` kind versions read."""
@@ -231,9 +232,8 @@ async def version_states(
     sql = _VERSION_STATES_SQL.replace(_SCOPE, scope_and(scope, params))
     rows = await query_all_sliced(ch or _default_client(), sql, params, "keys")
     return {
-        (str(r["memory_id"]), int(r["version"])): (
-            cast(Pursuit, r["kind_state"]),
-            str(r["state_cause"]),
+        (str(r["memory_id"]), int(r["version"])): VersionState(
+            cast(Pursuit, r["kind_state"]), str(r["state_cause"])
         )
         for r in rows
         if r["kind_state"]

@@ -113,15 +113,17 @@ KINDS: tuple[Kind, ...] = (
         reason=(
             "The memory rests on another through a depends_on or derived_from edge, and that "
             "memory was revised, superseded, retired, expired, refuted or set aside after "
-            "this one was written or last confirmed. Read the change first. A writer settles "
-            "the note on the edge by writing the edge again with memory.link, which settles "
-            "it for every row at the memory's key; when the upstream was replaced at another "
-            "key, point the edge at the replacement instead, since an edge left on the old "
-            "key never raises a note again. Revising the memory (memory.update_by_id), "
-            "verifying it (memory.verify) or, for a requirement, hypothesis, experiment or "
-            "decision not already set aside or refuted, setting it aside (memory.set_aside) "
-            "also settles its note and leaves its edges where they are. The settle applies "
-            "to the memory that rests on the change, never to the upstream."
+            "this one was written or last confirmed; a refutation or set-aside counts even "
+            "when it came before someone other than this memory's writer linked the two. "
+            "Read the change first. A writer settles the note on the edge by writing the edge "
+            "again with memory.link, which settles it for every row at the memory's key; when "
+            "the upstream was replaced at another key, point the edge at the replacement "
+            "instead, since an edge left on the old key never raises a note again. Revising "
+            "the memory (memory.update_by_id), verifying it (memory.verify) or, for a "
+            "requirement, hypothesis, experiment or decision not already set aside or "
+            "refuted, setting it aside (memory.set_aside) also settles its note and leaves "
+            "its edges where they are. The settle applies to the memory that rests on the "
+            "change, never to the upstream."
         ),
         settle_op="memory.link",
         settle_role="writer",

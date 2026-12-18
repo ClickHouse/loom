@@ -260,8 +260,10 @@ async def _facts(
     by_id: dict[str, list[Version]] = {}
     # Each row's states in version order; a refuted or set-aside version carries its state.
     for v in event_times([v for at_key in ladder.values() for v in at_key])[0]:
-        state = states.get((v.memory_id, v.version))
-        by_id.setdefault(v.memory_id, []).append(replace(v, state=state[0]) if state else v)
+        kind_state = states.get((v.memory_id, v.version))
+        by_id.setdefault(v.memory_id, []).append(
+            replace(v, state=kind_state.state) if kind_state else v
+        )
     return _Facts(by_id, cut, assessed)
 
 

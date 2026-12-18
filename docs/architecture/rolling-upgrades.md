@@ -6487,7 +6487,7 @@ before.
      (`set_aside` reads "set aside") with its Still holds settle, which the worklist
      prints as the `settle:` line, and the dashboard offers Compare only for a revision,
      a supersession or a retirement. A server sends `refuted` and `set_aside` from rule
-     454 on. Nothing is stored, so a rollback changes nothing. The mixed-version gate does
+     467 on. Nothing is stored, so a rollback changes nothing. The mixed-version gate does
      not check this rule.
 
 332. **Decision review corrections, marks and reopen** (`decision.review` `correct` and
@@ -9572,23 +9572,25 @@ before.
      does not check this rule.
 
 467. **Upstream notes follow a row's refuted or set-aside state** (no migration; wire
-     change): N serves the upstream change kinds `refuted` and `set_aside` with a `cause`
-     on `memory.get`, search hits, `context.pack` and `namespace.worklist`, and a worklist
-     `upstream_changed` entry gains `dependent_kind` and `dependent_state`, each left out
-     unless set, so a namespace without these kinds reads N-1's JSON, but for the
-     `dependent_kind` of an entry whose resting row is a decision. Clients of the same
-     release read them (rule 331). A Rust SDK built before rule 331 that reads upstream
-     notes fails to parse an answer that carries either kind, since its change-kind enum
-     was closed; no release carries such a build, as the clients of earlier releases read
-     no upstream notes. An N-1 dashboard tab words them with its fallback until it
-     reloads. N-1 computes no state notes, so a read N-1 serves shows none until N-1
-     drains, and an entry N-1 lists carries no `dependent_kind`. N-1 also keeps showing
-     the claim notes that a row's set-aside or refutation settled on N, until N-1 drains.
-     N's `memory.set_aside` lists the notes it settles in `notes_settled`, which N-1
-     answers empty. N's `memory.chain` dates a row's state by its first version's stamp,
-     as the notes do, where N-1 takes its event time: the two differ only after an older
-     version was redacted. Nothing is stored, so a rollback leaves nothing behind: N-1
-     serves the notes it served before. The mixed-version gate does not check this rule.
+     change): N serves the upstream change kinds `refuted` and `set_aside`, with a `cause`
+     in `memory.get`'s `upstream_changes` and a `namespace.worklist` entry's `upstream`; a
+     search hit's `upstream_change`, `notes_settled` and the `(upstream changed: …)` label
+     name the kind only. A worklist `upstream_changed` entry gains `dependent_kind` and
+     `dependent_state`, each left out unless set, so a namespace without these kinds reads
+     N-1's JSON, but for the `dependent_kind` of an entry whose resting row is a decision.
+     Clients of the same release read them (rule 331). A Rust SDK built before rule 331
+     that reads upstream notes fails to parse an answer that carries either kind, since
+     its change-kind enum was closed; no release carries such a build, as the clients of
+     earlier releases read no upstream notes. An N-1 dashboard tab words them with its
+     fallback until it reloads. N-1 computes no state notes, so a read N-1 serves shows
+     none until N-1 drains, and an entry N-1 lists carries no `dependent_kind`. N-1 also
+     keeps showing the claim notes that a row's set-aside or refutation settled on N,
+     until N-1 drains. N's `memory.set_aside` lists the notes it settles in
+     `notes_settled`, which N-1 answers empty. N's `memory.chain` dates a row's state by
+     its first version's stamp, as the notes do, where N-1 takes its event time: the two
+     differ only after an older version was redacted. Nothing is stored, so a rollback
+     leaves nothing behind: N-1 serves the notes it served before. The mixed-version gate
+     does not check this rule.
 
 ## What checks them
 

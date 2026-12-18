@@ -1163,7 +1163,7 @@ with what it holds now:
 | Rejected, marked a duplicate or deleted                                                                        | `retired`, naming the row that replaced it when one did |
 | `expires_at` or `valid_to` passed (an expiry that demotes the row serves the same text and raises none)        | `expired`                                               |
 | Restored to the claim it held then                                                                             | clears the note                                         |
-| A requirement, hypothesis, experiment or decision row refuted or set aside                                     | `refuted` or `set_aside`, with its `cause`              |
+| A hypothesis refuted, or a requirement, hypothesis, experiment or decision set aside                           | `refuted` or `set_aside`, with its `cause`              |
 | Returned to open or supported, or restored after a set-aside                                                   | clears a `refuted` or `set_aside` note                  |
 | Whitespace, tags that keep a row's state, pins, locks, verification, redaction, a move without a new value     | none                                                    |
 

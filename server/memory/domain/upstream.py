@@ -128,6 +128,13 @@ class Version:
         return (self.agent, self.user_id, self.session_id, self.memory_key)
 
 
+class VersionState(NamedTuple):
+    """A version's kind state and cause, as `Version.state` and `state_cause` hold them."""
+
+    state: Pursuit
+    cause: str
+
+
 class Successor(NamedTuple):
     """The live row that replaced a superseded or retired upstream row."""
 
