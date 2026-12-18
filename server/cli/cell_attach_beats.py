@@ -414,8 +414,9 @@ class Watch:
     and live at the last read is left to the final checks' judgment. A participant seen with
     no cell row carrying it, one retired after `since` included, is judged the same way,
     unless a read found a cell row that carries it (`accounted`). One seen before its first
-    cell beat is still read once it writes one, retired or not: its last beat or its
-    retirement is then past `since`."""
+    cell beat is still read once it writes one, retired or not, unless its last participant
+    beat came before `since` and another process proves its death: that retirement keeps the
+    last beat, so attach refuses it and a rerun passes."""
 
     def __init__(
         self,
