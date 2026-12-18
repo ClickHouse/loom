@@ -18,6 +18,8 @@ import type { MyNamespaceEntry, WhoAmI } from "../api";
  * - `hasPlatformAdminClaim`: the flat roles the server counts hold PLATFORM_ADMIN, the gate on the
  *   deployment-wide `/v1/admin/*` routes (`admin_routes.py::require_admin`:
  *   `workers.status`, `settings.*`; `/v1/admin/models`).
+ * - `readsOrg`: the server admits the token past its claim and grants in its own org
+ *   (whoami's `reads_org`); links and the picker reach those namespaces (`lib/ownReach.ts`).
  * - `canAdministerOrgs`: that, on a server with auth on, the gate on the org ops.
  * - `canChangeOrgAdmins`: who makes and removes an org's org admins: a platform admin, or an
  *   org admin of that org (`server/identity/app/org_admin_changes.py`).
@@ -114,6 +116,23 @@ export function hasOrgAdminClaim(whoami: WhoAmI | null): boolean {
 
 export function hasPlatformAdminClaim(whoami: WhoAmI | null): boolean {
   return claimIn(whoami, PLATFORM_ADMIN_CLAIMS);
+}
+
+/** The server admits the token in its own org past what its claim names and its grants
+ *  (whoami's `reads_org`): an org or platform admin's own reach, or a `*` claim. A link to a
+ *  namespace no claim or grant names then asks `namespace.get` (`lib/ownReach.ts`) rather
+ *  than opening the no-access page. An older replica answers without the field, and then
+ *  the platform admin role decides, as that replica's own dashboard does. */
+export function readsOrg(whoami: WhoAmI | null): boolean {
+  if (!whoami?.authenticated) return false;
+  return whoami.reads_org ?? hasPlatformAdminClaim(whoami);
+}
+
+/** An org or platform admin's own reach (`authz.own_reach`), not a `*` claim's: the org's
+ *  namespaces are listed for it (`namespace.list`), and its reach decides no step of the
+ *  server-side default (`savePick`). */
+export function hasOwnReach(whoami: WhoAmI | null): boolean {
+  return readsOrg(whoami) && hasOrgAdminClaim(whoami);
 }
 
 /** A platform admin on a server with auth on: the org ops (`org.*`) refuse every caller

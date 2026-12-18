@@ -337,6 +337,29 @@ export async function getNamespace(
   return r.found ? r : null;
 }
 
+/** One row of `namespace.list`: a namespace of the org, as an org admin reads it. */
+export interface OrgNamespace {
+  namespace: string;
+  kind: string;
+  owner_email: string;
+  description: string;
+  tags: string[];
+  visibility: "private" | "public";
+}
+
+/** The rows of `namespace.list` one page holds at most. */
+export const ORG_NAMESPACES_LIMIT = 2000;
+
+/** POST /v1/namespace.list: the org's live namespaces, in name order, for an org admin (the
+ *  server leaves out the collections and restricted namespaces it cannot read). One page:
+ *  `truncated` says more namespaces follow it. */
+export async function listOrgNamespaces(
+  org: string,
+  opts: RequestOpts = {},
+): Promise<{ rows: OrgNamespace[]; truncated: boolean }> {
+  return post("/v1/namespace.list", { org, limit: ORG_NAMESPACES_LIMIT }, opts.signal);
+}
+
 /** Toggle whether this namespace records conversation transcripts.
  *  When disabled, conversation.append accepts calls but stores nothing. */
 export async function setConversationLogging(

@@ -1,0 +1,143 @@
+import { cleanup, render, screen, within } from "../test/rtl";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { BrowseEntry, MyNamespaceEntry, OrgNamespace, WhoAmI } from "../api";
+import { useStore } from "../lib/state";
+import { invalidateShared } from "../lib/sharedReads";
+import { Browse } from "./Browse";
+
+// An org admin manages every memory namespace of its org (`authz.org_reach`): Namespaces in
+// your org lists the org's namespaces (`namespace.list`) under those it manages. A public
+// namespace the caller already belongs to says the role it holds there.
+
+const pub = (namespace: string): BrowseEntry => ({
+  namespace,
+  description: "",
+  kind: "memory",
+  owner_email: "",
+  member_count: 2,
+  created_at: "",
+  join_policy: "approval",
+});
+const mineRow = (namespace: string, role: MyNamespaceEntry["role"]): MyNamespaceEntry => ({
+  namespace,
+  role,
+  status: "active",
+  visibility: "private",
+  description: "",
+  joined_at: null,
+  is_new: false,
+  kind: "memory",
+});
+const org = (namespace: string, kind = "memory"): OrgNamespace => ({
+  namespace,
+  kind,
+  owner_email: "",
+  description: `${namespace} notes`,
+  tags: [],
+  visibility: "private",
+});
+
+const listMine = vi.fn<() => Promise<MyNamespaceEntry[]>>();
+const listOrgNamespaces = vi.fn<() => Promise<{ rows: OrgNamespace[]; truncated: boolean }>>();
+let browse: BrowseEntry[] = [];
+vi.mock("../api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../api")>();
+  return {
+    ...actual,
+    browseNamespaces: vi.fn(async () => browse),
+    listMine: () => listMine(),
+    listOrgNamespaces: () => listOrgNamespaces(),
+  };
+});
+
+const who = (roles: string[], reads_org: boolean): WhoAmI => ({
+  authenticated: true,
+  subject: "ann@adm.test",
+  org: "adm",
+  namespaces: ["annadmin"],
+  roles,
+  reads_org,
+});
+const managed = async () =>
+  (await screen.findByRole("heading", { name: /Namespaces you manage/ })).closest("section") as HTMLElement;
+
+beforeEach(() => {
+  invalidateShared();
+  listMine.mockReset();
+  listOrgNamespaces.mockReset();
+  browse = [];
+  useStore.setState({
+    authed: true,
+    identity: { org: "adm", namespace: "annadmin", agent: "loom-ui" },
+    view: "browse",
+  });
+});
+afterEach(() => {
+  cleanup();
+  useStore.setState({ identity: null, whoami: null });
+});
+
+describe("Namespaces in your org for an org admin", () => {
+  it("lists the org's memory namespaces under those it manages, with Invite", async () => {
+    useStore.setState({ whoami: who(["ORG_ADMIN"], true) });
+    listMine.mockResolvedValue([mineRow("annadmin", "admin")]);
+    listOrgNamespaces.mockResolvedValue({
+      rows: [org("annadmin"), org("team-x"), org("repo-x", "code"), org("bench-1", "bench")],
+      truncated: false,
+    });
+    render(<Browse />);
+    expect(await screen.findByRole("button", { name: "team-x" })).toBeInTheDocument();
+    const section = await managed();
+    expect(within(section).getByRole("button", { name: "team-x" })).toBeInTheDocument();
+    expect(within(section).getByRole("button", { name: "Invite people to team-x" })).toBeInTheDocument();
+    expect(within(section).getByText(/you are an org admin of adm/)).toBeInTheDocument();
+    // Its own namespace once; a repository and a benchmark namespace are not managed here.
+    expect(within(section).getAllByRole("button", { name: "annadmin" })).toHaveLength(1);
+    expect(within(section).queryByRole("button", { name: "repo-x" })).toBeNull();
+    expect(within(section).queryByRole("button", { name: "bench-1" })).toBeNull();
+  });
+
+  it("offers its public namespaces to manage, not to join", async () => {
+    useStore.setState({ whoami: who(["ORG_ADMIN"], true) });
+    browse = [pub("team-pub")];
+    listMine.mockResolvedValue([]);
+    listOrgNamespaces.mockResolvedValue({ rows: [org("team-pub")], truncated: false });
+    render(<Browse />);
+    const list = await screen.findByTestId("browse-list");
+    expect(await within(list).findByRole("button", { name: "Invite people to team-pub" })).toBeInTheDocument();
+    expect(within(list).queryByRole("button", { name: "Join" })).toBeNull();
+  });
+
+  it("says when the org holds more namespaces than the page read", async () => {
+    useStore.setState({ whoami: who(["ORG_ADMIN"], true) });
+    listMine.mockResolvedValue([]);
+    listOrgNamespaces.mockResolvedValue({ rows: [org("team-x")], truncated: true });
+    render(<Browse />);
+    expect(await screen.findByTestId("org-cut")).toBeInTheDocument();
+  });
+
+  it("reads no org list for a token the server says reaches nothing past its claim", async () => {
+    // An org admin token of org `*` holds the role and administers no org.
+    useStore.setState({ whoami: who(["ORG_ADMIN"], false) });
+    listMine.mockResolvedValue([mineRow("annadmin", "admin")]);
+    render(<Browse />);
+    expect(within(await managed()).getByRole("button", { name: "annadmin" })).toBeInTheDocument();
+    expect(listOrgNamespaces).not.toHaveBeenCalled();
+  });
+});
+
+describe("Namespaces in your org: where you stand on a public namespace", () => {
+  it("names the role held on a public namespace you belong to", async () => {
+    useStore.setState({ whoami: who(["WRITER"], false) });
+    browse = [pub("team-a"), pub("team-b"), pub("team-c")];
+    listMine.mockResolvedValue([mineRow("team-a", "viewer"), mineRow("team-b", "writer")]);
+    render(<Browse />);
+    const list = await screen.findByTestId("browse-list");
+    const rowOf = (ns: string) =>
+      within(list).getByRole("button", { name: ns }).closest<HTMLElement>(".list-row") as HTMLElement;
+    expect(await within(rowOf("team-a")).findByText("You: viewer")).toBeInTheDocument();
+    expect(within(rowOf("team-b")).getByText("You: writer")).toBeInTheDocument();
+    expect(within(rowOf("team-c")).queryByText(/^You:/)).toBeNull();
+    expect(screen.getByRole("heading", { name: "Public namespaces" })).toBeInTheDocument();
+  });
+});

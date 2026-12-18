@@ -14,7 +14,7 @@ import { sameIdentity } from "./boot";
 import type { ReviewWork } from "../api/reviewWork";
 import { invalidateReviewWork, sharedReviewWork } from "./sharedReads";
 import { NAMESPACE_NAME, canReadNamespace, isCollectionName, withReached } from "./namespace";
-import { hasPlatformAdminClaim } from "./role";
+import { hasOwnReach, readsOrg } from "./role";
 import { HANDOFF_QUERY_KEYS, readSessionHandoff, type SessionHandoffRef } from "./sessionHandoff";
 import {
   patchEntry,
@@ -595,17 +595,19 @@ export interface AppState {
   membershipSettled: boolean;
   /** Bumped after a task changes on the Tasks page: the counts it changed are read again. */
   taskCountsSeq: number;
-  /** Namespaces a platform admin opened by link or saved pick that no claim or active grant
-   *  names (`server/auth/authz.py`'s platform reach). Every view and the picker read a
-   *  namespace's kind from its row, so each is a token row with the kind `namespace.get` gave:
-   *  merged into `myNamespaces` where its rows do not name them (a pending request's row
-   *  stays), and removed from it when whoami loses platform_admin. */
+  /** Namespaces no claim or active grant names that the server admits the token to past
+   *  them (`readsOrg`: an org or platform admin's reach, a `*` claim): opened by link or
+   *  saved pick, or listed for an org admin by `namespace.list` (`lib/ownReach.ts`). Every
+   *  view and the picker read a namespace's kind from its row, so each is a token row with
+   *  the kind the server gave: merged into `myNamespaces` where its rows do not name them (a
+   *  pending request's row stays), and removed from it when whoami loses that reach. */
   reachedNamespaces: MyNamespaceEntry[];
   /** The namespace a link named that the account cannot read. The page says so, over the
    *  namespace a visit without the link opens, until a navigation or a pick leaves it. */
   deniedNamespace: string | null;
-  /** The denied link's namespace when namespace.get, asked at boot for a platform admin,
-   *  found no live one or refused it: its no-access page speaks to that role. */
+  /** The denied link's namespace when namespace.get, asked at boot for a token that reads
+   *  past its claim (`readsOrg`), found no live one or refused it: its no-access page speaks
+   *  to that reach. */
   reachRefused: string | null;
   /** The namespace a link opened for this tab: never saved as the pick, so what saves a
    *  namespace on the way back from elsewhere (a tracker's Patterns board) skips it. A
@@ -671,7 +673,7 @@ export interface AppState {
   setGateReason: (r: GateReason) => void;
   setSessionExpired: (v: boolean) => void;
   setMyNamespaces: (rows: MyNamespaceEntry[] | null) => void;
-  addReachedNamespace: (row: MyNamespaceEntry) => void;
+  addReachedNamespaces: (rows: MyNamespaceEntry[]) => void;
   setReachRefused: (namespace: string) => void;
   setWhoami: (w: WhoAmI | null) => void;
   setIdentity: (i: Identity | null) => void;
@@ -801,19 +803,27 @@ export const useStore = create<AppState>((set, get) => ({
   setSessionExpired: (sessionExpired) => set({ sessionExpired }),
   setMyNamespaces: (rows) => set((s) => ({ myNamespaces: rows && withReached(rows, s.reachedNamespaces) })),
   // Once per namespace: a second boot (StrictMode's) asks namespace.get again. Neither
-  // reach setter keeps anything once whoami lacks the role (gone while namespace.get was out).
-  addReachedNamespace: (row) =>
+  // reach setter keeps anything once whoami lacks the reach (gone while the read was out).
+  addReachedNamespaces: (rows) =>
     set((s) => {
-      if (!hasPlatformAdminClaim(s.whoami) || s.reachedNamespaces.some((r) => r.namespace === row.namespace)) return {};
-      const reachedNamespaces = [...s.reachedNamespaces, row];
+      if (!readsOrg(s.whoami)) return {};
+      const held = new Set(s.reachedNamespaces.map((r) => r.namespace));
+      const added: MyNamespaceEntry[] = [];
+      for (const r of rows) {
+        if (held.has(r.namespace)) continue;
+        held.add(r.namespace);
+        added.push(r);
+      }
+      if (added.length === 0) return {};
+      const reachedNamespaces = [...s.reachedNamespaces, ...added];
       return { reachedNamespaces, myNamespaces: s.myNamespaces && withReached(s.myNamespaces, reachedNamespaces) };
     }),
-  setReachRefused: (reachRefused) => set((s) => (hasPlatformAdminClaim(s.whoami) ? { reachRefused } : {})),
-  // What platform reach found (its rows) or refused lasts only while whoami holds the role;
+  setReachRefused: (reachRefused) => set((s) => (readsOrg(s.whoami) ? { reachRefused } : {})),
+  // What the reach found (its rows) or refused lasts only while whoami holds it;
   // withReached put these very row objects in myNamespaces.
   setWhoami: (whoami) =>
     set((s) =>
-      hasPlatformAdminClaim(whoami)
+      readsOrg(whoami)
         ? { whoami }
         : {
             whoami,
@@ -1023,16 +1033,16 @@ export function readReviewCounts(id: Pick<Identity, "org" | "namespace">): Promi
 }
 
 /** Save a namespace pick: in this browser, and as the server-side default, which steers the
- *  person's agent calls that name no namespace. A platform admin's pick becomes that default
- *  only once a fresh list_mine has an active row for it, while it is still the pick, so
- *  platform reach alone never moves those calls. list_mine lists each live claim as a token
+ *  person's agent calls that name no namespace. An org or platform admin's pick becomes that
+ *  default only once a fresh list_mine has an active row for it, while it is still the pick,
+ *  so their own reach (`hasOwnReach`) never moves those calls. list_mine lists each live claim as a token
  *  row, so a claim that outlived its grant does not count. A namespace the person has just
  *  created, accepted or opened from their own tracker list is theirs: those callers save it
  *  with `setSavedNamespace`. */
 export function savePick(ns: string): void {
   const { whoami, identity } = useStore.getState();
   // Auth off keeps the pick in this browser alone (`setSavedNamespace`), so it asks nothing.
-  if (!hasPlatformAdminClaim(whoami) || isAuthDisabled()) return setSavedNamespace(ns);
+  if (!hasOwnReach(whoami) || isAuthDisabled()) return setSavedNamespace(ns);
   keepSavedNamespace(ns);
   if (!identity) return;
   listMine(identity.org).then(

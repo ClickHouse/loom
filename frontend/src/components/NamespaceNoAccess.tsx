@@ -15,8 +15,8 @@ export function NamespaceNoAccess({ namespace }: { namespace: string }) {
   const setView = useStore((s) => s.setView);
   const openNamespacePicker = useStore((s) => s.openNamespacePicker);
   const current = identity?.namespace ?? "";
-  // Boot asked namespace.get for a platform admin's link, which found nothing live or refused
-  // it (a restricted namespace that is not a repository).
+  // Boot asked namespace.get for the link of a token that reads past its claim (`readsOrg`),
+  // which found nothing live or refused it (a restricted namespace that is not a repository).
   const refused = useStore((s) => s.reachRefused === namespace);
   const copy = unchecked
     ? { title: "Try again in a moment", why: "Loom could not read your memberships just now.", lead: "Until then you" }

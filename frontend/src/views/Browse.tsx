@@ -5,8 +5,10 @@ import { Icon } from "@clickhouse/click-ui/Icon";
 import { Link } from "@clickhouse/click-ui/Link";
 import { Select } from "@clickhouse/click-ui/Select";
 import { SearchField } from "@clickhouse/click-ui/SearchField";
-import { browseNamespaces, type BrowseEntry, type MyNamespaceEntry } from "../api";
+import { browseNamespaces, type BrowseEntry, type MyNamespaceEntry, type OrgNamespace } from "../api";
 import { invalidateShared, sharedMine } from "../lib/sharedReads";
+import { sharedOrgNamespaces } from "../lib/ownReach";
+import { hasOwnReach } from "../lib/role";
 import { joinMembership, leaveMembership, withdrawRequest } from "../lib/membership";
 import { joinsThroughCreator } from "../lib/joinActions";
 import { MembersDialog } from "../flows/MembersDialog";
@@ -128,6 +130,9 @@ export function Browse() {
   const [pending, setPending] = useState<Set<string>>(new Set());
   // Namespaces I can invite to (admin, active), memory ones and code / tracker ones apart.
   const [adminNs, setAdminNs] = useState<MyNamespaceEntry[]>([]);
+  // An org admin's org namespaces (`namespace.list`), which it manages by its own reach; null
+  // for anyone else, and while unread. `truncated`: more follow the page read.
+  const [orgRows, setOrgRows] = useState<{ rows: OrgNamespace[]; truncated: boolean } | null>(null);
   const [query, setQuery] = useState("");
   const [joining, setJoining] = useState<string | null>(null);
   const [joinDialog, setJoinDialog] = useState<{ ns: string; row: BrowseEntry } | null>(null);
@@ -166,7 +171,9 @@ export function Browse() {
       // membership the page last read, and with none read the guide's Edit says the access
       // could not be checked.
       sharedMine(identity.org).catch(() => null),
-    ]).then(([browseRows, mineResult]) => {
+      // The boot's read for an org admin, shared; null when it fails, which keeps the last.
+      hasOwnReach(useStore.getState().whoami) ? sharedOrgNamespaces(identity.org).catch(() => null) : null,
+    ]).then(([browseRows, mineResult, orgResult]) => {
       if (!live() || read !== loads.current) return;
       setRefreshing(false);
       setError(failed);
@@ -189,6 +196,7 @@ export function Browse() {
         // Excludes pending-admin requests — until approved I can't act.
         setAdminNs(mineResult.filter((r) => r.role === "admin" && r.status === "active"));
       }
+      if (orgResult) setOrgRows(orgResult);
     });
   };
 
@@ -200,6 +208,7 @@ export function Browse() {
     setInherited(new Set());
     setPending(new Set());
     setAdminNs([]);
+    setOrgRows(null);
   }, [identity.org]);
 
   // Another org's list is not this one's: start from the skeleton.
@@ -249,9 +258,21 @@ export function Browse() {
   // A repository is kind=code and a tracker record kind=qa or tracker, as the server says; a
   // collection is known by its reserved name and managed in the Library.
   const managedCollections = adminNs.filter((r) => isCollectionName(r.namespace)).length;
-  const managedMemory = adminNs.filter(
+  const granted = adminNs.filter(
     (r) => !isCodeKind(r.kind) && !isTrackerKind(r.kind) && !isCollectionName(r.namespace),
   );
+  // An org admin manages every memory namespace of its org (`authz.org_reach`): the org's
+  // list adds those no admin grant names, in name order after them.
+  const orgManaged = useMemo(
+    () => new Set((orgRows?.rows ?? []).filter((r) => !r.kind || r.kind === "memory").map((r) => r.namespace)),
+    [orgRows],
+  );
+  const managedMemory: Array<{ namespace: string; visibility: string; description?: string }> = [
+    ...granted,
+    ...(orgRows?.rows ?? []).filter(
+      (r) => orgManaged.has(r.namespace) && !granted.some((g) => g.namespace === r.namespace),
+    ),
+  ];
   const managedCode = adminNs.filter((r) => isCodeKind(r.kind));
   const managedTracker = adminNs.filter((r) => isTrackerKind(r.kind));
   const repoHint = repoCount > 0 && (
@@ -415,9 +436,9 @@ export function Browse() {
   // A keystroke whose deferred filter still matches the same page leaves the row tree untouched.
   const publicRows = useMemo(() => {
     const standingOf = (ns: string): SpaceStanding => {
-      if (!mine.has(ns)) return "none";
       if (pending.has(ns)) return "pending";
-      return myRole.get(ns) === "admin" ? "admin" : "member";
+      if (orgManaged.has(ns) || myRole.get(ns) === "admin") return "admin";
+      return mine.has(ns) ? "member" : "none";
     };
     return shown.map((r) => (
       <SpaceRow
@@ -437,7 +458,7 @@ export function Browse() {
         actions={rowActions}
       />
     ));
-  }, [shown, mine, pending, myRole, inherited, joining, rowActions, whoami?.delegated]);
+  }, [shown, mine, pending, myRole, orgManaged, inherited, joining, rowActions, whoami?.delegated]);
 
   return (
     <PageContainer>
@@ -491,7 +512,13 @@ export function Browse() {
             Hidden when the caller doesn't admin anything. */}
         {managedShown.length > 0 && (
           <section className="mb-6">
-            <SectionHeading level={2} label="Namespaces you manage" count={managedShown.length} />
+            <SectionHeading
+              level={2}
+              label="Namespaces you manage"
+              count={managedShown.length}
+              // An org admin's reach is why the org's namespaces are here.
+              caption={orgManaged.size > 0 ? `you are an org admin of ${identity.org}` : undefined}
+            />
             <div className="mt-2 space-y-2">
               {managedShown.map((r) => (
                 <SpaceRow
@@ -506,6 +533,11 @@ export function Browse() {
               ))}
             </div>
           </section>
+        )}
+        {orgRows?.truncated && (
+          <p className="-mt-4 mb-6 text-xs text-text-muted" data-testid="org-cut">
+            Your org has more namespaces than this list holds. Open one by its name with the namespace picker or a link.
+          </p>
         )}
         {managedCollections > 0 && (
           <p className="mb-6 text-xs text-text-muted">
@@ -522,7 +554,7 @@ export function Browse() {
           <SectionHeading
             level={2}
             id="spaces-public-heading"
-            label="Public namespaces to join"
+            label="Public namespaces"
             caption={`in ${identity.org}`}
             className="mb-2"
           />
@@ -546,7 +578,7 @@ export function Browse() {
               kind="empty"
               icon="globe"
               title="No public namespaces yet"
-              description="Nobody in your org has opened a public namespace yet. Use Create namespace and make it public, and it appears here for everyone in the org to join. Until then, your own private namespace is the only one you can use."
+              description="Nobody in your org has opened a public namespace yet. Use Create namespace and make it public, and it appears here for everyone in the org to join."
             />
           )}
 
@@ -687,6 +719,8 @@ export function Browse() {
         onOpenChange={setCreateOpen}
         onCreated={() => {
           setCreateOpen(false);
+          // The org's list, read for an org admin, now holds the new namespace too.
+          if (orgRows) invalidateShared("org-namespaces:");
           load();
         }}
       />
@@ -702,7 +736,13 @@ export function Browse() {
           }}
           org={identity.org}
           namespace={manageNs}
-          kind={(rows?.find((r) => r.namespace === manageNs) ?? adminNs.find((r) => r.namespace === manageNs))?.kind}
+          kind={
+            (
+              rows?.find((r) => r.namespace === manageNs) ??
+              adminNs.find((r) => r.namespace === manageNs) ??
+              orgRows?.rows.find((r) => r.namespace === manageNs)
+            )?.kind as MyNamespaceEntry["kind"]
+          }
           startAdding
         />
       )}
@@ -916,6 +956,14 @@ const SpaceRow = memo(function SpaceRow({
             {/* Visibility is not a status: neutral either way. */}
             <Badge text={sentenceCase(visibility)} state="neutral" size="sm" />
             {kind && <Badge text={sentenceCase(kind)} state="neutral" size="sm" />}
+            {/* A public row says where you already stand; a managed row's section says it. */}
+            {entry && member && (
+              <Badge
+                text={standing === "admin" ? "You: admin" : role === "jwt" ? "You: token access" : `You: ${role}`}
+                state="info"
+                size="sm"
+              />
+            )}
           </div>
           {description && <p className="mt-0.5 truncate text-xs text-text-muted">{description}</p>}
           {guideSummary &&

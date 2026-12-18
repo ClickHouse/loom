@@ -912,7 +912,7 @@ describe("losing the platform admin role", () => {
     const reached = { namespace: "group-b", role: "jwt", kind: "memory" } as never;
     const who = { authenticated: true, subject: "ada", org: "dev", namespaces: ["own"] };
     useStore.setState({ whoami: { ...who, roles: ["PLATFORM_ADMIN"] }, myNamespaces: [own], reachedNamespaces: [] });
-    useStore.getState().addReachedNamespace(reached);
+    useStore.getState().addReachedNamespaces([reached]);
     // A grant arrived since: list_mine now names group-b, so its own row stands.
     useStore.getState().setMyNamespaces([own, grant]);
     useStore.getState().setWhoami({ ...who, roles: ["ADMIN"] });

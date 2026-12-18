@@ -161,7 +161,7 @@ export function NamespacePickerList({
 
   const current = identity?.namespace || "—";
   // The stored rows until the panel's read lands, and again if it fails; the panel's read
-  // keeps the namespaces a platform admin reached by link or saved pick, as the stored rows do.
+  // keeps the namespaces the reach added (`reachedNamespaces`), as the stored rows do.
   const known = useMemo(
     () => (unread ? (stored ?? []) : rows ? withReached(rows, reached) : stored),
     [unread, stored, rows, reached],
@@ -222,10 +222,15 @@ export function NamespacePickerList({
   // server's `kind` alone (a name is free text); memory namespaces whose names share a
   // token prefix fold into one per prefix (`nameFamilies`). The names decide the groups, so
   // a keystroke in the search reworks none of them.
-  const memoryNames = listed.filter((r) => !kindGroup(r)).map((r) => r.namespace);
+  // A memory row the reach added (an org admin's org namespaces, a link it opened) is no
+  // claim or grant: those fold into a group of their own, before the name families.
+  const reachedRows = useMemo(() => new Set(reached), [reached]);
+  const memoryNames = listed.filter((r) => !kindGroup(r) && !reachedRows.has(r)).map((r) => r.namespace);
   const families = useMemo(() => nameFamilies(memoryNames), [memoryNames.join("\n")]);
-  const groupOf = (r: MyNamespaceEntry | undefined): string | null =>
-    kindGroup(r) ?? (r && families.get(r.namespace)) ?? null;
+  const groupOf = (r: MyNamespaceEntry | undefined): string | null => {
+    if (!r) return null;
+    return kindGroup(r) ?? (reachedRows.has(r) ? ORG_GROUP : (families.get(r.namespace) ?? null));
+  };
   const currentGroup = groupOf(listed.find((r) => r.namespace === current));
   // Each open starts folded, except the group the current namespace is in as it opens; a
   // group someone folds or opens keeps that (`openGroups`). Boot's rows decide that group at
@@ -277,11 +282,14 @@ export function NamespacePickerList({
   ];
   // A group is open while a search has matches in it (unless someone folded it), or once
   // someone opened it. Name families come first, by prefix: they are memory namespaces.
-  const groups = [...[...new Set(families.values())].sort(), ...KIND_GROUPS]
+  const groups = [...[...new Set(families.values())].sort(), ...KIND_GROUPS, ORG_GROUP]
     .map((g) => {
       const all = byGroup.get(g) ?? [];
       const rows = sortByName(all);
-      const expanded = q ? (searchOpen[g] ?? rows.length > 0) : (openGroups[g] ?? g === openAtFirst.current.group);
+      // The org's group starts open too: its first rows show, then "Show all N".
+      const expanded = q
+        ? (searchOpen[g] ?? rows.length > 0)
+        : (openGroups[g] ?? (g === openAtFirst.current.group || g === ORG_GROUP));
       const shown = expanded ? (showAll[g] ? rows : rows.slice(0, GROUP_CAP)) : [];
       return { g, all, rows, expanded, shown, more: expanded && rows.length > shown.length };
     })
@@ -545,9 +553,12 @@ export function NamespacePickerList({
 
 type KindGroup = "code" | "tracker";
 const KIND_GROUPS: KindGroup[] = ["code", "tracker"];
+/** The group of the rows the reach added; a name family's key ends in a hyphen. */
+const ORG_GROUP = "org";
 const GROUP_META: Record<string, { title: string; icon: IconName }> = {
   code: { title: "Repositories", icon: "code" },
   tracker: { title: "Tracker records", icon: "flag" },
+  [ORG_GROUP]: { title: "Other namespaces in your org", icon: "building" },
 };
 // An open group shows this many rows, then "Show all N".
 const GROUP_CAP = 8;

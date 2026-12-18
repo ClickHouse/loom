@@ -114,9 +114,12 @@ or **Platform admin**. Every page has a shareable URL.
 | **Settings**                 | `/settings`           | **Tokens** (one form for every token: what it reads, where it saves, its expiry; the setup for each MCP client or a script; the list, with what each token reads); **Memory** (`?tab=memory`: patterns never to save, each added as text to find or as a regular expression, with a sweep of the memories it already matches, seeding memory from a document, and the webhooks that receive its memory changes and their deliveries); **Structure** (`?tab=structure`, on a memory namespace: the record schemas, each one's records, as they stand or as they were at a chosen time, when the table adds a **Recorded** column with when each record's version was recorded and "no stated date" beside it on a record whose period is counted from its first write, and disagreements with the record each disagreement superseded, the profile schema, the graph ontology, the entity identity panel (names, decisions, automatic joins and the upgrade's separations: [correcting identity](entity-graph.md#correcting-identity)) and the categories; an admin registers and approves schemas, sets or clears the profile schema, accepts and adds ontology terms and records identity decisions, a writer adds categories); and **Models & keys** for a platform admin.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 
 Open **Namespaces in your org**
-(`/spaces`, the namespaces you manage and the org's public namespaces to join, with each one's
+(`/spaces`, the namespaces you manage and the org's public namespaces, with each one's
 [guide](namespaces-and-sharing.md#a-namespaces-guide) summary, and the guide itself for
-a namespace you belong to) from the namespace picker. A row's **Join** asks which role to
+a namespace you belong to) from the namespace picker. For an org admin, the namespaces it
+manages are every memory namespace of its org (`namespace.list`, up to 2,000; a line says
+when the org holds more), and it manages a public one from its row rather than joining it.
+A public namespace you belong to says the role you hold there (**You: viewer**). A row's **Join** asks which role to
 join at: viewer, picked when you hold no role there, is granted at once where the
 namespace's rule resolves to `open`; a writer or admin request, and any request where the
 rule is `approval`, waits for an admin. Open **Graph** (`/graph`) from
@@ -2602,15 +2605,18 @@ shows the same namespace.
   namespace.
 - **A namespace the account cannot read**, a pending request included, opens a page that
   says so, with the namespace picker in the header and a way to continue in the default
-  namespace. Without the platform admin role, nothing of the link's namespace is read.
-- **A platform admin's link** to a namespace no claim or active grant opens, a pending
-  request included, first reads `namespace.get` for it. Found live, the namespace opens,
+  namespace. Unless the server admits the token past its claim and grants (below),
+  nothing of the link's namespace is read.
+- **The link of a token the server admits past its claim and grants** (whoami's
+  `reads_org`: an org or platform admin's own reach in the token's org, or a `*` claim)
+  to a namespace no claim or active grant opens, a pending request included, first reads
+  `namespace.get` for it. Found live, the namespace opens,
   and its pages, the picker and the header search's Jump to follow its kind. Not found (a
   repository before its first index pass has no namespace row yet), deleted, or refused (a
   restricted namespace other than a repository), the page above opens. Where a request is
   waiting, it says so. Otherwise it says Loom finds no namespace by that name that the role
   reaches, and that such a restricted namespace also needs a grant and a token that names
-  it. When `namespace.get` cannot answer, the link opens and the server answers each read.
+  it. A token of org `*` reaches no org this way: whoami answers `reads_org: false`. When `namespace.get` cannot answer, the link opens and the server answers each read.
   A URL without `?namespace=`, or a link that stays denied, reads `namespace.get` the same
   way for a saved pick that no `namespace.list_mine` row names, a claim the list leaves out
   included, and opens it when found live.
@@ -2662,7 +2668,9 @@ shows the same namespace.
 - **A single sign-on** started on a page returns to it, within ten minutes.
 - **The namespace picker** lists namespaces only, each with its description, and folds
   repositories, tracker records and every three or more memory namespaces whose names
-  share a prefix into groups of their own. A uuid in a name counts as one part, so names
+  share a prefix into groups of their own. An org admin's picker also lists its org's
+  memory namespaces (`namespace.list`) in **Other namespaces in your org**, a group that
+  starts open, and so does a namespace a link opened through the reach described above. A uuid in a name counts as one part, so names
   built as `<kind>-<owner uuid>-<id>` fold per owner. A namespace you reach and have
   not taken up is badged **Not in your sessions** until you pick it there
   (`namespace.mark_seen`): picking it takes it up, which is when
@@ -3784,15 +3792,15 @@ routes serve the dashboard; they are not an integration surface.
   ([tokens and grants](../guides/tokens-and-grants.md)). A link's namespace is never
   saved. The saved default steers those calls only where the token's claims and the
   person's grants and shares reach it: a pick whose grant was revoked since is passed
-  over, and the call lands where it would with no pick saved. Platform reach decides no
-  step of a platform admin's default, in a namespace or a collection: their calls land
+  over, and the call lands where it would with no pick saved. An org or platform admin's
+  own reach decides no step of their default, in a namespace or a collection: their calls land
   where a claim of the token or a grant or share of theirs lets them write, else where
   one lets them read. On a token with no creator (one an operator mints, say), a `*`
   claim names no namespace, so no grant caps it: its calls may land in a pick whose
   grant was revoked, or where the person holds only a viewer grant, a platform admin's
   as anyone's.
-- A platform admin's pick of a namespace no live claim or active grant names is saved in
-  this browser only. The server-side default, which steers the person's agent calls that
+- An org or platform admin's pick of a namespace no live claim or active grant names is
+  saved in this browser only. The server-side default, which steers the person's agent calls that
   name no namespace, keeps the last pick saved there. A fresh `namespace.list_mine`, read
   as the pick is made, decides whether a live claim or active grant names it; a claim whose
   grant went does not count. When that read fails, the pick stays in this browser only.
@@ -3800,16 +3808,14 @@ routes serve the dashboard; they are not an integration surface.
   made before the switch, if any.
 - A pick that question or a tracker's Back puts back is saved as any pick is, server-side
   only where the rules above allow. When nothing is saved server-side (no earlier pick, or
-  a platform admin's pick no live claim or active grant names), the default stays where
-  the switch left it.
-- Boot trusts the token's claims, as for every account: a platform admin's link to a
-  namespace a claim still names after its grant went opens without `namespace.get`, and
-  its pages treat it as a memory namespace.
-- A namespace platform reach opened stays in the picker and Jump to, with its kind, until
-  a reload or the role goes, even if it is deleted or made restricted meanwhile.
-- A token whose namespaces claim is `*` reads namespaces the picker does not list; without
-  the platform admin role, a link to one of those opens the page that says the account has
-  no access. A platform admin's link reads `namespace.get` first (above).
+  an org or platform admin's pick no live claim or active grant names), the default stays
+  where the switch left it.
+- Boot trusts the token's claims, as for every account: a link to a namespace a claim
+  still names after its grant went opens without `namespace.get`, and its pages treat it
+  as a memory namespace.
+- A namespace the reach opened or listed stays in the picker and Jump to, with its kind,
+  until a reload or whoami stops answering `reads_org`, even if it is deleted or made
+  restricted meanwhile.
 - The rail's links carry no namespace: one opened in a new tab shows the saved pick.
 - Admin badges poll only for a confirmed admin of a memory namespace; a code or tracker
   namespace has no conflicts or budget to count.
