@@ -441,8 +441,9 @@ def load_or_build_tree(
 
 
 def _base_archive_paths(checkout: Path, base_rev: str) -> list[str] | None:
-    """Archive pathspecs for what the BASE reading needs: only suffixes the
-    current tree actually tracks (git archive fails on a matching-less
+    """Archive pathspecs for what the BASE reading needs, computed from the
+    BASE tree's own `ls-tree` (a suffix present only at BASE still gets its
+    pattern): suffixes BASE tracks (git archive fails on a matching-less
     pattern), plus tracked symlinks so includes through a link resolve as they
     did in the checkout. Reads objects only; writes nothing in `.git`."""
     try:
@@ -937,9 +938,10 @@ def ownership_of(
     tree: _Tree, checkout: Path | None = None, extra_projects: list[str] | tuple[str, ...] = ()
 ) -> dict[str, str] | None:
     """`owner(file)`: the emitting project chosen deterministically among the
-    candidate projects whose parsed fileNames hold the file, preferring the most
-    specific in-scope member. Candidates are exactly the member set plus its
-    transitive projectReferences closure (`_ownership_pool`). Files that
+    candidate projects whose parsed fileNames hold the file, preferring an
+    error-free holder (a config with a non-TS18003 diagnostic indexes nothing),
+    then the most specific in-scope member. Candidates are exactly the member
+    set plus its transitive projectReferences closure (`_ownership_pool`). Files that
     resolve to one physical path through symlinks form one ownership group; the
     chosen owner is recorded under every spelling and the canonical path. None
     when the oracle did not read the tree."""
@@ -1619,9 +1621,7 @@ def select_projects_for_delta(
         member_set_moved = False
 
     for path in paths:
-        if (path in config_paths or is_project_config_change(path)) and (
-            base_tree is None or base_tree.fallback
-        ):
+        if base_tree is None or base_tree.fallback:
             _log(f"the BASE tree is unavailable — keeping the full project set for {path}")
             return list(projects)
         if path in config_paths:

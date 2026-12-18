@@ -8,8 +8,8 @@ document is kept from a part iff the part's emitter — `--emitter`, defaulting
 to its `--project`, normalised to a project identity — equals `owner(file)`
 from the ownership function: the selected/known member projects plus the
 transitive `projectReferences` closure of their configs, preferring an
-in-scope holder, then an error-free holder (scip-typescript refuses a config
-with a non-TS18003 diagnostic and indexes nothing), with symlinked spellings
+error-free holder (scip-typescript refuses a config with a non-TS18003
+diagnostic and indexes nothing), then an in-scope holder, with symlinked spellings
 grouped by canonical path. A part whose emitter is not the owner is dropped.
 A document no candidate project holds is kept from the emitting project first
 by path, independent of merge order, so a delta and a full pass keep the same
