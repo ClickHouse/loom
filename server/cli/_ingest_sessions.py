@@ -87,7 +87,7 @@ from server.cli._transcripts.model import (
     turn_msg_ids,
 )
 from server.cli.native_memory import checkout_remote
-from server.code.domain.index.remote import repo_tag
+from server.code.domain.index.remote import reference_tag
 
 BATCH_RE: Final = re.compile(r"^imp_[0-9a-f]{16}$")
 # not a setting: a scan or check that ends sooner needs no status line
@@ -729,11 +729,13 @@ class _Run:
     def scope_tags(self, info: SessionInfo) -> list[str]:
         """The tags the plugins' default (`tag`) project scope stamps on a capture from
         the session's folder: `project:<name>`, the name of its checkout (or of the folder
-        outside one), and `repo:<id>` from the checkout's remote as it is now. None for a
-        folder that is gone, and no `repo:` tag without a remote. This shell's
-        LOOM_PROJECT_NAME and LOOM_REPO_REMOTE name the checkout the run started in alone,
-        not a repository nested in it, as the plugin applies them inside the session it
-        runs in."""
+        outside one), and `repo:<id>` from the checkout's remote as it is now. The id is
+        the plugins' for a remote that holds no `?` or `#` and no `@` but the one that
+        ends its login; any other remote is tagged by `reference_tag`, with another id or
+        none (`checkout_remote`). None for a folder that is gone, and no `repo:` tag
+        without a remote. This shell's LOOM_PROJECT_NAME and LOOM_REPO_REMOTE name the
+        checkout the run started in alone, not a repository nested in it, as the plugin
+        applies them inside the session it runs in."""
         if info.project not in self.scopes:
             folder = Path(info.project)
             tags: list[str] = []
@@ -746,7 +748,7 @@ class _Run:
                 env = self.env if ours else {}
                 name = env.get("LOOM_PROJECT_NAME", "").strip() or root.name
                 tags.append(f"project:{name or 'default'}")
-                if repo := repo_tag(checkout_remote(folder, env)):
+                if repo := reference_tag(checkout_remote(folder, env)):
                     tags.append(repo)
             self.scopes[info.project] = tags
         return self.scopes[info.project]

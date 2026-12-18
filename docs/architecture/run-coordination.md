@@ -92,11 +92,15 @@ except that the overlap read takes a key's `summary` from its row seen last (`ar
 `last_seen`): the rows of two days or two principals never merge, and rows not yet merged
 come in no fixed order.
 
-`repo_id` is the 10-hex id a remote names (`repo_id_of` and `repo_tag` in
-`server/code/domain/index/remote.py`), the id the coding plugins compute from the
-`origin` remote. It exists whether or not the repository is in the code index; a run
-that names only `owner/name` or a code namespace gets the id the code registry holds for
-it (`server/tasks/app/repo_ref.py`, `resolve`), and a known id gets the registry's
+`repo_id` is the 10-hex id a remote names (`repo_id_of` and `reference_tag` in
+`server/code/domain/index/remote.py`): the id the coding plugins compute from an
+`origin` remote that holds no `?` or `#` and no `@` but the one that ends its login.
+For a reference with a
+[repository identity](../features/code-index/repositories.md#how-loom-reads-a-repository-reference)
+it exists whether or not the repository is in the code index; a run that names only
+`owner/name` or a code namespace, or whose reference has no identity, gets the id the
+code registry holds for it (`server/tasks/app/repo_ref.py`, `resolve`), and a known id
+gets the registry's
 `owner/name`. Both come only from a repository whose trunk code namespace the writer may
 read (`readable_repo_namespace` in `server/code/app/repo_scope.py`): any other answers as
 one the registry does not hold, so a reference never confirms that a restricted

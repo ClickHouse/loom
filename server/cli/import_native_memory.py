@@ -55,7 +55,7 @@ from server.cli.native_memory import (
     native_mark,
     native_memory_line,
 )
-from server.code.domain.index.remote import repo_tag
+from server.code.domain.index.remote import reference_tag
 from server.core.hashing import sha256_text, sha256_value
 
 # not a setting: one op call
@@ -606,12 +606,14 @@ def project_scope(project: Path, me: str) -> tuple[str, str]:
     real path: Claude Code keeps one notes folder per main checkout, so a linked worktree
     keys the notes as its main checkout does, while a second clone, another project of
     the same name or another person's checkout at the same path keys its own. The tag is
-    the repository's `repo:<10 hex>`, which the plugin's captures carry, else
+    the repository's `repo:<10 hex>`, which the plugin's captures carry for a remote that
+    holds no `?` or `#` and no `@` but the one that ends its login (any other remote is
+    tagged by `reference_tag`, with another id or none, as `checkout_remote` says), else
     `project:<name>` with the checkout's own name, as they carry it."""
     root = os.path.realpath(native_memory.main_root(project).path)
     digest = sha256_text(f"{me}\0{root}")[:8]
     scope = f"{slug(Path(root).name or 'default')}-{digest}"
-    if tag := repo_tag(native_memory.checkout_remote(project, os.environ)):
+    if tag := reference_tag(native_memory.checkout_remote(project, os.environ)):
         return scope, tag
     override = os.environ.get("LOOM_PROJECT_NAME", "").strip()
     return scope, f"project:{override or project.name or 'default'}"
