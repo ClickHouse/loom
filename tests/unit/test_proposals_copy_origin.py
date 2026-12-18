@@ -1,6 +1,7 @@
 """`memory.proposals` names where a proposal a copy rule's run wrote came from: the source
 namespace stored on the row, and the rule and revision of the run. A row without the
-rule's marker and its lineage names neither.
+rule's marker and its lineage names neither, and a restricted source is named only to a
+caller who reads it.
 
 Each test runs the handler over the listing's own statements on the production table."""
 
@@ -10,6 +11,10 @@ from typing import Any
 
 import pytest
 
+import server.identity.app.namespace_classification as nc
+from server.auth import authz
+from server.core import request_work
+from server.identity.app import restricted_access
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_proposals import MemoryProposalsInput
 from server.memory.app import proposals, proposals_ops
@@ -47,6 +52,8 @@ _SETUP = (
             _row(1, "share/deploys", source="notes", trace="copy_rule:shared@2"),
             _row(1, "share/deploys", source="notes", trace="copy_rule:shared@3", version=2),
             _row(2, "share/pager", source="on-call", trace="copy_rule:on-call_notes@12"),
+            # From a restricted source.
+            _row(8, "sealed/keys", source="vault", trace="copy_rule:sealed@1"),
             # Text a writer proposed at the key of a run's proposal: the row keeps the copy's
             # lineage under the writer's trace, or under none.
             _row(3, "rewritten", source="notes", trace="conversation:copy_rule:shared@3"),
@@ -61,8 +68,7 @@ _SETUP = (
 )
 
 
-@pytest.fixture
-async def origins(monkeypatch: pytest.MonkeyPatch) -> dict[str, tuple[str, str]]:
+async def _listed(monkeypatch: pytest.MonkeyPatch) -> dict[str, tuple[str, str]]:
     """`(copied_from, copy_rule)` of every proposal the listing answers, by key."""
 
     async def _policy(*_a: Any, **_k: Any) -> ProposalPolicy:
@@ -79,6 +85,11 @@ async def origins(monkeypatch: pytest.MonkeyPatch) -> dict[str, tuple[str, str]]
     monkeypatch.setattr(proposals_ops, "request_scope", lambda: WHOLE_NAMESPACE)
     out = await proposals_ops.handle_memory_proposals(MemoryProposalsInput(org="o", namespace="n"))
     return {p.memory_key: (p.copied_from, p.copy_rule) for p in out.proposals}
+
+
+@pytest.fixture
+async def origins(monkeypatch: pytest.MonkeyPatch) -> dict[str, tuple[str, str]]:
+    return await _listed(monkeypatch)
 
 
 async def test_a_rule_made_proposal_names_its_source_and_rule(
@@ -106,3 +117,48 @@ async def test_a_proposal_that_is_no_copy_names_neither(
     assert origins["own"] == ("", "")
     assert origins["own_traced"] == ("", "")
     assert origins["no_lineage"] == ("", "")
+
+
+async def test_a_restricted_source_is_named_only_to_its_readers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`vault` is restricted and the reviewer holds no grant on it, nor on `notes`. Fails
+    when the reviewer is told `vault` or the rule that read it, when the standard `notes`
+    is withheld, or when a reviewer granted `vault` is told it without the restricted-access
+    audit row."""
+    grants: set[str] = set()
+    noted: list[tuple[str, str, str]] = []
+
+    async def is_restricted(org: str, namespace: str) -> bool:
+        return namespace == "vault"
+
+    async def row_in_scope(org: str, namespace: str, *_a: Any, **_k: Any) -> bool:
+        return namespace in grants
+
+    async def note(auth: Any, *, op: str, org: str, namespace: str, transport: str) -> bool:
+        noted.append((op, namespace, transport))
+        return True
+
+    monkeypatch.setattr(nc, "is_restricted", is_restricted)
+    monkeypatch.setattr(authz, "row_in_scope", row_in_scope)
+    monkeypatch.setattr(restricted_access, "note_restricted_access", note)
+    request_work.begin().admitted = ("o", "n")
+    withheld = await _listed(monkeypatch)
+    assert withheld["sealed/keys"] == ("", "")
+    assert withheld["share/deploys"] == ("notes", "shared@3")
+    assert noted == []
+    grants.add("vault")
+    named = await _listed(monkeypatch)
+    assert named["sealed/keys"] == ("vault", "sealed@1")
+    assert noted == [("memory.proposals", "vault", "copy_origin")]
+
+
+async def test_an_unread_classification_names_no_source(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a source is named while whether it is restricted cannot be read."""
+
+    async def unread(org: str, namespace: str) -> bool:
+        raise nc.ClassificationUnavailable("the directory could not be read")
+
+    monkeypatch.setattr(nc, "is_restricted", unread)
+    origins = await _listed(monkeypatch)
+    assert origins["share/deploys"] == origins["sealed/keys"] == ("", "")

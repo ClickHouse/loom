@@ -58,7 +58,7 @@ from server.core.listed_names import quoted_name, quoted_scope
 from server.core.logging_config import request_id_var
 from server.identity.app.namespace import refuse_unwritable_name
 from server.identity.app.request_scope import request_scope
-from server.identity.app.restricted_access import note_restricted_access
+from server.identity.app.restricted_access import note_restricted_access, unnamed_namespaces
 from server.identity.app.reviewers import person
 from server.identity.domain.read_scope import ReadFilters
 from server.memory.api.models_copy_rules import (
@@ -353,13 +353,21 @@ async def handle_copy_rule_list(input: MemoryCopyRuleListInput) -> MemoryCopyRul
     }
     runs = [counted_run(stored.get(str(row["rule_id"])), row["created_at"]) for row in rows]
     reads = await _reason_readers(input.org, rows, runs)
-    return MemoryCopyRuleListOutput(
-        rules=[
-            _listed(row, run, reason_served=served)
-            for row, run, served in zip(rows, runs, reads, strict=True)
-        ],
-        unattended_runs_enabled=enabled,
+    rules = [
+        _listed(row, run, reason_served=served)
+        for row, run, served in zip(rows, runs, reads, strict=True)
+    ]
+    # A restricted source is named only to a reader of it.
+    hidden = await unnamed_namespaces(
+        input.org,
+        (r.from_namespace for r in rules),
+        op="memory.copy_rule.list",
+        transport="copy_rule",
     )
+    for rule in rules:
+        if rule.from_namespace in hidden:
+            rule.from_namespace = ""
+    return MemoryCopyRuleListOutput(rules=rules, unattended_runs_enabled=enabled)
 
 
 _REACH_UNCHECKED = (

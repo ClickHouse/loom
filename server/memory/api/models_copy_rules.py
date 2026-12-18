@@ -51,7 +51,8 @@ class CopyRuleLastRun(BaseModel):
 class CopyRule(BaseModel):
     # The rule's id within its namespace.
     rule_id: str
-    # The namespace of the same org the rule reads; fixed for the rule's life.
+    # The namespace of the same org the rule reads; fixed for the rule's life. "" for a
+    # restricted source the caller does not read.
     from_namespace: str
     # The stored conditions, every one of which a copied memory meets.
     conditions: dict[str, Any]

@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+from collections.abc import Iterable
 from typing import Any
 
 from server.core.background import register_deferred_task
@@ -154,6 +155,31 @@ async def reads_named_namespace(org: str, namespace: str, *, op: str, transport:
     return True
 
 
+async def unnamed_namespaces(
+    org: str, namespaces: Iterable[str], *, op: str, transport: str
+) -> set[str]:
+    """The namespaces of `namespaces` a stored name may not be shown to the current
+    principal as: a restricted one it does not read (`reads_named_namespace`, which leaves
+    the audit row of one it reads), and any whose classification could not be read, which
+    marks the request. A namespace that reads as `standard` is named."""
+    from server.auth.directory import ClassificationUnavailable
+    from server.auth.fail_closed import note_answered_unverified
+    from server.identity.app import namespace_classification as nc
+
+    async def unnamed(namespace: str) -> bool:
+        try:
+            if not await nc.is_restricted(org, namespace):
+                return False
+        except ClassificationUnavailable:
+            note_answered_unverified()
+            return True
+        return not await reads_named_namespace(org, namespace, op=op, transport=transport)
+
+    asked = sorted(set(namespaces))
+    hidden = await asyncio.gather(*(unnamed(ns) for ns in asked))
+    return {ns for ns, hide in zip(asked, hidden, strict=True) if hide}
+
+
 async def note_restricted_grants(
     auth: Any, *, op: str, org: str, namespaces: list[str], granted_to: str
 ) -> None:
@@ -193,4 +219,5 @@ __all__ = [
     "note_restricted_grants",
     "note_worker_access",
     "reads_named_namespace",
+    "unnamed_namespaces",
 ]

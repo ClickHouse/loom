@@ -80,7 +80,7 @@ The owner is the token's subject, never a field of the body.
 
 ### Who may list
 
-Every viewer of the destination reads each rule's source name, conditions, owner and [schedule](#schedule). The owner, who reads both namespaces, chose to name the source in the destination. Each rule also carries `executed_as`, the `source_trace` every proposal of the rule at its revision carries: `copy_rule:<rule_id>@<revision>`. Each rule carries `last_run` and `next_due` too; the reason of a last run is read by fewer callers ([run record](#run-record)).
+Every viewer of the destination reads each rule's source name, conditions, owner and [schedule](#schedule). The owner, who reads both namespaces, chose to name the source in the destination. A restricted source is the exception: only a caller who reads it is told its name, and that leaves the restricted-access audit row; any other caller gets `from_namespace: ""` and the rest of the rule, as it does when the source's classification cannot be read. Each rule also carries `executed_as`, the `source_trace` every proposal of the rule at its revision carries: `copy_rule:<rule_id>@<revision>`. Each rule carries `last_run` and `next_due` too; the reason of a last run is read by fewer callers ([run record](#run-record)).
 
 ### Who may delete
 
@@ -321,7 +321,7 @@ A proposal a run wrote is decided with `memory.proposal_decide`, by the content 
 
 An accepted copy keeps its `source_trace`, so the copies of one revision are found by it: a `memory.apply` preview with the filter `source_trace: "copy_rule:<rule_id>@<revision>"` lists them, and a second call that names the previewed rows deletes them (`loom memory apply --source-trace copy_rule:<rule_id>@<revision> --action delete --out <file>` saves the preview, and `loom memory apply --from <file> --apply` sends the second call).
 
-The marker says that a rule's run wrote the row's text. A request cannot write it: a `source_trace` starting with `copy_rule:` is refused on every write that takes one, and `namespace.restore` drops it from a payload row. A row that holds another text than the run wrote does not keep it: `memory.update` and `memory.update_by_id` drop it when they store another text, `memory.set` stores its caller's trace in its place, and a copy of a rule-made copy into another namespace drops it. Such a row keeps its lineage columns, so the outcome table judges it as this source's copy, and it is not counted among the rule's undecided proposals. `memory.proposals` answers `copied_from` and `copy_rule` for a row that has both the marker and the lineage, and neither field for any other row.
+The marker says that a rule's run wrote the row's text. A request cannot write it: a `source_trace` starting with `copy_rule:` is refused on every write that takes one, and `namespace.restore` drops it from a payload row. A row that holds another text than the run wrote does not keep it: `memory.update` and `memory.update_by_id` drop it when they store another text, `memory.set` stores its caller's trace in its place, and a copy of a rule-made copy into another namespace drops it. Such a row keeps its lineage columns, so the outcome table judges it as this source's copy, and it is not counted among the rule's undecided proposals. `memory.proposals` answers `copied_from` and `copy_rule` for a row that has both the marker and the lineage, and neither field for any other row, nor for one whose source is restricted and unread by the caller, as the rule list names it.
 
 ### What a run does not propose again
 

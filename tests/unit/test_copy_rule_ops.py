@@ -19,7 +19,9 @@ from typing import Any
 import pydantic
 import pytest
 
-from server.core import instances, leases
+import server.identity.app.namespace_classification as nc
+from server.auth import authz
+from server.core import instances, leases, request_work
 from server.core.ch import caller_shaped_var
 from server.core.ch_params import FIELD_BYTES, format_bind_value
 from server.core.datetimes import naive_utc_now
@@ -32,6 +34,7 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
+from server.identity.app import restricted_access
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_copy_rules import (
     MemoryCopyRuleDeleteInput,
@@ -641,6 +644,40 @@ async def test_a_list_of_100_rules_from_20_sources_makes_20_scope_checks_and_one
     assert rules.run_reads[2] == ["rule-007"]
     assert rules.checks == [("notes-07", Role.VIEWER)]
     assert one.last_run.reason is None
+
+
+async def test_a_restricted_source_is_named_only_to_a_reader_of_it(
+    rules: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`alice-notes` is restricted; `team-notes` is not, and the administrator of the
+    destination holds no grant on either. Fails when the administrator is told the
+    restricted source, when the standard one is withheld from it, or when the owner, who
+    reads the restricted one, is told it without the restricted-access audit row."""
+    noted: list[tuple[str, str, str]] = []
+
+    async def is_restricted(org: str, namespace: str) -> bool:
+        return namespace == SOURCE
+
+    async def note(auth: Any, *, op: str, org: str, namespace: str, transport: str) -> bool:
+        noted.append((op, namespace, transport))
+        return True
+
+    monkeypatch.setattr(nc, "is_restricted", is_restricted)
+    monkeypatch.setattr(authz, "row_in_scope", copy_rules.row_in_scope)
+    monkeypatch.setattr(restricted_access, "note_restricted_access", note)
+    owner = principal(
+        "writer", subject="alice", service_account=False, namespaces=(TEAM, SOURCE, "team-notes")
+    )
+    await save(owner)
+    await save(owner, "shared", from_namespace="team-notes")
+    request_work.begin().admitted = (ORG, TEAM)
+    assert [(r.rule_id, r.from_namespace) for r in await listed(auth=ADMIN)] == [
+        ("runbooks", ""),
+        ("shared", "team-notes"),
+    ]
+    assert noted == []
+    assert [r.from_namespace for r in await listed(auth=owner)] == [SOURCE, "team-notes"]
+    assert noted == [("memory.copy_rule.list", SOURCE, "copy_rule")]
 
 
 # The owner's standing: a consent is stored only while its owner reaches both namespaces
