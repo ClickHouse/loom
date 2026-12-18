@@ -452,21 +452,34 @@ func TestACallOnAnAddressThatHoldsAnAtFailsBeforeARequestIsSent(t *testing.T) {
 
 func TestNoTokenIsRenewedForAnAddressThatHoldsAnAt(t *testing.T) {
 	path := credentialHome(t)
-	// The stored access token has expired, so a call on a sendable address renews it first.
-	saveTestSession(t, path, "https://loom.example/base/ci@made-up", -60)
-	before, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var sent atomic.Int32
-	client := New(Config{Profile: "work", Org: "acme", Namespace: "support", HTTPClient: countingHTTPClient(&sent)})
-	_, err = client.Get(context.Background(), "release_window")
-	assertAtRefusal(t, err, "memory.get", atInPathRefusal)
-	if n := sent.Load(); n != 0 {
-		t.Errorf("the HTTP client was called %d times", n)
-	}
-	if after, err := os.ReadFile(path); err != nil || string(after) != string(before) {
-		t.Errorf("the credentials file changed: %v", err)
+	const inQuery = "https://loom.example/base?key=ci@made-up"
+	for i, tc := range []struct {
+		stored, profileEnv string
+		cfg                Config
+	}{
+		// The stored server holds the "@".
+		{"https://loom.example/base/ci@made-up", "", Config{Profile: "work"}},
+		// The address given holds it in a query, which a session's server does not keep.
+		{"https://loom.example/base", "", Config{Profile: "work", BaseURL: inQuery}},
+		{"https://loom.example/base", "work", Config{BaseURL: inQuery}},
+	} {
+		t.Setenv("LOOM_PROFILE", tc.profileEnv)
+		// The stored access token has expired, so a call on a sendable address renews it first.
+		saveTestSession(t, path, tc.stored, -60)
+		before, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var sent atomic.Int32
+		tc.cfg.Org, tc.cfg.Namespace, tc.cfg.HTTPClient = "acme", "support", countingHTTPClient(&sent)
+		_, err = New(tc.cfg).Get(context.Background(), "release_window")
+		assertAtRefusal(t, err, "memory.get", atInPathRefusal)
+		if n := sent.Load(); n != 0 {
+			t.Errorf("row %d: the HTTP client was called %d times", i, n)
+		}
+		if after, err := os.ReadFile(path); err != nil || string(after) != string(before) {
+			t.Errorf("row %d: the credentials file changed: %v", i, err)
+		}
 	}
 }
 
