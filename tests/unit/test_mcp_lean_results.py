@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from server.core.invisible_chars import json_literal
+from server.core.read_envelope import Coverage, LegCoverage, finish_coverage
 from server.memory.api.models_loom_search import SearchOutput
 from server.memory.domain.use_guidance import guidance_for_row
 from server.operations import read_projection
@@ -25,6 +26,7 @@ from server.transport.lean_results import (
     lean_search_result,
 )
 from server.transport.mcp_runs import caller_session
+from tests.unit._search_plan import SEARCHED
 
 # A representative loom_search payload, cut down: two fact hits, one episodic chunk, the reader paragraph, the
 # retrieval accounting. The answer is one word.
@@ -398,15 +400,13 @@ def test_lean_mcp_preserves_the_exact_guidance_of_each_served_item() -> None:
         },
     }
     full = SearchOutput.model_validate(
-        {**payload, "profile": {"error": "unavailable"}}
+        {**payload, "profile": {"error": "unavailable"}, "coverage": SEARCHED}
     ).model_dump()
     assert full["memory"] == payload["memory"]
     assert full["knowledge"] == payload["knowledge"]
     assert full["profile"] == {"error": "unavailable"}
-    assert SearchOutput(memory={"error": "unavailable", "results": []}).model_dump()["memory"] == {
-        "error": "unavailable",
-        "results": [],
-    }
+    failed = SearchOutput(memory={"error": "unavailable", "results": []}, coverage=SEARCHED)
+    assert failed.model_dump()["memory"] == {"error": "unavailable", "results": []}
     lean_search = lean_search_result(full, {"bodies": "none"})
     assert lean_search["memory"]["results"][0]["use_guidance"] == memory
     assert lean_search["knowledge"]["results"][0]["use_guidance"] == document
@@ -469,15 +469,24 @@ def test_lean_keeps_coverage_and_item_times() -> None:
         assert leaned[name] == full[name], name
 
 
+def _searched_memory() -> Coverage:
+    """The coverage of a search whose one leg, memory, was searched and found nothing."""
+    legs = [LegCoverage(leg="memory", state="searched", hits=0)]
+    return finish_coverage(
+        Coverage(complete=True, legs=legs, summary=""), empty=True, view="summary"
+    )
+
+
 def test_lean_adds_no_coverage_to_an_answer_without_one() -> None:
     from server.memory.api.models_crud import MemoryGetOutput
     from server.transport.lean_results import coverage_field, keep_coverage
 
     today = MemoryGetOutput(found=True, value="v").model_dump(mode="json")
     assert "coverage" not in keep_coverage(MemoryGetOutput, today, lean_result(today, {}))
+    # Every search answer carries one, which passes through whole.
     assert coverage_field(SearchOutput) == "coverage"
-    present = SearchOutput().model_dump(mode="json")
-    assert "coverage" not in lean_search_result(present, {})
+    present = SearchOutput(coverage=_searched_memory()).model_dump(mode="json")
+    assert lean_search_result(present, {})["coverage"] == present["coverage"]
 
 
 def test_tool_text_starts_with_the_coverage_sentence() -> None:
@@ -648,7 +657,7 @@ def test_lean_search_keeps_past_time_fields() -> None:
 def test_search_text_starts_with_coverage_sentence() -> None:
     """The text of a `loom_search` result for another time starts with the coverage
     sentence, which names the namespace and that only it was searched; with no time
-    field the text starts as before."""
+    field it starts with the sentence of the legs searched, then the count line."""
     full = _past_search()
     answer = mcp_tools.search_answer(
         copy.deepcopy(full), {"query": "plan"}, "team", caller_session(None, "")
@@ -658,11 +667,11 @@ def test_search_text_starts_with_coverage_sentence() -> None:
     assert text.startswith(summary) and "namespace team" in summary
     assert "Only this namespace was searched." in summary
     assert answer["structuredContent"]["coverage"] == full["coverage"]
-    today = SearchOutput().model_dump(mode="json")
-    assert "coverage" not in today
+    today = SearchOutput(coverage=_searched_memory()).model_dump(mode="json")
     answer = mcp_tools.search_answer(today, {"query": "plan"}, "team", caller_session(None, ""))
-    text = answer["content"][0]["text"]
-    assert text.startswith("loom_search 'plan':")
+    first, second = answer["content"][0]["text"].splitlines()[:2]
+    assert first == "Searched memory. An empty result is not evidence of absence."
+    assert second.startswith("loom_search 'plan':")
 
 
 def test_a_time_field_with_no_scope_named_searches_one_namespace_over_mcp() -> None:

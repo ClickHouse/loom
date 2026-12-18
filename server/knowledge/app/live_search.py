@@ -203,8 +203,10 @@ async def search(
 ) -> LiveResult | None:
     """Unavailable private work contributes no section and exposes no error detail.
 
-    With a `selection` of `(namespace, name)` the sources searched are the ones it
-    names, in its order, and the answer is never None: it carries one outcome per name."""
+    A refused request answers a result with no hits that names the refusal (`reason`),
+    which is not published. With a `selection` of `(namespace, name)` the sources
+    searched are the ones it names, in its order, and the answer is never None: it
+    carries one outcome per name."""
     auth = current_auth()
     refusal = _refusal(auth, org, query)
     if not refusal and not request_work.mark_mirrored():
@@ -218,7 +220,7 @@ async def search(
         with private_work():
             return await _search_named(auth, org, namespaces, query, top_k, named, deadline)
     if refusal:
-        return None
+        return LiveResult((), deadline, reason=refusal)
     set_query_tag("search.query.live")
     with private_work():
         try:

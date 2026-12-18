@@ -29,6 +29,7 @@ from server.core.listed_names import quoted_name
 from server.core.naming import SENTINEL, named
 from server.core.past_time import CLOCK_MARGIN_S
 from server.core.pg_lease import PublicationPending
+from server.core.read_envelope import fanout_coverage
 from server.embedding import get_embedder
 from server.embedding.documents import document_vector
 from server.erasure.app import handlers as erasure_handlers
@@ -1698,7 +1699,7 @@ async def handle_conversation_search(
             _wire_hit(h, home=input.namespace, deletable=(h.namespace, h.session_id) in may_delete)
             for h in page.hits
         ],
-        namespaces_skipped=skipped,
+        coverage=fanout_coverage("conversations", unread=skipped, hits=len(page.hits)),
         lexical_truncated=page.lexical_truncated,
         empty_note=page.empty_note,
     )

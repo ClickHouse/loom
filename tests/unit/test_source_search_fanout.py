@@ -13,6 +13,7 @@ from server.knowledge.app.source_corpus import LostCorpus
 from server.memory.api.models_search import MemorySearchOutput
 from server.memory.app.loom_search import fanout
 from server.memory.app.loom_search.answer_first import Lead
+from tests.unit._search_plan import NO_DEADLINE, search_plan
 
 
 def hit(uri, score):
@@ -120,22 +121,26 @@ def install(monkeypatch, *, ordinary_needs_widen=False, fail_ordinary_wider=Fals
 
 
 async def run():
-    return await fanout.search_sections(
-        org="acme",
-        namespace="home",
-        agent="reader",
-        query="cache",
-        top_k=2,
-        tags=[],
-        kinds_first=[],
-        namespace_scope="this",
-        recipe="",
-        bodies="excerpt",
-        page="",
-        explain=False,
-        repo_namespace="",
-        tracker_plan=None,
+    payload, _ = await fanout.search_sections(
+        await search_plan(
+            org="acme",
+            namespace="home",
+            agent="reader",
+            query="cache",
+            top_k=2,
+            tags=[],
+            kinds_first=[],
+            namespace_scope="this",
+            recipe="",
+            bodies="excerpt",
+            page="",
+            explain=False,
+            repo_namespace="",
+            tracker_plan=None,
+        ),
+        NO_DEADLINE,
     )
+    return payload
 
 
 async def test_sibling_revocation_restores_rows_and_metadata_before_final_assembly(monkeypatch):

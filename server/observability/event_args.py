@@ -97,6 +97,10 @@ IDENTIFIER_KEYS: frozenset[str] = frozenset(
         "outcome",
         "kind",
         "scope",
+        # search.query: the corpora a call selected and how much of its coverage block it
+        # asked for, so the share of narrowed searches is one GROUP BY away.
+        "sections",
+        "coverage",
         "search_mode",
         # knowledge.search: whether its literal matched as a whole identifier; never the
         # literal itself.

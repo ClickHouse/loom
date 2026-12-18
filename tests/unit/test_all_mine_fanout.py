@@ -18,6 +18,7 @@ import server.identity.app.namespace_kinds as nk
 import server.identity.app.namespace_visibility as nv
 from server.auth.fanout import Fanout, namespaces_to_search
 from server.auth.jwt import AuthInfo
+from server.core.read_envelope import fanout_coverage
 from server.core.vectors.private_first import private_first_passes
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.app import knowledge_search
@@ -215,20 +216,28 @@ def test_knowledge_reads_an_addressed_public_namespace_in_the_first_pass(
     assert read == [["team", "home"]], "one statement for the first pass; the public one not needed"
 
 
-def test_the_loom_search_text_names_the_skipped_namespaces() -> None:
-    payload = copy.deepcopy(SEARCH_PAYLOAD)
-    payload["namespaces_skipped"] = ["work", "home"]
-    answer = mcp_tools.search_answer(
-        payload, {"query": "q"}, "local", caller_session(None, "session-1")
-    )
-    text = answer["content"][0]["text"]
-    assert "Not read, over the fan-out cap: work, home." in text.splitlines()
+def test_the_loom_search_text_names_the_unread_namespaces() -> None:
+    def _text(names: list[str], more: int | None = None) -> str:
+        payload = copy.deepcopy(SEARCH_PAYLOAD)
+        payload["coverage"] = fanout_coverage("memory", unread=names, hits=1).model_dump(
+            mode="json"
+        )
+        if more:
+            payload["coverage"]["legs"][0].update(reason="fanout_limit", namespaces_more=more)
+        answer = mcp_tools.search_answer(
+            payload, {"query": "q"}, "local", caller_session(None, "session-1")
+        )
+        return str(answer["content"][0]["text"])
 
-    payload["namespaces_skipped"] = [f"ns-{i}" for i in range(8)]
-    text = mcp_tools.search_answer(
-        payload, {"query": "q"}, "local", caller_session(None, "session-1")
-    )["content"][0]["text"]
-    assert "ns-0, ns-1, ns-2, ns-3, ns-4 and 3 more (namespaces_skipped)." in text
+    assert "Not read: work, home; name one to search it." in _text(["work", "home"]).splitlines()
+    eight = [f"ns-{i}" for i in range(8)]
+    assert "Not read: ns-0, ns-1, ns-2, ns-3, ns-4 (+3 more); name one to search it." in _text(
+        eight
+    )
+    # The summary view cut the names a long list held to a count.
+    assert "Not read: ns-0 (+9 more); name one to search it." in _text(["ns-0"], 9)
+    assert "Not read: 9 namespaces; name one to search it." in _text([], 9)
+    assert "Not read" not in _text([])
 
 
 def test_an_unaddressed_search_starts_at_home_even_past_the_cap(
@@ -299,7 +308,15 @@ def test_the_conversation_search_reads_the_same_namespaces(
     assert read == [["local", "work"]], "every namespace in one search"
     # a hit names its namespace only when it is not the addressed one
     assert [(h.namespace, h.msg_id) for h in out.hits] == [("work", "work"), ("", "local")]
-    assert out.namespaces_skipped == ["home"]
+    assert out.coverage is not None
+    [leg] = out.coverage.legs
+    assert (leg.leg, leg.state, leg.reason, leg.namespaces) == (
+        "conversations",
+        "partial",
+        "fanout_limit",
+        ["home"],
+    )
+    assert "namespaces_skipped" not in out.model_dump()
 
 
 def test_private_first_reads_the_public_pass_only_when_the_private_one_misses() -> None:

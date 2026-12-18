@@ -25,6 +25,7 @@ from server.memory.api.models_search import MemorySearchOutput
 from server.memory.app.loom_search import fanout
 from server.memory.domain.assistant_rules import hits_to_ask
 from server.observability import degradations
+from tests.unit._search_plan import NO_DEADLINE, search_plan
 
 
 def hit(uri, *, other=False):
@@ -140,20 +141,23 @@ async def test_independently_cancelled_knowledge_child_is_propagated(monkeypatch
     monkeypatch.setattr("server.auth.fanout.namespaces_to_search", namespaces)
     with pytest.raises(asyncio.CancelledError):
         await fanout.search_sections(
-            org="acme",
-            namespace="home",
-            agent="reader",
-            query="cache",
-            top_k=2,
-            tags=[],
-            kinds_first=[],
-            namespace_scope="this",
-            recipe="",
-            bodies="excerpt",
-            page="",
-            explain=False,
-            repo_namespace="",
-            tracker_plan=None,
+            await search_plan(
+                org="acme",
+                namespace="home",
+                agent="reader",
+                query="cache",
+                top_k=2,
+                tags=[],
+                kinds_first=[],
+                namespace_scope="this",
+                recipe="",
+                bodies="excerpt",
+                page="",
+                explain=False,
+                repo_namespace="",
+                tracker_plan=None,
+            ),
+            NO_DEADLINE,
         )
 
 

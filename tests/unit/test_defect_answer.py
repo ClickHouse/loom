@@ -13,6 +13,7 @@ from server.memory.app.loom_search import answer_first as af
 from server.memory.app.loom_search import tracker_leg as tl
 from server.memory.domain import fact_quality
 from server.tracker.domain import defect_answer as da
+from tests.unit._search_plan import held_back_text
 
 
 @pytest.mark.parametrize(
@@ -124,10 +125,12 @@ def test_a_tracker_verdict_leads_and_the_other_sections_narrow() -> None:
         kn[0]["content"].endswith("…") and len(kn[0]["content"]) <= da.VERDICT_KNOWLEDGE_CHARS + 1
     )
     assert p["conversations"]["results"] == []
-    w = p["withheld"]
-    assert w["reason"] == "tracker_verdict_leads" and w["loom_output"] == 2
-    assert w["knowledge"] == 2 and w["conversations"] == 1 and w["memory"] == 1
-    assert "tracker verdict answers" in af.withheld_note(p)
+    assert p[af.HELD_BACK] == {
+        "memory": {"loom_output": 1, "tracker_verdict_leads": 1},
+        "knowledge": {"tracker_verdict_leads": 2},
+        "conversations": {"loom_output": 1, "tracker_verdict_leads": 1},
+    }
+    assert "tracker verdict answers" in held_back_text(p)
 
 
 def test_without_a_verdict_only_loom_output_goes() -> None:
@@ -135,7 +138,10 @@ def test_without_a_verdict_only_loom_output_goes() -> None:
     af.answer_first(p, "jdoe")
     assert [h["memory_key"] for h in p["memory"]["results"]] == ["m1", "m2", "m3", "m4"]
     assert len(p["knowledge"]["results"]) == 3 and len(p["conversations"]["results"]) == 1
-    assert p["withheld"] == {"loom_output": 2, "reason": "loom_output"}
+    assert p[af.HELD_BACK] == {"memory": {"loom_output": 1}, "conversations": {"loom_output": 1}}
+    assert (
+        held_back_text(p) == " Withheld 1 memory, 1 conversations hit(s) quoting Loom's own output."
+    )
 
 
 def test_a_hint_note_quoting_a_loom_refusal_stays() -> None:
@@ -145,12 +151,12 @@ def test_a_hint_note_quoting_a_loom_refusal_stays() -> None:
         "content_excerpt": "Checkout notes\n- Loom test gate refuses a full pytest run; pass -x.",
     }
     p = {"memory": {"results": [hint, {**hint, "memory_key": "m1"}]}}
-    assert da.drop_loom_output(p) == 1 and p["memory"]["results"] == [hint]
+    assert da.drop_loom_output(p) == {"memory": 1} and p["memory"]["results"] == [hint]
 
 
 def test_explain_keeps_everything() -> None:
     assert af.answer_first(p := _payload(), "jdoe", explain=True).row is None
-    assert len(p["memory"]["results"]) == 5 and "withheld" not in p
+    assert len(p["memory"]["results"]) == 5 and af.HELD_BACK not in p
 
 
 @pytest.mark.parametrize(
@@ -377,7 +383,7 @@ def test_the_native_memory_and_save_lines_are_loom_output_and_a_like_sentence_is
 @pytest.mark.parametrize("marker", SWITCH_MARKERS)
 def test_a_switch_answer_quoted_back_is_loom_output(marker: str) -> None:
     payload = {"memory": {"results": [{"content_excerpt": f"[assistant] {marker} …"}]}}
-    assert da.drop_loom_output(payload) == 1
+    assert da.drop_loom_output(payload) == {"memory": 1}
 
 
 @pytest.mark.parametrize(
@@ -414,7 +420,9 @@ def test_a_relayed_workstream_list_is_loom_output() -> None:
         "Move ledger rows to the new table\npricing-question · 3 hours ago"
     )
     assert fact_quality.chunk_junk_class(chunk) == "loom_output"
-    assert da.drop_loom_output({"conversations": {"results": [{"content": chunk}]}}) == 1
+    assert da.drop_loom_output({"conversations": {"results": [{"content": chunk}]}}) == {
+        "conversations": 1
+    }
 
 
 def test_a_reply_that_relays_a_switch_answer_is_dropped_with_its_answer() -> None:
@@ -428,7 +436,9 @@ def test_a_reply_that_relays_a_switch_answer_is_dropped_with_its_answer() -> Non
         "page cursor: it skips the last row of each page."
     )
     assert fact_quality.chunk_junk_class(chunk) == "loom_output"
-    assert da.drop_loom_output({"conversations": {"results": [{"content": chunk}]}}) == 1
+    assert da.drop_loom_output({"conversations": {"results": [{"content": chunk}]}}) == {
+        "conversations": 1
+    }
 
 
 @pytest.mark.parametrize(
@@ -440,7 +450,7 @@ def test_a_reply_that_relays_a_switch_answer_is_dropped_with_its_answer() -> Non
 )
 def test_tracker_output_from_the_plugin_and_server_is_withheld(marker: str) -> None:
     payload = {"memory": {"results": [{"content_excerpt": f"tracker record: {marker}"}]}}
-    assert da.drop_loom_output(payload) == 1
+    assert da.drop_loom_output(payload) == {"memory": 1}
     assert payload["memory"]["results"] == []
 
 
@@ -455,7 +465,7 @@ def test_tracker_output_from_the_plugin_and_server_is_withheld(marker: str) -> N
 )
 def test_a_row_line_of_a_bug_report_quoted_back_is_withheld(line: str) -> None:
     payload = {"memory": {"results": [{"content_excerpt": line}]}}
-    assert da.drop_loom_output(payload) == 1
+    assert da.drop_loom_output(payload) == {"memory": 1}
     assert payload["memory"]["results"] == []
 
 

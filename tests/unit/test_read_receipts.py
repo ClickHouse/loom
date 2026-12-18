@@ -32,6 +32,7 @@ from server.memory.domain.read_receipts import (
 )
 from server.memory.store import read_receipts as store
 from server.settings import settings
+from tests.unit._search_plan import SEARCHED
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.clock_fake import ManualClock, idle_time
 
@@ -1502,7 +1503,9 @@ def test_a_governed_definition_is_receipted_at_the_shared_copy_it_served(
     # the source row was edited after the promotion: the answer carried the copy's text
     assert _receipts(written) == [_receipt(MEMORY, "n", key, 12, SHA)]
     # search.query serves the hit dumped, without its stored version, and keeps the model
-    wire = SearchOutput.model_validate({"memory": out.model_dump(mode="json")})
+    wire = SearchOutput.model_validate(
+        {"memory": out.model_dump(mode="json"), "coverage": SEARCHED}
+    )
     wire._memory_hits = out.results
     _run(_op(note, wire, rr.search_query_items), SearchInput(**ident, query="q"))
     assert _receipts(written)[1:] == [_receipt(MEMORY, "n", key, 12, SHA)]
@@ -1523,7 +1526,7 @@ def test_search_query_receipts_the_row_a_whole_body_came_from(
     hits = [_hit("body", version=8, row_version=9)]
     dumped = MemorySearchOutput(results=hits, embedding_model="e").model_dump(mode="json")
     assert dumped["results"][0]["version"] == 8 and "_row_version" not in dumped["results"][0]
-    out = SearchOutput.model_validate({"memory": dumped})
+    out = SearchOutput.model_validate({"memory": dumped, "coverage": SEARCHED})
     out._memory_hits = hits
     _run(_op(note, out, rr.search_query_items), SearchInput(org="o", namespace="n", query="q"))
     assert _receipts(written) == [_receipt(MEMORY, "n", "body", 9, OTHER_SHA)]
@@ -2066,6 +2069,7 @@ def _answers() -> dict[str, tuple[Any, Any, Callable[[], None], list[tuple[Any, 
         {
             "memory": search.model_dump(mode="json"),
             "knowledge": documents.model_dump(mode="json"),
+            "coverage": SEARCHED,
         }
     )
     both._memory_hits = search.results

@@ -153,7 +153,9 @@ def lean(payload: Any, *, top: bool = False) -> Any:
 def coverage_field(output_model: Any) -> str | None:
     """The output field typed as the shared coverage block (`read_envelope.Coverage`), or
     None. Found by type: other outputs have a `coverage` field of their own (an
-    extraction report, a level, a ratio), and those are not this block."""
+    extraction report, a level, a ratio), and those are not this block. The block answers
+    for another time exactly when its `clock` is set: `search.query` answers a block on
+    every request."""
     fields = getattr(output_model, "model_fields", None) or {}
     for name, info in fields.items():
         if info.annotation is Coverage or Coverage in get_args(info.annotation):
@@ -546,8 +548,8 @@ def lean_search_result(
     it is the placeholder of a row no user wrote, and
     `namespace` when it is the caller's home namespace; the memory section
     drops its zero counters. `explain=true` adds a `why` per hit to that shape
-    when `why` is given. An answer that has `coverage` keeps the block whole and
-    `PAST_TIME_HIT_KEEP` on each memory hit."""
+    when `why` is given. The coverage block stays whole, and an answer for another time
+    (a block with `clock`) keeps `PAST_TIME_HIT_KEEP` on each memory hit."""
     explain = bool(arguments and arguments.get("explain"))
     if explain and why is not None and isinstance(payload, dict):
         out: Any = _explained_search(payload, why)
@@ -558,14 +560,15 @@ def lean_search_result(
     bodies = (arguments or {}).get("bodies")
     lean_knowledge_hits(out.get("knowledge"), bodies, home_ns)
     lean_conversation_hits(out.get("conversations"), bodies, home_ns)
-    # An answer for another time carries its coverage block whole.
+    # The answer carries its coverage block whole.
     coverage = payload.get("coverage") if isinstance(payload, dict) else None
     if coverage is not None:
         out["coverage"] = coverage
     mem = out.get("memory")
     if not isinstance(mem, dict):
         return out
-    full_hits = (payload.get("memory") or {}).get("results") or [] if coverage is not None else []
+    past = isinstance(coverage, dict) and coverage.get("clock") is not None
+    full_hits = (payload.get("memory") or {}).get("results") or [] if past else []
     for i, h in enumerate(mem.get("results") or []):
         if not isinstance(h, dict):
             continue

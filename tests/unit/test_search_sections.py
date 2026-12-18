@@ -1,0 +1,521 @@
+"""`search.query` runs each corpus as a registered section under one deadline, and its
+coverage names every leg's state.
+
+The runner tests register stand-in sections in an empty registry; the others run the
+built-in sections with their reads stood in, as `search_sections` and the handler run
+them.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import math
+import time
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from typing import Any
+
+import pytest
+
+from server.core.errors import BackendUnavailableError, ValidationError
+from server.core.read_envelope import Coverage, LegCoverage, finish_coverage
+from server.memory.api.models_loom_search import SearchInput
+from server.memory.app.loom_search import fanout, sections
+from server.memory.app.loom_search.answer_first import HELD_BACK, Lead
+from server.memory.app.loom_search.sections import (
+    CUT_GRACE_S,
+    SearchPlan,
+    SectionResult,
+    register_section,
+    run_sections,
+)
+from server.memory.app.loom_search.tracker_leg import TrackerSearchPlan
+from tests.unit._search_plan import NO_DEADLINE, search_plan
+
+ORG = "acme"
+HOME = "home"
+
+
+class _At:
+    """A deadline `seconds` from now."""
+
+    def __init__(self, seconds: float) -> None:
+        self.at = time.monotonic() + seconds
+
+    def left(self) -> float:
+        return self.at - time.monotonic()
+
+
+@dataclass
+class _Stub:
+    """A section whose run awaits `act` and serves what it returns; `skip` makes
+    `applies` skip it with that reason."""
+
+    name: str
+    act: Callable[[], Awaitable[Any]]
+    skip: str | None = None
+    parkable: bool = True
+    runs: list[str] = field(default_factory=list)
+
+    def applies(self, plan: SearchPlan) -> LegCoverage | None:
+        if self.skip is None:
+            return None
+        return LegCoverage(leg=self.name, state="skipped", reason=self.skip)
+
+    async def run(self, plan: SearchPlan) -> SectionResult:
+        self.runs.append(self.name)
+        value = await self.act()
+        return SectionResult(self.name, value, LegCoverage(leg=self.name, state="searched"))
+
+
+def _serving(value: Any, after_s: float = 0.0) -> Callable[[], Awaitable[Any]]:
+    async def act() -> Any:
+        await asyncio.sleep(after_s)
+        return value
+
+    return act
+
+
+def _raising(error: BaseException) -> Callable[[], Awaitable[Any]]:
+    async def act() -> Any:
+        raise error
+
+    return act
+
+
+def _blocking(cancelled: list[str], name: str) -> Callable[[], Awaitable[Any]]:
+    async def act() -> Any:
+        try:
+            await asyncio.sleep(10)
+        except asyncio.CancelledError:
+            cancelled.append(name)
+            raise
+
+    return act
+
+
+@pytest.fixture
+def registry(monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
+    """Registers the stand-ins given, in order, in place of the built-in sections."""
+    monkeypatch.setattr(sections, "_SECTIONS", {})
+
+    def register(*stubs: _Stub) -> None:
+        for stub in stubs:
+            register_section(stub)
+
+    return register
+
+
+def _plan(*names: str, **fields: Any) -> SearchPlan:
+    input = SearchInput(org=ORG, namespace=HOME, query="deploy day", **fields)
+    return SearchPlan(
+        input=input,
+        org=ORG,
+        namespace=HOME,
+        agent="a",
+        query=input.query,
+        top_k=input.top_k,
+        namespace_scope="this",
+        namespaces=(HOME,),
+        namespaces_skipped=(),
+        repo_namespace="",
+        tracker=None,
+        sections=frozenset(names),
+        narrowed=False,
+        view="summary",
+    )
+
+
+def _states(results: list[SectionResult]) -> list[tuple[str, str, str | None]]:
+    return [(r.leg.leg, r.leg.state, r.leg.reason) for r in results]
+
+
+async def test_a_section_past_the_deadline_is_cut_off_and_its_peers_are_served(
+    registry: Callable[..., None],
+) -> None:
+    """Fails when the call waits for a section past its deadline, leaves the late one
+    running, or drops the answers of the sections that finished in time."""
+    cancelled: list[str] = []
+    registry(
+        _Stub("memory", _serving({"results": [{"memory_key": "a"}]})),
+        _Stub("knowledge", _blocking(cancelled, "knowledge")),
+        _Stub("profile", _serving({"results": []}, after_s=0.05)),
+    )
+    deadline = _At(0.5)
+    results = await run_sections(_plan("memory", "knowledge", "profile"), deadline)
+    assert time.monotonic() < deadline.at + CUT_GRACE_S
+    assert _states(results) == [
+        ("memory", "searched", None),
+        ("knowledge", "cut_off", "deadline"),
+        ("profile", "searched", None),
+    ]
+    assert results[0].value == {"results": [{"memory_key": "a"}]}
+    assert results[1].value == {"results": [], "cut_off": "deadline"}
+    assert cancelled == ["knowledge"]
+    assert all(r.leg.ms is not None for r in (results[0], results[2]))
+
+
+async def test_a_failed_section_is_unavailable_with_its_code(
+    registry: Callable[..., None],
+) -> None:
+    """Fails when a failed section reads as searched or as empty, hides its error code,
+    passes a plain error's text (a statement, an address) to the caller, or reports its
+    own timeout as a failure rather than a cut."""
+    statement = "Code: 60. DB::Exception: Table loom.memory does not exist"
+    registry(
+        _Stub("memory", _raising(BackendUnavailableError("the store is away"))),
+        _Stub("knowledge", _raising(RuntimeError(statement))),
+        _Stub("profile", _raising(TimeoutError())),
+        _Stub("conversations", _serving({"results": []})),
+    )
+    results = await run_sections(
+        _plan("memory", "knowledge", "profile", "conversations"), NO_DEADLINE
+    )
+    assert _states(results) == [
+        ("memory", "unavailable", "BACKEND_UNAVAILABLE"),
+        ("knowledge", "unavailable", "INTERNAL_ERROR"),
+        ("profile", "cut_off", "timeout"),
+        ("conversations", "searched", None),
+    ]
+    assert results[0].value == {"error": "BACKEND_UNAVAILABLE: the store is away", "results": []}
+    assert results[1].value == {"error": "RuntimeError", "results": []}
+    assert statement not in json.dumps([r.value for r in results])
+    cov = Coverage(complete=True, legs=[r.leg for r in results], summary="")
+    finished = finish_coverage(cov, empty=True, view="summary")
+    assert not finished.complete
+    assert "memory" in finished.summary
+
+
+async def test_an_unselected_section_is_neither_run_nor_listed(
+    registry: Callable[..., None],
+) -> None:
+    """Fails when a section the request left out runs or gets a leg, or a section that
+    skips itself is started."""
+    memory = _Stub("memory", _serving({"results": []}))
+    knowledge = _Stub("knowledge", _serving({"results": []}))
+    profile = _Stub("profile", _serving({"results": []}), skip="filtered_out")
+    registry(memory, knowledge, profile)
+    results = await run_sections(_plan("knowledge", "profile"), NO_DEADLINE)
+    assert _states(results) == [
+        ("knowledge", "searched", None),
+        ("profile", "skipped", "filtered_out"),
+    ]
+    assert (memory.runs, knowledge.runs, profile.runs) == ([], ["knowledge"], [])
+
+
+async def test_no_deadline_waits_for_every_section(registry: Callable[..., None]) -> None:
+    """Fails when a call with no request budget cuts a section that answers late."""
+    registry(
+        _Stub("memory", _serving({"results": []}, after_s=0.6)),
+        _Stub("knowledge", _serving({"results": []}, after_s=0.3)),
+    )
+    assert NO_DEADLINE.left() == math.inf
+    results = await run_sections(_plan("memory", "knowledge"), NO_DEADLINE)
+    assert _states(results) == [("memory", "searched", None), ("knowledge", "searched", None)]
+
+
+async def test_a_caller_cancellation_cancels_every_section(
+    registry: Callable[..., None],
+) -> None:
+    """Fails when a caller that goes away leaves a section running, or the cancellation
+    is answered as a cut instead of raised."""
+    cancelled: list[str] = []
+    registry(
+        _Stub("memory", _blocking(cancelled, "memory")),
+        _Stub("knowledge", _blocking(cancelled, "knowledge")),
+    )
+    call = asyncio.create_task(run_sections(_plan("memory", "knowledge"), NO_DEADLINE))
+    await asyncio.sleep(0.05)
+    call.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await call
+    assert sorted(cancelled) == ["knowledge", "memory"]
+
+
+def test_a_second_section_of_a_name_is_refused(registry: Callable[..., None]) -> None:
+    """Fails when two sections can answer under one name."""
+
+    class _Other(_Stub):
+        pass
+
+    registry(_Stub("memory", _serving({})))
+    register_section(_Stub("memory", _serving({})))  # the same section, imported again
+    with pytest.raises(ValueError, match="registered twice"):
+        register_section(_Other("memory", _serving({})))
+
+
+@dataclass
+class _Reads:
+    """What the stood-in reads answer and what they were asked."""
+
+    memory: Callable[[], Awaitable[Any]] | None = None
+    knowledge_skipped: list[str] = field(default_factory=list)
+    asked: list[str] = field(default_factory=list)
+
+
+@pytest.fixture
+def reads(monkeypatch: pytest.MonkeyPatch) -> _Reads:
+    """The built-in sections with their reads stood in: each answers empty unless the
+    test says otherwise, and records that it ran."""
+    from server.auth import fanout as auth_fanout
+    from server.knowledge.api.models_conversations import ConversationSearchOutput
+    from server.knowledge.app.source_access import ReadPlan
+    from server.memory.api.models_search import MemorySearchOutput
+
+    got = _Reads()
+
+    async def namespaces(org: str, namespace: str, scope: str) -> tuple[list[str], list[str]]:
+        return [namespace], ["team-x", "team-y"] if scope == "all_mine" else []
+
+    async def memory(inp: Any, *, repo_namespace: str) -> MemorySearchOutput:
+        got.asked.append("memory")
+        if got.memory is not None:
+            await got.memory()
+        out = MemorySearchOutput(results=[], embedding_model="fake", term_leg="empty")
+        out._settled_input = inp
+        return out
+
+    async def nothing(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    async def knowledge_scope(input: Any, repo_namespace: str) -> tuple[str, ReadPlan]:
+        return "knowledge", ReadPlan(input.org)
+
+    async def knowledge(*_args: Any) -> str:
+        got.asked.append("knowledge")
+        return "knowledge"
+
+    async def published(*_args: Any) -> dict[str, Any]:
+        return {"results": [], "namespaces_skipped": got.knowledge_skipped}
+
+    async def profile(*_args: Any, **_kwargs: Any) -> list[Any]:
+        got.asked.append("profile")
+        return []
+
+    async def turns(*_args: Any, **_kwargs: Any) -> ConversationSearchOutput:
+        got.asked.append("conversations")
+        return ConversationSearchOutput(hits=[])
+
+    async def tracker(*_args: Any, **_kwargs: Any) -> None:
+        got.asked.append("tracker")
+
+    monkeypatch.setattr(auth_fanout, "namespaces_to_search", namespaces)
+    monkeypatch.setattr(fanout, "memory_with_repo_decisions", memory)
+    monkeypatch.setattr(fanout, "drop_off_line_search_hits", nothing)
+    monkeypatch.setattr(fanout, "_prepare_knowledge", knowledge_scope)
+    monkeypatch.setattr(fanout, "_run_knowledge", knowledge)
+    monkeypatch.setattr(fanout, "_published_knowledge", published)
+    monkeypatch.setattr(fanout, "search_profile", profile)
+    monkeypatch.setattr(fanout, "_conversation_leg", turns)
+    monkeypatch.setattr(fanout, "tracker_leg", tracker)
+    return got
+
+
+_TRACKER = TrackerSearchPlan(ORG, ("tracker-a",), deadline=math.inf, namespace_limit=1)
+
+
+def _legs(cov: Coverage) -> dict[str, tuple[str, str | None]]:
+    return {leg.leg: (leg.state, leg.reason) for leg in cov.legs}
+
+
+async def test_one_selected_section_is_the_one_leg(reads: _Reads) -> None:
+    """Fails when a request for one corpus runs the others, lists them in coverage, or
+    calls the answer incomplete for leaving them out."""
+    plan = await search_plan(
+        org=ORG, namespace=HOME, query="deploy day", namespace_scope="this", sections=["knowledge"]
+    )
+    payload, cov = await fanout.search_sections(plan, NO_DEADLINE)
+    assert reads.asked == ["knowledge"]
+    assert _legs(cov) == {"knowledge": ("searched", None)}
+    assert finish_coverage(cov, empty=True, view="summary").complete
+    for name in ("memory", "profile", "conversations"):
+        assert payload[name] == fanout.NOT_SELECTED
+    assert "tracker" not in payload
+
+
+async def test_reviewed_only_skips_every_corpus_that_records_no_review(
+    reads: _Reads,
+) -> None:
+    """Fails when a `reviewed_only` search runs a corpus that records no review, calls the
+    answer incomplete for skipping them, or answers a refusal of the memory leg as an
+    empty section."""
+    plan = await search_plan(
+        org=ORG, namespace=HOME, query="deploy day", reviewed_only=True, tracker_plan=_TRACKER
+    )
+    payload, cov = await fanout.search_sections(plan, NO_DEADLINE)
+    assert reads.asked == ["memory"]
+    assert _legs(cov) == {
+        "memory": ("partial", "fanout_limit"),
+        "knowledge": ("skipped", "filtered_out"),
+        "profile": ("skipped", "filtered_out"),
+        "conversations": ("skipped", "filtered_out"),
+        "tracker": ("skipped", "filtered_out"),
+    }
+    assert payload["knowledge"] == fanout.NOT_SEARCHED
+    this = await search_plan(
+        org=ORG, namespace=HOME, query="deploy day", namespace_scope="this", reviewed_only=True
+    )
+    _, cov = await fanout.search_sections(this, NO_DEADLINE)
+    assert finish_coverage(cov, empty=True, view="summary").complete
+
+    refusal = ValidationError("reviewed_only cannot read this memory kind")
+    reads.memory = _raising(refusal)
+    with pytest.raises(ValidationError) as raised:
+        await fanout.search_sections(this, NO_DEADLINE)
+    assert raised.value is refusal
+
+
+async def test_a_narrowed_read_and_a_blank_query_skip_what_they_cannot_answer(
+    reads: _Reads,
+) -> None:
+    """Fails when a token scoped below the namespace reads conversations or the tracker,
+    which hold no bound it could apply, or a blank question searches conversations."""
+    narrowed = await search_plan(
+        org=ORG,
+        namespace=HOME,
+        query="deploy day",
+        namespace_scope="this",
+        narrowed=True,
+        tracker_plan=_TRACKER,
+    )
+    _, cov = await fanout.search_sections(narrowed, NO_DEADLINE)
+    assert _legs(cov)["conversations"] == _legs(cov)["tracker"] == ("skipped", "identity")
+    assert "conversations" not in reads.asked and "tracker" not in reads.asked
+
+    blank = await search_plan(org=ORG, namespace=HOME, query=" ", namespace_scope="this")
+    _, cov = await fanout.search_sections(blank, NO_DEADLINE)
+    assert _legs(cov)["conversations"] == ("skipped", "no_query")
+
+
+async def test_a_failed_leg_leaves_the_answer_incomplete_and_the_others_served(
+    reads: _Reads,
+) -> None:
+    """Fails when a failed memory leg is answered as an empty section, takes the other
+    sections down with it, or leaves the answer complete."""
+    reads.memory = _raising(BackendUnavailableError("the store is away"))
+    plan = await search_plan(org=ORG, namespace=HOME, query="deploy day", namespace_scope="this")
+    payload, cov = await fanout.search_sections(plan, NO_DEADLINE)
+    assert payload["memory"] == {"error": "BACKEND_UNAVAILABLE: the store is away", "results": []}
+    assert _legs(cov) == {
+        "memory": ("unavailable", "BACKEND_UNAVAILABLE"),
+        "knowledge": ("searched", None),
+        "profile": ("searched", None),
+        "conversations": ("searched", None),
+    }
+    assert not finish_coverage(cov, empty=True, view="summary").complete
+
+
+async def test_the_fanout_names_unread_namespaces_on_each_leg(reads: _Reads) -> None:
+    """Fails when a namespace the fan-out's limit left unread is not named on the legs
+    that read the fan-out, or the knowledge leg names other names than its own."""
+    reads.knowledge_skipped = ["docs-z"]
+    plan = await search_plan(org=ORG, namespace=HOME, query="deploy day")
+    _, cov = await fanout.search_sections(plan, NO_DEADLINE)
+    unread = {leg.leg: (leg.state, leg.reason, leg.namespaces) for leg in cov.legs}
+    fanned = ("partial", "fanout_limit", ["team-x", "team-y"])
+    assert unread == {
+        "memory": fanned,
+        "knowledge": ("partial", "fanout_limit", ["docs-z"]),
+        "profile": fanned,
+        "conversations": fanned,
+    }
+    assert not finish_coverage(cov, empty=True, view="summary").complete
+
+
+async def test_a_leading_home_fact_holds_back_hits_on_their_legs(
+    reads: _Reads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the hits a home fact held back are not counted on the legs that held
+    them, the answer's trims do not sum them, or holding them back makes the answer
+    incomplete."""
+
+    def lead(payload: dict[str, Any], *_args: Any, **_kwargs: Any) -> Lead:
+        payload[HELD_BACK] = {
+            "knowledge": {"home_fact_leads": 2},
+            "conversations": {"home_fact_leads": 1},
+        }
+        return Lead()
+
+    monkeypatch.setattr(fanout, "answer_first", lead)
+    plan = await search_plan(org=ORG, namespace=HOME, query="deploy day", namespace_scope="this")
+    payload, cov = await fanout.search_sections(plan, NO_DEADLINE)
+    assert HELD_BACK not in payload
+    held = {leg.leg: leg.held_back for leg in cov.legs if leg.held_back is not None}
+    assert {name: (h.count, h.reason) for name, h in held.items()} == {
+        "knowledge": (2, "home_fact_leads"),
+        "conversations": (1, "home_fact_leads"),
+    }
+    finished = finish_coverage(cov, empty=False, view="summary")
+    assert finished.trimmed == {"answer_first": 3}
+    assert finished.complete
+
+
+async def test_the_answer_carries_coverage_and_no_top_level_lists(
+    reads: _Reads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `search.query` answers the top-level `withheld` or `namespaces_skipped`
+    the coverage legs replace, or an answer without the coverage block."""
+    from server.memory.app.loom_search import handler
+    from server.observability import capture_consent
+    from server.settings import settings
+
+    async def nothing(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(settings, "knowledge_gaps_enabled", False)
+    monkeypatch.setattr("server.memory.app.loom_search.plan.repo_namespace_in_scope", nothing)
+    monkeypatch.setattr("server.memory.app.loom_search.plan.prepare_tracker_search", nothing)
+    monkeypatch.setattr(capture_consent, "narrow_to", nothing)
+    out = await handler.handle_search(
+        SearchInput(org=ORG, namespace=HOME, query="deploy day", coverage="full")
+    )
+    dumped = out.model_dump(mode="json")
+    assert "withheld" not in dumped and "namespaces_skipped" not in dumped
+    legs = {leg["leg"]: leg for leg in dumped["coverage"]["legs"]}
+    assert list(legs) == ["memory", "knowledge", "profile", "conversations"]
+    assert legs["memory"]["namespaces"] == ["team-x", "team-y"]
+    assert dumped["coverage"]["summary"].startswith("Searched")
+
+
+async def test_conversation_search_and_skill_list_name_unread_namespaces_in_coverage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `conversation.search` or `skill.list` answers `namespaces_skipped`
+    instead of a coverage block whose one leg names the namespaces left unread."""
+    from server.auth import fanout as auth_fanout
+    from server.identity.api.models_skills import SkillListInput
+    from server.identity.app import skills
+    from server.knowledge.api.models_conversations import ConversationSearchInput
+    from server.knowledge.app import conversations, session_search
+    from tests.unit import skill_store
+
+    async def namespaces(org: str, namespace: str, scope: str) -> Any:
+        return auth_fanout.Split([namespace], ["team-x"])
+
+    async def no_turns(_query: Any) -> session_search.SessionPage:
+        return session_search.SessionPage(hits=[])
+
+    skill_store.install(monkeypatch)
+    monkeypatch.setattr(conversations, "namespaces_to_search", namespaces)
+    monkeypatch.setattr(skills, "namespaces_to_search", namespaces)
+    monkeypatch.setattr(session_search, "search", no_turns)
+    found = await conversations.handle_conversation_search(
+        ConversationSearchInput(
+            org=ORG, namespace=HOME, agent="a", query="deploy", namespace_scope="all_mine"
+        ),
+        deletable=False,
+    )
+    listed = await skills.handle_skill_list(
+        SkillListInput(org=ORG, namespace=HOME, kind="team", namespace_scope="all_mine")
+    )
+    for leg, out in (("conversations", found), ("skills", listed)):
+        dumped = out.model_dump(mode="json")
+        assert "namespaces_skipped" not in dumped
+        [one] = dumped["coverage"]["legs"]
+        assert (one["leg"], one["state"], one["reason"], one["namespaces"]) == (
+            leg,
+            "partial",
+            "fanout_limit",
+            ["team-x"],
+        )

@@ -7742,9 +7742,9 @@ fn conversation_search() {
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
-        encoded["namespaces_skipped"],
-        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
-        "conversation.search:namespaces_skipped"
+        encoded["coverage"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "conversation.search:coverage"
     );
     assert_eq!(
         encoded["lexical_truncated"],
@@ -12777,14 +12777,10 @@ fn search_query() {
             .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
-    let value: clickhouse_loom::SearchOutput = serde_json::from_str("{}").unwrap();
+    let value: clickhouse_loom::SearchOutput =
+        serde_json::from_str("{\"coverage\":{\"complete\":false,\"summary\":\"sample\"}}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
-    assert_eq!(
-        encoded["coverage"],
-        serde_json::from_str::<serde_json::Value>("null").unwrap(),
-        "search.query:coverage"
-    );
     assert_eq!(
         encoded["tracker"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
@@ -12814,16 +12810,6 @@ fn search_query() {
         encoded["conversations"],
         serde_json::from_str::<serde_json::Value>("{}").unwrap(),
         "search.query:conversations"
-    );
-    assert_eq!(
-        encoded["withheld"],
-        serde_json::from_str::<serde_json::Value>("null").unwrap(),
-        "search.query:withheld"
-    );
-    assert_eq!(
-        encoded["namespaces_skipped"],
-        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
-        "search.query:namespaces_skipped"
     );
 }
 #[test]
@@ -19378,9 +19364,9 @@ fn skill_list() {
         "skill.list:next_cursor"
     );
     assert_eq!(
-        encoded["namespaces_skipped"],
-        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
-        "skill.list:namespaces_skipped"
+        encoded["coverage"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "skill.list:coverage"
     );
     assert_eq!(
         encoded["namespaces_not_listed"],

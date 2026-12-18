@@ -28,9 +28,12 @@ from pydantic import (
 )
 from typing_extensions import TypedDict
 
-from server.core.read_envelope import Coverage
+from server.core.read_envelope import Coverage, CoverageView
 from server.knowledge.api.models_discussion import DiscussionHit
 from server.memory.domain.use_guidance import UseGuidance
+
+# The corpora `search.query` searches; the live sources are asked for by `live`.
+SectionName = Literal["memory", "knowledge", "profile", "conversations", "tracker"]
 
 
 class SearchInput(BaseModel):
@@ -109,6 +112,13 @@ class SearchInput(BaseModel):
     page: str = Field(default="", max_length=120)
     # List every cited turn of a meeting or chat knowledge hit, up to 20; default false.
     include_turns: bool = False
+    # The corpora to search, each named once; unset searches every one. A corpus left
+    # out is not searched, its section answers `{"results": [], "skipped": "sections"}`
+    # and coverage does not list it.
+    sections: list[SectionName] | None = Field(default=None, min_length=1, max_length=8)
+    # How much the coverage block lists: `summary` keeps it within 1,000 characters,
+    # `full` lists every leg, source and namespace; default `summary`.
+    coverage: CoverageView = "summary"
 
     @field_validator("phrase")
     @classmethod
@@ -116,6 +126,11 @@ class SearchInput(BaseModel):
         if v is None:
             return None
         return v.strip() or None
+
+    @field_validator("sections")
+    @classmethod
+    def _each_section_once(cls, v: list[SectionName] | None) -> list[SectionName] | None:
+        return list(dict.fromkeys(v)) if v is not None else None
 
 
 class LiveSearchHit(BaseModel):
@@ -165,10 +180,11 @@ class SearchSection(TypedDict, total=False):
 
 class SearchOutput(BaseModel):
     """The sections, each `{"results": [...], ...}` as its plane's search
-    returns it, or `{"error": ..., "results": []}` when that leg failed.
+    returns it, `{"error": ..., "results": []}` when that leg failed, or
+    `{"results": [], "cut_off": "deadline"}` when the search's deadline cut it.
     `tracker` carries similar issues and PRs; a duplicate-check verdict leads for a
-    defect report; `withheld` counts what the answer-first rules held back
-    and why."""
+    defect report. `coverage` says what each section's leg did, the hits the
+    answer-first rules held back and why, and the namespaces the fan-out did not read."""
 
     # The search models of `memory.results`, in their order. A dumped row has lost the
     # stored version its text came from, which the read receipt records. Private, never
@@ -178,14 +194,17 @@ class SearchOutput(BaseModel):
     @model_serializer(mode="wrap")
     def _drop_absent_sections(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data: dict[str, Any] = handler(self)
-        for key in ("tracker", "withheld", "live", "coverage"):
+        for key in ("tracker", "live"):
             if data.get(key) is None:
                 data.pop(key, None)
         return data
 
-    # What an answer for another time covers and what it may leave out: only memory of
-    # the addressed namespace is searched then. Absent without a time field.
-    coverage: Coverage | None = None
+    # What the answer covers: each section's leg (searched, partly searched past a
+    # namespace limit, cut off by the deadline, unavailable, or skipped by the request),
+    # the hits held back behind a leading answer, and one sentence. An answer for another
+    # time carries the past-time block instead: only memory of the addressed namespace is
+    # searched then.
+    coverage: Coverage
     # Issue/PR matches, less the `duplicate_dropped` rows that a served knowledge hit
     # names, or a scoped defect report's duplicate-check verdict even with no matches;
     # absent for empty general search or an unavailable, failed or timed-out leg. A match
@@ -205,10 +224,3 @@ class SearchOutput(BaseModel):
     profile: dict[str, Any] = Field(default_factory=dict)
     # The `conversation.search` hits under `results`.
     conversations: dict[str, Any] = Field(default_factory=dict)
-    # Counts of hits held back per section by the answer-first rules, with `reason`;
-    # absent when nothing was withheld or `explain` is set.
-    withheld: dict[str, Any] | None = None
-    # Namespaces of the caller the memory, profile and conversation legs did not read,
-    # past `memory_search_fanout_max_namespaces` (the knowledge section names its own,
-    # past `knowledge_search_max_namespaces`); address one by name to search it.
-    namespaces_skipped: list[str] = Field(default_factory=list)

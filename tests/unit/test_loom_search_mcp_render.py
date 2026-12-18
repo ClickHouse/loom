@@ -23,6 +23,8 @@ import pytest
 
 from server.auth.fanout import Fanout
 from server.auth.jwt import AuthInfo
+from server.core.read_envelope import Coverage, HeldBack, LegCoverage
+from server.memory.app.loom_search.sections import SearchPlan
 from server.memory.domain import code_change
 from server.operations.base import Role
 from server.transport.mcp_runs import caller_session
@@ -239,11 +241,7 @@ def _payload(kind: str) -> dict[str, Any]:
         base["conversations"] = {"error": "boom", "results": []}
         return base
     if kind == "tracker":
-        return {
-            "tracker": copy.deepcopy(_TRACKER),
-            **base,
-            "withheld": {"memory": 2, "conversations": 1, "reason": "tracker_verdict_leads"},
-        }
+        return {"tracker": copy.deepcopy(_TRACKER), **base}
     if kind == "stale_code":
         from server.memory.app.ask.reader_render import render_reader_block
 
@@ -278,6 +276,67 @@ def _payload(kind: str) -> dict[str, Any]:
         base["memory"].pop("reader_instructions")
         return base
     return base
+
+
+# The hits the answer-first rules held back, per payload kind and section.
+_HELD_BACK: dict[str, dict[str, HeldBack]] = {
+    "tracker": {
+        "memory": HeldBack(count=2, reason="tracker_verdict_leads"),
+        "conversations": HeldBack(count=1, reason="tracker_verdict_leads"),
+    },
+}
+
+
+def _coverage(kind: str, payload: dict[str, Any]) -> Coverage:
+    """The legs of `payload` as `search_sections` reports them: each section searched
+    with the hits it serves, or unavailable with its error, and the hits held back
+    counted as trims."""
+    held = _HELD_BACK.get(kind, {})
+    cov = Coverage(
+        complete=True, summary="", trimmed={"answer_first": sum(h.count for h in held.values())}
+    )
+    for name in ("memory", "knowledge", "profile", "conversations", "tracker"):
+        section = payload.get(name)
+        if section is None:
+            continue
+        failed = "error" in section
+        cov.legs.append(
+            LegCoverage(
+                leg=name,
+                state="unavailable" if failed else "searched",
+                reason="INTERNAL_ERROR" if failed else None,
+                hits=len(section.get("results") or []),
+                held_back=held.get(name),
+            )
+        )
+    return cov
+
+
+def _asked(plan: SearchPlan) -> dict[str, Any]:
+    """What the sections are asked: the plan's question, scope and options."""
+    asked = plan.input
+    return {
+        "org": plan.org,
+        "namespace": plan.namespace,
+        "agent": plan.agent,
+        "query": plan.query,
+        "phrase": asked.phrase,
+        "top_k": plan.top_k,
+        "tags": [t for t in asked.tags if t],
+        "kinds_first": asked.kinds_first,
+        "namespace_scope": plan.namespace_scope,
+        "recipe": asked.recipe,
+        "bodies": asked.bodies,
+        "page": asked.page.strip(),
+        "explain": asked.explain,
+        "repo_namespace": plan.repo_namespace,
+        "reviewed_only": asked.reviewed_only,
+        "include_scoped": asked.include_scoped,
+        "include_turns": asked.include_turns,
+        "since": asked.since,
+        "until": asked.until,
+        "sections": sorted(plan.sections),
+    }
 
 
 # (name, [(session id, arguments, payload kind)])
@@ -347,9 +406,10 @@ def _make_harness(monkeypatch: pytest.MonkeyPatch) -> Any:
 
     state: dict[str, Any] = {"payload": "full", "asked": [], "ledger_ids": []}
 
-    async def _sections(**kw: Any) -> dict[str, Any]:
-        state["asked"].append({k: v for k, v in kw.items() if k != "tracker_plan"})
-        return _payload(state["payload"])
+    async def _sections(plan: SearchPlan, deadline: Any) -> tuple[dict[str, Any], Coverage]:
+        state["asked"].append(_asked(plan))
+        payload = _payload(state["payload"])
+        return payload, _coverage(state["payload"], payload)
 
     async def _fanout(org: str, *_: object) -> Fanout:
         return Fanout(org=org, namespaces=("team", "alice"), cap=32)
@@ -378,7 +438,9 @@ def _make_harness(monkeypatch: pytest.MonkeyPatch) -> Any:
 
     from unittest.mock import AsyncMock
 
-    monkeypatch.setattr(handler_mod, "prepare_tracker_search", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        "server.memory.app.loom_search.plan.prepare_tracker_search", AsyncMock(return_value=None)
+    )
     for mod in (handler_mod, mcp_tools):
         monkeypatch.setattr(mod, "search_sections", _sections, raising=False)
     for mod in (mcp_call, mcp_tools):

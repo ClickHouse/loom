@@ -28901,8 +28901,8 @@ pub struct ConversationHit {
 #[non_exhaustive]
 pub struct ConversationSearchOutput {
     pub hits: Vec<ConversationHit>,
-    #[serde(default = "default_conversation_search_output_namespaces_skipped")]
-    pub namespaces_skipped: Vec<String>,
+    #[serde(default = "default_conversation_search_output_coverage")]
+    pub coverage: Option<Coverage>,
     #[serde(default = "default_conversation_search_output_lexical_truncated")]
     pub lexical_truncated: bool,
     #[serde(default = "default_conversation_search_output_empty_note")]
@@ -92061,8 +92061,7 @@ pub struct LiveSearchResults {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct SearchOutput {
-    #[serde(default = "default_search_output_coverage")]
-    pub coverage: Option<Coverage>,
+    pub coverage: Coverage,
     #[serde(default = "default_search_output_tracker")]
     pub tracker: Option<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_search_output_live")]
@@ -92075,10 +92074,6 @@ pub struct SearchOutput {
     pub profile: std::collections::HashMap<String, Value>,
     #[serde(default = "default_search_output_conversations")]
     pub conversations: std::collections::HashMap<String, Value>,
-    #[serde(default = "default_search_output_withheld")]
-    pub withheld: Option<std::collections::HashMap<String, Value>>,
-    #[serde(default = "default_search_output_namespaces_skipped")]
-    pub namespaces_skipped: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -92122,6 +92117,30 @@ pub enum SearchInputBodies {
     None,
     #[serde(rename = "unit")]
     Unit,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SearchInputSectionsItem {
+    #[serde(rename = "memory")]
+    Memory,
+    #[serde(rename = "knowledge")]
+    Knowledge,
+    #[serde(rename = "profile")]
+    Profile,
+    #[serde(rename = "conversations")]
+    Conversations,
+    #[serde(rename = "tracker")]
+    Tracker,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SearchInputCoverage {
+    #[serde(rename = "summary")]
+    Summary,
+    #[serde(rename = "full")]
+    Full,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -92248,6 +92267,18 @@ pub struct SearchInput {
         deserialize_with = "present_value"
     )]
     pub include_turns: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub sections: Option<Option<Vec<SearchInputSectionsItem>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub coverage: Option<SearchInputCoverage>,
 }
 impl SearchInput {
     pub fn new(query: impl Into<String>) -> Self {
@@ -92273,6 +92304,8 @@ impl SearchInput {
             include_scoped: None,
             page: None,
             include_turns: None,
+            sections: None,
+            coverage: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -92377,6 +92410,18 @@ impl SearchInput {
     }
     pub fn include_turns(mut self, include_turns: bool) -> Self {
         self.include_turns = Some(include_turns);
+        self
+    }
+    pub fn sections(mut self, sections: Vec<SearchInputSectionsItem>) -> Self {
+        self.sections = Some(Some(sections));
+        self
+    }
+    pub fn sections_null(mut self) -> Self {
+        self.sections = Some(None);
+        self
+    }
+    pub fn coverage(mut self, coverage: SearchInputCoverage) -> Self {
+        self.coverage = Some(coverage);
         self
     }
     pub async fn send(
@@ -94826,8 +94871,8 @@ pub struct SkillListOutput {
     pub total: Integer,
     #[serde(default = "default_skill_list_output_next_cursor")]
     pub next_cursor: String,
-    #[serde(default = "default_skill_list_output_namespaces_skipped")]
-    pub namespaces_skipped: Vec<String>,
+    #[serde(default = "default_skill_list_output_coverage")]
+    pub coverage: Option<Coverage>,
     #[serde(default = "default_skill_list_output_namespaces_not_listed")]
     pub namespaces_not_listed: Vec<String>,
 }
@@ -106614,8 +106659,8 @@ fn default_conversation_hit_source() -> ConversationHitSource {
 fn default_conversation_hit_deletable() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_conversation_search_output_namespaces_skipped() -> Vec<String> {
-    serde_json::from_str("[]").expect("schema default")
+fn default_conversation_search_output_coverage() -> Option<Coverage> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_conversation_search_output_lexical_truncated() -> bool {
     serde_json::from_str("false").expect("schema default")
@@ -116747,9 +116792,6 @@ fn default_run_revision_runs_output_reports_on_other_revisions() -> Option<Integ
 fn default_run_revision_runs_output_reports_truncated() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_search_output_coverage() -> Option<Coverage> {
-    serde_json::from_str("null").expect("schema default")
-}
 fn default_search_output_tracker() -> Option<std::collections::HashMap<String, Value>> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -116779,12 +116821,6 @@ fn default_search_output_profile() -> std::collections::HashMap<String, Value> {
 }
 fn default_search_output_conversations() -> std::collections::HashMap<String, Value> {
     serde_json::from_str("{}").expect("schema default")
-}
-fn default_search_output_withheld() -> Option<std::collections::HashMap<String, Value>> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_search_output_namespaces_skipped() -> Vec<String> {
-    serde_json::from_str("[]").expect("schema default")
 }
 fn default_session_brief_close_output_by() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -117330,8 +117366,8 @@ fn default_skill_list_output_total() -> Integer {
 fn default_skill_list_output_next_cursor() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_skill_list_output_namespaces_skipped() -> Vec<String> {
-    serde_json::from_str("[]").expect("schema default")
+fn default_skill_list_output_coverage() -> Option<Coverage> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_skill_list_output_namespaces_not_listed() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")

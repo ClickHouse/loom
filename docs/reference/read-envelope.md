@@ -68,19 +68,19 @@ never named, and an item whose access list excludes the caller is counted nowher
 
 ### Legs
 
-| Field                        | Meaning                                                                                           |
-| ---------------------------- | ------------------------------------------------------------------------------------------------- |
-| `leg`                        | `memory`, `knowledge`, `profile`, `conversations`, `tracker`, `catalog`, `live` or `live:<name>`. |
-| `state`                      | The leg state below.                                                                              |
-| `reason`                     | A leg reason below, or the error code of a leg that failed.                                       |
-| `hits`                       | Hits the leg returned, when it reports them.                                                      |
-| `ms`                         | Milliseconds the leg took.                                                                        |
-| `namespaces`                 | The readable namespaces a fan-out or scope limit concerns.                                        |
-| `namespaces_more`            | How many more names the summary view left out of `namespaces`.                                    |
-| `held_back`                  | `{count, reason}`: hits held back behind a leading answer.                                        |
-| `vector`                     | `{namespace, method, skipped}` per namespace: the vector index method used, or why it was not.    |
-| `rerank`                     | `{endpoint, state, reason}`: the second-stage reranker, `applied` or `skipped`.                   |
-| `lexical`, `literal`, `tier` | How the leg's word, literal and tiered reads ran.                                                 |
+| Field                        | Meaning                                                                                                     |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `leg`                        | `memory`, `knowledge`, `profile`, `conversations`, `tracker`, `catalog`, `skills`, `live` or `live:<name>`. |
+| `state`                      | The leg state below.                                                                                        |
+| `reason`                     | A leg reason below, or the error code of a leg that failed.                                                 |
+| `hits`                       | Hits the leg returned, when it reports them.                                                                |
+| `ms`                         | Milliseconds the leg took.                                                                                  |
+| `namespaces`                 | The readable namespaces a fan-out or scope limit concerns.                                                  |
+| `namespaces_more`            | How many more names the summary view left out of `namespaces`.                                              |
+| `held_back`                  | `{count, reason}`: hits held back behind a leading answer.                                                  |
+| `vector`                     | `{namespace, method, skipped}` per namespace: the vector index method used, or why it was not.              |
+| `rerank`                     | `{endpoint, state, reason}`: the second-stage reranker, `applied` or `skipped`.                             |
+| `lexical`, `literal`, `tier` | How the leg's word, literal and tiered reads ran.                                                           |
 
 A leg or a source leaves out its null fields. The documents leg's `lexical` is `capped`
 when its keyword ranking read a sample of a namespace's chunks
@@ -119,6 +119,29 @@ when its keyword ranking read a sample of a namespace's chunks
 A leg `skipped` for a reason that narrows was left out by the request: it is listed, but
 not selected, so it never makes the answer incomplete. A corpus the request did not ask
 for is not listed.
+
+| `held_back` reason      | Hits held back because                             |
+| ----------------------- | -------------------------------------------------- |
+| `home_fact_leads`       | a fact of the addressed namespace leads the answer |
+| `tracker_verdict_leads` | a duplicate-check verdict leads the answer         |
+| `loom_output`           | they quote Loom's own earlier output               |
+| `below_precision_floor` | they rank below the memory precision floor         |
+
+A leg's `held_back` counts every hit it held back, under the reason that led; the
+answer's `trimmed` counts the same hits, `below_floor` for those under the precision
+floor and `answer_first` for the rest.
+
+These reads list one leg per corpus:
+
+| Read                  | Legs                                                                               | States and reasons                                                                                                                                                                                                                                                                                          |
+| --------------------- | ---------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `search.query`        | `memory`, `knowledge`, `profile`, `conversations`, `tracker`, `live`, those it ran | `partial` with `fanout_limit` (or `scope_ceiling` on memory) and the names left unread; `cut_off` with `deadline` when the search's deadline stopped the leg, `timeout` when its own bound did; `unavailable` with the error code; `skipped` with `filtered_out`, `identity`, `no_query` or `not_permitted` |
+| `conversation.search` | `conversations`                                                                    | `searched`, or `partial` with `fanout_limit` and the names left unread                                                                                                                                                                                                                                      |
+| `skill.list`          | `skills`                                                                           | `searched`, or `partial` with `fanout_limit` and the names left unread                                                                                                                                                                                                                                      |
+
+`search.query` lists the tracker leg only to a caller who reads a tracker namespace, and
+the live leg only when the request asks for live sources ([unified
+search](../features/unified-search.md#sections-the-deadline-and-coverage)).
 
 ### Sources
 

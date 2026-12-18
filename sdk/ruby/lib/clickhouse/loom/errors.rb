@@ -165,9 +165,10 @@ module ClickHouse
     end
 
     # A request asked an op for another time (known_as_of, as_of or version) and the
-    # answer carries no coverage block: the server that answered did not read the time
-    # field, as an older build during a rolling upgrade does not, and served today's
-    # state. The answer is not one for the time asked; send the request again.
+    # answer carries no coverage block for that time: the server that answered did not
+    # read the time field, as an older build during a rolling upgrade does not, and
+    # served today's state. The answer is not one for the time asked; send the request
+    # again.
     class PastTimeNotAnswered < Error
       CODE = "PAST_TIME_NOT_ANSWERED"
 
@@ -175,9 +176,9 @@ module ClickHouse
       attr_reader :fields
 
       def initialize(op, fields, block, status:, request_id:)
-        super("was sent #{fields.join(', ')} and its answer carries no #{block}: the server that answered " \
-              "did not read the time field and served today's state. Send the request again; during a " \
-              "rolling upgrade an older build answers this way.",
+        super("was sent #{fields.join(', ')} and its answer carries no #{block} for that time: the server " \
+              "that answered did not read the time field and served today's state. Send the request again; " \
+              "during a rolling upgrade an older build answers this way.",
               op: op, status: status, code: CODE, category: "dependency", retryable: true, request_id: request_id)
         @fields = fields
       end

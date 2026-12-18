@@ -121,5 +121,6 @@ async def test_persisted_binding_read_obeys_the_discovery_deadline(stored_links,
         lambda: SimpleNamespace(state_values_for_keys=blocked_read),
     )
 
-    assert await prepare_tracker_search("retention decision", org=ORG, timeout_s=0.01) is None
+    with pytest.raises(TimeoutError):
+        await prepare_tracker_search("retention decision", org=ORG, timeout_s=0.01)
     assert cancelled.is_set()

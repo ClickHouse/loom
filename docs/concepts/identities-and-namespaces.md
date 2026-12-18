@@ -271,9 +271,10 @@ Then the list is narrowed:
   `LOOM_KNOWLEDGE_SEARCH_MAX_NAMESPACES`, default 10,000) are read, in the caller's list
   order: a scoped token's order, or a delegated token's named list; otherwise by name. A
   scoped token keeps its first ones; for anyone else the cut drops public namespaces
-  before private ones. Memory, knowledge and conversation search name the rest in
-  `namespaces_skipped` (every page of a paged memory search too), and `loom_search` says
-  so in its text; address one by name to read it.
+  before private ones. Memory and knowledge search name the rest in
+  `namespaces_skipped` (every page of a paged memory search too); conversation search,
+  `skill.list` and `loom_search` name them on a `partial` coverage leg with reason
+  `fanout_limit`, and `loom_search` says so in its text; address one by name to read it.
 
 The addressed namespace is always searched, and first: the fan-out only widens a search.
 Memory search then reads in tiers. For a scoped token the other namespaces follow in its

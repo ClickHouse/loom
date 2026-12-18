@@ -14,16 +14,42 @@ add cost, not information. `answer_first` withholds: memory hits from other
 namespaces whose similarity is not within `margin` of the lead (and home rows
 not within `HOME_MARGIN`), knowledge hits from other namespaces, and the
 past-session turns after the first `TURNS_BESIDE_A_LEAD`, which quote why
-the fact holds. Counts ride in `payload["withheld"]` and the text summary,
-and `explain=true` keeps everything.
+the fact holds. The counts, per section and reason, ride under `HELD_BACK` until
+`search_sections` moves them into the coverage legs (`held_back_of`), and the text
+summary names them (`held_back_note`); `explain=true` keeps everything.
 Pure; no I/O.
 """
 
 from __future__ import annotations
 
-from typing import Any, NamedTuple
+from collections.abc import Mapping
+from typing import Any, Final, NamedTuple, get_args
 
+from server.core.read_envelope import HeldBack, HeldBackReason
+from server.memory.domain.search_types import is_computed_row
 from server.memory.domain.transcript_rows import is_hint_key
+
+# The payload key the rules count the hits they held back under: {section: {reason: n}}.
+# It is no section of the answer: `search_sections` takes it off the payload.
+HELD_BACK: Final = "_held_back"
+
+
+def _hold(payload: dict[str, Any], section: str, reason: HeldBackReason, n: int) -> None:
+    """Count `n` hits of `section` held back for `reason`; below one changes nothing."""
+    if n > 0:
+        counts = payload.setdefault(HELD_BACK, {}).setdefault(section, {})
+        counts[reason] = counts.get(reason, 0) + n
+
+
+def held_back_of(counts: Mapping[str, int]) -> HeldBack | None:
+    """One section's held-back hits as its coverage leg names them: all of them, under
+    the answer that led when one did, else the first reason in `HeldBackReason`'s
+    order. None when nothing was held back."""
+    total = sum(n for n in counts.values() if n > 0)
+    if total <= 0:
+        return None
+    reason = next(r for r in get_args(HeldBackReason) if counts.get(r, 0) > 0)
+    return HeldBack(count=total, reason=reason)
 
 
 def _is_home_fact(h: Any, home_ns: str) -> bool:
@@ -102,15 +128,11 @@ def _defect_answer(payload: dict[str, Any]) -> bool:
     True when the verdict took the lead."""
     from server.tracker.domain.defect_answer import drop_loom_output, verdict_leads
 
-    echoes = drop_loom_output(payload)
-    withheld = verdict_leads(payload)
-    verdict = bool((payload.get("tracker") or {}).get("verdict"))
-    if echoes:
-        withheld["loom_output"] = echoes
-    if withheld:
-        reason = "tracker_verdict_leads" if verdict else "loom_output"
-        payload["withheld"] = {**withheld, "reason": reason}
-    return verdict
+    for section, n in drop_loom_output(payload).items():
+        _hold(payload, section, "loom_output", n)
+    for section, n in verdict_leads(payload).items():
+        _hold(payload, section, "tracker_verdict_leads", n)
+    return bool((payload.get("tracker") or {}).get("verdict"))
 
 
 def precision_floor() -> float:
@@ -229,7 +251,7 @@ def answer_first(
     withheld. Foreign rows stay within `margin` of the lead's similarity, home rows within
     `home_margin`, and the first `keep_conversations` past-session turns (all of them for
     None). The rows kept are the same dict objects (`search_sections` maps each
-    back to its search model by id); a `withheld` dict is added only when something was
+    back to its search model by id); `HELD_BACK` is added only when something was
     withheld. Under `explain` nothing is withheld: the same lead goes first and every other
     row keeps its place."""
     if explain:
@@ -297,9 +319,7 @@ def _restore_governed(payload: dict[str, Any], governed: list[dict[str, Any]]) -
     tracker = payload.get("tracker")
     verdict = isinstance(tracker, dict) and bool(tracker.get("verdict"))
     if verdict and len(rows) > VERDICT_MEMORY_MAX:
-        withheld = payload.setdefault("withheld", {})
-        withheld["memory"] = withheld.get("memory", 0) + len(rows) - VERDICT_MEMORY_MAX
-        withheld["reason"] = "tracker_verdict_leads"
+        _hold(payload, "memory", "tracker_verdict_leads", len(rows) - VERDICT_MEMORY_MAX)
         rows = rows[:VERDICT_MEMORY_MAX]
     mem["results"] = rows
 
@@ -315,8 +335,7 @@ def _answer_first(
 ) -> dict[str, Any] | None:
     _below = apply_precision_floor(payload, home_ns)
     if _defect_answer(payload):  # a tracker verdict leads instead
-        if _below:
-            payload.setdefault("withheld", {})["below_precision_floor"] = _below
+        _hold(payload, "memory", "below_precision_floor", _below)
         return None
     mem = payload.get("memory")
     if not isinstance(mem, dict):
@@ -324,9 +343,8 @@ def _answer_first(
     _below += cap_chunks_behind_fact(payload, home_ns, moved)
     hits = [h for h in (mem.get("results") or []) if isinstance(h, dict)]
     lead = leading_home_fact(hits, home_ns, moved=moved)
+    _hold(payload, "memory", "below_precision_floor", _below)
     if lead is None:
-        if _below:
-            payload["withheld"] = {"memory": _below, "reason": "below_precision_floor"}
         return None
     lead_sim = float(lead.get("similarity") or 0.0)
     # The lead comes first whatever rank said, and a row that is
@@ -340,62 +358,63 @@ def _answer_first(
         and float(h.get("similarity") or 0.0)
         >= lead_sim - (home_margin if str(h.get("namespace") or "") == home_ns else margin)
     ]
-    withheld: dict[str, int] = {}
-    if len(kept) != len(hits):
-        withheld["memory"] = len(hits) - len(kept)
+    _hold(payload, "memory", "home_fact_leads", len(hits) - len(kept))
     mem["results"] = kept
     know = payload.get("knowledge")
     if isinstance(know, dict) and isinstance(know.get("results"), list):
         krows = [k for k in know["results"] if isinstance(k, dict)]
         kkept = [k for k in krows if str(k.get("namespace") or home_ns) == home_ns]
         if len(kkept) != len(krows):
-            withheld["knowledge"] = len(krows) - len(kkept)
+            _hold(payload, "knowledge", "home_fact_leads", len(krows) - len(kkept))
             know["results"] = kkept
     conv = payload.get("conversations")
     if isinstance(conv, dict):
         crows = conv.get("results") or conv.get("hits") or []
         ckept = crows if keep_conversations is None else crows[:keep_conversations]
         if len(ckept) != len(crows):
-            withheld["conversations"] = len(crows) - len(ckept)
+            _hold(payload, "conversations", "home_fact_leads", len(crows) - len(ckept))
             conv["results"] = ckept
             conv.pop("hits", None)
-    if _below:
-        withheld["below_precision_floor"] = _below
-    if withheld:
-        payload["withheld"] = {
-            **withheld,
-            "reason": "home_fact_leads",
-            "lead": str(lead.get("memory_key") or ""),
-        }
     return lead
 
 
-def withheld_note(payload: dict[str, Any]) -> str:
-    """One clause for the text summary, "" when nothing was withheld."""
-    w = payload.get("withheld")
-    if not isinstance(w, dict):
+def held_back_note(coverage: Mapping[str, Any], memory: Mapping[str, Any]) -> str:
+    """One clause for the text summary: the hits each section's coverage leg says were
+    held back, and why; "" when none was. `memory` is the memory section, whose first
+    row past the computed rows and governed definitions is the home fact that led."""
+    held = [
+        (str(leg.get("leg")), leg["held_back"])
+        for leg in coverage.get("legs") or ()
+        if isinstance(leg, Mapping) and isinstance(leg.get("held_back"), Mapping)
+    ]
+    if not held:
         return ""
-    sections = ("memory", "knowledge", "conversations")
-    parts = [f"{int(n)} {name}" for name, n in w.items() if name in sections and n]
-    if w.get("loom_output"):
-        parts.append(f"{int(w['loom_output'])} quoting Loom's own output")
-    if w.get("below_precision_floor"):
-        parts.append(f"{int(w['below_precision_floor'])} below the precision floor")
-    if not parts:
-        return ""
-    if w.get("reason") == "below_precision_floor":
-        return (
-            f" Withheld {', '.join(parts)} hit(s): too weak to be an answer "
-            "(explain=true shows them)."
-        )
-    if w.get("reason") == "tracker_verdict_leads":
-        return (
-            f" Withheld {', '.join(parts)} hit(s): the tracker verdict answers "
-            "(explain=true shows them)."
-        )
-    if w.get("reason") == "loom_output":
-        return f" Withheld {', '.join(parts)} hit(s)."
-    return (
-        f" Withheld {', '.join(parts)} hit(s) from other namespaces/conversations: "
-        f"the memory fact [{w.get('lead', '')}] answers (explain=true shows them)."
+    # A leg names one reason: the memory rows under the precision floor count with the
+    # answer that led, and the trims say how many they are.
+    below = int((coverage.get("trimmed") or {}).get("below_floor") or 0)
+    reasons = {h.get("reason") for _, h in held}
+    split = below if reasons != {"below_precision_floor"} else 0
+    counts = [(name, int(h["count"]) - (split if name == "memory" else 0)) for name, h in held]
+    parts = ", ".join(
+        [f"{n} {name}" for name, n in counts if n > 0]
+        + ([f"{split} below the precision floor"] if split else [])
     )
+    if "home_fact_leads" in reasons:
+        rows = [h for h in memory.get("results") or () if isinstance(h, Mapping)]
+        lead = next(
+            (
+                str(h.get("memory_key") or "")
+                for h in rows
+                if not h.get("governed") and not is_computed_row(h)
+            ),
+            "",
+        )
+        return (
+            f" Withheld {parts} hit(s) from other namespaces/conversations: "
+            f"the memory fact [{lead}] answers (explain=true shows them)."
+        )
+    if "tracker_verdict_leads" in reasons:
+        return f" Withheld {parts} hit(s): the tracker verdict answers (explain=true shows them)."
+    if "loom_output" in reasons:
+        return f" Withheld {parts} hit(s) quoting Loom's own output."
+    return f" Withheld {parts} hit(s): too weak to be an answer (explain=true shows them)."

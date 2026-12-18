@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from datetime import datetime
 from typing import Any, Final, Literal, get_args
 
@@ -433,6 +433,22 @@ def finish_coverage(
     if view == "summary":
         _summary_view(out, vector_method)
     return out
+
+
+def fanout_coverage(leg: str, *, unread: Sequence[str], hits: int) -> Coverage:
+    """The finished summary view of a read with one leg over the caller's namespaces:
+    searched, or partly searched when the fan-out's limit left the readable `unread`
+    names out. `hits` counts what the answer holds."""
+    one = (
+        LegCoverage(
+            leg=leg, state="partial", reason="fanout_limit", hits=hits, namespaces=[*unread]
+        )
+        if unread
+        else LegCoverage(leg=leg, state="searched", hits=hits)
+    )
+    return finish_coverage(
+        Coverage(complete=True, legs=[one], summary=""), empty=hits == 0, view="summary"
+    )
 
 
 def _summary_view(cov: Coverage, vector_method: str | None) -> None:

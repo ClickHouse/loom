@@ -18,6 +18,7 @@ from typing import Any, get_args
 from server.code.domain.scope import current_code_scope
 from server.code.domain.units import LARGE_REPLY_TOOLS, RESULT_SIZE_HINT_CHARS
 from server.core.datetimes import utc_now as _now
+from server.core.read_envelope import CoverageView
 from server.core.ttl_cache import RECENT_USE_S, TtlCache
 from server.knowledge.api.models_discussion import DiscussionHit
 from server.knowledge.app.discussion_hits import evidence_labels, low_confidence_line, said_day
@@ -29,9 +30,9 @@ from server.knowledge.domain.session_refs import (
     turn_line_from_wire,
 )
 from server.knowledge.domain.synced_from import HITS_HEADER, document_part, imported_line
-from server.memory.api.models_loom_search import SearchInput, SearchOutput
+from server.memory.api.models_loom_search import SearchInput, SearchOutput, SectionName
 from server.memory.api.models_search import MemorySearchInput
-from server.memory.app.loom_search.answer_first import withheld_note
+from server.memory.app.loom_search.answer_first import held_back_note
 from server.memory.app.loom_search.tracker_leg import tracker_text_lines
 from server.memory.domain import code_change, served_label
 from server.memory.domain.check_flags import check_lines
@@ -160,7 +161,8 @@ def _synthetic_tool_descriptors(
                 "readOnlyHint": not writes,
                 "destructiveHint": writes,
             }
-    if "coding" in toolset_parts(toolset):
+    parts = toolset_parts(toolset)
+    if "coding" in parts:
         # The coding tier's activation text (same triggers,
         # one line, no persona-tone clause) and search text (derived).
         for d in out:
@@ -168,17 +170,38 @@ def _synthetic_tool_descriptors(
                 d["description"] = _CODING_TOOL_DESCRIPTIONS[d["name"]]
             elif d["name"] == _LOOM_SEARCH_TOOL_NAME:
                 d["description"] = coding_search_description(d["description"])
-                # The coding listing sits at its end-state ceiling: the date window is
-                # not listed there, and a call that sends it is still served.
-                props = d["inputSchema"]["properties"]
-                d["inputSchema"]["properties"] = {
-                    k: v for k, v in props.items() if k not in _UNLISTED_CODING_SEARCH_FIELDS
-                }
+    unlisted = frozenset().union(*(_UNLISTED_SEARCH_FIELDS.get(part, ()) for part in parts))
+    for d in out:
+        if d["name"] == _LOOM_SEARCH_TOOL_NAME and unlisted:
+            props = d["inputSchema"]["properties"]
+            d["inputSchema"]["properties"] = {k: v for k, v in props.items() if k not in unlisted}
     return out
 
 
-# The loom_search fields the coding tier's listing leaves out.
-_UNLISTED_CODING_SEARCH_FIELDS = frozenset({"since", "until"})
+# The loom_search fields a tier's listing leaves out, since the listing sits at its
+# ceiling; a call that sends one is still served. The coding and tasks tiers leave out
+# the section options, and the coding tier the date window too.
+_UNLISTED_SEARCH_FIELDS: dict[str, frozenset[str]] = {
+    "coding": frozenset({"since", "until", "sections", "coverage"}),
+    "tasks": frozenset({"sections", "coverage"}),
+}
+
+
+# loom_search's section options, with search.query's own values so listing and
+# validation agree.
+_SECTION_OPTIONS: dict[str, Any] = {
+    "sections": {
+        "type": "array",
+        "items": {"type": "string", "enum": list(get_args(SectionName))},
+        "description": "Corpora to search; unset searches all.",
+    },
+    "coverage": {
+        "type": "string",
+        "enum": list(get_args(CoverageView)),
+        "default": "summary",
+        "description": "full lists every leg and namespace.",
+    },
+}
 
 
 # search.query names no body budget: its memory leg spends memory.search's default.
@@ -314,6 +337,7 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                             "before it."
                         ),
                     },
+                    **_SECTION_OPTIONS,
                     "bodies": {
                         "type": "string",
                         "enum": ["full", "excerpt", "none", "unit"],
@@ -1179,15 +1203,41 @@ def _memory_section_lines(
     return out
 
 
-# How many skipped namespaces the loom_search text names before "and N more".
+# How many skipped namespaces the loom_search text names before "+N more".
 _SKIPPED_NAMED = 5
+# The leg reasons whose `namespaces` a limit left unread.
+_UNREAD_REASONS = frozenset({"fanout_limit", "scope_ceiling"})
+
+
+def _held_back(payload: dict[str, Any]) -> str:
+    """The clause naming the hits the answer's legs held back, "" when none was."""
+    return held_back_note(payload.get("coverage") or {}, payload["memory"])
+
+
+def _not_read(payload: dict[str, Any]) -> str:
+    """The line naming the readable namespaces a limit left unread, from the coverage
+    legs; "" when none was."""
+    names: list[str] = []
+    more = 0
+    for leg in (payload.get("coverage") or {}).get("legs") or ():
+        if leg.get("reason") in _UNREAD_REASONS:
+            names += [ns for ns in leg.get("namespaces") or () if ns not in names]
+            more = max(more, int(leg.get("namespaces_more") or 0))
+    if not names and not more:
+        return ""
+    more += max(0, len(names) - _SKIPPED_NAMED)
+    shown = ", ".join(names[:_SKIPPED_NAMED])
+    # The summary view can count every name and name none: `coverage: "full"` names them.
+    listed = f"{shown} (+{more} more)" if shown and more else shown or f"{more} namespaces"
+    return f"Not read: {listed}; name one to search it."
 
 
 def _covered(payload: dict[str, Any]) -> list[str]:
-    """The first line of the text of an answer for another time: what it covers (the
-    time, the one namespace searched and what is today's). None with no time field."""
-    coverage = payload.get("coverage")
-    return [str(coverage["summary"])] if coverage else []
+    """The first line of the text: the coverage summary, which says what the answer
+    covers (each section searched or not and why; at another time, the time, the one
+    namespace searched and what is today's)."""
+    summary = (payload.get("coverage") or {}).get("summary")
+    return [str(summary)] if summary else []
 
 
 # The sections a `reviewed_only` search answers as not run (`fanout.NOT_SEARCHED`).
@@ -1223,13 +1273,13 @@ def _count_lines(
         # "searched, nothing found".
         return [
             f"loom_search '{query}': {mem_n} memory hit{'' if mem_n == 1 else 's'} "
-            f"verified by another person.{withheld_note(payload)}",
+            f"verified by another person.{_held_back(payload)}",
             not_searched,
         ]
     return tracker_text_lines(payload.get("tracker"), top_k) + [
         f"loom_search '{query}': {mem_n} memory, {prof_n} profile, "
         f"{know_n} knowledge, {conv_n} conversation hit"
-        f"{'' if (mem_n + prof_n + know_n + conv_n) == 1 else 's'}.{withheld_note(payload)}"
+        f"{'' if (mem_n + prof_n + know_n + conv_n) == 1 else 's'}.{_held_back(payload)}"
     ]
 
 
@@ -1320,14 +1370,8 @@ def search_answer(
     lines = _count_lines(
         payload, arguments, top_k, (len(mem_hits), len(prof_hits), len(know_hits), len(conv_hits))
     )
-    if skipped := payload.get("namespaces_skipped"):
-        named = ", ".join(skipped[:_SKIPPED_NAMED])
-        more = len(skipped) - _SKIPPED_NAMED
-        lines.append(
-            f"Not read, over the fan-out cap: {named}"
-            + (f" and {more} more (namespaces_skipped)" if more > 0 else "")
-            + "."
-        )
+    if not_read := _not_read(payload):
+        lines.append(not_read)
     # The memory section's `identity` block prints nothing but one line for each name a
     # person marked not an entity, with or without hits.
     lines.extend(

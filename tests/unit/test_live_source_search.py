@@ -6,7 +6,6 @@ import asyncio
 import json
 import time
 from contextlib import AsyncExitStack, asynccontextmanager
-from copy import deepcopy
 from dataclasses import replace
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -17,6 +16,7 @@ import pytest_asyncio
 from server.auth.session_protection import protected_for, request_declaration
 from server.core import request_tail, request_work
 from server.core.diagnostics import codes_only
+from server.core.read_envelope import Coverage
 from server.knowledge.app import live_search
 from server.knowledge.domain.sources import MIRRORED_ACCESS
 from server.memory.api.models_loom_search import SearchInput
@@ -174,7 +174,8 @@ async def test_live_search_requires_real_request_privacy_ownership(native, missi
     async with _request(
         native.auth, bag=missing != "bag", tail=missing != "tail", protected=missing != "protection"
     ):
-        assert await live_search.search("org", ["allowed"], "question", top_k=2) is None
+        refused = await live_search.search("org", ["allowed"], "question", top_k=2)
+    assert refused is not None and refused.hits == () and refused.reason != ""
     assert native.events == []
     assert not native.started.is_set()
 
@@ -283,8 +284,13 @@ def _indexed():
 
 @pytest.fixture
 def indexed(monkeypatch):
-    from server.auth import fanout
-    from server.memory.app.loom_search import handler
+    """`search.query`'s handler with every indexed section answering empty, so the live
+    section is the one under test."""
+    from server.auth import fanout as auth_fanout
+    from server.knowledge.api.models_conversations import ConversationSearchOutput
+    from server.knowledge.app.source_access import ReadPlan
+    from server.memory.api.models_search import MemorySearchOutput
+    from server.memory.app.loom_search import fanout, handler
     from server.observability import capture_consent
     from server.settings import settings
 
@@ -296,14 +302,37 @@ def indexed(monkeypatch):
     async def nothing(*args, **kwargs):
         return None
 
-    async def sections(**kwargs):
-        return deepcopy(_indexed())
+    async def memory(inp, *, repo_namespace):
+        out = MemorySearchOutput(results=[], embedding_model="fake", term_leg="empty", abstain=True)
+        out._settled_input = inp
+        return out
 
-    monkeypatch.setattr(fanout, "namespaces_to_search", namespaces)
-    monkeypatch.setattr(handler, "repo_namespace_in_scope", nothing)
-    monkeypatch.setattr(handler, "prepare_tracker_search", nothing)
+    async def knowledge_scope(input, repo_namespace):
+        return "knowledge", ReadPlan(input.org)
+
+    async def knowledge(*args):
+        return "knowledge"
+
+    async def published(*args):
+        return {"results": []}
+
+    async def no_rows(*args, **kwargs):
+        return []
+
+    async def no_turns(*args, **kwargs):
+        return ConversationSearchOutput(hits=[])
+
+    monkeypatch.setattr(auth_fanout, "namespaces_to_search", namespaces)
+    monkeypatch.setattr("server.memory.app.loom_search.plan.repo_namespace_in_scope", nothing)
+    monkeypatch.setattr("server.memory.app.loom_search.plan.prepare_tracker_search", nothing)
     monkeypatch.setattr(capture_consent, "narrow_to", nothing)
-    monkeypatch.setattr(handler, "search_sections", sections)
+    monkeypatch.setattr(fanout, "memory_with_repo_decisions", memory)
+    monkeypatch.setattr(fanout, "drop_off_line_search_hits", nothing)
+    monkeypatch.setattr(fanout, "_prepare_knowledge", knowledge_scope)
+    monkeypatch.setattr(fanout, "_run_knowledge", knowledge)
+    monkeypatch.setattr(fanout, "_published_knowledge", published)
+    monkeypatch.setattr(fanout, "search_profile", no_rows)
+    monkeypatch.setattr(fanout, "_conversation_leg", no_turns)
     return handler
 
 
@@ -318,12 +347,12 @@ async def test_delivered_live_answer_prevents_an_otherwise_recorded_gap(
     monkeypatch.setattr(gaps, "reads_whole_namespace", lambda: True)
     monkeypatch.setattr(gaps, "record_miss", lambda **kwargs: misses.append(kwargs))
     request = SearchInput(org="org", namespace="allowed", query="question", top_k=2, live=True)
-    indexed._record_gap_miss(request, _indexed(), "")
+    indexed._record_gap_miss(request, _indexed(), Coverage(complete=True, summary=""), "")
     assert len(misses) == 1
     async with _request(native.auth):
         output = await indexed.handle_search(request)
     assert output.live is not None and output.live.results[0].id == "private-id"
-    assert output.memory == _indexed()["memory"]
+    assert output.memory["results"] == [] and output.memory["abstain"] is True
     assert len(misses) == 1
 
 
@@ -392,17 +421,26 @@ async def test_live_mcp_output_protects_the_sdk_before_automatic_capture(
         await transport.close()
 
 
-@pytest.mark.parametrize("outcome", ["indexed_failure", "caller_cancel"])
+class _Deadline:
+    """A deadline `seconds` from its first reading."""
+
+    def __init__(self, seconds: float) -> None:
+        self.seconds = seconds
+        self.at: float | None = None
+
+    def left(self) -> float:
+        if self.at is None:
+            self.at = time.monotonic() + self.seconds
+        return self.at - time.monotonic()
+
+
+@pytest.mark.parametrize("outcome", ["deadline", "caller_cancel"])
 async def test_handler_cancels_and_joins_started_live_work(native, indexed, monkeypatch, outcome):
+    """A live call still running when the search's deadline passes, or when the caller
+    goes away, is cancelled and closed before the handler returns. Past the deadline the
+    other sections are served and the live leg is cut off."""
     native.block = True
-
-    async def sections(**kwargs):
-        await native.started.wait()
-        if outcome == "indexed_failure":
-            raise ValueError("indexed failed")
-        await asyncio.Event().wait()
-
-    monkeypatch.setattr(indexed, "search_sections", sections)
+    monkeypatch.setattr(indexed, "BudgetDeadline", lambda: _Deadline(0.3))
     request = SearchInput(org="org", namespace="allowed", query="question", top_k=2, live=True)
     async with _request(native.auth):
         task = asyncio.create_task(indexed.handle_search(request))
@@ -412,8 +450,11 @@ async def test_handler_cancels_and_joins_started_live_work(native, indexed, monk
             with pytest.raises(asyncio.CancelledError):
                 await task
         else:
-            with pytest.raises(ValueError, match="indexed failed"):
-                await task
+            output = await task
+            assert output.live is None and output.memory["results"] == []
+            legs = {leg.leg: (leg.state, leg.reason) for leg in output.coverage.legs}
+            assert legs["live"] == ("cut_off", "deadline")
+            assert legs["memory"] == ("searched", None) and not output.coverage.complete
         assert task.done() and native.closed.is_set()
 
 
@@ -911,7 +952,8 @@ async def test_no_selection_answers_as_before(named):
         assert [hit.id for hit in result.hits] == ["alpha-0"]
         assert named.point_reads == []
     async with _request(named.auth, protected=False):
-        assert await live_search.search("org", ["allowed"], "question", top_k=2) is None
+        refused = await live_search.search("org", ["allowed"], "question", top_k=2)
+        assert refused is not None and refused.hits == () and refused.reason == "not_declared"
 
 
 @pytest.mark.asyncio(loop_scope="function")

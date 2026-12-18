@@ -216,10 +216,10 @@ def _fallback_class(e: LoomError) -> tuple[ErrorCategory, bool]:
 
 class PastTimeNotAnswered(LoomError):
     """A request asked an op for another time (`known_as_of`, `as_of` or `version`) and
-    the answer carries no coverage block: the server that answered did not read the
-    time field, as an older build during a rolling upgrade does not, and served today's
-    state. The answer is not one for the time asked; send the request again. `.fields`
-    names the time fields the request sent."""
+    the answer carries no coverage block for that time: the server that answered did not
+    read the time field, as an older build during a rolling upgrade does not, and served
+    today's state. The answer is not one for the time asked; send the request again.
+    `.fields` names the time fields the request sent."""
 
     code = "PAST_TIME_NOT_ANSWERED"
     _sdk_class = ("dependency", True)

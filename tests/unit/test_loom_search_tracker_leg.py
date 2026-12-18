@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from server.core.errors import BackendUnavailableError
 from server.memory.app.loom_search import tracker_leg as ql
 from server.tracker.api.models import TrackerDuplicateCheckOutput
 from server.transport import mcp_tools
@@ -81,7 +82,7 @@ def _out(**kw: Any) -> TrackerDuplicateCheckOutput:
 
 
 @pytest.mark.asyncio
-async def test_the_duplicate_verdict_runs_only_for_a_scoped_defect_and_fails_open(
+async def test_the_duplicate_verdict_runs_only_for_a_scoped_defect_and_raises_its_failures(
     monkeypatch,
 ) -> None:
     from unittest.mock import AsyncMock
@@ -151,27 +152,31 @@ async def test_the_duplicate_verdict_runs_only_for_a_scoped_defect_and_fails_ope
             namespaces=[],
         )
 
+    # The tracker section reports each failure as its leg's state.
     monkeypatch.setattr("server.tracker.app.dupcheck.execute_duplicate_check", _down)
-    assert await _run(DRAFT, org="clickhouse") is None, "an unavailable record is no section"
+    with pytest.raises(BackendUnavailableError):
+        await _run(DRAFT, org="clickhouse")
 
     async def _boom(plan):
         raise RuntimeError("gate closed")
 
     monkeypatch.setattr("server.tracker.app.dupcheck.execute_duplicate_check", _boom)
-    assert await _run(DRAFT, org="clickhouse") is None, "an error is no section"
+    with pytest.raises(RuntimeError, match="gate closed"):
+        await _run(DRAFT, org="clickhouse")
 
     async def _slow(plan):
         await asyncio.sleep(0.2)
         return _out()
 
     monkeypatch.setattr("server.tracker.app.dupcheck.execute_duplicate_check", _slow)
-    assert await _run(DRAFT, org="clickhouse", timeout_s=0.01) is None, "a timeout is no section"
+    with pytest.raises(TimeoutError):
+        await _run(DRAFT, org="clickhouse", timeout_s=0.01)
     from server.settings import settings
 
+    # The setting bounds a leg that names no timeout.
     monkeypatch.setattr(settings, "mcp_loom_search_tracker_timeout_s", 0.01)
-    assert await _run(DRAFT, org="clickhouse") is None, (
-        "the setting bounds a leg that names no timeout"
-    )
+    with pytest.raises(TimeoutError):
+        await _run(DRAFT, org="clickhouse")
 
 
 def test_the_text_block_leads_with_the_verdict() -> None:
@@ -203,16 +208,16 @@ def test_the_handler_gathers_the_leg_and_leads_the_payload_with_it() -> None:
     from server.memory.app.loom_search import fanout
 
     fan = inspect.getsource(fanout.search_sections)
-    assert "tracker_leg(query, plan=tracker_plan, top_k=top_k)" in fan, (
-        "the fifth leg rides the same gather"
-    )
-    assert '{"tracker": t_section} if isinstance(t_section, dict) else {}' in fan
+    assert "tracker_leg(plan.query, plan=plan.tracker, top_k=plan.top_k)" in inspect.getsource(
+        fanout._TrackerSection.run
+    ), "the tracker is a section run beside the others"
+    assert 'payload["tracker"] = tracker.value' in fan
     answer = inspect.getsource(mcp_tools.search_answer)
     assert "lines = _count_lines(" in answer, "the text opens with the lines that lead"
     src = inspect.getsource(mcp_tools._count_lines)
     assert 'return tracker_text_lines(payload.get("tracker"), top_k) + [' in src, (
         "the text opens with the verdict"
     )
-    assert fan.index('"tracker": t_section') < fan.index('payload["memory"]'), (
+    assert fan.index('payload["tracker"]') < fan.index('payload["memory"]'), (
         "tracker is the first section"
     )

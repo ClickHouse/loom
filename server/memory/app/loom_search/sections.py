@@ -1,0 +1,259 @@
+"""The sections `search.query` runs: each corpus is a registered section, every
+applicable section runs at once under one deadline, and each one's state becomes a
+coverage leg.
+
+A section never reads the clock. `run_sections` owns the one `Deadline`: what is left of
+the op's latency budget less a fixed reserve for assembling and rendering the answer. A
+section still running then is cancelled, its reads stop in ClickHouse
+(`ch.stops_when_cut`), and it is reported `cut_off` with reason `deadline` while its
+finished peers are served. A section that raised is reported `unavailable` with its error
+code, and one that its own bound stopped is `cut_off` with reason `timeout`. A section
+that cannot answer the request reports a `skipped` leg from `applies` and is not started.
+The built-in sections are registered by `fanout.py`.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, Literal, Protocol
+
+from server.core import ch
+from server.core.errors import LoomServerError, caller_text
+from server.core.read_envelope import (
+    CoverageView,
+    LegCoverage,
+    LegState,
+    SourceCoverage,
+    TrimmedReason,
+    WithheldReason,
+)
+from server.observability import degradations
+from server.observability.budgets import request_time_left_s
+
+if TYPE_CHECKING:
+    from server.knowledge.app.repo_docs import RepoSearchRequest
+    from server.knowledge.app.source_access import ReadPlan
+    from server.memory.api.models_loom_search import SearchInput
+    from server.memory.app.loom_search.tracker_leg import TrackerSearchPlan
+
+log = logging.getLogger(__name__)
+
+# not a setting: the time after the sections that assembling and rendering the answer takes
+SEARCH_RESERVE_S = 0.3
+# not a setting: how far past the deadline the answer may leave
+CUT_GRACE_S = 0.25
+# not a setting: how often the wait reads the deadline again, which provider waits extend
+_RECHECK_S = 0.25
+# not a setting: how long a cancelled section gets to unwind before the answer leaves
+_CANCEL_WAIT_S = 0.1
+
+
+@dataclass(frozen=True)
+class SearchPlan:
+    """What one `search.query` request reads, settled before any section starts."""
+
+    input: SearchInput
+    org: str
+    namespace: str
+    agent: str
+    query: str
+    top_k: int
+    # `all_mine` unless the request or a failed namespace read narrowed it to `this`.
+    namespace_scope: Literal["this", "all_mine"]
+    # The readable namespaces the fan-out reads.
+    namespaces: tuple[str, ...]
+    # The readable namespaces past `memory_search_fanout_max_namespaces`.
+    namespaces_skipped: tuple[str, ...]
+    # The code scope's repository namespace the caller may read; "" for none.
+    repo_namespace: str
+    # The prepared tracker search, the error its preparation raised, or None when it was
+    # not prepared (`reviewed_only`, a narrowed read).
+    tracker: TrackerSearchPlan | BaseException | None
+    # The sections selected and applicable; a corpus left out is not listed in coverage.
+    sections: frozenset[str]
+    # The token reads below the whole namespace.
+    narrowed: bool
+    view: CoverageView
+    # The knowledge scope and source access `search_sections` prepares before any
+    # section starts, so a read of mirrored items marks the whole run private.
+    knowledge: tuple[RepoSearchRequest | Exception, ReadPlan] | None = None
+
+
+class Deadline(Protocol):
+    """When the sections must have answered."""
+
+    def left(self) -> float:
+        """Seconds left; `math.inf` for no deadline."""
+        ...
+
+
+@dataclass(frozen=True)
+class BudgetDeadline:
+    """What is left of `op`'s latency budget less `reserve_s`. Read again on every call,
+    so a provider wait, which the budget leaves out, extends it; with no request bound
+    there is no deadline."""
+
+    op: str = "search.query"
+    reserve_s: float = SEARCH_RESERVE_S
+
+    def left(self) -> float:
+        return request_time_left_s(self.op) - self.reserve_s
+
+
+@dataclass
+class SectionResult:
+    """One section's answer and its coverage leg."""
+
+    name: str
+    # The section as the payload carries it, or what `search_sections` finishes it from;
+    # None for a section `applies` skipped.
+    value: Any
+    leg: LegCoverage
+    withheld: dict[WithheldReason, int] = field(default_factory=dict)
+    trimmed: dict[TrimmedReason, int] = field(default_factory=dict)
+    sources: list[SourceCoverage] = field(default_factory=list)
+    # The error the section raised: some are the call's answer rather than a leg's state.
+    error: BaseException | None = None
+
+
+class Section(Protocol):
+    name: str
+    # Whether a reply cut by its budget may park the section's hits.
+    parkable: bool
+
+    def applies(self, plan: SearchPlan) -> LegCoverage | None:
+        """The skipped leg of a section that cannot answer `plan`, or None to run it."""
+        ...
+
+    async def run(self, plan: SearchPlan) -> SectionResult: ...
+
+
+_SECTIONS: dict[str, Section] = {}
+
+
+def register_section(section: Section) -> None:
+    """Add `section` to the sections every search runs, after those registered before
+    it, which is the order of the answer's legs. A second section of a name raises; a
+    module imported again replaces its own section in its place."""
+    held = _SECTIONS.get(section.name)
+    if held is not None and _origin(held) != _origin(section):
+        raise ValueError(f"search section {section.name!r} is registered twice")
+    _SECTIONS[section.name] = section
+
+
+def _origin(section: Section) -> tuple[str, str]:
+    return type(section).__module__, type(section).__qualname__
+
+
+def registered() -> tuple[str, ...]:
+    """The registered sections' names, in their order."""
+    return tuple(_SECTIONS)
+
+
+def failed(name: str, error: BaseException) -> SectionResult:
+    """The result of section `name` that raised `error`: `cut_off` with reason `timeout`
+    for a `TimeoutError` (its own bound ran out), else `unavailable` with the error's
+    code. Either way its section carries the error code first."""
+    state: LegState = "cut_off" if isinstance(error, TimeoutError) else "unavailable"
+    reason = "timeout" if state == "cut_off" else _code(error)
+    leg = LegCoverage(leg=name, state=state, reason=reason)
+    return SectionResult(name, {"error": _leg_error(name, error), "results": []}, leg, error=error)
+
+
+async def run_sections(plan: SearchPlan, deadline: Deadline) -> list[SectionResult]:
+    """Run every section `plan` selects at once and wait for them until `deadline`.
+
+    A section left out of `plan.sections` is not run and has no result. A section whose
+    `applies` gives a skipped leg is not started. One still running at the deadline is
+    cancelled and reported `cut_off` with reason `deadline`; one that raised is
+    `failed`. A caller's cancellation cancels every section. Results come in the order
+    the sections were registered."""
+    results: dict[str, SectionResult] = {}
+    runs: list[Section] = []
+    for name, section in _SECTIONS.items():
+        if name not in plan.sections:
+            continue
+        skipped = section.applies(plan)
+        if skipped is None:
+            runs.append(section)
+        else:
+            results[name] = SectionResult(name, None, skipped)
+    # A cancelled section's reads stop on the server too, not only its wait.
+    with ch.stops_when_cut():
+        tasks = {
+            s.name: asyncio.create_task(_timed(s, plan), name=f"search.query.{s.name}")
+            for s in runs
+        }
+    pending = set(tasks.values())
+    try:
+        while pending and (left := deadline.left()) > 0:
+            _, pending = await asyncio.wait(pending, timeout=min(left, _RECHECK_S))
+    except BaseException:
+        # The caller went away: `wait` leaves its tasks running.
+        await _stop(tasks.values())
+        raise
+    await _stop(pending)
+    for name, task in tasks.items():
+        results[name] = _cut(name) if task in pending else _outcome(name, task)
+    return [results[name] for name in _SECTIONS if name in results]
+
+
+async def _stop(tasks: Iterable[asyncio.Task[SectionResult]]) -> None:
+    """Cancel `tasks` and give them `_CANCEL_WAIT_S` to unwind, bounded because a
+    section stuck in a thread would hold an unbounded wait; the outcome of one still
+    running then is taken when it ends, so its error is not reported as never
+    retrieved."""
+    tasks = list(tasks)
+    for task in tasks:
+        task.cancel()
+    if running := [task for task in tasks if not task.done()]:
+        await asyncio.wait(running, timeout=_CANCEL_WAIT_S)
+    for task in tasks:
+        task.add_done_callback(_retrieve)
+
+
+async def _timed(section: Section, plan: SearchPlan) -> SectionResult:
+    began = time.monotonic()
+    result = await section.run(plan)
+    result.leg.ms = int((time.monotonic() - began) * 1000)
+    return result
+
+
+def _outcome(name: str, task: asyncio.Task[SectionResult]) -> SectionResult:
+    if task.cancelled():
+        # Cancelled from inside the section, not by the deadline: the call's answer.
+        return failed(name, asyncio.CancelledError())
+    error = task.exception()
+    return task.result() if error is None else failed(name, error)
+
+
+def _cut(name: str) -> SectionResult:
+    log.info("search.query: %s cut off at the deadline", name)
+    degradations.partial("loom_search", f"{name}_leg_dropped", "deadline")
+    leg = LegCoverage(leg=name, state="cut_off", reason="deadline")
+    return SectionResult(name, {"results": [], "cut_off": "deadline"}, leg)
+
+
+def _retrieve(task: asyncio.Task[Any]) -> None:
+    """Take a late section's outcome, so its error is not reported as never retrieved."""
+    if not task.cancelled():
+        task.exception()
+
+
+def _code(error: BaseException) -> str:
+    return error.code if isinstance(error, LoomServerError) else "INTERNAL_ERROR"
+
+
+def _leg_error(leg: str, e: BaseException) -> str:
+    """A failed leg's error as the payload shows it: a Loom error leads with
+    its code (`EMBED_TIMEOUT: ...`), so an agent can tell what to do. Any other
+    error names its kind: its text can carry a statement or a server address,
+    so it goes to the server log. The leg is noted in `degraded` too."""
+    degradations.partial("loom_search", f"{leg}_leg_dropped", e)
+    if not isinstance(e, LoomServerError):
+        log.warning("loom_search: the %s leg failed: %s: %s", leg, type(e).__name__, e)
+    return caller_text(e)

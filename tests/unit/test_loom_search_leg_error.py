@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from server.core.errors import EmbedTimeoutError
-from server.memory.app.loom_search.fanout import _leg_error
+from server.memory.app.loom_search.sections import _leg_error
 
 ROOT = Path(__file__).resolve().parents[2]
 _STATEMENT = "Code: 60. DB::Exception: Table loom.memory does not exist. (UNKNOWN_TABLE) SELECT * FROM loom.memory"
@@ -21,7 +21,7 @@ def test_a_failed_leg_leads_with_a_loom_errors_code():
 
 
 def test_a_store_error_names_its_kind_and_logs_the_text(caplog: pytest.LogCaptureFixture):
-    with caplog.at_level(logging.WARNING, logger="server.memory.app.loom_search.fanout"):
+    with caplog.at_level(logging.WARNING, logger="server.memory.app.loom_search.sections"):
         shown = _leg_error("knowledge", RuntimeError(_STATEMENT))
     assert shown == "RuntimeError"
     assert _STATEMENT in caplog.text

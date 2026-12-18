@@ -496,6 +496,8 @@ server/memory/app/kind_records.py::record_kind::1                               
 server/memory/app/kind_status.py::after_erased_user::1                                 write
 server/memory/app/loom_search/fanout.py::_knowledge_section.eager::1                   noted_by_caller  # a first ranking never served; cached raises it for the one served
 server/memory/app/loom_search/fanout.py::_prepare_knowledge::1                         noted_by_caller  # _leg_error notes the knowledge leg
+server/memory/app/loom_search/fanout.py::_serve_the_others::1                          noted_by_caller  # failed() notes the knowledge leg
+server/memory/app/loom_search/plan.py::_tracker::1                                     noted_by_caller  # the tracker section raises it, and failed() notes the leg
 server/memory/app/move.py::_redirect_source::1                                         write
 server/memory/app/namespace_retrieval_defaults.py::parse::1                            settings
 server/memory/app/namespace_retrieval_defaults.py::resolve::1                          settings

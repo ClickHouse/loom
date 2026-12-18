@@ -9,8 +9,9 @@ import pytest
 
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.app.loom_search import tracker_leg as leg
-from server.memory.app.loom_search.answer_first import answer_first
+from server.memory.app.loom_search.answer_first import HELD_BACK, answer_first
 from server.tracker.api.models import TrackerSimilarOutput
+from tests.unit._search_plan import answered
 
 
 async def _run(
@@ -113,7 +114,8 @@ async def test_timeout_covers_namespace_discovery(
         return []
 
     monkeypatch.setattr("server.tracker.app.dupcheck_fanout.readable_tracker_namespaces", discover)
-    assert await _run("retention decision", org="o", timeout_s=0.01) is None
+    with pytest.raises(TimeoutError):
+        await _run("retention decision", org="o", timeout_s=0.01)
     assert cancelled.is_set()
     trackers.assert_not_awaited()
 
@@ -149,7 +151,7 @@ def test_general_matches_preserve_the_existing_answer_first_sections() -> None:
         "tracker": {"mode": "search", "results": [{"title": "Retention decision"}]},
     }
     answer_first(treatment, "home")
-    for section in ("memory", "knowledge", "profile", "conversations", "withheld"):
+    for section in ("memory", "knowledge", "profile", "conversations", HELD_BACK):
         assert treatment.get(section) == baseline.get(section)
 
 
@@ -170,17 +172,21 @@ async def test_tracker_consent_is_narrowed_in_parent_before_any_search_leg(
         if "tracker-two" in namespaces:
             capture.set("off")
 
-    async def sections(**kwargs: Any) -> dict[str, Any]:
+    async def sections(plan: Any, deadline: Any) -> Any:
         async def sibling() -> str:
             return capture.get()
 
         assert await asyncio.create_task(sibling()) == "off"
-        return {k: {"results": []} for k in ("memory", "knowledge", "profile", "conversations")}
+        return answered(
+            {k: {"results": []} for k in ("memory", "knowledge", "profile", "conversations")}
+        )
 
     monkeypatch.setattr(
         "server.auth.fanout.namespaces_to_search", AsyncMock(return_value=(["home"], []))
     )
-    monkeypatch.setattr(handler, "repo_namespace_in_scope", AsyncMock(return_value=""))
+    monkeypatch.setattr(
+        "server.memory.app.loom_search.plan.repo_namespace_in_scope", AsyncMock(return_value="")
+    )
     monkeypatch.setattr("server.observability.capture_consent.narrow_to", narrow)
     monkeypatch.setattr(handler, "search_sections", sections)
     query = "retention"
@@ -230,11 +236,8 @@ async def test_preflight_consumes_the_same_execution_budget(trackers: AsyncMock)
     plan = await leg.prepare_tracker_search("retention", org="o")
     assert plan is not None
     expired = replace(plan, deadline=asyncio.get_running_loop().time() - 1)
-    from server.observability import degradations
-
-    with degradations.unit():
-        assert await leg.tracker_leg("retention", plan=expired) is None
-        assert degradations.current() == ["loom_search: tracker_dropped (TimeoutError)"]
+    with pytest.raises(TimeoutError):
+        await leg.tracker_leg("retention", plan=expired)
     trackers.assert_not_awaited()
 
 
@@ -261,5 +264,5 @@ def test_recorded_sections_are_neutral_with_general_tracker_matches(
         ],
     }
     answer_first(payload, namespace, explain=explain)
-    for section in ("memory", "knowledge", "profile", "conversations", "withheld"):
+    for section in ("memory", "knowledge", "profile", "conversations", HELD_BACK):
         assert payload.get(section) == baseline.get(section)

@@ -35,20 +35,47 @@ flowchart LR
 | Conversations | `conversation.search` over every author, words and meaning fused; with `phrase` the turns holding it, newest first; words alone with `recipe` `verbatim`.                                                                                                                                                                            | A word match (BM25) or cosine ≥ `LOOM_CONVERSATION_SEARCH_MIN_SIMILARITY` (0.30).        |
 | Tracker       | `tracker.similar` over readable tracker namespaces. A defect-shaped query under `X-Loom-Code-Scope` uses the duplicate check. One shared 3 s budget includes namespace discovery.                                                                                                                                                    | General matches cite their issue or PR and tracker namespace; a duplicate verdict leads. |
 
-A memory, knowledge, profile or conversations leg that fails returns `{"error": ..., "results": []}` under its own
-key and is named in `degraded` as `loom_search: <leg>_leg_dropped` with the reason; the other sections still
-answer. A tracker leg that fails, times out or finds its tracker unavailable leaves `tracker` out and is named only
-in `degraded`, as `loom_search: tracker_dropped` with the reason, such as `(TimeoutError)` or
-`(tracker_unavailable)` ([degraded answers](../reference/http-api.md#degraded-answers)). The text summary adds a
-`Degraded:` line that lists these notes. In a general search over several tracker namespaces, one that fails or is
-unavailable adds the same `tracker_dropped` entry, which names no namespace; the `tracker` section's `namespaces`
-lists the ones that answered, and their matches stay.
+### Sections, the deadline and coverage
+
+Each corpus is a section, and every section the request selects runs at once under one deadline: what is left
+of the op's latency budget (`ops.capabilities` publishes it) less 300 ms for assembling the answer. A section still
+running at the deadline is cancelled, its ClickHouse statements stop, and it answers
+`{"results": [], "cut_off": "deadline"}`; the sections that finished are served, and the answer leaves within 250
+ms of the deadline. A call with no request budget waits for every section.
+
+`sections` names the corpora to search: `memory`, `knowledge`, `profile`, `conversations` and `tracker`, every one
+when unset. A corpus left out is not searched, answers `{"results": [], "skipped": "sections"}` (the tracker section
+is absent) and is not listed in `coverage`. `live` is asked for by its own argument.
+
+`coverage` lists one leg per corpus searched, in that order ([read envelope](../reference/read-envelope.md#legs)):
+
+| State         | When                                                                                                                                                                                                                                                                                      |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `searched`    | The section answered; `hits` counts the hits it serves.                                                                                                                                                                                                                                   |
+| `partial`     | A namespace limit left readable namespaces unread, named in `namespaces`: `fanout_limit` for the fan-out (below), or `scope_ceiling` on the memory leg.                                                                                                                                   |
+| `cut_off`     | `deadline` when the search's deadline cancelled the section; `timeout` when its own bound did, such as the tracker search's.                                                                                                                                                              |
+| `unavailable` | The section failed; `reason` is the error code, such as `BACKEND_UNAVAILABLE` or `INTERNAL_ERROR`.                                                                                                                                                                                        |
+| `skipped`     | The section cannot answer the request: `filtered_out` under `reviewed_only`, `identity` for conversations and the tracker under a token scoped below the namespace, `no_query` for conversations without words or a `phrase`, `not_permitted` for live sources the caller may not search. |
+
+The answer is `complete` when every leg it lists was searched or skipped for a reason the request gave. The
+`tracker` leg is listed only to a caller who may read a tracker namespace.
+
+A memory, knowledge, profile or conversations section that fails returns `{"error": ..., "results": []}` under its own
+key and is named in `degraded` as `loom_search: <leg>_leg_dropped` with the reason, as is a section the deadline cut;
+the other sections still answer. A tracker search that fails, times out or finds its tracker unavailable leaves
+`tracker` out, sets the tracker leg's state and is named in `degraded` as `loom_search: tracker_leg_dropped` with the
+reason ([degraded answers](../reference/http-api.md#degraded-answers)). The text summary adds a `Degraded:` line that
+lists these notes. In a general search over several tracker namespaces, one that fails or is unavailable adds a
+`loom_search: tracker_dropped` entry, which names no namespace; the `tracker` section's `namespaces` lists the ones
+that answered, and their matches stay.
 
 | Argument        | Meaning                                                                                                                                                                     |
 | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `query`         | Required.                                                                                                                                                                   |
 | `phrase`        | Exact text every past-session turn must hold (an error string, a flag), listed newest first; a leading home fact withholds none. Other sections ignore it.                  |
 | `top_k`         | Default 5, 1–100.                                                                                                                                                           |
+| `sections`      | The corpora to search ([above](#sections-the-deadline-and-coverage)); unset searches every one.                                                                             |
+| `coverage`      | `summary` (default) keeps the coverage block within 1,000 characters, counting cut names in `namespaces_more`; `full` lists every leg, source and namespace.                |
 | `tags`          | Filter memory and knowledge rows carrying any of them; profile, conversations and tracker search ignore tags. Coding-session rows carry `project:<folder>` and `repo:<id>`. |
 | `recipe`        | `fast`, `balanced`, `quality`, `verbatim`, `code`, `temporal`, `graph`.                                                                                                     |
 | `bodies`        | `excerpt` (default, 200 characters; a decision or constraint row as stored), `full`, `unit`, `none`.                                                                        |
@@ -88,10 +115,10 @@ and its result names `namespace` in `ignored_args`, beside any other argument th
 
 - **Fan-out:** the memory, profile and conversation legs read the caller's namespaces of the kinds in
   `LOOM_MEMORY_SEARCH_FANOUT_KINDS` (default `memory`), up to `LOOM_MEMORY_SEARCH_FANOUT_MAX_NAMESPACES` (default 32)
-  besides the addressed one, and the result's `namespaces_skipped` names the rest. The knowledge leg reads those of
-  `LOOM_KNOWLEDGE_SEARCH_FANOUT_KINDS` (default `memory,collection,personal`), up to
-  `LOOM_KNOWLEDGE_SEARCH_MAX_NAMESPACES` (default 10,000), and names the rest in the knowledge section's
-  `namespaces_skipped`. Code and tracker namespaces have separate legs. Tracker search reads up to
+  besides the addressed one; their coverage legs are `partial` with reason `fanout_limit` and name the rest in
+  `namespaces`. The knowledge leg reads those of `LOOM_KNOWLEDGE_SEARCH_FANOUT_KINDS` (default
+  `memory,collection,personal`), up to `LOOM_KNOWLEDGE_SEARCH_MAX_NAMESPACES` (default 10,000), and its leg names the
+  rest. Code and tracker namespaces have separate legs. Tracker search reads up to
   `LOOM_TRACKER_DUPCHECK_FANOUT_NAMESPACES` readable records (default 4, general-search ceiling 8). Under a code scope (`X-Loom-Code-Scope`), the memory and
   knowledge legs also read the scoped repository's trunk decisions and documents when authorized. A
   namespace with no recorded kind counts as memory. The fan-out and the tracker sweep skip soft-deleted
@@ -110,8 +137,8 @@ and its result names `namespace` in `ignored_args`, beside any other argument th
 
 ### What it withholds
 
-Each rule reports what it withheld in `withheld` and in the text summary, and a withheld memory row leaves the reader
-block too. `explain=true` keeps everything these rules withhold.
+Each rule counts the hits it held back on the coverage leg of their section (`held_back`) and in `coverage.trimmed`,
+and the text summary names them; a held-back memory row leaves the reader block too. `explain=true` keeps everything these rules withhold.
 
 1. **Precision floor.** Memory hits below the floor are withheld; hits from another namespace need
    `LOOM_MCP_LOOM_SEARCH_FOREIGN_MARGIN` (0.08) more. `LOOM_MCP_LOOM_SEARCH_PRECISION_FLOOR` below 0 (the default)
@@ -220,8 +247,10 @@ Abstain codes are listed in [search and ask](./memory/search-and-ask.md).
 }
 ```
 
-The text block starts with a count line (`loom_search 'when can we deploy?': 1 memory, 0 profile, 0 knowledge, 0
-conversation hit.`), then the sections with hits, then a clause for anything withheld.
+The text block starts with the coverage summary (`Searched memory, documents, the profile, conversations.`), then a
+count line (`loom_search 'when can we deploy?': 1 memory, 0 profile, 0 knowledge, 0 conversation hit.`), then the
+sections with hits, then a clause for anything held back. A `Not read: <names> (+N more); name one to search it.` line
+names the namespaces a limit left unread.
 
 A knowledge hit's line names its document, so an answer can cite it:
 
@@ -282,7 +311,7 @@ call. It is the same search with the identity explicit:
 | ----------------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Identity                      | `org` from the token; the server picks namespaces     | `org` and `namespace` required; `namespace` is never rewritten                                                                                                                                                            |
 | Scope                         | the fan-out above                                     | `namespace_scope` limits memory, knowledge, profile and conversations: `all_mine` adds readable memory-kind namespaces; `this` reads `namespace` only                                                                     |
-| Result                        | text summary plus the lean structured result          | `memory`, `knowledge`, `profile`, `conversations`, and `tracker` / `withheld` when they fired                                                                                                                             |
+| Result                        | text summary plus the lean structured result          | `memory`, `knowledge`, `profile`, `conversations`, `coverage`, and `tracker` / `live` when they answered                                                                                                                  |
 | Tracker leg                   | general matches; duplicate verdict under a code scope | general matches; no code scope is needed                                                                                                                                                                                  |
 | Repository docs and decisions | read under an `X-Loom-Code-Scope` connection          | not read: only an MCP connection sets a code scope                                                                                                                                                                        |
 | Kinds first                   | not in the tool's schema                              | `kinds_first` serves the first page's memory rows of the named kinds first, after the home fact that leads; the memory section's reader block reads it first, then rank order ([kinds](./memory/search-and-ask.md#kinds)) |

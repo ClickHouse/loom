@@ -19,6 +19,7 @@ from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import scan_ceiling
 from server.observability import degradations
 from server.settings import settings
+from tests.unit._search_plan import NO_DEADLINE, search_plan
 from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, run
 from tests.unit.clock_fake import ManualClock
 from tests.unit.memory_search_fakes import install_search_fakes
@@ -2205,21 +2206,24 @@ async def test_search_query_drops_its_memory_leg_on_a_refusal_and_names_it(
     degradations.begin()
     try:
         with tenant_slots.hold("o"):  # the org's share is in use
-            payload = await fanout.search_sections(
-                org="o",
-                namespace="ns",
-                agent="a",
-                query="q",
-                top_k=5,
-                tags=[],
-                kinds_first=[],
-                namespace_scope="this",
-                recipe="",
-                bodies="excerpt",
-                page="",
-                explain=False,
-                repo_namespace="",
-                tracker_plan=None,
+            payload, _ = await fanout.search_sections(
+                await search_plan(
+                    org="o",
+                    namespace="ns",
+                    agent="a",
+                    query="q",
+                    top_k=5,
+                    tags=[],
+                    kinds_first=[],
+                    namespace_scope="this",
+                    recipe="",
+                    bodies="excerpt",
+                    page="",
+                    explain=False,
+                    repo_namespace="",
+                    tracker_plan=None,
+                ),
+                NO_DEADLINE,
             )
     finally:
         release.set()

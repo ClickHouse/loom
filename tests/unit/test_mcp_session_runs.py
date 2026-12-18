@@ -831,10 +831,8 @@ def test_loom_search_labels_the_read_and_emits_the_run() -> None:
     # The search input itself never carries the session run (it would filter).
     from server.memory.app.loom_search import fanout
 
-    fan = inspect.getsource(fanout.search_sections)
-    mem_input = fan[fan.index("mem_input = MemorySearchInput(") : fan.index("know_input = ")]
-    assert "run_id" not in mem_input
-    assert "run_id" not in fan[: fan.index("mem_input = ")].split(")", 1)[0]
+    assert "run_id" not in inspect.getsource(fanout._memory_input)
+    assert "run_id" not in inspect.getsource(fanout.search_sections)
 
 
 def test_working_memory_is_labelled_but_never_stamped() -> None:
