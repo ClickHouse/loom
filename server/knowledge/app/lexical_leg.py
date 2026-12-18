@@ -49,6 +49,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from server.core import request_work
 from server.core.repo_base import _default_client
 from server.knowledge.app import bm25 as knowledge_bm25
 from server.knowledge.app import copy_freshness, search
@@ -443,6 +444,10 @@ class _Postings:
     # every later window ranks the same sample; empty when no term held more postings
     # than the cap after all.
     horizons: dict[str, tuple[int, int]] | None = None
+    # Each token's frequency in each pruned namespace and its bound, read for the first
+    # window: the statistics do not change between the windows of one search.
+    dfs: dict[tuple[str, str], int] | None = None
+    bounds: list[bm25_prune.TermBound] = field(default_factory=list)
     keys: dict[_Id, source_candidates.VersionKey] = field(default_factory=dict)
     rows: dict[source_candidates.VersionKey, dict[str, Any]] = field(default_factory=dict)
 
@@ -489,18 +494,23 @@ class _Postings:
         """The plan of the next window, whose last row is at `depth`: each token's bound
         and largest frequency in a pruned namespace (kept from the statistics read),
         the seed's exact scores, and the horizons the first time an essential token
-        holds more postings than the cap."""
+        holds more postings than the cap. Once the horizons are read, a window ranks
+        below them and reads under no plan: it sends no seed."""
+        if self.horizons and self.pruning is not None:
+            return self.pruning
         q = self.q
         cap = settings.knowledge_bm25_capped_blocks_max * bm25_prune.POSTINGS_PER_BLOCK
-        dfs = await knowledge_bm25.dfs(
-            self.ch, org=q.org, namespaces=list(self.pruned), tokens=q.tokens
-        )
-        bounds = [
-            bm25_prune.TermBound(
-                i, bm25_prune.upper_bound(idf), max(dfs[ns, token] for ns in self.pruned)
+        if self.dfs is None:
+            self.dfs = dfs = await knowledge_bm25.dfs(
+                self.ch, org=q.org, namespaces=list(self.pruned), tokens=q.tokens
             )
-            for i, (token, idf) in enumerate(zip(q.tokens, q.idfs, strict=True))
-        ]
+            self.bounds = [
+                bm25_prune.TermBound(
+                    i, bm25_prune.upper_bound(idf), max(dfs[ns, token] for ns in self.pruned)
+                )
+                for i, (token, idf) in enumerate(zip(q.tokens, q.idfs, strict=True))
+            ]
+        dfs, bounds = self.dfs, self.bounds
         seeds = bm25_prune.seed_terms(bounds, self.depth, cap)
         scores = await chunk_terms.seed_scores(
             self.ch,
@@ -806,27 +816,38 @@ def _key_hit(
 
 _COUNTERS: dict[str, Any] = {}
 _DESCRIPTIONS = {
-    "lexical_tie_group": "Ranked lexical pages of knowledge.search, by how the tie "
-    "group at the page's cut was ordered (none|rows|shortlist)",
-    "keys_tie_group": "Ranked exact-key pages of knowledge.search, by how the tie "
-    "group at the page's cut was ordered (none|rows|shortlist)",
-    "lexical_rank": "Namespaces the lexical leg of knowledge.search ranked, by what "
-    "ranked them (postings|text)",
-    "lexical_page_short": "Lexical pages of knowledge.search returned short: the "
-    "postings ranked more ids without a row than the windows of one search read",
+    "loom.knowledge.lexical_tie_group": "Ranked lexical pages of knowledge.search, by how "
+    "the tie group at the page's cut was ordered (none|rows|shortlist)",
+    "loom.knowledge.keys_tie_group": "Ranked exact-key pages of knowledge.search, by how "
+    "the tie group at the page's cut was ordered (none|rows|shortlist)",
+    "loom.knowledge.lexical_rank": "Namespaces the lexical leg of knowledge.search ranked, "
+    "by what ranked them (postings|text)",
+    "loom.knowledge.lexical_page_short": "Lexical pages of knowledge.search returned short: "
+    "the postings ranked more ids without a row than the windows of one search read",
+    "loom.search.lexical_capped": "Searches whose keyword ranking read a sample: a needed "
+    "word held more postings in a namespace than knowledge_bm25_capped_blocks_max blocks",
 }
 
 
-def _add(name: str, n: int, attributes: dict[str, str] | None = None) -> None:
-    """Add `n` to the counter `loom.knowledge.<name>`. Never raises."""
+def _add(
+    name: str,
+    n: int,
+    attributes: dict[str, str] | None = None,
+    *,
+    meter: str = "loom.knowledge",
+    unit: str = "1",
+) -> None:
+    """Add `n` to the counter `<meter>.<name>`, made in `unit` the first time. Never
+    raises."""
+    counter = f"{meter}.{name}"
     try:
-        if name not in _COUNTERS:
+        if counter not in _COUNTERS:
             from opentelemetry import metrics as _metrics
 
-            _COUNTERS[name] = _metrics.get_meter("loom.knowledge").create_counter(
-                name=f"loom.knowledge.{name}", description=_DESCRIPTIONS[name], unit="1"
+            _COUNTERS[counter] = _metrics.get_meter(meter).create_counter(
+                name=counter, description=_DESCRIPTIONS[counter], unit=unit
             )
-        _COUNTERS[name].add(n, attributes=attributes)
+        _COUNTERS[counter].add(n, attributes=attributes)
     except Exception:  # noqa: BLE001 — telemetry must never fail the search
         pass
 
@@ -854,24 +875,9 @@ def _count_short() -> None:
     _add("lexical_page_short", 1)
 
 
-_CAPPED: Any = None
-
-
 def count_lexical_capped() -> None:
-    """One `loom.search.lexical_capped` count: a search whose keyword ranking read a
-    sample of a namespace's postings. Never raises."""
-    global _CAPPED
-    try:
-        if _CAPPED is None:
-            from opentelemetry import metrics as _metrics
-
-            _CAPPED = _metrics.get_meter("loom.search").create_counter(
-                name="loom.search.lexical_capped",
-                description="Searches whose keyword ranking read a sample: a needed word "
-                "held more postings in a namespace than knowledge_bm25_capped_blocks_max "
-                "blocks",
-                unit="{search}",
-            )
-        _CAPPED.add(1)
-    except Exception:  # noqa: BLE001 — telemetry must never fail the search
-        pass
+    """One `loom.search.lexical_capped` count for the request: a search whose keyword
+    ranking read a sample of a namespace's postings, counted once however many of the
+    request's searches did (`request_work.count_once`). Never raises."""
+    if request_work.count_once("loom.search.lexical_capped"):
+        _add("lexical_capped", 1, meter="loom.search", unit="{search}")

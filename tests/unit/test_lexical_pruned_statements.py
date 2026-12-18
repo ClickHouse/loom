@@ -1,12 +1,14 @@
 """The statements a pruned keyword ranking sends, and how the leg drives them: the
 ranking's candidates under a plan, the seed's bounded branches, the horizons' least
-key, the tie group under the ranking's candidates, the horizons read once and kept for
-every later window, and the counter of a capped search.
+key, the tie group under the ranking's candidates, the statistics read once, a seed for
+each window until the horizons are read, the horizons read once and kept for every later
+window, and the counter of a capped search, once a request.
 
 A defect these fail on: a floor or the least score bound to the wrong term, a capped
 ranking that still filters on the least score, a seed branch that reads a whole term
 or another namespace, a horizon that is not the least of a namespace's, later windows
-that rank another sample, and a counter under another name."""
+that rank another sample or send a seed nothing reads, and a counter under another name
+or counted again by another search of the request."""
 
 from __future__ import annotations
 
@@ -170,10 +172,11 @@ def _q(top_k: int = 5) -> HybridSearchQuery:
 def leg_reads(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
     """The leg's reads answered here: `fox` holds more postings in `a` than the cap, the
     seed scores nothing (every term stays essential), and each window is full."""
-    seen: dict[str, list[Any]] = {"seeds": [], "horizons": [], "ranked": []}
+    seen: dict[str, list[Any]] = {"dfs": [], "seeds": [], "horizons": [], "ranked": []}
     monkeypatch.setattr(settings, "knowledge_bm25_capped_blocks_max", 1)
 
     async def dfs(ch: Any, *, org: str, namespaces: list[str], tokens: list[str]) -> Any:
+        seen["dfs"].append(namespaces)
         return {("a", "fox"): 500, ("b", "fox"): 10, ("a", "owl"): 3, ("b", "owl"): 200}
 
     async def seed_scores(ch: Any, params: Any, **kw: Any) -> list[float]:
@@ -201,15 +204,35 @@ async def test_the_horizons_are_read_once_and_every_window_ranks_that_sample(
     reads = lexical_leg._Postings(_q(), None, [], {}, dict(PARAMS), False, pruned=("a", "b"))
     for _ in range(3):
         await reads.next()
-    assert [s["depth"] for s in leg_reads["seeds"]] == [10, 30, 70]
-    assert [s["seed_rows"] for s in leg_reads["seeds"]] == [160, 480, 1120]
+    assert leg_reads["dfs"] == [["a", "b"]]
+    # The first window is capped: the later ones rank below its horizons with no seed.
+    assert [(s["depth"], s["seed_rows"]) for s in leg_reads["seeds"]] == [(10, 160)]
     # The rarest token, in both pruned namespaces: its 200 postings in `b` fill the seed.
     assert leg_reads["seeds"][0]["seeds"] == [("a", 1), ("b", 1)]
     # Every token past the cap of 128 postings, in the namespace where it is.
     cap = bm25_prune.POSTINGS_PER_BLOCK
     assert leg_reads["horizons"] == [([("a", 0), ("b", 1)], cap)]
+    assert len(leg_reads["ranked"]) == 3
     assert all(p.horizons == {"a": (11, 0)} for p in leg_reads["ranked"])
     assert reads.lexical == "capped"
+
+
+async def test_each_window_below_the_cap_seeds_its_own_depth(
+    leg_reads: dict[str, list[Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "knowledge_bm25_capped_blocks_max", 1000)
+    reads = lexical_leg._Postings(_q(), None, [], {}, dict(PARAMS), False, pruned=("a", "b"))
+    for _ in range(3):
+        await reads.next()
+    assert leg_reads["dfs"] == [["a", "b"]]
+    assert [(s["depth"], s["seed_rows"]) for s in leg_reads["seeds"]] == [
+        (10, 160),
+        (30, 480),
+        (70, 1120),
+    ]
+    assert leg_reads["horizons"] == []
+    assert all(p.horizons is None for p in leg_reads["ranked"])
+    assert reads.lexical == "pruned"
 
 
 async def test_a_namespace_too_small_to_prune_sends_no_seed(
@@ -221,10 +244,15 @@ async def test_a_namespace_too_small_to_prune_sends_no_seed(
     assert reads.lexical == "exhaustive"
 
 
-def test_a_capped_search_is_counted_under_its_name(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Fails when the counter's name or unit differs from the telemetry reference, or
-    when a meter that raises fails the search."""
+def test_a_capped_search_is_counted_once_a_request_under_its_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the counter's name or unit differs from the telemetry reference, when
+    a request's second capped search counts again, or when a meter that raises fails the
+    search."""
     from opentelemetry import metrics
+
+    from server.core import request_work
 
     made: list[dict[str, Any]] = []
     added: list[int] = []
@@ -238,16 +266,22 @@ def test_a_capped_search_is_counted_under_its_name(monkeypatch: pytest.MonkeyPat
             made.append(kwargs)
             return Counter()
 
-    monkeypatch.setattr(lexical_leg, "_CAPPED", None)
+    monkeypatch.setattr(lexical_leg, "_COUNTERS", {})
     monkeypatch.setattr(metrics, "get_meter", lambda name: Meter())
+    # Outside a request each search counts.
     lexical_leg.count_lexical_capped()
     lexical_leg.count_lexical_capped()
     assert [(m["name"], m["unit"]) for m in made] == [("loom.search.lexical_capped", "{search}")]
     assert added == [1, 1]
+    for _ in range(2):
+        with request_work.bind(request_work.RequestWork()):
+            lexical_leg.count_lexical_capped()
+            lexical_leg.count_lexical_capped()
+    assert added == [1, 1, 1, 1]
 
     def broken(name: str) -> Any:
         raise RuntimeError("no meter")
 
-    monkeypatch.setattr(lexical_leg, "_CAPPED", None)
+    monkeypatch.setattr(lexical_leg, "_COUNTERS", {})
     monkeypatch.setattr(metrics, "get_meter", broken)
     lexical_leg.count_lexical_capped()

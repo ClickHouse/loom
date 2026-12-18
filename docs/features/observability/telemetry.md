@@ -721,7 +721,7 @@ These catch a search that is fast and wrong, which HTTP metrics cannot see.
 | `loom.search.bm25_stats_failures`       | counter   | BM25 corpus-statistics reads that failed open (the lexical leg ran unweighted), by plane and error                                                                                              |
 | `loom.search.session_truncated`         | counter   | session searches whose words matched more turns than `LOOM_CONVERSATION_SEARCH_MAX_CANDIDATES`, by `source`                                                                                     |
 | `loom.search.session_hits`              | counter   | session search hits served, by `source` and `match` (`lexical`, `semantic`, `both`)                                                                                                             |
-| `loom.search.lexical_capped`            | counter   | searches of `knowledge.search` whose keyword ranking read a sample: a needed word held more postings in a namespace than the cap                                                                |
+| `loom.search.lexical_capped`            | counter   | requests whose document search ranked a sample: a needed word held more postings in a namespace than the cap; once a request                                                                    |
 | `loom.knowledge.lexical_tie_group`      | counter   | ranked lexical pages of `knowledge.search`, by `resolution`: how ties at the page's cut were ordered                                                                                            |
 | `loom.knowledge.keys_tie_group`         | counter   | ranked exact-key pages of `knowledge.search`, by `resolution`: how ties at the page's cut were ordered                                                                                          |
 | `loom.knowledge.lexical_rank`           | counter   | namespaces the lexical leg of `knowledge.search` ranked, by `method`: `postings` or `text`                                                                                                      |
@@ -756,7 +756,9 @@ These catch a search that is fast and wrong, which HTTP metrics cannot see.
   prune need a word that holds more than `LOOM_KNOWLEDGE_BM25_CAPPED_BLOCKS_MAX` blocks
   of 128 postings there: each such answer ranked a sample and says so in `coverage` and
   `degraded` ([rank, then read rows](../../architecture/clickhouse.md#rank-then-read-rows)).
-  Raising the setting reads more of the word's postings for each search.
+  A request counts once, however many document searches it ran: `search.query` searches
+  the repository's documents beside the addressed namespace's and can search again
+  wider. Raising the setting reads more of the word's postings for each search.
 
 ### Memory writes
 

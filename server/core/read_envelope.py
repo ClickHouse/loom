@@ -554,7 +554,8 @@ def _legs_clauses(legs: list[LegCoverage]) -> list[str]:
     if searched:
         lead = f"Searched {', '.join(searched)}."
     else:
-        # A partly searched leg was searched: only a block with neither searched nothing.
+        # With no leg searched whole, the "Partly searched" clause opens the block: those
+        # legs were searched, so "Searched nothing." would be false.
         lead = "" if partly else "Searched nothing."
     return [
         lead if legs else "",

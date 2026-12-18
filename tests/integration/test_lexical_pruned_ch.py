@@ -387,11 +387,13 @@ async def test_the_seed_and_a_capped_ranking_read_bounded_rows(
     assert pruned == exhaustive and plans[0].plan.theta > 0
     # The log holds each statement with its values: the seed reads the leading
     # postings and returns scores alone.
-    [seed] = [
-        s
-        for s in await _tagged(ch, tag)
-        if "UNION ALL" in s["query"] and "lexical_bits" not in s["query"]
-    ]
+    sent = await _tagged(ch, tag)
+    [seed] = [s for s in sent if "UNION ALL" in s["query"] and "lexical_bits" not in s["query"]]
+    # The pruned ranking's candidates are a subquery of the postings; the exhaustive
+    # ranking has none.
+    held = "SELECT version_id, chunk_idx FROM loom.chunk_terms"
+    [scored] = [s for s in sent if "lexical_bits" in s["query"] and held not in s["query"]]
+    [pruned_ranking] = [s for s in sent if "lexical_bits" in s["query"] and held in s["query"]]
     common = ["wd1", "wd2"]
     dfs = await knowledge_bm25.dfs(ch, org=org, namespaces=[NS], tokens=[*tokens, *common])
     seed_rows = SEED_PER_PLACE * 2 * 10
@@ -420,26 +422,46 @@ async def test_the_seed_and_a_capped_ranking_read_bounded_rows(
     cap = POSTINGS_PER_BLOCK
     bound = len(common) * (cap + 3 * TERMS_GRANULE * parts) + retired
     assert int(ranking["read_rows"]) <= bound, ranking
+    # What a window of each ranking read, for the record: at this size the seed's and
+    # the candidates' chunks fall in every granule of the common word's range, which the
+    # exhaustive ranking reads once.
     print(
-        f"\nseed of {tokens}: read {seed['read_rows']} rows; capped ranking of {common}: "
-        f"read {ranking['read_rows']} rows of {sum(dfs[NS, t] for t in common)} postings"
+        f"\n{tokens}: exhaustive ranking read {scored['read_rows']} rows; pruned window "
+        f"read {seed['read_rows']} (seed) + {pruned_ranking['read_rows']} (ranking) rows of "
+        f"{sum(dfs[NS, t] for t in tokens)} postings; capped ranking of {common}: read "
+        f"{ranking['read_rows']} rows of {sum(dfs[NS, t] for t in common)} postings"
     )
 
 
 async def test_another_orgs_postings_under_the_same_namespace_change_nothing(
     ch: CHClient,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """One org's namespace ranked pruned, then again once another org holds a namespace
-    of the same name whose chunks hold the query's words many times, which would raise
-    the seed's bound or move a horizon if it were read. Fails when a window changes."""
+    """One org's namespace ranked pruned, then capped at one block, then both again once
+    another org holds a namespace of the same name whose chunks hold the query's words
+    many times. A pruned window is exact whatever its seed's bound, so it changes only
+    when another org's chunks join its rows; the capped one ranks below horizons, which
+    another org's postings would lower. Fails when a window changes. The `org` term of
+    the seed's branches and of the floors' candidates is pinned by the statement shapes
+    (`tests/unit/test_lexical_pruned_statements.py`)."""
     org, other, model = unique_org("pruned-own"), unique_org("pruned-other"), "own-fixture"
     set_query_tag("test.lexical_pruned.orgs")
     await _seed_words(ch, org, model, n=4000)
     await _postings.complete(org, NS, model=model, ch=ch)
     _forget()
     tokens = ["wd7", "wd30", "wd1"]
-    q = await _query(ch, org, model, tokens, vector=_vector(0.5), top_k=10)
-    alone, _, _ = await _windows(ch, q, (NS,))
+
+    async def ranked() -> tuple[list[list[Row]], list[list[Row]]]:
+        q = await _query(ch, org, model, tokens, vector=_vector(0.5), top_k=10)
+        pruned, _, reads = await _windows(ch, q, (NS,))
+        assert reads.lexical == "pruned"
+        with monkeypatch.context() as patch:
+            patch.setattr(settings, "knowledge_bm25_capped_blocks_max", 1)
+            capped, _, reads = await _windows(ch, q, (NS,))
+        assert reads.lexical == "capped"
+        return pruned, capped
+
+    alone = await ranked()
     await _seed(
         ch,
         other,
@@ -451,7 +473,7 @@ async def test_another_orgs_postings_under_the_same_namespace_change_nothing(
     )
     await _postings.complete(other, NS, model=model, ch=ch)
     _forget()
+    beside = await ranked()
     q = await _query(ch, org, model, tokens, vector=_vector(0.5), top_k=10)
-    beside, _, _ = await _windows(ch, q, (NS,))
     exhaustive, _, _ = await _windows(ch, q, ())
-    assert beside == alone == exhaustive
+    assert beside == alone and beside[0] == exhaustive

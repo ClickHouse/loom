@@ -197,7 +197,7 @@ class _SearchRenderer:
             tie_shortlisted_legs=self.lexical.tie_shortlisted_legs(),
         )
         if self.lexical.lexical_path() == "capped":
-            output.coverage = _sampled_coverage(empty=not top)
+            output.coverage = _sampled_coverage()
         if self.input.order == "recent":
             # Set, null included, only by a search ordered by date: the answer of a
             # ranked search, which is not paged, carries no such key.
@@ -206,13 +206,14 @@ class _SearchRenderer:
         return output
 
 
-def _sampled_coverage(*, empty: bool) -> Coverage:
-    """The coverage of an answer whose keyword ranking read a sample of a large
-    namespace's postings: the documents leg partly searched, so the answer is not
-    complete."""
+def _sampled_coverage() -> Coverage:
+    """The coverage of an answer a keyword ranking over a sample of a large namespace's
+    postings served: the documents leg partly searched (`lexical_capped`), so the answer
+    is not complete and its sentence ends with `ABSENCE_SENTENCE` whatever it holds. An
+    answer merged from searches carries it when any of them does."""
     leg = LegCoverage(leg="knowledge", state="partial", reason="lexical_capped", lexical="capped")
     return finish_coverage(
-        Coverage(complete=False, legs=[leg], summary=""), empty=empty, view="summary"
+        Coverage(complete=False, legs=[leg], summary=""), empty=False, view="summary"
     )
 
 
@@ -604,7 +605,8 @@ async def _run_search(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
             results_per_ns = await _search_private_first(input, namespaces, search)
             ordinary, ordinary_dropped = results_per_ns, dropped.count
     if lexical.lexical_path() == "capped":
-        # Once a search: its passes record their pages in one report.
+        # Once a request: its passes record their pages in one report, and the other
+        # searches of its answer (a repository's, a wider one) count nothing more.
         lexical_leg.count_lexical_capped()
     if checked is not None and recent:
         # The fused list is cut at the leg's width, like each pass behind it.

@@ -3390,15 +3390,17 @@ counts against no provider on `/v1/health`: it is a state of the namespace's pos
 
 A namespace of at least `knowledge_bm25_prune_min_chunks` live chunks is ranked from the
 counts that can reach the page: an exact score of a sample of the chunks bounds the
-page's last score, and the ranking skips the counts of a word too common to bring a
-chunk above it alone. The hits are the ones reading every count returns. A word the
-ranking needs that holds more than `knowledge_bm25_capped_blocks_max` blocks of 128
-counts in a namespace is read up to that many, below one point of the chunks' order,
-the same for every word of the namespace: the page then ranks a sample of the
-namespace's chunks. That answer carries `coverage` with the documents leg `partial`
-(reason `lexical_capped`, `lexical: capped`, `complete: false`) and lists
-`knowledge: lexical_capped` in `degraded`. A query whose rarer words bound the page
-without the common word reads none of its counts and is not capped
+page's last score, and a word too common to bring a chunk above it alone selects no
+chunk. Its counts are read only for the chunks the rarer words bring in, which they
+score. The hits are the ones reading every count returns. A word the ranking needs that
+holds more than `knowledge_bm25_capped_blocks_max` blocks of 128 counts in a namespace
+is read up to that many, below one point of the chunks' order, the same for every word
+of the namespace: the page then ranks a sample of the namespace's chunks. That answer
+carries `coverage` with the documents leg `partial` (reason `lexical_capped`,
+`lexical: capped`, `complete: false`) and lists `knowledge: lexical_capped` in
+`degraded`, and so does a `search.query` answer whose knowledge section any such ranking
+served. A query whose rarer words bound the page without the common word does not need
+it, so the common word does not cap the page
 ([rank, then read rows](../architecture/clickhouse.md#rank-then-read-rows)).
 
 A lexical leg needs corpus statistics; a namespace with none yet (or a failed read)
