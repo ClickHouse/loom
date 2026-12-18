@@ -315,8 +315,8 @@ def _hidden_sql(column: str, hidden: Sequence[str]) -> tuple[str, dict[str, list
 
 
 async def readable_collections(org: str) -> list[str] | None:
-    """The collections of `org` the current caller reads; None with auth disabled and for
-    a platform admin, who read every collection."""
+    """The collections of `org` the current caller can read; None with auth disabled and
+    for a platform admin, who read every collection."""
     from server.auth import sharing
     from server.operations.base import Role
 
@@ -328,9 +328,15 @@ async def readable_collections(org: str) -> list[str] | None:
 
 async def collection_clause(org: str, column: str = "namespace") -> tuple[str, dict[str, Any]]:
     """A WHERE fragment that leaves out every collection of `org` the current
-    caller cannot read (`readable_collections`): by prefix, so it names only the readable
-    ones. Empty with auth disabled and for a platform admin."""
-    readable = await readable_collections(org)
+    caller cannot read: by prefix, so it names only the readable ones. Empty
+    with auth disabled and for a platform admin, who read every collection."""
+    return collections_where(await readable_collections(org), column)
+
+
+def collections_where(
+    readable: list[str] | None, column: str = "namespace"
+) -> tuple[str, dict[str, Any]]:
+    """`collection_clause`'s fragment for the `readable_collections` it read."""
     if readable is None:
         return "", {}
     return (

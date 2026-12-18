@@ -155,6 +155,7 @@ UNBOUNDED: dict[str, str] = {
     "server/identity/app/namespace_classification.py::_cache": _PER_ORG,
     "server/identity/app/namespace_classification.py::_closed": _PER_ORG,
     "server/identity/app/namespace_kinds.py::_cache": _PER_ORG,
+    "server/identity/app/namespace_visibility.py::_heard_of": "per-org: a notice count, never dropped (a lower one could equal an in-flight read's)",
     "server/identity/app/restricted_access.py::_TASKS": _IN_FLIGHT,
     "server/identity/app/retention_stamp.py::_INFLIGHT": _IN_FLIGHT,
     "server/identity/workers/org_usage_recount.py::_passed_over": "per-org: an org's recount that timed out, dropped when its retry is due",
