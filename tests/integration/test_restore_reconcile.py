@@ -5,13 +5,14 @@ writes more (a redaction and a user's erasure among it), puts the copy back in p
 the org's rows (the restore), and reconciles. Then search serves what it served before
 the restore, and nothing erased or redacted after the copy is back.
 
-The Postgres authority job runs this file with no background workers, so the reconcile
-is the only publisher; it runs in this process. After a Postgres restore it runs with
-`--allow-live` (the server under test is up), which leaves out and fails one step alone:
-the conversation thread projection's rebuild, which needs every server stopped
-(`reconciled_live`). After a ClickHouse restore, which refuses it, it runs as with every
-worker stopped, then one embedding pass gives the search documents it sent their vectors,
-as the embedding worker does once the deployment starts.
+The Postgres authority job runs this file with no background workers, so the reconcile is
+the only publisher; it runs in this process. After a Postgres restore it runs with
+`--allow-live` (the server under test is up), which leaves out and fails the steps that need
+every server stopped: the conversation thread projection's rebuild and, once the shared
+copies are in Postgres, the `shared_heads` step (`reconciled_live`). After a ClickHouse
+restore, which refuses it, it runs as with every worker stopped, then one embedding pass
+gives the search documents it sent their vectors, as the embedding worker does once the
+deployment starts.
 """
 
 from __future__ import annotations

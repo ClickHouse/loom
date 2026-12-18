@@ -90,6 +90,13 @@ class Publisher:
     # None: the round's jobs end in one autocommit statement.
     landed: Landed[Any] | None = None
 
+    def __post_init__(self) -> None:
+        if (self.rows is None) == (self.send is None):
+            raise ValueError(f"publisher {self.kind}: set exactly one of rows and send")
+        if self.send is not None and self.landed is not None:
+            # `Landed.sent` hears of the loop's inserts; a kind's own send has none.
+            raise ValueError(f"publisher {self.kind}: a send of its own takes no landed hook")
+
     @property
     def source(self) -> str:
         """The kind's `loom.pg.backlog` source, its kind less `.publish`."""
@@ -203,10 +210,9 @@ async def _send(publisher: Publisher, batch: Sequence[jobs.Job]) -> list[Any]:
     if publisher.send is not None:
         await publisher.send(batch)
         return []
+    assert publisher.rows is not None  # one of the two is set (`Publisher.__post_init__`)
     landed = publisher.landed
     picked: list[Any] = []
-    if publisher.rows is None:
-        return picked
     async for rows in publisher.rows(batch, settings.pg_publish_insert_rows):
         if not rows:
             continue
