@@ -65,8 +65,8 @@ def test_email_counts_only_when_verified_is_really_true(flag: Any, want: str) ->
     assert oidc.verified_email({"email": " a@x.io ", "email_verified": flag}) == want
 
 
-# Addresses no token subject may spell: a grant principal, an end user's revocation
-# key (`<org>/user:<id>`) in any case, or a NUL.
+# Addresses that spell another subject: a grant principal, an end user's revocation
+# key (`<org>/user:<id>`) or a service account's subject (`sa:`) in any case, or a NUL.
 _NO_SUBJECT_ADDRESSES = [
     "acme/user:u-1@acme.example",
     "Acme/User:u-1@acme.example",
@@ -74,14 +74,18 @@ _NO_SUBJECT_ADDRESSES = [
     "a/group:eng@x.example",
     "agent:x@y.example",
     "lee\x00@acme.example",
+    "lee@corp.example/Everyone",
+    "sa:ci@corp.example-0a1b2c",
+    "SA:ci@corp.example-0a1b2c",
 ]
 
 
 @pytest.mark.parametrize("flag", [True, "true"])
 @pytest.mark.parametrize("address", _NO_SUBJECT_ADDRESSES)
 def test_an_address_that_spells_a_subject_key_is_no_verified_email(address: str, flag: Any) -> None:
-    """A provider's address that spells a grant principal or an end user's key is not a
-    verified email, whatever `email_verified` says: a sign-in stores no such address."""
+    """A provider's address that spells a grant principal, an end user's key or a
+    service account's subject is not a verified email, whatever `email_verified` says:
+    a sign-in stores no such address."""
     assert oidc.verified_email({"email": address, "email_verified": flag}) == ""
     assert oidc.verified_email({"email": f" {address} ", "email_verified": flag}) == ""
 
@@ -94,6 +98,7 @@ def test_an_address_that_spells_a_subject_key_is_no_verified_email(address: str,
         ("everyone@corp.example", "everyone@corp.example"),
         ('"lee smith"@corp.example', '"lee smith"@corp.example'),  # a quoted local part
         ("lee@localhost", "lee@localhost"),  # a dotless domain
+        ("acme/sa:ci@corp.example", "acme/sa:ci@corp.example"),  # `sa:` after a `/`
     ],
 )
 def test_an_address_that_only_holds_a_principals_word_is_verified(address: str, want: str) -> None:

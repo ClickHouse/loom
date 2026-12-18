@@ -40,7 +40,7 @@ from server.auth.fail_closed import note_unreadable
 from server.core import pg_mirrors
 from server.core.grant_sql import VERIFIED_EMAIL_SQL
 from server.core.logging_config import log_value
-from server.core.principals import has_aliases, subject_refusal
+from server.core.principals import account_address_refusal, has_aliases
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
 
@@ -115,8 +115,10 @@ async def _rows(
             """,
             params={"org": org, "sub": subject},
         )
-    # A stored address no token subject may spell ties nothing: it is another principal's name.
-    return [r for r in rows if not subject_refusal(str(r.get("contact_email") or "").strip())]
+    # A stored address that spells another subject ties nothing: it is that principal's name.
+    return [
+        r for r in rows if not account_address_refusal(str(r.get("contact_email") or "").strip())
+    ]
 
 
 async def read_aliases(org: str, subject: str, ch: object | None) -> list[str]:

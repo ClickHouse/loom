@@ -936,10 +936,11 @@ person sign up again, under a new subject.
 `X-Loom-On-Behalf-Of: <subject>`: the call runs as that subject and every ledger row records
 the real caller in `impersonated_by`. A subject spelled like a grant principal (`user:`,
 `group:`, `agent:`, `everyone`, in any case, bare or after a `/`) is refused: end users are
-signed in by their own issuer. Such a spelling is no directory address either: `loom sso
-link` refuses it, and a sign-in whose provider sends it has no verified email. `-` is
-refused too (403): it stands for no caller, and a
-call that names it is not run as the trusted caller itself. A subject revoked outright
+signed in by their own issuer. `-` is refused too (403): it stands for no caller, and a
+call that names it is not run as the trusted caller itself. A grant principal's spelling
+is no directory address either, nor is a service account's subject (`sa:`, in any case):
+`loom sso link` refuses it (422), and a sign-in whose provider sends it has no verified
+email. A subject revoked outright
 (`loom revoke-token --subject`) or
 deprovisioned through SCIM is not acted for (403), nor is a bot that `loom bot disable` has
 disabled, or one of its agents (`sa:<bot>`, `sa:<bot>:<agent>`): a disable leaves the

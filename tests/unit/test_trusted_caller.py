@@ -642,16 +642,17 @@ def test_the_acted_for_check_reads_the_held_spellings_not_every_tied_one(
 
 
 @pytest.mark.claim_cap
+@pytest.mark.parametrize("key", ["acme/user:u-1@acme.example", "sa:ci@corp.example-0a1b2c"])
 def test_a_stored_address_that_spells_a_subject_key_is_not_held(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, key: str
 ) -> None:
     """The grant read does not hold an account's stored address that spells an end
-    user's revocation key, so a trusted caller acts for the account's owner while that
-    key alone is revoked. A held address that spells none refuses when it is revoked."""
+    user's revocation key or a service account's subject, so a trusted caller acts for
+    the account's owner while that key alone is revoked. A held address that spells
+    none refuses when it is revoked."""
     from server.auth import authz, revocation
     from server.core import grant_cache
 
-    key = "acme/user:u-1@acme.example"
     pairs = {"person": ["person", key], "lee": ["lee", "lee@corp.com"]}
 
     class _CH:

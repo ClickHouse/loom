@@ -777,34 +777,38 @@ def test_an_email_in_any_case_reaches_its_spellings_as_stored(store: _Store) -> 
         verify_token(mint_token("lee@acme.io", "acme", ["ns"], ["writer"]))
 
 
-# The revocation key of the end user `user:u-1@acme.example` of org `acme`.
-_USER_KEY = "acme/user:u-1@acme.example"
+# The revocation key of the end user `user:u-1@acme.example` of org `acme`, and the
+# subject of a personal token named `ci@corp.example`.
+_SUBJECT_KEYS = ["acme/user:u-1@acme.example", "sa:ci@corp.example-0a1b2c"]
 
 
-def test_a_stored_address_that_spells_a_subject_key_is_no_spelling(store: _Store) -> None:
-    """An account's stored address that spells an end user's revocation key is no
-    spelling of the account's owner, and the key is no account's address."""
+@pytest.mark.parametrize("key", _SUBJECT_KEYS)
+def test_a_stored_address_that_spells_a_subject_key_is_no_spelling(store: _Store, key: str) -> None:
+    """An account's stored address that spells an end user's revocation key or a service
+    account's subject is no spelling of the account's owner, and the key is no account's
+    address."""
     from server.auth import aliases
 
-    store.accounts.append({"org": "team", "owner_email": "person", "contact_email": _USER_KEY})
+    store.accounts.append({"org": "team", "owner_email": "person", "contact_email": key})
     assert asyncio.run(aliases.verified_spellings("team", "person")) == ["person"]
     assert asyncio.run(aliases.spellings("team", "person")) == ["person"]
-    assert asyncio.run(aliases.spellings("team", _USER_KEY)) == [_USER_KEY]
-    assert asyncio.run(aliases.verified_owner("team", _USER_KEY)) is None
-    assert asyncio.run(aliases.login_handle("team", _USER_KEY)) == _USER_KEY
-    assert asyncio.run(aliases.verified_tie("team", _USER_KEY)) == ([_USER_KEY], False)
+    assert asyncio.run(aliases.spellings("team", key)) == [key]
+    assert asyncio.run(aliases.verified_owner("team", key)) is None
+    assert asyncio.run(aliases.login_handle("team", key)) == key
+    assert asyncio.run(aliases.verified_tie("team", key)) == ([key], False)
 
 
-def test_revoking_an_owner_writes_no_key_its_stored_address_spells(store: _Store) -> None:
+@pytest.mark.parametrize("key", _SUBJECT_KEYS)
+def test_revoking_an_owner_writes_no_key_its_stored_address_spells(store: _Store, key: str) -> None:
     """Revoking an account's owner with its spellings writes the owner alone: the key
     its stored address spells is not revoked."""
     from server.auth import subject_revocation
 
-    store.accounts.append({"org": "team", "owner_email": "person", "contact_email": _USER_KEY})
+    store.accounts.append({"org": "team", "owner_email": "person", "contact_email": key})
     done = asyncio.run(subject_revocation.revoke_in_org("team", "person", by="admin:ops"))
     assert [subject for subject, _ in done] == ["person"]
     assert sorted(store.revoked()) == ["person"]
-    assert revocation.is_revoked("person") and not revocation.is_revoked(_USER_KEY)
+    assert revocation.is_revoked("person") and not revocation.is_revoked(key)
     assert [a["subject"]["token_id"] for a in store.audits] == ["person"]
 
 

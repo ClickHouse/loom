@@ -1482,8 +1482,9 @@ HTTP to act as another principal. The header's subject becomes the effective sub
 `impersonated_by` records the caller on its `agent_events` rows. A subject revoked outright
 or deprovisioned, in any case and under any spelling it holds in the org the request acts
 in (itself, and the handle and email of each active account of it whose email is
-verified), is not acted for (403), nor is a bot that is revoked outright or disabled, nor
-any of its agents (a disable leaves their grants). Of the `sa:` subjects, only an active bot
+verified, less an address that spells another subject), is not acted for (403), nor is a
+bot that is revoked outright or disabled, nor any of its agents (a disable leaves their
+grants). Of the `sa:` subjects, only an active bot
 and its agents are acted for: any other is a token's own subject, whose direct grants belong
 to the token and must end with it, and a token ends in ways its directory row does not record
 (an expiry, a revoke by `jti`, a cutoff on its maker or on itself). A trusted caller acting
@@ -1534,14 +1535,16 @@ address is revoked: offboarding stands, and a squatter's account is released
 Grants follow the same rule: an account's email is another spelling of its owner, and a
 grant written under it admits the account, only when the account is an SSO account or a
 linked one (`VERIFIED_EMAIL_SQL` in `server/core/grant_sql.py`, read by
-`server/auth/aliases.py`, the grant map and `grants.list`). A stored address no token
-subject may spell (a grant principal's spelling, an end user's revocation key
-`<org>/user:<id>`, or one with a NUL; `server.core.principals.subject_refusal`) names
-another principal: the alias reads tie nothing to it or by it and the acted-for check does
-not hold it, so revoking that name leaves the owner in standing and revoking the owner
-writes no such key. The grant map still counts a grant written under it for the account
-until the account is linked or released. `sso.link` refuses such an address and a sign-in
-counts a provider's as not verified
+`server/auth/aliases.py`, the grant map and `grants.list`). A stored address that spells
+another subject (a grant principal's spelling, an end user's revocation key
+`<org>/user:<id>`, a service account's subject, which starts with `sa:`, or one with a
+NUL; `server.core.principals.account_address_refusal`) names another principal: the alias
+reads tie nothing to it or by it and the acted-for check does not hold it, so revoking that
+name leaves the owner in standing and revoking the owner writes no such key. The grant map
+still counts a grant written under it for the account until the account is linked or
+released. `sso.link` refuses such an address and a sign-in counts a provider's as not
+verified. A link of an account that stores one leaves the grants and requests under the
+address in place, as that principal's, and carries each to the account's subject revoked
 ([SSO](../operations/sso.md#accounts)). An unverified pair still caps
 the account's claims and is still reached by a subject revocation
 (`/v1/admin/revoke_subject`), where reaching further fails closed. So revoking the subject

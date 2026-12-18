@@ -195,26 +195,30 @@ async def test_the_grant_read_holds_the_subject_first_and_verified_pairs_only(
     assert unheld <= got.spellings and not unheld & set(got.held)
 
 
-# The revocation key of the end user `user:u-1@acme.example` of another org.
+# The revocation key of the end user `user:u-1@acme.example` of another org, and the
+# subject of a personal token named `ci@corp.example`.
 _USER_KEY = "globex/user:u-1@acme.example"
+_TOKEN = "sa:ci@corp.example-0a1b2c"
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("key", [_USER_KEY, _TOKEN])
 async def test_a_stored_address_that_spells_a_subject_key_is_no_spelling(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, key: str
 ) -> None:
-    """An SSO account's stored address that spells an end user's revocation key is left
-    out by the alias reads and by the spellings the grant read holds."""
-    client = _CH(*SETUP, _account("u-rae", _USER_KEY, ""), _grant("team-x", _USER_KEY))
+    """An SSO account's stored address that spells an end user's revocation key or a
+    service account's subject is left out by the alias reads and by the spellings the
+    grant read holds."""
+    client = _CH(*SETUP, _account("u-rae", key, ""), _grant("team-x", key))
     monkeypatch.setattr("server.core.ch.get_client", lambda: client)
     assert await aliases.verified_spellings(ORG, "u-rae") == ["u-rae"]
     assert await aliases.spellings(ORG, "u-rae") == ["u-rae"]
-    assert await aliases.spellings(ORG, _USER_KEY) == [_USER_KEY]
-    assert await aliases.verified_owner(ORG, _USER_KEY) is None
+    assert await aliases.spellings(ORG, key) == [key]
+    assert await aliases.verified_owner(ORG, key) is None
     got = await grant_cache._read(ORG, "u-rae")
     assert got.held[0] == "u-rae" and set(got.held) == {"u-rae"}
     # The ranks and the spellings an invalidation reads are as the statement answers.
-    assert got.ranks == {"team-x": 2} and _USER_KEY in got.spellings
+    assert got.ranks == {"team-x": 2} and key in got.spellings
     # An address that spells no key ties its owner in both reads.
     assert await aliases.verified_spellings(ORG, "u-carol") == ["u-carol", "carol@corp.example"]
     assert set((await grant_cache._read(ORG, "u-carol")).held) == {"u-carol", "carol@corp.example"}
@@ -225,7 +229,7 @@ def test_the_sso_pages_statement_finds_the_addresses_the_rule_refuses() -> None:
     the rule the readers apply refuses."""
     import re
 
-    from server.core.principals import subject_refusal
+    from server.core.principals import account_address_refusal
     from tests.unit.clickhouse_local import run
 
     page = (Path(__file__).resolve().parents[2] / "docs/operations/sso.md").read_text()
@@ -245,16 +249,24 @@ def test_the_sso_pages_statement_finds_the_addresses_the_rule_refuses() -> None:
         "agent:x@y.example",
         "a/b/agent:x@y.example",
         "lee\x00@corp.example",
+        "lee@corp.example/everyone",
+        "lee@corp.example/Everyone",
+        _TOKEN,
+        "SA:ci@corp.example-0a1b2c",
+        "acme/sa:ci@corp.example",
+        "sam:ci@corp.example",
     ]
+    # Every second account has a password: the link takes it, and a release the others.
     accounts = [
-        _account(f"u-{i}", address.replace("\x00", "\\0"), "") for i, address in enumerate(stored)
+        _account(f"u-{i}", address.replace("\x00", "\\0"), "argon2-hash" if i % 2 else "")
+        for i, address in enumerate(stored)
     ]
     rows = run([ddl("namespaces"), *accounts], blocks[0].strip().rstrip(";"))
     found = {str(r["contact_email"]) for r in rows}
-    assert found == {address for address in stored if subject_refusal(address)}
-    assert len(found) == 9
-    assert {(r["org"], r["owner_email"]) for r in rows} == {
-        (ORG, f"u-{i}") for i, address in enumerate(stored) if address in found
+    assert found == {address for address in stored if account_address_refusal(address)}
+    assert len(found) == 13
+    assert {(r["org"], r["owner_email"], int(r["has_password"])) for r in rows} == {
+        (ORG, f"u-{i}", i % 2) for i, address in enumerate(stored) if address in found
     }
 
 
@@ -792,3 +804,61 @@ async def test_a_link_away_from_a_verified_email_leaves_its_grants_and_caps_the_
         " WHERE event_type = 'auth.sso_linked'"
     )
     assert [int(r["elsewhere"]) for r in audited] == [1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("linked", [True, False])
+async def test_a_link_away_from_an_address_that_spells_a_group_leaves_the_groups_grants(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, linked: bool
+) -> None:
+    # pat's password account stores a group's grant subject as its address, linked to it
+    # or not. The group holds a grant on team-x and on team-y and asked to join team-z;
+    # pat holds a grant of her own on team-y. Linking pat to an address of her own leaves
+    # the group's rows as they are and carries the ones on team-x and team-z to pat,
+    # revoked.
+    from contextlib import asynccontextmanager
+
+    from server.core import leases
+    from server.identity.app import account_admin
+
+    @asynccontextmanager
+    async def _held(*_a: Any, **_k: Any) -> Any:
+        yield True
+
+    group = "group:eng@corp.example"
+    rows = [
+        _account("pat", group, "argon2-hash"),
+        _grant("team-x", group),
+        _grant("team-y", group),
+        _grant("team-y", "pat"),
+        _grant("team-z", group).replace("'active'", "'pending'"),
+    ]
+    if linked:
+        rows.append(
+            "INSERT INTO loom.sso_links (email, org, namespace, linked, linked_by, linked_at,"
+            f" version) VALUES ('{group}', '{ORG}', 'pat', 1, 'op', now(), 1)"
+        )
+    kept = KeptCH(tmp_path, *SETUP, ddl("audit_log"), ddl("acl_versions"), *rows)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: kept)
+    monkeypatch.setattr("server.observability.audit.get_client", lambda: kept)
+    monkeypatch.setattr(sso_links, "get_client", lambda: kept)
+    monkeypatch.setattr(grants, "_default_client", lambda: kept)
+    monkeypatch.setattr(leases, "holding", _held)
+    monkeypatch.setattr(account_admin.settings, "oauth_login_provider", "oidc")
+    answer = await account_admin.link_account("pat@corp.example", ORG, "pat", by="op")
+    assert answer == (group, ["team-x", "team-z"], True)
+    stored = await kept.query_all(
+        "SELECT namespace, subject, status, revoked_at IS NULL AS live"
+        " FROM loom.namespace_grants FINAL WHERE org = {org:String}"
+        " AND subject IN ('pat', {group:String}) ORDER BY namespace, subject",
+        {"org": ORG, "group": group},
+    )
+    assert [(r["namespace"], r["subject"], r["status"], int(r["live"])) for r in stored] == [
+        ("team-x", group, "active", 1),
+        ("team-x", "pat", "active", 0),
+        ("team-y", group, "active", 1),
+        ("team-y", "pat", "active", 1),
+        ("team-z", group, "pending", 1),
+        ("team-z", "pat", "pending", 0),
+    ]
+    assert await aliases.verified_spellings(ORG, "pat") == ["pat", "pat@corp.example"]

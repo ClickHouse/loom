@@ -515,8 +515,9 @@ async def test_stale_account_row_cannot_stop_a_newer_live_connection(
     assert world.events == []
 
 
-# The revocation key of the end user `user:u-1@acme.example` of org `acme`.
-_USER_KEY = "acme/user:u-1@acme.example"
+# The revocation key of the end user `user:u-1@acme.example` of org `acme`, and the
+# subject of a personal token named `ci@corp.example`.
+_SUBJECT_KEYS = ["acme/user:u-1@acme.example", "sa:ci@corp.example-0a1b2c"]
 
 
 def _directory(monkeypatch: pytest.MonkeyPatch, address: str, revoked: str) -> None:
@@ -560,15 +561,17 @@ def _owner_reads(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("key", _SUBJECT_KEYS)
 async def test_revoking_a_key_an_accounts_stored_address_spells_stops_nothing(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, key: str
 ):
-    """The revocation of a key an account's stored address spells stops no connected
-    account of the account's owner and leaves the owner in standing."""
+    """The revocation of a key an account's stored address spells (an end user's, a
+    service account's) stops no connected account of the account's owner and leaves the
+    owner in standing."""
     world = _World(monkeypatch)
-    _directory(monkeypatch, _USER_KEY, revoked=_USER_KEY)
+    _directory(monkeypatch, key, revoked=key)
     _owner_reads(monkeypatch)
-    await connections.stop_subjects([_USER_KEY], respect_cutoff=True)
+    await connections.stop_subjects([key], respect_cutoff=True)
     account = world.accounts["team", "person", "gdrive"]
     assert account.active and account.credential_enc == "sealed-refresh"
     assert world.sources["gdrive"].active
