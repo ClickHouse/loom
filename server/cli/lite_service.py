@@ -240,7 +240,7 @@ def _manager() -> _Manager:
     return _Systemd()
 
 
-def _installed(manager: _Manager) -> _Config | None:
+def _installed(manager: _Manager, *, interpreter: Path | None = None) -> _Config | None:
     try:
         if manager.path.is_symlink():
             raise ServiceError(f"Refusing to manage a symlink at {manager.path}")
@@ -248,6 +248,10 @@ def _installed(manager: _Manager) -> _Config | None:
         argv = manager.arguments(text)
         match argv:
             case [exe, *prefix, "--path", data, "--port", port] if Path(data).is_absolute():
+                # A delayed Windows sign-in must not run a replacement environment's
+                # store. Compare directories without resolving virtual environment links.
+                if interpreter is not None and Path(exe).parent != interpreter.parent:
+                    return None
                 if (
                     (Path(exe).name == "clickhouse-loom-lite" and not prefix)
                     or (Path(exe).name == "loom" and prefix == ["lite"])

@@ -386,6 +386,34 @@ def test_failed_reinstall_relaunches_the_old_service_after_unlocking(
             os.close(fd)
 
 
+def test_old_sign_in_cannot_start_a_replacement_environment(
+    manager: windows.WindowsService,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = service._Config(tmp_path / "store", 7512)
+    write_private(manager.path, manager.definition(config))
+    current = Path(sys.executable).with_name("pythonw.exe")
+    run = Mock(return_value=0)
+    monkeypatch.setattr(lite, "run", run)
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "old" / "pythonw.exe"))
+    assert manager.serve() == 1
+    run.assert_not_called()
+    assert not manager.pid.exists() and not config.data.exists()
+
+    monkeypatch.setattr(sys, "executable", str(current))
+    lock = lite._lock(manager.path.parent)
+    assert lock is not None
+    locks = [lock]
+    monkeypatch.setattr(windows.time, "sleep", lambda seconds: os.close(locks.pop()))
+    try:
+        assert manager.serve() == 0
+        run.assert_called_once()
+    finally:
+        for fd in locks:
+            os.close(fd)
+
+
 def test_uninstall_wins_before_sign_in_takes_the_lock(
     manager: windows.WindowsService,
     tmp_path: Path,

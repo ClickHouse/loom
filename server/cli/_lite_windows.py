@@ -237,11 +237,17 @@ class WindowsService:
     def serve(self) -> int:
         if not self.path.parent.exists():
             return 1
-        lock = lite._lock(self.path.parent)
-        if lock is None:
-            return 0
+        # A previous environment's queued sign-in may briefly hold the lock
+        # before it sees the new definition and exits without publishing a PID.
+        deadline = time.monotonic() + _TIMEOUT
+        while (lock := lite._lock(self.path.parent)) is None:
+            if self.pid.is_file():
+                return 0
+            if time.monotonic() >= deadline:
+                return 1
+            time.sleep(lite._HEALTH_POLL_S)
         try:
-            config = _installed(self)
+            config = _installed(self, interpreter=Path(sys.executable))
             if config is None:
                 return 1
             self.request.unlink(missing_ok=True)
