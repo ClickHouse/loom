@@ -9811,6 +9811,33 @@ in ClickHouse as before.
      `tests/unit/test_copy_rule_run.py` and `tests/unit/test_copy_rule_unattended.py` check
      N's side; the mixed-version gate does not check this rule.
 
+479. **The namespaces the owner a first write named may set up, and the
+     `ownerless_namespace` advisory** (`completes_registration` on `namespace.list_mine`
+     and `namespace.get`; no migration, no stored form): N's `namespace.list_mine` lists,
+     apart from its rows, the namespaces whose registration the caller may complete as the
+     owner a first write named, and N's `namespace.get` says so and admits that owner, who
+     holds no grant there, until someone else holds a grant on the name. N-1 answers
+     neither field and refuses the owner's `namespace.get`, as before. N's dashboard
+     against an N-1 replica lists no such namespace and opens no settings for the owner,
+     as N-1's dashboard does, until a reload reaches an N replica. N completes the owner's
+     `namespace.register` only from a token its principal uses itself, where N-1 also
+     takes a role map that holds writer there, a delegated token, a token acting for a
+     subject or a third-party client's session: while both builds serve, such a token's
+     update may land on N-1, and N refuses it. N's `memory.set` adds the
+     `ownerless_namespace` advisory when its own first write registered the name with no
+     owner; N-1 adds none, so while both builds serve, the same first write may answer
+     with it or without it. N-1's SDKs and dashboard ignore all three. Nothing is stored,
+     so a rollback leaves nothing behind.
+     `tests/unit/test_list_mine_completes_registration.py`,
+     `tests/unit/test_namespace_owner_reads.py`,
+     `tests/unit/test_namespace_autoregister.py`,
+     `tests/unit/test_scoped_token_cross_namespace_ops.py`,
+     `tests/unit/test_list_mine_unlisted_repository.py`,
+     `tests/integration/test_cross_principal_leakage.py`,
+     `frontend/src/views/Browse.orgAdmin.test.tsx` and
+     `frontend/src/flows/NamespaceSettingsDialog.roles.test.tsx` check N's side; the
+     mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

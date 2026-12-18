@@ -404,6 +404,10 @@ class NamespaceGetOutput(BaseModel):
     # `loom mint-token` token names) owns the namespace: a "My coding agent" token would be
     # own here. Grants nothing.
     own_with_personal_token: bool = False
+    # True when the caller may complete the registration as the owner a first write named
+    # (`namespace.owner_completes`): it changes the settings without an admin grant, until
+    # someone else joins.
+    completes_registration: bool = False
     # Whether prompt/completion text goes to Langfuse; None inherits the server default.
     capture_generation_io: bool | None = None
     # Forces the extraction coverage sweep on or off; None lets the density gates decide.
@@ -688,6 +692,14 @@ class _MineEntry(BaseModel):
     open_marks: int | None = None
 
 
+class _CompletableEntry(BaseModel):
+    namespace: str
+    kind: str = "memory"
+    visibility: VisibilityStr = "private"
+    title: str = ""
+    description: str = ""
+
+
 class NamespaceListMineOutput(BaseModel):
     # The caller's grant rows (newest first), then namespaces named only by the token
     # (role `jwt`), then those a client token reads through its creator.
@@ -697,6 +709,11 @@ class NamespaceListMineOutput(BaseModel):
     # there is no role. False with auth off and when the roles could not be read (`degraded`
     # names `token_roles_unread`).
     token_roles_read: bool = False
+    # The namespaces whose registration the caller may complete as the owner a first write
+    # named (`namespace.owner_completes`), whether or not it holds a role there: a first
+    # write grants nothing. `namespace.register` updates them and `namespace.get` reads them
+    # without an admin grant, until someone else joins. Empty when the owners were not read.
+    completes_registration: list[_CompletableEntry] = Field(default_factory=list)
 
 
 class NamespaceMarkSeenInput(BaseModel):
