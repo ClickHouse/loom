@@ -37,6 +37,7 @@ it is optional runs without it, except a `code.*` op, which takes the code names
 | A collection is read without a grant                                  | Only grants of the request's principals, inherited down the tree, open one                                                                                                                                                                                                                                                                                                                               | `server/auth/sharing.py`, `server/auth/authz.py` (`check_authorized`)                                                             |
 | A hostile document takes over a parser                                | Parsing runs in the extractor service, never the server: each extraction in a child with no token, no environment, no socket (seccomp) while extractions run one at a time (the default), no new process and bounded memory and CPU; the server checks what it returns as untrusted                                                                                                                      | `extractor/loom_extractor/child.py`, `server/knowledge/domain/extract/validate.py`, [document extraction](document-extraction.md) |
 | A hostile repository file stalls a code parser or exhausts its memory | Every tree-sitter parse runs first in a child process (resource limits, not a sandbox) under `code_parse_timeout_s` and `code_parse_memory_mb`, and is parsed in the server, one parse at a time and off the event loop, only when it finished there within both; a PR overlay starts no overlay job later than one parse deadline past its window. The bounds and their overhead are in `bounded_parse` | `server/code/domain/extract/bounded_parse.py`, `server/code/domain/extract/parse_child.py`, `server/code/app/index/pr_overlay.py` |
+| A hostile chat export exhausts a server process                       | A workspace export's ZIP is opened in the server with the standard library alone: the end records and the directory's size and entry count are bounded before `zipfile` reads the directory, a member past its bound is refused from its directory sizes, inflation stops at the declared size and checks the CRC, and every step runs off the event loop                                                | `server/knowledge/app/archive_parts.py`, [document extraction](document-extraction.md#the-service-boundary)                       |
 
 Out of scope: an attacker who already operates the ClickHouse database, vulnerabilities
 in ClickHouse or the integrated backends, and third-party MCP clients.
@@ -2231,13 +2232,15 @@ owner of a name that held another identity's data; an operator reviews rows tagg
 `auto-registered` and not `adopted`, with an owner, and re-registers one as its admin.
 
 On a free name, the first write's row names a person as owner, or nobody
-(`namespace_autoregister.row_owner`). A person's own token names its subject, and so do a
-trusted caller acting for a subject and an end user's token from its issuer (`user:<id>`). A
+(`namespace_autoregister.row_owner`). A trusted caller acting for a subject names that
+subject, and an end user's token from its issuer names that end user (`user:<id>`), unless
+the subject is a bot's or one of its agents' (`sa:`, which `authz.check_acted_for` admits).
+A token acting for nobody names its own subject when it is a person's: a sign-in, or a
+`--user-token` token not pinned with `--read-user-id`. Acting for nobody, a
 service-account token (`loom mint-token` without `--user-token`, a bot's token), a token
-whose subject is a service account's (`sa:`) whatever its `sa` claim, a trusted caller
-acting for a bot or one of its agents (`sa:`, which `authz.check_acted_for` admits) and a
-minted token pinned to one end user's rows (`--read-user-id`) name nobody. A delegated token
-names nobody either: the gate admits its write only through its creator's live grant on the
+whose subject is a service account's (`sa:`) whatever its `sa` claim, and a minted token
+pinned to one end user's rows (`--read-user-id`) name nobody. A delegated token names
+nobody either: the gate admits its write only through its creator's live grant on the
 name (`authz._check_delegated`), and that grant puts the name in use. An auto-registered row
 written before first writes checked the token may name a service account's subject; an admin
 of the namespace re-registers it with the `owner_email` it should name (`''` for none).

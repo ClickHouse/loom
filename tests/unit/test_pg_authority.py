@@ -2625,13 +2625,16 @@ def test_the_authoritys_erasure_step_leads_the_erasing_steps_and_runs_only_under
         "pg_memory.delete",
         "memory.refusals.delivered",
     ]
-    # A namespace's sources stop first, so no sync turn writes into what the steps erase.
+    # A namespace's sources stop first, so no sync turn writes into what the steps erase:
+    # the Postgres rows, then the rows the first boot left in ClickHouse.
     names = [name for name, _ in authority_steps(NAMESPACE_STEPS)]
     # The workers delete the tokens before the step that deletes the account rows.
-    assert names[:7] == [
+    assert names[:9] == [
         "memory.refusals",
+        "pg_knowledge_sources.retire",
         "knowledge_sources.retire",
         "knowledge_source_push.delete",
+        "pg_source_push.delete",
         "pg_memory.delete",
         "memory.refusals.delivered",
         "worker_credentials.revoke",
@@ -6818,7 +6821,7 @@ async def test_an_audit_insert_is_sent_under_its_claim() -> None:
 
     class _CH:
         async def insert(self, table: str, rows: Any, settings: Any = None) -> None:
-            sent_under.append(rmt_carry._lease_end())
+            sent_under.append(rmt_carry.lease_end())
 
     start_by = time.monotonic() + 30
     row = {"row_hash": "h", "ts": datetime.now(UTC)}
@@ -6993,7 +6996,7 @@ async def test_a_copys_follow_up_runs_under_its_lease_and_cannot_undo_the_commit
         order.append("publish")
 
     async def _then() -> int:
-        order.append("leased" if rmt_carry._lease_end() is not None else "unleased")
+        order.append("leased" if rmt_carry.lease_end() is not None else "unleased")
         if fails:
             raise RuntimeError("ClickHouse refused the copy")
         return 1

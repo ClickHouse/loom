@@ -279,9 +279,9 @@ class _GrantedCH(_RecordingCH):
 async def test_a_delegated_tokens_first_write_names_no_owner(
     monkeypatch: pytest.MonkeyPatch, service_account: bool, personal: bool
 ) -> None:
-    """A delegated token's own subject is a service account's (`sa:<name>-<hex>`), so it names
-    nobody before the grant through which the gate admitted it is read; the row names the
-    token in its description."""
+    """A delegated token that can write has a service account's subject (`sa:<name>-<hex>`),
+    so it names nobody before the grant through which the gate admitted it is read; the row
+    names the token in its description."""
     token = _principal(
         "sa:ci-0a1b2c", service_account=service_account, creator="alice", personal=personal
     )

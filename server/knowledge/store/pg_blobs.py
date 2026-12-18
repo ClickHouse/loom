@@ -104,6 +104,24 @@ async def locate(org: str, namespace: str, sha: str) -> Entry | None:
     return Entry(sha, int(row["size"]), str(row["location"]), int(row["version_ms"]))
 
 
+async def locate_many(org: str, namespace: str, shas: Sequence[str]) -> list[Entry]:
+    """The catalog rows of `shas` in the namespace, in one statement."""
+    held = [s for s in shas if storable(s)]
+    if not held or not storable(org, namespace):
+        return []
+    rows = await pg.fetch(
+        f"SELECT sha256, size, location, {_VERSION_MS} AS version_ms FROM {CATALOG} "
+        "WHERE org = $1 AND namespace = $2 AND sha256 = ANY($3)",
+        org,
+        namespace,
+        held,
+    )
+    return [
+        Entry(str(r["sha256"]), int(r["size"]), str(r["location"]), int(r["version_ms"]))
+        for r in rows
+    ]
+
+
 async def page(org: str, namespace: str, after: str, limit: int) -> list[Entry]:
     """Up to `limit` of the namespace's catalog rows after the sha `after`, in key order."""
     if not storable(org, namespace, after):

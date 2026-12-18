@@ -20,7 +20,7 @@ from pydantic import (
 )
 
 from server.core.past_time import Coverage
-from server.operations.base import MCP_HIDDEN
+from server.operations.base import CREDENTIAL, MCP_HIDDEN
 
 # One frame, symbol, trace line or path: a deep template frame runs to a few thousand
 # characters, and each is parsed or compared on the request path.
@@ -656,7 +656,9 @@ class TrackerSourceAddInput(BaseModel):
     secure: bool = Field(True, description="TLS.")
     database: str = Field(..., description="The database holding the contract views.")
     user: str = Field(..., description="A READ-ONLY user (SELECT on the views and system.columns).")
-    password: str = Field(..., description="Stored encrypted at rest; never returned.")
+    password: str = Field(
+        ..., description="Stored encrypted at rest; never returned.", json_schema_extra=CREDENTIAL
+    )
     namespaces: list[TrackerSourceNamespaceSpec] = Field(
         ..., min_length=1, max_length=8, description="The tracker namespaces reading this source."
     )
@@ -744,7 +746,7 @@ class TrackerSourceInspectInput(BaseModel):
     secure: bool = True
     database: str = Field("", description="The database to inspect.")
     user: str = Field("", description="A read-only user.")
-    password: str = Field("", description="Never stored by inspect.")
+    password: str = Field("", description="Never stored by inspect.", json_schema_extra=CREDENTIAL)
     repos: list[str] = Field(
         default_factory=list,
         max_length=16,
@@ -818,7 +820,9 @@ class TrackerSourceRotateInput(BaseModel):
     org: str = Field(..., description="The org.")
     name: str = Field(..., description="The source name.")
     user: str = Field(..., description="The new read-only user.")
-    password: str = Field(..., description="Stored encrypted at rest; never returned.")
+    password: str = Field(
+        ..., description="Stored encrypted at rest; never returned.", json_schema_extra=CREDENTIAL
+    )
 
 
 class TrackerSourceRotateOutput(BaseModel):

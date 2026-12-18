@@ -139,6 +139,9 @@ async def test_a_switch_lands_only_on_the_version_its_walk_read(ch: Any) -> None
     await blobs.switch_to(again, loc, ch=ch)
 
     assert await blobs.locate(org, NS, sha, ch=ch) == blobs.Stored(3, loc.uri())
+    assert await blobs.locate_many(org, NS, [sha, "c" * 64, "\x00"], ch=ch) == {
+        sha: blobs.Stored(3, loc.uri())
+    }
     assert await blobs.row_names(again, loc, ch=ch)
     assert (await blobs.held_in_clickhouse(org, NS, "", 10, ch=ch)).held == []
     # ClickHouse was sent no switching row: its bytes rows stay for the sweep. Both puts

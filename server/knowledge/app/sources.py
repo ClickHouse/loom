@@ -2365,7 +2365,7 @@ async def handle_knowledge_source_remove(
             # those until they are tombstoned.
             pending_delete = await _queue_retirement(src)
         copies = await _removed_copies(src, queued=pending_delete) if worker else ""
-        retired = _retired(src, pending_delete)
+        retired = domain.retired(src, pending_delete)
         from server.knowledge.app.source_push import retire
 
         await retire(src)
@@ -2430,12 +2430,12 @@ async def _drop_governance(
     removed or retired with their namespace go with them, in keyed statements only,
     whatever the count: one read per table, each pending change written `cancelled`, each
     controls row of the live id written back to the defaults under the nil id (which
-    stops a running governance leg before its next batch), each active rule written
-    `removed` and blanked, and the governance rows reset keeping their `unsettled` ids
-    plus the changes just cancelled. A recording source's store check row is written
-    empty, and its follow-mode id, its check's id and the id of the check that one
-    replaced join those ids. Answers {name: ids cancelled}, whose candidates the caller
-    cancels after the lease. The caller holds the sources lease."""
+    stops a running governance leg before its next batch), each active rule and profile
+    row written `removed` and blanked, and the governance rows reset keeping their
+    `unsettled` ids plus the changes just cancelled. A recording source's store check row
+    is written empty, and its follow-mode id, its check's id and the id of the check that
+    one replaced join those ids. Answers {name: ids cancelled}, whose candidates the
+    caller cancels after the lease. The caller holds the sources lease."""
     served = [s for s in srcs if domain.served(s)]
     if not served:
         return {}
@@ -2445,7 +2445,7 @@ async def _drop_governance(
         controls = await controls_store.read_controls(org, namespace, names)
         pending = await controls_store.read_changes(org, namespace, names, states=("pending",))
         states = await gov_store.read_states(org, namespace, names)
-        rules = await rules_store.read_active(org, namespace, names)
+        rules = await rules_store.read_active(org, namespace, names, with_profile=True)
         checks = await check_store.read_checks(org, namespace, recordings) if recordings else {}
     by_name = {s.name: s for s in served}
     cancelled: dict[str, list[str]] = {}
@@ -2517,8 +2517,8 @@ async def _drop_rules(
     by_name: dict[str, KnowledgeSource],
     rows: Sequence[dict[str, Any]],
 ) -> None:
-    """Each active rule of a dropped source id written `removed` and blanked, in one
-    insert at one version past every rule row of the namespace."""
+    """Each active rule and profile row of a dropped source id written `removed` and
+    blanked, in one insert at one version past every rule row of the namespace."""
     mine = [
         (src, r)
         for r in rows
@@ -2890,24 +2890,11 @@ async def deactivate_namespace_sources(org: str, namespace: str) -> list[str]:
         owns_copies = src.access == domain.MIRRORED_ACCESS or domain.is_assigned(src)
         pending = await _queue_retirement(src) if owns_copies else False
         await retire(src)
-        await store.insert_source(_retired(src, pending or src.pending_delete))
+        await store.insert_source(domain.retired(src, pending or src.pending_delete))
         await _drop_exclusions(src)
     # Once for every source: the orphan rows' ids are cancelled by governance's next pass.
     await _drop_governance(org, namespace, found)
     return sorted(src.name for src in found)
-
-
-def _retired(src: KnowledgeSource, pending_delete: bool) -> KnowledgeSource:
-    """The inactive row a retired source leaves. It holds no credential, and a crawl's
-    selected addresses, approval and registrant go with it: retirement needs none."""
-    retired = dataclasses.replace(
-        src, active=False, credential_enc="", secret_enc="", pending_delete=pending_delete
-    )
-    if src.credential_mode == "crawl":
-        retired = dataclasses.replace(
-            retired, crawl_options={}, approval_enc="", registrant_subject=""
-        )
-    return retired
 
 
 async def retire_owner_inactive(src: KnowledgeSource) -> None:
@@ -2917,7 +2904,7 @@ async def retire_owner_inactive(src: KnowledgeSource) -> None:
     from server.knowledge.app.source_push import retire
 
     await retire(src)
-    await store.insert_source(_retired(src, pending or src.pending_delete))
+    await store.insert_source(domain.retired(src, pending or src.pending_delete))
     await store.write_state(
         src.org,
         src.namespace,
@@ -2994,6 +2981,18 @@ async def retire_sources_of(org: str, namespaces: list[str], *, wait_s: float) -
     # The retention controls, changes, kept items and exclusion rules of every source of
     # the namespaces, once no turn or governance visit (both under the turn lease) can
     # write them again.
+    await controls_store.delete_namespaces(org, namespaces)
+    await rules_store.delete_namespaces(org, namespaces)
+    return retired
+
+
+async def retire_frozen_sources(org: str, namespaces: list[str]) -> int:
+    """Under the Postgres authority, the namespace erasure's ClickHouse leg, once
+    `retire_sources_of` has retired the Postgres rows: the registry rows the first boot
+    copied and left in ClickHouse retired (`store.retire_frozen`), then the retention
+    controls, changes, kept items and exclusion rules of the namespaces' sources, which a
+    ClickHouse restore would bring back. How many rows were retired."""
+    retired = await store.retire_frozen(org, namespaces)
     await controls_store.delete_namespaces(org, namespaces)
     await rules_store.delete_namespaces(org, namespaces)
     return retired
