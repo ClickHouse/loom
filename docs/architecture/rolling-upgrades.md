@@ -9747,7 +9747,7 @@ those tables in ClickHouse as before.
      `tests/integration/test_upstream_budget_stores.py` checks both stores; the
      mixed-version gate does not check this rule.
 
-473. **A removed tracker source's row keeps no password** (migration
+475. **A removed tracker source's row keeps no password** (migration
      `270_tracker_source_removed_passwords.sql`): N's `tracker.source.remove` writes the
      retired `loom.qa_sources` version with `password_enc` empty, and the migration writes
      each row removed before it that still holds a password again without it, one version
