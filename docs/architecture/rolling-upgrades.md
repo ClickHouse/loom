@@ -3643,8 +3643,8 @@ in ClickHouse as before.
      `tests/integration/test_pg_refusal_hints.py` checks N's side, and the
      mixed-version gate does not check this rule.
 
-186. **Every word and an exact string on a search** (`match` and `contains` on
-     `knowledge.search`; no migration): N keeps the chunks that hold every word of the
+186. **Every word and an exact string on a search** (`match`, `contains` and
+     `contains_whole` on `knowledge.search`; no migration): N keeps the chunks that hold every word of the
      query (`match: "all"`) or the string of `contains`, and refuses a `match: "all"`
      query of more than 32 words with 422 `TOO_MANY_TOKENS`. N-1 does not know the
      fields: it answers as it does without them and names each in `ignored_args`, so a
@@ -3662,6 +3662,18 @@ in ClickHouse as before.
      `tests/unit/test_search_match_contains.py` and
      `tests/unit/test_sdk_knowledge_date_filters.py` check N's side; the mixed-version
      gate does not check this rule.
+
+     `contains_whole: true` makes N match the string of `contains` only as a whole
+     identifier. A build that reads `contains` and not this flag matches the string
+     anywhere and names the flag in `ignored_args`; every SDK finds the flag in its
+     `APPLIED_FIELDS` table and raises its not-applied error (`NotAppliedError` in
+     Python, TypeScript and Ruby) on that answer. A cursor's digest holds the flag only
+     when the request also sets `contains`, so N-1 refuses with `CURSOR_FILTERS_CHANGED`
+     the cursor N issued for a whole-identifier search and N refuses N-1's for the same
+     request, while a request without the flag pages across both. Nothing is stored, so
+     a rollback needs no step. `tests/unit/test_docset.py`,
+     `tests/unit/test_search_match_contains.py` and `tests/unit/test_sdk_not_applied.py`
+     check N's side; the mixed-version gate does not check this rule.
 
 187. **Captured provenance and the captured conflict policy** (migration 186:
      `capture_origin` and `capture_sha256` on `loom.memory` and `loom.memory_versions`,

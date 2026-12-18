@@ -15,8 +15,8 @@ WholeIdentifier = Annotated[
     bool,
     Field(
         description=(
-            "With contains: match the literal only where no letter, digit, '_', '-', or "
-            "'.' or ':' before a letter or digit continues it on either side; default false."
+            "With contains: match the literal only where no ASCII letter, digit, '_', '-', "
+            "or '.' or ':' before a letter or digit continues it on either side; default false."
         )
     ),
 ]
