@@ -1650,42 +1650,6 @@ export async function codeIndexStatus(id: CodeId, opts: RequestOpts = {}): Promi
   return post<CodeIndexStatus>("/v1/code.index_status", id, opts.signal);
 }
 
-export interface TaxonomyEntry {
-  value: string;
-  count: number;
-}
-export interface TaxonomyCommunity {
-  community_id: number;
-  label: string;
-  size: number;
-  top_entities: string[];
-}
-export interface TaxonomyResponse {
-  tags: TaxonomyEntry[];
-  entities: TaxonomyEntry[];
-  memory_types: TaxonomyEntry[];
-  memory_count: number;
-  communities: TaxonomyCommunity[];
-  communities_computed_at: string;
-}
-
-export async function getTaxonomy(
-  id: { org: string; namespace: string },
-  opts: { top_n_tags?: number; top_n_entities?: number; top_n_communities?: number } & RequestOpts = {},
-): Promise<TaxonomyResponse> {
-  return post<TaxonomyResponse>(
-    "/v1/namespace.taxonomy",
-    {
-      org: id.org,
-      namespace: id.namespace,
-      top_n_tags: opts.top_n_tags ?? 20,
-      top_n_entities: opts.top_n_entities ?? 40,
-      top_n_communities: opts.top_n_communities ?? 12,
-    },
-    opts.signal,
-  );
-}
-
 // The planes the shell does not call live in api/*.ts; the barrel re-exports them for every importer.
 export * from "./api/memory";
 export * from "./api/grants";
