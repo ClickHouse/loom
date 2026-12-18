@@ -1235,7 +1235,7 @@ async def _apply_file(
     existing_keys = {(str(r["qualified_name"]), str(r["symbol_id"])): r for r in existing}
     new_keys: set[tuple[str, str]] = set()
     sym_rows = []
-    # the first symbol whose row, of another commit, the build keeps, and its id
+    # the first symbol whose row the build keeps, and its id
     kept: tuple[ScipSymbol, str] | None = None
     if not f.deleted:
         for s in f.symbols:
@@ -1251,8 +1251,7 @@ async def _apply_file(
                 and int(live.get("end_line") or 0) == int(s.line_end)
                 and all(live.get(field) == value for field, value in metadata.items())
             ):
-                if kept is None and sha_text(live.get("indexed_commit")) != commit:
-                    kept = (s, sid)
+                kept = kept or (s, sid)
                 continue
             # new symbol, the same symbol at a new line (an edit above it), or the same
             # symbol under a new kind (the id is name|signature, so a converter that
@@ -1268,7 +1267,7 @@ async def _apply_file(
     ]
     stats.symbols_new += len(sym_rows)
     stats.symbols_tombstoned += len(tombstones)
-    edge_rows, kept_edge = await _diff_edges(
+    edge_rows, kept_edge, edge_at_commit = await _diff_edges(
         repo,
         org,
         ns,
@@ -1279,10 +1278,12 @@ async def _apply_file(
         spans,
         fn_symbol_spans=fn_symbol_spans,
     )
-    if restamp and not (sym_rows or tombstones or edge_rows):
-        # A file the build found unchanged gets one of its rows again at the build's commit:
-        # a late delta of an older commit then reads the file as this build's
-        # (`_written_past`), and its answers, which may differ, do not replace this one's.
+    at_commit = edge_at_commit or any(sha_text(r.get("indexed_commit")) == commit for r in existing)
+    if restamp and not (sym_rows or tombstones or edge_rows or at_commit):
+        # A file the build found unchanged gets one of its rows again at the build's commit,
+        # unless one holds it already: a late delta of an older commit then reads the file as
+        # this build's (`_written_past`), and its answers, which may differ, do not replace
+        # this one's.
         if kept is not None:
             sym_rows.append(_symbol_row(org, ns, commit, f.path, *kept))
         elif kept_edge is not None:
@@ -1344,11 +1345,11 @@ async def _diff_edges(
     existing_edges: list[dict[str, Any]] | None,
     spans: list[tuple[str, int, int]] | None,
     fn_symbol_spans: list[tuple[int, int]] | None = None,
-) -> tuple[list[dict[str, Any]], tuple[ScipEdge, str, str] | None]:
+) -> tuple[list[dict[str, Any]], tuple[ScipEdge, str, str] | None, bool]:
     """The edge rows a file writes — fresh edges, declaration lines dropped —
-    plus the tombstones of live edges the delta no longer holds, and the first edge whose
-    live row, of another commit, it keeps (`_apply_file`). Reads the live edges and chunk
-    spans itself unless the round handed them in."""
+    plus the tombstones of live edges the delta no longer holds, the first edge whose live
+    row it keeps, and whether a live edge row of the file holds `commit` (`_apply_file`).
+    Reads the live edges and chunk spans itself unless the round handed them in."""
     if existing_edges is None:
         existing_edges = await repo.live_edges_for_path(org, ns, f.path, "scip")
     existing_edge_keys: dict[tuple[str, str, str, str, int], dict[str, Any]] = {
@@ -1390,9 +1391,7 @@ async def _diff_edges(
                 continue
             new_edge_keys.add(ekey)
             if ekey in existing_edge_keys:
-                live = existing_edge_keys[ekey]
-                if kept is None and sha_text(live.get("indexed_commit")) != commit:
-                    kept = (e, fid, tid)
+                kept = kept or (e, fid, tid)
                 continue
             edge_rows.append(_edge_row(org, ns, commit, f.path, e, fid, tid))
     edge_tombstones = [
@@ -1402,4 +1401,5 @@ async def _diff_edges(
     ]
     stats.edges_new += len(edge_rows)
     stats.edges_tombstoned += len(edge_tombstones)
-    return edge_rows + edge_tombstones, kept
+    at_commit = any(sha_text(r.get("indexed_commit")) == commit for r in existing_edges)
+    return edge_rows + edge_tombstones, kept, at_commit

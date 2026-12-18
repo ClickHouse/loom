@@ -277,6 +277,10 @@ def _decode(parts: Sequence[ScipPart], producer: str, commit: str) -> ScipDelta:
     if delta.delta_version not in UPLOAD_DELTA_VERSIONS:
         raise ValidationError(f"unsupported delta_version {delta.delta_version}")
     named = delta.commit.strip().lower()  # the record's is as `_git_sha` wrote it
+    if not commit:  # its move would clear the watermark
+        raise ValidationError(
+            f"the batch names no commit_sha; its parts are a delta of {named[:12] or 'none'}"
+        )
     short, full = sorted((named, commit), key=len)
     if not (short and full.startswith(short)):  # either may be an abbreviated id
         raise PartsOfAnotherCommit(

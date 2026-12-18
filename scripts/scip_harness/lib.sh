@@ -63,7 +63,8 @@ git_paths() {
   local -a status
   git -c core.quotePath=false "$@" | "$PYTHON" "$HARNESS_DIR/utf8_paths.py" -z
   status=("${PIPESTATUS[@]}")
-  ((status[1] == 0)) || return "${status[1]}"
+  # a failed filter returns past grep's 1 (no match), which a caller may let pass
+  ((status[1] == 0)) || return 125
   return "${status[0]}"
 }
 

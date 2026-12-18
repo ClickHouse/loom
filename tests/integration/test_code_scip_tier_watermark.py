@@ -2589,14 +2589,16 @@ async def test_parts_an_upload_replaced_after_the_poll_apply_no_file_under_the_p
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("unread", ["is_ancestor", "has_commit"], ids=["order", "mirror"])
 async def test_a_late_batch_whose_ancestry_read_fails_waits_for_a_pass_that_reads_it(
-    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, unread: str
 ) -> None:
     """The build of `b` wrote `web/app.ts` without the call, then a late batch of `a`, which
     `b` follows, left the file, marked stale at `a`. Another batch of `a` then finds the
-    mirror holding both commits and its ancestry read timing out: it applies nothing and
-    stays pending, the file still `b`'s and marked, and the pass after it, whose read
-    works, applies it late and leaves the file too."""
+    mirror holding both commits and its ancestry read timing out, or the mirror's probe for
+    its commit failing: it applies nothing and stays pending, the file still `b`'s and
+    marked, and the pass after it, whose read works, applies it late and leaves the file
+    too."""
     from server.code.app.index import gitrepo
 
     git_dir, c, blobs = _history(tmp_path, ["web/tsconfig.json", TS])
@@ -2620,11 +2622,11 @@ async def test_a_late_batch_whose_ancestry_read_fails_waits_for_a_pass_that_read
     )
 
     async def timed_out(*_args: Any, **_kw: Any) -> bool:
-        raise gitrepo.GitTimedOut("git merge-base --is-ancestor timed out")
+        raise gitrepo.GitTimedOut(f"git {unread} timed out")
 
     result = scip_apply.CodeScipApplyResult()
     with own_scip_batches(monkeypatch, org), monkeypatch.context() as patch:
-        patch.setattr(gitrepo, "is_ancestor", timed_out)
+        patch.setattr(gitrepo, unread, timed_out)
         patch.setattr(store_base, "_now", lambda: _ago(60))
         patch.setattr(scip_apply, "naive_utc_now_seconds", lambda: _ago(60))
         await scip_apply._run(result)

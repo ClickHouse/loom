@@ -127,13 +127,16 @@ class EntryLockLost(Exception):
 
 
 class OrderUnread(Exception):
-    """A read of the entry's mirror an uploaded batch needs before it applies failed (a git
-    call that timed out, a mirror git could not read): the mirror's probe for its commit,
-    its order against the later commit its tier's watermark names
-    (`scip_delta.watermark_past`), or the window between the watermark and its base
-    (`scip_delta.window_unbuilt`). The batch stays pending for a pass whose read works, as
-    applied unread it could rewrite what a late batch of its commit left, or vouch for
-    files its build did not compile."""
+    """A read of the entry's mirror an uploaded batch needs failed (a git call that timed
+    out, a mirror git could not read): before it applies, the mirror's probe for its
+    commit, its order against the later commit its tier's watermark names
+    (`scip_delta.watermark_past`) or the window between the watermark and its base
+    (`scip_delta.window_unbuilt`); while a late batch applies, which of its files' rows a
+    later build wrote (`scip_delta._written_past`), after its earlier rounds may have
+    written rows, which it then marks stale (`scip_apply._keep_stale`). The batch stays
+    pending for a pass whose read works, as applied unread it could rewrite what a later
+    build or a late batch of its commit left, or vouch for files its build did not
+    compile."""
 
 
 def current_holder() -> str:
@@ -624,8 +627,9 @@ async def mark_unmoved_rows(
     row version written since the batch's `since` (`scip_paths_written_since`), a
     tombstone included, and each whose mark of the tier was ended since
     (`scip_marks_written_since`), as an apply that finds a file's rows unchanged ends its
-    mark and writes at most one row, none for a late delta or a file already at its commit
-    (`scip_delta._apply_file`), `MARKS_PAGE` at a time: the files the batch may have written,
+    mark and writes one of them again, none for a late delta or a file a row of which holds
+    its commit already (`scip_delta._apply_file`), so every file an apply listed, written
+    or not, `MARKS_PAGE` at a time: the files the batch may have written,
     whose list an expired one's parts took with them, and a file another build wrote from
     the clock margin before the batch's apply (`named_since`). Until then the stale read
     reads the files of the attempt the key names stale (`CodeRepo.scip_stale_paths`). A
