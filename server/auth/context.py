@@ -524,7 +524,9 @@ def reads_every_namespace(auth: AuthInfo, org: str) -> bool:
     grant for and, by an org admin's reach, the repositories it does not read
     (`every_namespace_scope`): a platform admin, an org admin whose own authority reaches
     past its claim in `org` (`authz.org_reach`), or an org admin of `org` whose claim is
-    `*`.
+    `*`, but a delegated token: whatever its claim, the gate admits it only where its
+    creator holds a live grant, or to a repository readable org-wide
+    (`authz._check_delegated`), so it reads as a member does.
 
     An org admin administers its own org; only a platform admin spans orgs. Both read
     the org whole whatever their claim, as the gate admits them: a dashboard session
@@ -539,6 +541,7 @@ def reads_every_namespace(auth: AuthInfo, org: str) -> bool:
         or org_reach(auth, org)
         or (
             not auth.has_ns_roles()
+            and not auth.creator
             and auth.has_role(Role.ORG_ADMIN)
             and auth.org in ("*", org)
             and "*" in auth.namespaces

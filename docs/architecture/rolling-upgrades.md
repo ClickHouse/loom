@@ -8524,18 +8524,20 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      namespace, `agents.connected`, `cost.summary`, `cost.budget_status`,
      `cost.agent_summary`, `ops.incidents`, `ops.projection_failures.list`, `.resolve` and
      `.retry`, `knowledge.legal_hold.list` across the org, and the hold waits of
-     `erasure.status` and `erasure.list`. For such a token they read the org whole on N
-     and the token's own namespaces on N-1. On N an org admin's org-wide reads leave out
-     every repository the token's claim, a grant or org-wide readability does not admit
-     (`context.repositories_hidden`): those rollups, an export of a user or of a namespace
-     list, `erasure.speaker_preview` across namespaces and the sagas `erasure.status` and
-     `erasure.list` show (`context.org_wide_read_hidden`), where N-1's export, speaker
-     preview, legal hold list and hold waits show an org admin every repository. A
-     repository there is a configured entry or a registry row whether or not code
-     self-service is on, where platform reach counts a registry row only with self-service
-     on: an org admin is narrowed, so it fails closed, and a registry Loom could not read
-     leaves every one of those reads refused or empty. `ops.incidents` answers
-     `not_permitted` on N where a repository is left out. A request reads the org's
+     `erasure.status` and `erasure.list`. For such a token they read the org whole on N and
+     the token's own namespaces on N-1. N reads them for a delegated token as for a member,
+     whatever its claim, where N-1 reads the org whole for one whose claim is `*` and that
+     carries `org_admin`, which Loom's delegation never mints. On N an org admin's org-wide
+     reads leave out every repository the token's claim, a grant or org-wide readability
+     does not admit (`context.repositories_hidden`): those rollups, an export of a user or
+     of a namespace list, `erasure.speaker_preview` across namespaces and the sagas
+     `erasure.status` and `erasure.list` show (`context.org_wide_read_hidden`), where N-1's
+     export, speaker preview, legal hold list and hold waits show an org admin every
+     repository. A repository there is a configured entry or a registry row whether or not
+     code self-service is on, where platform reach counts a registry row only with
+     self-service on: an org admin is narrowed, so it fails closed, and a registry Loom
+     could not read leaves every one of those reads refused or empty. `ops.incidents`
+     answers `not_permitted` on N where a repository is left out. A request reads the org's
      repositories once (`directory.repositories_read_once`), then makes one gate check per
      repository. An erasure of a user still reaches every namespace that holds the user's
      rows, repositories included, and a speaker erasure admits a repository it names, on

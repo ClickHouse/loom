@@ -107,6 +107,30 @@ def test_an_org_admin_session_of_a_third_party_client_reads_as_a_member() -> Non
     assert out.params == {"ns_list": ["own-ns"]}
 
 
+def test_a_delegated_org_admin_token_whose_claim_is_star_reads_as_a_member() -> None:
+    """A delegated token reads only where its creator holds a live grant, whatever its
+    claim (`authz._check_delegated`), so a `*` claim and `org_admin` give its rollup the
+    member filter. Loom's delegation never mints `org_admin`: such a token is minted by
+    hand."""
+    import dataclasses
+
+    context.set_current_auth(
+        dataclasses.replace(
+            AuthInfo(
+                subject="op",
+                org="a",
+                namespaces=("*",),
+                roles=(Role.ORG_ADMIN,),
+                is_service_account=False,
+            ),
+            creator="human:carol",
+        )
+    )
+    out = asyncio.run(context.resolve_org_scope("a"))
+    assert out.where == " AND namespace IN {ns_list:Array(String)}"
+    assert out.params == {"ns_list": ["own-ns"]}
+
+
 def test_a_platform_admin_whose_session_lists_its_namespaces_reads_the_org_whole() -> None:
     """A platform admin's dashboard session names only the person's own namespaces."""
     out = _scope("a", Role.PLATFORM_ADMIN, "b", namespaces=("own-ns",))

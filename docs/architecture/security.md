@@ -676,8 +676,10 @@ which settles no conflict: that branch (`server/memory/app/definition_allow.py`)
 `admin` on the token itself, so the agent gets `resolved: false` there and records
 nothing.
 
-The `all_mine` fan-out and the org-wide rollups use the same predicate, so they never
-exceed the gate.
+The `all_mine` fan-out and the org-wide rollups use the same predicate, so they never exceed
+the gate. An org admin's token whose claim is `*` reads the rollups whole, but a delegated
+one reads them as a member does, through the namespaces its creator holds a live grant on,
+as the gate admits it (`context.reads_every_namespace`).
 
 **Why platform authority covers every namespace but a repository.** The role spans every
 org: the platform-admin routes, the org-wide rollups (`context.reads_every_namespace`)
