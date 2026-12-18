@@ -719,18 +719,30 @@ def test_the_plugin_tests_read_the_shared_tables() -> None:
 
 
 def test_the_plugin_identity_test_reads_the_shared_identities() -> None:
-    """Fails when the plugin's test of a repository's identity stops holding its
-    reduction to the `identities` section of the shared table, which the server's and
-    the Python SDK's reductions are held to (tests/unit/test_checkout.py): the plugins
-    could then derive another `host/owner/name` from a reference than the server, and
-    so tag a checkout with another `repo:<id>`."""
+    """Fails when the text of the plugin's test of a repository's identity no longer
+    reads the `identities` section of the shared table under a name, no longer walks its
+    rows as [reference, host/owner/name] pairs, or no longer compares the
+    `host/owner/name` the plugin derives from a row's reference with the row's. The
+    server's and the Python SDK's reductions are held to the same section
+    (tests/unit/test_checkout.py), so without that comparison the plugins could derive
+    another `host/owner/name` from a reference than the server, and tag a checkout with
+    another `repo:<id>`. This case reads the test's text and runs no plugin code: the
+    Node case is what holds the reduction to the rows."""
     assert json.loads(REFERENCE_ROWS.read_text(encoding="utf-8"))["identities"]
     text = (PLUGIN / "tests" / "repo-identity.test.mjs").read_text(encoding="utf-8")
     assert f"tests/fixtures/{REFERENCE_ROWS.name}" in text
     # The key is read under a name, and a case walks the rows under that name.
     read = re.search(r"\bidentities: (\w+)", text)
     assert read, "repo-identity.test.mjs no longer reads the identities key"
-    assert re.search(rf"\bof {read.group(1)}\b", text), "no case walks the identities rows"
+    walk = re.search(rf"for \(const \[(\w+), (\w+)\] of {read.group(1)}\) \{{", text)
+    assert walk, "no case walks the identities rows as pairs"
+    # Inside that walk, the plugin's host/owner/name of the reference is held to the row's.
+    reference, named = walk.groups()
+    body = text[walk.end() :]
+    derived = re.search(rf"const (\w+) = repoIdentity\({reference}\);", body)
+    assert derived, "the walk no longer derives the identity of a row's reference"
+    compared = rf'assert\.equal\({derived.group(1)}\?\.canonical \?\? "", {named}\b'
+    assert re.search(compared, body), "the walk no longer compares the identity with the row's"
 
 
 def test_the_shared_tables_write_every_odd_character_as_an_escape() -> None:

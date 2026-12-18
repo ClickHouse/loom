@@ -108,11 +108,23 @@ function checkoutOf(cwd) {
   return { root, remote: originOf(root), branch: git(["rev-parse", "--abbrev-ref", "HEAD"], root) };
 }
 
-/** The repository to act on, host/owner/name, and how a line names it when there is none:
- *  --repo, else gh's default repository of a checkout of a github.com repository (a
- *  fork's names its upstream), else the checkout's origin. */
+/** Whether `repo`, a --repo value, names no host/owner/name (`repoIdentity`) and holds
+ *  `://`, an `@`, a `?` or a `#`: no line prints a part of such a value, as
+ *  `loom pr decisions` prints none. Its user info can be a credential, and a query or a
+ *  fragment is no part of a repository's name. */
+function unnamed(repo) {
+  return !repoIdentity(repo) && /:\/\/|[@?#]/.test(repo);
+}
+
+/** The repository to act on, host/owner/name, and how a line names it when there is none
+ *  ("" for a --repo that is `unnamed`, which no line names): --repo, else gh's default
+ *  repository of a checkout of a github.com repository (a fork's names its upstream),
+ *  else the checkout's origin. */
 async function repository(args, checkout, gh) {
-  if (args.repo) return { repo: repoIdentity(args.repo)?.canonical ?? "", named: withoutUserInfo(args.repo) };
+  if (args.repo) {
+    const named = unnamed(args.repo) ? "" : withoutUserInfo(args.repo);
+    return { repo: repoIdentity(args.repo)?.canonical ?? "", named };
+  }
   let viewed = "";
   if (checkout?.remote.startsWith(`${GITHUB}/`)) {
     const done = await gh(["repo", "set-default", "--view"], { cwd: checkout.root, timeoutMs: GH_TIMEOUT_S * 1000 });
@@ -430,7 +442,7 @@ export async function run(
   if (!args) return failed(L.helper_usage);
   const checkout = checkoutOf(cwd);
   const { repo, named } = await repository(args, checkout, gh);
-  if (!REPO_WORD.test(repo)) return failed(fill(L.not_readable, { repo: named }));
+  if (!REPO_WORD.test(repo)) return failed(named ? fill(L.not_readable, { repo: named }) : L.helper_repo_not_named);
   // A detached HEAD is named "HEAD", which no PR has as its head.
   const branch = checkout && checkout.branch !== "HEAD" ? checkout.branch : "";
   if (!args.number && !branch) {

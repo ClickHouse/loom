@@ -296,6 +296,33 @@ test("identityParts gives every part of a reference with an identity, and none o
   for (const none of ["", null, undefined, "/", "acme/api@v2"]) assert.deepEqual(identityParts(none), [], String(none));
 });
 
+test("identityParts drops `.git` before a line feed that ends the value, as the server's pattern does", () => {
+  // The slash keeps the line feed from being stripped as white space at the end.
+  const ended = "https://git.example/acme/api.git\n/";
+  assert.deepEqual(identityParts(ended), ["git.example", "acme", "api\n"]);
+  assert.equal(repoIdentity(ended).canonical, "git.example/acme/api\n");
+  // One line feed, and only where it ends the value.
+  assert.deepEqual(identityParts("https://git.example/acme/api.git\n\n/"), ["git.example", "acme", "api.git\n\n"]);
+  assert.deepEqual(identityParts("https://git.example/acme/api.git\nx"), ["git.example", "acme", "api.git\nx"]);
+});
+
+test("repoSlug is the last two parts of a reference's reduction, for every row of the shared section", () => {
+  for (const [reference] of IDENTITIES) {
+    const parts = identityParts(reference);
+    // A reference with no identity has no parts, so it names no owner and name.
+    assert.equal(repoSlug(reference), parts.length >= 2 ? parts.slice(-2).join("/") : "", JSON.stringify(reference));
+  }
+  // A path of one part is named by its host, with a login, a port or neither before it.
+  for (const reference of [
+    "ci:made-up@git.example/api",
+    "ci:made-up@git.example:api.git",
+    "git@git.example:api.git",
+    "https://git.example:8443/api.git",
+  ]) {
+    assert.equal(repoSlug(reference), "git.example/api", reference);
+  }
+});
+
 // References with no repository identity: an `@` in a part of the reduction
 // (the first three, or one past them), and a query.
 const NO_IDENTITY = [
@@ -321,7 +348,7 @@ function carried(scope) {
   return { header, run, intent, obs, line, notice };
 }
 
-test("a checkout whose remote has no repository identity carries the project tag alone and names no repository", () => {
+test("a checkout whose remote has no repository identity carries no repo tag and names no repository", () => {
   const saved = { ...process.env };
   process.env.LOOM_API_KEY = "";
   delete process.env.LOOM_PROJECT_SCOPE;
@@ -354,6 +381,10 @@ test("a checkout whose remote has no repository identity carries the project tag
         const sent = JSON.stringify([header, run, intent, obs]).replaceAll(scope.project, "");
         assert.doesNotMatch(sent, /made|git\.example/, url);
       }
+      // Under the namespace project scope the checkout carries no tag at all.
+      process.env.LOOM_PROJECT_SCOPE = "namespace";
+      assert.deepEqual(resolveScope(root).tags, [], url);
+      delete process.env.LOOM_PROJECT_SCOPE;
       // No candidate for the code index from the remote, nor from the same
       // value as the configured repository.
       assert.deepEqual(checkoutRemotes(root, {}), [], url);
@@ -391,9 +422,60 @@ test("a checkout whose remote has no repository identity carries the project tag
   }
 });
 
+// A login and a part of a secret, as the made-up references of these cases write them.
+const LOGIN_OR_SECRET = /made|ci[:@/[%]|first\.last|acme@|git@/;
+
+test("no field of a candidate holds a login or a part of a secret, for an origin and for a configured repository", () => {
+  // References the reader takes as written, a login before the host included:
+  // every row of the shared section that has an identity, and references whose
+  // path has one part or none.
+  const named = IDENTITIES.filter(([, text]) => text).map(([reference]) => reference);
+  const short = [
+    "ci:made-up@git.example/api",
+    "ci:made-up@git.example:api.git",
+    "made-up@git.example/api",
+    "made-up@git.example",
+    "acme@corp/api",
+    "git@git.example:api.git",
+    "https://git.example:8443/api.git",
+  ];
+  let candidates = 0;
+  for (const reference of [...named, ...short]) {
+    const shown = JSON.stringify(reference);
+    for (const remotes of [
+      checkoutRemotes(tmpRepo(reference), {}),
+      checkoutRemotes(null, { LOOM_CODE_REPO: reference }),
+    ]) {
+      candidates += remotes.length;
+      assert.doesNotMatch(JSON.stringify(remotes), LOGIN_OR_SECRET, shown);
+      for (const candidate of remotes) {
+        // The name is the slug, in the reference's letter case or its own, and
+        // what the lookup sends is the slug, after `github.com/` or alone.
+        assert.equal(candidate.name.toLowerCase(), candidate.slug, shown);
+        assert.equal(candidate.stated, candidate.slug, shown);
+        assert.equal(candidate.slug, repoSlug(reference) || identityParts(reference)[0], shown);
+      }
+    }
+  }
+  // Each is a candidate as a configured repository, and all but a bare host as an origin.
+  assert.equal(candidates, 2 * (named.length + short.length) - 1);
+  // A login before a host and a name: the candidate is named by the host and the name.
+  assert.deepEqual(checkoutRemotes(tmpRepo("ci:made-up@git.example/api"), {}), [
+    { slug: "git.example/api", stated: "git.example/api", via: "origin", name: "git.example/api", at: "" },
+  ]);
+  assert.deepEqual(checkoutRemotes(null, { LOOM_CODE_REPO: "acme@corp/api" }), [
+    { slug: "corp/api", stated: "corp/api", via: "configured", name: "corp/api" },
+  ]);
+  // A host alone is the bare name of a configured repository, and no remote's.
+  assert.deepEqual(checkoutRemotes(null, { LOOM_CODE_REPO: "made-up@git.example" }), [
+    { slug: "git.example", stated: "git.example", via: "configured", name: "git.example" },
+  ]);
+  assert.deepEqual(checkoutRemotes(tmpRepo("made-up@git.example"), {}), []);
+});
+
 test("no reduction of a remote holds a part of the user info the rule cuts", () => {
-  // Every row whose user info holds `made`: the value read holds none of it.
-  const rows = REFERENCE_ROWS.filter(([typed, read]) => typed.includes("made") && !read.includes("made"));
+  // Every row whose user info holds `made`.
+  const rows = REFERENCE_ROWS.filter(([typed]) => typed.includes("made"));
   assert.ok(rows.length >= 30);
   let candidates = 0;
   for (const [typed, read] of rows) {

@@ -72,7 +72,7 @@ end of this section are the exceptions. The plugin sends:
   characters once read (its user info is not counted) names no repository, and neither
   does one with no repository identity by that rule (an `@`, a `?` or a `#` in a part of
   its reduction to host and path): no part of such a remote is sent, stored or shown, and
-  the checkout is tagged with its directory name alone. At most
+  the checkout carries no `repo:` tag. At most
   eight repositories of a checkout go to `code.repos`: `origin`, `upstream` and the
   configured one, then the other remotes in `git remote` order;
 - prompts: the first 2,000 characters (20,000 to the code index), to fetch recalled memories for them
@@ -1361,8 +1361,9 @@ repositories with the same directory name, or with one `LOOM_PROJECT_NAME`, do n
 file memory. The id is the one the server derives from the same remote. A remote with no
 repository identity by that rule, an `@`, a `?` or a `#` in a part of its reduction to
 host and path (`https://host/owner/name@v2`, `https://host/owner/name.git?ref=main`), names
-no repository: the rows of its checkout carry the `project:` tag alone, its requests carry
-no `X-Loom-Repo` and no repository, and neither that remote nor a configured repository
+no repository: the rows of its checkout carry no `repo:` tag, its requests carry
+no `X-Loom-Repo`, its run begins with an empty `repo` and states its intent with none, and
+neither that remote nor a configured repository
 (`code_repo`) with no identity is asked about in the code index. `LOOM_REPO_REMOTE` set to
 an address of the repository that has an identity tags the checkout by it.
 

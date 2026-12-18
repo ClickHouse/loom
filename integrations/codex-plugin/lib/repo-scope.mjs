@@ -75,11 +75,15 @@ const HOST_ALIASES = {
 
 /** `host/path` of a git remote's URL, lower-cased, without scheme, user, port
  *  or `.git`: `git@host:owner/name.git`, `ssh://git@host:7999/owner/name` and
- *  `https://host/owner/name` give one answer. The remote is read by
- *  `readReference`, as every other field of a candidate is. The host is the
- *  one the URL spells: an alias of the SSH configuration is not resolved. ""
- *  for a local path, for anything that names no host and for a remote longer
- *  than a reference may be. */
+ *  `https://host/owner/name` give one answer, the one the server keys an
+ *  index entry by (`repo_key` in server/code/domain/index/remote.py), which
+ *  `ownRepository` compares it with. The remote is read by `readReference`,
+ *  as every other field of a candidate is. The host is the one the URL
+ *  spells: an alias of the SSH configuration is not resolved. "" for a local
+ *  path, for anything that names no host, for a remote longer than a
+ *  reference may be, and for a path that holds an `@`: a remote that is a
+ *  candidate has none in its path (`identityParts`), so the text before the
+ *  `:` is no host. */
 export function remoteAt(remoteUrl) {
   const url = readReference(remoteUrl);
   // `[user@]host:path`; a host of one letter is a Windows drive.
@@ -99,7 +103,7 @@ export function remoteAt(remoteUrl) {
   at = withoutTrailingSlashes(at.replace(/^\/+/, ""))
     .replace(/\.git$/i, "")
     .toLowerCase();
-  return host && at ? `${HOST_ALIASES[host] || host}/${at}` : "";
+  return host && at && !at.includes("@") ? `${HOST_ALIASES[host] || host}/${at}` : "";
 }
 
 /** Whether the index entry named `repo` is the repository at `at`
@@ -257,12 +261,14 @@ const MIN_STATUS_MS = 500;
 export const SCOPE_HEADER = "X-Loom-Code-Scope";
 
 /** The cache key for a session: the checkout's root, or — outside a checkout
- *  — the named repository (`resolveCodeRepo`), so the hooks and the MCP
- *  headers helper still share one entry. null when neither exists. */
+ *  — the named repository (`resolveCodeRepo`) as it is read (`readReference`),
+ *  so the hooks and the MCP headers helper still share one entry. null when
+ *  neither exists, and for a named value with no repository identity
+ *  (`identityParts`), which is no candidate: nothing is asked or kept for it. */
 export function scopeKey(root, env = process.env) {
   if (root) return root;
-  const named = resolveCodeRepo(env);
-  return named ? `code-repo:${named.toLowerCase()}` : null;
+  const read = readReference(resolveCodeRepo(env));
+  return identityParts(read).length ? `code-repo:${read.toLowerCase()}` : null;
 }
 
 /** The cache file of `root` for the server and token of `asked`
@@ -372,13 +378,15 @@ function remoteLines(root) {
   return out;
 }
 
-/** owner/name as the remote spells it (the primer prints it), read as a
- *  repository reference from the shapes `repoSlug` reads; "" if none. */
-function displaySlug(remoteUrl) {
-  const m = withoutTrailingSlashes(readReference(remoteUrl))
-    .replace(/\.git$/, "")
-    .match(/[:/]([^/:]+)\/([^/]+)$/);
-  return m ? `${m[1]}/${m[2]}` : "";
+/** `slug` as the remote or the configured value spells it (the primer prints
+ *  it): the end of the reference, without a trailing `/` or `.git`, where it
+ *  is the slug in another letter case, else the slug. The name holds the
+ *  slug's characters alone, so no part of the reference the reduction drops. */
+function spelledSlug(reference, slug) {
+  const spelled = withoutTrailingSlashes(readReference(reference))
+    .replace(/\.git$/i, "")
+    .slice(-slug.length);
+  return spelled.toLowerCase() === slug ? spelled : slug;
 }
 
 /** A remote on github.com whose path is the owner and the name, with or
@@ -410,27 +418,29 @@ export const LOOKUP_ENTRY_CHARS_MAX = 256;
  * (`resolveCodeRepo`: LOOM_CODE_REPO, the `code_repo` option or config key;
  * via "configured"). The first readable candidate wins, so a checkout's own
  * index comes first and the configured repository serves a session outside
- * any checkout, or one whose checkout has no index. Slugs are lower-case
- * owner/name, or a bare name (`loom`) as configured; `stated` is what the
- * lookup sends for the candidate (`statedCandidate`); `at` is a remote's
- * `host/path` (`remoteAt`), absent for the configured repository;
- * de-duplicated; one bounded git call, none outside a checkout. A remote and
- * the configured repository are read as repository references
- * (`readReference`), so no field of a candidate holds the user info of a URL
- * and one longer than a reference may be is no candidate. Neither is a remote
- * or a configured repository with no repository identity (`identityParts`: an
- * `@`, a `?` or a `#` in a part of its reduction). The answer is what one
- * lookup takes (`withinLookup`), so every caller names the candidates that
- * are asked about.
+ * any checkout, or one whose checkout has no index. A slug is the last two
+ * parts of the reference's reduction (`repoSlug`), lower-case owner/name, or
+ * the one part of a bare configured name (`loom`); `stated` is what the
+ * lookup sends for the candidate (`statedCandidate`) and `name` the slug as
+ * the reference spells it (`spelledSlug`); `at` is a remote's `host/path`
+ * (`remoteAt`), absent for the configured repository; de-duplicated; one
+ * bounded git call, none outside a checkout. A remote and the configured
+ * repository are read as repository references (`readReference`) and every
+ * field of a candidate is taken from the reduction of the value read
+ * (`identityParts`), so none holds a user info or a login, and one longer
+ * than a reference may be is no candidate. Neither is a remote or a
+ * configured repository with no repository identity (an `@`, a `?` or a `#`
+ * in a part of its reduction). The answer is what one lookup takes
+ * (`withinLookup`), so every caller names the candidates that are asked
+ * about.
  */
 export function checkoutRemotes(root, env = process.env) {
   const out = root ? gitRemotes(root) : [];
   const read = readReference(resolveCodeRepo(env));
-  const configured = identityParts(read).length ? read : "";
-  const slug = configured ? repoSlug(configured) || configured.toLowerCase().replace(/\.git$/, "") : null;
-  if (configured && !out.some((c) => c.slug === slug)) {
-    const stated = statedCandidate(configured, slug);
-    out.push({ slug, stated, via: "configured", name: displaySlug(configured) || configured });
+  // The last two parts, or the one part of a bare name; null with no identity.
+  const slug = identityParts(read).slice(-2).join("/") || null;
+  if (slug && !out.some((c) => c.slug === slug)) {
+    out.push({ slug, stated: statedCandidate(read, slug), via: "configured", name: spelledSlug(read, slug) });
   }
   return withinLookup(out, slug);
 }
@@ -460,7 +470,7 @@ function gitRemotes(root) {
     const slug = repoSlug(r.url);
     if (!slug || out.some((c) => c.slug === slug)) continue;
     const via = r.name === "origin" || r.name === "upstream" ? r.name : `remote:${r.name}`;
-    out.push({ slug, stated: statedCandidate(r.url, slug), via, name: displaySlug(r.url), at: remoteAt(r.url) });
+    out.push({ slug, stated: statedCandidate(r.url, slug), via, name: spelledSlug(r.url, slug), at: remoteAt(r.url) });
   }
   return out;
 }

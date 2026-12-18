@@ -1214,8 +1214,9 @@ longer than 1,024 characters once read by that rule (its user info is not counte
 repository, and neither does one with no repository identity by that rule: an `@`, a `?` or
 a `#` in a part of its reduction to host and path, the first three parts or one past them,
 once the host is read after its last `@` (`https://host/owner/name@v2`,
-`https://host/owner/name.git?ref=main`). Such a checkout carries the `project:` tag only: it
-sends no `X-Loom-Repo` header and no repository with its run or its observations, the
+`https://host/owner/name.git?ref=main`). Such a checkout carries no `repo:` tag: it
+sends no `X-Loom-Repo` header, an empty `repo` with `run.begin`, none with `run.intent` and
+no `repo_id` or `repo_slug` with its run or its observations, the
 session's first lines print no part of that remote, and the code index is asked about no
 name from it. A configured repository (`code_repo`) with no identity is not asked about
 either. `LOOM_REPO_REMOTE` set to an address of the repository that has an identity tags

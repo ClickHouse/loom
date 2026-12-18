@@ -122,8 +122,10 @@ const REDUCED_SCHEME = new RegExp(`^[${LETTER}+]+://`, "i");
 const REDUCED_LOGIN = /^[^@/]+@/;
 // A port is a run of decimal digits of any script, as the server's `\d` is.
 const REDUCED_PORT = /:(\p{Nd}+)?\//u;
-// `.git`, with the three letters the server's case-insensitive `i` takes.
-const REDUCED_SUFFIX = /\.g[i\u0130\u0131]t$/i;
+// `.git`, with the three letters the server's case-insensitive `i` takes, at
+// the end of the value or before a line feed that ends it: the server's `$`
+// takes a final line feed too.
+const REDUCED_SUFFIX = /\.g[i\u0130\u0131]t(?=\n?$)/i;
 // The characters no part of a reduction with a repository identity holds.
 const NO_IDENTITY = /[@?#]/;
 // The characters that render as nothing, as the body of a character class
@@ -221,15 +223,14 @@ export function identityParts(remoteUrl) {
   return parts;
 }
 
-/** owner/name from any git remote URL shape, read as a repository reference
- *  (`readReference`: without its user info, "" over the bound), lower-cased,
- *  without a trailing `/` or `.git`; "" if unparseable, and for a reference
- *  with no repository identity (`identityParts`). */
+/** owner/name of a git remote URL or a repository reference: the last two
+ *  parts of its reduction (`identityParts`), so no login, port or `.git` is
+ *  read as a part of it, and a URL whose path has one part is named by its
+ *  host and name. "" for one that names no owner and name, and for a
+ *  reference with no repository identity. */
 export function repoSlug(remoteUrl) {
-  if (identityParts(remoteUrl).length === 0) return "";
-  const u = withoutTrailingSlashes(readReference(remoteUrl)).replace(/\.git$/, "");
-  const m = u.match(/[:/]([^/:]+)\/([^/]+)$/);
-  return m ? `${m[1]}/${m[2]}`.toLowerCase() : "";
+  const parts = identityParts(remoteUrl);
+  return parts.length >= 2 ? parts.slice(-2).join("/") : "";
 }
 
 /** Is `rel` inside (or an ancestor of) one of the indexed path prefixes? */

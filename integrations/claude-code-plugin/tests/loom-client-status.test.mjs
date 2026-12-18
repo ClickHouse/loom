@@ -812,6 +812,27 @@ test("pointers: under auto an index that is not the checkout's own repository wa
   }
 });
 
+test("pointers: an origin whose path holds an `@` is said to name no host, and no part of it is printed", async (t) => {
+  const origin = "ci:made-up@git.example/acme/api";
+  // An index of the same name on another host, and the index of the origin's own host and path.
+  const namesake = { ...LISTED, repo: "acme/api", repo_key: "github.com/acme/api", namespace: "code-api" };
+  const hosted = { ...namesake, repo: "git.example/acme/api", repo_key: "git.example/acme/api" };
+  for (const listed of [namesake, hosted]) {
+    const { check } = await pointersFixture(t, { remotes: { origin }, repos: [listed] });
+    const { grade, detail, section } = await check();
+    assert.equal(grade, "WARN", listed.repo);
+    assert.equal(
+      detail,
+      `this Loom holds ${listed.repo} as code-api, matched through a repository of the same name on another host than this checkout's origin, which names no host, and not this checkout's own repository: under \`auto\` prompts here get no code pointers and none of their text is sent to code search; \`prompt_pack\` \`on\` searches that index`,
+    );
+    assert.deepEqual(
+      [section.repository, section.own_remote_indexed, section.matched_via, section.namespace],
+      ["acme/api", false, "origin", "code-api"],
+    );
+    assert.doesNotMatch(JSON.stringify([detail, section]), /made|ci[:@/]/, listed.repo);
+  }
+});
+
 test("pointers: an operator's entry on a server that does not say its host warns under auto and is not searched", async (t) => {
   const { repo_key: _, ...unkeyed } = LISTED;
   const auto = await pointersFixture(t, { repos: [{ ...unkeyed, source: "config" }] });
@@ -857,8 +878,12 @@ test("pointers: off by the option, by prompt_context or by the mode passes and s
     /^no pointers here: this folder is not inside a git checkout$/,
   );
   const bare = await pointersFixture(t, { remotes: {} });
-  assert.match((await bare.check()).detail, /^no pointers here: this checkout has no git remote$/);
-  assert.deepEqual([...outside.ops(), ...bare.ops()], []);
+  const none = "no pointers here: this checkout has no git remote that names a repository";
+  assert.equal((await bare.check()).detail, none);
+  // A remote with no repository identity names none either.
+  const unnamed = await pointersFixture(t, { remotes: { origin: "https://git.example/acme/api@v2" } });
+  assert.equal((await unnamed.check()).detail, none);
+  assert.deepEqual([...outside.ops(), ...bare.ops(), ...unnamed.ops()], []);
 });
 
 test("pointers: a lookup or a search the server does not answer warns, and no token asks nothing", async (t) => {

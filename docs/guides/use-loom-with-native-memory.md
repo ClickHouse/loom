@@ -99,9 +99,10 @@ Codex's summary is keyed by the short hash of your token's subject alone. Writes
 `imported` content tagged `source:native-memory`, `native-type:<the note's type>`, the
 batch (`import-batch:imp_<16 hex>`) and, for a project note, the repository tag, or
 `project:<folder name>` without a git remote that has a repository identity. The
-repository tag is the one the plugin's captures carry for a remote that holds no `?` or
-`#` and no `@` but the one that ends its login; for any other remote the import tags by
-[the server's reduction](../features/code-index/repositories.md#how-loom-reads-a-repository-reference).
+repository tag is the one the plugin's captures carry from the same remote, by
+[the server's reduction](../features/code-index/repositories.md#how-loom-reads-a-repository-reference);
+the plugin names no repository for a remote of more than 1,024 characters, a bound the
+import does not have.
 Secrets are redacted before anything is sent.
 
 Two kinds of note stay on your machine unless you name a flag:

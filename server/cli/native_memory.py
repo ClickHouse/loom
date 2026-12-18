@@ -87,9 +87,10 @@ def checkout_remote(project: Path, env: Mapping[str, str]) -> str:
     its index cache: `LOOM_REPO_REMOTE`, the `upstream` remote, `origin`, else the first
     remote with a URL; "" outside a repository or without a remote. It is returned
     without the user info of a URL with a scheme, as the plugins read it. The id an
-    import tags from it (`reference_tag`) is the one the plugins stamp for a remote that
-    holds no `?` or `#` and no `@` but the one that ends its login; for any other remote
-    the import tags by the server's reduction of a reference."""
+    import tags from it (`reference_tag`) is the one the plugins stamp from the same
+    remote: both reduce it by the server's rule for a reference. The plugins name no
+    repository for a remote of more than 1,024 characters, a bound an import does not
+    have."""
     if override := env.get("LOOM_REPO_REMOTE", "").strip():
         return without_user_info(override)
     for name in ("upstream", "origin", *(_git(["remote"], project) or "").split()):

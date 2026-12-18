@@ -8382,8 +8382,10 @@ in ClickHouse as before.
      repository URL in a memory's text, and the remote of a checkout that
      `loom ingest-sessions` and `loom import-native-memory` tag by, which then carries
      its `project:` tag alone. The id the two commands tag is the one the coding-agent
-     plugins stamp for a remote that holds no `?` or `#` and no `@` but the one that
-     ends its login; for any other remote they tag by this rule. N resolves such a
+     plugins stamp from the same remote of at most 1,024 characters, from the plugin
+     version that reduces a remote by this rule; a plugin before that version can stamp
+     another id, or one where the commands tag none, as for a remote that holds a `?`,
+     a `#` or an `@` other than the one that ends its login. N resolves such a
      reference as it resolves an
      `owner/name`, by the name the code registry holds for the caller: a run is stored
      under that repository's id and name, else with no repository, and
@@ -8410,9 +8412,9 @@ in ClickHouse as before.
      last two parts of the origin's reduction, and asks nothing and prints no part of
      an origin with no identity. The coding-agent plugins reduce a checkout's remote
      and their configured repository by this rule from the plugin version that
-     carries it: for a remote with no identity the checkout carries its `project:` tag
-     alone, and the plugin sends no `X-Loom-Repo`, no `repo` with `run.begin` or
-     `run.intent`, no `repo_id` or `repo_slug` and no `code.repos` candidate. A plugin
+     carries it: for a remote with no identity the checkout carries no `repo:` tag,
+     and the plugin sends no `X-Loom-Repo`, an empty `repo` with `run.begin` and none
+     with `run.intent`, no `repo_id` or `repo_slug` and no `code.repos` candidate. A plugin
      before that version reduces a remote by its own rule, and N reads the
      `host/owner/name` and the id it sends as written.
      An entry of the code registry has one id

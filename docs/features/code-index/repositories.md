@@ -799,8 +799,9 @@ for them, as that line says, and so does `--namespace` where the command takes o
 `loom ingest-sessions` and
 `loom import-native-memory` tag what they import from a checkout whose remote has no
 identity with its `project:` tag alone. The `repo:<id>` they tag is the one the
-coding-agent plugins stamp for a remote that holds no `?` or `#` and no `@` but the one
-that ends its login; for any other remote they tag by this reduction.
+coding-agent plugins stamp from the same remote, which they reduce by this rule; the
+plugins name no repository for a remote of more than 1,024 characters, a bound the two
+commands do not have.
 `loom doctor` asks `code.repos` by the last two parts of the reduction of the
 checkout's origin: its `owner/name`, or the `host/name` of an origin whose path has one
 part. For an origin with no identity, or one whose reduction is one part, it asks
