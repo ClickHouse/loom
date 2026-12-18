@@ -241,6 +241,7 @@ def test_roll_up_rows_carry_no_response_tokens(monkeypatch: pytest.MonkeyPatch) 
                 "ops": 3,
                 "errors": 0,
                 "lat_q": [1.0, 2.0, 3.0],
+                "unpriced_ops": 0,
             }
         ]
 
