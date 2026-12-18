@@ -93,6 +93,7 @@ from server.memory.store.rows import (
     row_field,
     version_over,
 )
+from server.memory.store.shared import fetch_shared
 from server.observability import degradations
 from server.observability.budget_shape import current_budget_shape, note_budget_shape
 from server.settings import settings
@@ -648,6 +649,7 @@ async def handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
             "follow": input.follow,
             "if_version": input.if_version is not None,
             "include_recall_breakdown": input.include_recall_breakdown,
+            "include_shared": input.include_shared,
         },
     )
 
@@ -860,6 +862,10 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
         **served,
     )
     apply_row_trust(out, trust, upstream_state=upstream_read.state)
+    if input.include_shared:
+        # Keyed as memory.demote keys the copy it removes: the namespace and the key.
+        copy = await fetch_shared(input.org, row.namespace, str(row.memory_key))
+        out.shared = copy is not None and copy["tombstoned_at"] is None
     return out
 
 

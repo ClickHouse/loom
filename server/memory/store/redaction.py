@@ -123,7 +123,7 @@ from server.memory.domain.redaction_lineage import (
 from server.memory.domain.search_types import SHARED_AGENT
 from server.memory.domain.set_chunk_session import set_chunk_session_id
 from server.memory.domain.vector_index import MEMORY_INDEX
-from server.memory.store import pg_memory
+from server.memory.store import pg_memory, pg_records
 from server.memory.store.rows import IdentityKey
 from server.memory.store.sql import _SEQUENTIAL
 
@@ -542,7 +542,9 @@ async def kind_records(
     its schema, the first version stamp it was written at and its fields, oldest first. A
     kind's record op links no memory, so a record with a `memory_id` is a caller's own and
     is not read. The current rows are read with the version mirror: a copy a write left
-    after a purge of the mirror is still found."""
+    after a purge of the mirror is still found. Under Postgres the writer's head of the key
+    and the rows the namespace's pending record jobs carry count too: a record whose send
+    failed is in no ClickHouse table."""
     ch = ch or _default_client()
     org, namespace, agent, user_id, session_id, memory_key = key
     writer = (
@@ -574,9 +576,40 @@ async def kind_records(
             "sid": session_id,
         },
     )
-    return [
+    stamps = [
         RecordStamp(str(r["rid"]), int(r["first_version"]), str(r["fields"]), str(r["schema"]))
         for r in rows
+    ]
+    if not pg.enabled():
+        return stamps
+    stamps += await _postgres_records(key, sorted(schemas))
+    # Each record once, at the first version any copy of it holds.
+    first: dict[str, RecordStamp] = {}
+    for stamp in stamps:
+        held = first.get(stamp.record_id)
+        if held is None or stamp.first_version < held.first_version:
+            first[stamp.record_id] = stamp
+    return sorted(first.values(), key=lambda r: (r.first_version, r.record_id))
+
+
+async def _postgres_records(key: IdentityKey, schemas: list[str]) -> list[RecordStamp]:
+    """The writer's head of the key and its rows the namespace's pending record jobs
+    carry, each of a record no caller linked to a memory."""
+    org, namespace, agent, user_id, session_id, memory_key = key
+    who = (agent, user_id, session_id)
+    heads = await pg_records.writer_heads(org, namespace, [memory_key], schemas, who)
+    rows = await pg_records.pending_records(org, namespace, [memory_key], schemas, who)
+    held = [
+        RecordStamp(h.record_id, h.version, h.record_json, h.schema_name)
+        for h in heads
+        if h.memory_id is None
+    ]
+    return held + [
+        RecordStamp(
+            str(r["record_id"]), int(r["version"]), str(r["record_json"]), str(r["schema_name"])
+        )
+        for r in rows
+        if r.get("memory_id") is None
     ]
 
 
@@ -623,7 +656,11 @@ async def purge_kind_records(
 ) -> None:
     """Delete the records `record_ids` of one key, of the kind `schemas`, from every record
     table. The counts that decide whether a statement runs read sequentially, so they see
-    a row another replica just wrote."""
+    a row another replica just wrote. Under Postgres their heads and their rows in the
+    record jobs go first, and every send of those rows that may still land is waited out,
+    so no send writes them back after the purge."""
+    if pg.enabled():
+        await pg_records.purge_records(org, namespace, memory_key, record_ids, schemas)
     with sequential_reads():
         await run_scrubs(
             kind_record_scrubs(org, namespace, memory_key, record_ids, schemas), apply=True, ch=ch

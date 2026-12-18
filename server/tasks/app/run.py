@@ -108,6 +108,11 @@ CLOSED_BY = "closed_by"
 SessionCloseReason = Literal["idle", "session_end"]
 # The `closed_by` values the server writes. Any other stored value marks a client's close.
 SERVER_CLOSES = frozenset({"idle", *(f"mcp_{r}" for r in get_args(SessionCloseReason))})
+# The metadata key that counts the client's closes of a run once there is more than one. A
+# close after the first keeps the first one's status and replaces the response (when it
+# sends one), the end time and the length (`_complete`), so the run's page says so. Only
+# the server writes it: one a client sends is dropped.
+CLOSES = "closes"
 
 # One idle-sweep pass: how many runs each of its two legs closes at most, how many at
 # once, and how long the pass starts new closes for (the worker's deadline is twice this).
@@ -148,13 +153,16 @@ def _metadata_json(meta: dict[str, Any]) -> str:
 def _kept_when_cut(meta: dict[str, Any]) -> dict[str, Any]:
     """The keys a cut metadata keeps: `implicit` and `subject`, by which a session's run
     is found and closed, `closed_by`, by which a run the server closed takes its client's
-    close, `retain` when it holds a mode, the one a close applied and a row a deferred
+    close, `closes` when it holds a count, which the run's page reads, `retain` when it
+    holds a mode, the one a close applied and a row a deferred
     extraction inserts under the run later takes, `session_run` in its session-run form,
     which ties a run to the reads of the session it was opened in, and a coding plugin's
     off-the-record mark (`off_record`, `off_record_spans`), by which run.list never folds
     the run. Every other key goes, `role` and `recalled_keys` included, which the server
     also reads from the row."""
     kept: dict[str, Any] = {k: meta[k] for k in ("implicit", "subject", CLOSED_BY) if k in meta}
+    if closes := _client_closes(meta):
+        kept[CLOSES] = closes
     # A begin stores the client's own `retain`, of any size: only a mode is kept.
     if meta.get(RETAIN) in run_retention.RETAIN_MODES:
         kept[RETAIN] = meta[RETAIN]
@@ -169,14 +177,23 @@ def _kept_when_cut(meta: dict[str, Any]) -> dict[str, Any]:
     return kept
 
 
+def _client_closes(meta: dict[str, Any]) -> int:
+    """How many times the run's client closed it, as `closes` stores it: 2 or more, else 0
+    (one close, or none, is not stored)."""
+    closes = meta.get(CLOSES)
+    return closes if type(closes) is int and closes >= 2 else 0
+
+
 def _begin_metadata(input: RunBeginInput, prior: RunLedgerRow) -> dict[str, Any]:
     """The metadata a begin stores: the client's, with its role, and the session run.
-    Only the server writes `session_run` and `closed_by`, so one the client sent is
-    dropped: `session_run` is the run of the MCP session the call came in, else the one
+    Only the server writes `session_run`, `closed_by` and `closes`, so one the client sent
+    is dropped: `session_run` is the run of the MCP session the call came in, else the one
     the run's row already names (a begin re-sent outside the session keeps it).
     Store-write counts are a close's (`run_privacy`): a begin's are dropped."""
     metadata = {
-        k: v for k, v in input.metadata.items() if k not in (SESSION_RUN, CLOSED_BY, STORE_WRITES)
+        k: v
+        for k, v in input.metadata.items()
+        if k not in (SESSION_RUN, CLOSED_BY, CLOSES, STORE_WRITES)
     }
     if input.role.strip():
         metadata["role"] = input.role.strip().lower()
@@ -1032,7 +1049,7 @@ async def _complete(
     applied = str(meta.get(RETAIN) or "") if later else ""
     retain_mode, retention = await _retain_run_rows(ch, input, now, applied=applied)
 
-    _close_metadata(meta, input, closed_by=closed_by, retain_mode=retain_mode)
+    _close_metadata(meta, input, closed_by=closed_by, retain_mode=retain_mode, later=later)
     row = RunLedgerRow(**existing)
     row.update(
         {
@@ -1087,16 +1104,28 @@ async def _complete(
 
 
 def _close_metadata(
-    meta: dict[str, Any], input: RunCompleteInput, *, closed_by: str, retain_mode: str
+    meta: dict[str, Any],
+    input: RunCompleteInput,
+    *,
+    closed_by: str,
+    retain_mode: str,
+    later: bool,
 ) -> None:
-    """Add the close's metadata to the run's stored `meta`."""
+    """Add the close's metadata to the run's stored `meta`. `later`: the client closed
+    the run before, so this close is counted in `closes`."""
     # `closed_by` names who wrote the close it sits on: a close that replaces that one
-    # carries its own or none. `session_run` is the server's, written at the begin: a close
-    # cannot set or change either.
+    # carries its own or none. `session_run` is the server's, written at the begin, and
+    # `closes` counts the client's closes: a close cannot set or change any of them.
     meta.pop(CLOSED_BY, None)
-    meta.update({k: v for k, v in input.metadata.items() if k not in (SESSION_RUN, CLOSED_BY)})
+    before = _client_closes(meta) or 1
+    meta.pop(CLOSES, None)
+    meta.update(
+        {k: v for k, v in input.metadata.items() if k not in (SESSION_RUN, CLOSED_BY, CLOSES)}
+    )
     if closed_by:
         meta[CLOSED_BY] = closed_by
+    if later:
+        meta[CLOSES] = before + 1
     stamp_store_writes(meta, input.metadata, input.org)
     # The mode this close applied, over a caller's own key: a row written under the run
     # after the close takes it (`closed_retain`).

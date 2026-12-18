@@ -10,7 +10,9 @@ parser refuses, when a row leaves out its reference, its steward, its verifier o
 runs, when a run number the server did not read is printed, when a note about a
 partial answer is lost or printed on standard output, when an upstream change is not
 printed under its upstream, and when a printed command does not send the row's link
-where the row is.
+where the row is. They fail too when the join requests that wait for the caller are not
+counted last with the command that lists them, are counted when none waits, or when a
+refusal of their read hides the worklist.
 """
 
 from __future__ import annotations
@@ -29,6 +31,11 @@ from loom import cli, cli_output, cli_proposals, cli_worklist
 from pydantic import ValidationError
 
 from server.cli.login import SDK_COMMANDS
+from server.identity.api.models_grants import (
+    GrantsPendingForMeInput,
+    GrantsPendingForMeOutput,
+    _PendingForMeEntry,
+)
 from server.identity.api.models_worklist import (
     NamespaceWorklistInput,
     NamespaceWorklistOutput,
@@ -45,6 +52,7 @@ from server.memory.api.models_upstream import (
 )
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND
 from server.memory.domain.worklist import GRADED_COVERS, KINDS, SERVED_COVERS, Kind
+from tests.unit import cli_commands
 from tests.unit.clock_fake import ManualClock
 from tests.unit.test_cli_curator import _wired
 
@@ -140,7 +148,8 @@ class _Server:
     operation's input model, and the answer is its output model's. A kind is listed only
     when the call names it. It reads the kinds it is given, then the kind of each entry
     as `KINDS` declares it. `extra` is merged into the answer and `dropped` names the
-    keys the answer and its rows omit."""
+    keys the answer and its rows omit. Its `grants.pending_for_me` answers `requests`,
+    or `requests_refusal`, and keeps its bodies in `request_calls`."""
 
     def __init__(
         self,
@@ -153,8 +162,12 @@ class _Server:
         kinds: tuple[Kind, ...] = ROW_KINDS,
         extra: dict[str, Any] | None = None,
         dropped: tuple[str, ...] = (),
+        requests: list[_PendingForMeEntry] | None = None,
+        requests_refusal: tuple[int, dict[str, Any]] | None = None,
         **answered: Any,
     ) -> None:
+        self.requests, self.requests_refusal = requests or [], requests_refusal
+        self.request_calls: list[dict[str, Any]] = []
         self.items, self.entries = items or [], entries or []
         self.not_listed = not_listed or []
         self.capped, self.served_recorded, self.refusal = capped, served_recorded, refusal
@@ -164,6 +177,8 @@ class _Server:
         self.calls: list[dict[str, Any]] = []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/grants.pending_for_me":
+            return self._requests(request)
         assert request.url.path == "/v1/namespace.worklist"
         body = json.loads(request.content)
         # The session's own identity rides every call; the rest is what the command sent.
@@ -217,6 +232,18 @@ class _Server:
             for name in self.dropped:
                 row.pop(name, None)
         return httpx.Response(200, json=served)
+
+    def _requests(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        session = {name: body.pop(name) for name in SESSION}
+        assert session == SESSION, session
+        self.request_calls.append(body)
+        if self.requests_refusal:
+            status, detail = self.requests_refusal
+            return httpx.Response(status, json={"detail": detail})
+        listed = GrantsPendingForMeInput.model_validate(body)
+        answer = GrantsPendingForMeOutput(rows=self.requests[: listed.limit])
+        return httpx.Response(200, json=answer.model_dump(mode="json"))
 
 
 @pytest.fixture(autouse=True)
@@ -523,6 +550,63 @@ def test_json_prints_the_operations_answer(
     answer = NamespaceWorklistOutput.model_validate(json.loads(out))
     assert [i.memory_key for i in answer.items] == ["deploy/window"]
     assert [k.kind for k in answer.kinds] == [k.kind for k in ROW_KINDS]
+
+
+def _request(namespace: str, subject: str) -> _PendingForMeEntry:
+    return _PendingForMeEntry(
+        namespace=namespace,
+        subject=subject,
+        current_role="viewer",
+        requested_role="writer",
+        pending_since=AT,
+    )
+
+
+def test_the_join_requests_that_wait_for_you_are_counted_last(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the requests the caller may decide are not counted on the last line with
+    the command that lists them, in this run's session, or are read for another org."""
+    requests = [_request("team", "bob@example.com"), _request("ops", "sa:coder")]
+    server = _wired(monkeypatch, tmp_path, _Server(requests=requests))
+    code, out, err = _run(capsys)
+    assert (code, err) == (0, "")
+    listing = "python -m loom namespace requests --org acme"
+    assert out.split("\n")[-2:] == [f"2 join requests wait for you: {listing}", ""]
+    listed = cli_commands.parsed(listing)
+    assert (listed.cmd, listed.action, listed.org) == ("namespace", "requests", "acme")
+    assert server.request_calls == [{"org": "acme", "namespace": "team", "limit": 500}]
+    server.requests = requests[:1]
+    _, out, _ = _run(capsys)
+    assert out.split("\n")[-2] == f"1 join request waits for you: {listing}"
+
+
+def test_no_line_counts_join_requests_when_none_waits_or_with_json(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = _wired(monkeypatch, tmp_path, _Server())
+    _, out, _ = _run(capsys)
+    assert "join request" not in out
+    server.requests = [_request("team", "bob@example.com")]
+    calls = len(server.request_calls)
+    code, out, err = _run(capsys, "--json")
+    assert (code, err) == (0, "") and "join request" not in out
+    assert len(server.request_calls) == calls
+
+
+def test_a_refused_read_of_the_join_requests_prints_the_worklist(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a refusal of the requests' read fails the command, hides the worklist or
+    is printed as no request waiting."""
+    refusal = (503, {"code": "BACKEND_UNAVAILABLE", "message": "grants could not be read"})
+    _wired(monkeypatch, tmp_path, _Server(requests_refusal=refusal))
+    code, out, err = _run(capsys)
+    assert code == 0 and out.startswith("conflict: 12 waiting") and "join request" not in out
+    assert err.splitlines()[-1] == (
+        "loom worklist: the join requests that wait for you could not be read "
+        "([BACKEND_UNAVAILABLE] grants could not be read)"
+    )
 
 
 def test_a_kind_the_server_does_not_know_exits_1(

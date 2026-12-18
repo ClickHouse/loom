@@ -334,7 +334,8 @@ def test_the_journal_files() -> None:
         "271_vector_state_class.sql",
         "272_operator_edges_author_key.sql",
         "273_legal_hold_targets.sql",
-        "274_session_erasure_receipts.sql",
+        "274_egress_gate.sql",
+        "275_session_erasure_receipts.sql",
     ]
 
 

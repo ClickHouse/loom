@@ -196,7 +196,8 @@ class CopyRuleRow(BaseModel):
 
 
 class MemoryCopyRuleRunInput(BaseModel):
-    """Preview a copy rule memory by memory, or with `dry_run: false` propose each new match."""
+    """Preview a copy rule memory by memory, or with `dry_run: false` propose each new match
+    for review."""
 
     org: str
     # The destination: the namespace that keeps the rule.

@@ -44,7 +44,7 @@ from server.auth.passwords import (
     PASSWORD_MIN_LENGTH,
     hash_password_off_loop,
 )
-from server.core import grant_cache, leases, pg, pg_mirrors, pg_registry, write_deadline
+from server.core import grant_cache, leases, mode_steps, pg, pg_grants, pg_registry, write_deadline
 from server.core.ch import get_client, sequential_reads, set_query_tag
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import GrantBusyError
@@ -119,22 +119,22 @@ async def provision_account(
 
 async def insert_owner_grant(org: str, namespace: str, subject: str, *, ch: Any = None) -> None:
     """The owner's admin self-grant a provisioned account starts with."""
+    row = {
+        "org": org,
+        "namespace": namespace,
+        "subject": subject,
+        "role": "admin",
+        "granted_at": naive_utc_now_seconds(),
+        "granted_by": subject,
+        "revoked_at": None,
+        "version": time.time_ns(),
+    }
+    if pg.enabled():
+        await pg_grants.write([row])
+        return
     ch = ch or get_client()
     await ch.insert(
-        "loom.namespace_grants",
-        [
-            {
-                "org": org,
-                "namespace": namespace,
-                "subject": subject,
-                "role": "admin",
-                "granted_at": naive_utc_now_seconds(),
-                "granted_by": subject,
-                "revoked_at": None,
-                "version": time.time_ns(),
-            }
-        ],
-        settings={"async_insert": 0, "wait_for_async_insert": 1},
+        "loom.namespace_grants", [row], settings={"async_insert": 0, "wait_for_async_insert": 1}
     )
     await grant_cache.changed(org)
 
@@ -415,9 +415,10 @@ def claimable_namespace(name: str) -> str:
     return namespace
 
 
-# The legs of the name-in-use read (`refuse_empowered`): an unrevoked grant or a namespace,
-# an unrevoked token (read in Postgres under the Postgres authority, where the tokens live),
-# and the task plane's names.
+# The legs of the name-in-use read (`refuse_empowered`): an unrevoked grant or a namespace
+# and an unrevoked token (read in Postgres under the Postgres authority, where their heads
+# live), and the task plane's names. The account and token legs end with UNION ALL, so that
+# under the Postgres authority the task legs open the read.
 _HELD_ACCOUNTS = """
         SELECT 1 AS held
         FROM loom.namespace_grants FINAL
@@ -428,14 +429,16 @@ _HELD_ACCOUNTS = """
         FROM loom.namespaces FINAL
         WHERE org = {org:String} AND lower(owner_email) = {name:String}
         LIMIT 1
+        UNION ALL
 """
-_HELD_TOKENS = """        UNION ALL
+_HELD_TOKENS = """
         SELECT 1 AS held
         FROM loom.service_accounts FINAL
         WHERE org = {org:String} AND lower(created_by) = {name:String} AND revoked_at IS NULL
         LIMIT 1
+        UNION ALL
 """
-_HELD_TASKS = """        UNION ALL
+_HELD_TASKS = """
         SELECT 1 AS held
         FROM loom.task_inboxes FINAL
         WHERE org = {org:String} AND is_deleted = 0
@@ -466,9 +469,18 @@ _CH_TASK_EVENT_POSTED = """        UNION ALL
         WHERE org = {org:String} AND lower(from_subject) = {name:String}
         LIMIT 1
         """
-# Under the Postgres authority, a task the name posted, found through tasks_poster's prefix:
-# its created event may not have reached ClickHouse yet.
-_PG_TASK_POSTED = "SELECT 1 FROM loom.tasks WHERE org = $1 AND lower(from_subject) = $2 LIMIT 1"
+# Under the Postgres authority, the legs whose rows are Postgres heads: an unrevoked grant,
+# a namespace the name owns, an unrevoked token it made, and a task it posted, found
+# through tasks_poster's prefix (its created event may not have reached ClickHouse yet).
+_HEADS_HELD = (
+    "SELECT EXISTS (SELECT 1 FROM loom.namespace_grants WHERE org = $1"
+    " AND lower(subject) = $2 AND revoked_at IS NULL)"
+    " OR EXISTS (SELECT 1 FROM loom.namespaces WHERE org = $1"
+    ' AND lower(owner_email COLLATE "C") = $2)'
+    " OR EXISTS (SELECT 1 FROM loom.service_accounts WHERE org = $1"
+    " AND lower(created_by) = $2 AND revoked_at IS NULL)"
+    " OR EXISTS (SELECT 1 FROM loom.tasks WHERE org = $1 AND lower(from_subject) = $2)"
+)
 
 _LIVE_ORG_ADMIN = """
         UNION ALL
@@ -495,22 +507,17 @@ async def refuse_empowered(ch: Any, org: str, name: str) -> None:
         raise _name_claimed(name)
     admins = _LIVE_ORG_ADMIN if org_admins.local() else ""
     if pg.enabled():
-        # The tokens and the tasks are Postgres rows; a posted task's events stay in ClickHouse.
-        if await pg_service_accounts.made_by_person(org, name) or await _pg_task_posted(org, name):
+        # The grants, namespaces, tokens and tasks are Postgres rows; a posted task's events
+        # stay in ClickHouse.
+        await mode_steps.ready(pg_service_accounts.STEP)
+        if not pg.unstorable([org, name]) and await pg.fetchval(_HEADS_HELD, org, name):
             raise _name_claimed(name)
-        sql = _HELD_ACCOUNTS + _HELD_TASKS + _CH_TASK_EVENT_POSTED
+        sql = _HELD_TASKS + _CH_TASK_EVENT_POSTED
     else:
         sql = _HELD_ACCOUNTS + _HELD_TOKENS + _HELD_TASKS + _CH_TASK_POSTED
-    with pg_mirrors.reading(pg_mirrors.orgs([org])):
-        held = await ch.query_one(sql + admins, params={"org": org, "name": name})
+    held = await ch.query_one(sql + admins, params={"org": org, "name": name})
     if held is not None:
         raise _name_claimed(name)
-
-
-async def _pg_task_posted(org: str, name: str) -> bool:
-    if pg.unstorable([org, name]):
-        return False  # no task can hold the name
-    return await pg.fetchval(_PG_TASK_POSTED, org, name) is not None
 
 
 # ============================================================
@@ -783,23 +790,25 @@ async def _provision_agent(
         description=input.purpose.strip() or AGENT_DESCRIPTION,
         tags=["agent"],
     )
-    await ch.insert(
-        "loom.namespace_grants",
-        [
-            {
-                "org": org,
-                "namespace": namespace,
-                "subject": sa_subject,
-                "role": "writer",
-                "granted_at": now,
-                "granted_by": namespace,
-                "revoked_at": None,
-                "version": time.time_ns(),
-            }
-        ],
-        settings={"async_insert": 0, "wait_for_async_insert": 1},
-    )
-    await grant_cache.changed(org, [sa_subject])
+    grant = {
+        "org": org,
+        "namespace": namespace,
+        "subject": sa_subject,
+        "role": "writer",
+        "granted_at": now,
+        "granted_by": namespace,
+        "revoked_at": None,
+        "version": time.time_ns(),
+    }
+    if pg.enabled():
+        await pg_grants.write([grant])
+    else:
+        await ch.insert(
+            "loom.namespace_grants",
+            [grant],
+            settings={"async_insert": 0, "wait_for_async_insert": 1},
+        )
+        await grant_cache.changed(org, [sa_subject])
     token_row = {
         "org": org,
         "name": f"{AGENT_NAME_PREFIX}{input.name.strip()}",

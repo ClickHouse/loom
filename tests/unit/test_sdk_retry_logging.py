@@ -237,6 +237,7 @@ async def test_a_5xx_is_retried_for_a_non_idempotent_op_only_when_it_never_ran(
     [
         "ANALYSIS_UNAVAILABLE",
         "CODED_WIDTH_MISMATCH",
+        "EGRESS_REFUSED",
         "GATEWAY_REQUIRED",
         "MODEL_CALL_UNATTRIBUTED",
         "TENANCY_REFUSED",

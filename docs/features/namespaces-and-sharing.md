@@ -229,7 +229,7 @@ document, in front of more agents:
 | ---------------------------------------- | --------------------------------------------------------------- | ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Share a memory in this namespace         | the memory drawer's **Share with every agent here**             | `memory.promote` (admin)                         | No. A copy goes into the namespace's shared layer, which every agent there can read, and never leaves the namespace.                                                                            |
 | Propose a memory to another namespace    | the memory drawer's **Propose to namespace…**                   | `memory.set` with `proposed` (writer there)      | Yes. An administrator of that namespace accepts or rejects it in the Review queue's **Proposals** ([who decides](memory/writing.md#proposals)); search and recall serve it once it is accepted. |
-| Copy a memory to another namespace       | the memory drawer's **Copy to…**                                | `memory.copy_to` (writer there)                  | No. The copy is live there at once. From a terminal: `loom memory copy <key> --namespace <source> --to <target>`.                                                                               |
+| Copy a memory to another namespace       | the memory drawer's **Copy live to namespace…**                 | `memory.copy_to` (writer there)                  | No. The copy is live there at once. From a terminal: `loom memory copy <key> --namespace <source> --to <target>`.                                                                               |
 | Keep copying the memories a rule selects | the **Copy rules** tab of the destination's Memories page       | `memory.copy_rule.*` ([copy rules](#copy-rules)) | Yes. Each copy a run writes is a proposal, decided as above.                                                                                                                                    |
 | Share documents                          | a collection's **Share** in [Documents](dashboard.md#documents) | `grants.*` on the collection                     | No. A grant lets the reader read the collection's documents: each is stored once, in its collection, and shared by reference, not copied.                                                       |
 
@@ -261,7 +261,7 @@ shared row ([share across namespaces](#share-across-namespaces) lists the ways):
 | Operation              | Role                 | Does                                                                                                                                                                                                                                                                                                                                                    |
 | ---------------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `memory.promote`       | admin                | Copy a private memory into the namespace's shared layer (`loom.shared`), readable with `memory.search(scope="shared")`. Reversible for `reversible_for_days` (default 7). Refused with 409 `CHECKS_REQUIRED` under a required regression suite, as below.                                                                                               |
-| `memory.demote`        | admin                | Tombstone the shared copy and its embedding; `was_reversible` says whether it was inside the window.                                                                                                                                                                                                                                                    |
+| `memory.demote`        | admin                | Tombstone the shared copy and its embedding; `was_reversible` says whether it was inside the window. The memory drawer's **Stop sharing** sends it, and is offered only while the namespace holds a live shared copy under the key (`memory.get`'s `shared`).                                                                                           |
 | `memory.copy_to`       | writer on the target | Self-service copy of a memory you can read into a namespace you can write, by key. Non-destructive; the copy is embedded in the call, so a search finds it at once, unless it is a `high` or `episodic` copy, which no search returns; a `profile` copy is not embedded, and the profile leg of `loom_search` finds it as it finds any profile section. |
 | `memory.cross_promote` | admin on both ends   | The operator form, addressed by memory id, with `cross_promoted_from_*` lineage on the target.                                                                                                                                                                                                                                                          |
 
@@ -312,10 +312,12 @@ halfway leaves the source intact and the target without the row. The learnings q
 
 ### Copy rules
 
-A copy rule is a namespace's saved criteria for copying memories into it from another
-namespace of the same org. It is stored in the namespace it writes into, so that
-namespace's viewers see what feeds it and its administrators can delete it. A stored rule
-copies nothing: it records a source, conditions and an owner. A preview shows what it
+A copy rule is a namespace's saved criteria for proposing memories to it from another
+namespace of the same org: each new memory a run selects becomes a proposal for review,
+never a live copy. One live copy now is `memory.copy_to` (the memory drawer's
+**Copy live to namespace…**, or `loom memory copy`). It is stored in the namespace it writes into, so
+that namespace's viewers see what feeds it and its administrators can delete it. A stored
+rule copies nothing: it records a source, conditions and an owner. A preview shows what it
 would propose, and its owner runs it to propose each new match for another administrator
 to decide.
 
@@ -465,7 +467,9 @@ $ loom copy-rule run runbooks --namespace team-support
 $ loom copy-rule run runbooks --namespace team-support --limit 20
 ```
 
-`loom copy-rule run` prints the counts, one line a memory and the rule's `revision`.
+`loom copy-rule run` prints the counts, the rule's `revision` and one line a memory: its
+key, then its status and reason in words (`runbook/old: skipped, its copy was deleted here`).
+With `--json` it prints the codes above.
 
 #### Run a rule
 
@@ -1678,7 +1682,9 @@ row names them. Under each memory a `settle:` line is its entry's `keep_call` as
 ready `loom call memory.link ... reaffirm:=true`, and under a memory whose upstream was
 retired or expired a `remove:` line is a ready `loom call memory.link ...
 tombstone:=true` that removes the link; both name the namespace and each `--org`,
-`--server` and `--profile` given.
+`--server` and `--profile` given. Without `--json`, a last line counts the join requests
+of the org that wait for you to decide them, with `loom namespace requests`, which lists
+them.
 
 The call writes nothing. A token whose read scope is narrower than the namespace is
 refused (403 `AUTH_INSUFFICIENT`): the served counts have no user or session to narrow
@@ -2263,7 +2269,13 @@ and [configuration: context](../reference/configuration.md#context).
 
 ## Limits
 
-- A namespace name is 1–128 characters; kebab-case is recommended.
+- A namespace name is 1–128 characters. A new one takes lowercase letters, digits and
+  hyphens, starting with a letter or digit (`team-alpha`): a registration, a restore into
+  a fresh target, a first write that registers the name, a grant, a copy into it and a
+  saved default answer `422 VALIDATION_FAILED` for another name with no rows or live grant
+  under it ([what a new name may claim](../architecture/security.md#what-a-new-name-may-claim)).
+  A namespace of another name that already holds rows or a grant is still read, written,
+  shared, erased and kept as a default.
 - `*` names every namespace a token reaches, never one namespace. A call that files
   something new under `*` is refused; rows already under `*` can be read, settled,
   finished, removed or moved out. An op that needs the `writer` role or above, below

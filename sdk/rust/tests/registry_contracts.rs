@@ -5770,7 +5770,7 @@ fn knowledge_source_inspect() {
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.source.inspect:created_at"
     );
-    assert_eq!(encoded["sync"], serde_json::from_str::<serde_json::Value>("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").unwrap(), "knowledge.source.inspect:sync");
+    assert_eq!(encoded["sync"], serde_json::from_str::<serde_json::Value>("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").unwrap(), "knowledge.source.inspect:sync");
     assert_eq!(
         encoded["documents"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
@@ -8937,6 +8937,11 @@ fn cost_summary() {
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
+        encoded["total_unpriced_ops"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "cost.summary:total_unpriced_ops"
+    );
+    assert_eq!(
         encoded["cache_hits"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "cost.summary:cache_hits"
@@ -8975,6 +8980,16 @@ fn cost_budget_status() {
         encoded["namespaces_with_spend"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "cost.budget_status:namespaces_with_spend"
+    );
+    assert_eq!(
+        encoded["partial"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "cost.budget_status:partial"
+    );
+    assert_eq!(
+        encoded["unpriced_ops"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "cost.budget_status:unpriced_ops"
     );
 }
 #[test]
@@ -10830,6 +10845,11 @@ fn ops_capabilities() {
         encoded["hidden_text_unchecked"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "ops.capabilities:hidden_text_unchecked"
+    );
+    assert_eq!(
+        encoded["egress"],
+        serde_json::from_str::<serde_json::Value>("\"off\"").unwrap(),
+        "ops.capabilities:egress"
     );
 }
 #[test]

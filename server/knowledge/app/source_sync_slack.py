@@ -86,7 +86,6 @@ from server.settings import settings
 log = logging.getLogger("loom.knowledge.source_sync")
 
 APP_CHANNEL_PAGES = 5  # not a setting: users.conversations pages a channel check reads
-MAX_WAIT_S = 3600  # not a setting: the longest Retry-After honoured
 HISTORY_PAGES_PER_CHANNEL = 20  # not a setting: one listing of one channel (≈ 20,000 messages)
 SLACK_TURN_SHARE = 0.25  # not a setting: share of the pass's start window a turn's calls use
 RECENT_SHARE_LEFT = 0.5  # not a setting: channel check and leg 1 stop with half the share left
@@ -286,11 +285,8 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     config = slack_sources.config_of(src, detail)
     result.kind_state["slack_config"] = _config_copy(config)
     now = utc_now()
-    due = slack_domain.aware(detail.get("next_due_at"))
-    if due is not None and due > now:
-        # Slack asked this token to wait: nothing is sent before then.
-        result.fail("rate_limited", "rate_limited")
-        return result
+    # The upstream budget holds a paused token back; a pause an earlier build recorded
+    # here stops showing.
     result.kind_state["next_due_at"] = ""
     gate = source_gate.current()
     if gate is None:
@@ -306,8 +302,8 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
         token = slack.parse_credential(credential)
         auth = await slack.auth_test(token)
         team = str(config.get("team_id") or "") or await _team_of_documents(src)
-    except slack.Throttled as e:
-        _limited(result, e, now)
+    except slack.Throttled:
+        _limited(result)
         return result
     except slack.CredentialRefused as e:
         result.fail("credential_invalid", sync.client_error(e))
@@ -409,8 +405,8 @@ async def _legs(t: _Turn) -> None:
     except ExclusionsUnreadable:
         t.result.fail("failed", EXCLUSIONS_UNREADABLE)
         t.stopped = True
-    except slack.Throttled as e:
-        _limited(t.result, e, t.now)
+    except slack.Throttled:
+        _limited(t.result)
         t.stopped = True
     except slack.CredentialRefused as e:
         t.result.fail("credential_invalid", sync.client_error(e))
@@ -462,12 +458,10 @@ def _config_copy(config: dict[str, Any]) -> dict[str, Any]:
     return {"team_id": str(config.get("team_id") or ""), "backfill_days": config["backfill_days"]}
 
 
-def _limited(result: sync.TurnResult, e: slack.Throttled, now: datetime) -> None:
-    """End the turn rate-limited, recording when Slack lets the token ask again."""
+def _limited(result: sync.TurnResult) -> None:
+    """End the turn rate-limited; the turn records when the upstream budget lets the
+    token ask again (`paused_until`)."""
     result.fail("rate_limited", "rate_limited")
-    wait_s = min(max(e.retry_after_s, 1), MAX_WAIT_S)
-    due = (now + timedelta(seconds=wait_s)).replace(microsecond=0)
-    result.kind_state["next_due_at"] = due.isoformat()
 
 
 def _entries(detail: dict[str, Any], src: KnowledgeSource) -> dict[str, dict[str, Any]]:
@@ -2485,7 +2479,6 @@ __all__ = [
     "APP_CHANNEL_PAGES",
     "CHECKED_KEY",
     "HISTORY_PAGES_PER_CHANNEL",
-    "MAX_WAIT_S",
     "OLDER",
     "REACTIONS_LOST",
     "RECENT",

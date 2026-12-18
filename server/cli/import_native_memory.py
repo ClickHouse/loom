@@ -38,7 +38,7 @@ from server.cli._client import (
     server_shown,
 )
 from server.cli._ingest_http import ledger_reader
-from server.cli._ingest_off_record import LedgerMark, OffView, ledger_scope, off_view
+from server.cli._ingest_off_record import LedgerRead, OffView, ledger_scope, off_view
 from server.cli._ingest_sessions import BATCH_RE, StatusLine, new_batch_id, no_token
 from server.cli._proposed import stored_as_proposal
 from server.cli._transcript_exports import redact_secrets
@@ -355,7 +355,7 @@ def off_checker(
     project_folder: str,
     home: Path,
     tmp: Path,
-    ledger: Callable[[str], LedgerMark | None],
+    ledger: LedgerRead,
     status: StatusLine | None = None,
     sessions: int = 0,
 ) -> Callable[[NativeEntry], str]:
@@ -1143,7 +1143,8 @@ def _add_native_import_parser(sub: Any) -> None:
         "--namespace",
         default="",
         help="default: where the plugin hooks write: under LOOM_PROJECT_SCOPE=namespace the "
-        "project's own (LOOM_PROJECT_NAME, else the checkout's name), else LOOM_NAMESPACE, "
+        "project's own (LOOM_PROJECT_NAME as given, else the checkout's name lowercased with "
+        "each run of other characters one hyphen), else LOOM_NAMESPACE, "
         "~/.loom/config.json, the token's saves_to, its first namespace, coding",
     )
     p.add_argument(

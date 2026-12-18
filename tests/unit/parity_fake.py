@@ -5,6 +5,10 @@ The answers file holds `whoami` by bearer token; `get` by token and namespace, a
 addresses found and those missing; `search` by token, namespace and query, each a search
 answer without its coverage block, which the server adds. Any other request answers 500, so
 a test that sends one fails loudly.
+
+The SDK wheel smoke (`scripts/gates/sdk_wheel_smoke.py`) serves the replay from this file in
+a virtualenv holding only the wheel and its dependencies, so it imports nothing else when it
+runs.
 """
 
 from __future__ import annotations
@@ -13,10 +17,12 @@ import asyncio
 import json
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
-import pytest
+
+if TYPE_CHECKING:
+    import pytest
 
 FIXTURES = Path(__file__).parent / "fixtures" / "parity"
 # The variables a test sets and the tokens they hold, as the answers file names them.

@@ -567,3 +567,126 @@ async def test_prompt_holds_only_rows_every_reader_of_the_new_rows_can_read(
     (prompt,) = model.prompts
     assert own in prompt and RUN_TEXT in prompt
     assert team not in prompt and theirs not in prompt
+
+
+OLD_EXPORT = {
+    "agent": AGENT,
+    "category": "export",
+    "scenario": "where the nightly export reads its rows from",
+    "reasoning": "A dump of the ledger is consistent at one instant.",
+    "outcome": "Export from a nightly dump of the ledger.",
+}
+NEW_EXPORT = {
+    "agent": AGENT,
+    "category": "export",
+    "scenario": "where the export reads its rows from now",
+    "reasoning": "The event stream replaces the nightly ledger dump, which no longer runs.",
+    "outcome": "Export from the event stream.",
+}
+
+
+async def _accept_replaces(ns: _Ns, model: _Model, new: str, old: str) -> MemoryRow:
+    """The model says the decision at `new` replaces the one at `old`, and the person
+    accepts it: the older decision leaves `superseded` behind the new one, then the
+    `supersedes` edge is written with the acceptor as its author. The older row as it
+    reads after."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store.reads import get_by_id
+
+    rows = await ns.rows(old, new)
+    model.answer = lambda p: {
+        "links": [
+            _link(
+                p,
+                "Export from the event stream",
+                "Export from a nightly dump",
+                "supersedes",
+                "replaces the nightly ledger dump",
+            )
+        ]
+    }
+    out = await ns.capture(rows[new])
+    assert out["suggested"] == 1, out
+    (s,) = (await ns.listed()).values()
+    assert s["id"] == ns.link_id(new, "supersedes", old)
+    (result,) = await ns.decide("accept", s)
+    assert result["decided"], result
+    assert result["edge"] == {"from_key": new, "to_key": old, "relation": "supersedes"}
+    async with _in_process.stores():
+        retired = await get_by_id(
+            rows[old].memory_id,
+            org=ns.org,
+            namespace=ns.namespace,
+            scope=WHOLE_NAMESPACE,
+            strong=True,
+        )
+    assert retired is not None
+    assert (retired.status, retired.superseded_by) == ("superseded", rows[new].memory_id)
+    (edge,) = await ns.edges(new, "supersedes")
+    assert edge["to_key"] == old and ACCEPTOR in edge["author"]
+    return retired
+
+
+async def test_accept_supersedes_retires_the_older_decision(ns: _Ns, model: _Model) -> None:
+    """A capture of a decision that says it replaces an older one: accepting the suggestion
+    retires the older decision before the edge is written, and the older key names its
+    successor. Fails when the edge is written and the older decision is still served as
+    current."""
+    from server.memory.app.decision_targets import key_states
+
+    old = str((await ns.call("decision.record", **OLD_EXPORT))["memory_key"])
+    new = str((await ns.call("decision.record", **NEW_EXPORT))["memory_key"])
+    await _accept_replaces(ns, model, new, old)
+    async with _in_process.stores():
+        state = (await key_states(ns.org, ns.namespace, [old]))[old]
+    assert not state.live
+    assert (state.departure, state.successor_key) == ("superseded", new)
+
+
+async def test_accept_supersedes_retires_a_recorded_decision_behind_an_extracted_one(
+    ns: _Ns, model: _Model
+) -> None:
+    """The new decision is the capture's own extracted row, which stands below the
+    decision `decision.record` asserted: the person read both and chose, so the accept
+    retires the older one and flags neither for review. Fails when the older decision's
+    standing refuses the accept (`not_permitted`) and leaves both rows `conflicted`."""
+    old = str((await ns.call("decision.record", **OLD_EXPORT))["memory_key"])
+    new = "export/source"
+    await ns.set(
+        new,
+        "Export from the event stream: it replaces the nightly ledger dump, which no longer runs.",
+        memory_type="decision",
+        tags=list(CAPTURE_TAGS),
+        source_trace="pipeline:set_from_messages",
+    )
+    rows = await ns.rows(old, new)
+    assert (rows[new].source_class, rows[old].source_class) == ("extracted", "asserted")
+    await _accept_replaces(ns, model, new, old)
+    assert (await ns.rows(new))[new].status == "active"
+
+
+async def test_no_decision_is_suggested_replaced_while_its_key_holds_another(
+    ns: _Ns, model: _Model
+) -> None:
+    """The older key holds one person's decision and the team's: an accept retires only
+    the decision its card shows and nothing at such a key, so the pass suggests neither.
+    Fails when the team's decision is suggested replaced, a suggestion no accept takes."""
+    theirs = {**OLD_EXPORT, "user_id": "user-b", "reasoning": "Bo's own job reads the dump."}
+    old = str((await ns.call("decision.record", **theirs))["memory_key"])
+    assert (await ns.call("decision.record", **OLD_EXPORT))["memory_key"] == old
+    new = str((await ns.call("decision.record", **NEW_EXPORT))["memory_key"])
+    rows = await ns.rows(old, new)
+    model.answer = lambda p: {
+        "links": [
+            _link(
+                p,
+                "Export from the event stream",
+                "Export from a nightly dump",
+                "supersedes",
+                "replaces the nightly ledger dump",
+            )
+        ]
+    }
+    out = await ns.capture(rows[new])
+    assert (out["done"], out["suggested"]) == (1, 0), out
+    assert await ns.listed() == {}

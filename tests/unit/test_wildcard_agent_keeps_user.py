@@ -207,7 +207,7 @@ def source_read(monkeypatch: pytest.MonkeyPatch, table: MemoryStore) -> Any:
         AuthInfo(
             subject="alice",
             org="o",
-            namespaces=("A", "B"),
+            namespaces=("A", "b"),
             roles=(Role.ADMIN,),
             is_service_account=False,
         )
@@ -229,7 +229,7 @@ def source_read(monkeypatch: pytest.MonkeyPatch, table: MemoryStore) -> Any:
                 from_org="o",
                 from_namespace="A",
                 memory_key="k",
-                to_namespace="B",
+                to_namespace="b",
                 from_user_id="alice",
             )
         ),

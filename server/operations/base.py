@@ -99,6 +99,7 @@ class Operation:
             Declared per op; the reach census (scripts/codegen/op_reach_census.py,
             tests/unit/test_op_reach_census.py) fails an op that has no
             reach path and is not experimental.
+        contract: the op's contract number, 0 until its schema is pinned.
     """
 
     name: str
@@ -148,6 +149,8 @@ class Operation:
     destructive: bool = False
     session_content: bool = False
     maturity: Maturity = "stable"
+    # The op reference and `loom call <op> --help` print it beside the maturity.
+    contract: int = 0
     # The MCP tool name when it is not derived from `name`: a name clients already
     # hold (`search.query` is the `loom_search` tool), or a rename, whose former name
     # `RENAMED_TOOLS` in `server/transport/mcp_op.py` still answers.

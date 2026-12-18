@@ -590,9 +590,10 @@ that fails fails the insert: a row stamped 0 would follow the table default. A b
 that holds a pooled Postgres connection through a stamped insert (a memory send's
 refusal-lock transaction, `refusals.publication`) reads its stamps before it takes the
 connection (`retention_stamps.read_ahead`): the stamper reads Postgres, and a read inside
-the block waits for a second connection. An insert outside `ch.insert` sets the stamps of its target or copies within one
-`(org, namespace)`, and `tests/unit/test_retention_stamp_census.py` lists each one;
-`memory_versions_mv` copies them from `memory`.
+the block waits for a second connection. An insert outside `ch.insert` sets the stamps
+of its target or copies within one `(org, namespace)`, and
+`tests/unit/test_retention_stamp_census.py` lists each one; `memory_versions_mv` copies
+them from `memory`.
 
 A ClickHouse-only deployment keeps the clauses that dispatch on `(org, namespace)`, so a
 change reaches existing rows at the next pass. Under the Postgres memory authority

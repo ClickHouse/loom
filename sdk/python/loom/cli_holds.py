@@ -4,7 +4,7 @@
   loom holds update H-7 --namespace eng [--add-source N]... [--remove-source N]... [--add-repository REPO]... [--remove-repository REPO]... [--add-document ADDRESS_OR_LINK]... [--remove-document ADDRESS_OR_LINK]... [--reason "..."] [--dry-run] [--confirm H-7 --preview-sha256 H]
   loom holds release H-7 --namespace eng [--dry-run] [--confirm H-7 --preview-sha256 H]
   loom holds show H-7 --namespace eng [--documents] [--waiting] [--if-removed-source N]... [--if-removed-repository REPO]... [--if-removed-document ADDRESS_OR_LINK]... [--limit N] [--cursor C]
-  loom holds list --namespace eng [--all-namespaces] [--include-released] [--limit N] [--cursor C]
+  loom holds list (--namespace eng | --all-namespaces) [--include-released] [--limit N] [--cursor C]
 
 A legal hold keeps a source's documents, a repository's document set, or named documents,
 from being deleted or moved until a namespace admin releases it. A hold on a source synced
@@ -17,6 +17,8 @@ apply at once. show --waiting lists the documents whose deletion or erasure wait
 hold, and with --if-removed-source, --if-removed-repository or --if-removed-document,
 those that removing these targets lets go. A repository is named by its repo:<id> tag,
 its id or its git remote.
+list --all-namespaces lists the holds of every namespace of the org, for an org admin, and
+takes no --namespace.
 The sources a hold can name, and adding one, are the server CLI's `loom knowledge source`
 (`loom knowledge source list --namespace eng`).
 --json prints the operation's answer on stdout and every other line (a preview, the
@@ -103,6 +105,12 @@ _STALE = (
     "Preview again with --dry-run."
 )
 _PARTIAL = "Restricted namespaces and collections you aren't a member of are not listed."
+_NAMESPACE_OR_ALL = "list takes --namespace, or --all-namespaces"
+# The server checks an org-wide listing's admin role on a namespace: the token's default.
+_NO_DEFAULT = (
+    "list --all-namespaces is checked against your admin role on a namespace, and this "
+    "token names no default namespace: pass --namespace"
+)
 
 
 def cause_words(cause: str, kind: str = "") -> str:
@@ -146,8 +154,9 @@ def _flag(p: argparse.ArgumentParser, *names: str, **kwargs: Any) -> None:
     p.add_argument(*names, action=_Given, **kwargs)
 
 
-def _common(p: argparse.ArgumentParser) -> None:
-    _flag(p, "--namespace", required=True, help="the namespace of the holds")
+def _common(p: argparse.ArgumentParser, *, required: bool = True) -> None:
+    said = "the namespace of the holds" + ("" if required else " (--all-namespaces needs none)")
+    _flag(p, "--namespace", required=required, help=said)
     p.add_argument("--json", action="store_true", help="print the operation's answer")
     _session_options(p)
 
@@ -262,7 +271,7 @@ def add_parser(sub: Any) -> None:
     _flag(show, "--cursor", metavar="C", help="the next page, as the last one printed it")
 
     listing = cmds.add_parser("list", help="the namespace's legal holds")
-    _common(listing)
+    _common(listing, required=False)
     _flag(
         listing,
         "--all-namespaces",
@@ -769,8 +778,17 @@ def _render(args: argparse.Namespace, answer: Mapping[str, Any]) -> list[str]:
     return applied_lines(args, hold, would_run)
 
 
+class _NoNamespace(Exception):
+    """`list --all-namespaces` with no --namespace, for a token with no default one."""
+
+
 async def _call(args: argparse.Namespace, base_url: str | None, body: dict[str, Any]) -> Any:
-    async with _session(args, base_url) as agent:
+    # An org-wide listing names no namespace of its own: the server checks the caller's
+    # admin role on the token's default one, which is not said, since it lists no less.
+    every = args.holds_cmd == "list" and not args.namespace
+    async with _session(args, base_url, defaults_namespace=every, quiet=every) as agent:
+        if not agent.namespace:
+            raise _NoNamespace
         return await agent.call(OPS[args.holds_cmd], body)
 
 
@@ -811,8 +829,14 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
     if args.holds_cmd in ("update", "release") and bool(args.confirm) != bool(args.preview_sha256):
         print(f"loom holds: {_PAIRED}", file=sys.stderr)
         return 2
+    if args.holds_cmd == "list" and not (args.namespace or args.all_namespaces):
+        print(f"loom holds: {_NAMESPACE_OR_ALL}", file=sys.stderr)
+        return 2
     try:
         answer = asyncio.run(_call(args, base_url, _body(args)))
+    except _NoNamespace:
+        print(f"loom holds: {_NO_DEFAULT}", file=sys.stderr)
+        return 2
     except LoomError as e:
         if e.code == "CONFIRM_REQUIRED" and args.holds_cmd in ("update", "release"):
             try:

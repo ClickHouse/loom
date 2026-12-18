@@ -196,6 +196,10 @@ class OpsCapabilitiesOutput(BaseModel):
     # Additive: the checked formats whose extractor does not detect hidden text: their
     # documents are not checked, and text hidden in them reaches agents.
     hidden_text_unchecked: list[str] = Field(default_factory=list)
+    # Additive: whether outbound hosts are checked: `off`, `report` (a call to an unlisted
+    # host is logged and sent), `pending` (enforce is set but a live process runs a release
+    # without the check) or `enforced` (such a call is refused, EGRESS_REFUSED).
+    egress: Literal["off", "report", "pending", "enforced"] = "off"
 
 
 # ============================================================

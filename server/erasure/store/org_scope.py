@@ -187,6 +187,7 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     # quiet time by its lease left, so the ClickHouse delete comes after it can land.
     Batch("loom.mirror_deliveries", (("seq", "bigint"),), leased=True),
     Batch("loom.namespaces", (("namespace", "text"),)),
+    Batch("loom.namespace_grants", (("namespace", "text"), ("subject", "text"))),
     Batch("loom.mcp_worker_enrollment_challenges", (("nonce", "uuid"),)),
     # Only the accounts no worker can be asked about are left: the job deleted each other
     # one once its worker confirmed the token gone (`org_delete._revoked`).
@@ -353,6 +354,15 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     Batch("loom.context_offloads", (("namespace", "text"), ("blob_key", "text"))),
     # The record schemas, with no ClickHouse mirror.
     Batch("loom.record_schemas", (("namespace", "text"), ("name", "text"))),
+    # The record heads; a head's field rows go with it (ON DELETE CASCADE).
+    Batch(
+        "loom.records",
+        tuple((c, "text") for c in ("namespace", "schema_name", "memory_key")),
+    ),
+    Batch(
+        "loom.record_fields",
+        (("namespace", "text"), ("record_id", "uuid"), ("field_name", "text")),
+    ),
 )
 
 # The org-keyed Postgres tables whose rows stay, and why.

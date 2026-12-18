@@ -85,8 +85,9 @@ MOVED: dict[str, dict[str, str]] = {
         "server/observability/problems.py:_keyring_read_fix": "ch_only",
     },
     "service_accounts": {
-        # The name-in-use read's token leg (`_HELD_TOKENS`).
-        "server/auth/self_signup.py:<module>": "pg:server.auth.pg_service_accounts.made_by_person",
+        # The name-in-use read's token leg (`_HELD_TOKENS`), and its leg of `_HEADS_HELD`,
+        # which refuse_empowered sends under Postgres.
+        "server/auth/self_signup.py:<module>": "pg:server.auth.self_signup.refuse_empowered",
         "server/auth/self_signup.py:_provision_agent": "pg:server.auth.pg_service_accounts.upsert",
         # The lineage hand-down's ClickHouse reads (`_BELOW`).
         "server/auth/service_accounts.py:<module>": "pg:server.auth.pg_service_accounts.made_below",
@@ -205,7 +206,8 @@ MOVED: dict[str, dict[str, str]] = {
         "server/erasure/store/org_scope.py:<module>": "classification",
     },
     "revoked_tokens": {
-        "server/auth/revocation.py:_read_snapshot": "pg:server.auth.pg_revocation.snapshot",
+        # Under Postgres `refresh` reads by delta instead (`_refresh_postgres`).
+        "server/auth/revocation.py:_read_snapshot": "ch_only",
         "server/auth/revocation.py:revoked_outright": (
             "pg:server.auth.pg_revocation.revoked_outright"
         ),
@@ -249,7 +251,8 @@ MOVED: dict[str, dict[str, str]] = {
             "pg:server.auth.pg_oauth_store.owe_revocation"
         ),
         "server/auth/oauth_store.py:_copy_page": "copy",
-        "server/auth/revocation.py:_read_snapshot": "pg:server.auth.pg_revocation.snapshot",
+        # Under Postgres `refresh` reads by delta instead (`_refresh_postgres`).
+        "server/auth/revocation.py:_read_snapshot": "ch_only",
         "server/auth/revocation.py:revoked_outright": (
             "pg:server.auth.pg_revocation.revoked_outright"
         ),

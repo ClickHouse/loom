@@ -145,6 +145,10 @@ CACHE_NAMES = frozenset(
         "code.unsandboxed_logged",
         "code.why_horizon",
         "code.workspace",
+        "egress.allowlist",
+        "egress.fleet",
+        "egress.recent",
+        "egress.refusals",
         "embedding.vectors",
         "identity.autoregistered",
         "identity.history_rules",
@@ -231,6 +235,7 @@ CACHE_NAMES = frozenset(
         "transport.mcp_instructed",
         "transport.mcp_runs",
         "transport.mcp_startup_recalls",
+        "upstream.reported_limits",
     }
 )
 # The caches whose `maxsize` is a callable reading a setting of their own, so a

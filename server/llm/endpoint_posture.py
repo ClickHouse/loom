@@ -2,7 +2,7 @@
 
 A plain-HTTP endpoint lets anyone on the path read what is sent, and a keyless one
 answers whoever reaches it. A call for a restricted scope goes to such an endpoint only
-when its host is loopback (`server.auth.public_url.is_loopback_host`, never resolved) or
+when its host is loopback (`server.core.hosts.is_loopback_host`, never resolved) or
 `model_endpoint_insecure_allowed` lists it with a reason; otherwise the model client
 refuses it before a byte leaves (`check_request`, run by
 `server.clients._http._on_request` on every request and every redirect hop). A sender off
@@ -39,10 +39,10 @@ from typing import Literal
 
 import httpx
 
-from server.auth.public_url import is_loopback_host
 from server.clients._http import KEY_HEADERS
 from server.core import naming
 from server.core.errors import ModelEndpointInsecure
+from server.core.hosts import is_loopback_host
 from server.core.ttl_cache import TtlCache
 from server.llm import customer
 from server.llm.identity import NAMES_NONE

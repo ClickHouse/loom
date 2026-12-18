@@ -323,6 +323,13 @@ async def _gate_view(auth: Any, org: str, home: str) -> tuple[Admits, list[str]]
     return _among(candidates, gate.admits), candidates
 
 
+async def reaches(auth: Any, org: str, namespace: str) -> bool:
+    """Whether `auth` may read `namespace` in `org` by its claims and grants, the reach a
+    saved default is read with (`_gate_view`: no platform reach)."""
+    gate, _ = await _gate_view(auth, org, home_subject(auth) or "you")
+    return await gate(namespace, Role.VIEWER)
+
+
 def _among(candidates: list[str], admits: Admits) -> Admits:
     """`admits` for a delegated token, whose reach ends at `candidates`: a namespace
     outside them is refused unasked, and one inside is asked when a step of the pick

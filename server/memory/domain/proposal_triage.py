@@ -30,7 +30,10 @@ NOT_REJECTED = "not_rejected"
 
 REASONS: dict[str, str] = {
     NOT_FOUND: "no memory holds this key",
-    HASH_REQUIRED: "send the content hash of the text you read for this key",
+    HASH_REQUIRED: (
+        "send this key's content_sha256 in approved_sha256, as memory.get_by_id or "
+        "memory.proposals served it for the text you read"
+    ),
     CHANGED: "the text changed since it was read; read it again",
     AMBIGUOUS: "several pending proposals of this key match",
     NOT_INDEPENDENT: (

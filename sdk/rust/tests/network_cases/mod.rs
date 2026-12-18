@@ -136,6 +136,7 @@ async fn refusal_codes_configuration_and_status_selection_stop_retries() {
         (503, json!({"code":"ANALYSIS_UNAVAILABLE"})),
         (503, json!({"code":"ASSISTANT_UNAVAILABLE"})),
         (503, json!({"code":"CODED_WIDTH_MISMATCH"})),
+        (503, json!({"code":"EGRESS_REFUSED"})),
         (503, json!({"code":"GATEWAY_REQUIRED"})),
         (503, json!({"code":"MODEL_CALL_UNATTRIBUTED"})),
         (503, json!({"code":"MODEL_ENDPOINT_INSECURE"})),

@@ -48,9 +48,11 @@ def native(monkeypatch, request):
     auth = principal("viewer", org="org", namespaces=("allowed",), service_account=False)
     kind = getattr(request, "param", "gdrive")
     source = SimpleNamespace(
+        org="org",
         namespace="allowed",
         name="personal",
         source_id="original-source",
+        connection_id="original-connection",
         active=True,
         credential_mode="connected",
         owner_subject="canonical@example.test",

@@ -281,7 +281,7 @@ agent on MCP cannot set a reaction: MCP refuses `optout_reaction` with `OP_NOT_O
 | `CREDENTIAL_REFUSED`, `reason` `not_a_bot_token` | The credential is not an `xoxb-` token.                                                                                                                     |
 | `CREDENTIAL_REFUSED`, `reason` `other_workspace` | The token belongs to another workspace than the source's.                                                                                                   |
 | `SOURCE_UNREACHABLE`, `detail.channels`          | Each channel that cannot be read: `not_in_channel` (invite `@<detail.bot_name>`), `channel_private`, `channel_external`, `channel_not_found` or `archived`. |
-| `SOURCE_UNREACHABLE`, `reason` `rate_limited`    | Slack limited the requests: retry after `detail.retry_after_s`.                                                                                             |
+| `SOURCE_UNREACHABLE`, `reason` `rate_limited`    | Slack limited the requests, or the source's upstream budget refused one for longer than the check waits: retry after `detail.retry_after_s`.                |
 | 503 `OVERLOADED`                                 | Not every Loom process runs the build that knows Slack sources yet.                                                                                         |
 
 ## Sync
@@ -309,8 +309,12 @@ source's `sync` block, each '' until it is first known:
 | `slack_reply_edits_reflected_at`     | reply edits in threads with a message in the last 7 days                 |
 | `slack_old_reply_edits_reflected_at` | reply edits in older threads                                             |
 
-When Slack asks Loom to wait, the turn ends `rate_limited`, the source shows the time
-its next request goes out, and the next turn sends nothing before then.
+When Slack asks Loom to wait, or the source's
+[upstream budget](../architecture/upstream-budgets.md) refuses a request for longer than
+the turn may wait, the turn ends `rate_limited` and the source's `sync.paused_until` shows
+when that method's next request goes out. The pause holds back only that method: until
+then a turn still sends the other methods' requests, and ends `rate_limited` again at the
+paused method's first, which it does not send.
 
 ## When a channel changes
 
