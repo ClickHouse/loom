@@ -10088,15 +10088,15 @@ in ClickHouse as before.
      step after its deletes and the external backends, and before it records its held
      documents and counts, at every run of the erasure, whatever its checkpoint names. A
      replay after a ClickHouse restore (`loom reconcile`) runs it too, and rewrites only
-     a name set before the erasure completed. A build without the step ignores its name
-     in `steps_completed`. An erasure such a build began and N resumes runs the step:
-     where that build's `documents.tombstone` rewrote the names, the step reads them once
-     and finds none. An erasure N began and such a build resumes is completed by that
-     build's own steps. A build whose `documents.tombstone` rewrites the names skips that
-     step where N checkpointed it, counts the versions that name the user in its census,
-     spends that attempt, and rewrites them in the next attempt, which the count reopens,
-     or at a resume once the attempts ran out. A build with no rewrite of these names
-     completes the erasure without one, and
+     a name set up to the second the erasure completed in. A build without the step
+     ignores its name in `steps_completed`. An erasure such a build began and N resumes
+     runs the step: where that build's `documents.tombstone` rewrote the names, the step
+     reads them once and finds none. An erasure N began and such a build resumes is
+     completed by that build's own steps. A build whose `documents.tombstone` rewrites
+     the names skips that step where N checkpointed it, counts the versions that name
+     the user in its census, spends that attempt, and rewrites them in the next attempt,
+     which the count reopens, or at a resume once the attempts ran out. A build with no
+     rewrite of these names completes the erasure without one, and
      `loom erasure-re-verify --completed-since <start of the roll> --resume`, run once
      every server runs N, rewrites them. A rollback needs no step: the step's name stays
      in the stored rows of the erasures that ran it, and a build without the step keeps

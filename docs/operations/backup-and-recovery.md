@@ -633,27 +633,27 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   build ran is not recorded, and runs again), which run again would delete what the user
   wrote after them. A replay after a ClickHouse restore runs a user erasure's rewrite of
   the user's name on other writers' documents (`document_people.scrub`) whatever that
-  checkpoint lists, and rewrites only a name set before the erasure completed, in
-  Postgres's heads and owed rows and on ClickHouse's versions: a name set since is a
-  write the erasure did not cover. Its restored ledger row reads completed once every
-  step ran; until
-  then, after a ClickHouse restore, it reads `failed` with "replay after a restore
-  pending", a row neither the recovery worker nor `loom erasure-re-verify --resume`
-  runs. One whose restored row read completed before the point, or that an earlier run
-  completed, is not run again. Its replay answers' step drops the org's whole replay
-  cache in both stores, as any erasure does. An erasure with no terminal state is left
-  to the recovery worker, its checkpoint written again with the steps the restore undid
-  reopened; after a ClickHouse restore, one whose restored row shows it completed or
-  abandoned has its Postgres ledger row marked so instead. The resumed saga runs as any
-  does, its census included, which counts what the user wrote in its scope since; so
-  does one that completed after the point while its Postgres ledger row missed the
-  completion, an edge the recovery pass closes at its first pass ten minutes after the
-  request, or after the completion if that is later. An abandoned one is never run
-  (`loom erasure-re-verify` owns it). A session erasure runs again after a ClickHouse
-  restore, which holds the session's turns, and after a Postgres restore runs its
-  extraction jobs step and its thread and message head steps (`pg_cell_jobs.delete`,
-  `pg_threads.delete`, `pg_conversation_states.delete`) alone; `loom erasure-re-verify`
-  counts a failed one by its session, and `--resume` runs it again;
+  checkpoint lists, and rewrites only a name set up to the second the erasure completed
+  in, in Postgres's heads and owed rows and on ClickHouse's versions: a name set after
+  that second is a write the erasure did not cover. Its restored ledger row reads
+  completed once every step ran; until then, after a ClickHouse restore, it reads
+  `failed` with "replay after a restore pending", a row neither the recovery worker nor
+  `loom erasure-re-verify --resume` runs. One whose restored row read completed before
+  the point, or that an earlier run completed, is not run again. Its replay answers'
+  step drops the org's whole replay cache in both stores, as any erasure does. An
+  erasure with no terminal state is left to the recovery worker, its checkpoint written
+  again with the steps the restore undid reopened; after a ClickHouse restore, one
+  whose restored row shows it completed or abandoned has its Postgres ledger row marked
+  so instead. The resumed saga runs as any does, its census included, which counts what
+  the user wrote in its scope since; so does one that completed after the point while
+  its Postgres ledger row missed the completion, an edge the recovery pass closes at
+  its first pass ten minutes after the request, or after the completion if that is
+  later. An abandoned one is never run (`loom erasure-re-verify` owns it). A session
+  erasure runs again after a ClickHouse restore, which holds the session's turns, and
+  after a Postgres restore runs its extraction jobs step and its thread and message
+  head steps (`pg_cell_jobs.delete`, `pg_threads.delete`,
+  `pg_conversation_states.delete`) alone; `loom erasure-re-verify` counts a failed one
+  by its session, and `--resume` runs it again;
 - after a ClickHouse restore: first holds, as deliveries that are not yet due, every
   knowledge head committed after the point (less a writer's lease and an insert's bound, the
   margin a write drawn before the point may still commit after it) and every knowledge head

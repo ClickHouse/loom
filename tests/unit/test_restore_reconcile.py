@@ -1998,11 +1998,12 @@ def test_a_clickhouse_replay_runs_the_name_rewrite_its_restored_checkpoint_names
     assert "document_people.scrub" in checkpoints[-1]["steps_completed"]
 
 
-def test_a_clickhouse_replay_bounds_the_name_rewrite_alone_by_the_completion_time(
+def test_a_clickhouse_replay_bounds_the_name_rewrite_alone_by_the_second_after_the_completion(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a replay runs the name rewrite with no bound, with another bound than
-    the completion time of the erasure it runs again, or bounds another step."""
+    the second after the one the erasure it runs again completed in (a ledger row copied
+    from ClickHouse keeps whole seconds), or bounds another step."""
     from server.core import namespace_write_marks
     from server.erasure.app import saga_steps
 
@@ -2023,8 +2024,9 @@ def test_a_clickhouse_replay_bounds_the_name_rewrite_alone_by_the_completion_tim
     monkeypatch.setattr(replay, "checkpoint", none)
     monkeypatch.setattr(replay.audit, "emit", none)
     monkeypatch.setattr(namespace_write_marks, "bump", none)
-    asyncio.run(replay.replay(_completed(), "clickhouse", _now()))
-    assert bounds.pop("document_people.scrub") == {"before": datetime(2026, 1, 2)}
+    completed = _completed(completed_at=datetime(2026, 1, 2, 0, 0, 0, 700_000))
+    asyncio.run(replay.replay(completed, "clickhouse", _now()))
+    assert bounds.pop("document_people.scrub") == {"before": datetime(2026, 1, 2, 0, 0, 1)}
     assert bounds and not any(bounds.values())
 
 
@@ -2075,15 +2077,18 @@ class _DocumentHeads:
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
-def test_a_clickhouse_replay_keeps_a_name_set_after_the_erasure_completed(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+@pytest.mark.parametrize("column, set_at", sorted(PERSON_COLUMNS.items()))
+def test_a_clickhouse_replay_keeps_a_name_set_after_the_second_the_erasure_completed_in(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, column: str, set_at: str
 ) -> None:
     """Fails when a replay after a ClickHouse restore stands `<erased>` in for a name set
-    after the erasure it runs again completed, in a head or an owed row Postgres holds
-    or on a ClickHouse version: that name is a write the erasure did not cover. A name
-    set before the completion is rewritten in both stores. The step is the saga's own,
-    over a kept local ClickHouse and the heads above; the restored checkpoint names
-    every other step, so the replay runs the name rewrite alone."""
+    after the second the erasure it runs again completed in, in a head or an owed row
+    Postgres holds or on a ClickHouse version: that name is a write the erasure did not
+    cover. A name set earlier is rewritten in both stores, and so is one set in that
+    second, which the ledger's whole seconds cannot tell from one set before the
+    completion. The step is the saga's own, over a kept local ClickHouse and the heads
+    above; the restored checkpoint names every other step, so the replay runs the name
+    rewrite alone."""
     from server.auth import aliases
     from server.erasure.app import saga_steps
     from server.erasure.store import ledger, steps_pg
@@ -2091,9 +2096,15 @@ def test_a_clickhouse_replay_keeps_a_name_set_after_the_erasure_completed(
 
     ana = "human:Ana@Example.com"
     completed_at = datetime(2026, 1, 2)
-    stored = {"kb://earlier.md": datetime(2026, 1, 1, 12), "kb://later.md": datetime(2026, 1, 3)}
+    stored = {
+        "kb://earlier.md": datetime(2026, 1, 1, 12),
+        "kb://same-second.md": completed_at + timedelta(milliseconds=300),
+        "kb://later.md": completed_at + timedelta(seconds=1),
+    }
+    if set_at == "ingested_at":  # a version keeps the second of its text write
+        stored = {uri: at.replace(microsecond=0) for uri, at in stored.items()}
 
-    def version(uri: str, protected_at: datetime) -> dict[str, Any]:
+    def version(uri: str, at: datetime) -> dict[str, Any]:
         row = documents_repo.DocumentRow(
             org="o",
             namespace="docs",
@@ -2102,15 +2113,13 @@ def test_a_clickhouse_replay_keeps_a_name_set_after_the_erasure_completed(
             content="text",
             version=1,
             user_id="bo",
-            ingested_at=datetime(2026, 1, 1),
-            protected_by=ana,
-            protected_at=protected_at,
+            **{"ingested_at": datetime(2026, 1, 1), column: ana, set_at: at},
         )
         return documents_repo.build_document_row(row)
 
-    def head(uri: str, protected_at: datetime) -> dict[str, Any]:
-        at = protected_at.isoformat(sep=" ", timespec="milliseconds")  # as the row keeps it
-        return {"namespace": "docs", "source_uri": uri, "protected_by": ana, "protected_at": at}
+    def head(uri: str, at: datetime) -> dict[str, Any]:
+        text = at.isoformat(sep=" ", timespec="milliseconds")  # as the row keeps it
+        return {"namespace": "docs", "source_uri": uri, column: ana, set_at: text}
 
     ch = clickhouse_local.KeptCH(tmp_path, clickhouse_local.ddl("documents"))
     asyncio.run(ch.insert("loom.documents", [version(uri, at) for uri, at in stored.items()]))
@@ -2151,11 +2160,11 @@ def test_a_clickhouse_replay_keeps_a_name_set_after_the_erasure_completed(
     entry = _completed(scope_value="Ana@Example.com", completed_at=completed_at)
     assert asyncio.run(replay.replay(entry, "clickhouse", _now())) == "completed"
 
-    versions = asyncio.run(ch.query_all("SELECT source_uri, protected_by FROM loom.documents"))
+    versions = asyncio.run(ch.query_all(f"SELECT source_uri, {column} FROM loom.documents"))
     names = {"loom.documents": versions, **heads.rows}
-    found = {t: {str(r["source_uri"]): str(r["protected_by"]) for r in names[t]} for t in names}
-    kept = {"kb://earlier.md": "<erased>", "kb://later.md": ana}
-    assert found == dict.fromkeys(names, kept)
+    found = {t: {str(r["source_uri"]): str(r[column]) for r in names[t]} for t in names}
+    kept = dict.fromkeys(("kb://earlier.md", "kb://same-second.md"), "<erased>")
+    assert found == dict.fromkeys(names, kept | {"kb://later.md": ana})
 
 
 def test_a_clickhouse_replay_whose_step_fails_stays_pending_and_names_the_step(

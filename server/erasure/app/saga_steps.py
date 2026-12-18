@@ -639,12 +639,12 @@ async def _step_scrub_document_people_by_user(
     org: str, user_id: str, *, sleep: _Sleep = asyncio.sleep, before: datetime | None = None
 ) -> int:
     """The user's name on the documents of other writers (`_scrub_document_people`).
-    With `before`, the completion time of an erasure a replay runs again
-    (`replay.replay`): one rewrite of the names set before that time, in the Postgres
-    authority's heads and owed rows and then on ClickHouse's versions, as
-    `loom erasure-re-verify --completed-since` bounds it. A name set since is a write
-    that erasure did not cover and stays, and the reconcile runs beside no document
-    write, so there is none to wait out."""
+    With `before`, a replay's bound, the second after the one the erasure it runs
+    again completed in (`replay.replay`): one rewrite of the names set before it, in
+    the Postgres authority's heads and owed rows and then on ClickHouse's versions, as
+    `loom erasure-re-verify --completed-since` bounds it. A name set from the bound on
+    is a write that erasure did not cover and stays, and the reconcile runs beside no
+    document write, so there is none to wait out."""
     spellings = await folded_spellings(org, user_id)
     if before is None:
         return await _scrub_document_people(org, spellings, sleep)
