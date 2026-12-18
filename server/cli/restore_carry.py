@@ -972,7 +972,7 @@ async def _spooled(rows: AsyncIterator[dict[str, Any]]) -> AsyncIterator[dict[st
             yield json.loads(line)
 
 
-_Called = tuple[str, str, str]  # (namespace, user, key)
+_UserKey = tuple[str, str, str]  # (namespace, user, key)
 
 
 async def _proved(ch: Any, org: str, page: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -980,8 +980,8 @@ async def _proved(ch: Any, org: str, page: list[dict[str, Any]]) -> list[dict[st
     from server.core.repo_base import query_all_sliced
 
     asked = [r for r in page if not _marked(r)]
-    deletes: dict[_Called, list[tuple[str, str, datetime]]] = {}
-    tombs: dict[_Called, list[tuple[str, str, datetime]]] = {}
+    deletes: dict[_UserKey, list[tuple[str, str, datetime]]] = {}
+    tombs: dict[_UserKey, list[tuple[str, str, datetime]]] = {}
     cleared: dict[tuple[str, str, str], datetime] = {}
     if asked:
         named = {(str(r["namespace"]), str(r["user_id"]), str(r["memory_key"])) for r in asked}
@@ -993,14 +993,14 @@ async def _proved(ch: Any, org: str, page: list[dict[str, Any]]) -> list[dict[st
                 into.setdefault(key, []).append((str(c["agent"]), str(c["session_id"]), at))
         params = {"org": org, "namespaces": sorted({str(r["namespace"]) for r in asked})}
         for c in await query_all_sliced(ch, _CLEAR_CALLS, params, "namespaces"):
-            user, agent = (str(c[k]).replace("*", "") for k in ("user_id", "agent"))
+            user, agent = ("" if str(c[k]) == "*" else str(c[k]) for k in ("user_id", "agent"))
             scope = (str(c["namespace"]), user, agent)
             cleared[scope] = max(_at(c["last"]), cleared.get(scope, UNIX_EPOCH))
 
     def called(r: dict[str, Any]) -> bool:
         at = _at(r["tombstoned_at"])
         ns, user, agent = str(r["namespace"]), str(r["user_id"]), str(r["agent"])
-        key: _Called = (ns, user, str(r["memory_key"]))
+        key: _UserKey = (ns, user, str(r["memory_key"]))
         if _called(r, at, deletes.get(key, []), tombs.get(key, [])):
             return True
         calls = [cleared.get((ns, u, a)) for u in ("", user) for a in ("", agent)]
@@ -1016,17 +1016,29 @@ def _called(
     tombs: list[tuple[str, str, datetime]],
 ) -> bool:
     """Whether a `memory.delete` call of its key, from the tombstone's second `at` on,
-    asked for the tombstone `r`: one under its own agent and session, or naming any (`*`),
-    or one whose own agent and session wrote no tombstone of the key from `at` to the
-    call, which then looked under any of the user's."""
+    asked for the tombstone `r`. One under its own agent and session did. A call removes
+    one row at most: one that named any agent (`*`, in the same session or any) or any
+    session of its agent, or whose own agent and session wrote no tombstone of the key
+    from `at` to the call, so that it looked under any of the user's (`handle_memory_delete`),
+    did only when `r`'s is the user's latest tombstone of the key up to the call, and no
+    other identity's shares its second."""
     agent, session = str(r["agent"]), str(r["session_id"])
     for by_agent, by_session, last in calls:
         if last < at:
             continue
-        if by_agent in (agent, "*") and (by_session in (session, "*") or by_agent == "*"):
+        if (by_agent, by_session) == (agent, session):
             return True
-        own = (by_agent, by_session)
-        if not any((a, s) == own and at <= t <= last for a, s, t in tombs):
+        named = (by_agent == "*" and by_session in (session, "*")) or (
+            by_agent == agent and by_session == "*"
+        )
+        # Only a call that names its agent falls back; one of any session reads them all.
+        fell_back = by_agent != "*" and not any(
+            a == by_agent and by_session in (s, "*") and at <= t <= last for a, s, t in tombs
+        )
+        latest = not any(
+            at < t <= last or ((a, s) != (agent, session) and t == at) for a, s, t in tombs
+        )
+        if (named or fell_back) and latest:
             return True
     return False
 
@@ -1279,10 +1291,10 @@ async def _named_deletes(ch: Any, marks: dict[str, str]) -> AsyncIterator[dict[s
 async def _unhashed(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]:
     """The tombstones `_UNHASHED` reads whose value a point refusal of its own identity
     holds, or whose value a redaction replaced, a page at a time, each page's refusals
-    read once the page is read. A redacted one cannot tell its value: it reads as a
-    delete. Neither is one a move wrote to a row that leads to a live head in the store
-    (`_moved_live`), which removed nothing. A redacted one cannot tell its value: it is
-    matched whatever its value, and needs a call as any other (`_proofs`)."""
+    read once the page is read. A redacted one cannot tell its value: it is matched
+    whatever its value, and needs a call as any other (`_proofs`). Neither is one a move
+    wrote to a row that leads to a live head in the store (`_moved_live`), which removed
+    nothing."""
     from server.core.repo_base import query_all_sliced
     from server.memory.domain.delete_marks import RESTORE_CARRY_TRACE
     from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX
@@ -1894,6 +1906,7 @@ async def _steps(path: Path, run: _Apply) -> int:
         for batch in batched(_numbered(path, step.kind), _BATCH):
             entries = [e for _, e in batch]
             if step.kind == "memory_delete":
+                run.lines.clear()  # the batch's own
                 run.lines.update(((*identity_key(e), int(e["version"])), n) for n, e in batch)
             if step.kind == "erasure":
                 kept = [e for e in entries if _runs_again(run.point, e)]
@@ -2137,8 +2150,8 @@ class _Apply:
     not_carried: set[str] = field(default_factory=set)
     # The keys of the delete entries the record does not prove (`_delete_entry`) whose
     # head this run left: whether to delete each is the operator's call. With the line of
-    # the record that holds each delete entry, by key and version, which the line names
-    # in place of the key, the record's own.
+    # the record that holds each delete entry of the batch, by key and version, which the
+    # line names in place of the key, the record's own.
     deletes_left: set[tuple[str, ...]] = field(default_factory=set)
     lines: dict[tuple[Any, ...], int] = field(default_factory=dict)
 
@@ -2313,7 +2326,7 @@ async def _memory_delete(run: _Apply, e: dict[str, Any], held: Any) -> str:
         ):
             return "skipped: a delete of the key the record proves removes the copy's head"
         run.deletes_left.add(identity_key(e))
-        line = run.lines.get((*identity_key(e), int(e["version"])), 0)
+        line = run.lines[(*identity_key(e), int(e["version"]))]
         return (
             "not carried: no mark and no call of its writer's in the store's audit log proves "
             "it a delete, and an expiry or a supersession keeps a value another key's delete "
@@ -2827,11 +2840,24 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
 
 
 async def _resumed(run: _Apply, erasure_id: str) -> str:
-    """What a not-carried erasure the copy's ledger holds unfinished adds to its line: the
-    recovery worker of a server started on the copy runs it again, which deletes them as
-    well; '' when the copy holds none."""
+    """What a not-carried erasure the copy's ledger holds as one that will run
+    (`ledger.WILL_RUN`, in its live window) adds to its line: the recovery worker of a
+    server started on the copy runs it again, which deletes them as well; '' when it does
+    not."""
+    from server.erasure.domain.failure_reason import (
+        ABANDONED_REASON_PREFIX,
+        REPLAY_PENDING_REASON,
+    )
+    from server.erasure.store.ledger import LIVE_LEDGER, WILL_RUN
+
     held = await run.ch.query_one(
-        f"{_COPY_UNFINISHED} AND id = {{id:UUID}} LIMIT 1", params={"id": erasure_id}
+        "SELECT 1 AS hit FROM loom.erasure_requests FINAL WHERE id = {id:UUID} AND "
+        f"{LIVE_LEDGER} AND {WILL_RUN} LIMIT 1",
+        params={
+            "id": erasure_id,
+            "abandoned": ABANDONED_REASON_PREFIX,
+            "pending": REPLAY_PENDING_REASON,
+        },
     )
     if held is None:
         return ""

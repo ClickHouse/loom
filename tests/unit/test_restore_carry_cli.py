@@ -602,6 +602,11 @@ class _Copy:
         monkeypatch.setattr(curation, "redact_version_with_copies", redact)
         monkeypatch.setattr(grants, "revoke_grant", issuer("grants.revoke", lambda i: _revoked()))
         monkeypatch.setattr(connected_accounts, "restore_workers_recent", no_worker_ran)
+
+        def will_run(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            return [{"hit": 1} for r in self.open if r["id"] == params["id"]]
+
+        ch.on("AND (status IN ('queued', 'in_progress')", will_run)
         ch.on("status != 'completed'", unfinished)
         monkeypatch.setattr(repo_registry, "read_registry", read_registry)
         monkeypatch.setattr(audit, "emit", emit)
@@ -4172,9 +4177,11 @@ def test_a_tombstone_its_value_s_refusal_alone_matched_needs_a_call_that_asked_f
     whose marks name their own removal; or with B's versions gone from the history, so
     that A's is the one tombstone of the value. A `memory.clear` of the identity's user, or
     of its agent, or of any user (`*`), after a tombstone proves it, and one of another
-    user, or one before the tombstone, does not. A delete from another agent and session
-    proves it only when that call's own identity wrote no tombstone of the key, so that
-    the call looked under the user's other ones."""
+    user, or one before the tombstone, does not. A delete call removes one row: from
+    another agent and session it proves the tombstone only when that call's own identity
+    wrote no tombstone of the key, so that the call looked under the user's other ones, and
+    the tombstone is the user's latest of the key up to the call; a call of any agent reads
+    its own session alone."""
     from server.core.hashing import sha256_value
     from server.memory.domain.delete_marks import DELETE_VERSION_TRACE, RESTORE_CARRY_TRACE
     from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX
@@ -4224,6 +4231,16 @@ def test_a_tombstone_its_value_s_refusal_alone_matched_needs_a_call_that_asked_f
     versions.append(_version_row("n", "P", next(ids), 2, alpha, agent="q", **in_s2))
     t = {"user_id": "y", "tombstoned_at": removed}
     versions.append(_version_row("n", "T", next(ids), 2, beta, agent="k", **t))
+    # A call removes one row. W expired under p in s1, and q in s2, which holds no W,
+    # deleted z's in s3, the user's latest: z's is proven, p's not. V expired under p in
+    # s9, and a call of any agent in session s1 read no row of s9.
+    versions.append(_version_row("n", "W", next(ids), 2, beta, agent="p", **in_s1))
+    in_s3 = {"user_id": "x", "session_id": "s3", "tombstoned_at": removed}
+    versions.append(_version_row("n", "W", next(ids), 2, beta, agent="z", **in_s3))
+    in_s9 = in_s1 | {"session_id": "s9"}
+    versions.append(_version_row("n", "V", next(ids), 2, beta, agent="p", **in_s9))
+    refusals += [json.dumps(refusal | {"agent": "z", "user_id": "x", "session_id": "s3"})]
+    refusals += [json.dumps(refusal | {"agent": "p", "user_id": "x", "session_id": "s9"})]
     refusals += [json.dumps(refusal | {"agent": "p", "user_id": "x", "session_id": "s1"})]
     refusals += [json.dumps(refusal | {"agent": "k", "user_id": "y"})]
 
@@ -4240,6 +4257,8 @@ def test_a_tombstone_its_value_s_refusal_alone_matched_needs_a_call_that_asked_f
         call("memory.clear", "2026-01-01 00:05:00", user_id="w", agent=None),
         call("memory.delete", later, agent="q", user_id="x", session_id="s2", memory_key="P"),
         call("memory.delete", later, agent="q", user_id="x", session_id="s2", memory_key="R"),
+        call("memory.delete", later, agent="q", user_id="x", session_id="s2", memory_key="W"),
+        call("memory.delete", later, agent="*", user_id="x", session_id="s1", memory_key="V"),
         call("memory.clear", later, user_id="*", agent="k"),
     ]
     setup = [clickhouse_local.ddl(t) for t in ("memory_versions", "memory_refusals")]
@@ -4267,10 +4286,11 @@ def test_a_tombstone_its_value_s_refusal_alone_matched_needs_a_call_that_asked_f
         return sorted((e["agent"], e["memory_key"]) for e in got if e.get("unproven"))
 
     every_a = [(agent, "A") for agent in removals]
-    assert unproven() == sorted([*every_a, ("g", "K"), ("g", "M"), ("p", "P")])
+    others = [("p", "P"), ("p", "V"), ("p", "W")]
+    assert unproven() == sorted([*every_a, ("g", "K"), ("g", "M"), *others])
     # A clear of user w from after the tombstones proves K and M.
     audits.append(call("memory.clear", later, user_id="w", agent=None))
-    assert unproven() == sorted([*every_a, ("p", "P")])
+    assert unproven() == sorted([*every_a, *others])
 
 
 @pytest.mark.skipif(

@@ -956,9 +956,11 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   removal. Any other is a delete when the store's audit log holds a call that asked for
   it, from the tombstone's second on: a `memory.delete` naming its namespace, user and key,
   or a `memory.clear` of its namespace whose user and agent, where it names them, are the
-  tombstone's. A delete call counts under its own agent and session, or under another of
-  its user's when the call's own wrote no tombstone of the key then, as the call then
-  looked there. Without one its entry says `unproven`: the apply leaves the copy's head of
+  tombstone's. A delete call counts under its own agent and session. It removes one row at
+  most, so a call of any agent (`*`) in the tombstone's session or any, of any session of
+  its agent, or whose own agent and session wrote no tombstone of the key then, so that it
+  looked under the user's other ones, counts only for the user's latest tombstone of the
+  key up to it. Without one its entry says `unproven`: the apply leaves the copy's head of
   its key, names the line of the file that holds the entry, and exits 3; delete the key if
   its writer did. A delete no op call made (the extraction's forget, a procedure's
   supersession), or older than the audit log keeps, is unproven too. A delete of a row stored with no hash is told by the hash of its value;
