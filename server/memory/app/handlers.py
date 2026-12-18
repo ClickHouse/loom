@@ -505,7 +505,8 @@ def _within_read_scope(input: MemoryGetInput) -> MemoryGetInput:
 
 class ReadableRow(NamedTuple):
     """A row `readable_version` found: its version, its served content hash, the identity
-    tuple it is stored under, its status and whether it awaits review, never its value."""
+    tuple it is stored under, its status, whether it awaits review and its provenance
+    pointer, never its value."""
 
     version: int
     content_sha256: str
@@ -514,6 +515,7 @@ class ReadableRow(NamedTuple):
     session_id: str
     status: str
     requires_review: bool
+    source_trace: str = ""
 
 
 async def readable_version(input: MemoryGetInput, *, exact: bool = False) -> ReadableRow | None:
@@ -546,6 +548,7 @@ async def readable_version(input: MemoryGetInput, *, exact: bool = False) -> Rea
         row.session_id,
         row.status,
         row.requires_review,
+        row.source_trace,
     )
 
 
@@ -562,6 +565,7 @@ async def readable_by_id(org: str, namespace: str, memory_id: str) -> ReadableRo
         row.session_id,
         row.status,
         row.requires_review,
+        row.source_trace,
     )
 
 
