@@ -942,10 +942,11 @@ async def _refuse_registration(conn: Any, reg: Registration) -> None:
         )
         for other in others:
             if _overlaps(reg.bucket_prefix, str(other["bucket_prefix"])):
+                suffixes = " and ".join(f"`{suffix}`" for suffix in _ROOT_SUFFIXES[1:])
                 raise OperatorRefused(
                     f"bucket {reg.bucket!r} prefix {reg.bucket_prefix!r} shares objects "
                     f"with cell {other['cell']!r}'s ({other['bucket_prefix']!r}), each "
-                    "counted with its `-scip` and `-offloads` roots"
+                    f"counted with its {suffixes} roots"
                 )
     if not reg.is_first:
         reservations = await conn.fetch(

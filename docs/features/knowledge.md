@@ -5551,11 +5551,12 @@ The `document_blob_gc` sweep, with a bucket:
   `LOOM_DOCUMENT_BLOB_MIN_AGE_SECONDS`. One walk takes one pass per 20,000 keys (at the
   hourly default, a day per 480,000 objects).
 
-The bucket and prefix are this deployment's alone: two deployments whose roots (the prefix
-and the `-scip` and `-offloads` roots beside it) overlap delete each other's objects.
-Erasure does not wait for the walk: it deletes the scope's objects before their rows, and a
-user's erasure keeps another user's write of the same bytes, which that user's upload record
-locates ([retention and erasure](./memory/retention-and-erasure.md)).
+The bucket and prefix are this deployment's alone: two deployments whose roots (the prefix,
+and under the Postgres authority the `-scip` and `-offloads` roots beside it) overlap can
+delete one another's objects. Erasure does not wait for the walk: it deletes the scope's
+objects before their rows, and a user's erasure keeps another user's write of the same
+bytes, which that user's upload record locates ([retention and
+erasure](./memory/retention-and-erasure.md)).
 
 Switch to `s3` only when every replica runs a build that reads the row's location: an
 older build reads the empty `data` column and answers the download `410 BLOB_GONE`. For

@@ -143,3 +143,24 @@ def test_every_key_prefix_the_object_store_builds_lies_in_one_of_its_roots(
     assert builders <= set(built)
     roots = tuple(f"cells/a{suffix}/" for suffix in directory._ROOT_SUFFIXES)
     assert [name for name, key in built.items() if not key.startswith(roots)] == []
+
+
+def test_a_later_cell_whose_roots_hold_objects_is_told_which_roots() -> None:
+    """The refusal names each root prepare counted, from the prefix the cell registers."""
+    reg = directory.Registration(
+        cell="b",
+        host="b.example.com",
+        deployment_id="d",
+        credential_sha256="0" * 64,
+        bucket="bucket",
+        bucket_prefix="cells/b",
+        probe_url="",
+        is_first=False,
+        tenancy_rows=0,
+        state_rows=0,
+        prefix_objects=1,
+        processes_without_cell=0,
+    )
+    refusal = directory._held_refusal(reg)
+    missing = [s for s in directory._ROOT_SUFFIXES if f"`cells/b{s}/`" not in refusal]
+    assert missing == [], refusal
