@@ -9776,7 +9776,7 @@ in ClickHouse as before.
      `tests/integration/test_tracker_source_removed_password.py` checks the removal, the
      migration and the reseal; the mixed-version gate does not check this rule.
 
-473. **A copy's source is named only to a reader of it** (no migration, no stored form):
+477. **A copy's source is named only to a reader of it** (no migration, no stored form):
      N names a copy's source namespace only to a caller who reads it as a viewer,
      whether it is restricted or not. For any other caller N answers blank
      `memory.copy_rule.list`'s `from_namespace`, `memory.proposals`' `copied_from`, the
