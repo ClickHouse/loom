@@ -4,7 +4,10 @@ import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { Title } from "@clickhouse/click-ui/Title";
 import { Link } from "@clickhouse/click-ui/Link";
 import { getMemoryById, type MemoryDetail } from "../api";
+import { setAside, type KindState } from "../api/kinds";
 import { linkEdge, type LinkResult, type RowRef, type UpstreamChange } from "../api/upstream";
+import { errorLine } from "../lib/errorWords";
+import { asideConfirm, excerptPending, isKind, kindLabel, noteLine, pursuit, useExcerpts } from "../lib/kinds";
 import * as U from "../lib/upstream";
 import { confirmAction } from "./ConfirmDialog";
 import { toast } from "./Toast";
@@ -165,46 +168,86 @@ export function RepointNotice({
   );
 }
 
+/** The note under a refuted or set-aside upstream, once its excerpt is read. */
+export function NoteLine({ change, excerpt }: { change: UpstreamChange; excerpt: string | null }) {
+  const line = noteLine(change, excerpt);
+  return line ? <p className="m-0 text-sm [overflow-wrap:anywhere]">{line}</p> : null;
+}
+
 /**
  * The memory drawer's Upstream changes section: one line per changed upstream the row rests
  * on, with Open upstream and Compare, then per edge (under its newest line) the settles of
- * that edge alone; then the re-point checkboxes and Still true, which settles them all.
- * `readOnly` (a repository's trunk, whose review changes no link) keeps the lines, Open
- * upstream and Compare, and draws no settle.
+ * that edge alone, and Set this aside too on a row of the four kinds that is pursued; then
+ * the re-point checkboxes and Still true, which settles them all. `readOnly` (a repository's
+ * trunk, whose review changes no link) keeps the lines, Open upstream and Compare, and draws
+ * no settle.
  */
 export function UpstreamChangesSection({
   scope,
   memoryKey,
   row,
+  memoryType,
+  kindState,
   changes,
   unknown,
   linkReason,
+  asideReason = null,
   repointBoxes,
   stillTrue,
   readOnly,
   onOpen,
   onSettled,
+  onStateChanged,
 }: {
   scope: Scope;
   memoryKey: string;
   row: { memory_id: string; agent: string; user_id: string; session_id: string };
+  memoryType?: string | null;
+  kindState?: KindState;
   changes: UpstreamChange[];
   unknown: boolean;
   linkReason: string | null;
+  /** Why the caller cannot set the row aside (memory.set_aside), or null. */
+  asideReason?: string | null;
   repointBoxes: ReactNode;
   stillTrue: ReactNode;
   readOnly: boolean;
   onOpen: OpenRow;
   onSettled: () => void;
+  /** After a set-aside here answers: the row's state changed. */
+  onStateChanged?: () => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [comparing, setComparing] = useState<string | null>(null);
   // A re-point that left other rows replacing the upstream: kept after the line it settled
   // leaves, so each can be rested on too.
   const [notice, setNotice] = useState<Notice | null>(null);
+  const excerpts = useExcerpts(scope.org, changes);
   if (!unknown && changes.length === 0 && !notice) return null;
+  // Not on a refuted or set-aside row: it would replace a set-aside's reason, and start no
+  // state run on a refuted one.
+  const asideable = isKind(memoryType) && pursuit(kindState) === "";
 
-  const settle = async (kind: U.SettleKind, c: UpstreamChange) => {
+  // Set this aside too: for its premise, with the upstream's key as the note, so the row
+  // hears if that upstream comes back.
+  const setAsideToo = async (c: UpstreamChange) => {
+    if (busy || asideReason) return;
+    if (!(await confirmAction(asideConfirm(memoryKey, 1)))) return;
+    setBusy(true);
+    try {
+      const r = await setAside(scope, { ...row, key: memoryKey }, "premise", c.key);
+      U.rememberSettled(r.notes_settled, { namespace: scope.namespace, fromKey: memoryKey });
+      toast(`${memoryKey} ${kindLabel(r.kind_state)}`, "ok");
+      onStateChanged?.();
+    } catch (e) {
+      // A 404 is the row, not the link: GONE_LINK would misword it.
+      toast(errorLine(e), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const settle = async (kind: U.LinkKind, c: UpstreamChange) => {
     if (busy || linkReason) return;
     const others = c.also_settles_other_writers;
     if (kind === "remove" || others > 0) {
@@ -236,13 +279,13 @@ export function UpstreamChangesSection({
 
   const act = (label: string, name: string, kind: U.SettleKind, c: UpstreamChange, tip?: string) =>
     readOnly ? null : (
-      <Unavailable reason={linkReason} tip={tip}>
+      <Unavailable reason={kind === "aside" ? asideReason : linkReason} tip={tip}>
         <Button
           type="secondary"
           htmlType="button"
           disabled={busy}
           aria-label={name}
-          onClick={() => void settle(kind, c)}
+          onClick={() => void (kind === "aside" ? setAsideToo(c) : settle(kind, c))}
         >
           {label}
         </Button>
@@ -262,7 +305,7 @@ export function UpstreamChangesSection({
             {changes.map((c) => {
               const id = JSON.stringify([c.key, c.relation, c.changed_at, c.memory_id]);
               return (
-                <li key={id} className="space-y-2">
+                <li key={id} aria-busy={excerptPending(c, excerpts) || undefined} className="space-y-2">
                   {/* Rests on… focuses the line of a flagged key it already rests on. */}
                   <p tabIndex={-1} data-upstream-line={c.key} className="m-0 text-sm break-all">
                     {c.key}
@@ -281,6 +324,7 @@ export function UpstreamChangesSection({
                       </>
                     )}
                   </p>
+                  {excerpts.has(c.memory_id) && <NoteLine change={c} excerpt={excerpts.get(c.memory_id) ?? null} />}
                   {c.change === "expired" && <p className="m-0 text-sm">{U.expiredLine(c)}</p>}
                   <div className="flex flex-wrap items-center gap-2">
                     <Button
@@ -328,6 +372,7 @@ export function UpstreamChangesSection({
                     {c.keep_call &&
                       (c.change === "retired" || c.change === "expired") &&
                       act(U.noLongerRestsOn(c.key), U.lineNames.noLongerRestsOn(c.key), "remove", c, c.key)}
+                    {c.keep_call && asideable && act(U.SET_ASIDE_TOO, U.lineNames.setAsideToo(c.key), "aside", c)}
                   </div>
                   {comparing === id && (
                     <UpstreamCompare

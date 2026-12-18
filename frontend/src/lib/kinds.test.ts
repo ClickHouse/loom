@@ -1,6 +1,24 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, renderHook, waitFor } from "../test/rtl";
 import type { KindState, SetAside } from "../api/kinds";
-import { isKind, kindLabel, pursuit, setAsideWords } from "./kinds";
+import type { UpstreamChange } from "../api/upstream";
+import {
+  asideConfirm,
+  isKind,
+  kindLabel,
+  noteLine,
+  pursuit,
+  restoreConfirm,
+  setAsideWords,
+  useExcerpts,
+} from "./kinds";
+import { invalidateShared } from "./sharedReads";
+
+vi.mock("../api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../api")>()),
+  getMemoryById: vi.fn(),
+}));
+import { getMemoryById } from "../api";
 
 // The cases of tests/unit/test_served_label.py: the dashboard prints the label the server's
 // lines print for the same state.
@@ -103,5 +121,123 @@ describe("isKind", () => {
   it("takes the four kinds and no other type", () => {
     for (const kind of ["requirement", "hypothesis", "experiment", "decision"]) expect(isKind(kind)).toBe(true);
     for (const other of ["semantic", "definition", "", null, undefined]) expect(isKind(other)).toBe(false);
+  });
+});
+
+const upstream = (over: Partial<UpstreamChange> = {}): UpstreamChange => ({
+  key: "hyp:ledger-latency",
+  memory_id: "u-1",
+  agent: "a",
+  user_id: "-",
+  session_id: "-",
+  relation: "depends_on",
+  change: "refuted",
+  changed_at: "2026-12-14 10:00:00",
+  changed_by: "human:alice",
+  cause: { kind: "experiment", experiment_key: "exp:latency-run" },
+  since: "2026-12-03 09:00:00",
+  also_settles_other_writers: 0,
+  ...over,
+});
+const asideBy = (reason: SetAside["reason"], note = "") =>
+  upstream({ change: "set_aside", changed_at: "2026-12-15 10:00:00", cause: { kind: "set_aside", reason, note } });
+
+describe("noteLine", () => {
+  it("words a refuted upstream as the PRD's note, by its experiment or its writer", () => {
+    expect(noteLine(upstream(), "Ledger p99 stays under 50 ms with FINAL")).toBe(
+      'Rests on "Ledger p99 stays under 50 ms with FINAL", refuted by exp:latency-run on 14 Dec. Does this still hold?',
+    );
+    expect(noteLine(upstream({ cause: { kind: "writer" } }), "x")).toBe(
+      'Rests on "x", refuted by its writer on 14 Dec. Does this still hold?',
+    );
+  });
+
+  it("words a set-aside upstream with its reason, or the note's first words for other", () => {
+    expect(noteLine(asideBy("premise", "hyp:x"), "Use the ledger cache")).toBe(
+      'Rests on "Use the ledger cache", set aside on 15 Dec (a premise changed), though it may still be right. Is this still needed?',
+    );
+    expect(noteLine(asideBy("other", "the vendor (acme) dropped support for this whole product line"), "y")).toBe(
+      'Rests on "y", set aside on 15 Dec (the vendor acme dropped support for this…), though it may still be right. Is this still needed?',
+    );
+  });
+
+  it("names the upstream by its key when its text could not be read, and words no other change", () => {
+    expect(noteLine(upstream(), null)).toBe(
+      "Rests on hyp:ledger-latency, refuted by exp:latency-run on 14 Dec. Does this still hold?",
+    );
+    expect(noteLine(upstream({ change: "revised", cause: undefined }), "x")).toBeNull();
+  });
+});
+
+describe("useExcerpts", () => {
+  afterEach(() => {
+    cleanup();
+    invalidateShared("excerpt:");
+    vi.mocked(getMemoryById).mockReset();
+  });
+
+  it("reads each refuted or set-aside upstream once for every caller, cut at a space", async () => {
+    vi.mocked(getMemoryById).mockResolvedValue({
+      found: true,
+      memory_id: "u-1",
+      namespace: "team",
+      memory_key: "hyp:ledger-latency",
+      value: `Ledger p99 stays under 50 ms ${"with FINAL ".repeat(10)}`,
+      version: 1,
+      pinned: false,
+      created_at: null,
+    });
+    const changes = [upstream(), upstream({ change: "revised", memory_id: "u-2" })];
+    const one = renderHook(() => useExcerpts("acme", changes));
+    const two = renderHook(() => useExcerpts("acme", changes));
+    // Still reading: absent.
+    expect(one.result.current.has("u-1")).toBe(false);
+    const cut = "Ledger p99 stays under 50 ms with FINAL with FINAL with FINAL with FINAL with…";
+    await waitFor(() => expect(one.result.current.get("u-1")).toBe(cut));
+    await waitFor(() => expect(two.result.current.get("u-1")).toBe(cut));
+    expect(one.result.current.has("u-2")).toBe(false);
+    expect(getMemoryById).toHaveBeenCalledTimes(1);
+    expect(getMemoryById).toHaveBeenCalledWith("acme", "u-1", { omit_high_value: true });
+  });
+
+  it("answers null for a failed read and for a row served without its value", async () => {
+    vi.mocked(getMemoryById).mockRejectedValueOnce(new Error("down")).mockResolvedValueOnce({
+      found: true,
+      memory_id: "u-2",
+      namespace: "team",
+      memory_key: "secret",
+      value: null,
+      version: 1,
+      pinned: false,
+      created_at: null,
+    });
+    const { result } = renderHook(() => useExcerpts("acme", [upstream(), upstream({ memory_id: "u-2" })]));
+    await waitFor(() =>
+      expect([...result.current.entries()]).toEqual([
+        ["u-1", null],
+        ["u-2", null],
+      ]),
+    );
+  });
+});
+
+describe("the set-aside confirms", () => {
+  it("word one row and several", () => {
+    expect(asideConfirm("dec:y", 1)).toEqual({
+      title: "Set dec:y aside because a premise changed?",
+      message: "It stays findable, labelled set aside, and the memories that rest on it get a note.",
+      confirmLabel: "Set aside",
+    });
+    expect(asideConfirm("dec:y", 3)).toEqual({
+      title: "Set these 3 aside because a premise changed?",
+      message: "They stay findable, labelled set aside, and the memories that rest on them get a note.",
+      confirmLabel: "Set aside",
+    });
+    expect(restoreConfirm("dec:y")).toEqual({
+      title: "Bring dec:y back?",
+      message:
+        "It is no longer labelled set aside. The notes its set-aside raised clear, and the notes it settled show again.",
+      confirmLabel: "Restore",
+    });
   });
 });

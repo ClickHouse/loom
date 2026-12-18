@@ -204,7 +204,8 @@ import {
 import { RestsOnPicker } from "./RestsOnPicker";
 import { SectionEmpty } from "./SectionEmpty";
 import { WhyPanel } from "./WhyPanel";
-import { kindLabel, pursuit, setAsideWords } from "../lib/kinds";
+import { restoreRow } from "../api/kinds";
+import { kindLabel, pursuit, restoreConfirm, setAsideWords } from "../lib/kinds";
 import { EntityChipIdentity } from "./EntityChipIdentity";
 import { DecisionHost } from "./entityDecisions";
 import { BusyButton } from "./ui/BusyButton";
@@ -883,6 +884,8 @@ export function MemoryInspector({
   // A trunk's review changes no link: an edit there re-points nothing.
   const repoints = useRepoints(detail?.memory_id, repository ? [] : upstreamNow);
   const linkReason = why("memory.link");
+  // Set this aside too in the Upstream changes section, and Restore of a set-aside row.
+  const asideReason = why("memory.set_aside");
   // How many memories rest on this key, said before an edit, a delete or a restore.
   const resting = useRestingOn(identity, detail?.found ? [memoryKey] : []);
   const openRow: OpenRow = (r, versions) =>
@@ -1600,6 +1603,42 @@ export function MemoryInspector({
     }
   };
 
+  // A set-aside or its restore takes away the button that held focus: once the row is read
+  // again, focus goes to its Status value.
+  const statusValue = useRef<HTMLElement>(null);
+  const focusStatus = useRef(false);
+  useEffect(() => {
+    if (!focusStatus.current || !statusValue.current) return;
+    focusStatus.current = false;
+    statusValue.current.focus();
+  });
+  const onStateChanged = async () => {
+    focusStatus.current = true;
+    if (!(await reread())) focusStatus.current = false;
+  };
+  // Restore a set-aside row: its status stays; the notes its set-aside settled show again.
+  const onRestoreAside = async () => {
+    if (!detail?.memory_id || restoring || asideReason) return;
+    if (!(await confirmAction(restoreConfirm(memoryKey)))) return;
+    const mine = inspection.current;
+    setRestoring(true);
+    try {
+      await restoreRow(identity, {
+        key: memoryKey,
+        memory_id: detail.memory_id,
+        agent: detail.agent || identity.agent,
+        user_id: detail.user_id || "-",
+        session_id: detail.session_id || "-",
+      });
+      toast(`Restored ${memoryKey}`, "ok");
+      await onStateChanged();
+    } catch (e) {
+      toast(errorLine(e), "error");
+    } finally {
+      if (inspection.current === mine) setRestoring(false);
+    }
+  };
+
   // A write that moved an edge: the Links section reads again, once it has been read (an
   // unread one reads when it opens).
   const rereadLinks = () => {
@@ -1913,9 +1952,12 @@ export function MemoryInspector({
                     scope={identity}
                     memoryKey={memoryKey}
                     row={{ ...hitRow, memory_id: detail.memory_id }}
+                    memoryType={detail.memory_type}
+                    kindState={kindState}
                     changes={upstreamNow}
                     unknown={upstreamUnknown(detail)}
                     linkReason={linkReason}
+                    asideReason={asideReason}
                     repointBoxes={repoints.boxes}
                     readOnly={!!repository}
                     stillTrue={
@@ -1929,6 +1971,7 @@ export function MemoryInspector({
                     }
                     onOpen={openRow}
                     onSettled={reloadLinks}
+                    onStateChanged={() => void onStateChanged()}
                   />
                 )}
                 {renaming && (
@@ -2108,10 +2151,25 @@ export function MemoryInspector({
                         )}
                       </>
                     ) : (
-                      <Row
-                        label="Status"
-                        value={[statusLabel(detail.status), setAsideWords(kindState)].filter(Boolean).join(" · ")}
-                      />
+                      <>
+                        <dt className="text-text-muted">Status</dt>
+                        <dd ref={statusValue} tabIndex={-1} className="text-text flex items-center gap-2 flex-wrap">
+                          {[statusLabel(detail.status), setAsideWords(kindState)].filter(Boolean).join(" · ")}
+                          {kindState?.set_aside && !repository && (
+                            <Unavailable reason={asideReason}>
+                              <Button
+                                type="secondary"
+                                htmlType="button"
+                                iconLeft="refresh"
+                                onClick={onRestoreAside}
+                                disabled={restoring}
+                              >
+                                Restore
+                              </Button>
+                            </Unavailable>
+                          )}
+                        </dd>
+                      </>
                     )}
                     <Row label="Created" value={detail.created_at ? relativeTime(detail.created_at) : "—"} />
                     {detail.updated_at && detail.updated_at !== detail.created_at && (
