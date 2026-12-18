@@ -489,9 +489,10 @@ ASSISTANT_FORCED_ARGS: dict[str, dict[str, object]] = {
     "memory.search": {"auto_touch": False, "explain": False},
     # `precedents: false` also keeps an answer from being stored for reuse.
     "memory.ask": {"reinforce": False, "precedents": False},
-    # Five rows of one kind (`ASSISTANT_LIST_CAPS`) with every kind's `total` stay under
-    # the built-in chat's default bound on one tool result
-    # (`assistant_max_tool_result_chars`, 20,000) and still say how many wait.
+    # Five rows of one kind (`ASSISTANT_LIST_CAPS`) with every kind's `total`. A row's own
+    # fields can still outgrow the bound on one tool result
+    # (`assistant_max_tool_result_chars`), so the connection drops rows from the end until
+    # the answer fits (`lean_results.fit_worklist`).
     "namespace.worklist": {"limit": 5},
     # No ontology drafts: five of them citing five rows each nearly fill that bound, and a
     # person accepts or rejects them on the tune card, which calls namespace.tune itself.
@@ -500,8 +501,7 @@ ASSISTANT_FORCED_ARGS: dict[str, dict[str, object]] = {
 }
 
 # Per op, the list arguments an assistant call bounds, with the most values each takes:
-# a worklist call lists one kind, so its answer stays under the tool result bound however
-# many kinds the table holds.
+# a worklist call lists one kind's rows.
 ASSISTANT_LIST_CAPS: dict[str, dict[str, int]] = {"namespace.worklist": {"kinds": 1}}
 
 

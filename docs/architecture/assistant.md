@@ -220,26 +220,28 @@ bound on one tool result, the tune card reads them itself, and no chat turn wait
 entity-type model call.
 
 An assistant call of `namespace.worklist` lists one kind at most, five rows of it, with
-every kind's total, so the widest answer stays under the default bound on one tool result
-(`LOOM_ASSISTANT_MAX_TOOL_RESULT_CHARS`, 20,000) however many kinds the worklist holds,
-and still says how many wait. The tool's one input is `kinds`, an array of at most one
-name. A call that names no kind is sent with an empty list and answers the totals alone,
-which is what the host's first call of a "what waits" question reads; the model lists a
-kind with a second call that names it. A call that names two kinds is refused before the
-handler: over MCP with `VALIDATION_FAILED`, ledgered under the assistant's consumer, and
-in the built-in chat as an input outside the tool's schema. The worklist tool is offered
-on every question, so one the rule misses can still read it. The op has no citation form:
-a row carries a key and a version and no value, so the instructions have the model name
-it by key and version in plain words, and a memory citation written from a row is marked
-unverified. What an answer says from the op counts as uncited support. A call found
-something when a kind it read has a total above 0, so an answer of totals alone is a find
-where something waits; an answer whose kinds all have a total of 0 is a miss, and a kind
-that was not read is no find. The worklist names an open report by its id, kind and
-state and holds no word of it, and it holds decisions that wait, not the curator's
-findings, so for an admin the instructions end the answer with two fixed sentences:
-"Reports that a fact is missing, incorrect or outdated are on the Review queue's Reports
-tab. Facts reported as harmful or out of date are on the Review queue's Curator tab."
-The answer reads nothing for them.
+every kind's total. A row can still outgrow its share of the bound on one tool result
+(`LOOM_ASSISTANT_MAX_TOOL_RESULT_CHARS`, 20,000): an `upstream_changed` entry carries the
+upstream change and a ready keep call, and a `stale_section` entry its document's open
+drafts. So the connection drops listed rows from the end until the answer fits, and marks
+their kind `truncated`; every kind's total still says how many wait. The tool's one input
+is `kinds`, an array of at most one name. A call that names no kind is sent with an empty
+list and answers the totals alone, which is what the host's first call of a "what waits"
+question reads; the model lists a kind with a second call that names it. A call that
+names two kinds is refused before the handler: over MCP with `VALIDATION_FAILED`,
+ledgered under the assistant's consumer, and in the built-in chat as an input outside the
+tool's schema. The worklist tool is offered on every question, so one the rule misses can
+still read it. The op has no citation form: a row carries a key and a version and no
+value, so the instructions have the model name it by key and version in plain words, and
+a memory citation written from a row is marked unverified. What an answer says from the
+op counts as uncited support. A call found something when a kind it read has a total
+above 0, so an answer of totals alone is a find where something waits; an answer whose
+kinds all have a total of 0 is a miss, and a kind that was not read is no find. The
+worklist names an open report by its id, kind and state and holds no word of it, and it
+holds decisions that wait, not the curator's findings, so for an admin the instructions
+end the answer with two fixed sentences: "Reports that a fact is missing, incorrect or
+outdated are on the Review queue's Reports tab. Facts reported as harmful or out of date
+are on the Review queue's Curator tab." The answer reads nothing for them.
 
 ## Loom's documentation
 

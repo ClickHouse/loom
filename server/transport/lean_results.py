@@ -16,6 +16,7 @@ undecided one. `explain=true` on the call keeps everything.
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Callable
 from datetime import datetime
@@ -390,6 +391,25 @@ def mcp_op_result(
         if hint[1] not in str(out.get("rendered") or ""):
             # A key, never a prose prefix: content[0].text stays parseable JSON.
             out = {**out, "hint": hint[1], "hint_code": hint[0]}
+    return out
+
+
+def fit_worklist(answer: dict[str, Any], bound: int) -> dict[str, Any]:
+    """A worklist answer an assistant connection returns, at most `bound` characters as
+    `Tools._request` measures a result: its listed rows dropped from the end until it
+    fits, and the kind of a dropped row marked truncated, so every kind's total still says
+    how many wait. `limit` bounds the rows, not a row's own fields: an upstream change, or
+    the open drafts of a stale section's document."""
+    rows_key = "entries" if answer.get("entries") else "items"
+    rows = list(answer.get(rows_key) or [])
+    out = {**answer, rows_key: rows}
+    cut: set[str] = set()
+    while rows and len(json.dumps(out, ensure_ascii=False)) > bound:
+        cut.add(str(rows.pop().get("kind")))
+        out["kinds"] = [
+            {**k, "truncated": True} if k.get("kind") in cut else k
+            for k in answer.get("kinds") or []
+        ]
     return out
 
 
