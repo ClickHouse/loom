@@ -131,7 +131,10 @@ A compiler tier pays off when fast-tier edges are ambiguous (overloads, dynamic 
 4. A `SUFFIXES` entry. Freshness (`scip_stale_paths`) reads each of those files against
    the tier's watermark, and a full run retires only those files. The harness's delta
    window must take every one of the suffixes, in upper or lower case as `owns_path`
-   reads them: a change it skips would advance the watermark unread.
+   reads them: a change it skips would advance the watermark unread. The C++ tier has no
+   entry: it owns every path no other tier's suffix names (`path_tier`), since
+   scip-clang emits a document for each file its compile database reaches, whatever its
+   name.
 
 Compiler-tier rows carry `tier='scip'`. Reads merge them with the fast tier by qualified name, preferring the compiler tier. Files the indexer skips, and commits before their delta lands, still read from the fast tier.
 

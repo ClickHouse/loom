@@ -159,25 +159,13 @@ CLOCK_MARGIN = timedelta(seconds=2)
 # marks one. The JVM harness's delta covers every Maven module at once.
 INDEXED_AT_TIERS: frozenset[str] = frozenset({"jvm"})
 
-# The source files each producer emits documents for. An entry can run more than one
-# tier (Python and TypeScript in one repository); compiler rows carry no producer
-# column, so a full run retires only the live paths its own producer could have emitted
-# — never another tier's documents.
+# The source files each tier but the C++ one emits documents for. scip-clang emits one for
+# each file its compilation database reaches, whatever its name (`kernel.cu`, `main.mm`,
+# a header with no suffix), so the C++ tier owns every path no suffix here names
+# (`path_tier`). An entry can run more than one tier (Python and TypeScript in one
+# repository); compiler rows carry no producer column, so a full run retires only the
+# live paths its own tier owns — never another tier's documents.
 SUFFIXES: dict[str, tuple[str, ...]] = {
-    "clang": (
-        ".c",
-        ".cc",
-        ".cpp",
-        ".cxx",
-        ".c++",
-        ".h",
-        ".hh",
-        ".hpp",
-        ".hxx",
-        ".h++",
-        ".ipp",
-        ".inl",
-    ),
     "typescript": (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"),
     "go": (".go",),
     "python": (".py", ".pyi"),
@@ -185,15 +173,36 @@ SUFFIXES: dict[str, tuple[str, ...]] = {
 }
 
 
+def path_tier(path: str) -> str:
+    """The tier that owns `path`: the one with a suffix it ends in, in any case, else the
+    C++ tier. That tier's watermark vouches for the file's compiler rows
+    (`path_watermark_key`), and its runs alone write or retire them (`owns_path`)."""
+    low = path.lower()
+    return next((tier for tier, suffixes in SUFFIXES.items() if low.endswith(suffixes)), "clang")
+
+
 def owns_path(producer: str, path: str) -> bool:
-    """Whether `producer` could have emitted a compiler document for `path`."""
-    return path.lower().endswith(SUFFIXES.get(normalize_producer(producer), ()))
+    """Whether `path` is the file of `producer`'s tier (`path_tier`), the one tier that
+    could have emitted a compiler document for it."""
+    return path_tier(path) == normalize_producer(producer)
+
+
+def owned_suffixes(producer: str) -> tuple[tuple[str, ...], bool]:
+    """`owns_path` as a test of suffixes, for a read that picks the tier's paths in SQL:
+    the tier owns a path when whether the path ends in one of the suffixes, in any case,
+    is the flag. That is its own suffixes and True, or for the C++ tier every other
+    tier's and False; a producer of no tier owns no path."""
+    tier = normalize_producer(producer)
+    if tier != "clang":
+        return SUFFIXES.get(tier, ()), True
+    return tuple(s for suffixes in SUFFIXES.values() for s in suffixes), False
 
 
 def path_watermark_key(path: str) -> str:
-    """The watermark of the tier that owns `path`: its compiler rows are as current as
-    that tier's last run. A file no tier owns keeps the C++ key."""
-    return next((t.watermark_key for t in TIERS if owns_path(t.producer, path)), "scip_commit")
+    """The watermark of the tier that owns `path` (`path_tier`): its compiler rows are as
+    current as that tier's last run."""
+    tier = path_tier(path)
+    return next(t.watermark_key for t in TIERS if t.producer == tier)
 
 
 def normalize_producer(producer: str) -> str:
@@ -273,7 +282,9 @@ __all__ = [
     "compiler_tiers",
     "state_value",
     "normalize_producer",
+    "owned_suffixes",
     "owns_path",
+    "path_tier",
     "path_watermark_key",
     "primary_producer",
 ]

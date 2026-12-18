@@ -18,7 +18,7 @@ from server.code.domain.index.compiler_tiers import (
     applying_key,
     named_detail_of,
     named_since,
-    owns_path,
+    owned_suffixes,
     path_watermark_key,
 )
 from server.code.domain.index.state import REVISION_MARK, SCIP_STALE_PREFIX
@@ -52,6 +52,10 @@ UNMOVED_APPLY = "(an apply its move did not follow)"
 # The watermarks of the tiers dated by indexed_at, which `scip_stale_paths` reads by age
 # and commit (`INDEXED_AT_TIERS`)
 _DATED_KEYS = [t.watermark_key for t in TIERS if t.producer in INDEXED_AT_TIERS]
+# `owns_path` over a row's `path`, bound by `_owned`. `lower` folds ASCII only;
+# `owns_path`'s `str.lower` folds more, but no fold of another character makes a path end
+# in a tier's suffix.
+_OWNED = "arrayExists(s -> endsWith(lower(path), s), {suffixes:Array(String)}) = {owned:Bool}"
 # Paths whose rows spell a member after a `.` (Java's and Scala's `<scope>::Type.member`)
 _DOT_MEMBER_PATH = r"\.(java|scala|sc)$"
 # The kinds of a `.` member there, the JVM lanes': the objects and columns a Java file's
@@ -62,6 +66,12 @@ _DOT_MEMBER_PATH = r"\.(java|scala|sc)$"
 # type and parameter lists (empty for `def total: Long`), and the compiler tier's a JVM
 # descriptor
 _DOT_MEMBER_KINDS = ("class", "interface", "enum", "record", "function")
+
+
+def _owned(tier: str) -> dict[str, Any]:
+    """The parameters `_OWNED` binds to read the paths `tier` owns (`owned_suffixes`)."""
+    suffixes, owned = owned_suffixes(tier)
+    return {"suffixes": list(suffixes), "owned": owned}
 
 
 def _marks_in_force(keys: str) -> str:
@@ -702,41 +712,39 @@ class SymbolsMixin(CodeRepoBase):
         org: str,
         ns: str,
         version: int,
-        suffixes: tuple[str, ...],
+        tier: str,
         *,
         limit: int,
         after: str = "",
     ) -> list[str]:
-        """The paths ending in one of `suffixes` in any case (`owns_path`'s test) that hold
-        a compiler-tier row version, a symbol or an edge from the file, live or a
-        tombstone, at `version` or later: the files an uploaded batch may have written
-        since it named itself under its tier's `applying_key`, once the list of them went
-        with its parts (`entry_lock.mark_unmoved_rows`). Read without `FINAL`: a version
-        merged into a later one is read through it. At most `limit`, in path order from
-        past `after`: the last path of a full page is the next page's `after`."""
+        """The paths `tier` owns (`owns_path`) that hold a compiler-tier row version, a
+        symbol or an edge from the file, live or a tombstone, at `version` or later: the
+        files an uploaded batch may have written since it named itself under its tier's
+        `applying_key`, once the list of them went with its parts
+        (`entry_lock.mark_unmoved_rows`). Read without `FINAL`: a version merged into a
+        later one is read through it. At most `limit`, in path order from past `after`:
+        the last path of a full page is the next page's `after`."""
         rows = await self._ch.query_all(
-            """
+            f"""
             SELECT path FROM (
                 SELECT DISTINCT path
                 FROM loom.code_symbols
-                WHERE org = {org:String} AND namespace = {ns:String} AND tier = 'scip'
-                  AND version >= {since:UInt64} AND path > {after:String}
-                  AND arrayExists(s -> endsWith(lower(path), s), {suffixes:Array(String)})
+                WHERE org = {{org:String}} AND namespace = {{ns:String}} AND tier = 'scip'
+                  AND version >= {{since:UInt64}} AND path > {{after:String}} AND {_OWNED}
                 UNION DISTINCT
                 SELECT DISTINCT path
                 FROM loom.code_edges
-                WHERE org = {org:String} AND namespace = {ns:String} AND tier = 'scip'
-                  AND version >= {since:UInt64} AND path > {after:String}
-                  AND arrayExists(s -> endsWith(lower(path), s), {suffixes:Array(String)})
+                WHERE org = {{org:String}} AND namespace = {{ns:String}} AND tier = 'scip'
+                  AND version >= {{since:UInt64}} AND path > {{after:String}} AND {_OWNED}
             )
             ORDER BY path
-            LIMIT {limit:UInt32}
+            LIMIT {{limit:UInt32}}
             """,
             {
                 "org": org,
                 "ns": ns,
                 "since": max(0, int(version)),
-                "suffixes": list(suffixes),
+                **_owned(tier),
                 "after": after,
                 "limit": int(limit),
             },
@@ -817,11 +825,7 @@ class SymbolsMixin(CodeRepoBase):
             fresh |= {str(r["path"]) for r in rows}
         for watermark, since in unmoved.items():
             tier = next(t.producer for t in TIERS if t.watermark_key == watermark)
-            owned = [
-                p
-                for p in asked
-                if p in fresh and path_watermark_key(p) == watermark and owns_path(tier, p)
-            ]
+            owned = [p for p in asked if p in fresh and path_watermark_key(p) == watermark]
             fresh -= await self._unmoved_paths(org, ns, tier, since, owned)
         # the query names the FRESH paths; every other asked path is stale
         return set(asked) - fresh
@@ -907,7 +911,7 @@ class SymbolsMixin(CodeRepoBase):
         org: str,
         ns: str,
         watermark_key: str,
-        suffixes: tuple[str, ...],
+        tier: str,
         *,
         limit: int,
         after: str = "",
@@ -916,17 +920,16 @@ class SymbolsMixin(CodeRepoBase):
         other_than: str = "",
         held_to: datetime | None = None,
     ) -> list[str]:
-        """The live paths ending in one of `suffixes` in any case (`owns_path`'s test)
-        whose `code_files` row is newer than the time `watermark_key` holds to (its
-        `updated_at`), all of them while it is unset or cleared: the files of a tier that
-        `scip_stale_paths` reads stale against its watermark by their rows' age. The fast
-        tier writes the row when the file changes, and when it indexes the file again (a
-        heal). At most `limit`, in path order from past `after`: the last path of a full
-        page is the next page's `after`. With `held_to`, the time the watermark held to
-        when the caller read it, the rows newer than the earlier of the two times; with
-        `since`, only the rows written at or after it; with `until`, only those written at
-        or before it; with `other_than`, only the rows indexed at another commit
-        (`indexed_commit`)."""
+        """The live paths `tier` owns (`owns_path`) whose `code_files` row is newer than
+        the time `watermark_key` holds to (its `updated_at`), all of them while it is unset
+        or cleared: the files of a tier that `scip_stale_paths` reads stale against its
+        watermark by their rows' age. The fast tier writes the row when the file changes,
+        and when it indexes the file again (a heal). At most `limit`, in path order from
+        past `after`: the last path of a full page is the next page's `after`. With
+        `held_to`, the time the watermark held to when the caller read it, the rows newer
+        than the earlier of the two times; with `since`, only the rows written at or after
+        it; with `until`, only those written at or before it; with `other_than`, only the
+        rows indexed at another commit (`indexed_commit`)."""
         # max() over no row is 1970, as the stale read takes a missing key
         stamp = """(
                   SELECT max(updated_at) FROM loom.code_index_state FINAL
@@ -939,10 +942,7 @@ class SymbolsMixin(CodeRepoBase):
             SELECT path
             FROM loom.code_files FINAL
             WHERE org = {{org:String}} AND namespace = {{ns:String}} AND tombstoned_at IS NULL
-              AND path > {{after:String}}
-              -- `lower` folds ASCII only; `owns_path`'s `str.lower` folds more, but no
-              -- fold of another character makes a path end in one of the suffixes
-              AND arrayExists(s -> endsWith(lower(path), s), {{suffixes:Array(String)}})
+              AND path > {{after:String}} AND {_OWNED}
               AND created_at > {stamp}
               {"AND created_at >= {since:DateTime}" if since is not None else ""}
               {"AND created_at <= {until:DateTime}" if until is not None else ""}
@@ -954,7 +954,7 @@ class SymbolsMixin(CodeRepoBase):
                 "org": org,
                 "ns": ns,
                 "key": watermark_key,
-                "suffixes": list(suffixes),
+                **_owned(tier),
                 "after": after,
                 "limit": limit,
                 **({"since": since} if since is not None else {}),

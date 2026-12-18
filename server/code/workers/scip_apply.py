@@ -745,7 +745,6 @@ async def _mark_unlisted(
     the rows are read from the earlier of it and the watermark's stamp
     (`mark_uncovered`). The paths are read `MARKS_PAGE` at a time."""
     from server.code.app.index.scip_delta import uncovered_of
-    from server.code.domain.index.compiler_tiers import SUFFIXES
     from server.code.domain.index.state import REVISION_MARK, SCIP_STALE_PREFIX
     from server.core.ch import own_write_reads
 
@@ -758,7 +757,7 @@ async def _mark_unlisted(
                 org,
                 ns,
                 watermark_key_for("go"),
-                SUFFIXES["go"],
+                "go",
                 limit=MARKS_PAGE,
                 after=after,
                 since=since,

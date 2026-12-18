@@ -172,7 +172,6 @@ async def test_a_current_pass_restamps_only_rows_its_target_holds(
     entry it read, which a batch that publishes since outranks
     (`test_code_scip_tier_watermark`)."""
     from server.code.app.index import compiler_tier
-    from server.code.domain.index.compiler_tiers import SUFFIXES
     from server.code.store.index import base as store_base
     from server.core.ch import sequential_reads_active
 
@@ -192,7 +191,7 @@ async def test_a_current_pass_restamps_only_rows_its_target_holds(
         return None if entry is None else {**read, **entry}
 
     async def written_after(*a: Any, limit: int, other_than: str = "") -> list[str]:
-        assert a == ("org", "code", key, SUFFIXES[producer]) and limit == 1
+        assert a == ("org", "code", key, producer) and limit == 1
         assert other_than in ("", target)
         assert sequential_reads_active()  # a row another host inserted is seen
         return ["a/x"] if newer and (other or not other_than) else []

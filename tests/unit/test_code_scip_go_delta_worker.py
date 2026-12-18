@@ -2689,8 +2689,8 @@ async def test_only_a_batch_s_watermark_reads_as_an_upload_s(
 
     repo = AsyncMock()
 
-    async def written_after(org, ns, key, suffixes, *, limit: int) -> list[str]:
-        assert (org, ns, key, suffixes, limit) == ("org", "code-go", w.WATERMARK, (".go",), 1)
+    async def written_after(org, ns, key, tier, *, limit: int) -> list[str]:
+        assert (org, ns, key, tier, limit) == ("org", "code-go", w.WATERMARK, "go", 1)
         return rows
 
     repo.paths_written_after.side_effect = written_after
@@ -3128,15 +3128,13 @@ async def test_a_current_pass_moves_its_native_watermarks_stamp_past_the_targets
     """A pass that finds the tier current at the target, on a watermark no batch wrote,
     moves its stamp to the pass's own start when every Go row newer than it was indexed
     at the target (`restamp_current`); a newer row of another commit keeps it."""
-    from server.code.app.index import compiler_tier
-
     stamp, old = datetime(2026, 1, 1, 12, 0, 0), datetime(2026, 1, 1, 11, 0, 0)
     state = {"git_head": _T, w.WATERMARK: _T}
     repo = _stateful_repo(state)
     repo.stamps[w.WATERMARK] = old
 
     async def written_after(*a: Any, limit: int, other_than: str = "", **kw: Any) -> list[str]:
-        assert a[2:] == (w.WATERMARK, compiler_tier.SUFFIXES[w.PRODUCER])
+        assert a[2:] == (w.WATERMARK, w.PRODUCER)
         return ["a/x.go"] if other or not other_than else []
 
     repo.paths_written_after.side_effect = written_after
@@ -3393,7 +3391,7 @@ async def test_a_pass_settles_the_file_rows_fence_and_ties_the_rows_before_the_w
         calls.append("fence")
         yield lambda _: None
 
-    async def written_after(org, ns, key, suffixes, **kw: Any) -> list[str]:
+    async def written_after(org, ns, key, tier, **kw: Any) -> list[str]:
         assert (key, kw["other_than"]) == (w.WATERMARK, _T) and w.WATERMARK not in repo.writes
         calls.append("read")
         return []

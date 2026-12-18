@@ -1,5 +1,5 @@
-"""A file's compiler-tier rows are as current as the last run of the tier that owns its
-suffix (`compiler_tiers.SUFFIXES`): a TypeScript, Go or Python file is never read fresh
+"""A file's compiler-tier rows are as current as the last run of the tier that owns it
+(`compiler_tiers.path_tier`): a TypeScript, Go or Python file is never read fresh
 or stale against the C++ tier's run, and a Go file whose module that run did not build
 is not read fresh either."""
 
@@ -281,11 +281,15 @@ async def test_the_files_written_after_a_watermark_are_all_while_it_is_unset_or_
     upper = "c/Z.GO"
 
     async def written() -> list[str]:
-        return await repo.paths_written_after(org, ns, "scip_commit_go", (".go",), limit=100)
+        return await repo.paths_written_after(org, ns, "scip_commit_go", "go", limit=100)
 
     _fast_tier_writes(ch_client, org, ns, [GO_A, TS], _ago(180))
     _fast_tier_writes(ch_client, org, ns, [GO_B, upper], _ago(60))
     assert await written() == [GO_A, GO_B, upper]
+    # the C++ tier's are the files no other tier's suffix names, whatever their name
+    _fast_tier_writes(ch_client, org, ns, ["src/kernel.cu", "include/custom"], _ago(60))
+    cxx = await repo.paths_written_after(org, ns, "scip_commit", "clang", limit=100)
+    assert cxx == ["include/custom", "src/kernel.cu"]
     await _tiers_ran(repo, org, ns, _ago(120), ["scip_commit_go"], monkeypatch)
     assert await written() == [GO_B, upper]
     await _tiers_ran(repo, org, ns, _ago(30), ["scip_commit_go"], monkeypatch, commit="")
@@ -311,7 +315,7 @@ async def test_the_files_written_after_a_watermark_are_read_a_page_at_a_time(
 
     async def page(after: str, since: datetime | None = None) -> list[str]:
         return await repo.paths_written_after(
-            org, ns, "scip_commit_go", (".go",), limit=2, after=after, since=since
+            org, ns, "scip_commit_go", "go", limit=2, after=after, since=since
         )
 
     assert [await page(""), await page("a/1.go"), await page("a/3.GO")] == [
@@ -328,9 +332,10 @@ async def test_the_files_written_after_a_watermark_are_read_a_page_at_a_time(
 async def test_the_files_with_a_compiler_row_written_since_a_version_are_read_a_page_at_a_time(
     ch_client: Any,
 ) -> None:
-    """A compiler-tier symbol or edge from a file of the tier's suffixes, at the version or
-    past it, counts the file, a tombstone too, in path order from past `after`: one only
-    before it, a fast-tier symbol or another tier's suffix does not."""
+    """A compiler-tier symbol or edge from a file the tier owns, at the version or past it,
+    counts the file, a tombstone too, in path order from past `after`: one only before it,
+    a fast-tier symbol or another tier's file does not. The C++ tier owns the files no
+    other tier's suffix names."""
     org, ns = unique_org("scip-written-since"), "code-written-since"
     repo = await _repo()
     since, gone = 10**18, _ago(5).replace(tzinfo=UTC)
@@ -340,6 +345,8 @@ async def test_the_files_with_a_compiler_row_written_since_a_version_are_read_a_
         ("scip", "d.ts", None, since - 1),
         ("treesitter", "g.ts", None, since + 1),
         ("scip", "h.go", None, since + 1),
+        ("scip", "j.cu", None, since + 1),
+        ("scip", "k", None, since + 1),
     ]
     ch_client.insert(
         "loom.code_symbols",
@@ -357,7 +364,7 @@ async def test_the_files_with_a_compiler_row_written_since_a_version_are_read_a_
 
     async def page(version: int, after: str = "", limit: int = 2) -> list[str]:
         return await repo.scip_paths_written_since(
-            org, ns, version, (".ts", ".tsx"), limit=limit, after=after
+            org, ns, version, "typescript", limit=limit, after=after
         )
 
     assert [await page(since), await page(since, "b.ts"), await page(since, "f.ts")] == [
@@ -366,6 +373,8 @@ async def test_the_files_with_a_compiler_row_written_since_a_version_are_read_a_
         [],
     ]
     assert await page(0, limit=10) == ["a.ts", "b.ts", "c.TS", "d.ts", "f.ts", "i.ts"]
+    cxx = await repo.scip_paths_written_since(org, ns, since, "clang", limit=10)
+    assert cxx == ["j.cu", "k"]
 
 
 @pytest.mark.asyncio
@@ -1684,6 +1693,42 @@ async def test_a_file_an_apply_wrote_before_its_move_reads_stale_while_its_key_n
     assert await repo.scip_stale_paths(org, ns, paths) == stale
     await repo.set_state(org, ns, applying, "")
     assert await repo.scip_stale_paths(org, ns, paths) == set()
+
+
+@pytest.mark.asyncio
+async def test_every_file_the_cxx_watermark_vouches_for_reads_stale_and_is_marked_after_its_apply(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The fast tier's rows and `scip_commit` are at `a`, and the C++ tier's `applying_key`
+    names an uploaded batch of `b`, whose apply wrote the rows of a `.cpp` file, a CUDA
+    and an Objective-C++ source and a header with no suffix: scip-clang emits a document
+    for each file its compile database reaches, and the C++ watermark vouches for each.
+    Each reads stale while the key names the apply, and the claim's scan of what the
+    expired batch wrote marks each, as it leaves a Python file, which another tier owns,
+    to that tier."""
+    from server.code.app.index.entry_lock import mark_unmoved_rows, named_batch
+    from server.code.domain.index.compiler_tiers import named_detail
+
+    org, ns = unique_org("scip-cxx-unmoved"), "code-cxx-unmoved"
+    cxx = ["src/core.cpp", "src/kernel.cu", "src/main.mm", "include/custom"]
+    repo = await _repo()
+    a, b = "a" * 40, "b" * 40
+    _fast_tier_writes(ch_client, org, ns, [*cxx, PY], _ago(180), a)
+    await _tiers_ran(repo, org, ns, _ago(120), ["scip_commit", "scip_commit_py"], monkeypatch)
+    applying = "scip_commit_applying"
+    await repo.set_state(org, ns, applying, str(uuid.uuid4()), detail=named_detail(b, _ago(30)))
+    for path, tier in [*((p, "clang") for p in cxx), (PY, "python")]:
+        # a name of its own: a symbol's row is keyed by its name, not its path
+        symbols = [ScipSymbol(qualified_name=f"newTarget@{path}", line_start=1, line_end=2)]
+        delta = ScipDelta(commit=b, files=[ScipFile(path=path, symbols=symbols)])
+        await apply_delta(repo, org, ns, delta, tier=tier)
+    assert await repo.scip_stale_paths(org, ns, [*cxx, PY]) == set(cxx)
+    named = await named_batch(repo, org, ns, "scip_commit")
+    assert (named.commit, named.owed) == (b, "expired")  # its record is gone
+    await mark_unmoved_rows(repo, org, ns, "scip_commit", named)
+    assert await repo.scip_stale_marks(org, ns, "clang", value=b) == set(cxx)
+    await repo.set_state(org, ns, applying, "")
+    assert await repo.scip_stale_paths(org, ns, [*cxx, PY]) == set(cxx)
 
 
 @pytest.mark.asyncio

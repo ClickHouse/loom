@@ -604,7 +604,7 @@ async def mark_unmoved_rows(
     reads the files of the attempt the key names stale (`CodeRepo.scip_stale_paths`). A
     mark stands under any later move, until a delta of the tier applies or deletes the
     file."""
-    from server.code.domain.index.compiler_tiers import SUFFIXES, TIERS
+    from server.code.domain.index.compiler_tiers import TIERS
     from server.code.domain.index.state import MARKS_PAGE, SCIP_STALE_PREFIX
     from server.core.ch import own_write_reads
 
@@ -617,7 +617,7 @@ async def mark_unmoved_rows(
             org, namespace, tier, since, limit=MARKS_PAGE, after=after
         ),
         lambda after: repo.scip_paths_written_since(
-            org, namespace, since, SUFFIXES[tier], limit=MARKS_PAGE, after=after
+            org, namespace, since, tier, limit=MARKS_PAGE, after=after
         ),
     )
     for read in reads:

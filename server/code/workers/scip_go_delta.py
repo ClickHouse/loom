@@ -110,7 +110,7 @@ from server.code.app.index.gitrepo import (
 from server.code.app.index.output_mask import Unmasked
 from server.code.app.index.sandbox import tool_mounts
 from server.code.app.index.tier_health import error_text, note_unavailable
-from server.code.domain.index.compiler_tiers import SUFFIXES, owns_path
+from server.code.domain.index.compiler_tiers import owns_path
 from server.code.domain.index.state import REVISION_MARK, SCIP_STALE_PREFIX
 from server.code.domain.index.tier_health import (
     REFUSAL_HELD,
@@ -477,7 +477,7 @@ async def _uploaded(repo: CodeRepo, cfg: RepoConfig, read: Watermark) -> tuple[b
     compiled, which no window from the watermark's commit lists."""
     if not (read.commit and read.detail):
         return False, False
-    key = (cfg.org, cfg.namespace, WATERMARK, SUFFIXES[PRODUCER])
+    key = (cfg.org, cfg.namespace, WATERMARK, PRODUCER)
     return True, bool(await repo.paths_written_after(*key, limit=1))
 
 

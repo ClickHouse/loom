@@ -1006,9 +1006,11 @@ class _Applying:
         return {"batch_id": batch_id, "status": self.status, "total_parts": self.total}
 
     async def scip_paths_written_since(
-        self, org: str, ns: str, version: int, suffixes: tuple[str, ...], *, limit: int, after: str
+        self, org: str, ns: str, version: int, tier: str, *, limit: int, after: str
     ) -> list[str]:
-        held = (p for p, at in self.rows.items() if at >= version and p.endswith(suffixes))
+        from server.code.domain.index.compiler_tiers import owns_path
+
+        held = (p for p, at in self.rows.items() if at >= version and owns_path(tier, p))
         return sorted(p for p in held if p > after)[:limit]
 
     async def scip_marks_written_since(

@@ -50,7 +50,7 @@ from server.code.app.index.sandbox import JobOptions, run_job, sandbox_available
 from server.code.app.index.scip_delta import DELTA_VERSIONS
 from server.code.app.index.untrusted_files import FileRefused
 from server.code.domain.index import tier_health as tier_health_rules
-from server.code.domain.index.compiler_tiers import CLOCK_MARGIN, SUFFIXES, watermark_key_for
+from server.code.domain.index.compiler_tiers import CLOCK_MARGIN, watermark_key_for
 from server.code.domain.index.repos import checkout_for, externally_indexed
 from server.code.domain.index.tier_health import REFUSAL_HELD
 from server.code.store.index import pg_scip_jobs
@@ -908,7 +908,7 @@ async def restamp_current(
     from server.core.ch import own_write_reads
 
     org, ns = cfg.org, cfg.namespace
-    key = (org, ns, watermark, SUFFIXES[producer])
+    key = (org, ns, watermark, producer)
     read_at = naive_utc_now()
     with own_write_reads():
         entry = await repo.get_state_entry(org, ns, watermark)

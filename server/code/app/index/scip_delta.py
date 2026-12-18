@@ -35,7 +35,7 @@ from server.code.app.index.entry_lock import (
     name_pass_apply,
 )
 from server.code.domain.extract.treesitter import symbol_id
-from server.code.domain.index.compiler_tiers import CLOCK_MARGIN, INDEXED_AT_TIERS, SUFFIXES, TIERS
+from server.code.domain.index.compiler_tiers import CLOCK_MARGIN, INDEXED_AT_TIERS, TIERS
 from server.code.domain.index.state import MARKS_PAGE, REVISION_MARK, SCIP_STALE_PREFIX
 from server.code.store.index import CodeRepo, build_row
 from server.core.ch import own_write_reads
@@ -617,7 +617,7 @@ async def mark_uncovered(
                 org,
                 ns,
                 key,
-                SUFFIXES[tier],
+                tier,
                 limit=MARKS_PAGE,
                 after=after,
                 until=until,

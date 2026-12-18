@@ -19,7 +19,7 @@ import pytest
 
 from server.code.app.index import entry_lock, scip_delta
 from server.code.app.index.scip_delta import ScipDelta, ScipFile
-from server.code.domain.index.compiler_tiers import SUFFIXES, watermark_key_for
+from server.code.domain.index.compiler_tiers import owns_path, watermark_key_for
 from server.code.store.index import base as store_base
 from server.code.workers import scip_apply
 from server.core.ch import LateSendError, sequential_reads_active
@@ -129,7 +129,7 @@ class _Uploads:
         org: str,
         ns: str,
         key: str,
-        suffixes: tuple[str, ...],
+        tier: str,
         *,
         limit: int,
         after: str = "",
@@ -143,15 +143,15 @@ class _Uploads:
         if key != "scip_commit_go":
             assert other_than == C
             self.calls.append((f"read {key}", self.fenced))
-            return sorted(p for p in self.written if p.lower().endswith(suffixes) and p > after)
-        assert (key, suffixes) == ("scip_commit_go", SUFFIXES["go"])
+            return sorted(p for p in self.written if owns_path(tier, p) and p > after)
+        assert (key, tier) == ("scip_commit_go", "go")
         assert not other_than  # a Go batch reads its rows once for both marks
         self.calls.append(("read", self.fenced))
         self.pages.append((after, since))
         written = self.written if sequential_reads_active() else self.written_before
         if since is not None:
             written = self.late if self.fenced else []
-        return sorted(p for p in written if p.lower().endswith(suffixes) and p > after)[:limit]
+        return sorted(p for p in written if owns_path(tier, p) and p > after)[:limit]
 
     async def get_state_entry(self, org: str, ns: str, key: str) -> dict[str, Any] | None:
         """The watermark the pass found, stamped before every row of `written`, or the
@@ -167,12 +167,12 @@ class _Uploads:
         org: str,
         ns: str,
         version: int,
-        suffixes: tuple[str, ...],
+        tier: str,
         *,
         limit: int,
         after: str = "",
     ) -> list[str]:
-        rows = (p for p in self.rows if p.lower().endswith(suffixes) and p > after)
+        rows = (p for p in self.rows if owns_path(tier, p) and p > after)
         return sorted(p for p in rows if self.rows_at.get(p, 0) >= version)[:limit]
 
     async def scip_marks_written_since(
