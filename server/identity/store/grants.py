@@ -813,8 +813,7 @@ async def held_by_others(
             " WHERE org = $1 AND namespace = ANY($2::text[])"
             f" AND NOT (lower(subject) = ANY($3::text[])) AND {LIVE_GRANT}",
             org,
-            # a name Postgres cannot store holds no grant
-            [ns for ns in namespaces if not pg.unstorable(ns)],
+            pg.storable(namespaces),
             _excluded(subjects),
         )
         return {str(r["namespace"]) for r in found}
@@ -894,7 +893,7 @@ async def active_admin_subjects(
 def _excluded(subjects: Sequence[str]) -> list[str]:
     """Spellings to leave out, lowered, without one Postgres cannot store: no row holds it,
     so it leaves out nothing, and the read would match none with it bound."""
-    return [s.lower() for s in subjects if not pg.unstorable(s)]
+    return [s.lower() for s in pg.storable(subjects)]
 
 
 async def ranked_live_grants(

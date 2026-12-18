@@ -55,21 +55,23 @@ def _tool_call(tool: str, arguments: dict) -> dict:
     }
 
 
+def _grant_row(org: str, namespace: str, subject: str, role: str) -> dict[str, Any]:
+    now = datetime.now(UTC).replace(microsecond=0, tzinfo=None)
+    return {
+        "org": org,
+        "namespace": namespace,
+        "subject": subject,
+        "role": role,
+        "granted_at": now,
+        "granted_by": "it",
+        "version": time.time_ns(),
+    }
+
+
 async def _grant_writer(org: str, namespace: str, subject: str, *, revoke: bool) -> None:
     """A person's writer grant on `namespace`, or its revocation."""
-    now = datetime.now(UTC).replace(microsecond=0, tzinfo=None)
-    await _grant_rows(
-        {
-            "org": org,
-            "namespace": namespace,
-            "subject": subject,
-            "role": "writer",
-            "granted_at": now,
-            "granted_by": "it",
-            "revoked_at": now if revoke else None,
-            "version": time.time_ns(),
-        }
-    )
+    row = _grant_row(org, namespace, subject, "writer")
+    await _grant_rows({**row, "revoked_at": row["granted_at"] if revoke else None})
 
 
 async def _grant_rows(*rows: dict[str, Any]) -> None:
@@ -331,19 +333,6 @@ async def _restricted_namespace(org: str, namespace: str) -> None:
         await register_rows(ch, [row])
 
 
-def _grant(org: str, namespace: str, subject: str, role: str) -> dict[str, Any]:
-    now = datetime.now(UTC).replace(microsecond=0, tzinfo=None)
-    return {
-        "org": org,
-        "namespace": namespace,
-        "subject": subject,
-        "role": role,
-        "granted_at": now,
-        "granted_by": "it",
-        "version": time.time_ns(),
-    }
-
-
 @pytest.mark.asyncio
 async def test_a_restricted_namespace_beside_star_reads_at_the_persons_grant(
     control_plane_url: str,
@@ -361,9 +350,9 @@ async def test_a_restricted_namespace_beside_star_reads_at_the_persons_grant(
     home, secret = f"home-{uuid.uuid4().hex[:6]}", f"priv-{uuid.uuid4().hex[:6]}"
     await _restricted_namespace(org, secret)
     await _grant_rows(
-        _grant(org, home, person, "writer"),
-        _grant(org, secret, person, "viewer"),
-        _grant(org, home, other, "writer"),
+        _grant_row(org, home, person, "writer"),
+        _grant_row(org, secret, person, "viewer"),
+        _grant_row(org, home, other, "writer"),
     )
 
     def token_of(subject: str) -> str:

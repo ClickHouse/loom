@@ -837,11 +837,11 @@ async def _membership_rows(
     `subjects` — one person's aliases, or a token's creator's. With `owner`, after them, a
     row (`owned = 1`, no role) for each live auto-registered namespace that names that
     owner, in the same read."""
+    if pg.enabled():
+        return await _pg_membership_rows(ch, org, subjects, owner=owner)
     from server.identity.app.namespace_autoregister import AUTO_REGISTER_TAG
 
     subs = lowered(subjects)
-    if pg.enabled():
-        return await _pg_membership_rows(ch, org, subjects, owner=owner)
     params: dict[str, Any] = {"org": org, "subs": subs, "visitors": list(dict.fromkeys(subjects))}
     if owner:
         params |= {"owner": owner, "marker": AUTO_REGISTER_TAG}
