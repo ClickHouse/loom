@@ -3572,6 +3572,7 @@ export interface ConflictBacklog {
 export interface ConflictSourceCounts {
   plugin_captured?: number;
   caller_written?: number;
+  agent_written?: number;
   unknown?: number;
 }
 

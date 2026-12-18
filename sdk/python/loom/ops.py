@@ -12833,6 +12833,7 @@ class ConflictSourceCounts(TypedDict, total=False):
 
     plugin_captured: NotRequired[int]
     caller_written: NotRequired[int]
+    agent_written: NotRequired[int]
     unknown: NotRequired[int]
 
 

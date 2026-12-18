@@ -1268,6 +1268,9 @@ export interface ReviewCounts {
 export interface ConflictSourceCounts {
   plugin_captured: number;
   caller_written: number;
+  /** Written by an agent or a service (a `process:` actor); absent from a server one build
+   *  behind, which counts those rows as unknown. */
+  agent_written?: number;
   unknown: number;
 }
 

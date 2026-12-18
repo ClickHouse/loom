@@ -26524,6 +26524,8 @@ pub struct ConflictSourceCounts {
     pub plugin_captured: Integer,
     #[serde(default = "default_conflict_source_counts_caller_written")]
     pub caller_written: Integer,
+    #[serde(default = "default_conflict_source_counts_agent_written")]
+    pub agent_written: Integer,
     #[serde(default = "default_conflict_source_counts_unknown")]
     pub unknown: Integer,
 }
@@ -106322,20 +106324,29 @@ fn default_conflict_source_counts_plugin_captured() -> Integer {
 fn default_conflict_source_counts_caller_written() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_conflict_source_counts_agent_written() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_conflict_source_counts_unknown() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_conflict_backlog_pending_judgement() -> ConflictSourceCounts {
-    serde_json::from_str("{\"plugin_captured\":0,\"caller_written\":0,\"unknown\":0}")
-        .expect("schema default")
+    serde_json::from_str(
+        "{\"plugin_captured\":0,\"caller_written\":0,\"agent_written\":0,\"unknown\":0}",
+    )
+    .expect("schema default")
 }
 fn default_conflict_backlog_resolver_judged() -> ConflictSourceCounts {
-    serde_json::from_str("{\"plugin_captured\":0,\"caller_written\":0,\"unknown\":0}")
-        .expect("schema default")
+    serde_json::from_str(
+        "{\"plugin_captured\":0,\"caller_written\":0,\"agent_written\":0,\"unknown\":0}",
+    )
+    .expect("schema default")
 }
 fn default_conflict_backlog_cosine_only() -> ConflictSourceCounts {
-    serde_json::from_str("{\"plugin_captured\":0,\"caller_written\":0,\"unknown\":0}")
-        .expect("schema default")
+    serde_json::from_str(
+        "{\"plugin_captured\":0,\"caller_written\":0,\"agent_written\":0,\"unknown\":0}",
+    )
+    .expect("schema default")
 }
 fn default_conflicts_list_output_backlog() -> Option<ConflictBacklog> {
     serde_json::from_str("null").expect("schema default")

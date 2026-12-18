@@ -4285,6 +4285,7 @@ type ConflictRow struct {
 type ConflictSourceCounts struct {
 	PluginCaptured *int64 `json:"plugin_captured,omitempty"`
 	CallerWritten  *int64 `json:"caller_written,omitempty"`
+	AgentWritten   *int64 `json:"agent_written,omitempty"`
 	Unknown        *int64 `json:"unknown,omitempty"`
 }
 
