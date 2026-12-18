@@ -1308,6 +1308,14 @@ async def slack_team_ids(
     return tuple(sorted(teams - {""})[:MAX_SLACK_TEAMS])
 
 
+async def slack_follow_details(*, limit: int) -> list[str]:
+    """The sync state `detail` of every active Slack source, `limit` at most, under the
+    Postgres authority (`loom.knowledge.slack_follow_lag_seconds`). On ClickHouse the
+    probe's own statement reads them."""
+    await pg_cursors.require_done(SYNC_STATE_COPY)
+    return await pg_sources.slack_follow_details(SYNC_STATE_CONSUMER, limit=limit)
+
+
 def _team(config: Any) -> str:
     """The team id of a Slack config, a source row's or its sync state's copy; '' when it
     holds none."""

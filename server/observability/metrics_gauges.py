@@ -83,15 +83,17 @@ class _TTLCache:
     `MetricsTimeoutError` and a dropped export cycle (all instruments, not just
     the gauges) on every cache expiry.
     `get()` returns the last value immediately (None before the first refresh
-    lands, and while a census producer's process does not hold the lease,
-    `_census_only`; observers must render it as "no observation", not 0) and
+    lands, and while the producer's `reads_here` says this process does not export it:
+    a census off the lease, `_census_only`, or a worker's reading gone stale; observers
+    must render it as "no observation", not 0) and
     kicks off at most one refresh once the TTL has lapsed.
     """
 
     def __init__(self, ttl_s: float, producer: Callable[[], Any]) -> None:
         self._ttl = ttl_s
         self._producer = producer
-        # A census producer's lease check (`otel_probes._census_only`).
+        # Whether this process exports the producer's value: a census's lease check
+        # (`otel_probes._census_only`), or the freshness of a reading a worker holds.
         self._reads_here: Callable[[], bool] | None = getattr(producer, "reads_here", None)
         self._value: Any = None
         self._fetched_at = 0.0
@@ -117,9 +119,9 @@ class _TTLCache:
     def get(self) -> Any:
         start = False
         with self._lock:
-            # A census another process takes is not this one's to export,
-            # whatever it read while it held the lease. In memory, no ClickHouse.
-            # Back on the lease, the first read is never fetched and refreshes at once.
+            # A value this process does not export (a census another process takes, a
+            # stale reading) is dropped, whatever it read before. In memory, no ClickHouse.
+            # Once it exports again, the first read is never fetched and refreshes at once.
             if self._reads_here is not None and not self._reads_here():
                 self._value, self._fetched_at = None, 0.0
                 return None

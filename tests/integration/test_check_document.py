@@ -4,10 +4,11 @@
 namespace admin.
 
 A defect these fail on: a removal row without its address hash, item time, cause or pass
-id, or with the title or the address; a writer's row the match misses (a person's delete,
-an exclusion, a release leg's delete); a Slack permalink that matches no thread because
-the team id is read from the source's row alone while an older build left it empty; the
-day lookup reading the wrong day; and a non-admin reading the rows.
+id, or with the title or the address; a writer's row the match misses (a person's
+delete, an exclusion, a release leg's delete); a Slack permalink that matches no thread
+because the team id is read from the source's row alone while an older build left it
+empty, or from active sources alone; the day lookup reading the wrong day; and a
+non-admin reading the rows.
 
 Skips without LOOM_BASE_URL and LOOM_CH_HOST.
 """
@@ -261,7 +262,7 @@ async def test_a_removed_slack_source_still_names_its_team() -> None:
     still names the team its permalinks resolve by."""
     org, ns = _scope()
     removed = dataclasses.replace(
-        _slack_source(org, ns, "old-chat", {"team_id": TEAM}), active=False, credential_enc=""
+        _slack_source(org, ns, "old-chat", {"team_id": TEAM}), active=False
     )
     async with stores():
         await sources_store.insert_source(removed)
