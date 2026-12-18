@@ -220,7 +220,7 @@ def test_a_read_refused_with_another_4xx_fails_its_check_and_a_5xx_stops_the_run
 
 
 def _setup(
-    *, exists: bool = False, register_fails: bool = False, written: bool = True
+    *, exists: bool = False, register_fails_for: str | None = None, written: bool = True
 ) -> tuple[list[str], list[str]]:
     """Run the harness's setup against a fake server under its erase-on-exit block and
     return the ops it posted and the namespaces it asked to erase."""
@@ -232,8 +232,9 @@ def _setup(
         ops.append(op)
         if op == "namespace.get":
             return {"found": exists}
-        if op == "namespace.register" and register_fails:
-            raise RuntimeError("refused")
+        if op == "namespace.register" and register_fails_for is not None:
+            if str(body["namespace"]).endswith(register_fails_for):
+                raise RuntimeError("refused")
         if op == "erasure.request":
             erased.extend(_chunk_of(body))
         if op == "memory.bulk_set" and not written:
@@ -253,9 +254,16 @@ def test_a_name_that_already_exists_is_neither_registered_written_nor_erased() -
 
 
 def test_a_failed_registration_stops_the_run_and_erases_nothing() -> None:
-    ops, erased = _setup(register_fails=True)
+    ops, erased = _setup(register_fails_for="")
     assert ops == ["namespace.get", "namespace.register"]
     assert erased == []
+
+
+def test_a_failed_second_claim_erases_only_the_first_name_and_writes_nothing() -> None:
+    ops, erased = _setup(register_fails_for="-facts")
+    assert ops.count("namespace.register") == 2
+    assert "memory.bulk_set" not in ops
+    assert len(erased) == 1 and not erased[0].endswith("-facts")
 
 
 def test_a_failed_first_write_erases_only_the_two_namespaces_the_run_created() -> None:

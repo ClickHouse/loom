@@ -37,9 +37,10 @@ Run (needs a live control plane + CH):
 
 Exit 0 when every check passes, 1 when one fails, 2 when the run cannot finish: the
 server is down or answers 5xx or 429, a namespace cannot be claimed, the scenario is not
-fully written, the two ingestions' record stamps leave no `known_as_of` between them, or
-a past-time read is still `pending` at the settle timeout. A read refused with any other
-4xx fails its check.
+fully written, the two ingestions' record stamps leave no `known_as_of` between them, a
+past-time read is still `pending` at the settle timeout, or any other error stops the
+run before the checks are scored. A checked read refused with any other 4xx fails its
+check.
 """
 
 from __future__ import annotations
@@ -63,7 +64,7 @@ from bench import temporal_adr_scenario as sc
 from bench._http import post_json
 from bench.bench_namespaces import (
     erase_on_exit_sync,
-    register_bench_namespace_sync,
+    register_body,
     remember_bench_namespace,
 )
 
@@ -404,14 +405,11 @@ def claim(post: Post, org: str, namespace: str, *, keep: bool) -> None:
     update it, so the run stops before it writes or erases anything there."""
     if post("namespace.get", {"org": org, "namespace": namespace}).get("found") is not False:
         raise RuntimeError(f"namespace {org}/{namespace} already exists")
-    if not register_bench_namespace_sync(
-        post,
-        org=org,
-        namespace=namespace,
-        description="temporal decision timeline",
-        keep=keep,
-    ):
-        raise RuntimeError(f"namespace.register for {org}/{namespace} failed")
+    # A failed registration raises here and stops the run with its own cause.
+    post(
+        "namespace.register",
+        register_body(org, namespace, description="temporal decision timeline", keep=keep),
+    )
     remember_bench_namespace(org, namespace)
 
 
