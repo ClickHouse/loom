@@ -3910,6 +3910,19 @@ settings:
   # [live]
   # knowledge_source_sync_cap_share: 0.25
 
+  # --- links and relations ---
+
+  # The most `derived_from` sources one document write names (knowledge.add, upsert, a
+  # bulk_add entry), 1 to 1,000; a write naming more is refused with 422
+  # `derived_from_limit`. [live]
+  # knowledge_derived_from_max: 50
+
+  # The most documents one `replaces` list names (add, upsert, a bulk_add entry,
+  # update_metadata), 1 to 100; more is refused with 422 `replaces_limit`. Frontmatter
+  # `replaces` and `supersedes` entries past it are stored, not linked, with a warning.
+  # [live]
+  # knowledge_replaces_max: 10
+
   # ===== The MCP transport: tool listing, lean results, session runs =====
 
   # loom_search drops knowledge hits below this cosine similarity (the conversation
