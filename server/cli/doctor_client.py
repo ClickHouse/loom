@@ -1206,7 +1206,8 @@ def _bearer_from_headers(headers: Any) -> str:
 # override them.
 _HOOK_BOUND_DEFAULT_MS = 3000
 _HOOK_BOUND_MAX_MS = 8000
-_HOOK_OVERRIDES = ("LOOM_HOOK_TIMEOUT_MS", "LOOM_HOOK_EXIT_MS", "LOOM_SHUNT_READ_CAP")
+_HOOK_TIMERS = ("LOOM_HOOK_TIMEOUT_MS", "LOOM_HOOK_EXIT_MS")
+_HOOK_OVERRIDES = (*_HOOK_TIMERS, "LOOM_SHUNT_READ_CAP")
 
 
 _JS_RADIX_NUMBER = re.compile(r"0[xX][0-9a-fA-F]+|0[oO][0-7]+|0[bB][01]+")
@@ -1281,8 +1282,7 @@ def _hook_bounds(winners: dict[str, tuple[str, str]]) -> tuple[float | None, flo
 
 
 def _removal(lower: str | None, default: str) -> str:
-    """The closing clause: the next lower entry removal applies when there is one, else
-    `default`, what removal does with none."""
+    """`. Removing it applies <lower>.` when a lower entry exists, else `default`."""
     return default if lower is None else f". Removing it applies {lower}."
 
 
@@ -1294,6 +1294,8 @@ def _exit_grace_message(
     The grace bounds how long a hook stays up after its last send; it leaves the
     request bound alone."""
     bound = "the measured 3–8 s bound" if timeout is None else f"the {_ms(timeout)} bound"
+    if redundant and lower is not None:
+        return f"{setting} repeats {lower}; it is redundant — remove it."
     if timeout is not None and grace == timeout:
         if redundant:
             return (
@@ -1301,8 +1303,6 @@ def _exit_grace_message(
                 "it; it is redundant — remove it."
             )
         return f"{setting} equals the {_ms(timeout)} request bound{_removal(lower, '.')}"
-    if redundant:
-        return f"{setting} repeats {lower}; it is redundant — remove it."
     if grace < (_HOOK_BOUND_DEFAULT_MS if timeout is None else timeout):
         return (
             f"{setting}: a hook exits {_ms(grace)} after its last send, before a request "
@@ -1310,6 +1310,8 @@ def _exit_grace_message(
             f"{_removal(lower, ' — remove it.')}"
         )
     if timeout is None and grace <= _HOOK_BOUND_MAX_MS:
+        if lower is not None:
+            return f"{setting} sets the grace to {_ms(grace)}{_removal(lower, '')}"
         return (
             f"{setting} replaces the grace the measured round trip sets (3–8 s)"
             f"{_removal(lower, ' — remove it and let the round trip set it.')}"
@@ -1331,11 +1333,15 @@ def _timeout_message(setting: str, value: float, lower: str | None, redundant: b
             f"{_removal(lower, '. Remove it to use the measured 3–8 s bound.')}"
         )
     if value > _HOOK_BOUND_DEFAULT_MS:
-        return (
+        held = (
             f"{setting}: every blocking hook (session primer, code shunt, file "
-            f"context, blast radius) may hold a tool call for {value / 1000:g} s. The "
-            "bound derives from the round trip measured at session start "
-            f"(5× rtt, 3–8 s){_removal(lower, ' — remove the override.')}"
+            f"context, blast radius) may hold a tool call for {value / 1000:g} s"
+        )
+        if lower is not None:
+            return held + _removal(lower, "")
+        return (
+            f"{held}. The bound derives from the round trip measured at session start "
+            "(5× rtt, 3–8 s) — remove the override."
         )
     return (
         f"{setting} is below the built-in floor; captures over a slow link "
@@ -1345,18 +1351,20 @@ def _timeout_message(setting: str, value: float, lower: str | None, redundant: b
 
 
 def _timer_message(
-    name: str,
-    raw: str,
-    source: str,
-    setting: str,
+    entry: tuple[str, str, str],
     found: list[tuple[str, str, str]],
     labels: list[str],
+    winners: dict[str, tuple[str, str]],
+    in_session: bool,
 ) -> str:
-    """The line for a LOOM_HOOK_TIMEOUT_MS or LOOM_HOOK_EXIT_MS entry, judged by what
-    the hooks read: a shadowed entry is not read at all, and removing the winner
-    exposes the next lower entry for its name, so its effect is the change in both
-    timers with and without it."""
-    winners = _hook_winners(found, labels)
+    """The line for a LOOM_HOOK_TIMEOUT_MS or LOOM_HOOK_EXIT_MS `entry` (name, raw,
+    source), judged by what the hooks read: a shadowed entry is not read at all, and
+    removing the winner exposes the next lower entry for its name, so its effect is the
+    change in both timers with and without it. In a session the shell's own value is
+    hidden behind a settings entry, so removing a name's lowest settings entry may expose
+    it: that entry is never named redundant."""
+    name, raw, source = entry
+    setting = f"{name}={_shown(raw)} in {source}"
     win_raw, win_source = winners[name]
     if win_source != source:
         return (
@@ -1371,7 +1379,7 @@ def _timer_message(
         if _positive_ms(rest[name]) is None:
             lower += ", which the hooks ignore"
     before, after = _hook_bounds(winners), _hook_bounds(rest)
-    redundant = before == after and None not in before
+    redundant = before == after and not (in_session and name not in rest)
     value = _js_number(raw)
     if not (math.isfinite(value) and value > 0):
         return (
@@ -1395,10 +1403,22 @@ def hook_override_check(home: Path, env: dict[str, str], project: Path | None) -
     found: list[tuple[str, str, str]] = []
     for name in _HOOK_OVERRIDES:
         for where, source in sources:
-            raw = str((where or {}).get(name) or "")
-            if raw:
+            value = (where or {}).get(name)
+            raw = str(value or "")
+            # An empty string in a settings file overrides the shell's value and the hooks
+            # ignore it; an empty variable in the environment is the same as an unset one.
+            if raw or (
+                isinstance(value, str) and source != "the environment" and name in _HOOK_TIMERS
+            ):
                 found.append((name, raw, source))
+    in_session = bool(env.get("CLAUDECODE") or env.get("CLAUDE_CODE_SESSION_ID"))
+    if in_session:
+        # In a session the environment holds Claude Code's copy of each settings value, not
+        # the shell's own value, which the settings entry replaces; the copy is no file.
+        in_settings = {name for name, _, source in found if source != "the environment"}
+        found = [e for e in found if e[2] != "the environment" or e[0] not in in_settings]
     labels = [source for _, source in sources]
+    winners = _hook_winners(found, labels)
     out: list[Check] = []
     for name, raw, source in found:
         setting = f"{name}={_shown(raw)} in {source}"
@@ -1409,7 +1429,7 @@ def hook_override_check(home: Path, env: dict[str, str], project: Path | None) -
                 "measuring it."
             )
         else:
-            why = _timer_message(name, raw, source, setting, found, labels)
+            why = _timer_message((name, raw, source), found, labels, winners, in_session)
         if source in managed:
             why += " It is in the managed settings: ask whoever sets them."
         out.append(("client:hook-override", WARN, why))

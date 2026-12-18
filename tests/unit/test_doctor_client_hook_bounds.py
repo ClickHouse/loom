@@ -422,3 +422,91 @@ def test_an_ignored_local_grace_names_the_lower_one_removal_applies(tmp_path: Pa
         in local
     )
     assert "is overridden by LOOM_HOOK_EXIT_MS=abc" in lines["LOOM_HOOK_EXIT_MS=4000 project"]
+
+
+@pytest.mark.parametrize("marker", ["CLAUDECODE", "CLAUDE_CODE_SESSION_ID"])
+def test_in_a_session_the_environment_copy_of_a_settings_value_is_not_a_line(
+    tmp_path: Path, marker: str
+) -> None:
+    # Claude Code writes the settings value into the process environment, so the doctor run
+    # from a session sees it twice; removing the entry removes the copy too.
+    _settings(tmp_path, {"LOOM_HOOK_TIMEOUT_MS": "8000"})
+    env = {"LOOM_HOOK_TIMEOUT_MS": "8000", marker: "1"}
+    (line,) = _texts(dc.hook_override_check(tmp_path, env, None))
+    assert line.startswith("LOOM_HOOK_TIMEOUT_MS=8000 in ~/.claude/settings.json env")
+    assert "redundant" not in line and "the environment" not in line
+    assert "hold a tool call for 8 s" in line
+
+
+def test_in_a_session_an_environment_value_no_settings_file_sets_is_still_a_line(
+    tmp_path: Path,
+) -> None:
+    _settings(tmp_path, {"LOOM_HOOK_TIMEOUT_MS": "8000"})
+    env = {"LOOM_HOOK_TIMEOUT_MS": "8000", "LOOM_HOOK_EXIT_MS": "5000", "CLAUDECODE": "1"}
+    texts = _texts(dc.hook_override_check(tmp_path, env, None))
+    assert len(texts) == 2
+    assert any(t.startswith("LOOM_HOOK_EXIT_MS=5000 in the environment") for t in texts)
+    assert not any(t.startswith("LOOM_HOOK_TIMEOUT_MS=8000 in the environment") for t in texts)
+
+
+def test_a_grace_that_repeats_the_one_below_it_is_redundant_with_no_timeout(
+    tmp_path: Path,
+) -> None:
+    project = _project(tmp_path, {"LOOM_HOOK_EXIT_MS": "5000"}, {"LOOM_HOOK_EXIT_MS": "5000"})
+    local = _lines(tmp_path, {}, project)["LOOM_HOOK_EXIT_MS=5000 local"]
+    assert f"repeats LOOM_HOOK_EXIT_MS=5000 in {project / '.claude' / 'settings.json'} env" in local
+    assert "it is redundant — remove it" in local
+
+
+def test_a_grace_over_a_lower_one_says_what_removal_applies_not_the_measured_bound(
+    tmp_path: Path,
+) -> None:
+    project = _project(tmp_path, {"LOOM_HOOK_EXIT_MS": "2000"}, {"LOOM_HOOK_EXIT_MS": "5000"})
+    local = _lines(tmp_path, {}, project)["LOOM_HOOK_EXIT_MS=5000 local"]
+    assert local.startswith("LOOM_HOOK_EXIT_MS=5000 in ")
+    assert "sets the grace to 5000 ms. Removing it applies LOOM_HOOK_EXIT_MS=2000 in " in local
+    assert "measured" not in local and "redundant" not in local
+
+
+def test_a_timeout_over_a_lower_one_says_what_removal_applies_not_the_measured_bound(
+    tmp_path: Path,
+) -> None:
+    project = _project(tmp_path, {"LOOM_HOOK_TIMEOUT_MS": "6000"}, {"LOOM_HOOK_TIMEOUT_MS": "8000"})
+    local = _lines(tmp_path, {}, project)["LOOM_HOOK_TIMEOUT_MS=8000 local"]
+    assert "hold a tool call for 8 s" in local
+    assert ". Removing it applies LOOM_HOOK_TIMEOUT_MS=6000 in " in local
+    assert "round trip measured" not in local and "redundant" not in local
+
+
+def test_a_grace_equal_to_the_timeout_names_the_lower_grace_it_repeats(tmp_path: Path) -> None:
+    both = {"LOOM_HOOK_EXIT_MS": "8000", "LOOM_HOOK_TIMEOUT_MS": "8000"}
+    project = _project(
+        tmp_path, {"LOOM_HOOK_EXIT_MS": "8000", "LOOM_HOOK_TIMEOUT_MS": "8000"}, both
+    )
+    local = _lines(tmp_path, {}, project)["LOOM_HOOK_EXIT_MS=8000 local"]
+    assert f"repeats LOOM_HOOK_EXIT_MS=8000 in {project / '.claude' / 'settings.json'} env" in local
+    assert "grace LOOM_HOOK_TIMEOUT_MS gives" not in local
+
+
+def test_an_empty_value_in_a_settings_file_is_an_ignored_entry_that_shadows_lower_ones(
+    tmp_path: Path,
+) -> None:
+    project = _project(tmp_path, {"LOOM_HOOK_EXIT_MS": "2000"}, {"LOOM_HOOK_EXIT_MS": ""})
+    lines = _lines(tmp_path, {}, project)
+    local = lines["LOOM_HOOK_EXIT_MS='' local"]
+    assert "'' in " in local and "is not a finite positive number; the hooks ignore it" in local
+    assert (
+        f"Removing it applies LOOM_HOOK_EXIT_MS=2000 in {project / '.claude' / 'settings.json'}"
+        in local
+    )
+    assert "is overridden by LOOM_HOOK_EXIT_MS=''" in lines["LOOM_HOOK_EXIT_MS=2000 project"]
+
+
+def test_in_a_session_the_lowest_settings_entry_for_a_name_is_never_redundant(
+    tmp_path: Path,
+) -> None:
+    # Removing it can expose the shell's own value, which the session's environment hides.
+    _settings(tmp_path, {"LOOM_HOOK_EXIT_MS": "8000", "LOOM_HOOK_TIMEOUT_MS": "8000"})
+    texts = _texts(dc.hook_override_check(tmp_path, {"CLAUDECODE": "1"}, None))
+    assert len(texts) == 2 and not any("redundant" in t for t in texts)
+    assert "redundant" in _exit_line(tmp_path, {})
