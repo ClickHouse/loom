@@ -554,9 +554,9 @@ transcripts hold, and answers with an artifact of no blocks whose `transcript` i
 runtime.
 
 **The server's side.** The extraction client sends audio and video only to a route that names them, never to
-`LOOM_DOCUMENT_EXTRACTOR_URL`, streams the media with its size under a deadline of the call's own, and checks the
-transcript before anything reads it: the upload parser's form and bounds, speaker labels that name no one, no field that
-names a person, a title, a start or a link, and losses it counts again itself
+`LOOM_DOCUMENT_EXTRACTOR_URL`, and streams the media with its size under a deadline its caller gives. `checked_transcript`
+holds a transcript to the upload parser's form and bounds, speaker labels that name no one, no field that names a
+person, a title, a start or a link, and losses it counts again itself
 ([what the server checks](../reference/extractor-contract.md#what-the-server-checks)). Nothing in the server calls a
 transcriber: an uploaded audio file is read by its name as any other file, and the reference extractor refuses it as
 `unsupported_format`.

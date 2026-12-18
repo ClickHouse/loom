@@ -258,6 +258,8 @@ def test_a_route_without_speakers_loses_them_and_delivers_only_what_it_declares(
         (_artifact(_turn(), _turn("Speaker 2", 50.0, 61.5), total=60), True, "turns[1].end"),
         (_artifact(_turn(), _turn(start=5.0, end=2.0)), True, "turns[1].end"),
         (_artifact(_turn(), _turn(start="3")), True, "turns[1].start"),
+        # A blank turn is dropped, and still counted in the index a refusal names.
+        (_artifact(_turn(text=" "), _turn("Alice")), True, "turns[1].speaker"),
     ],
 )
 def test_a_transcript_naming_a_person_or_out_of_form_is_refused_by_path(
@@ -410,6 +412,15 @@ def test_a_job_past_a_bound_is_resubmitted_once_the_bound_rises() -> None:
     # With no bound stored, the daily rule.
     assert _resubmits(_ended("too_long"), hours=25)
     assert not _resubmits(_ended("too_long"), hours=23)
+
+
+@pytest.mark.parametrize(
+    "record", ["{", "[]", '{"bound": -1}', '{"bound": 9, "transcribed_by": {"backend": "x"}}']
+)
+def test_an_unreadable_media_record_holds_no_bound(record: str) -> None:
+    unreadable = _ended("too_large") | {"media": record}
+    assert _resubmits(unreadable, max_bytes=10**9, hours=25)
+    assert not _resubmits(unreadable, max_bytes=10**9, hours=23)
 
 
 @pytest.mark.parametrize("code", ["retries_exhausted", "invalid_artifact", "cancelled"])

@@ -90,6 +90,14 @@ def test_a_name_and_media_type_that_name_no_media_name_none() -> None:
     assert df.media_format_of("talk.mp3", "text/plain") == "audio", "the extension first"
 
 
+def test_a_routed_media_type_serves_a_documents_format_or_audio_or_video() -> None:
+    assert df.routed_format_of("Text/Markdown; charset=utf-8") == "markdown"
+    assert df.routed_format_of("audio/x-m4a") == "audio"
+    assert df.routed_format_of("Video/QuickTime") == "video"
+    assert df.routed_format_of("text/vtt") == "", "a server format takes no route"
+    assert df.routed_format_of("audio") == "" and df.routed_format_of("audio/x-unknown") == ""
+
+
 def test_audio_and_video_are_route_keys_as_routing_reads_them() -> None:
     assert df.route_key("audio") == "audio" and df.route_key("video") == "video"
     assert df.route_key("Video/MP4; codecs=x") == "video/mp4"

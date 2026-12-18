@@ -32,6 +32,9 @@ Audio and video go only to a [transcriber](#the-transcriber) named by a route of
 LOOM_DOCUMENT_EXTRACTORS_JSON='{"audio": "http://transcriber:8790", "video": "http://transcriber:8790"}'
 ```
 
+A build that does not read these keys refuses them at load, so set them only once every replica reads them, and remove
+them before a rollback ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 471).
+
 ## Endpoints
 
 Every call carries `Authorization: Bearer <token>`. A service answers a missing or wrong token with `401`.
@@ -287,21 +290,31 @@ and `extracted` are both the decoded length rounded up. `coverage.lost` names wh
 
 ### What the server checks
 
+No server path sends media to a transcriber: an uploaded audio or video file is read by its name as any other file. The
+extraction client (`server/knowledge/app/extractors.py`) and the media rules (`server/knowledge/domain/media.py`) hold
+what a caller of a transcriber uses.
+
 The server takes `audio` or `video` as declared only when the format's `media` block is whole: each field above within
 its bounds (`max_media_seconds` from 1 to 172,800, a `backend` of `local` or `openai_compatible`, at least one language)
 and `max_media_seconds` among its options, so a call can carry the bound in force. A transcriber whose formats carry no
-`media` block declares neither.
+`media` block declares neither. `media_route` returns what the route of a format declares for it.
 
-A call streams the media with its size as `Content-Length` and sends only the options the format lists. It is bounded by
-its own deadline, the longest media it takes times `deadline_factor` plus 300 seconds, in place of
-`LOOM_DOCUMENT_EXTRACTOR_TIMEOUT_S`, because a transcriber answers only once the whole job is done. A `429` is read as a
-busy transcriber, not a failed call, and the whole seconds `Retry-After` names, from 1 to 300, or 30 when it names none,
-as the wait before the next try. A `503` is the transcriber being unavailable, so the media is tried again later.
+`extract` sends a stream with its size as `Content-Length`. It raises `SourceSizeMismatch` when the stream gives more or
+fewer bytes, and `SourceReadFailed` when reading the stream raises, so a failed download is never read as the
+transcriber's failure. A caller can bound the call by a deadline of its own (`timeout_s`) in place of
+`LOOM_DOCUMENT_EXTRACTOR_TIMEOUT_S`, as a transcriber answers only once the whole job is done. A `429` raises
+`ExtractorBusy` with the whole seconds `Retry-After` names, from 1 to 300, or 30 when it names none; a `503` raises
+`ExtractorUnavailable`; a `422` raises `ExtractionFailed` with the transcriber's code. The artifact is refused as
+`invalid_artifact` unless `transcript` is an object, `blocks` is empty, there are no `tables`, `coverage.unit` is
+`seconds` and `coverage.lost` names only the losses above.
 
-The artifact is refused as `invalid_artifact` unless `transcript` is an object, `blocks` is empty, there are no
-`tables`, `coverage.unit` is `seconds` and `coverage.lost` names only the losses above. The transcript is then read by
-the [transcript upload](../guides/transcript-uploads.md) parser and its bounds, and held to what a transcriber can know:
-each speaker is `Speaker N` (1 to 9999), or empty, and labelled only on a call that diarized; no turn carries a
-`speaker_email`; there are no `participants`, `title`, `started_at` or `recording_link`, which only the upload or the
-source sets; and no turn ends more than a second past `coverage.total`. The server counts the losses again from the
-transcript itself, so a loss a transcriber leaves out of `coverage.lost` is still reported.
+`request_options` builds a call's query: only the options the format lists, `max_media_seconds` always, a language the
+format does not list sent as `auto`, and `diarize` off where the format has no `speakers`. It also returns the names of
+the options the format ignores.
+
+`checked_transcript` reads the transcript with the [transcript upload](../guides/transcript-uploads.md) parser and its
+bounds, and holds it to what a transcriber can know: each speaker is `Speaker N` (1 to 9999), or empty, and labelled
+only on a call that diarized; no turn carries a `speaker_email`; there are no `participants`, `title`, `started_at` or
+`recording_link`, which only the upload or the source sets; and no turn ends more than a second past `coverage.total`.
+It raises `MediaArtifactInvalid` naming the first field it refuses. It counts the losses again from the transcript
+itself, so a loss a transcriber leaves out of `coverage.lost` is still reported.

@@ -251,13 +251,16 @@ def resubmits(
     item's revision is submitted again: never for TERMINAL_CODES; for too_long once
     `max_seconds` (the effective bound now) is above the job's bound, for too_large once
     `max_bytes` is; for any other code, or a bound code with no stored bound, on a full
-    listing RESUBMIT_AFTER after the job ended."""
+    listing RESUBMIT_AFTER after the job ended. An unreadable `media` record counts as one
+    with no bound, so one bad row never fails a pass over a source's jobs."""
     code = str(latest.get("error_code") or "")
     if code in TERMINAL_CODES:
         return False
     if code in BOUND_CODES:
-        media = str(latest.get("media") or "")
-        bound = MediaJob.of(media).bound if media else None
+        try:
+            bound = MediaJob.of(str(latest.get("media") or "{}")).bound
+        except ValueError:
+            bound = None
         if bound is not None:
             return (max_seconds if code == "too_long" else max_bytes) > bound
     return full and now - latest["updated_at"] >= RESUBMIT_AFTER
@@ -380,8 +383,10 @@ def checked_transcript(
     The server counts the losses itself, so a transcriber that omits one hides nothing:
     `visual` for a video, `speakers` when the call did not diarize or fewer than two
     speakers were labelled, `word_times` when a word is untimed or a turn has no words,
-    `word_confidence` when no word is scored, and whatever the artifact names.
-    MediaArtifactInvalid names the first field refused."""
+    `word_confidence` when no word is scored, and whatever the artifact names. `artifact`
+    is one `parse_artifact` read, whose `coverage.lost` holds only LOST names.
+    MediaArtifactInvalid names the first field refused, a turn by its index in the
+    artifact's `turns`."""
     if artifact.transcript is None:
         raise MediaArtifactInvalid("transcript: a media artifact carries one")
     try:
@@ -399,22 +404,18 @@ def checked_transcript(
             raise MediaArtifactInvalid(f"transcript.{name}: set by the upload or the source")
     seconds = artifact.coverage.total
     labels: set[str] = set()
-    for i, turn in enumerate(upload.turns):
+    for turn in upload.turns:
+        path = f"turns[{turn.index}]"
         if turn.speaker_email:
-            raise MediaArtifactInvalid(f"turns[{i}].speaker_email: a transcriber names no person")
+            raise MediaArtifactInvalid(f"{path}.speaker_email: a transcriber names no person")
         if turn.speaker and not diarize:
-            raise MediaArtifactInvalid(
-                f"turns[{i}].speaker: a call without diarization labels none"
-            )
+            raise MediaArtifactInvalid(f"{path}.speaker: a call without diarization labels none")
         if turn.speaker and not _LABEL.fullmatch(turn.speaker):
-            raise MediaArtifactInvalid(f"turns[{i}].speaker: a transcriber's label is Speaker N")
+            raise MediaArtifactInvalid(f"{path}.speaker: a transcriber's label is Speaker N")
         if turn.end > seconds + 1:
-            raise MediaArtifactInvalid(f"turns[{i}].end: past the media's {seconds} seconds")
+            raise MediaArtifactInvalid(f"{path}.end: past the media's {seconds} seconds")
         if turn.speaker:
             labels.add(turn.speaker)
-    for name in artifact.coverage.lost:
-        if name not in LOST:
-            raise MediaArtifactInvalid(f"coverage.lost: {name[:40]!r} is not a media capability")
     words = [w for turn in upload.turns for w in turn.words]
     found = set(artifact.coverage.lost)
     if video:

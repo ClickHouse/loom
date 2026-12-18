@@ -8,9 +8,10 @@ untrusted output.
 
 from __future__ import annotations
 
+import inspect
 import json
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -33,19 +34,30 @@ from server.knowledge.domain.extract import (
 TOKEN = "s" * 24
 
 
-def _stub(extract: Callable[[Request], Response], formats: list[str] | None = None) -> Starlette:
+def _stub(
+    extract: Callable[[Request], Response | Awaitable[Response]],
+    formats: list[str] | None = None,
+    *,
+    entries: list[dict[str, Any]] | None = None,
+    capabilities_status: int = 200,
+) -> Starlette:
+    """A service whose /v1/extract runs `extract` (sync or async) on the request, and
+    whose capabilities declare `entries`, else the bare `formats` (PDF alone)."""
+
     async def capabilities(request: Request) -> Response:
         return JSONResponse(
             {
                 "contract_version": 1,
                 "extractor": {"name": "stub"},
                 "max_bytes": 1000,
-                "formats": [{"format": f} for f in formats or ["pdf"]],
-            }
+                "formats": entries or [{"format": f} for f in formats or ["pdf"]],
+            },
+            status_code=capabilities_status,
         )
 
     async def run(request: Request) -> Response:
-        return extract(request)
+        out = extract(request)
+        return await out if inspect.isawaitable(out) else out
 
     return Starlette(
         routes=[
@@ -759,33 +771,9 @@ _MEDIA_BLOCK: dict[str, Any] = {
     "profile": "cpu",
 }
 _MEDIA_OPTIONS = ["language", "diarize", "max_media_seconds", "deadline_factor"]
-
-
-def _transcriber(
-    extract: Callable[[Request], Any],
-    entries: list[dict[str, Any]] | None = None,
-    capabilities_status: int = 200,
-) -> Starlette:
-    """A transcriber whose /v1/extract runs `extract` (sync or async) on the request."""
-    declared = entries or [
-        {"format": f, "options": _MEDIA_OPTIONS, "media": _MEDIA_BLOCK} for f in ("audio", "video")
-    ]
-
-    async def capabilities(request: Request) -> Response:
-        body = {"contract_version": 1, "extractor": {"name": "stub-transcriber"}}
-        body |= {"max_bytes": 1000, "formats": declared}
-        return JSONResponse(body, status_code=capabilities_status)
-
-    async def run(request: Request) -> Response:
-        out = extract(request)
-        return await out if hasattr(out, "__await__") else out
-
-    return Starlette(
-        routes=[
-            Route("/v1/capabilities", capabilities),
-            Route("/v1/extract", run, methods=["POST"]),
-        ]
-    )
+_TRANSCRIBER = [
+    {"format": f, "options": _MEDIA_OPTIONS, "media": _MEDIA_BLOCK} for f in ("audio", "video")
+]
 
 
 def _transcript_artifact(fmt: str = "audio") -> bytes:
@@ -803,8 +791,15 @@ def _transcript_artifact(fmt: str = "audio") -> bytes:
     ).encode()
 
 
-def _with_transcriber(hosts: _Hosts, settings_override: Any, app: Starlette) -> None:
-    hosts.apps["stt"] = app
+def _with_transcriber(
+    hosts: _Hosts,
+    settings_override: Any,
+    extract: Callable[[Request], Response | Awaitable[Response]],
+    entries: list[dict[str, Any]] = _TRANSCRIBER,
+) -> None:
+    """A transcriber declaring `entries`, whose /v1/extract runs `extract`, as the
+    route of audio and video."""
+    hosts.apps["stt"] = _stub(extract, entries=entries)
     settings_override(document_extractors_json='{"audio": "http://stt", "video": "http://stt"}')
 
 
@@ -889,14 +884,14 @@ async def test_a_media_route_is_what_its_transcriber_declares(
 ) -> None:
     assert await extractors.media_route("audio") is None, "no route"
     only_video = [{"format": "video", "options": _MEDIA_OPTIONS, "media": _MEDIA_BLOCK}]
-    _with_transcriber(hosts, settings_override, _transcriber(lambda r: None, only_video))
+    _with_transcriber(hosts, settings_override, lambda r: Response(), only_video)
     assert await extractors.media_route("audio") is None, "routed, not declared"
     video = await extractors.media_route("video")
     assert video is not None and video.profile == "cpu"
     settings_override(document_extractors_json='{"audio/mpeg": "http://stt"}')
     assert await extractors.media_route("video", "audio/mpeg") is None
     extractors._declared.clear()
-    hosts.apps["stt"] = _transcriber(lambda r: None, capabilities_status=500)
+    hosts.apps["stt"] = _stub(lambda r: Response(), entries=_TRANSCRIBER, capabilities_status=500)
     with pytest.raises(extractors.ExtractorUnavailable, match="500"):
         await extractors.media_route("audio", "audio/mpeg")
 
@@ -910,7 +905,7 @@ async def test_a_stream_is_sent_with_its_size_and_read_back_as_a_transcript(
         seen.append((r.headers["content-length"], await r.body(), dict(r.query_params)))
         return Response(_transcript_artifact())
 
-    _with_transcriber(hosts, settings_override, _transcriber(record))
+    _with_transcriber(hosts, settings_override, record)
     a = await extractors.extract(
         _chunks(b"abc", b"", b"defg"),
         size=7,
@@ -934,9 +929,31 @@ async def test_a_stream_longer_or_shorter_than_its_size_fails_the_call(
         await r.body()
         return Response(_transcript_artifact())
 
-    _with_transcriber(hosts, settings_override, _transcriber(read))
+    _with_transcriber(hosts, settings_override, read)
     with pytest.raises(extractors.SourceSizeMismatch):
         await extractors.extract(_chunks(*parts), size=7, name="m", declared_format="audio")
+
+
+async def _failing(error: Exception) -> Any:
+    yield b"abc"
+    raise error
+
+
+@pytest.mark.parametrize("error", [httpx.ReadError("reset"), TimeoutError()])
+async def test_a_stream_that_fails_is_the_sources_failure_not_the_transcribers(
+    hosts: _Hosts, settings_override: Any, error: Exception
+) -> None:
+    """A download feeding the call fails midway: an HTTP error or a timeout of its own
+    is never read as an unreachable or slow transcriber, which is retried for free."""
+
+    async def read(r: Request) -> Response:
+        await r.body()
+        return Response(_transcript_artifact())
+
+    _with_transcriber(hosts, settings_override, read)
+    with pytest.raises(extractors.SourceReadFailed, match=type(error).__name__) as e:
+        await extractors.extract(_failing(error), size=7, name="m", declared_format="audio")
+    assert not isinstance(e.value, extractors.ExtractorUnavailable)
 
 
 async def test_a_size_that_is_not_the_bytes_given_or_a_stream_without_one_is_refused() -> None:
@@ -955,7 +972,7 @@ async def test_a_calls_own_timeout_bounds_it_in_place_of_the_setting(
         await asyncio.sleep(5)
         return Response(_transcript_artifact())
 
-    _with_transcriber(hosts, settings_override, _transcriber(hold))
+    _with_transcriber(hosts, settings_override, hold)
     settings_override(document_extractor_timeout_s=60.0)
     started = time.monotonic()
     with pytest.raises(extractors.ExtractorUnavailable, match="timeout"):
@@ -970,8 +987,8 @@ async def test_a_busy_transcriber_says_how_long_to_wait(
     hosts: _Hosts, settings_override: Any, header: str | None, wait: float
 ) -> None:
     headers = {"Retry-After": header} if header is not None else {}
-    busy = _transcriber(lambda r: Response(b"", status_code=429, headers=headers))
-    _with_transcriber(hosts, settings_override, busy)
+    busy = Response(b"", status_code=429, headers=headers)
+    _with_transcriber(hosts, settings_override, lambda r: busy)
     with pytest.raises(extractors.ExtractorBusy) as e:
         await extractors.extract(b"abc", name="m", declared_format="audio")
     assert e.value.retry_after_s == wait
@@ -986,7 +1003,7 @@ async def test_a_transcribers_refusal_keeps_its_code(
     hosts: _Hosts, settings_override: Any, code: str
 ) -> None:
     body = json.dumps({"error": {"code": code, "message": "m"}}).encode()
-    _with_transcriber(hosts, settings_override, _transcriber(lambda r: Response(body, 422)))
+    _with_transcriber(hosts, settings_override, lambda r: Response(body, 422))
     with pytest.raises(extractors.ExtractionFailed) as e:
         await extractors.extract(b"abc", name="m", declared_format="video")
     assert e.value.code == code
@@ -996,7 +1013,7 @@ async def test_a_transcription_past_its_deadline_is_unavailable(
     hosts: _Hosts, settings_override: Any
 ) -> None:
     body = b'{"error": {"code": "timeout", "message": "the job ran past its deadline"}}'
-    _with_transcriber(hosts, settings_override, _transcriber(lambda r: Response(body, 503)))
+    _with_transcriber(hosts, settings_override, lambda r: Response(body, 503))
     with pytest.raises(extractors.ExtractorUnavailable, match="503") as e:
         await extractors.extract(b"abc", name="m", declared_format="audio")
     assert not isinstance(e.value, extractors.ExtractorBusy)
@@ -1007,7 +1024,7 @@ async def test_a_media_name_without_a_declared_format_is_read_as_before(
 ) -> None:
     from server.core.document_formats import format_of as main_format_of
 
-    _with_transcriber(hosts, settings_override, _transcriber(lambda r: None))
+    _with_transcriber(hosts, settings_override, lambda r: Response())
     assert main_format_of("talk.mp3") == "text"
     with pytest.raises(extractors.ExtractionFailed) as e:
         await extractors.extract(b"ID3\x04\x00", name="talk.mp3", media_type="audio/mpeg")

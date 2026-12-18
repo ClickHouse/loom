@@ -31,12 +31,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from server.core.ch import set_query_tag
-from server.core.document_formats import (
-    MEDIA_FORMATS,
-    format_of_media_type,
-    media_format_of,
-    media_type_of,
-)
+from server.core.document_formats import MEDIA_FORMATS, media_type_of, routed_format_of
 from server.knowledge.domain import hidden_text
 from server.knowledge.domain.extract import (
     KNOWN_FORMATS,
@@ -63,11 +58,11 @@ _MESSAGE_CHARS = 500  # not a setting: the most of a refusal's message kept
 # source is bad: the source can be tried again.
 _UNAVAILABLE_CODES = frozenset({"format_unavailable"})
 # The 4xx answers that say nothing about the source: a refused credential (also a
-# proxy's), a request timed out on the way, too many requests.
-_UNAVAILABLE_4XX = frozenset({401, 403, 407, 408, 429})
+# proxy's), a request timed out on the way.
+_UNAVAILABLE_4XX = frozenset({401, 403, 407, 408})
 # The wait a 429 asks for in Retry-After, in whole seconds, clamped to these bounds; the
 # default when it names none (or an HTTP date, which is not read).
-_BUSY_WAIT_S = 30.0  # not a setting: a transcriber's own hint
+_BUSY_WAIT_S = 30.0  # not a setting: the wait when a 429 names none
 _BUSY_MIN_S, _BUSY_MAX_S = 1, 300  # not a setting: bounds on a service's hint
 
 
@@ -89,6 +84,11 @@ class ExtractorBusy(ExtractorUnavailable):
 
 class SourceSizeMismatch(Exception):
     """A streamed source gave more or fewer bytes than the size it was sent with."""
+
+
+class SourceReadFailed(Exception):
+    """A streamed source raised while it was read (its download failed, say): the
+    source's own failure, never the extractor's. Its message names the error's type."""
 
 
 class FormatUnavailable(ExtractorUnavailable):
@@ -126,11 +126,6 @@ class Capabilities:
 _declared: dict[str, tuple[float, Capabilities]] = {}
 
 
-def _format_named_by(media_type: str) -> str:
-    """The format a media type names, a document's, `audio` or `video`; '' for none."""
-    return format_of_media_type(media_type) or media_format_of("", media_type)
-
-
 def endpoint_for(fmt: str, media_type: str = "") -> str:
     """The base URL of the service `fmt` goes to, or '' when none is set. A
     media type's route applies only to a source of that media type's format.
@@ -138,7 +133,7 @@ def endpoint_for(fmt: str, media_type: str = "") -> str:
     LOOM_DOCUMENT_EXTRACTOR_URL: a document extractor transcribes nothing."""
     routes = settings.document_extractor_routes()
     media = media_type_of(media_type)
-    by_media = routes.get(media) if _format_named_by(media) == fmt else None
+    by_media = routes.get(media) if routed_format_of(media) == fmt else None
     default = "" if fmt in MEDIA_FORMATS else settings.document_extractor_url
     return (routes.get(fmt) or by_media or default).rstrip("/")
 
@@ -253,7 +248,7 @@ def _endpoints(fmt: str) -> list[str]:
     routes = settings.document_extractor_routes()
     if fmt in routes:  # a format's own route hides its media types', as in endpoint_for
         return [routes[fmt].rstrip("/")]
-    by_media = [url for key, url in routes.items() if _format_named_by(key) == fmt]
+    by_media = [url for key, url in routes.items() if routed_format_of(key) == fmt]
     return list(dict.fromkeys(u.rstrip("/") for u in [endpoint_for(fmt), *by_media] if u))
 
 
@@ -447,9 +442,18 @@ def _retry_after(header: str | None) -> float:
 
 async def _sized(chunks: AsyncIterable[bytes], size: int) -> AsyncIterator[bytes]:
     """`chunks` as they are sent; SourceSizeMismatch once they pass `size` bytes, or end
-    short of it, so the service never reads a body its Content-Length misstated."""
+    short of it, so the service never reads a body its Content-Length misstated.
+    SourceReadFailed when reading `chunks` raises, so the call's own handlers never
+    read the source's failure (an HTTP error, a timeout) as the extractor's."""
     sent = 0
-    async for chunk in chunks:
+    stream = aiter(chunks)
+    while True:
+        try:
+            chunk = await anext(stream, None)
+        except Exception as e:  # any error of the caller's stream is the source's
+            raise SourceReadFailed(f"the source raised {type(e).__name__}") from e
+        if chunk is None:
+            break
         sent += len(chunk)
         if sent > size:
             raise SourceSizeMismatch(f"the source gave more than its {size} bytes")
@@ -487,12 +491,13 @@ async def extract(
     """The artifact of one original, extracted by the service its format goes
     to and checked. `data` is the original's bytes, or a stream of them sent as
     it is read with its `size` as the Content-Length (SourceSizeMismatch when it
-    gives more or fewer). An audio or video source is read as such only when
-    `declared_format` names it. `timeout_s` bounds the call in place of
-    LOOM_DOCUMENT_EXTRACTOR_TIMEOUT_S. ExtractionFailed: the source cannot be
-    extracted (refused by name here or by the service, or answered with an
-    artifact out of contract). ExtractorUnavailable: no service could take it
-    now; ExtractorBusy when it answered 429."""
+    gives more or fewer, SourceReadFailed when reading it raises). An audio or
+    video source is read as such only when `declared_format` names it.
+    `timeout_s` bounds the call in place of LOOM_DOCUMENT_EXTRACTOR_TIMEOUT_S.
+    ExtractionFailed: the source cannot be extracted (refused by name here or by
+    the service, or answered with an artifact out of contract).
+    ExtractorUnavailable: no service could take it now; ExtractorBusy when it
+    answered 429."""
     if isinstance(data, bytes):
         if size is not None and size != len(data):
             raise ValueError(f"size {size} is not the {len(data)} bytes given")

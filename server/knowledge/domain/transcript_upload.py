@@ -68,6 +68,7 @@ class UploadWord:
 
 @dataclass(frozen=True, slots=True)
 class UploadTurn:
+    index: int  # its place in the form's `turns`, blank turns counted
     speaker: str
     speaker_email: str  # lower-cased; '' when none
     start: float  # seconds from the recording's start
@@ -167,7 +168,8 @@ def _word(value: object, path: str) -> UploadWord:
     return UploadWord(text, start, score if any(c.isalnum() for c in text) else None)
 
 
-def _turn(value: object, path: str) -> UploadTurn:
+def _turn(value: object, index: int) -> UploadTurn:
+    path = f"turns[{index}]"
     t = _object(value, path)
     start = _seconds(t.get("start"), f"{path}.start")
     end = _seconds(t.get("end"), f"{path}.end")
@@ -175,6 +177,7 @@ def _turn(value: object, path: str) -> UploadTurn:
         raise _invalid(f"{path}.end", "the end is before the start")
     words = _list(t.get("words"), f"{path}.words", limit=MAX_WORDS_PER_TURN)
     return UploadTurn(
+        index=index,
         speaker=_text(t.get("speaker"), f"{path}.speaker", limit=MAX_NAME_CHARS),
         speaker_email=_text(
             t.get("speaker_email"), f"{path}.speaker_email", limit=MAX_EMAIL_CHARS
@@ -246,7 +249,7 @@ def transcript_of(doc: Mapping[str, Any]) -> TranscriptUpload:
     raw = _list(doc.get("turns"), "turns", limit=MAX_TURNS)
     if not raw:
         raise _invalid("turns", f"a list of 1 to {MAX_TURNS:,} turns is required")
-    turns = [_turn(t, f"turns[{i}]") for i, t in enumerate(raw)]
+    turns = [_turn(t, i) for i, t in enumerate(raw)]
     people = _list(doc.get("participants"), "participants", limit=MAX_PARTICIPANTS)
     spoken = tuple(t for t in turns if t.text)
     return TranscriptUpload(
