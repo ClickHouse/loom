@@ -152,7 +152,14 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     namespace's `conflict_threshold`, else the embedder calibration, else
     `LOOM_CONFLICT_THRESHOLD`. An `append_only` policy and allowlisted pairs skip the
     check. Each fact of a bulk write takes this check and its peer read on its own,
-    `LOOM_BULK_CONFLICT_CHECK_CONCURRENCY` facts at a time. In order:
+    `LOOM_BULK_CONFLICT_CHECK_CONCURRENCY` facts at a time. The peer read is two
+    statements, each sent once (`conflicts.nearest_peer_rows`): at most
+    `LOOM_MEMORY_CONFLICT_CANDIDATES_MAX` (50) of the namespace's nearest vectors inside
+    the writer's scope, from the namespace's serving vector method (codes first where the
+    codes apply, full precision on `exact`), then those candidates' memory rows by key
+    under `FINAL`, which decide type, status and scope key. When every candidate is dead,
+    of another type or of another scope key, the write weighs fewer peers: the read never
+    widens and never scans the scope. In order:
     - canonical-form match: `merge`, no insert (`_set_merge`);
     - pinned peer: `rejected` (409);
     - under `newest_wins`, a templated substitution of a peer (same subject and
@@ -1686,7 +1693,7 @@ and shared duplicate selection by phrase completion.
    | Leg              | Module                       | Reads                                                                                                                                                                                                                                                                                                          |
    | ---------------- | ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
    | fact             | `fact_sql.py`                | One statement per namespace over `memory_embeddings FINAL`: identity columns in `PREWHERE`, row state in `WHERE`, a `cosineDistance` order with no vector index (exact, or [codes first, then a full-precision rescore](clickhouse.md#vector-storage) where codes-first reads apply), rank computed beside it. |
-   | lexical and BM25 | `lexical.py`, `side_legs.py` | `hasAnyTokens` over the lowercase, stem and lemma columns; Okapi BM25 from `memory_term_freq` / `memory_doc_stats` plus rows newer than the refresh mark.                                                                                                                                                      |
+   | lexical and BM25 | `lexical.py`, `side_legs.py` | `hasAnyTokens` over the lowercase, stem and lemma columns, through their text indexes in the lexical pool, which reads distances only for its page's rows; Okapi BM25 from `memory_term_freq` / `memory_doc_stats` plus rows newer than the refresh mark.                                                      |
    | verbatim chunks  | `chunks.py`                  | `memory_chunks`: a stage-1 candidate read, then one keyed stage 2 with neighbour windows.                                                                                                                                                                                                                      |
    | records          | `side_legs.py`               | `memory_records`.                                                                                                                                                                                                                                                                                              |
 
@@ -3240,9 +3247,9 @@ person. Tags match as stored, case-sensitively.
 - **One scope.** Every step that lets one row absorb, fold, deduplicate or replace
   another compares only rows of one scope key (`fact_scope.scope_key`: the session
   lineage, the repository and branch, the person, or everywhere): the conflict check's
-  peers (`peers_for` on the stage-B rows before the peer limit counts them, so stage A
-  widens past rows of other scopes; `peer_sql` in the pinned and joined statements, its
-  twin `scope_id_sql` checked on the same rows by `tests/unit/test_fact_scope.py`),
+  peers (`peers_for` on the stage-B rows before the peer limit counts them, so a row of
+  another scope takes no peer's place; `peer_sql` in the pinned statement, its twin
+  `scope_id_sql` checked on the same rows by `tests/unit/test_fact_scope.py`),
   the Postgres gap rows (`could_be_peer`, `trim_peers`), the resolver's cluster peers,
   same-key supersession, value-update links (a scoped row neither retires nor is
   retired behind one), intra-batch pairs, identity and hash dedup, the restatement

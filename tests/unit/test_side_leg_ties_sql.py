@@ -61,8 +61,9 @@ async def test_tied_newest_rows_join_the_pool_in_row_order() -> None:
 
 
 @pytest.mark.asyncio
-async def test_tied_lexical_rows_come_back_in_row_order() -> None:
+async def test_tied_lexical_rows_above_the_cut_come_back_in_row_order() -> None:
+    # the page holds every row, so each is read at its key and ordered by it
     ch = _local_ch(*(_row(s) for s in ("s4", "s2", "s3", "s1")))
     q = _q(query_vec=[0.1] * 3072, user_id="u", agent="bot", query_text="one value")
-    hits = await _lexical_recall_fallback(ch, q, limit=3)
-    assert [h.session_id for h in hits] == ["s1", "s2", "s3"]
+    hits = await _lexical_recall_fallback(ch, q, limit=5)
+    assert [h.session_id for h in hits] == ["s1", "s2", "s3", "s4"]

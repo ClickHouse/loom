@@ -939,6 +939,7 @@
  "memory_code_links_settle_seconds": 60,
  "memory_code_links_sweep_interval_s": 3600,
  "memory_code_plane_parse_timeout_s": 0.2,
+ "memory_conflict_candidates_max": 50,
  "memory_conflict_resolver_batch": 40,
  "memory_conflict_resolver_burst_seconds": 300.0,
  "memory_conflict_resolver_cap_share": 0.25,

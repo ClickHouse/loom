@@ -193,12 +193,12 @@ async def _peers_codes_first(
 ) -> list[dict[str, Any]]:
     """The row's nearest live everywhere peers of its type at cosine `min_cosine` or
     more, inside the write's scope, nearest first, by the conflict check's two-stage read
-    (`conflicts.nearest_peer_rows`): codes-first, falling back to the full-width join
-    only past `_PEER_MAX_K` candidates. Under the Postgres authority the rows are the
-    candidates' heads, as the conflict check reads them: ClickHouse's copy of a key revised
-    since can still hold the value the key no longer states. A scoped row neither retires
-    nor is retired behind ("use port 8081 for now" never supersedes "dev server uses port
-    8080")."""
+    (`conflicts.nearest_peer_rows`): one bounded candidate read on the scope's vector
+    method and a keyed read of those candidates, with no widening and no join. Under the
+    Postgres authority the rows are the candidates' heads, as the conflict check reads
+    them: ClickHouse's copy of a key revised since can still hold the value the key no
+    longer states. A scoped row neither retires nor is retired behind ("use port 8081 for
+    now" never supersedes "dev server uses port 8080")."""
     from server.core import pg
     from server.memory.app.conflicts import nearest_peer_rows
     from server.memory.domain.fact_scope import EVERYWHERE_KEY

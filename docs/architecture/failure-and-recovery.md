@@ -937,11 +937,10 @@ the vector scans every other org waits on. These bounds keep that cost per tenan
   do. Under a few hundred thousand rows the two reads can cost more time than the one
   exact read, so the bound is a size. At its default it equals the scope ceiling's, so
   the searches that reach this read are the ones inside `memory.ask`, `context.pack` and
-  `search.query`. The read still tests every row for the query's tokens,
-  and the lexical pool of the same search still computes the distance of every row that
-  holds one. A narrowed search, a search at another time and an exact read keep the
-  distance in the WHERE, and so does a process that has not counted the namespace yet or
-  whose last count failed.
+  `search.query`. The read still tests every row for the query's tokens; the lexical pool
+  of the same search computes distances only for the rows of its page. A narrowed search,
+  a search at another time and an exact read keep the distance in the WHERE, and so does a
+  process that has not counted the namespace yet or whose last count failed.
 
 ### Measuring
 

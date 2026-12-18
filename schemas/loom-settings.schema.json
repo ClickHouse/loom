@@ -5408,6 +5408,13 @@
           "type": "number",
           "description": "Seconds a branch's own read and parse of a code lesson may take (waiting behind another parse in the process included), a share of the code plane's enrichment bound; past it the lesson is served as trunk last checked it."
         },
+        "memory_conflict_candidates_max": {
+          "default": 50,
+          "maximum": 1000,
+          "minimum": 8,
+          "type": "integer",
+          "description": "Nearest vectors a write's conflict check reads from its namespace's vector method in one statement before it reads their memory rows; it reads no more when they hold fewer live peers than it weighs. A higher value costs both reads more, linearly."
+        },
         "memory_conflict_resolver_batch": {
           "default": 40,
           "minimum": 1,
@@ -9008,7 +9015,7 @@
             "codes_first"
           ],
           "type": "string",
-          "description": "The default vector search method of memories: `exact` or `codes_first` (exact on a table without a codec). No search reads it."
+          "description": "The default vector search method of memories: `exact` or `codes_first` (exact on a table without a codec). Only the write-time conflict check's candidate read takes it, for a namespace with no `method` row; no search reads it."
         },
         "vector_method_default_other": {
           "default": "codes_first",

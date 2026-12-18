@@ -5,6 +5,7 @@ recall pool, the records leg over loom.memory_records, and the
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Sequence
 from typing import Any
@@ -12,6 +13,7 @@ from typing import Any
 from server.core.ch_params import fitting
 from server.core.hashing import hash_text
 from server.memory.app.retrieval.retry import _call_retrying_empty_block
+from server.memory.domain import recall
 from server.memory.domain.search_parsing import _iso_date, _record_excerpt, _record_query_tokens
 from server.memory.domain.search_sql import _build_where
 from server.memory.domain.search_text import _GENERIC_ENTITY_FILTER
@@ -23,6 +25,7 @@ from server.memory.domain.search_types import (
     names_row,
     row_identity,
 )
+from server.memory.store import lexical_pool
 from server.observability import degradations
 
 log = logging.getLogger("server.memory.app.retrieval")
@@ -58,27 +61,19 @@ async def _lexical_recall_fallback(
     outside the vector leg's nearest rows. Wins on terminology-heavy
     workloads (API names, error codes) the embedder under-weights.
 
+    The query's words are `recall.query_tokens` (stop words dropped: a row that holds
+    only one says nothing lexically) and the compounds the corpus knows. The ranking
+    reads the text indexes and no vector (`lexical_pool.ranked`); the page's rows above
+    the cut's score are read at their keys with their distances, and its places at the
+    cut's score go to the nearest rows of that score (`lexical_pool.level_nearest`).
+
     `max_distance` is the semantic guard: a lexically-matched row whose cosine
     distance exceeds it is a pure-lexical false friend (shared token, different
     meaning) and is dropped. Set high (e.g. 2.0) to admit every lexical hit.
     """
     if not q.query_text or not q.query_text.strip():
         return []
-    # Alphanumeric, min length 2, lowercased.
-    tokens: list[str] = []
-    cur: list[str] = []
-    for ch_ in q.query_text.lower():
-        if ch_.isalnum():
-            cur.append(ch_)
-        else:
-            if len(cur) >= 2:
-                tokens.append("".join(cur))
-            cur = []
-    if len(cur) >= 2:
-        tokens.append("".join(cur))
-    # Dedup + cap to avoid pathological queries.
-    tokens = list(dict.fromkeys(tokens))[:32]
-    tokens = [t for t in tokens if t not in _GENERIC_ENTITY_FILTER]
+    tokens = [t for t in recall.query_tokens(q.query_text) if t not in _GENERIC_ENTITY_FILTER]
     # A compound the corpus knows is a token here too — it
     # is the only way the pool meets an identifier the query spells in words.
     tokens.extend(c for c in q.lexical_compounds if c not in tokens)
@@ -94,52 +89,10 @@ async def _lexical_recall_fallback(
     # token match is the only clause this pool adds on top.
     where, params = _build_where(q)
     params["tokens"] = tokens
-    params["limit"] = int(limit)
     params["stem_tokens"] = _snowball(tokens) or tokens
     params["lemma_tokens"] = _lemmagen(tokens) or tokens
-    where.append(
-        "(hasAnyTokens(e.content_excerpt_lc, {tokens:Array(String)}) "
-        "OR hasAnyTokens(e.content_excerpt_stem, {stem_tokens:Array(String)}) "
-        "OR hasAnyTokens(e.content_excerpt_lemma, {lemma_tokens:Array(String)}))"
-    )
-    where_sql = " AND ".join(where)
-    # Lex score: count of query tokens present in content_excerpt_lc.
-    lex_expr = (
-        "arraySum(arrayMap(t -> if("
-        "positionCaseInsensitive(e.content_excerpt_lc, t) > 0, 1.0, 0.0"
-        "), {tokens:Array(String)}))"
-    )
-    sql = f"""
-        SELECT
-            e.memory_key       AS memory_key,
-            e.memory_type      AS memory_type,
-            e.content_excerpt  AS content_excerpt,
-            e.status           AS status,
-            e.version          AS version,
-            e.content_sha256   AS content_sha256,
-            cosineDistance(e.embedding, {{q:Array(Float32)}}) AS distance,
-            {lex_expr} AS lex_score,
-            toString(coalesce(e.temporal_anchor, toDateTime(0))) AS temporal_anchor,
-            e.temporal_confidence AS temporal_confidence,
-            toString(coalesce(e.valid_at, toDateTime(0))) AS valid_at,
-            ifNull(e.source_resource_id, '') AS source_resource_id,
-            e.source_class AS source_class,
-            e.verified AS verified,
-            e.agent AS agent,
-            e.user_id AS user_id,
-            e.session_id AS session_id,
-            e.tags AS tags
-        FROM loom.memory_embeddings AS e FINAL
-        WHERE {where_sql}
-        -- rows that tie are taken in row order
-        ORDER BY lex_score DESC, distance ASC, e.memory_key ASC, e.agent, e.user_id, e.session_id
-        LIMIT {{limit:UInt32}}
-        SETTINGS query_plan_direct_read_from_text_index = 0
-    """
     try:
-        rows = await _call_retrying_empty_block(
-            lambda: ch.query_all(sql, params=params), leg="lexical"
-        )
+        rows = await _pool_page(ch, where, params, limit=int(limit))
     except Exception as e:  # noqa: BLE001 — the lexical fallback leg is additive; fail open
         degradations.partial("memory.search", "lexical_leg_dropped", e)
         log.warning("_lexical_recall_fallback failed (fail-open): %s", e)
@@ -187,6 +140,50 @@ async def _lexical_recall_fallback(
         if len(out) >= limit:
             break
     return out
+
+
+async def _pool_page(
+    ch: _CHClient, where: list[str], params: dict[str, Any], *, limit: int
+) -> list[dict[str, Any]]:
+    """The pool's rows in the order `(lex_score DESC, distance, key)`. When the ranking
+    fills `limit`, the score of its last row is the cut: the rows above it are read at
+    their keys, and the places left go to the rows at it nearest first. Otherwise every
+    ranked row is read at its key."""
+    ranked = await _call_retrying_empty_block(
+        lambda: lexical_pool.ranked(ch, where, params, limit=limit), leg="lexical"
+    )
+    level = float(ranked[-1]["lex_score"]) if len(ranked) == limit else None
+    above = [lexical_pool.key(r) for r in ranked if level is None or float(r["lex_score"]) > level]
+
+    async def at_keys() -> list[dict[str, Any]]:
+        if not above:
+            return []
+        return await _call_retrying_empty_block(
+            lambda: lexical_pool.rows_at(ch, where, params, above), leg="lexical"
+        )
+
+    async def at_cut() -> list[dict[str, Any]]:
+        if level is None:
+            return []
+        return await _call_retrying_empty_block(
+            lambda: lexical_pool.level_nearest(
+                ch, where, params, level=level, places=limit - len(above)
+            ),
+            leg="lexical",
+        )
+
+    head, tied = await asyncio.gather(at_keys(), at_cut())
+    head.sort(
+        key=lambda r: (
+            -float(r["lex_score"]),
+            float(r["distance"]),
+            r["memory_key"],
+            r["agent"],
+            r["user_id"],
+            r["session_id"],
+        )
+    )
+    return [*head, *tied]
 
 
 def _record_identity_where(q: SearchQuery, params: dict[str, Any]) -> list[str]:

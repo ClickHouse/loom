@@ -71,7 +71,23 @@ async def _lexical(ch: RecordingCH, c: dict[str, Any]) -> None:
         user_id="alice" if c["user_id"] else None,
         tags=["kind:lesson"] if c["tags"] else [],
     )
-    await _lexical_recall_fallback(ch, q, limit=50, max_distance=0.9)
+    # a full ranking of two rows at two scores: the rows above the cut and at it are read
+    await _lexical_recall_fallback(ch, q, limit=2, max_distance=0.9)
+
+
+def _ranked_row(key: str, score: float) -> dict[str, Any]:
+    return {
+        "agent": AGENT,
+        "user_id": "-",
+        "session_id": "-",
+        "memory_key": key,
+        "lex_score": score,
+    }
+
+
+_LEXICAL_ROWS = rows_by_substring(
+    {"LIMIT {limit:UInt32}": [_ranked_row("k1", 2.0), _ranked_row("k2", 1.0)]}
+)
 
 
 def _leg_input(c: dict[str, Any]) -> Any:
@@ -1293,6 +1309,7 @@ def cases() -> list[Case]:
                 "user_id": (False, True),
                 "tags": (False, True),
             },
+            rows=_LEXICAL_ROWS,
         ),
         Case(
             "key_match",

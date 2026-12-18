@@ -10297,6 +10297,25 @@ in ClickHouse as before.
      `frontend/src/layout/Sidebar.test.tsx` check N's side; the mixed-version gate does
      not check this rule.
 
+503. **The excerpt columns' text indexes, and a conflict check bounded to its candidates**
+     (migration `275_memory_excerpt_text_indexes.sql`; setting
+     `memory_conflict_candidates_max`): the migration adds three `text` indexes to
+     `loom.memory_embeddings`, metadata only, so nothing is gated. N-1's lexical pool
+     names no index; on N's schema ClickHouse reads them for its `hasAnyTokens` match,
+     under `FINAL` in exact mode by default, and its statement keeps the index's direct
+     read off, so it returns the rows it returned before. N's pool ranks through the
+     indexes and computes a distance only for the rows of its page; a part written before
+     the migration has no index, and both builds read it whole until
+     `scripts/ops/materialize_partitions.py` builds them ([upgrades](../operations/upgrades.md#memory-searchs-text-indexes)).
+     N's conflict check reads at most the setting's nearest vectors and their rows, where
+     N-1 widens its candidate read and then scans the scope, so while both serve a write
+     whose nearest vectors are all of dead rows may weigh peers on N-1 and fewer on N.
+     N-1 does not know the setting and ignores an override of it. Nothing is written by
+     either read, and a rollback leaves the indexes, which N-1 reads as above.
+     `tests/unit/test_memory_lexical_pool.py` runs N's statements on the table with and
+     without the indexes, `tests/unit/test_conflict_peer_two_stage.py` checks the bounded
+     read, and the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

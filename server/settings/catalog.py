@@ -2912,7 +2912,8 @@ class KnowledgeSettings(BaseModel):
         "hnsw"
     )
     # The default vector search method of memories: `exact` or `codes_first` (exact on a
-    # table without a codec). No search reads it.
+    # table without a codec). Only the write-time conflict check's candidate read takes
+    # it, for a namespace with no `method` row; no search reads it.
     vector_method_default_memory: Annotated[Literal["exact", "codes_first"], LIVE] = "codes_first"
     # The default vector search method of a code branch's chunks, summaries and answers:
     # `exact` or `codes_first` (exact on a table without a codec). No search reads it.
@@ -3646,6 +3647,10 @@ class MemorySettings(BaseModel):
     # for text-embedding-3-*; 1.0 disables. Per-namespace override:
     # loom.namespaces.conflict_threshold.
     conflict_threshold: float = 0.85
+    # Nearest vectors a write's conflict check reads from its namespace's vector method in
+    # one statement before it reads their memory rows; it reads no more when they hold
+    # fewer live peers than it weighs. A higher value costs both reads more, linearly.
+    memory_conflict_candidates_max: Annotated[int, LIVE] = Field(default=50, ge=8, le=1000)
     # The conflict resolver: a leader-only worker that judges each write marked for it
     # (a live peer of its type at cosine >= memory_conflict_resolver_min_similarity, or
     # flagged `conflicted`) against its nearest peers in one LLM call, then retires,

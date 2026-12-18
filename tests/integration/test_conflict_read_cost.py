@@ -1,4 +1,6 @@
-"""A writer narrowed to one user pays, in the conflict check, its own scoped read
+"""A write's conflict check reads one bounded page of the scope's nearest vectors and
+those candidates' rows, and nothing wider when they hold fewer live peers than it
+weighs. A writer narrowed to one user pays, in the conflict check, its own scoped read
 plus a read of the namespace's pinned rows' vectors, so at most about twice a
 namespace-wide writer's cost; and another user's pinned row blocks it whatever its
 vector row says and however many of the writer's rows sit closer. Measured from
@@ -68,7 +70,9 @@ async def _logged(ch: Any, tag: str) -> list[dict[str, Any]]:
     await ch.execute("SYSTEM FLUSH LOGS query_log")
     return await ch.query_all(
         """
-        SELECT query, read_rows, read_bytes, memory_usage
+        SELECT query, read_rows, read_bytes, memory_usage,
+               ProfileEvents['UserTimeMicroseconds']
+                 + ProfileEvents['SystemTimeMicroseconds'] AS cpu_us
         FROM system.query_log
         WHERE type = 'QueryFinish'
           AND (log_comment = {tag:String} OR startsWith(log_comment, {tag_sp:String}))
@@ -165,6 +169,76 @@ async def test_a_narrowed_writers_conflict_reads_cost_at_most_two_namespace_read
     single = cost["scoped"]["read_bytes"] + cost["pinned"]["read_bytes"]
     assert single <= 2 * cost["wide"]["read_bytes"]
     assert cost["scoped"]["read_bytes"] < cost["wide"]["read_bytes"] / 5
+
+
+@pytest.mark.slow
+async def test_a_writes_conflict_check_reads_one_candidate_page_and_those_rows(
+    ch: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every row of the namespace is superseded, so no candidate is a live peer: the
+    check still reads the nearest vectors once, at most `memory_conflict_candidates_max`
+    of them, then those candidates' memory rows by key, and answers no peer. Prints
+    each read's rows, bytes and CPU: at this size the codes-first read's rescoring
+    touches most granules, so its bytes say little about a large scope's."""
+    from server.core.ch import set_query_tag
+    from server.memory.app import conflicts
+
+    org = unique_org("conflict-bounded")
+    await _seed(ch, org, "one_type")
+    await ch.execute(
+        f"""
+        INSERT INTO loom.memory
+            (org, namespace, agent, user_id, session_id, memory_key, memory_type,
+             value, version, status)
+        SELECT '{org}', '{_NS}', 'bot', concat('u', toString(number % {_USERS})), '-',
+               concat('k', toString(number)), 'semantic', concat('fact ', toString(number)),
+               2, 'superseded'
+        FROM numbers({_USERS * _ROWS_PER_USER})
+        """
+    )
+    k = 20
+    monkeypatch.setattr(settings, "memory_conflict_candidates_max", k)
+    emb = [round(float(x), 3) for x in (await ch.query_one(f"SELECT {_vec('47')} AS v"))["v"]]
+    params = {
+        "org": org,
+        "ns": _NS,
+        "mt": "semantic",
+        "self_key": "new",
+        "emb": emb,
+        "max_dist": 2.0,
+        "dim": _DIM,
+    }
+    sent: list[tuple[str, dict[str, Any]]] = []
+    query_all = ch.query_all
+
+    async def recorded(sql: str, *args: Any, params: Any = None, **kw: Any) -> Any:
+        sent.append((sql, dict(params or {})))
+        return await query_all(sql, *args, params=params, **kw)
+
+    monkeypatch.setattr(ch, "query_all", recorded)
+    tag = f"it.conflict_bounded.{secrets.token_hex(4)}"
+    set_query_tag(tag)
+    try:
+        peers = await conflicts.nearest_peer_rows(ch, params, write_scope=EVERYWHERE_KEY)
+    finally:
+        set_query_tag("")
+    statements = list(sent)
+    monkeypatch.setattr(ch, "query_all", query_all)
+
+    assert peers == []
+    (stage_a,) = [(sql, p) for sql, p in statements if "memory_embeddings" in sql]
+    (stage_b,) = [(sql, p) for sql, p in statements if "loom.memory FINAL" in sql]
+    assert len(statements) == 2, [sql for sql, _ in statements]
+    assert stage_a[1]["k"] == k and "LIMIT {k:UInt32}" in stage_a[0]
+    assert 0 < len(stage_b[1]["ids"]) <= k
+
+    logged = await _logged(ch, tag)
+    assert len(logged) == 2, [q["query"] for q in logged]
+    for q in logged:
+        read = "candidates" if "memory_embeddings" in q["query"] else "rows"
+        print(
+            f"{read}: {q['read_rows']} rows, {q['read_bytes']} B, {int(q['cpu_us']) / 1e6:.3f} CPU-s"
+        )
 
 
 def _small(i: int) -> str:

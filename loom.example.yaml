@@ -3476,7 +3476,8 @@ settings:
   # vector_method_default_documents: "hnsw"
 
   # The default vector search method of memories: `exact` or `codes_first` (exact on a
-  # table without a codec). No search reads it. [live]
+  # table without a codec). Only the write-time conflict check's candidate read takes
+  # it, for a namespace with no `method` row; no search reads it. [live]
   # vector_method_default_memory: "codes_first"
 
   # The default vector search method of a code branch's chunks, summaries and answers:
@@ -4266,6 +4267,12 @@ settings:
   # namespace, memory_type) sits at cosine ≥ this. Tuned for text-embedding-3-*; 1.0
   # disables. Per-namespace override: loom.namespaces.conflict_threshold. [restart]
   # conflict_threshold: 0.85
+
+  # Nearest vectors a write's conflict check reads from its namespace's vector method in
+  # one statement before it reads their memory rows; it reads no more when they hold
+  # fewer live peers than it weighs. A higher value costs both reads more, linearly.
+  # [live]
+  # memory_conflict_candidates_max: 50
 
   # The conflict resolver: a leader-only worker that judges each write marked for it (a
   # live peer of its type at cosine >= memory_conflict_resolver_min_similarity, or
