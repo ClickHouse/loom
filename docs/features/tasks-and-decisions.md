@@ -972,6 +972,15 @@ refuses the same outcome links from an experiment whose rows the caller can read
 `planned`; a link from one it cannot read is written and assesses nothing until the
 experiment is done.
 
+A row that rests on a hypothesis through `depends_on` or `derived_from` hears when the
+hypothesis is refuted: `upstream_changes` lists a `refuted` change whose `cause` names the
+experiment's key, or `writer` for a status its writer stated. A row resting on a
+requirement, hypothesis, experiment or decision that was set aside lists a `set_aside`
+change with the reason and note. Setting the resting row aside settles its notes, unless it
+is already set aside or refuted, and its own dependents then hear of it, one link at a time.
+A resting hypothesis's own refutation settles its notes too
+([upstream notes](../concepts/memory.md#when-what-a-fact-rests-on-changes)).
+
 ### Extract decisions from a document
 
 `loom decisions extract` reads one [knowledge](knowledge.md) document and records the decisions it states. It runs
@@ -1832,7 +1841,9 @@ handler's own answer, and no rule is read.
 
 For every call, judged before its handler or in it, the `formerly`, `count_within` and `not_since` leaves read the
 agent, user and session the call is recorded under in the trace: the ones the call sent, an empty one as it is, whether
-or not the op takes the field, `-` for one it did not send, and the user a token is pinned to. The decision row carries
+or not the op takes the field, `-` for one it did not send, and the user a token is pinned to. Over MCP a call that
+names no agent, or names its connection's, is recorded under the connection's agent
+([sessions and identity](../reference/mcp.md#sessions-and-identity)), whatever the op. The decision row carries
 the same three. A `lead` answer of `code.symbol` and `code.grep` ([the `lead` block](code-index/operations.md#find)) is
 judged as a call of its own op (`code.callers`, `code.coverage_claim`, `code.symbol_history`) under the agent, user and
 session the call that asked for it is recorded under: its decision row carries them, and its leaves are bound as for a
@@ -1901,17 +1912,19 @@ process recounts a namespace's live rows), in [configuration: auth](../reference
 - `memory.chain` stops at 4 hops; `decision.precedents` returns at most 25.
 - Policy evaluation is past-only: the current call is not in the trace yet, so a witness is always an earlier event.
 - A `formerly`, `count_within` or `not_since` leaf reads only the rows recorded under the same agent (and user or
-  session, by its `key`) as the call, so the calls a rule relates carry the same labels: a call that sends an `agent`
-  and one that sends none are two histories.
+  session, by its `key`) as the call, so the calls a rule relates carry the same labels: over HTTP a call that sends
+  an `agent` and one that sends none are two histories, and so are, over MCP, a call that names another agent than its
+  connection's and one that names none.
+- Over MCP the connection's agent is the name the client declares (`clientInfo.name`, as a slug), so the calls of two
+  client names are two histories for a rule keyed by agent. A `formerly`, `count_within` or `not_since` leaf pins the
+  agent whatever its `key`, so each of its keys follows that name: a rule that must hold whatever agent a caller
+  declares is a `breadth_within` leaf keyed by `actor`, or by `user` on a token pinned to a user.
 - A sweep is recorded under the namespace it names, so a leaf of the pattern's namespace that names `blacklist.sweep`
   reads only the sweeps that named that namespace.
 - A `breadth_within` leaf keyed by agent, user or session reads the marked calls recorded under the two labels of the
-  judged call, so a marked call recorded under a third does not make it unknown: one that sent no agent is recorded
-  under `-`, and a call that sends the agent `*` reads `*` for both labels. Over MCP the caller's default `agent` fills
-  only an operation whose input declares `agent`, so a marked call of an operation that declares none is recorded
-  under `-` unless the call sends one, and a leaf keyed by agent reads it only for a judged call that is recorded under
-  `-` or whose exposure rows carry `-`. A leaf keyed by `actor` reads the marked calls of the token's subject, whatever
-  labels they carry.
+  judged call, so a marked call recorded under a third does not make it unknown: an HTTP call that sent no agent is
+  recorded under `-`, and a call that sends the agent `*` reads `*` for both labels. A leaf keyed by `actor` reads the
+  marked calls of the token's subject, whatever labels they carry.
 - `$args.<field>` reads the call's own arguments. A call addressed by a row's id carries `memory_id` and no
   `memory_key`, so a rule for such an op references `$args.memory_id`. A leaf that references a field the call does
   not carry is unresolved and does not hold: a `require` rule over it denies the call and a `forbid` rule does not.

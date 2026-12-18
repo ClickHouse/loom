@@ -335,7 +335,8 @@ const RESTORE_REFUSED: Record<Exclude<RestoreRefusal, "purged">, string> = {
   revision_mismatch: "it changed since it was deleted",
   not_restorable: "an erasure reached it, or no delete retired it",
   expired: "the delete is too old to undo",
-  moved: "a move took it to another place; restore it from that place's Recently deleted, or move it back",
+  moved:
+    "a move took it to another place; move it back from there, or, if it was deleted there, restore it from that place's Recently deleted",
 };
 
 /** The toast of a restore that left `label` deleted; `movedTo` names the place a move took
@@ -347,7 +348,7 @@ function restoreRefusedText(
 ): string {
   if (r.reason === "purged") return purgedText(label, r.purge_cause, r.purged_at);
   if (r.reason === "moved" && movedTo)
-    return `${label} was not restored: it was moved to ${movedTo}; restore it from ${movedTo}'s Recently deleted, or move it back`;
+    return `${label} was not restored: it was moved to ${movedTo}; move it back from there, or, if it was deleted there, restore it from ${movedTo}'s Recently deleted`;
   return `${label} was not restored: ${RESTORE_REFUSED[r.reason]}`;
 }
 
@@ -489,7 +490,7 @@ export function Documents() {
   // Who the tree remembers folds for. App draws no page before whoami answers (with auth off
   // it is the server's single user), so it is "" only for a token that names no subject.
   const subject = whoami?.subject ?? "";
-  const viewerOfShown = shown && shown.role === "viewer" ? needsRole("writer", collectionTitle(shown)) : null;
+  const viewerOfShown = shown && shown.role === "viewer" ? needsRole("writer", collectionTitle(shown), whoami) : null;
   const roleLoading = !shown && (roleRead.loading || !whoami);
   // A repository grants no writer: on its trunk a write needs its maintainer.
   const viewerHere = trunk.repository
@@ -1694,7 +1695,7 @@ export function Documents() {
       const ns = r.namespace || identity.namespace;
       if (then || ns === identity.namespace) return writeReason;
       const c = byName.get(ns);
-      if (c) return c.role === "viewer" ? needsRole("writer", collectionTitle(c)) : null;
+      if (c) return c.role === "viewer" ? needsRole("writer", collectionTitle(c), whoami) : null;
       // With a collection shown, `viewerHere` does not wait for the namespace's role: this does.
       if (ns === picked.namespace) return roleRead.loading || !whoami ? ROLE_LOADING : viewerHere;
       return null;
@@ -2882,7 +2883,8 @@ export function Documents() {
                 : null
             }
             notSearched={passagesLeftOut}
-            placeLabel={across ? placeLabel : undefined}
+            nested={(collections.kept?.rows ?? []).some((c) => c.parent === (passagesIn?.[0] ?? identity.namespace))}
+            placeLabel={placeLabel}
             everywhere={across && !then}
             navEnabled={!dialogOpen && keysIn === "passages"}
             onHitsShown={setPassageHitsShown}
@@ -3299,6 +3301,12 @@ export function Documents() {
               {!repository && (!then || previewDoc?.found) && (
                 <ReportProblemButton
                   place={placeOf(previewEntry)}
+                  // A collection by its title in the role's reason; a namespace by its address.
+                  placeName={
+                    byName.has(placeOf(previewEntry).namespace)
+                      ? placeLabel(placeOf(previewEntry).namespace)
+                      : undefined
+                  }
                   target={{ kind: "document", uri: previewEntry.source_uri }}
                   name={previewEntry.title || previewEntry.original_filename || previewEntry.source_uri}
                   read={{

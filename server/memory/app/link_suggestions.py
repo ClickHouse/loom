@@ -608,6 +608,7 @@ async def _adopt(
         log.warning(
             "suggested kinds not adopted in %s/%s: %s", call.org, call.namespace, error_summary(e)
         )
+        degradations.partial("memory.suggestion_decide", "kinds_not_adopted", type(e).__name__)
         for r, _ in kinds:
             call.undecided(r, "write_failed")
         return
@@ -663,6 +664,7 @@ async def _link(
                 call.namespace,
                 error_summary(e),
             )
+            degradations.partial("memory.suggestion_decide", "links_not_written", type(e).__name__)
             for r in new:
                 call.undecided(r, "write_failed")
             failed = {r["id"] for r in new}
@@ -695,6 +697,7 @@ async def _recompute(
                 call.namespace,
                 error_summary(e),
             )
+            degradations.partial("memory.suggestion_decide", "status_not_set", type(e).__name__)
             for sid in chain.from_iterable(acc.recheck[key] for key in part):
                 acc.done.pop(sid, None)
                 call.undecided(rows[sid], "write_failed")

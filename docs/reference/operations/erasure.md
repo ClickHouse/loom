@@ -10,15 +10,15 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 ## `erasure.export`
 
-Export the rows about a user or namespace, each section capped at `section_limit`.
+Export the rows about a user, a namespace or a list of namespaces, each section capped at `section_limit`.
 
 `POST /v1/erasure.export` · MCP `loom_erasure_export` · role `admin` · idempotent · audited
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
-| `scope_type` | `Literal['user_id', 'namespace', 'namespace_list']` | required | `user_id` exports one user's rows across the org (org admin only); `namespace` exports one namespace (admin on it). |
-| `scope_value` | `str` | required | The user id or namespace to export; never a mirror's or code store's name (`acl-` or `crs-` and 24 hex digits). |
+| `scope_type` | `Literal['user_id', 'namespace', 'namespace_list']` | required | `user_id` exports one user's rows across the org (org admin only); `namespace` exports one namespace (admin on it); `namespace_list` exports several (org admin only). |
+| `scope_value` | `str` | required | The user id, the namespace, or (for `namespace_list`) a JSON array of 1–500 names or {"namespaces": [...]}; never a mirror's or code store's name (`acl-` or `crs-` and 24 hex digits). |
 | `requester` | `str` | required | email or service account requesting the export |
 | `include_tombstoned` | `bool` | `True` | Include tombstoned memory and conversation rows. |
 | `section_limit` | `int` | `10000` | Per-section caps. |
@@ -28,11 +28,11 @@ Export the rows about a user or namespace, each section capped at `section_limit
 | `exported_at` | `datetime` | When the export was read (UTC). |
 | `org` | `str` | The tenant (first element of the identity tuple). |
 | `scope_type` | `Literal['user_id', 'namespace', 'namespace_list']` | Echo of the requested scope kind. |
-| `scope_value` | `str` | Echo of the requested user id or namespace. |
+| `scope_value` | `str` | Echo of the requested user id, namespace or namespace list. |
 | `requester` | `str` | Echo of who asked for the export. |
 | `counts` | `dict[str, int]` | Rows returned per section (`memory`, `knowledge`, `conversations`, `conversation_threads`, `agent_events`, `audit_log`): at most `section_limit`, and the section's `truncated` says more exist. |
 | `memory` | `ErasureExportSection` | `loom.memory` rows in scope (under the Postgres authority, its heads); tombstoned rows too when `include_tombstoned`. |
-| `knowledge` | `ErasureExportSection` | Knowledge chunk rows of the namespace, or every one the user wrote for a `user_id` scope. |
+| `knowledge` | `ErasureExportSection` | Knowledge chunk rows of the namespaces, or every one the user wrote for a `user_id` scope. |
 | `conversations` | `ErasureExportSection` | Turns and saved messages in scope with their `sensitivity`, up to `erasure_export_conversation_max_bytes` of text plus the turn that crosses it. |
 | `conversation_threads` | `ErasureExportSection` | Threads in scope with their title, metadata and `sensitivity`, capped by `section_limit` rows only (no byte budget). |
 | `agent_events` | `ErasureExportSection` | Per-request ledger rows in scope, newest first. |
@@ -67,7 +67,7 @@ Erase the rows about a user or namespace (the audit trail is kept).
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
-| `scope_type` | `Literal['user_id', 'namespace', 'namespace_list', 'session', 'speaker']` | required | What `scope_value` names: `user_id` (one user across the org's namespaces, org admin only), `namespace` (one namespace, admin on it), `namespace_list` (several, org admin only) or `session` (one session's raw turns and its queued… |
+| `scope_type` | `Literal['user_id', 'namespace', 'namespace_list', 'session', 'speaker']` | required | What `scope_value` names: `user_id` (the rows filed under one user id, the end user an agent or an end-user token named, across the org's namespaces, org admin only; what a person writes under their own account is filed under another user… |
 | `scope_value` | `str` | required | The user id, namespace, (for `namespace_list`) a JSON array of 1–500 names or {"namespaces": [...], "external": bool}, or (for `session`) {"namespace": ..., "session_id": ...}, whose session id is never "-"; only a platform admin with auth… |
 | `requester` | `str` | required | email or service account that requested the erasure |
 | `urgency` | `Literal['normal', 'urgent']` | `'normal'` | `normal` or `urgent`; recorded on the saga's ledger row, the saga runs the same either way. |
@@ -88,10 +88,15 @@ Erase the rows about a user or namespace (the audit trail is kept).
 | `residue` | `dict[str, int]` | Nonzero counts by substrate; `{}` for a withheld mirror receipt does not prove absence. |
 | `verified_at` | `datetime \| None` | Census completion time (UTC), or `None` when incomplete, never run or withheld; only status/list to a flat platform admin expose marked evidence. |
 | `census` | `dict[str, int] \| None` | Complete census counts including zeros, or `None` when unavailable or withheld. |
+| `held_skipped` | `int \| None` | Documents the erasure skipped because a legal hold covered them, as `erasure.status` answers them; namespace admins of their namespaces and org admins, less the restricted namespaces and collections an org admin may not read. |
+| `waiting_on_holds` | `list[WaitingOnHold] \| None` | Those not erased yet, by the hold that keeps them; the same readers. |
+| `holds_partial` | `bool \| None` | True when the erasure's scope reaches namespaces whose legal holds you may not read, so the two fields above may leave some out; the same readers. |
 | `purge` | `bool` | Always true: every erasure deletes its scope's rows and never tombstones them. |
 | `failure_reason` | `str` | Failure reason, or `""` on success; withheld mirror receipts use `ERASURE_FAILED` for every cause. |
 | `steps_completed` | `list[str]` | Names of the steps finished so far, sorted; empty for a withheld mirror receipt. |
 | `ignored_args` | `list[str]` | Request fields the server did not apply: the removed `purge`. |
+| `memories_written_left` | `list[MemoriesWrittenLeft] \| None` | For a `user_id` erasure, the memories the user wrote under their own account (as a person, a service account whose subject is one of the user's spellings, or a token the person made, directly or below a token of theirs, revoked or expired… |
+| `memories_written_left_truncated` | `bool` | True when more namespaces hold such memories than the list names. |
 
 ## `erasure.speaker_preview`
 
@@ -148,6 +153,8 @@ Check the status of an in-flight erasure request (queued, running, completed, fa
 | `purge` | `bool` | Whether the saga deleted its scope's rows: true for every saga this build runs; false for one an older build may have tombstoned (`loom erasure-re-verify --purge`). |
 | `sources_without_reader` | `list[SourceWithoutReader] \| None` | For a `user_id` erasure, the org's active sources (at most 100) in collections no person, group, agent or everyone grant reads now; `[]` for none or another scope, `None` when it could not be read. |
 | `sources_without_reader_truncated` | `bool` | True when the list is not whole: the org's collections hold more than the 1000 sources examined, or more than 100 of those have no reader. |
+| `memories_written_left` | `list[MemoriesWrittenLeft] \| None` | For a `user_id` erasure, the memories the user wrote under their own account (as a person, a service account whose subject is one of the user's spellings, or a token the person made, directly or below a token of theirs, revoked or expired… |
+| `memories_written_left_truncated` | `bool` | True when more namespaces hold such memories than the list names. |
 | `held_skipped` | `int \| None` | Documents the erasure skipped because a legal hold covered them; namespace admins of their namespaces and org admins, less the restricted namespaces and collections an org admin may not read. |
 | `waiting_on_holds` | `list[WaitingOnHold] \| None` | Those not erased yet, by the hold that keeps them; the same readers. |
 | `holds_partial` | `bool \| None` | True when the erasure's scope reaches namespaces whose legal holds you may not read, so the two fields above may leave some out; the same readers. |

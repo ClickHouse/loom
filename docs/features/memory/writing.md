@@ -85,15 +85,15 @@ only. The full table is in [memory concepts](../../concepts/memory.md).
 
 `memory.set` returns `memory_id`, `version`, `content_sha256` and `status`, plus:
 
-| Field              | Meaning                                                                                                                                                                                                                                                                                                 |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `conflict_verdict` | The verdict ([table](./conflicts-and-refusal.md#verdicts)). Empty when no check ran.                                                                                                                                                                                                                    |
-| `peers`            | Rows the verdict was reached against, closest first, at most five: key, 200-character excerpt, similarity.                                                                                                                                                                                              |
-| `next`             | A hint naming the call to make, such as `memory.update(memory_key=...)` on a conflict.                                                                                                                                                                                                                  |
-| `noop`             | True when nothing was written: a merge or a dry run.                                                                                                                                                                                                                                                    |
-| `merged_into_key`  | On a merge, the key that already holds the fact. Your key holds no row.                                                                                                                                                                                                                                 |
-| `advisories`       | What the writer should know about the write, one line each: value-shape advice, and `review_required: ...` when [the review rule](#the-review-rule) stored the write as a proposal.                                                                                                                     |
-| `degraded`         | What this write fell back on or left out (a provider, a store read or a gate), each `source: effect (kind)`, or the advisory `memory.search: namespace_over_scan_ceiling` ([search cost per tenant](../../architecture/failure-and-recovery.md#search-cost-per-tenant)); absent when nothing was noted. |
+| Field              | Meaning                                                                                                                                                                                                                                                                                                                                                          |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `conflict_verdict` | The verdict ([table](./conflicts-and-refusal.md#verdicts)). Empty when no check ran.                                                                                                                                                                                                                                                                             |
+| `peers`            | Rows the verdict was reached against, closest first, at most five: key, 200-character excerpt, similarity.                                                                                                                                                                                                                                                       |
+| `next`             | A hint naming the call to make, such as `memory.update(memory_key=...)` on a conflict.                                                                                                                                                                                                                                                                           |
+| `noop`             | True when nothing was written: a merge or a dry run.                                                                                                                                                                                                                                                                                                             |
+| `merged_into_key`  | On a merge, the key that already holds the fact. Your key holds no row, and `next` names the key to read.                                                                                                                                                                                                                                                        |
+| `advisories`       | What the writer should know about the write, one line each: value-shape advice, `not_searchable: ...` for a write of a type `memory.search` leaves out (`episodic`, `profile`), a dry run included; `profile.render` and `search.query` serve a profile row; and `review_required: ...` when [the review rule](#the-review-rule) stored the write as a proposal. |
+| `degraded`         | What this write fell back on or left out (a provider, a store read or a gate), each `source: effect (kind)`, or the advisory `memory.search: namespace_over_scan_ceiling` ([search cost per tenant](../../architecture/failure-and-recovery.md#search-cost-per-tenant)); absent when nothing was noted.                                                          |
 
 - `dry_run=true` runs the full check and writes nothing: no row, embedding or audit hash.
 - A write under a `run_id` that canonically matches a peer from another run is stored as
@@ -633,8 +633,10 @@ again once it is established. A key that already holds a fact answers 409
 each. A run in the proposal's namespace counts toward its trial when it names the key in
 `run.complete(memories_used=…)`, is graded with `run.grade`, and started at or after the
 proposal's current text was first written. Pass thresholds mark a
-proposal ready for review. With `proposal_policy.mode="auto"`, `reject_after_fails` can
-reject a proposal; automatic acceptance is refused. See [runs](../runs.md).
+proposal ready for review. With `proposal_policy.mode="auto"`, `run.grade` rejects a
+proposal once its failed graded runs reach `reject_after_fails`; with the default count of
+0 it rejects none, and `loom namespace set` prints a note when it sends, or would send, such a policy. No
+mode accepts a proposal. See [runs](../runs.md).
 
 The counts follow the text. A proposal's floor is the time its current text was first
 written in its present unbroken run of versions, read from the stored content hash of the
@@ -771,8 +773,10 @@ the `source_trace` a write carried and does not verify that the text came from i
 (`extracted`, `observed`, `consolidated`, `app`, `other`), or a trace that names no id.
 `readable` means the caller can read every id of `refs`: a conversation with a live
 message in the caller's [session reach](../../architecture/security.md#session-reach), a
-review candidate, a run, both sessions of a contrast, or a document of the
-namespace. `unavailable` means at least one cannot be read. A source that does not
+review candidate, a run, both sessions of a contrast, a document of the
+namespace, or a memory's key live in the namespace the trace names
+(`memory:<namespace>/<key>`), which the caller reads. `unavailable` means at least one
+cannot be read. A source that does not
 exist and one the caller may not read are that one state, and it serves no id, so the
 answer confirms neither. A private review candidate is `unavailable` to everyone but the
 namespace's administrators, and a document address that an assigned source's copy holds
@@ -1374,7 +1378,7 @@ a `code` with its `reason` sentence. A client shows a code it does not know by i
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `""`               | The key is decided                                                                                                       | `""`                                                                                                                                                                        |
 | `not_found`        | No live row holds the key                                                                                                | `no memory holds this key`                                                                                                                                                  |
-| `not_proposed`     | The key's newest row is not pending                                                                                      | `not a proposal (status <status>)`                                                                                                                                          |
+| `not_proposed`     | No row of the key is pending                                                                                             | `not a proposal (status <status>)`                                                                                                                                          |
 | `hash_required`    | The call sent no hash for the key                                                                                        | `send the content hash of the text you read for this key`                                                                                                                   |
 | `changed`          | The hash names no pending row of the key                                                                                 | `the text changed since it was read; read it again`                                                                                                                         |
 | `ambiguous`        | Several pending rows of the key match                                                                                    | `several pending proposals of this key match`                                                                                                                               |
@@ -1397,8 +1401,9 @@ nothing; a decided key that still holds a pending proposal of other text answers
 between the call's read and its write, the call answers 503 `ADMISSION_CONTENDED` and
 writes no row of the batch; the retry answers each key. A decision sent while another
 call decides the same row writes nothing for its key and answers as the same decision
-sent after that call does: `not_proposed` with the status the row now holds
-(`not_rejected` for a reopen), or that 503. One call's decisions are one insert into
+sent after that call does: `changed` while another pending row of the key waits, else
+`not_proposed` with the status of the row a read of the key serves (`not_rejected` for a
+reopen), or that 503. One call's decisions are one insert into
 the audit log.
 
 ### The labelled proposal set

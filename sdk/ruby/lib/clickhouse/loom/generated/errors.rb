@@ -40,7 +40,7 @@ module ClickHouse
       CODE = "ASSISTANT_UNAVAILABLE"
     end
 
-    # `ASSISTANT_UPSTREAM_FAILED`: HTTP 503. The native assistant could not complete its answer: a model or tool failed, the model provider refused the request or could not be reached, or an answer budget was exhausted.
+    # `ASSISTANT_UPSTREAM_FAILED`: HTTP 503. The native assistant could not complete its answer, with `detail.reason`: an answer bound ran out (`step_budget`, `tool_budget`, `cost_ceiling`, `token_budget`, `context_bound`, `output_bound`…
     class AssistantUpstreamFailed < Error
       CODE = "ASSISTANT_UPSTREAM_FAILED"
     end
@@ -985,7 +985,7 @@ module ClickHouse
       CODE = "QUOTA_EXCEEDED"
     end
 
-    # `RATE_LIMITED`: HTTP 429. 429 — the caller is over one of its admission limits (the org's in-flight requests, memory vector scans or knowledge.grep calls); `retry_after_s` is the hint the SDK's retry layer honours.
+    # `RATE_LIMITED`: HTTP 429. 429 — the caller is over one of its admission limits (the org's in-flight requests, memory vector scans or knowledge.grep calls), or the assistant's share of the namespace's daily model cost cap is…
     class RateLimited < Error
       CODE = "RATE_LIMITED"
     end

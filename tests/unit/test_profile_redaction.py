@@ -257,7 +257,7 @@ def _redact_setup(monkeypatch: pytest.MonkeyPatch) -> _StatefulLocalCH:
 
     ch = _StatefulLocalCH(
         *_PROFILE_TABLES,
-        ddl("memory_suggestions"),  # a redaction drops the suggestions bound to its text
+        ddl("memory_suggestions"),
         ddl("llm_response_cache"),
         ddl("memory_ask_precedents"),
         ddl("code_answers"),

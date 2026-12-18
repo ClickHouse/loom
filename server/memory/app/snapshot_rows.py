@@ -23,7 +23,7 @@ from server.core.hashing import hash_text
 from server.core.nesting import MAX_NESTING, nests_past
 from server.identity.app.request_scope import request_narrowed
 from server.memory.app import suite_holds
-from server.memory.domain.delete_marks import copied_trace
+from server.memory.domain.delete_marks import copied_trace, set_aside_marked
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.store import pg_memory
 from server.memory.store.lifecycle import hear_new_rows
@@ -152,7 +152,9 @@ def restore_rows(
     identity a restore owns (target namespace, agent, restoring actor, an `imported`
     source class, a fresh version, no tombstone). Restore is an import by the restorer;
     the row keeps its attestation and provenance, less a `source_trace` only the server
-    writes: a payload does not say that a copy rule's run wrote a row."""
+    writes: a payload does not say that a copy rule's run wrote a row. A set-aside
+    decision's trace takes memory.set_aside's prefix (`set_aside_marked`), which tells the
+    upstream rule to read its state."""
     rows: list[dict[str, Any]] = []
     for i, m in enumerate(memories):
         agent = rebind_agent or m.agent
@@ -167,7 +169,9 @@ def restore_rows(
                 agent=agent,
                 actor=actor or m.actor,
                 source_class="imported",
-                source_trace=copied_trace(source.source_trace),
+                source_trace=set_aside_marked(
+                    copied_trace(source.source_trace), source.memory_type, source.tags
+                ),
                 version=version_base + i,
                 tombstoned_at=None,
                 # As the payload holds it: `checked_rows` judges the column a restore stores.

@@ -99,6 +99,19 @@ class Tree:
             depth += 1
         return depth
 
+    def below(self, namespace: str) -> list[str]:
+        """The collections under `namespace`, level by level and each level in name order,
+        MAX_DEPTH levels down."""
+        out: list[str] = []
+        seen, level = {namespace}, [namespace]
+        for _ in range(MAX_DEPTH):
+            level = sorted(c for ns in level for c in self.children.get(ns, ()) if c not in seen)
+            if not level:
+                break
+            seen.update(level)
+            out += level
+        return out
+
     def with_descendants(self, roots: set[str]) -> set[str]:
         """`roots` and every collection below one of them, MAX_DEPTH levels down."""
         seen = set(roots)

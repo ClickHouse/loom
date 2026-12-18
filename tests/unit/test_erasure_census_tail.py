@@ -2236,13 +2236,13 @@ async def test_erasure_export_cuts_an_erasure_failure_written_before_the_upgrade
     failed = {"erasure_id": "e1", "error": f"memory.tombstone: ValueError: {_DRIVER_TEXT}"}
     other = {"key": "k", "note": _DRIVER_TEXT}
 
-    async def _rows(org, namespace, *, limit, shown) -> list[dict[str, Any]]:
+    async def _rows(org, namespaces, *, limit, shown) -> list[dict[str, Any]]:
         return [
             {"event_type": "erasure.failed", "subject": json.dumps(failed)},
             {"event_type": "memory.set", "subject": json.dumps(other)},
         ]
 
-    monkeypatch.setattr(erasure_exports, "export_audit_namespace", _rows)
+    monkeypatch.setattr(erasure_exports, "export_audit_namespaces", _rows)
     rows, _n, _more = await handlers._export_audit_log(
         "o", "namespace", "ns", limit=10, shown=erasure_exports._EVERY
     )

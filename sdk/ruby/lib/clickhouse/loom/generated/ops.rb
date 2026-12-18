@@ -587,6 +587,49 @@ module ClickHouse
         "skill.get" => [%w[known_as_of].freeze, "coverage"].freeze,
       }.freeze
 
+      # Each op whose request fields a client checks were applied: per field, in the
+      # order the server lists them, the answer field only a server that applied it
+      # sends (empty when ignored_args alone tells). A field of each entries item is
+      # written entries[].<name>.
+      APPLIED_FIELDS = {
+        "audit.list" => { "document" => "", "document_day" => "", "document_source" => "" }.freeze,
+        "code.review_brief" => { "order" => "" }.freeze,
+        "code.repo.set_documents" => { "auto_anchor_exclude" => "", "auto_anchors" => "", "body_marks" => "" }.freeze,
+        "code.repo.set_pr_decisions" => { "read_back" => "read_back" }.freeze,
+        "decision.precedents" => { "namespaces" => "" }.freeze,
+        "decision.record" => { "depends_on" => "", "supersedes" => "" }.freeze,
+        "erasure.list" => { "person_email" => "" }.freeze,
+        "namespace.register" => { "document_auto_anchors" => "document_rules", "document_repo" => "document_rules", "document_review" => "document_rules", "link_suggestions" => "", "protected_prefixes" => "document_rules" }.freeze,
+        "namespace.list_mine" => { "include_review_counts" => "" }.freeze,
+        "knowledge.source.add" => { "repo" => "", "members_notified" => "", "backfill_days" => "", "recording_links" => "" }.freeze,
+        "knowledge.source.update" => { "repo" => "", "members_notified" => "", "read_again" => "", "recording_links" => "", "confirm" => "", "optout_reaction" => "" }.freeze,
+        "knowledge.add" => { "change_note" => "", "decisions" => "", "derived_from" => "", "expected_draft_sha256" => "", "expected_revision" => "outcome", "replaces" => "" }.freeze,
+        "knowledge.bulk_add" => { "entries[].derived_from" => "sources_linked", "entries[].expected_revision" => "outcomes", "entries[].replaces" => "replaces_linked" }.freeze,
+        "knowledge.delete" => { "expected_revision" => "outcome" }.freeze,
+        "knowledge.get" => { "draft" => "", "draft_id" => "", "include_hidden" => "", "include_turns" => "", "lines" => "", "turns_cursor" => "" }.freeze,
+        "knowledge.citations.check" => { "include_turns" => "" }.freeze,
+        "knowledge.grep" => { "include_hidden" => "" }.freeze,
+        "knowledge.inspect" => { "check_texts" => "", "decisions_of" => "", "document_budget_bytes" => "", "finding" => "", "sample_cursor" => "", "section_budget_bytes" => "" }.freeze,
+        "knowledge.list" => { "cause" => "", "deleted_only" => "", "delimiter" => "", "exclude_replaced" => "", "has_open_draft" => "", "hidden_not_checked" => "", "holds_hidden_text" => "", "mine" => "", "my_drafts" => "", "property_equals" => "", "protected" => "", "repo" => "", "rests_on" => "", "stale" => "" }.freeze,
+        "knowledge.ingest" => { "recheck_hidden" => "" }.freeze,
+        "knowledge.outline" => { "include_hidden" => "" }.freeze,
+        "knowledge.search" => { "include_hidden" => "", "include_turns" => "" }.freeze,
+        "knowledge.synthesize" => { "include_hidden" => "", "include_turns" => "" }.freeze,
+        "knowledge.update_metadata" => { "auto_anchors" => "", "check" => "", "confirm" => "confirm_results", "expected_revision" => "outcome", "hidden_visible" => "hidden_visible", "replaces" => "", "protected" => "protected" }.freeze,
+        "knowledge.upsert" => { "change_note" => "", "decisions" => "", "derived_from" => "", "expected_draft_sha256" => "", "expected_revision" => "outcome", "replaces" => "" }.freeze,
+        "memory.for_file" => { "include_documents" => "" }.freeze,
+        "memory.search" => { "since" => "", "until" => "" }.freeze,
+        "memory.link" => { "reaffirm" => "", "successor_key" => "" }.freeze,
+        "memory.set_from_messages" => { "source_class" => "" }.freeze,
+        "namespace.worklist" => { "upstream_key" => "" }.freeze,
+        "run.active" => { "my_repos" => "", "pr_number" => "" }.freeze,
+        "search.query" => { "include_turns" => "", "since" => "", "until" => "" }.freeze,
+        "session.brief_list" => { "branch" => "", "key_prefixes" => "", "repo" => "", "saved_within_days" => "", "state" => "" }.freeze,
+        "skill.decide" => { "dry_run" => "dry_run" }.freeze,
+        "task.counts" => { "question_namespaces" => "" }.freeze,
+        "task.list" => { "for_me" => "" }.freeze,
+      }.freeze
+
       # The session-content ops: a client with a session protection store refuses to send
       # one on its own once the store reads anything but clean.
       SESSION_CONTENT_OPS = [
@@ -1041,7 +1084,7 @@ module ClickHouse
         end
 
         # `code.repo.set_source` (admin, Idempotency-Key, experimental).
-        # A maintainer sets the trackers this repository reads (records of issues, PRs,
+        # A maintainer sets the trackers this repository reads (the registered records of its
         # Required: org, namespace, tracker_namespaces.
         def repo_set_source(body = nil, request_options: nil, **fields)
           call_op("code.repo.set_source", body, fields, request_options)

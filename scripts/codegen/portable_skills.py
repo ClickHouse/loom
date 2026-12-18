@@ -113,8 +113,8 @@ EDITS: dict[str, tuple[Edit, ...]] = {
             "If the user asks you not to remember something or not to use memory, give\n",
             until="says so.\n\n",
         ),
-        # Capture review holds what the plugin's session capture writes.
-        Edit('- Memories waiting for review (capture review): "Review" in reference.md.\n'),
+        # Capture review and suggestions are reviewed through the plugin's script.
+        Edit('- Memories and suggestions waiting for review: "Review" in reference.md.\n'),
     ),
     "loom-memory/reference.md": (
         Edit(

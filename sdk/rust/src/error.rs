@@ -167,8 +167,33 @@ impl fmt::Debug for ApiError {
     }
 }
 
+/// The message of an [`ApiError`] for a response with a redirect status. It holds
+/// no part of the response's body or of its `Location` header.
+const REDIRECT_MESSAGE: &str = "the server answered a redirect, which the client does not follow: \
+                                set base_url to the address it redirects to";
+
 impl ApiError {
     pub(crate) fn from_response(status: u16, headers: &HeaderMap, body: &[u8]) -> Self {
+        let request_id = headers
+            .get("x-request-id")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        if matches!(status, 301 | 302 | 303 | 307 | 308) {
+            // The body of a redirect is not the server's error: no code, category,
+            // retry hint or detail is read from it.
+            return Self {
+                status,
+                code: "HTTP_ERROR".into(),
+                message: REDIRECT_MESSAGE.into(),
+                category: None,
+                retryable: Some(false),
+                retry_after_s: None,
+                retry_after: None,
+                request_id,
+                detail: Value::Null,
+                sdk_class: None,
+            };
+        }
         let payload: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
         let detail = payload.get("detail").cloned().unwrap_or(Value::Null);
         let text = |key: &str| detail.get(key).and_then(Value::as_str).map(str::to_owned);
@@ -198,10 +223,7 @@ impl ApiError {
             retryable: detail.get("retryable").and_then(Value::as_bool),
             retry_after_s: seconds,
             retry_after,
-            request_id: headers
-                .get("x-request-id")
-                .and_then(|v| v.to_str().ok())
-                .map(str::to_owned),
+            request_id,
             detail,
             sdk_class: None,
         }
@@ -366,6 +388,18 @@ pub enum Error {
     )]
     #[non_exhaustive]
     PastTimeNotAnswered { op: String, fields: String },
+    /// A 2xx answer shows the server did not apply request fields the operation checks:
+    /// it does not know them, as an older build during a rolling upgrade does not.
+    /// `fields` names them in the operation's order; `stored` is true when a write was
+    /// stored without them, and then a resend writes it again. The failure's metadata
+    /// carries the answer's `ignored_args`.
+    #[display("{}", crate::not_applied::message(op, fields, *stored))]
+    #[non_exhaustive]
+    NotApplied {
+        op: String,
+        fields: Vec<String>,
+        stored: bool,
+    },
     /// A client with a session protection store withheld an answer: the answer could
     /// not be checked for the server's `mirrored` mark, or the store did not confirm
     /// the protected state. Also returned for a call of
@@ -395,8 +429,9 @@ impl Error {
     /// `Dependency`, an invalid response `Internal`, and an invalid request or
     /// client configuration `Input`. Credential failures are `Auth` when a
     /// new login is needed and `Dependency` when renewal can be retried. A
-    /// withheld answer (`SessionProtectionUnavailable`) is `Dependency` and a
-    /// suppressed automatic call `Input`.
+    /// withheld answer (`SessionProtectionUnavailable`) and an answer that did
+    /// not apply a sent field (`NotApplied`) are `Dependency`, and a suppressed
+    /// automatic call `Input`.
     pub fn category(&self) -> ErrorCategory {
         match self {
             Self::Credentials { retryable, .. } => {
@@ -412,6 +447,7 @@ impl Error {
             | Self::Timeout
             | Self::FileIo(_)
             | Self::PastTimeNotAnswered { .. }
+            | Self::NotApplied { .. }
             | Self::SessionProtectionUnavailable => ErrorCategory::Dependency,
             Self::Protocol { .. } | Self::FileTask(_) | Self::Stream(_) => ErrorCategory::Internal,
             _ => ErrorCategory::Input,
@@ -426,7 +462,8 @@ impl Error {
     /// For file ingestion this describes the failed request, not permission
     /// to restart the workflow. Resume a known job before considering resubmission.
     /// Neither session protection error is retryable: a withheld answer of a
-    /// write may follow a write.
+    /// write may follow a write. An answer that did not apply a sent field is
+    /// retryable only when nothing was stored.
     pub fn retryable(&self) -> bool {
         match self {
             Self::Credentials { retryable, .. } => *retryable,
@@ -434,6 +471,7 @@ impl Error {
             Self::Ingest { source, .. } => source.retryable(),
             Self::Transport(source) => source.is_connect(),
             Self::PastTimeNotAnswered { .. } => true,
+            Self::NotApplied { stored, .. } => !*stored,
             _ => false,
         }
     }

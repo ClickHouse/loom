@@ -90,6 +90,7 @@ from loom import cli_output
 from loom.cli_apply import APPLY_HINT, add_apply_flags
 from loom.cli_declaration import agent_options
 from loom.cli_output import _entries, notes, print_notes
+from loom.credentials import SERVER_HELP
 from loom.errors import LoomError
 
 # The sections `curator.status` computes, in the server's order: the names `--section`
@@ -339,7 +340,7 @@ def _session_options(p: argparse.ArgumentParser, **keywords: Any) -> None:
     p.add_argument("--org", help="its org (default: the token's)", **keywords)
     p.add_argument(
         "--server",
-        help="server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+        help=SERVER_HELP,
         **keywords,
     )
     p.add_argument(
@@ -393,7 +394,7 @@ async def _register_setting(
     args: argparse.Namespace, base_url: str | None, field: str, value: str
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """The `namespace.register` row that sets one field on `--namespace`: the stored owner
-    and tags, which a register replaces, and the field; then the answer of sending it,
+    and tags, and the field; then the answer of sending it,
     None for a dry run, which sends nothing."""
     # Imported here: `cli_namespace` imports this module when it loads.
     from loom.cli_namespace import register_row, stored_row

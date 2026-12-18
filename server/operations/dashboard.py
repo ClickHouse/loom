@@ -298,9 +298,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "the memory drawer saves an edit with memory.set and brings an earlier version "
             "back with memory.update_by_id, by the id it holds"
         ),
-        "namespace.list": (
-            "the namespace picker lists namespace.list_mine and finds others with namespace.browse"
-        ),
         "namespace.summary": (
             "an agent's one-call orientation on a namespace; the Assistant page's overview reads "
             "namespace.inventory"

@@ -37,7 +37,7 @@ from server.auth import (
 )
 from server.auth.delegation import Delegated
 from server.cli import bots, cell_scim, dispatch
-from server.core import grant_cache, mode_steps, pg, pg_mirrors
+from server.core import grant_cache, mode_steps, pg, pg_mirrors, pg_registry
 from server.identity.app import me_callers, me_service_accounts, token_grants
 from server.observability import otel_probes
 from server.settings import settings
@@ -519,6 +519,13 @@ async def test_the_agent_sign_up_writes_its_token_row_in_postgres(
         async def in_use(self, *_a: Any, **_k: Any) -> bool:
             return False
 
+    asked: list[tuple[str, str]] = []
+
+    async def free(org: str, namespace: str) -> bool:  # the registry head holds no such name
+        asked.append((org, namespace))
+        return False
+
+    monkeypatch.setattr(pg_registry, "exists", free)
     monkeypatch.setattr(self_signup, "get_client", lambda: postgres)
     monkeypatch.setattr(self_signup, "_pg_task_posted", _no_task_posted)
     monkeypatch.setattr(self_signup, "provision_account", nothing)
@@ -549,7 +556,9 @@ async def test_the_agent_sign_up_writes_its_token_row_in_postgres(
             "ns_roles": '{"scout": "writer"}',
         }
     ]
-    # ClickHouse is sent the namespace's grant, and nothing on the moved tables.
+    # The name is checked on the registry head; ClickHouse is sent the namespace's grant,
+    # and nothing on the moved tables.
+    assert asked == [("acme", "scout")]
     assert "INSERT INTO loom.namespace_grants" in postgres.statements
 
 

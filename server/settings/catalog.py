@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from email.message import EmailMessage
 from email.utils import getaddresses
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Final, Literal
 from urllib.parse import urlsplit
 
 import httpx
@@ -92,6 +92,11 @@ class AssistantSettings(BaseModel):
     # USD reservation ceiling per answer. Unknown usage retains the reserved cost
     # as an estimate; real unpriced models are refused before a send. Zero refuses calls.
     assistant_answer_ceiling_usd: float = Field(default=0.10, ge=0, le=10)
+    # The online answer judge's input token budget, which its fingerprint names
+    # (`answer_judge.fingerprint_in_force`).
+    answer_judge_max_input_tokens: Annotated[int, LIVE] = Field(
+        default=32_000, ge=1_000, le=200_000
+    )
 
 
 # ===== Auth ===================================================================
@@ -768,6 +773,15 @@ class AuthSettings(BaseModel):
         return "gateway"
 
     @model_validator(mode="after")
+    def _check_shed_order(self) -> AuthSettings:
+        """Batch requests are shed before background ones, never after."""
+        if self.admission_share_background < self.admission_share_batch:
+            raise ValueError(
+                "LOOM_ADMISSION_SHARE_BACKGROUND must be at least LOOM_ADMISSION_SHARE_BATCH"
+            )
+        return self
+
+    @model_validator(mode="after")
     def _check_gateway_keys(self) -> AuthSettings:
         """A malformed gateway key map fails here, not on the first RS256 token."""
         self.jwt_public_key_map()
@@ -837,6 +851,12 @@ class AuthSettings(BaseModel):
     # Requests in flight in one process that are not held calls or uploads; past it a
     # request gets 429 SERVER_BUSY (server/core/admission.py). 0 = no limit.
     max_in_flight_requests: Annotated[int, LIVE] = Field(default=512, ge=0)
+    # Share of max_in_flight_requests in flight at which batch requests (bulk writes,
+    # imports, re-embeds) get 429 SERVER_BUSY; 0 admits one only on an idle process.
+    admission_share_batch: Annotated[float, LIVE] = Field(default=0.5, ge=0, le=1)
+    # Share of max_in_flight_requests in flight at which background requests (the source
+    # worker protocol, work handed off after a session) get 429; at least the batch share.
+    admission_share_background: Annotated[float, LIVE] = Field(default=0.8, ge=0, le=1)
     # Held calls in flight: task.watch, assistant answers, knowledge.download and
     # task.pull / task.updates long-polls; a long-poll past it waits as a request. 0 = no
     # limit.
@@ -2735,8 +2755,8 @@ class ExtractionSettings(BaseModel):
         # Claude Code names this plugin's tools `mcp__plugin_clickhouse-loom_loom__*`.
         # `mcp__plugin_loom*` still skips `mcp__plugin_loom_loom__*` (the Codex
         # plugin, and a Claude Code install recorded as loom@loom).
-        "mcp__loom__*,mcp__plugin_clickhouse-loom*,mcp__plugin_loom*,loom_memory_*,loom_knowledge_*,loom_search,loom_observe*,"
-        "loom_procedure_*,loom_context_*,loom_ask,"
+        "mcp__loom__*,mcp__plugin_clickhouse-loom*,mcp__plugin_loom*,loom_memory_*,loom_knowledge_*,loom_search,loom_fetch,"
+        "loom_observe*,loom_procedure_*,loom_context_*,loom_ask,"
         "ToolSearch,ListAgents,ListMcpResourcesTool,ReadMcpResourceTool,"
         "ReadMcpResourceDirTool,AskUserQuestion,TodoWrite,Skill,EnterPlanMode,"
         "ExitPlanMode,EnterWorktree,ExitWorktree"
@@ -2794,6 +2814,14 @@ def _retired_purge_window(seconds: int) -> int:
     return seconds
 
 
+# The most `derived_from` sources one document write may ever name, and the most documents
+# one `replaces` list may ever name: the wire bound of both fields, the ceilings of
+# knowledge_derived_from_max and knowledge_replaces_max, and with them the read bound of a
+# document's stored edges, so a lowered setting never hides an edge stored under a higher one.
+DERIVED_FROM_CEILING: Final = 1_000
+REPLACES_CEILING: Final = 100
+
+
 class KnowledgeSettings(BaseModel):
     """Knowledge documents and conversations: chunking, search floor, thread titles."""
 
@@ -2828,9 +2856,11 @@ class KnowledgeSettings(BaseModel):
     conversation_titler_min_turns: int = 4
 
     # ---- search ----
-    # Namespaces an all_mine knowledge.search reads besides the addressed one,
-    # at most; the rest come back in `namespaces_skipped`. Each search leg is
-    # one statement over all of them (measured 110 ms at 10,000 collections).
+    # Namespaces a knowledge.search reads besides the addressed one, at most, under
+    # all_mine or for a collection under this (the collections inside it); the rest
+    # come back in `namespaces_skipped`. Each search leg is one statement over all of
+    # them (measured 110 ms at 10,000 collections). Every collection inside one
+    # searched is gated before the cut, one check each.
     knowledge_search_max_namespaces: Annotated[int, LIVE] = Field(default=10_000, ge=1)
     # Namespace kinds an all_mine knowledge.search spans (comma list over
     # loom.namespaces.kind): the memory fan-out's, and the caller's collections.
@@ -3226,6 +3256,18 @@ class KnowledgeSettings(BaseModel):
     # The share of a namespace's daily LLM cost cap the sync may spend mining changed
     # documents for decisions, counted over its own calls; the rest stays for requests.
     knowledge_source_sync_cap_share: Annotated[float, LIVE] = Field(default=0.25, gt=0.0, le=1.0)
+
+    # ---- links and relations ----
+    # The most `derived_from` sources one document write names (knowledge.add, upsert, a
+    # bulk_add entry), 1 to 1,000; a write naming more is refused with 422
+    # `derived_from_limit`.
+    knowledge_derived_from_max: Annotated[int, LIVE] = Field(
+        default=50, ge=1, le=DERIVED_FROM_CEILING
+    )
+    # The most documents one `replaces` list names (add, upsert, a bulk_add entry,
+    # update_metadata), 1 to 100; more is refused with 422 `replaces_limit`. Frontmatter
+    # `replaces` and `supersedes` entries past it are stored, not linked, with a warning.
+    knowledge_replaces_max: Annotated[int, LIVE] = Field(default=10, ge=1, le=REPLACES_CEILING)
 
     def document_extractor_routes(self) -> dict[str, str]:
         """The operator's per-format extractor URLs, format or media type → URL;
@@ -5084,6 +5126,9 @@ class ModelSettings(BaseModel):
     # different model from the ones answering: a same-model judge measures
     # agreement, not quality.
     retrieval_judge_model: str = "gpt-6.1-sol"
+    # The online answer judge's model, which its fingerprint names; "" = no judge. Pick a
+    # family other than the answering model's: a same-family judge measures agreement.
+    answer_judge_model: Annotated[str, LIVE] = ""
 
     @model_validator(mode="after")
     def _check_assistant_provider(self) -> ModelSettings:
@@ -6834,9 +6879,12 @@ class StorageSettings(BaseModel):
     # each send, before another may take them; also how long a memory write waits for the
     # lanes to publish its commit (on a replicated ClickHouse, with their confirm) before it
     # answers PUBLICATION_PENDING, holds the deliveries of a commit it writes ClickHouse rows
-    # of its own for, and how long a knowledge write holds its document's delivery and a
-    # session digest its delivery rows. At least 5, so a memory write waits at least 5
-    # seconds before it answers PUBLICATION_PENDING.
+    # of its own for, and how long a knowledge write holds its document's delivery, a
+    # session digest its delivery rows, and a shared copy's promotion, demote or vector
+    # repair its `shared.publish` job for its own send (a demote adds its wait for the sends
+    # it scrubbed; a promotion or demote whose send outlasts the lease answers
+    # PUBLICATION_PENDING). At least 5, so a memory write waits at least 5 seconds before it
+    # answers PUBLICATION_PENDING.
     pg_publish_lease_seconds: int = Field(default=5, ge=5)
     # Seconds the knowledge delivery worker holds a knowledge document's delivery, and a
     # security mirror's sender its claimed rows, before another may take them; also the
@@ -8098,8 +8146,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # the kind states of refuted or set-aside rows, a hypothesis's evidence, record history
     # and sources, the seed's decision record and the pending suggestions, side by side.
     # Default depth 3; depth 4 is the "depth_4" shape. bench/upstream_note_cost.py
-    # --scenario chain (a namespace of 10^6 edges, both ways, 399 rows shown, 15
-    # statements) measured p50 203-210 ms and p99 254-450 ms over 200 calls.
+    # --scenario chain (a namespace of 10^6 edges, both ways, 399 rows shown, each a
+    # set-aside requirement, 16 statements) measured p50 250-275 ms and p99 279-412 ms
+    # over 200 calls.
     "memory.chain": 500,
     # 6 ALTER UPDATEs against bounded scopes.
     "memory.clear": 600,
@@ -8229,14 +8278,16 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # (the graph legs run concurrently; each waits for its row links, then its edges
     # or triples).
     "memory.set": 250,
-    # The kinds gate's fleet read, the key's kind heads, a version write of the set-aside
+    # The kinds gate's fleet read, the key's kind heads, the upstream notes it settles (the
+    # watched edges out of the key, the version ladder of the key and its upstreams, and
+    # the state of the kind versions the ladder read), a version write of the set-aside
     # tags and its vector-row mirror (20, as in hypothesis.record's recompute) and the
-    # audit row: 23 statements on ClickHouse. Against a local server, timed over HTTP
-    # after 20 warm-up calls, three runs of 200 calls alternating a set-aside and a
-    # restore measured p50 375, 375 and 373 ms, p99 425, 429 and 428 ms, at a statement
-    # p99 of 39 ms. Priced as statements times the statement p99: 23 at 39 ms, about
-    # 900 ms.
-    "memory.set_aside": 900,
+    # audit row: 26 statements on ClickHouse for a key with a watched edge. Against a
+    # local server, timed over HTTP after 20 warm-up calls, three runs of 200 calls, each
+    # setting aside a hypothesis of its own that rests on a fact, measured p50 444, 439
+    # and 434 ms, p99 593, 488 and 498 ms, at a statement p99 of 37 to 40 ms. Priced as
+    # statements times the statement p99: 26 at 40 ms, about 1,050 ms.
+    "memory.set_aside": 1050,
     # LLM extraction (~7K-token prompt) + bulk_set (~200 ms) + ~4 batched-insert waits.
     "memory.set_from_messages": 2700,
     # Profile + pinned + score-ordered recall (+ optional knowledge.search),
@@ -8413,11 +8464,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # The run, its person, three or four reads side by side (among them a precedent
     # search, which embeds the question), the blacklist check, then the task's insert.
     "question.ask": 1500,
-    # As decision.record with a second edge insert, the kinds gate's fleet read and the
-    # row's read-back, and none of its similar-decision reads (49 statements on ClickHouse
-    # with one depends_on and one derived_from). Against a local server, timed over HTTP
-    # after 20 warm-up calls, five runs of 200 calls measured p50 695, 694, 702, 694 and
-    # 668 ms, p99 1,042, 1,112, 895, 1,048 and 966 ms.
+    # As decision.record with a second edge insert, the kinds gate's fleet read, the state
+    # of the requirement versions its edge check reads and the row's read-back, and none of
+    # its similar-decision reads (50 statements on ClickHouse with one depends_on and one
+    # derived_from). Against a local server, timed over HTTP after 20 warm-up calls, three
+    # runs of 200 calls measured p50 750, 769 and 736 ms, p99 947, 930 and 849 ms.
     "requirement.record": 1500,
     # One read of the live state of up to 5,000 runs by the namespaces' key prefix, then
     # two pairs reads side by side, four slices at a time: the run rows, and the check
@@ -8788,8 +8839,8 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     "memory.delete": {"webhook": 80, "kinds": 2700, "webhook_kinds": 2750},
     # "depth_4": a walk four hops deep, whose last edge read takes a frontier of up to 197
     # keys through the `to_key` bloom index, which passes most of the namespace's granules.
-    # The same bench (401 rows shown, 19 statements, 3.3 million edge rows read) measured
-    # p50 272-307 ms and p99 333-384 ms over 200 calls.
+    # The same bench (401 rows shown, 20 statements, 3.3 million edge rows read) measured
+    # p50 325-348 ms and p99 373-528 ms over 200 calls.
     "memory.chain": {"depth_4": 800},
     # "kinds" and "webhook_kinds": as memory.delete's, over this op's base budgets; not
     # measured.
@@ -8969,6 +9020,9 @@ LLM_MAX_TOKENS: dict[str, int] = {
     # session.brief: one window's revision (about 600-1,500 tokens); a cut-off answer is
     # salvaged key by key.
     "session_brief_revision": 3000,
+    # the online answer judge: one criterion's reply, its reason then its verdict. Part
+    # of the judge's fingerprint.
+    "answer_judge": 400,
     # memory.ask: the judge of an answer against its evidence.
     "ask_consistency": 200,
     # memory.ask: the split of a question into sub-questions.

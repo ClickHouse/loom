@@ -197,10 +197,91 @@ def test_an_org_admin_with_reach_reads_its_org_whole_and_no_other():
     assert not context.reads_every_namespace(_org_admin(roles=(Role.ADMIN,)), ORG)
 
 
+def test_an_org_admin_token_of_every_org_reads_no_org_whole():
+    """An org-wide rollup is an org-wide view: a token of `*` that holds org_admin is the
+    org admin of no org, so it reads an org as a member does whatever its claim, where a
+    token of the org with a `*` claim reads it whole though its principal does not use it
+    itself."""
+    for namespaces in (("personal",), ("*",)):
+        assert not context.reads_every_namespace(_org_admin(org="*", namespaces=namespaces), ORG)
+    session = _org_admin(namespaces=("*",), session_id="family-1")
+    assert context.reads_every_namespace(session, ORG)
+
+
+def test_a_platform_admin_of_every_org_reads_no_org_whole_on_an_org_host():
+    """On an org host a platform admin's token counts as org admin of the host's org at
+    most (`AuthInfo.wielded_roles`): one of `*` reads the org-wide rollups there as a
+    member does, `*` claim and all, while one of the host's org reads them whole, as
+    either does off any host."""
+    from server.auth import org_host
+
+    root = principal(Role.PLATFORM_ADMIN, org="*", namespaces=("*",), service_account=False)
+    assert context.reads_every_namespace(root, ORG)
+    bound = org_host.bind(ORG)
+    try:
+        assert not context.reads_every_namespace(root, ORG)
+        assert context.reads_every_namespace(replace(root, org=ORG), ORG)
+    finally:
+        org_host.unbind(bound)
+
+
 def test_an_org_admin_with_reach_decides_requests_on_every_namespace_with_no_admin():
     assert _claim_names(_org_admin(), ORG) is None
     assert _claim_names(_org_admin(session_id="family-1"), ORG) == ["personal"]
     assert _claim_names(_org_admin(write_namespaces=("personal",)), ORG) == ["personal"]
+
+
+_STAR = principal(Role.VIEWER, org=ORG, namespaces=("*",))
+_PLATFORM = principal(Role.PLATFORM_ADMIN, org=ORG, namespaces=("personal",), service_account=False)
+_PAST_CLAIMS = {
+    "org admin": (lambda mp: _org_admin(), True),
+    "org admin's own sign-in session": (
+        lambda mp: _org_admin(session_id="family-1", first_party=True),
+        True,
+    ),
+    "platform admin": (lambda mp: _PLATFORM, True),
+    "service account with a `*` claim": (lambda mp: _STAR, True),
+    "`*` claim in a third-party session": (lambda mp: replace(_STAR, session_id="family-1"), True),
+    "delegated `*` claim": (lambda mp: _not_own(_STAR, "delegated", mp), False),
+    "named claim": (
+        lambda mp: replace(_STAR, namespaces=("personal",), roles=(Role.ADMIN,)),
+        False,
+    ),
+    "org admin of every org": (lambda mp: _org_admin(org="*"), False),
+    **{
+        f"org admin, {authority}": (
+            lambda mp, authority=authority: _not_own(_org_admin(), authority, mp),
+            False,
+        )
+        for authority in ("scoped", "impersonated", "delegated", "third-party session")
+    },
+}
+
+
+@pytest.mark.parametrize("host", [False, True], ids=["deployment host", "org host"])
+@pytest.mark.parametrize("who", list(_PAST_CLAIMS))
+async def test_reads_past_claims_answers_as_the_gate_on_a_namespace_no_claim_names(
+    org, monkeypatch, who, host
+):
+    """whoami's `reads_org` (`context.reads_past_claims`) is what the gate answers for a
+    viewer read of a standard namespace of the token's org that its claim does not name,
+    on the deployment's host and on the org's own host, where a platform admin's token of
+    the org counts as its org admin."""
+    from server.auth import org_host
+
+    bound = org_host.bind(ORG) if host else None
+    try:
+        build, expected = _PAST_CLAIMS[who]
+        auth = build(monkeypatch)
+        try:
+            await authz.check_authorized(auth, Role.VIEWER, ORG, STANDARD)
+            admitted = True
+        except PermissionError:
+            admitted = False
+        assert (context.reads_past_claims(auth), admitted) == (expected, expected)
+    finally:
+        if bound is not None:
+            org_host.unbind(bound)
 
 
 async def test_the_default_leaves_org_admin_reach_out(org, monkeypatch):

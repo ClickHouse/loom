@@ -22,7 +22,7 @@ from typing import Any
 
 import loom
 import pytest
-from loom import cli, cli_fields, cli_worklist
+from loom import cli, cli_fields, cli_memory, cli_worklist
 
 from server.memory.domain.worklist import KINDS
 from server.operations.dashboard import NOT_IN_DASHBOARD
@@ -141,8 +141,6 @@ _KIND_HEAD = re.compile(
     r"(\w+): (at least )?(\d+) waiting"
     r"(?: (?:on (?:at least )?(\d+) changed upstreams?|in (\d+) conflicts?))?, settled by .*"
 )
-# The line `loom worklist` names the kinds with nothing waiting on, after the others.
-_IDLE_KINDS = re.compile(r"nothing waiting: (.+) \(-v prints each\)")
 
 # The command families with no dashboard view, each with the reason.
 _NO_VIEW = {
@@ -232,7 +230,9 @@ def _options(node: Any) -> set[str]:
 def _walk(words: list[str]) -> tuple[list[Any], list[str], str | None]:
     """The parsers `words` end at, the words after them, and the name that is no
     subcommand, if one is. An SDK command is read in the SDK's parser, any other in the
-    command tree. An `a|b` word ends the walk at the parser of each of its parts."""
+    command tree. An `a|b` word ends the walk at the parser of each of its parts.
+    `loom memory get|set|search` is walked as the `loom call` it runs."""
+    words = cli_memory.as_call(words) or words
     nodes: list[Any] = [_sdk_parser() if words[:1] and words[0] in cli.COMMANDS else TREE]
     rest = list(words)
     while rest and len(nodes) == 1 and (children := _subcommands(nodes[0])):
@@ -402,19 +402,12 @@ def _worklist_sample(page: Path) -> str:
 def worklist_faults(page: Path) -> list[str]:
     """How the page's worklist sample differs from what `loom worklist` prints for an
     answer that holds every kind as it is declared, with the sample's own counts: 0 for
-    a kind it names on its nothing-waiting line."""
+    a kind it prints no header for, which its nothing-waiting line counts."""
     sample = _worklist_sample(page)
     lines = sample.splitlines()
     heads = {found.group(1): found for line in lines if (found := _KIND_HEAD.fullmatch(line))}
-    idle = [
-        name
-        for line in lines
-        if (found := _IDLE_KINDS.fullmatch(line))
-        for name in found.group(1).split(", ")
-    ]
-    names = [*heads, *idle]
-    if sorted(names) != sorted(kind.kind for kind in KINDS):
-        return [f"the sample's kinds are {names}"]
+    if unknown := sorted(set(heads) - {kind.kind for kind in KINDS}):
+        return [f"the sample names kinds the server does not declare: {unknown}"]
     answered = [
         {
             "kind": kind.kind,
@@ -517,7 +510,7 @@ def test_every_console_line_of_an_sdk_command_parses(page: Path) -> None:
     assert not console_faults(page)
 
 
-def test_the_worklist_sample_names_every_kind_as_the_command_prints_it() -> None:
+def test_the_worklist_sample_reads_as_the_command_prints_it() -> None:
     assert not worklist_faults(GUIDE)
 
 
@@ -576,18 +569,22 @@ def _worklist_sample_of(
     return f"\n{WORKLIST}\n\n```console\n{WORKLIST_COMMAND}\n{printed}\n```\n"
 
 
-def _idle_kind_misspelled() -> str:
-    """A sample whose last kind waits on nothing and is misspelled on the line that names
-    the kinds with nothing waiting."""
-    last = KINDS[-1].kind
-    sample = _worklist_sample_of(KINDS, idle=last)
-    return sample.replace(f"nothing waiting: {last} ", f"nothing waiting: {last}s ")
+def _idle_kinds_miscounted() -> str:
+    """A sample whose last kind waits on nothing and whose nothing-waiting line counts
+    two kinds."""
+    sample = _worklist_sample_of(KINDS, idle=KINDS[-1].kind)
+    return sample.replace(
+        "nothing waiting in the other kind (-v prints it)",
+        "nothing waiting in the other 2 kinds (-v prints each)",
+    )
 
 
-def test_a_kind_on_the_nothing_waiting_line_is_read_as_none_waiting(tmp_path: Path) -> None:
+def test_a_kind_with_no_header_is_read_as_none_waiting(tmp_path: Path) -> None:
     page = tmp_path / "page.md"
     page.write_text(_worklist_sample_of(KINDS, idle=KINDS[-1].kind), encoding="utf-8")
-    assert "\nnothing waiting: " in page.read_text(encoding="utf-8")
+    assert "\nnothing waiting in the other kind (-v prints it)\n" in page.read_text(
+        encoding="utf-8"
+    )
     assert not worklist_faults(page)
 
 
@@ -608,11 +605,13 @@ def test_a_kind_on_the_nothing_waiting_line_is_read_as_none_waiting(tmp_path: Pa
         (field_faults, _table([("Memories", "`memory.get_by_id include_review:=true`", "")])),
         (sdk_faults, _table([("Tracker sources", "", "`agent.tracker.source_add(...)`")])),
         (console_faults, "```console\n$ loom reports list\n```\n"),
+        (console_faults, '```console\n$ loom memory search "deploy" topk:=5\n```\n'),
+        (flag_faults, _table([("Memories", '`loom memory search "<q>"`, `--namespac <ns>`', "")])),
         (navigation_faults, _all_labels_but_one),
         (family_faults, _all_families_but_one),
         (worklist_faults, lambda: _worklist_sample_of(KINDS[:-1])),
         (worklist_faults, lambda: _worklist_sample_of(KINDS, {KINDS[0].kind: "It waits."})),
-        (worklist_faults, _idle_kind_misspelled),
+        (worklist_faults, _idle_kinds_miscounted),
         (functools.partial(view_command_faults, commands=("loom suites",)), "`loom suite list`"),
     ],
 )

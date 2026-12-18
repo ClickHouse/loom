@@ -1,7 +1,8 @@
 """A single-user server's HTTP call with no token, to one of the everyday memory and
 search ops, runs under the install's identity where it names none: the org and
 namespace MCP and the dashboard use, and the op's own default agent. Every other
-op, any token, and every other identity mode names its own identity as before."""
+op, any token, and every other identity mode names its own namespace and agent; a
+token call's missing org is the token's (`gates.with_resolved_org`)."""
 
 from __future__ import annotations
 
@@ -165,7 +166,7 @@ def test_every_filled_op_takes_the_fields_it_fills() -> None:
 
 
 def test_a_call_with_a_token_names_its_own_identity(seen: Seen) -> None:
-    """A token is a caller of its own, so nothing is filled for it."""
+    """A token is a caller of its own, so no namespace or agent is filled for it."""
     token = mint_token(
         subject="probe", org="dev", namespaces=["local"], roles=["writer"], ttl_seconds=300
     )
@@ -269,12 +270,13 @@ def test_a_tracker_call_reaches_its_handler_over_mcp_as_over_http(
 
 @pytest.mark.parametrize("op_name", ["tracker.contract", "tracker.source.list"])
 @pytest.mark.parametrize(("tracker_org", "org"), [("acme", "acme"), ("", "dev")])
-def test_a_tracker_op_whose_org_is_required_runs_over_mcp_where_the_tracker_lives(
+def test_a_tracker_op_whose_org_is_required_runs_where_the_tracker_lives(
     seen: Seen, monkeypatch: pytest.MonkeyPatch, op_name: str, tracker_org: str, org: str
 ) -> None:
-    """Over HTTP a call to a tracker op whose org is required names it. MCP hides `org`
-    from the tool, so a call with no token gets the org the tracker's sources live in,
-    where its other ops act: the tracker org, else the install's."""
+    """A call with no token to a tracker op whose org is required that leaves the org out
+    runs in the tracker org, as one naming "-" does. With no tracker org, an HTTP call has
+    none to take and names it; MCP hides `org` from the tool, so its call gets the org the
+    tracker's sources live in, where its other ops act: the install's."""
     from server.transport import mcp_call
 
     ran: list[str] = []
@@ -289,10 +291,25 @@ def test_a_tracker_op_whose_org_is_required_runs_over_mcp_where_the_tracker_live
     monkeypatch.setitem(
         mcp_call.TOOLS_BY_NAME, op.mcp_tool_name, dataclasses.replace(op, handler=_org_of)
     )
-    assert _missing(_post(op.name, {})) == {"org"}
+    from server.transport import http as http_mod
+
+    ops = [dataclasses.replace(o, handler=_org_of) if o is op else o for o in ALL_OPERATIONS]
+    monkeypatch.setattr(http_mod, "ALL_OPERATIONS", ops)
+    http = _post(op.name, {})
+    if not tracker_org:
+        assert _missing(http) == {"org"}
     params = {"name": op.mcp_tool_name, "arguments": {}}
     asyncio.run(mcp_call._call_tool(1, params, auth=None))
-    assert ran == [org]
+    assert ran == ([org] if tracker_org else []) + [org]
+
+
+@pytest.mark.parametrize("key", ["Org", "organization"])
+def test_a_key_that_names_an_org_is_not_filled_with_the_installs(seen: Seen, key: str) -> None:
+    """A call that names an org under another key meant that org: validation names `org`
+    rather than the write landing in the install's org."""
+    body = {key: "acme", "memory_key": "k", "value": "v"}
+    assert _missing(_post("memory.set", body)) == {"org"}
+    assert seen == []
 
 
 @pytest.mark.parametrize("value", [0, False, [], {}])

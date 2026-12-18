@@ -72,11 +72,6 @@ from server.knowledge.app.sources import (
 from server.operations.base import Operation, Role
 
 
-def _add_person_fields(input: KnowledgeSourceAddInput) -> tuple[str, ...]:
-    """A person says a Slack channel's members were told: a dry run asks nothing."""
-    return ("members_notified",) if input.members_notified and not input.dry_run else ()
-
-
 def _update_person_fields(input: KnowledgeSourceUpdateInput) -> tuple[str, ...]:
     named = ["members_notified"] if input.members_notified else []
     # A new reaction removes stored threads; clearing one ('' or ':') removes nothing.
@@ -113,7 +108,6 @@ knowledge_source_add = Operation(
     required_role=Role.WRITER,
     audit=True,
     audit_subject=source_add_audit_subject,
-    person_fields=_add_person_fields,
 )
 knowledge_source_update = Operation(
     name="knowledge.source.update",

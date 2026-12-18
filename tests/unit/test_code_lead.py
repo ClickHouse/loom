@@ -37,9 +37,10 @@ from server.core.errors import NotFoundError, register_exception_handler
 from server.observability import degradations
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
+from server.transport import mcp_call
 from tests.unit.clock_fake import ManualClock
 from tests.unit.nesting_transports import wire
-from tests.unit.test_policy_row_namespace import _ALWAYS, _rule, _Rules
+from tests.unit.test_policy_row_namespace import _ALWAYS, _client_defaults, _rule, _Rules
 from tests.unit.test_policy_row_namespace import rules as rules  # the fixture
 
 pytestmark = pytest.mark.code_lead
@@ -2562,8 +2563,14 @@ def _bound(pin: dict[str, Any]) -> dict[str, Any]:
         ),
         pytest.param("http", {"agent": "", "user_id": ""}, ("", "", "-")),
         pytest.param("mcp", {"session_id": "s9"}, ("-", "-", "s9")),
+        pytest.param("mcp with an agent default", {"session_id": "s9"}, ("client", "-", "s9")),
     ],
-    ids=["the three sent", "agent and user sent empty", "a session sent over mcp"],
+    ids=[
+        "the three sent",
+        "agent and user sent empty",
+        "a session sent over mcp",
+        "no agent sent over mcp on a connection with an agent default",
+    ],
 )
 def test_a_lead_answer_is_judged_as_a_call_of_its_op_sent_with_the_same_labels(
     monkeypatch: pytest.MonkeyPatch,
@@ -2577,7 +2584,8 @@ def test_a_lead_answer_is_judged_as_a_call_of_its_op_sent_with_the_same_labels(
     on the three leg ops, keyed by agent, by user and by session, are bound for each
     answer to what they are bound to for `code.callers` sent directly with the same
     labels, and each answer's decision row carries the three of the ledger row. A session
-    the call sent, and an agent or user it sent empty, are the cases an ask with the leg
+    the call sent, an agent or user it sent empty, and the agent of an MCP connection
+    that has defaults, for a call that names none, are the cases an ask with the leg
     query's own labels gets wrong. Fails also when a denied answer reads another reason
     than `policy`."""
     monkeypatch.setattr(settings, "code_org", "o")
@@ -2611,6 +2619,8 @@ def test_a_lead_answer_is_judged_as_a_call_of_its_op_sent_with_the_same_labels(
     rows: list[Any] = []
     wired = wire(monkeypatch, list(ops.values()), rows)
     register_exception_handler(wired.app)
+    if transport == "mcp with an agent default":
+        monkeypatch.setattr(mcp_call, "_caller_defaults", _client_defaults)
 
     def send(name: str, body: dict[str, Any]) -> bool:
         """Whether the call was served."""

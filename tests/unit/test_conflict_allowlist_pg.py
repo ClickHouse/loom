@@ -243,11 +243,16 @@ async def test_an_export_counts_the_pairs_it_leaves_behind_in_postgres(
 ) -> None:
     from server.cli import instance_export
     from server.core import pg_code_repos
+    from server.knowledge.store import pg_sources
 
-    async def no_repos(*_: Any) -> list[dict[str, Any]]:
-        return []  # the repository registry's head, read apart from these counts
+    async def no_rows(*_: Any) -> list[Any]:
+        return []
 
-    monkeypatch.setattr(pg_code_repos, "active_entries", no_repos)
+    # The repository registry's head and the source registry's own reads are read apart
+    # from these counts; test_knowledge_sources_pg.py checks the latter.
+    monkeypatch.setattr(pg_code_repos, "active_entries", no_rows)
+    monkeypatch.setattr(pg_sources, "resynced_tags", no_rows)
+    monkeypatch.setattr(pg_sources, "to_register", no_rows)
     store.rows = [{"org": "o", "namespace": "n", "n": 3}]
 
     class Counts:
@@ -262,14 +267,20 @@ async def test_an_export_counts_the_pairs_it_leaves_behind_in_postgres(
 
     ch = Counts()
     left = await instance_export._left_behind(ch, ["o"], {"o": ["n"]})
-    assert "loom.conflict_allowlist" not in ch.sql[-1]
-    # One statement per moved table: the blocks', the tasks' and the pairs'.
+    assert "loom.conflict_allowlist" not in ch.sql[-1] and "loom.shared FINAL" not in ch.sql[-1]
+    # One statement per moved table: the blocks', the tasks', the pairs' and the shared heads'.
     tables = [sql.split(" FROM ")[1].split()[0] for sql, _ in store.statements]
-    assert tables == ["loom.working_memory", "loom.tasks", "loom.conflict_allowlist"]
+    assert tables == [
+        "loom.working_memory",
+        "loom.tasks",
+        "loom.conflict_allowlist",
+        "loom.shared_current",
+    ]
     assert all(args == (["o"], ["o/n", "o/"]) for _, args in store.statements)
     assert [(r["kind"], r["n"]) for r in left["rows"]] == [
         ("conflict_allowlist", 3),
         ("conversations", 1),
+        ("shared", 3),
         ("tasks", 3),
         ("working_memory", 3),
     ]

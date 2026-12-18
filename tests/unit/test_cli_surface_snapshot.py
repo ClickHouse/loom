@@ -289,3 +289,11 @@ def test_a_positional_that_may_take_no_value_pins_no_required() -> None:
     }
     required = {dest: _action(action)["required"] for dest, action in pinned.items()}
     assert required == {"fields": None, "command": None, "tag": True, "name": True}
+
+
+def test_loom_help_lists_each_command_once(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Fails when `loom --help` prints the brace list of every command name, in its usage
+    line and again above the commands, beside the one list of commands with their help."""
+    text = _build_parser(monkeypatch, tmp_path).format_help()
+    assert text.startswith("usage: loom [-h] [--version] COMMAND ...")
+    assert "{login," not in text

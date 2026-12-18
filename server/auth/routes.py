@@ -13,6 +13,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from server.auth.bearer import auth_unavailable, bearer_token
+from server.auth.context import reads_past_claims
 from server.auth.jwt import AuthUnavailable, TokenError, authenticate_token
 from server.observability.metrics import record_auth_refusal
 from server.settings import settings
@@ -92,8 +93,13 @@ async def whoami(request: Request) -> dict[str, object]:
     claims (sub, org, namespaces, roles, kid, exp) and `wielded_roles`, the
     flat roles the checks count (`AuthorizationClaims.wielded_roles`): `roles`
     with a `platform_admin` the token does not wield counted as `writer`. A
-    token with `ns_roles` acts by those instead. `delegated`: the token carries a
-    `creator`, so it acts within that account's live grants.
+    token with `ns_roles` acts by those instead, and the answer lists them as
+    minted (namespace -> role; the gate caps each at a grant the subject holds
+    there). `saves_to`: where a call that names no namespace saves, when the
+    token records one. `delegated`: the token carries a `creator`, so it acts
+    within that account's live grants.
+    `reads_org`: the gate admits it in its own org past the namespaces its claim names
+    and its grants.
     When no token is present (auth_required=False dev mode), returns
     {"authenticated": false}.
 
@@ -144,10 +150,15 @@ async def whoami(request: Request) -> dict[str, object]:
         "wielded_roles": [r.name for r in info.wielded_roles],
         "is_service_account": info.is_service_account,
         "delegated": bool(info.creator),
+        "reads_org": reads_past_claims(info),
         "kid": header.get("kid"),
         "exp": unverified_claims.get("exp"),
         "iat": unverified_claims.get("iat"),
     }
+    if info.ns_roles:
+        body["ns_roles"] = dict(info.ns_roles)
+    if info.saves_to:
+        body["saves_to"] = info.saves_to
     # A proxy can supply the token. The dashboard needs to know which IDs to ask for.
     pinned = bool(info.read_user_id.strip())
     if pinned or info.read_scope in ("own_user", "own_session"):

@@ -624,7 +624,7 @@ describe("SpeakerErasure", () => {
       await waitFor(() => expect(toast).toHaveBeenCalled());
       const [text, kind, opts] = vi.mocked(toast).mock.calls[0];
       expect([text, kind]).toEqual(["Erasure started; it shows below as in progress until it ends", "ok"]);
-      expect(opts?.action?.label).toBe("Also erase this user's memories…");
+      expect(opts?.action?.label).toBe("Also erase what is filed under this email…");
       opts?.action?.run();
       expect(onAlsoUser).toHaveBeenCalledWith("Ana@Acme.com");
     });

@@ -149,11 +149,13 @@ class ProposalSource(BaseModel):
     # `derived`, `imported` or `external`; "" for a row with none.
     source_class: str = ""
     # What the trace names: `conversation`, `learning`, `run`, `contrast` (two sessions
-    # compared), `document`, `extracted`, `observed`, `consolidated`, `app` (an
-    # application's own `<scheme>://` trace), `other`, or `manual` for a row with no trace.
+    # compared), `document`, `memory` (a memory of another namespace), `extracted`,
+    # `observed`, `consolidated`, `app` (an application's own `<scheme>://` trace),
+    # `other`, or `manual` for a row with no trace.
     kind: str = ""
-    # The ids the trace names, in its order: a thread, a candidate, a run, two sessions
-    # or a document address. Empty unless `state` is `readable`.
+    # The ids the trace names, in its order: a thread, a candidate, a run, two sessions,
+    # a document address or a memory's `<namespace>/<key>`. Empty unless `state` is
+    # `readable`.
     refs: list[str] = Field(default_factory=list, max_length=2)
     # `readable`: the caller can read every id of `refs`. `unavailable`: at least one
     # does not exist or the caller may not read it; the two are not told apart.

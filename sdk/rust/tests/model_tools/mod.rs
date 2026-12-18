@@ -19,14 +19,14 @@ async fn malformed_receipts_are_refused_without_retrying_writes() {
     let cases = [
         ("loom_note", json!({"addition":"note"}), json!({})),
         ("loom_note", json!({"addition":"note"}), bad_note),
-        ("loom_fetch", json!({"blob_key":"log"}), json!({})),
+        ("loom_read_parked", json!({"blob_key":"log"}), json!({})),
         (
-            "loom_fetch",
+            "loom_read_parked",
             json!({"blob_key":"log"}),
             json!({"found":"false","blob_key":"log"}),
         ),
         (
-            "loom_fetch",
+            "loom_read_parked",
             json!({"blob_key":"log"}),
             json!({"found":false}),
         ),
@@ -93,7 +93,7 @@ async fn fetch_regex_pagination_and_limit_boundaries_follow_the_definition() {
     let out: Value = serde_json::from_str(
         &tools
             .execute(
-                "loom_fetch",
+                "loom_read_parked",
                 &json!({
         "blob_key":"log","pattern":"match","offset":2,"limit":64000}),
             )
@@ -110,7 +110,7 @@ async fn fetch_regex_pagination_and_limit_boundaries_follow_the_definition() {
     assert_eq!(sent.body["limit"], 64000);
     assert!(matches!(
         tools
-            .execute("loom_fetch", &json!({"blob_key":"log","limit":64001}))
+            .execute("loom_read_parked", &json!({"blob_key":"log","limit":64001}))
             .await,
         Err(Error::Input(_))
     ));
@@ -136,15 +136,15 @@ fn blocking_tools_validate_receipts_and_fetch_limits() {
         Err(Error::Protocol { .. })
     ));
     assert!(matches!(
-        tools.execute("loom_fetch", &json!({"blob_key":"log"})),
+        tools.execute("loom_read_parked", &json!({"blob_key":"log"})),
         Err(Error::Protocol { .. })
     ));
     assert!(tools
-        .execute("loom_fetch", &json!({"blob_key":"log","limit":64000}))
+        .execute("loom_read_parked", &json!({"blob_key":"log","limit":64000}))
         .unwrap()
         .contains("expired or never stored"));
     assert!(matches!(
-        tools.execute("loom_fetch", &json!({"blob_key":"log","limit":64001})),
+        tools.execute("loom_read_parked", &json!({"blob_key":"log","limit":64001})),
         Err(Error::Input(_))
     ));
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -340,7 +340,7 @@ async fn six_verbs_execute_with_application_identity() {
             "context.offload",
         ),
         (
-            "loom_fetch",
+            "loom_read_parked",
             json!({"blob_key":"log", "pattern":"line", "offset":0,"limit":100}),
             "context.fetch",
         ),
@@ -457,6 +457,11 @@ async fn invalid_arguments_and_identity_overrides_never_send_requests() {
         .await
         .is_err());
     assert!(tools.execute("loom_unknown", &json!({})).await.is_err());
+    // The parked-text tool is not named like the MCP document fetch.
+    assert!(matches!(
+        tools.execute("loom_fetch", &json!({"blob_key":"log"})).await,
+        Err(Error::Input(message)) if message == "unknown or disabled tool loom_fetch"
+    ));
     assert!(server.requests.lock().await.try_recv().is_err());
 }
 
@@ -700,7 +705,7 @@ async fn oversized_results_report_insufficiency_without_cutting_evidence() {
         ("loom_remember", json!({"memory_key":"k","value":"v"})),
         ("loom_ask", json!({"query":"q"})),
         ("loom_offload", json!({"content":"c","summary":"s"})),
-        ("loom_fetch", json!({"blob_key":"blob"})),
+        ("loom_read_parked", json!({"blob_key":"blob"})),
     ] {
         let text = tools.execute(name, &args).await.unwrap();
         assert!(text.chars().count() <= 100);
@@ -747,7 +752,7 @@ async fn optional_numbers_accept_whole_quoted_values_and_reject_ranges() {
     for offset in [json!(0), json!(5.0), json!("5"), json!(" 5.0 ")] {
         let out = tools
             .execute(
-                "loom_fetch",
+                "loom_read_parked",
                 &json!({"blob_key":"blob","offset":offset,"limit":null,"pattern":""}),
             )
             .await
@@ -765,7 +770,7 @@ async fn optional_numbers_accept_whole_quoted_values_and_reject_ranges() {
         json!({"blob_key":"blob","offset":1e30}),
         json!({"blob_key":"blob","pattern":false}),
     ] {
-        assert!(tools.execute("loom_fetch", &args).await.is_err());
+        assert!(tools.execute("loom_read_parked", &args).await.is_err());
     }
 }
 

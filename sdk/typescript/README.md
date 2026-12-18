@@ -403,7 +403,7 @@ await session.close(); // flush → extraction
 
 If the namespace has conversation logging off (the default; an admin of the namespace, or a writer in a namespace of their own, turns it on with `conversation.set_logging`), the session warns once, sets `transcriptStored = false` and keeps extracting.
 
-`bot.tools(scope)` gives a model six loom verbs — `loom_remember`, `loom_recall`, `loom_ask`, `loom_offload`, `loom_fetch`, `loom_note` — as tool definitions in the shape each provider expects, and one dispatcher:
+`bot.tools(scope)` gives a model six loom verbs — `loom_remember`, `loom_recall`, `loom_ask`, `loom_offload`, `loom_read_parked`, `loom_note` — as tool definitions in the shape each provider expects, and one dispatcher:
 
 ```ts
 const tools = bot.tools({ userId: "u1", sessionId: "thread-42" });
@@ -632,7 +632,7 @@ import { loomTools } from "@clickhouse/loom/integrations/openai-agents";
 const tools = loomTools(bot, { userId: "u-42" }); // new Agent({ name: "assistant", tools }) from @openai/agents
 ```
 
-Loom's agent verbs (`AgentTools`: `loom_remember`, `loom_recall`, `loom_ask`, `loom_offload`, `loom_fetch`, `loom_note`) as function tools built with `tool()` from `@openai/agents`, an optional peer dependency, bound to one user, session or run.
+Loom's agent verbs (`AgentTools`: `loom_remember`, `loom_recall`, `loom_ask`, `loom_offload`, `loom_read_parked`, `loom_note`) as function tools built with `tool()` from `@openai/agents`, an optional peer dependency, bound to one user, session or run.
 
 ```ts
 import { LoomSession } from "@clickhouse/loom/integrations/openai-agents";

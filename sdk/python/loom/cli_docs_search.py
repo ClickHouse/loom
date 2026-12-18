@@ -32,8 +32,9 @@ Every other field of the operation is a `name=value` token after the query, such
 `known_as_of=<time>`; `loom call knowledge.search --help` lists them. A field a flag
 sets is given once, by the flag. A day (`YYYY-MM-DD`) is read in UTC: `--since` from its
 first second, `--until` to its last. By default the search also reads your other
-namespaces: `namespace_scope=this` keeps to `--namespace`, and `namespaces=<ns>` names
-the others to read. `loom docs grep` matches a pattern line by line and ranks nothing.
+namespaces: `namespace_scope=this` keeps to `--namespace` and, for a collection, the
+collections inside it, and `namespaces=<ns>` names the others to read. `loom docs grep`
+matches a pattern line by line and ranks nothing.
 
 Exit 0 when a passage was printed, 1 when none matched, 2 when the search could not run:
 a usage error, a field given twice, a refusal of the server, a server out of reach, or a

@@ -61,6 +61,7 @@ type Error struct {
 	// RequestID is the server's X-Request-Id; quote it in a bug report.
 	RequestID      string
 	cause          error
+	notApplied     *notAppliedDetail
 	retryHint      *time.Duration
 	retryableNamed bool
 	redirected     bool
@@ -83,6 +84,33 @@ const serverURLPlaceholder = "<server-url>"
 // errBaseURL is returned by a call on a client whose address is no http(s) URL with a
 // host. It names the option and holds no part of the address.
 var errBaseURL = errors.New("loom: Config.BaseURL (or LOOM_BASE_URL) must be an http(s) URL with a host")
+
+// errBaseURLAt is returned by a call on a client whose address is an http(s) URL with
+// a host and holds an "@". It names the option and holds no part of the address. For
+// an "@" that is no user information, atInPathAdvice follows it.
+var errBaseURLAt = errors.New("loom: Config.BaseURL (or LOOM_BASE_URL) must be an http(s) URL without user:password@")
+
+const atInPathAdvice = "; an @ in its path is written %40"
+
+// httpURLWithHost reports whether u is an http(s) URL with a host, the only address
+// the HTTP client is handed a request for.
+func httpURLWithHost(u *url.URL) bool {
+	return (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
+}
+
+// redirectMessage is the Message of an Error for an answer with a redirect status. It
+// holds no part of the answer's body or of its Location header.
+const redirectMessage = "the server answered a redirect, which the client does not follow: " +
+	"set Config.BaseURL to the address it redirects to"
+
+// redirectStatus reports whether status tells a client to ask another address.
+func redirectStatus(status int) bool {
+	switch status {
+	case 301, 302, 303, 307, 308:
+		return true
+	}
+	return false
+}
 
 // shownAddress returns raw as scheme, host, port and path: without user information,
 // query or fragment, and with the path escaped as given. A host name that holds a byte
@@ -150,6 +178,10 @@ func networkError(op, requestID string, cause error) *Error {
 }
 
 func (e *Error) Error() string {
+	if e.notApplied != nil {
+		// The message names the op, and the answer was a success.
+		return e.Message
+	}
 	if e.Code == "" {
 		return fmt.Sprintf("%s: HTTP %d: %s", e.Op, e.Status, e.Message)
 	}
@@ -170,6 +202,10 @@ func errorFromResponse(op string, status int, body []byte, requestID, retryAfter
 		Detail json.RawMessage `json:"detail"`
 	}
 	switch {
+	case redirectStatus(status):
+		// The body of a redirect is not the server's error: no code, category or retry
+		// hint is read from it.
+		detail.Message = redirectMessage
 	case json.Unmarshal(body, &envelope) == nil && len(envelope.Detail) > 0:
 		if err := json.Unmarshal(envelope.Detail, &detail); err != nil {
 			// A handler that refused with a plain string detail.
