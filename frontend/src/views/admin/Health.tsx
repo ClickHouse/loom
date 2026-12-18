@@ -999,8 +999,9 @@ function readOf(check: OpsHealthCheck): unknown {
  *  why), or null when the request was refused (an answer always carries the op_mix
  *  check). Any other failed read is said as one. The whole org is counted only for a
  *  caller that reads all of it: anyone else gets `data.read` instead of counts,
- *  `not_permitted` (the org is counted per namespace for them, so its choice is hidden)
- *  or `unread` (their reach could not be read: a failed read, with Retry). */
+ *  `not_permitted` (the org is counted per namespace for them, so its choice gives way
+ *  to a note and a picked namespace keeps its report) or `unread` (their reach could not
+ *  be read: a failed read, with Retry). */
 export function OpMixPanel() {
   const identity = useIdentity();
   const [pickedScope, setPickedScope] = useState<"namespace" | "org">("namespace");
@@ -1043,10 +1044,11 @@ export function OpMixPanel() {
           if (!check) setError(new Error("The health check answered without the operation mix"));
           else if (readOf(check) === "unread")
             setError(new Error("The server could not read which of the org's namespaces you read"));
-          else {
-            if (readOf(check) === "not_permitted") setPerNamespaceIn(identity.org);
-            setOp({ check, data: parseOpMix(check.data), scope: asked });
-          }
+          else if (readOf(check) === "not_permitted") {
+            setPerNamespaceIn(identity.org);
+            // A picked namespace keeps its report: only its Whole org choice goes.
+            if (!identity.namespace) setOp({ check, data: parseOpMix(check.data), scope: asked });
+          } else setOp({ check, data: parseOpMix(check.data), scope: asked });
         })
         .catch((e) => {
           if (!live()) return;
@@ -1076,6 +1078,9 @@ export function OpMixPanel() {
         <ScopeBadge kind="namespace" value={identity.namespace} />
       ) : (
         <Badge size="sm" state="neutral" text={`org · ${identity.org}`} />
+      )}
+      {identity.namespace && perNamespace && (
+        <span className="text-xs text-text-muted">The whole org is counted per namespace for you.</span>
       )}
       {identity.namespace && !perNamespace && (
         <ButtonGroup

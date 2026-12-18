@@ -1295,15 +1295,19 @@ describe("OpMixPanel", () => {
     expect(screen.queryByRole("button", { name: "Whole org" })).toBeNull();
   });
 
-  it("a whole org the caller does not read hides its choice and shows the namespace again", async () => {
+  it("a whole org the caller does not read keeps the namespace's report and notes why its choice is gone", async () => {
     const report = opMix({
       detail: "healthy mix",
       data: { window_days: 7, writes: 10, agents: 2, counts: { create: 10, read: 40 }, top: [] },
     });
     const perNamespace = opMix({ status: "warn", detail: "not counted", data: { read: "not_permitted" } });
+    let calls = 0;
     vi.stubGlobal(
       "fetch",
       vi.fn(async (_url: string, init?: RequestInit) => {
+        calls += 1;
+        // The namespace read after the org's answer never lands: what shows is that answer's.
+        if (calls > 2) return new Promise(() => {});
         const body = "namespace" in JSON.parse(String(init?.body)) ? report : perNamespace;
         return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
       }),
@@ -1311,9 +1315,11 @@ describe("OpMixPanel", () => {
     render(<OpMixPanel />);
     expect(await screen.findByText("healthy mix")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Whole org" }));
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Whole org" })).toBeNull());
-    expect(await screen.findByText("healthy mix")).toBeInTheDocument();
-    expect(screen.queryByText("Operation mix check failed")).toBeNull();
+    expect(await screen.findByText("The whole org is counted per namespace for you.")).toBeInTheDocument();
+    expect(screen.getByText("healthy mix")).toBeInTheDocument();
+    expect(screen.queryByText("Counted per namespace for you: pick a namespace.")).toBeNull();
+    expect(screen.queryByText("org · dev")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Whole org" })).toBeNull();
   });
 
   it("a whole org whose reach could not be read is a failed read, with Retry", async () => {
