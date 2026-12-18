@@ -102,7 +102,9 @@ def container_id(compose: list[str]) -> str:
 
 
 def paused_run_refuses(compose: list[str], container: str) -> list[dict[str, Any]]:
-    """A paused container's run, its heartbeats expired, still blocks retirement."""
+    """A paused container's run, its heartbeats expired, still blocks retirement. The
+    container stays paused for the kill: resumed past its lease deadline, the workers
+    child exits and its parent retires it before the kill lands."""
     captured: list[dict[str, Any]] = outside(compose, "orphans", container)
     assert captured, "The running container has no participant"
     run(*compose, "pause", "loom")
@@ -123,16 +125,17 @@ def paused_run_refuses(compose: list[str], container: str) -> list[dict[str, Any
             assert gates["census"] is None and any(
                 b.endswith("runs in the namespace") for b in gates["blockers"]
             ), f"A paused run must be refused by the census: {gates}"
-    finally:
+    except BaseException:
         run(*compose, "unpause", "loom")
+        raise
     return captured
 
 
 def replaced_run_retires(
     compose: list[str], container: str, captured: list[dict[str, Any]]
 ) -> None:
-    """`docker kill` and a forced recreation leave the old container's participants
-    unretired; once its run is gone, the host's census retires them."""
+    """`docker kill` of the paused container and a forced recreation leave its
+    participants unretired; once its run is gone, the host's census retires them."""
     run(*compose, "kill", "loom")
     run(*compose, "up", "-d", "--force-recreate", "--wait", "--wait-timeout", "300", "loom")
     left = outside(compose, "orphans", container)
