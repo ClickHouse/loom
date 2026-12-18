@@ -17,7 +17,7 @@ from typing import Any, cast
 
 from server.auth import authz, machines, sharing
 from server.auth import context as auth_context
-from server.auth.directory import ClassificationUnavailable, directory, repositories_read_once
+from server.auth.directory import ClassificationUnavailable, repositories_read_once
 from server.auth.fail_closed import note_answered_unverified
 from server.auth.jwt import AuthInfo
 from server.code.app.groups import listed_members
@@ -123,32 +123,10 @@ def _named_namespaces(input: ErasureRequestInput) -> list[str]:
     return []
 
 
-async def _shown(auth: AuthInfo, gate: authz.CachedGate, org: str, ns: str) -> bool | None:
-    """Whether an org-wide read shows `ns` to `auth`, as `auth_context.org_wide_read_hidden`
-    decides it for the whole org: a restricted namespace only where its gate admits a
-    viewer (a platform admin reads a repository there without a grant), a repository only
-    where the token without its own reach is admitted, but to a platform admin or a `*`
-    claim of the org, which read every repository. None when a grant or the restricted set
-    could not be read; the caller marks the answer the server's where that decides it.
-    Raises `ClassificationUnavailable` when the repository registry cannot be read and
-    `BackendUnavailableError` when a grant map cannot."""
-    try:
-        if await directory().is_restricted(org, ns):
-            verdict = await authz.restricted_verdict(auth, Role.VIEWER, org, ns)
-            if not verdict:
-                return verdict
-    except ClassificationUnavailable:
-        return None
-    if auth.has_role(Role.PLATFORM_ADMIN) or ("*" in auth.namespaces and auth.org in ("*", org)):
-        return True
-    if not await directory().is_repository(org, ns, self_service_off_too=True):
-        return True
-    return await gate.admits_without_reach(ns, Role.VIEWER)
-
-
 async def _refuse_hidden_namespace(input: ErasureRequestInput, auth: AuthInfo) -> None:
     """An org admin's org-wide view erases a namespace, a session or a namespace list only
-    where an org-wide read shows every namespace it names (`_shown`). One the read hides
+    where an org-wide read shows every namespace it names
+    (`auth_context.org_wide_read_shows`). One the read hides
     (a restricted namespace it holds no grant and claim for, a repository its reach does
     not cover) refuses the whole request, before any saga, with the 404 `namespace.adopt`
     answers an unknown name with. That 404 names no reason, though an unknown name's
@@ -168,7 +146,7 @@ async def _refuse_hidden_namespace(input: ErasureRequestInput, auth: AuthInfo) -
     with repositories_read_once(names):
         for ns in names:
             try:
-                shown = await _shown(auth, gate, input.org, ns)
+                shown = await auth_context.org_wide_read_shows(gate, ns)
             except (ClassificationUnavailable, BackendUnavailableError) as e:
                 outage = e
                 continue
@@ -769,18 +747,21 @@ async def _authorize_status_read(row: RequestStatusRow) -> bool:
         named = parse_namespace_list(str(row["scope_value"]))
     except ValueError:  # a value no ledger row holds: `begin_erasure` stores the parsed list
         return False
+    # Every name is read, as the request reads them: one refused for sure refuses unmarked,
+    # and otherwise one that could not be decided marks the refusal the server's.
     gate = authz.CachedGate(auth, row_org)
-    with repositories_read_once(named):
-        for ns in named:
-            try:
-                shown = await _shown(auth, gate, row_org, ns)
-            except ClassificationUnavailable:  # the repository registry
-                shown = None
-            if shown is None:
-                note_answered_unverified()
-            if not shown:
-                return False
-    return True
+    unverified = False
+    for ns in named:
+        try:
+            shown = await auth_context.org_wide_read_shows(gate, ns)
+        except (ClassificationUnavailable, BackendUnavailableError):  # the registry, a grant map
+            shown = None
+        if shown is False:
+            return False
+        unverified |= shown is None
+    if unverified:
+        note_answered_unverified()
+    return not unverified
 
 
 async def handle_erasure_status(input: ErasureStatusInput) -> ErasureStatusOutput:

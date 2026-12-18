@@ -8532,13 +8532,13 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      cannot be read; N-1 admits each. A platform admin and the namespace's admins erase it
      on both builds. N's `erasure.list` and `erasure.status` leave out a namespace-list saga
      that names a namespace an org-wide read hides from the caller, which N-1 lists to an
-     org admin and serves by id to any flat token of the org; a platform admin that holds no
-     grant on a restricted namespace other than a repository no longer sees its own
-     namespace-list saga naming it, as for a namespace saga. N's `erasure.export`
-     that cannot tell what to leave out refuses with a retryable 403, N-1's with one that
-     is not. N also serves `org.admin.add`, `org.admin.remove`, `org.update`'s
-     `add_org_admin` and `admin.users`' `is_org_admin`: N-1 answers the two ops as
-     unknown, names `add_org_admin` in `ignored_args` and refuses that update as one that
+     org admin and serves by id to any flat token of the org; a platform admin that the
+     restricted gate does not admit to a restricted namespace other than a repository no
+     longer sees its own namespace-list saga naming it, as for a namespace saga. N's
+     `erasure.export` that cannot tell what to leave out refuses with a retryable 403, N-1's
+     with one that is not. N also serves `org.admin.add`, `org.admin.remove`, `org.update`'s
+     `add_org_admin` and `admin.users`' `is_org_admin`: N-1 answers the two ops as unknown,
+     names `add_org_admin` in `ignored_args` and refuses that update as one that
      makes no change, and lists no `is_org_admin`, so the dashboard offers no org admin
      change on an answer from N-1. Both builds read and write the same `loom.org_admins`
      rows, so an org admin N made carries `org_admin` from a sign-in on either; after a

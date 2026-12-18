@@ -546,9 +546,9 @@ too. No namespace saga is left that its requester cannot read; a session saga's 
 still asks admin of the namespace of anyone but the session's owner. A platform admin and
 the namespace's own admins erase it. A collection the org admin's grants do not open is
 erased, and its saga's status is the org admin's to read. In `erasure.list` and
-`erasure.status`, a platform admin that holds no grant on a restricted namespace other than
-a repository does not see a namespace-list saga naming it, its own included, as for a
-namespace saga.
+`erasure.status`, a platform admin that the restricted gate does not admit to a restricted
+namespace other than a repository does not see a namespace-list saga naming it, its own
+included, as for a namespace saga.
 
 **Who may change who administers an org** (`org_admin.own_authority` in
 `server/identity/app/org_admin.py`). Every op that changes who is or becomes an org admin,

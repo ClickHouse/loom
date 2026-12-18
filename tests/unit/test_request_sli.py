@@ -1335,7 +1335,7 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/auth/context.py", "restricted_hidden", cond),
         # (whether an org-wide read shows one name: its callers, an org admin's erasure and
         # a namespace-list saga's status, mark the answer an unread grant decides)
-        ("server/erasure/app/handlers.py", "_shown", never),
+        ("server/auth/context.py", "org_wide_read_shows", never),
         # The linked trackers, noted by the tracker gates (`identity: tracker_unverified`)
         # unless the caller named the tracker's item or the namespace, which marks.
         ("server/tracker/app/binding.py", "_gated", cond),
