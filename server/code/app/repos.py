@@ -6,7 +6,6 @@ from __future__ import annotations
 import asyncio
 import functools
 import logging
-import re
 from collections.abc import Awaitable, Callable, Collection, Mapping
 from typing import Any, NamedTuple
 
@@ -23,7 +22,12 @@ from server.code.app.common import require_code_intel
 from server.code.app.index_status import _repo_status_cached, _s, _status_cache
 from server.code.app.spans import set_code_span_attributes
 from server.code.domain.index import repo_documents
-from server.code.domain.index.remote import PUBLIC_HOST, repo_key, stated_repo_key
+from server.code.domain.index.remote import (
+    PUBLIC_HOST,
+    remote_parts,
+    repo_key,
+    stated_repo_key,
+)
 from server.code.domain.index.state import STAGE_KEY, shown_detail
 from server.code.store.index import CodeRepo
 from server.core import pg, pg_registry
@@ -48,15 +52,15 @@ CODE_REPOS_ALWAYS: frozenset[str] = frozenset(
 
 
 def repo_slug(value: str) -> str:
-    """`owner/name`, lowercased, from a repository name or URL — the same reduction the
-    plugin's shunt applies to `git remote get-url origin` (`repoSlug` in lib/code-shunt.mjs), so
-    the two sides agree on the key; the plugin applies it to the remote without its user
-    info. '' when the value has no owner/name."""
-    v = str(value or "").strip().rstrip("/")
-    if v.endswith(".git"):
-        v = v[:-4]
-    parts = [x for x in re.split(r"[:/]", v) if x]
-    return f"{parts[-2]}/{parts[-1]}".lower() if len(parts) >= 2 else ""
+    """The key `code.repos` matches a candidate and a configured entry by: the last two
+    parts of `remote_parts` of a repository name or URL, which is lower-cased and drops
+    the scheme, the login of `user@host:path`, the port and `.git`. For a reference with
+    a repository identity (`identity_parts`) the key holds no `@` and is the owner/name
+    the Python client names a checkout by (`owner_name` in loom/_checkout.py); a value
+    with no identity, which a registry entry can hold, is keyed by the same two parts.
+    '' when the value has fewer than two parts: a bare name, or a URL with a host alone."""
+    parts = remote_parts(str(value or ""))
+    return "/".join(parts[-2:]) if len(parts) >= 2 else ""
 
 
 async def handle_code_repos(input: CodeReposInput) -> CodeReposOutput:
