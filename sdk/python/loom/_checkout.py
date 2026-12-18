@@ -99,8 +99,9 @@ def without_user_info(reference: str) -> str:
     Nothing else of the value changes, and the value is read in one pass. The server
     reads a reference by the same rule (`without_user_info` in
     server/code/domain/index/remote.py). An option of this package's commands that takes
-    a repository reference declares this as its `type`, so what a command sends, prints
-    and compares is the value read here."""
+    a repository reference declares this as its `type`, so what a command reduces and
+    compares is the value read here; what it sends and prints is `repo_reference` of
+    that value."""
     value = _invisible.strip(reference).strip()
     scheme = SCHEME.match(value)
     if scheme is None:
@@ -113,9 +114,9 @@ def without_user_info(reference: str) -> str:
 
 
 def origin_repo(cwd: str | None = None) -> str:
-    """The URL of the checkout's `origin` remote, which the server matches to a configured
-    repository, as `without_user_info` reads it; '' outside a checkout or without that
-    remote."""
+    """The URL of the checkout's `origin` remote as `without_user_info` reads it; ''
+    outside a checkout or without that remote. A command sends and prints what it names
+    (`repo_reference`, `owner_name`), never the URL."""
     return without_user_info(git(["config", "--get", "remote.origin.url"], cwd) or "")
 
 
@@ -301,8 +302,8 @@ def reads_checkout(checkout: Checkout, repo: str, namespace: str | None) -> bool
 
 # What `repo_reference` refuses a value with: the names that work, and none of the value.
 NOT_NAMED = (
-    "--repo names no repository: pass repo:<id>, a code namespace, or an owner/name, "
-    "host/owner/name or URL with no @, ? or #"
+    "--repo names no repository: pass repo:<id>, a code namespace, an owner/name or "
+    "host/owner/name with no @, ? or #, or a URL that names a host, an owner and a name"
 )
 
 

@@ -33,6 +33,9 @@ from tests.unit.docs_cli import (
 
 COMMIT = "a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0"
 ORIGIN = "https://example.com/acme/widgets.git"
+# What the lookup asks `code.repos` for in a checkout of ORIGIN, and how a line names
+# the repository: its `owner/name`, and its `host/owner/name`.
+ASKED, NAMED = "acme/widgets", "example.com/acme/widgets"
 
 
 @pytest.fixture
@@ -476,7 +479,7 @@ def test_the_changed_markdown_files_are_sent_with_the_checkout_repository(
         ("widgets", "docs/new.md"),
     ]
     assert sent["check_texts"][0]["content"] == "# A\n\nchanged\n"
-    assert server.sent("code.repos")[0]["repo"] == ORIGIN
+    assert server.sent("code.repos")[0]["repo"] == ASKED
     assert out.splitlines()[0].startswith("widgets: 2 Markdown files of this checkout")
     assert out.splitlines()[-1] == CLI_TEXT["cli.check.summary_clean"]
 
@@ -714,9 +717,7 @@ def test_an_unknown_repository_exits_2(
     server = wired(ScriptedServer(code_repos=[{"repos": []}]))
     code, _, err = docs(capsys, "check", "--changed", "main")
     assert code == 2
-    assert (
-        err.strip() == f"loom docs check: {ORIGIN}: unknown to this server, or you cannot read it"
-    )
+    assert err.strip() == f"loom docs check: {NAMED}: unknown to this server, or you cannot read it"
     assert server.sent("knowledge.inspect") == []
 
     unknown = {
@@ -735,15 +736,16 @@ def test_an_unknown_repository_exits_2(
 def test_the_checkouts_repository_is_asked_for_and_named_without_its_origins_user_info(
     wired: Wire, branch: Path, capsys: pytest.CaptureFixture[str], mode: tuple[str, ...]
 ) -> None:
-    """Fails when the `repo` sent to `code.repos`, or the line that names a repository
-    the server does not know, holds the user info of the origin's URL."""
+    """Fails when `code.repos` is asked for more of an origin whose URL holds user info
+    than its `owner/name`, or when the line for a repository the server does not know
+    names it otherwise than by its `host/owner/name`."""
     origin = ORIGIN.replace("://", "://ci:made-up@")
     subprocess.run(["git", "remote", "set-url", "origin", origin], cwd=branch, check=True)
     server = wired(NoRepository())
     code, out, err = docs(capsys, "check", *mode)
     assert (code, out) == (2, "")
-    assert [sent["repo"] for sent in server.sent("code.repos")] == [ORIGIN]
-    assert err == f"loom docs check: {ORIGIN}: unknown to this server, or you cannot read it\n"
+    assert [sent["repo"] for sent in server.sent("code.repos")] == [ASKED]
+    assert err == f"loom docs check: {NAMED}: unknown to this server, or you cannot read it\n"
     assert not holds_user_info(server, out, err)
 
 

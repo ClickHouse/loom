@@ -8381,14 +8381,15 @@ in ClickHouse as before.
      release that carries it. Its `loom why`, `loom catch-up`, `loom runs` and
      `loom pr decisions` exit 2, with nothing sent and a line that holds none of the
      value, for a `--repo` with no `host/owner/name` that holds `://`, an `@`, a `?` or
-     a `#`; `loom pr decisions` takes a `host/owner/name` or a URL alone, so it names no
-     repository whose remote has no identity. Its `loom docs` commands that look a
-     repository up before they act (`check`, `enable`, a path named with `--repo`, a
-     file of the checkout, `stale` in a checkout) send nothing for a `--repo` or an
-     origin with no identity and name such a repository by `--repo repo:<id>` or its
-     code namespace; `loom docs covering`, `loom docs from-code`,
-     `loom docs confirm --commit` and `loom docs stale --repo` send the value as read,
-     which N resolves by the registry's name. An entry of the code registry has one id
+     a `#`; `loom pr decisions` takes a `host/owner/name` or a URL that names one, so
+     it names no repository whose remote names none. Its `loom docs` commands read a
+     `--repo` and the checkout's origin by the same rule: one that names a
+     `host/owner/name` is sent and printed as that alone, any other as given when it
+     holds none of the four, and one that names no `host/owner/name` and holds one of
+     them is sent nowhere and printed nowhere. A command that looks the repository up
+     before it acts asks `code.repos` by the `owner/name` of the reference, and
+     `--repo repo:<id>` or the code namespace names a repository whose remote is not
+     sent. An entry of the code registry has one id
      on both builds, derived from its remote whatever the path of that remote holds,
      so `code.repos`, the repository documents pass, the anchor pass and the run links
      name it alike on both and no pass sees an id change; a repository whose remote

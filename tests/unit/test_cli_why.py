@@ -162,26 +162,35 @@ def test_a_repo_url_that_names_no_repository_is_refused_unsent(
     monkeypatch, tmp_path, outside, capsys
 ) -> None:
     server = _wired(monkeypatch, tmp_path, _Server(FOUND))
-    code, out, err = _why(capsys, "src/a.py:10", "--repo", "https://sam:tok@github.com/acme")
+    code, out, err = _why(capsys, "src/a.py:10", "--repo", "https://ci:made-up@git.example/acme")
     assert (code, out) == (2, "") and not server.sent
     assert err == (
-        "loom why: --repo names no repository: pass repo:<id>, a code namespace, or an "
-        "owner/name, host/owner/name or URL with no @, ? or #\n"
+        "loom why: --repo names no repository: pass repo:<id>, a code namespace, an "
+        "owner/name or host/owner/name with no @, ? or #, or a URL that names a host, an "
+        "owner and a name\n"
     )
 
 
 @pytest.mark.parametrize(
-    "named", ["repo:884bf4d01f", "code-team", "acme/api", "git.example/acme/api"]
+    ("named", "sent_as"),
+    [
+        ("repo:884bf4d01f", "repo:884bf4d01f"),
+        ("code-team", "code-team"),
+        ("acme/api", "acme/api"),
+        ("git.example/acme/api", "git.example/acme/api"),
+        ("https://git.example/acme/api.git", "git.example/acme/api"),
+    ],
 )
-def test_each_name_the_refusal_of_a_repo_offers_is_sent_as_given(
-    monkeypatch, tmp_path, outside, capsys, named: str
+def test_each_form_the_refusal_of_a_repo_offers_is_taken(
+    monkeypatch, tmp_path, outside, capsys, named: str, sent_as: str
 ) -> None:
-    """Fails when `--repo` with a form the refusal offers is refused, or is sent as
-    another text than the one given."""
+    """Fails when `--repo` with a form the refusal offers is refused, when a name is
+    sent as another text than the one given, or when a URL that names a host, an owner
+    and a name is sent otherwise than as that `host/owner/name`."""
     server = _wired(monkeypatch, tmp_path, _Server(FOUND))
     code, _, err = _why(capsys, "src/a.py:10", "--repo", named)
     assert (code, err) == (0, "")
-    assert [sent["repo"] for sent in server.sent] == [named]
+    assert [sent["repo"] for sent in server.sent] == [sent_as]
 
 
 def test_a_server_without_the_op_exits_2(monkeypatch, tmp_path, outside, capsys) -> None:

@@ -35,18 +35,18 @@ RULE_IDS = ["sdk", "server"]
 @pytest.mark.parametrize(
     "url",
     [
-        "https://github.com/Acme/API.git",
-        "ssh://git@github.com:22/acme/api",
-        "git@github.com:acme/api.git",
-        "https://github.com:443/acme/api",
-        "https://user:s3cret-token@github.com/acme/api.git",
-        "github.com/acme/api",
+        "https://git.example/Acme/API.git",
+        "ssh://git@git.example:22/acme/api",
+        "git@git.example:acme/api.git",
+        "https://git.example:443/acme/api",
+        "https://ci:made-up@git.example/acme/api.git",
+        "git.example/acme/api",
     ],
 )
 def test_the_canonical_remote_is_the_one_the_server_hashes(url: str) -> None:
     canonical = _checkout.canonical_remote(url)
-    assert canonical == "github.com/acme/api" and "s3cret" not in canonical
-    assert reference_tag(url) == reference_tag(canonical) == "repo:e1dcaa3496"
+    assert canonical == "git.example/acme/api" and "made-up" not in canonical
+    assert reference_tag(url) == reference_tag(canonical) == "repo:f838eeb29e"
 
 
 def test_a_reference_with_no_host_has_no_canonical_remote() -> None:

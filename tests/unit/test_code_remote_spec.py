@@ -213,6 +213,7 @@ class _Sources:
             if names <= known:
                 break
             known |= names
+        self.known = frozenset(known)
 
     def _module(self, path: Path) -> str:
         parts = path.relative_to(self.root).with_suffix("").parts
@@ -246,17 +247,64 @@ class _Sources:
                     found.add(a.asname or a.name)
         return found
 
-    def holders(self, module: str) -> dict[str, str]:
-        """The expressions of `module` that name a module binding one of the two: a
-        dotted `import`, the name an `import ... as` or a `from ... import` gives it."""
-        held: dict[str, str] = {}
-        for node in ast.walk(self.trees[module]):
+    def modules(self, module: str) -> dict[str, str]:
+        """What each name of `module` that can stand for a module stands for: the text of
+        a dotted `import`, the name an `import ... as` or a `from ... import` gives, and
+        a name assigned in `module` an expression that `resolved` reads through these,
+        another such name included."""
+        tree, held = self.trees[module], {}
+        for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 held |= {a.asname or a.name: a.name for a in node.names}
             elif isinstance(node, ast.ImportFrom):
                 source = self.source(module, node)
                 held |= {a.asname or a.name: f"{source}.{a.name}" for a in node.names}
-        return {text: named for text, named in held.items() if self.names(named)}
+        assigned = [
+            (target.id, node.value)
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Assign | ast.AnnAssign | ast.NamedExpr) and node.value
+            for target in (node.targets if isinstance(node, ast.Assign) else [node.target])
+            if isinstance(target, ast.Name)
+        ]
+        while True:  # a name assigned a name that was assigned a module
+            more = {
+                name: named
+                for name, value in assigned
+                if name not in held and (named := resolved(held, value))
+            }
+            if not more:
+                return held
+            held |= more
+
+
+def resolved(held: dict[str, str], expr: ast.expr) -> str:
+    """The dotted name the expression `expr`, a name or a chain of attributes, stands
+    for: what its longest leading part in `held` stands for, then the rest of the
+    chain; '' for any other expression and for a chain that starts with no such part."""
+    parts: list[str] = []
+    while isinstance(expr, ast.Attribute):
+        parts.insert(0, expr.attr)
+        expr = expr.value
+    if not isinstance(expr, ast.Name):
+        return ""
+    parts.insert(0, expr.id)
+    for cut in range(len(parts), 0, -1):
+        if base := held.get(".".join(parts[:cut])):
+            return ".".join([base, *parts[cut:]])
+    return ""
+
+
+def _named_as_text(node: ast.AST, names: frozenset[str]) -> bool:
+    """Whether `node` is a `getattr` call whose name argument is one of `names` as a
+    string constant, on whatever object."""
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "getattr"
+        and len(node.args) >= 2
+        and isinstance(node.args[1], ast.Constant)
+        and node.args[1].value in names
+    )
 
 
 def _first_argument(call: ast.Call) -> ast.expr | None:
@@ -276,16 +324,22 @@ def _of_an_entry(arg: ast.expr | None, passes_parameter: bool) -> bool:
 
 def _entry_loads(root: Path) -> tuple[int, list[str]]:
     """Every load of a function of OF_AN_ENTRY in the modules under `root`/server other
-    than REMOTE, by whatever import it is reached: (how many are a call whose first
-    argument, positional or keyword, is the remote of a registry entry, each other one
-    as `file:line`)."""
+    than REMOTE that the walk judges: (how many are a call whose first argument,
+    positional or keyword, is the remote of a registry entry, each other one as
+    `file:line`). It judges three forms. A name an import statement binds to one of the
+    two, in REMOTE or in a module that imports it: a plain, a relative, a star or a
+    renaming import. An attribute of that name on an expression that stands for a module
+    binding it (`_Sources.modules`, `resolved`): an imported module, a dotted chain
+    under an imported package, or a name assigned one in the same module. And a
+    `getattr` call that names one of the two as a string constant, which is never
+    counted as a call. A name reached any other way (a module handed over as a value
+    from another module, a name built at run time) is not judged."""
     sources = _Sources(root)
     calls, other = 0, []
     for module, path in sources.paths.items():
         if module == REMOTE:
             continue
-        tree, names, holders = sources.trees[module], sources.names(module), sources.holders(module)
-        held = set().union(*(sources.names(named) for named in holders.values()))
+        tree, names, held = sources.trees[module], sources.names(module), sources.modules(module)
         called = {id(n.func): n for n in ast.walk(tree) if isinstance(n, ast.Call)}
         inside = {
             id(n): f.name
@@ -296,11 +350,12 @@ def _entry_loads(root: Path) -> tuple[int, list[str]]:
         }
         where = path.relative_to(root).as_posix()
         for node in ast.walk(tree):
+            if _named_as_text(node, sources.known):
+                other.append(f"{where}:{node.lineno}")
+                continue
             by_name = isinstance(node, ast.Name) and node.id in names
-            by_module = (
-                isinstance(node, ast.Attribute)
-                and node.attr in held
-                and node.attr in sources.names(holders.get(ast.unparse(node.value), ""))
+            by_module = isinstance(node, ast.Attribute) and node.attr in sources.names(
+                resolved(held, node.value)
             )
             if not (by_name or by_module) or not isinstance(node.ctx, ast.Load):
                 continue
@@ -315,12 +370,12 @@ def _entry_loads(root: Path) -> tuple[int, list[str]]:
 
 def test_the_registry_reduction_is_called_with_the_remote_of_an_entry_alone() -> None:
     """Fails when a module of server/ other than remote.py reads `repo_tag` or
-    `host_owner_name`, by whatever import it reaches it, otherwise than to call it with
-    the `git_remote` of a registry entry as its first argument: the two reduce and hash
-    the remote of an entry, whose id they keep whatever its path holds. A reference a
-    request, a document, a command or a checkout names is reduced by `identity_parts`
-    and hashed by `reference_tag`. The count is every call site: a new one is a new
-    reader of an entry's remote, and is added here."""
+    `host_owner_name`, in one of the forms `_entry_loads` judges, otherwise than to call
+    it with the `git_remote` of a registry entry as its first argument: the two reduce
+    and hash the remote of an entry, whose id they keep whatever its path holds. A
+    reference a request, a document, a command or a checkout names is reduced by
+    `identity_parts` and hashed by `reference_tag`. The count is every call site: a new
+    one is a new reader of an entry's remote, and is added here."""
     assert _entry_loads(SERVER.parent) == (13, [])
 
 
@@ -371,6 +426,31 @@ PLANTED: dict[str, tuple[str, list[int]]] = {
         "def tag(url):\n    git_remote = url\n    return tag_of(git_remote)\n",
         [5],
     ),
+    # a dotted chain under an imported package; one that ends at another module is not named
+    "server/cli/chained.py": (
+        "from server.code.domain import index\nfrom server.memory import domain\n\n"
+        "def tag(url, state):\n"
+        "    return index.remote.repo_tag(url), domain.user_corrections.repo_tag(state.tags)\n",
+        [5],
+    ),
+    # a name assigned the module, and a name assigned that name; one assigned another
+    # module is not named
+    "server/cli/assigned.py": (
+        "from server.code.domain.index import remote\n"
+        "from server.memory.domain import user_corrections\n\n"
+        "r = remote\nagain = r\nu = user_corrections\n\n"
+        "def tag(url, state):\n"
+        "    return r.repo_tag(url), again.host_owner_name(url), u.repo_tag(state.tags)\n",
+        [9, 9],
+    ),
+    # either name as text given to getattr; another name, and the text as a key, are not
+    "server/cli/by_text.py": (
+        "from server.code.domain.index import remote\n\n"
+        "def tag(url, row):\n"
+        "    key = getattr(remote, 'repo_key')(url)\n"
+        "    return getattr(remote, 'repo_tag')(url), key, row['repo_tag']\n",
+        [5],
+    ),
     # a function of the same name that another module defines is not the registry's
     "server/memory/domain/user_corrections.py": (
         "def repo_tag(tags):\n    return next(iter(tags), '')\n",
@@ -388,9 +468,12 @@ def test_the_walk_names_each_other_way_to_reach_the_registry_reduction(tmp_path:
     """Fails when the walk passes a load of `repo_tag` or `host_owner_name` that is no
     call with the remote of an entry: one reached through another module that imports
     it, a bare reference passed on, a keyword call with another value, a dotted, a
-    relative or a star import, another name given at the import, or a local variable
-    named `git_remote`; or when it names a function of the same name that another
-    module defines, or a field of that name."""
+    relative or a star import, another name given at the import, a local variable
+    named `git_remote`, a dotted chain under an imported package, a name assigned the
+    module or assigned such a name, or either name given to `getattr` as text; or when
+    it names a function of the same name that another module defines, reached by a
+    chain or an assigned name too, a field of that name, another name given to
+    `getattr`, or the text of either name used as a key."""
     (tmp_path / "server/code/domain/index").mkdir(parents=True)
     (tmp_path / "server/code/domain/index/remote.py").write_text("def repo_tag(remote): ...\n")
     for name, (text, _) in PLANTED.items():

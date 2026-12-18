@@ -90,29 +90,37 @@ def test_with_repo_the_target_is_a_path_of_its_trunk(
     assert (body["namespace"], body["source_uri"]) == ("widgets", "repo-doc:r1:docs/auth.md")
 
 
-TYPED = "https://ci:made-up@github.com/acme/widgets.git"
-NAMED = "https://github.com/acme/widgets.git"
+TYPED = "https://ci:made-up@git.example/acme/api.git"
+# What the lookup asks `code.repos` for, and how a line names the repository.
+ASKED, NAMED = "acme/api", "git.example/acme/api"
 
 
 @pytest.mark.parametrize(
-    "url", [TYPED, "https://ci@corp.example:made-up@github.com/acme/widgets.git"]
+    "typed",
+    [
+        TYPED,
+        "https://ci@corp.example:made-up@git.example/acme/api.git",
+        "ci:made-up@git.example/acme/api",
+        "ci@git.example:acme/api.git",
+    ],
 )
-def test_a_typed_url_names_the_repository_of_the_same_url_without_its_user_info(
-    wired: Wire, capsys: pytest.CaptureFixture[str], url: str
+def test_a_typed_repo_with_a_login_names_the_repository_of_its_host_owner_and_name(
+    wired: Wire, capsys: pytest.CaptureFixture[str], typed: str
 ) -> None:
-    """Fails when the `repo` sent to `code.repos` holds the user info of the URL `--repo`
-    was given, or when a URL with user info, one whose user name holds an `@` among them,
-    does not name the repository the server lists for the URL without it."""
+    """Fails when `code.repos` is asked for more of a `--repo` that holds a login than
+    its `owner/name`, or when such a value, one whose user name holds an `@` and one the
+    reader keeps as written among them, does not name the repository the server lists
+    for its `host/owner/name`."""
     server = wired(
         ScriptedServer(
-            code_repos=[{"repos": [_trunk()]}],
+            code_repos=[{"repos": [_trunk(repo_key=NAMED)]}],
             knowledge_get=[_found()],
             knowledge_update_metadata=[{"outcome": "updated", "confirm_results": []}],
         )
     )
-    args = ["docs/auth.md", "--repo", url, "--document", "--seen", "a1b2c3d", "--note", "x"]
+    args = ["docs/auth.md", "--repo", typed, "--document", "--seen", "a1b2c3d", "--note", "x"]
     docs(capsys, "confirm", *args)
-    assert [b["repo"] for b in server.sent("code.repos")] == [NAMED]
+    assert [b["repo"] for b in server.sent("code.repos")] == [ASKED]
     (body,) = server.sent("knowledge.update_metadata")
     assert (body["namespace"], body["source_uri"]) == ("widgets", "repo-doc:r1:docs/auth.md")
     assert not holds_user_info(server)
@@ -129,19 +137,21 @@ def test_a_typed_url_names_the_repository_of_the_same_url_without_its_user_info(
     ],
     ids=lambda command: command[0],
 )
-def test_an_unknown_typed_repo_is_asked_for_and_named_without_the_user_info_of_its_url(
+@pytest.mark.parametrize("typed", [TYPED, "ci:made-up@git.example/acme/api"])
+def test_an_unknown_typed_repo_is_asked_for_and_named_by_its_name_alone(
     wired: Wire,
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
     command: tuple[str, ...],
+    typed: str,
 ) -> None:
-    """Fails when the `repo` a command sends to `code.repos` for `--repo <url>`, or the
-    line it prints for a repository the server does not know, holds the user info of the
-    URL."""
+    """Fails when a command asks `code.repos` for more of a `--repo` that holds a login
+    than its `owner/name`, or when the line it prints for a repository the server does
+    not know names it otherwise than by its `host/owner/name`."""
     terminal(monkeypatch)
     server = wired(NoRepository())
-    code, out, err = docs(capsys, *command, "--repo", TYPED)
-    assert [b["repo"] for b in server.sent("code.repos")] == [NAMED]
+    code, out, err = docs(capsys, *command, "--repo", typed)
+    assert [b["repo"] for b in server.sent("code.repos")] == [ASKED]
     unknown = f"loom docs {command[0]}: {NAMED}: unknown to this server, or you cannot read it\n"
     assert (code, err) == (2, unknown)
     assert not holds_user_info(server, out, err)
@@ -160,6 +170,13 @@ NO_IDENTITY = [
     "https://git.example/team/name@v2.git",
     "https://made/up@git.example/acme/api.git",
 ]
+# A `--repo` value that holds `://` or an `@` and reduces to two parts: it names an
+# `owner/name` at most, and no `host/owner/name`.
+NO_HOST_OWNER_AND_NAME = [
+    "ci:made-up@git.example/api",
+    "ci@git.example:api.git",
+    "https://git.example/api.git",
+]
 # The line for a reference that names no repository: it takes no value to print, and
 # names the two forms `--repo` takes for a repository whose remote has no identity.
 NOT_NAMED = (
@@ -168,15 +185,16 @@ NOT_NAMED = (
 )
 
 
-@pytest.mark.parametrize("typed", NO_OWNER_AND_NAME + NO_IDENTITY)
+@pytest.mark.parametrize("typed", NO_OWNER_AND_NAME + NO_IDENTITY + NO_HOST_OWNER_AND_NAME)
 def test_a_typed_repo_that_names_no_owner_and_name_names_no_repository(
     wired: Wire, capsys: pytest.CaptureFixture[str], typed: str
 ) -> None:
     """Fails when `confirm <path> --repo` with a value that holds a `/` and names no owner
-    and name, one with no repository identity among them, sends a request, prints a part
-    of the value, says the server does not know a repository it was not asked for, or
-    ends otherwise than with exit 2 and the line that names what `--repo` takes. The
-    server here lists one readable repository."""
+    and name, one with no repository identity, or one that holds `://` or an `@` and
+    names no `host/owner/name`, sends a request, prints a part of the value, says the
+    server does not know a repository it was not asked for, or ends otherwise than with
+    exit 2 and the line that names what `--repo` takes. The server here lists one
+    readable repository."""
     server = wired(
         ScriptedServer(
             code_repos=[{"repos": [_trunk()]}],
@@ -217,24 +235,20 @@ def test_a_repository_whose_remote_has_no_identity_is_named_by_its_id_or_code_na
 def test_stale_refresh_of_a_typed_repo_that_names_no_owner_and_name_refreshes_nothing(
     wired: Wire, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Fails when `stale --refresh --repo` with a value that holds a `/` and names no
-    owner and name asks `code.repos` for a repository or refreshes one, or ends otherwise
-    than with exit 2 and the server's note for a repository it does not know. The server
-    here lists one readable repository."""
-    note = "https://: not checked: unknown to this server, or you cannot read it"
-    check = {"repo": "https://", "state": "not_checked", "reason": "unknown", "note": note}
+    """Fails when `stale --refresh --repo` with a URL that names no owner and name asks
+    `code.repos` for a repository, refreshes one, lists the stale sections of one, or
+    ends otherwise than with exit 2 and the line that names what `--repo` takes. The
+    server here lists one readable repository."""
     server = wired(
         ScriptedServer(
             code_repos=[{"repos": [_trunk()]}],
             code_refresh=[{}],
-            knowledge_list=[{"rows": [], "checked": [check], "next_cursor": None}],
+            knowledge_list=[{"rows": [], "checked": [], "next_cursor": None}],
         )
     )
     code, out, err = docs(capsys, "stale", "--refresh", "--repo", "https://ci:made-up@")
-    assert (code, out, err) == (2, note + "\n", "")
-    assert server.sent("code.repos") == [] and server.sent("code.refresh") == []
-    assert [b["repo"] for b in server.sent("knowledge.list")] == ["https://"]
-    assert not holds_user_info(server, out, err)
+    assert (code, out, err) == (2, "", NOT_NAMED.replace("confirm", "stale"))
+    assert server.bodies == {}
 
 
 def test_a_file_of_the_checkout_is_its_repositorys_document(
@@ -244,11 +258,12 @@ def test_a_file_of_the_checkout_is_its_repositorys_document(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     root = tmp_path / "widgets"
-    checkout(root, ORIGIN, {"docs/auth.md": "# Auth\n"})
+    checkout(root, "ci@git.example:acme/api.git", {"docs/auth.md": "# Auth\n"})
     monkeypatch.chdir(root / "docs")
-    server = wired(ScriptedServer(code_repos=[{"repos": [_trunk()]}], knowledge_get=[_found()]))
+    listed = {"repos": [_trunk(repo_key=NAMED)]}
+    server = wired(ScriptedServer(code_repos=[listed], knowledge_get=[_found()]))
     assert _read_as(capsys, server, "auth.md") == ("widgets", "repo-doc:r1:docs/auth.md")
-    assert server.sent("code.repos")[0]["repo"] == ORIGIN
+    assert server.sent("code.repos")[0]["repo"] == ASKED
 
 
 def test_a_file_of_the_checkout_asks_for_its_repository_without_the_origins_user_info(
@@ -258,14 +273,15 @@ def test_a_file_of_the_checkout_asks_for_its_repository_without_the_origins_user
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Every command that takes a file of the checkout as its document resolves it as
-    `cat` does. Fails when the `repo` sent to `code.repos` holds the user info of the
-    origin's URL, or when the file is no longer its repository's document."""
+    `cat` does. Fails when `code.repos` is asked for more of the origin than its
+    `owner/name`, or when the file is no longer its repository's document."""
     root = tmp_path / "widgets"
-    checkout(root, "https://ci:made-up@github.com/acme/widgets.git", {"docs/auth.md": "# Auth\n"})
+    checkout(root, TYPED, {"docs/auth.md": "# Auth\n"})
     monkeypatch.chdir(root / "docs")
-    server = wired(ScriptedServer(code_repos=[{"repos": [_trunk()]}], knowledge_get=[_found()]))
+    listed = {"repos": [_trunk(repo_key=NAMED)]}
+    server = wired(ScriptedServer(code_repos=[listed], knowledge_get=[_found()]))
     assert _read_as(capsys, server, "auth.md") == ("widgets", "repo-doc:r1:docs/auth.md")
-    assert [b["repo"] for b in server.sent("code.repos")] == ["https://github.com/acme/widgets.git"]
+    assert [b["repo"] for b in server.sent("code.repos")] == [ASKED]
     assert not holds_user_info(server)
 
 

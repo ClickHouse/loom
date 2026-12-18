@@ -329,13 +329,13 @@ def test_repository_and_path_come_from_the_checkout(
     wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     root = tmp_path / "widgets"
-    checkout(root, "git@github.com:acme/widgets.git", {FILE: "export {}\n"})
+    checkout(root, "ci@git.example:acme/api.git", {FILE: "export {}\n"})
     monkeypatch.chdir(root / "src" / "auth")
     server = covering(wired, answer(), answer())
     assert docs(capsys, "covering", "token.ts")[0] == 0
     assert docs(capsys, "covering", "src/billing/none.ts")[0] == 0
     first, second = server.sent(OP)
-    assert first["repo"] == "git@github.com:acme/widgets.git"
+    assert first["repo"] == "git.example/acme/api", "the origin's host/owner/name alone"
     assert first["path"] == FILE, "a file here is named from the checkout's root"
     assert second["path"] == "src/billing/none.ts", "a path not here is taken as written"
 
@@ -500,69 +500,125 @@ def test_changed_stops_at_an_unknown_repository(
     assert len(server.sent(OP)) == 1
 
 
-def test_the_checkouts_repository_is_asked_for_and_named_without_its_origins_user_info(
-    wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+# What a `--repo` or an origin that names `git.example/acme/api` is sent and printed as.
+NAMED = "git.example/acme/api"
+# A reference that holds `://` or an `@` and names that repository: a URL whose user info
+# the reader cuts, and two forms it keeps as written.
+WITH_A_LOGIN = [
+    "https://ci:made-up@git.example/acme/api.git",
+    "ci:made-up@git.example/acme/api",
+    "ci@git.example:acme/api.git",
+]
+# One that holds `://`, an `@`, a `?` or a `#` and names no `host/owner/name`.
+NOT_NAMED = [
+    "https://made/up@git.example/acme/api.git",
+    "ci:made-up@git.example/api",
+    "https://git.example/acme/api.git?name=made-up",
+    "git.example/acme/api#made-up",
+]
+NOT_NAMED_LINE = (
+    "loom docs covering: --repo, or without it the origin of this checkout, names no "
+    "repository; pass --repo repo:<id> or a code namespace\n"
+)
+
+
+@pytest.mark.parametrize("origin", WITH_A_LOGIN)
+def test_the_checkouts_repository_is_asked_for_and_named_by_its_host_owner_and_name(
+    wired: Wire,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    origin: str,
 ) -> None:
-    """A path, a path under `--json` and `--changed`, in a checkout whose origin's URL
-    holds user info. Fails when the `repo` sent to knowledge.covering, the note printed
-    for a repository the server does not know, or the answer printed under `--json`
-    holds it."""
+    """A path, a path under `--json` and `--changed`, in a checkout whose origin holds a
+    login. Fails when the `repo` sent to knowledge.covering is not the origin's
+    `host/owner/name` alone, or when the note printed for a repository the server does
+    not know, or the answer printed under `--json`, holds another part of the origin."""
     root = tmp_path / "widgets"
     changed_checkout(root)
-    git(root, "remote", "set-url", "origin", "https://ci:made-up@github.com/acme/widgets.git")
+    git(root, "remote", "set-url", "origin", origin)
     monkeypatch.chdir(root)
-    named = "https://github.com/acme/widgets.git"
-    note = f"{named}: not checked: unknown to this server, or you cannot read it"
+    note = f"{NAMED}: not checked: unknown to this server, or you cannot read it"
     server = wired(NoRepository())
     of_path = docs(capsys, "covering", FILE)
     of_changed = docs(capsys, "covering", "--changed")
     code, out, err = docs(capsys, "covering", FILE, "--json")
     assert [(b["repo"], b["path"]) for b in server.sent(OP)] == [
-        (named, FILE),
-        (named, "src/a.ts"),
-        (named, FILE),
+        (NAMED, FILE),
+        (NAMED, "src/a.ts"),
+        (NAMED, FILE),
     ]
     assert of_path == of_changed == (2, f"{note}\n", "")
     assert (code, err) == (2, "")
     printed = json.loads(out)
-    assert (printed["repo"], printed["checked"]["repo"]) == (named, named)
+    assert (printed["repo"], printed["checked"]["repo"]) == (NAMED, NAMED)
     assert printed["checked"]["note"] == note
     assert not holds_user_info(server, out)
 
 
-def test_a_typed_repo_is_asked_for_and_named_without_the_user_info_of_its_url(
-    wired: Wire, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize("typed", WITH_A_LOGIN)
+def test_a_typed_repo_is_asked_for_and_named_by_its_host_owner_and_name(
+    wired: Wire, capsys: pytest.CaptureFixture[str], typed: str
 ) -> None:
-    """A path, and a path under `--json`, with `--repo <url>`. Fails when the `repo` sent
-    to knowledge.covering, the note printed for a repository the server does not know, or
-    the answer printed under `--json` holds the user info of the URL."""
-    typed = ("--repo", "https://ci:made-up@github.com/acme/widgets.git")
-    named = "https://github.com/acme/widgets.git"
-    note = f"{named}: not checked: unknown to this server, or you cannot read it"
+    """A path, and a path under `--json`, with a `--repo` that holds a login. Fails when
+    the `repo` sent to knowledge.covering is not its `host/owner/name` alone, or when
+    the note printed for a repository the server does not know, or the answer printed
+    under `--json`, holds another part of the value."""
+    note = f"{NAMED}: not checked: unknown to this server, or you cannot read it"
     server = wired(NoRepository())
-    of_path = docs(capsys, "covering", FILE, *typed)
-    code, out, err = docs(capsys, "covering", FILE, *typed, "--json")
-    assert [b["repo"] for b in server.sent(OP)] == [named, named]
+    of_path = docs(capsys, "covering", FILE, "--repo", typed)
+    code, out, err = docs(capsys, "covering", FILE, "--repo", typed, "--json")
+    assert [b["repo"] for b in server.sent(OP)] == [NAMED, NAMED]
     assert of_path == (2, f"{note}\n", "")
     assert (code, err) == (2, "")
     printed = json.loads(out)
-    assert (printed["repo"], printed["checked"]["repo"]) == (named, named)
+    assert (printed["repo"], printed["checked"]["repo"]) == (NAMED, NAMED)
     assert printed["checked"]["note"] == note
     assert not holds_user_info(server, out)
 
 
-def test_the_more_line_names_a_typed_repo_without_the_user_info_of_its_url(
-    wired: Wire, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize("typed", WITH_A_LOGIN)
+def test_the_more_line_names_a_typed_repo_by_its_host_owner_and_name(
+    wired: Wire, capsys: pytest.CaptureFixture[str], typed: str
 ) -> None:
     """Fails when the command the more line prints, split into the words a shell gives
-    it, carries the user info of the URL `--repo` was given."""
+    it, names the repository otherwise than by the `host/owner/name` that was sent."""
     server = covering(wired, answer(row("[a.md] A"), total=12))
-    typed = "https://ci:made-up@github.com/acme/widgets.git"
     out = docs(capsys, "covering", FILE, "--repo", typed)[1]
     argv = shlex.split(out.splitlines()[-1].removeprefix("11 more: "))
-    assert argv == ["loom", "docs", "covering", FILE, "--repo",
-                    "https://github.com/acme/widgets.git", "--org", "acme", "--limit", "50"]  # fmt: skip
+    assert argv == ["loom", "docs", "covering", FILE, "--repo", NAMED, "--org", "acme",
+                    "--limit", "50"]  # fmt: skip
+    assert [b["repo"] for b in server.sent(OP)] == [NAMED]
     assert not holds_user_info(server, out)
+
+
+@pytest.mark.parametrize("reference", NOT_NAMED)
+@pytest.mark.parametrize("named", ["origin", "--repo"])
+@pytest.mark.parametrize(
+    "asked", [(FILE,), (FILE, "--json"), ("--changed",)], ids=("path", "json", "changed")
+)
+def test_a_reference_that_names_no_host_owner_and_name_is_not_sent_or_printed(
+    wired: Wire,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    reference: str,
+    named: str,
+    asked: tuple[str, ...],
+) -> None:
+    """Fails when `loom docs covering`, for a `--repo` or an origin that holds `://`, an
+    `@`, a `?` or a `#` and names no `host/owner/name`, sends a request, prints a part
+    of the value on standard output, on standard error or under `--json`, or ends
+    otherwise than with exit 2 and the line that names what `--repo` takes."""
+    root = tmp_path / "widgets"
+    changed_checkout(root)
+    if named == "origin":
+        git(root, "remote", "set-url", "origin", reference)
+    monkeypatch.chdir(root)
+    server = wired(NoRepository())
+    typed = ("--repo", reference) if named == "--repo" else ()
+    assert docs(capsys, "covering", *asked, *typed) == (2, "", NOT_NAMED_LINE)
+    assert server.bodies == {}
 
 
 def test_a_path_prints_the_notes_after_its_sections_and_json_prints_none(
