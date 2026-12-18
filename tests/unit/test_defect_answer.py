@@ -306,6 +306,8 @@ def test_loom_output_markers_are_real_plugin_strings() -> None:
         "Offers: loom_op memory.user_corrections",
         "Loom counts user corrections",
         "Loom: you corrected the agent on",
+        'from your recent sessions. Say "',
+        'waiting for your review. Say "',
     ):
         assert marker in corpus, marker
 
@@ -328,6 +330,16 @@ def test_loom_output_markers_are_real_plugin_strings() -> None:
             True,
         ),
         ("[user] Loom already holds this as a decision, skip it", False),
+        (
+            '[assistant] Loom has 3 suggestions from your recent sessions. Say "review Loom memories".',
+            True,
+        ),
+        (
+            "[assistant] Loom has 2 memories and 1 suggestion waiting for your review. "
+            'Say "review Loom memories".',
+            True,
+        ),
+        ("[user] the PR is waiting for your review, then merge it", False),
     ],
 )
 def test_the_native_memory_and_save_lines_are_loom_output_and_a_like_sentence_is_not(

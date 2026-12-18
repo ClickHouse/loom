@@ -38,6 +38,9 @@ LOOM_OUTPUT_RE = re.compile(
     # What a save kept, reported at a later prompt. The kept lines match with
     # their count or colon, so a person's "the memory from your save" stays evidence.
     r"Loom kept 1 memory from your save|memories from your save: |"
+    # The Stop offer of suggestions, alone or with held memories; matched with the
+    # quoted phrase after it, so a person's "waiting for your review" stays evidence.
+    r"from your recent sessions\. Say \"|waiting for your review\. Say \"|"
     r"Loom: nothing new to keep from your save|"
     r"wait for your review; other sessions see them|waits for your review; other sessions see it|"
     r"Loom: your save is still being processed|Loom: the save failed \(|"
