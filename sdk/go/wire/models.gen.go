@@ -5583,33 +5583,44 @@ type CostSummaryOutput struct {
 	TotalCostUsd     float64            `json:"total_cost_usd"`
 	CacheHits        *int64             `json:"cache_hits,omitempty"`
 	CacheSavedUsd    *float64           `json:"cache_saved_usd,omitempty"`
+	GroupByValues    *[]string          `json:"group_by_values,omitempty"`
 }
 
 // CostSummaryRow is a model used by Loom operations.
 type CostSummaryRow struct {
-	Namespace           Optional[string] `json:"namespace,omitempty"`
-	Agent               Optional[string] `json:"agent,omitempty"`
-	Day                 Optional[string] `json:"day,omitempty"`
-	Operation           Optional[string] `json:"operation,omitempty"`
-	MemoryKey           Optional[string] `json:"memory_key,omitempty"`
-	UserID              Optional[string] `json:"user_id,omitempty"`
-	Model               Optional[string] `json:"model,omitempty"`
-	TrafficClass        Optional[string] `json:"traffic_class,omitempty"`
-	InstanceLabel       Optional[string] `json:"instance_label,omitempty"`
-	BuildCommit         Optional[string] `json:"build_commit,omitempty"`
-	Ops                 int64            `json:"ops"`
-	Errors              int64            `json:"errors"`
-	Tokens              int64            `json:"tokens"`
-	EmbedTokens         int64            `json:"embed_tokens"`
-	CostUsd             float64          `json:"cost_usd"`
-	LatencyP50Ms        float64          `json:"latency_p50_ms"`
-	LatencyP95Ms        float64          `json:"latency_p95_ms"`
-	LatencyP99Ms        float64          `json:"latency_p99_ms"`
-	CacheHits           *int64           `json:"cache_hits,omitempty"`
-	CacheSavedUsd       *float64         `json:"cache_saved_usd,omitempty"`
-	ResponseTokens      Optional[int64]  `json:"response_tokens,omitempty"`
-	ResponseTokensBasis *string          `json:"response_tokens_basis,omitempty"`
-	UnpricedOps         *int64           `json:"unpriced_ops,omitempty"`
+	Namespace           Optional[string]    `json:"namespace,omitempty"`
+	Agent               Optional[string]    `json:"agent,omitempty"`
+	Day                 Optional[string]    `json:"day,omitempty"`
+	Operation           Optional[string]    `json:"operation,omitempty"`
+	MemoryKey           Optional[string]    `json:"memory_key,omitempty"`
+	UserID              Optional[string]    `json:"user_id,omitempty"`
+	Model               Optional[string]    `json:"model,omitempty"`
+	TrafficClass        Optional[string]    `json:"traffic_class,omitempty"`
+	InstanceLabel       Optional[string]    `json:"instance_label,omitempty"`
+	BuildCommit         Optional[string]    `json:"build_commit,omitempty"`
+	Ops                 int64               `json:"ops"`
+	Errors              int64               `json:"errors"`
+	Tokens              int64               `json:"tokens"`
+	EmbedTokens         int64               `json:"embed_tokens"`
+	CostUsd             float64             `json:"cost_usd"`
+	LatencyP50Ms        float64             `json:"latency_p50_ms"`
+	LatencyP95Ms        float64             `json:"latency_p95_ms"`
+	LatencyP99Ms        float64             `json:"latency_p99_ms"`
+	CacheHits           *int64              `json:"cache_hits,omitempty"`
+	CacheSavedUsd       *float64            `json:"cache_saved_usd,omitempty"`
+	ResponseTokens      Optional[int64]     `json:"response_tokens,omitempty"`
+	ResponseTokensBasis *string             `json:"response_tokens_basis,omitempty"`
+	UnpricedOps         *int64              `json:"unpriced_ops,omitempty"`
+	PromptID            Optional[string]    `json:"prompt_id,omitempty"`
+	RunID               Optional[string]    `json:"run_id,omitempty"`
+	SessionID           Optional[string]    `json:"session_id,omitempty"`
+	StartedAt           Optional[string]    `json:"started_at,omitempty"`
+	Calls               Optional[int64]     `json:"calls,omitempty"`
+	CallsEmpty          Optional[int64]     `json:"calls_empty,omitempty"`
+	LoomMs              Optional[int64]     `json:"loom_ms,omitempty"`
+	ProviderWaitMs      Optional[int64]     `json:"provider_wait_ms,omitempty"`
+	FirstEvidenceMs     Optional[int64]     `json:"first_evidence_ms,omitempty"`
+	TopOps              Optional[[]OpCount] `json:"top_ops,omitempty"`
 }
 
 // CountBlock is a model used by Loom operations.
@@ -16663,6 +16674,12 @@ type OpCapability struct {
 	RequestFields      *[]string         `json:"request_fields,omitempty"`
 	ResponseFields     *[]string         `json:"response_fields,omitempty"`
 	Toolsets           *[]string         `json:"toolsets,omitempty"`
+}
+
+// OpCount is a model used by Loom operations.
+type OpCount struct {
+	Op string `json:"op"`
+	N  int64  `json:"n"`
 }
 
 // OpenDraftOut is a model used by Loom operations.

@@ -68,14 +68,14 @@ flowchart LR
 
 ## `cost.summary`
 
-| Field                                        | Meaning                                                                                                                                            |
-| -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `org`, `from_date`, `to_date`                | required; `to_date` is inclusive                                                                                                                   |
-| `namespace`                                  | one namespace; omit for an org-wide roll-up across the namespaces you can read                                                                     |
-| `group_by`                                   | any of `namespace`, `agent`, `day`, `operation` (the default), `memory_key`, `user_id`, `model`, `traffic_class`, `instance_label`, `build_commit` |
-| `agent`, `operation`                         | filters                                                                                                                                            |
-| `user_id`, `traffic_class`, `instance_label` | filters that force an events scan                                                                                                                  |
-| `include_cache`                              | read the exact-prompt LLM response cache's totals (default on)                                                                                     |
+| Field                                        | Meaning                                                                                                                                                                                                                                                              |
+| -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `org`, `from_date`, `to_date`                | required; `to_date` is inclusive                                                                                                                                                                                                                                     |
+| `namespace`                                  | one namespace; omit for an org-wide roll-up across the namespaces you can read                                                                                                                                                                                       |
+| `group_by`                                   | any of `namespace`, `agent`, `day`, `operation` (the default), `memory_key`, `user_id`, `model`, `traffic_class`, `instance_label`, `build_commit`; or one of `prompt_id`, `run_id`, `session_id` alone ([by turn, run and session](#spend-by-turn-run-and-session)) |
+| `agent`, `operation`                         | filters                                                                                                                                                                                                                                                              |
+| `user_id`, `traffic_class`, `instance_label` | filters that force an events scan                                                                                                                                                                                                                                    |
+| `include_cache`                              | read the exact-prompt LLM response cache's totals (default on)                                                                                                                                                                                                       |
 
 Each row carries `ops`, `errors`, `tokens` (LLM input plus output), `embed_tokens`,
 `cost_usd`, `unpriced_ops`, `latency_p50_ms` / `p95` / `p99`, `response_tokens` and
@@ -88,7 +88,7 @@ the two (`build_commit` tells them apart). The output adds `total_ops`,
 `total_errors`, `total_cost_usd`, `total_unpriced_ops`, and `cache_hits` /
 `cache_saved_usd`: LLM calls served from the response cache and their estimated
 price-table savings. `total_cost_usd` sums recorded cost estimates, excluding those cache
-savings.
+savings. `group_by_values` lists the `group_by` values the server accepts.
 
 `unpriced_ops` counts the ops that called a model the price table has no price for that
 kind of call (completion or embedding; see [unpriced models](#limits-and-failure-modes)).
@@ -136,6 +136,68 @@ async with Agent(org="acme", namespace="support", agent="ops-report") as a:
 ```
 
 The dashboard's **Spending** view reads `cost.summary` and `cost.budget_status`.
+
+## Spend by turn, run and session
+
+`cost.summary` grouped by `prompt_id`, `run_id` or `session_id` gives one row per turn, run
+or session: its calls, the reads among them that found nothing, the time to its first
+read that returned items, and where its time and money went.
+
+- **Turn**: the prompt id a caller declares on each call, the `X-Loom-Prompt-Id` header
+  over HTTP or `prompt_id` in an MCP call's `_meta.loom`
+  ([the ledger](./telemetry.md#the-ledger)). An id labels the call's row and grants
+  nothing.
+- **Run**: the run the call named ([how a call names its run](../runs.md#how-a-call-names-its-run)).
+- **Session**: the `session_id` of the call's identity.
+
+A turn dimension is the only dimension of the call, and the window covers at most 31
+days; anything else answers 422 `VALIDATION_FAILED`. The read is one scan of
+`agent_events`, and the answer holds the 5,000 most recently started groups, the most
+recent first. Without `namespace`, each group sums only the rows in the namespaces you
+read: a turn that also called a namespace you cannot read counts none of those calls.
+Marked requests count only for a platform admin, as on every grouping finer than a
+namespace's days.
+
+Each row carries the summary's columns (`ops`, `errors`, `cost_usd`, `unpriced_ops`, the
+latencies, `response_tokens`) and these:
+
+| Field                               | Meaning                                                                                                             |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `prompt_id`, `run_id`, `session_id` | the group's id, the one grouped by; `''` is the undeclared group                                                    |
+| `started_at`                        | when the group's first call started: its row's time, which is when it ended, less its latency                       |
+| `calls`                             | the group's request rows; `ops` also counts the worker passes they started                                          |
+| `calls_empty`                       | its search and fetch reads that answered nothing (see below)                                                        |
+| `response_tokens`                   | estimated tokens its ops handed back, by `response_tokens_basis`; a trend figure, never a provider's count          |
+| `loom_ms`, `provider_wait_ms`       | summed Loom time (latency less the waits on model providers) and those waits, in ms                                 |
+| `first_evidence_ms`                 | from the start of the first call to the end of the first read that returned at least one item; `null` when none did |
+| `top_ops`                           | the ten most frequent ops, `{op, n}`, most calls first, ties by name                                                |
+
+The reads that count are the search and fetch ops: `search.query`, `memory.search`,
+`memory.get`, `memory.bulk_get`, `knowledge.search`, `knowledge.get`, `knowledge.grep`,
+`code.search`, `code.symbol` and `facts.traverse`. A read that succeeded is evidence when
+its ledger row records a found item (`out_found = 'true'`, or `out_found_n`,
+`out_section_hits` or `out_hits` above 0), and empty when it records none: a missed key, a
+bulk read that found no key, a sectioned search with no hit, or an abstention. A read
+whose answer records neither counts as neither. Admin and listing reads, such as
+`grants.list` or `namespace.audit`, are never evidence, though their rows carry
+`out_hits`. `first_evidence_ms` starts when Loom received the first call, not when the
+agent began the turn, so it follows one deployment's trend; it is not the time to first
+evidence a benchmark measures.
+
+The undeclared group `''` holds the rows that name no turn, run or session: calls that
+declared no id, rows whose session is `-`, and rows a server that predates the turn
+columns wrote during a rolling upgrade. It sums like any group and has no
+`first_evidence_ms`, since it is many turns. A server that predates these groupings
+answers 422 to them and leaves `group_by_values` out of its answers.
+
+```bash
+loom call cost.summary from_date=<YYYY-MM-DD> to_date=<YYYY-MM-DD> 'group_by:=["prompt_id"]'
+```
+
+On the dashboard, **Usage** offers **By turn**, **By run** and **By session** when the
+server lists them in `group_by_values`. Each reads every namespace you can read, names
+`''` "undeclared", labels the response tokens as estimated, and finds a row by part of
+its id.
 
 ## Daily spend caps
 

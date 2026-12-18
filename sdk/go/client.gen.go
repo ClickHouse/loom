@@ -3929,6 +3929,9 @@ type OntologyEntry = wire.OntologyEntry
 // OpCapability is a model used by Loom operations.
 type OpCapability = wire.OpCapability
 
+// OpCount is a model used by Loom operations.
+type OpCount = wire.OpCount
+
 // OpenDraftOut is a model used by Loom operations.
 type OpenDraftOut = wire.OpenDraftOut
 

@@ -4429,7 +4429,7 @@ export interface CostSummaryInput {
   /** Inclusive upper bound */
   to_date: string; // date
   /** Dimensions to GROUP BY. Defaults to operation-level rollup. */
-  group_by?: Array<"namespace" | "agent" | "day" | "operation" | "memory_key" | "user_id" | "model" | "traffic_class" | "instance_label" | "build_commit">;
+  group_by?: Array<"namespace" | "agent" | "day" | "operation" | "memory_key" | "user_id" | "model" | "traffic_class" | "instance_label" | "build_commit" | "prompt_id" | "run_id" | "session_id">;
   agent?: string | null;
   operation?: string | null;
   user_id?: string | null;
@@ -4462,6 +4462,21 @@ export interface CostSummaryRow {
   response_tokens?: number | null;
   response_tokens_basis?: "estimated_bytes_by_class";
   unpriced_ops?: number;
+  prompt_id?: string | null;
+  run_id?: string | null;
+  session_id?: string | null;
+  started_at?: string | null;
+  calls?: number | null;
+  calls_empty?: number | null;
+  loom_ms?: number | null;
+  provider_wait_ms?: number | null;
+  first_evidence_ms?: number | null;
+  top_ops?: OpCount[] | null;
+}
+
+export interface OpCount {
+  op: string;
+  n: number;
 }
 
 export interface CostSummaryOutput {
@@ -4472,6 +4487,7 @@ export interface CostSummaryOutput {
   total_cost_usd: number;
   cache_hits?: number;
   cache_saved_usd?: number;
+  group_by_values?: string[];
 }
 
 export interface CuratorOpinionsRequestInput {

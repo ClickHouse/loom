@@ -13,6 +13,7 @@ from typing import Any, Final
 from server.core import write_deadline
 from server.core.errors import BackendUnavailableError
 from server.core.event_source import ALL_EVENTS
+from server.core.naming import ANONYMOUS_IDS
 from server.core.repo_base import _CHClient, _default_client
 from server.observability.budget import SPEND_SINCE_SQL
 
@@ -86,6 +87,41 @@ MODEL_ENTRY_SQL: Final = (
     "toUInt32(unpriced_calls)), "
     f"'{_ENTRY_TYPE}')], CAST(cost_by_model, 'Array({_ENTRY_TYPE})'))"
 )
+
+# The search and fetch reads whose rows can be evidence. `out_hits` also rides admin and
+# listing reads (`grants.list`, `namespace.*`, `insights.query`, `help.search`), which are
+# no evidence.
+READ_OPS: Final = (
+    "search.query",
+    "memory.search",
+    "memory.get",
+    "memory.bulk_get",
+    "knowledge.search",
+    "knowledge.get",
+    "knowledge.grep",
+    "code.search",
+    "code.symbol",
+    "facts.traverse",
+)
+# A read that answered nothing: a single-row read that missed, a bulk read that found none,
+# a sectioned search with no hit, or an empty found list (an abstention reads "0").
+EMPTY_CALL_SQL: Final = (
+    "(operation IN {read_ops:Array(String)} AND (args['out_found'] = 'false' "
+    "OR args['out_found_n'] = '0' OR args['out_section_hits'] = '0' OR args['out_hits'] = '0'))"
+)
+# A read that returned at least one item. A read whose answer records neither is neither.
+EVIDENCE_CALL_SQL: Final = (
+    "(operation IN {read_ops:Array(String)} AND (args['out_found'] = 'true' "
+    "OR toUInt64OrZero(args['out_found_n']) > 0 "
+    "OR toUInt64OrZero(args['out_section_hits']) > 0 "
+    "OR toUInt64OrZero(args['out_hits']) > 0))"
+)
+# Each turn dimension's group key: the ids that name nothing ('' and '-') fold into the
+# undeclared group ''. Column names come from this closed map only.
+_ANONYMOUS = ", ".join(f"'{v}'" for v in ANONYMOUS_IDS)
+_TURN_KEY_SQL: Final[dict[str, str]] = {
+    d: f"if({d} IN ({_ANONYMOUS}), '', {d})" for d in ("prompt_id", "run_id", "session_id")
+}
 
 # The optional equality filters of a summary: (column, bound parameter).
 _SUMMARY_FILTERS = (
@@ -217,6 +253,56 @@ async def summary_rows(
         LIMIT {SUMMARY_LIMIT}
     """
     return list(await ch.query_all(sql, params=params))
+
+
+async def turn_rows(
+    where: str,
+    params: dict[str, Any],
+    *,
+    dim: str,
+    include_cache: bool,
+    include_marked: bool,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The summary by turn, run or session (`dim`), at most 5000 groups, the most recently
+    started first. `where` and `params` come from `summary_where`, so a group sums only the
+    rows in the caller's scope. Each row carries the summary's columns and `turn_key`,
+    `start_ms` (its first call's start), `evidence_ms` (the earliest end of a read that
+    returned items) with `evidence_calls`, `calls`, `calls_empty`, `loom_ms`,
+    `provider_wait_ms` and `op_counts`, the (ops, counts) map of its operations."""
+    assert dim in _TURN_KEY_SQL, dim
+    ch = ch or _default_client()
+    wait = "toFloat64OrZero(args['out_provider_wait_ms'])"
+    # `ts` is written when the call ends, so `ts` less its latency is when it started.
+    sql = f"""
+        SELECT {_TURN_KEY_SQL[dim]} AS turn_key,
+               min(toUnixTimestamp64Milli(ts) - toInt64(latency_ms)) AS start_ms,
+               minIf(toUnixTimestamp64Milli(ts), success AND {EVIDENCE_CALL_SQL}) AS evidence_ms,
+               countIf(success AND {EVIDENCE_CALL_SQL}) AS evidence_calls,
+               count() AS ops,
+               countIf(kind = 'request') AS calls,
+               countIf(kind = 'request' AND success AND {EMPTY_CALL_SQL}) AS calls_empty,
+               countIf(mirror_marked = 0 AND success = false) AS errors,
+               sum(upstream_cost_usd) AS cost_usd,
+               sum(toUInt64(input_tokens) + toUInt64(output_tokens)) AS tokens,
+               sum(toUInt64(embedding_tokens)) AS embed_tokens,
+               sum(toUInt64(response_tokens)) AS response_tokens,
+               sum({wait}) AS provider_wait_ms,
+               sum(greatest(toFloat64(latency_ms) - {wait}, 0)) AS loom_ms,
+               quantilesIf(0.5, 0.95, 0.99)(latency_ms, mirror_marked = 0) AS lat_q,
+               countIf(unpriced_calls > 0) AS unpriced_ops,
+               sumMap([toString(operation)], [toUInt64(1)]) AS op_counts
+               {", " + CACHE_SELECT if include_cache else ""}
+        FROM {ALL_EVENTS}
+        WHERE org = {{org:String}}
+          AND toDate(ts) BETWEEN {{from_d:Date}} AND {{to_d:Date}}
+          {"" if include_marked else "AND mirror_marked = 0"}
+          {where}
+        GROUP BY turn_key
+        ORDER BY start_ms DESC
+        LIMIT {SUMMARY_LIMIT}
+    """
+    return list(await ch.query_all(sql, params={**params, "read_ops": list(READ_OPS)}))
 
 
 def _model_scan_sql(

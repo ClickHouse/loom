@@ -8951,6 +8951,11 @@ fn cost_summary() {
         serde_json::from_str::<serde_json::Value>("0.0").unwrap(),
         "cost.summary:cache_saved_usd"
     );
+    assert_eq!(
+        encoded["group_by_values"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "cost.summary:group_by_values"
+    );
 }
 #[test]
 fn cost_budget_status() {

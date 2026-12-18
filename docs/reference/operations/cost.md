@@ -94,7 +94,7 @@ Cost rollup over a date window.
 | `namespace` | `str \| None` | `None` | The namespace the op reads or writes. |
 | `from_date` | `date` | required | Inclusive lower bound of the window, compared against each event's UTC day. |
 | `to_date` | `date` | required | Inclusive upper bound |
-| `group_by` | `list[Literal['namespace', 'agent', 'day', 'operation', 'memory_key', 'user_id', 'model', 'traffic_class', 'instance_label', 'build_commit']]` | *(computed)* | Dimensions to GROUP BY. |
+| `group_by` | `list[Literal['namespace', 'agent', 'day', 'operation', 'memory_key', 'user_id', 'model', 'traffic_class', 'instance_label', 'build_commit', 'prompt_id', 'run_id', 'session_id']]` | *(computed)* | Dimensions to GROUP BY. |
 | `agent` | `str \| None` | `None` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `operation` | `str \| None` | `None` | Only this op name (for example 'memory.ask'); None counts every op. |
 | `user_id` | `str \| None` | `None` | One end user only (forces an events scan); None or "-" = every user. |
@@ -104,12 +104,13 @@ Cost rollup over a date window.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `rows` | `list[CostSummaryRow]` | One row per distinct value of the `group_by` dimensions, most ops first, at most 5,000; empty when the caller can read no namespace in the org. |
+| `rows` | `list[CostSummaryRow]` | One row per distinct value of the `group_by` dimensions, most ops first (by turn, run or session, the most recently started first), at most 5,000; empty when the caller can read no namespace in the org. |
 | `total_ops` | `int` | Sum of `ops` over the returned rows; grouped by `model`, each op counts once, under its costliest model. |
 | `total_errors` | `int` | Sum of `errors` (ops that failed) over the returned rows; grouped by `model`, each failed op counts once, as in `total_ops`. |
 | `total_unpriced_ops` | `int` | Sum of `unpriced_ops` over the returned rows; grouped by `model`, each op counts once, as in `total_ops`. |
 | `total_cost_usd` | `float` | Sum of the upstream provider spend (`upstream_cost_usd`) over the returned rows, in USD. |
 | `cache_hits` | `int` | Exact-prompt response cache over the window — LLM calls served from the table and the price-table dollars they did not spend. |
 | `cache_saved_usd` | `float` | USD the response-cache hits did not spend, rounded to 6 places; 0 when `include_cache` is off or the filter excludes `memory.ask`. |
+| `group_by_values` | `list[str]` | The `group_by` values this build accepts: a client offers a value only when listed, so an answer without the field, from a build that lists none, offers none. |
 
 <!-- prettier-ignore-end -->

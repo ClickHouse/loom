@@ -30251,6 +30251,13 @@ pub enum CostSummaryRowResponseTokensBasis {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct OpCount {
+    pub op: String,
+    pub n: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CostSummaryRow {
     #[serde(default = "default_cost_summary_row_namespace")]
     pub namespace: Option<String>,
@@ -30290,6 +30297,26 @@ pub struct CostSummaryRow {
     pub response_tokens_basis: CostSummaryRowResponseTokensBasis,
     #[serde(default = "default_cost_summary_row_unpriced_ops")]
     pub unpriced_ops: Integer,
+    #[serde(default = "default_cost_summary_row_prompt_id")]
+    pub prompt_id: Option<String>,
+    #[serde(default = "default_cost_summary_row_run_id")]
+    pub run_id: Option<String>,
+    #[serde(default = "default_cost_summary_row_session_id")]
+    pub session_id: Option<String>,
+    #[serde(default = "default_cost_summary_row_started_at")]
+    pub started_at: Option<String>,
+    #[serde(default = "default_cost_summary_row_calls")]
+    pub calls: Option<Integer>,
+    #[serde(default = "default_cost_summary_row_calls_empty")]
+    pub calls_empty: Option<Integer>,
+    #[serde(default = "default_cost_summary_row_loom_ms")]
+    pub loom_ms: Option<Integer>,
+    #[serde(default = "default_cost_summary_row_provider_wait_ms")]
+    pub provider_wait_ms: Option<Integer>,
+    #[serde(default = "default_cost_summary_row_first_evidence_ms")]
+    pub first_evidence_ms: Option<Integer>,
+    #[serde(default = "default_cost_summary_row_top_ops")]
+    pub top_ops: Option<Vec<OpCount>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -30305,6 +30332,8 @@ pub struct CostSummaryOutput {
     pub cache_hits: Integer,
     #[serde(default = "default_cost_summary_output_cache_saved_usd")]
     pub cache_saved_usd: f64,
+    #[serde(default = "default_cost_summary_output_group_by_values")]
+    pub group_by_values: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -30330,6 +30359,12 @@ pub enum CostSummaryInputGroupByItem {
     InstanceLabel,
     #[serde(rename = "build_commit")]
     BuildCommit,
+    #[serde(rename = "prompt_id")]
+    PromptId,
+    #[serde(rename = "run_id")]
+    RunId,
+    #[serde(rename = "session_id")]
+    SessionId,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -106674,6 +106709,36 @@ fn default_cost_summary_row_response_tokens_basis() -> CostSummaryRowResponseTok
 fn default_cost_summary_row_unpriced_ops() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_cost_summary_row_prompt_id() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_cost_summary_row_run_id() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_cost_summary_row_session_id() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_cost_summary_row_started_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_cost_summary_row_calls() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_cost_summary_row_calls_empty() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_cost_summary_row_loom_ms() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_cost_summary_row_provider_wait_ms() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_cost_summary_row_first_evidence_ms() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_cost_summary_row_top_ops() -> Option<Vec<OpCount>> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_cost_summary_output_total_unpriced_ops() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -106682,6 +106747,9 @@ fn default_cost_summary_output_cache_hits() -> Integer {
 }
 fn default_cost_summary_output_cache_saved_usd() -> f64 {
     serde_json::from_str("0.0").expect("schema default")
+}
+fn default_cost_summary_output_group_by_values() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_curator_opinions_request_output_asked() -> Vec<CuratorAsked> {
     serde_json::from_str("[]").expect("schema default")

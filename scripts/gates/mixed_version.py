@@ -112,6 +112,10 @@ Then it writes from each build and reads from the other, and checks:
   served, which named no model, under `''`, and splits a row written with
   `cost_by_model` into one row per model whose costs sum to the op's, counting the op
   once in `total_ops`; a base build reads that row too and counts it once;
+- `cost.summary` grouped by `prompt_id` on N reads the row of an op N-1 served, which
+  declared no turn, as the undeclared group `''`, and N lists the turn values in
+  `group_by_values`; N-1 refuses the value with a 422 and its answers list none (skipped
+  where N-1 serves the turn groupings);
 - a build that boots on a ledger with migrations it does not carry logs the
   WARNING naming them;
 - every asset a build's dashboard page names loads from a replica of the other
@@ -605,6 +609,7 @@ class Scenario:
         self.assignment_preview_unknown_to_base()
         self.links_by_fact_maintained()
         self.cost_by_model_across()
+        self.cost_turns_across()
         self.newer_ledger_warns()
         self.analysis_across()
         self.sign_in_across()
@@ -2540,6 +2545,37 @@ class Scenario:
         self.check(
             "partial" not in old_status and "over_cap" in old_status,
             f"N-1 answers the budget without partial, read as absent ({old_status})",
+        )
+
+    def cost_turns_across(self) -> None:
+        """A turn grouping is N's: N reads the op N-1 served as the undeclared group and
+        lists the values it accepts; N-1 refuses the value and lists none, so the dashboard
+        N serves offers none against it."""
+        today = datetime.now(UTC).date().isoformat()
+        agent = "turns_" + uuid.uuid4().hex
+        written = {**self.ident, "agent": agent, "memory_key": "turns/n1", "value": "v"}
+        self.call("N-1", "memory.set", written)
+        body = {**self.ident, "agent": agent, "from_date": today, "to_date": today}
+        old = self.call("N-1", "cost.summary", {**body, "group_by": ["operation"]})
+        if "prompt_id" in old.get("group_by_values", []):
+            print("  skip  a turn grouping on N-1: N-1 serves it")
+        else:
+            self.check(
+                "group_by_values" not in old,
+                f"N-1's summary lists no group_by values ({sorted(old)})",
+            )
+            refused = self.refusal("N-1", "cost.summary", {**body, "group_by": ["prompt_id"]})
+            self.check(refused[0] == 422, f"N-1 refuses a turn grouping with a 422 ({refused})")
+        deadline = time.monotonic() + SETTLE_S
+        while True:
+            out = self.call("N", "cost.summary", {**body, "group_by": ["prompt_id"]})
+            if out["rows"] or time.monotonic() > deadline:
+                break
+            time.sleep(0.5)
+        groups = [(r["prompt_id"], r["calls"]) for r in out["rows"]]
+        self.check(
+            groups == [("", 1)] and "prompt_id" in out["group_by_values"],
+            f"N reads the op N-1 served as the undeclared turn and lists the values ({groups})",
         )
 
     def newer_ledger_warns(self) -> None:

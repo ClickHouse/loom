@@ -14115,6 +14115,9 @@ class CostSummaryInput(TypedDict, total=False):
                 "traffic_class",
                 "instance_label",
                 "build_commit",
+                "prompt_id",
+                "run_id",
+                "session_id",
             ]
         ]
     ]
@@ -14146,6 +14149,9 @@ class CostSummaryBody(TypedDict, total=False):
                 "traffic_class",
                 "instance_label",
                 "build_commit",
+                "prompt_id",
+                "run_id",
+                "session_id",
             ]
         ]
     ]
@@ -14165,6 +14171,7 @@ class CostSummaryOutput(TypedDict, total=False):
     total_cost_usd: Required[float]
     cache_hits: NotRequired[int]
     cache_saved_usd: NotRequired[float]
+    group_by_values: NotRequired[list[str]]
 
 
 class CostSummaryRow(TypedDict, total=False):
@@ -14193,6 +14200,21 @@ class CostSummaryRow(TypedDict, total=False):
     response_tokens: NotRequired[Optional[int]]
     response_tokens_basis: NotRequired[Literal["estimated_bytes_by_class"]]
     unpriced_ops: NotRequired[int]
+    prompt_id: NotRequired[Optional[str]]
+    run_id: NotRequired[Optional[str]]
+    session_id: NotRequired[Optional[str]]
+    started_at: NotRequired[Optional[str]]
+    calls: NotRequired[Optional[int]]
+    calls_empty: NotRequired[Optional[int]]
+    loom_ms: NotRequired[Optional[int]]
+    provider_wait_ms: NotRequired[Optional[int]]
+    first_evidence_ms: NotRequired[Optional[int]]
+    top_ops: NotRequired[Optional[list["OpCount"]]]
+
+
+class OpCount(TypedDict, total=False):
+    op: Required[str]
+    n: Required[int]
 
 
 class CuratorOpinionsRequestInput(TypedDict, total=False):
