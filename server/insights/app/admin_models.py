@@ -7,6 +7,10 @@ from datetime import datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic_core import PydanticCustomError
+
+from server.core.naming import MINT_NAMESPACES_MAX, NO_NAMESPACE_NAMED, names_no_namespace
+from server.operations.base import GRANT_ROLES
 
 # ============================================================
 # Typed input models — one per endpoint
@@ -164,9 +168,15 @@ class TokenMintInput(BaseModel):
     # Required: the handler answers a missing one, naming the retired `subject`.
     name: str | None = Field(None, max_length=64)
     org: str
-    namespaces: list[str] = Field(default_factory=list, fail_fast=True)
-    roles: list[str] = Field(default_factory=lambda: ["writer"], fail_fast=True)
-    ns_roles: dict[str, str] | None = Field(None, fail_fast=True)
+    # At most `MINT_NAMESPACES_MAX` names, in each and in the two together.
+    namespaces: list[str] = Field(
+        default_factory=list, max_length=MINT_NAMESPACES_MAX, fail_fast=True
+    )
+    # One entry for each grant role at most: the highest one is the role asked for.
+    roles: list[str] = Field(
+        default_factory=lambda: ["writer"], max_length=len(GRANT_ROLES), fail_fast=True
+    )
+    ns_roles: dict[str, str] | None = Field(None, max_length=MINT_NAMESPACES_MAX, fail_fast=True)
     consumer: str = Field("", max_length=64)
     # None: 90 days; 0: never expires.
     ttl_seconds: int | None = Field(None, ge=0, le=3650 * 86400)
@@ -177,14 +187,21 @@ class TokenMintInput(BaseModel):
 
     @model_validator(mode="after")
     def _namespaces_or_ns_roles(self) -> TokenMintInput:
+        if any(map(names_no_namespace, (*self.namespaces, *(self.ns_roles or ())))):
+            raise ValueError(NO_NAMESPACE_NAMED)
         if self.ns_roles:
-            from server.auth.authz import GRANT_ROLES
-
             bad = {ns: r for ns, r in self.ns_roles.items() if r not in GRANT_ROLES}
             if bad:
                 raise ValueError(f"ns_roles values must be viewer | writer | admin: {bad}")
             # the scoped map names the namespaces; `namespaces` may add read-only extras
             merged = list(dict.fromkeys([*self.namespaces, *self.ns_roles.keys()]))
+            if len(merged) > MINT_NAMESPACES_MAX:
+                raise PydanticCustomError(
+                    "too_long",
+                    "namespaces and ns_roles should name at most {max_length} namespaces "
+                    "together, not {actual_length}",
+                    {"max_length": MINT_NAMESPACES_MAX, "actual_length": len(merged)},
+                )
             object.__setattr__(self, "namespaces", merged)
         if not self.namespaces:
             raise ValueError("namespaces (or ns_roles) must name at least one namespace")

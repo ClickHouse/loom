@@ -335,6 +335,23 @@ async def test_an_unread_grant_elsewhere_leaves_a_sure_refusal_a_404(erase, monk
         assert "restricted" not in str(unread.value)
 
 
+async def test_an_unread_grant_map_leaves_a_sure_refusal_after_it_a_404(erase, monkeypatch):
+    """A repository whose grant map could not be read answers the gate's 503 alone, and a
+    name refused for sure after it is still a 404."""
+    from server.core import grant_cache
+    from server.core.errors import BackendUnavailableError, NamespaceNotFoundError
+    from tests.unit.principals import acting_as
+
+    unread = AsyncMock(side_effect=BackendUnavailableError("grants could not be read"))
+    monkeypatch.setattr(grant_cache, "grant_map", unread)
+    with acting_as(_org_admin()):
+        with pytest.raises(NamespaceNotFoundError):
+            await erase("namespace_list", [REPO, SECRET])
+        with pytest.raises(BackendUnavailableError, match="grants"):
+            await erase("namespace_list", [REPO, STANDARD])
+    unread.assert_awaited()
+
+
 async def test_a_refused_session_erasure_names_its_namespace(erase):
     """A session erasure refused for want of admin names the namespace, quoted, not the
     scope's JSON."""

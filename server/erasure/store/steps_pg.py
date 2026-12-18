@@ -2476,6 +2476,13 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "loom.code_scip_parts; deleted with its job (ON DELETE CASCADE), which "
         "`pg_cell_jobs.delete` deletes with the namespace's jobs."
     ),
+    "loom.namespace_calibration": (
+        "a namespace's calibrated similarity thresholds and the embedding space they were "
+        "measured in; numbers only; deleted with the org."
+    ),
+    "loom.embedder_calibration": (
+        "the cluster's similarity thresholds per embedding space; no tenant data."
+    ),
 }
 
 

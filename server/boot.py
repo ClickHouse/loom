@@ -613,6 +613,18 @@ def _code_coverage_watches(ch: Any, unfinished: Unfinished) -> Step:
     return watches_boot.mode_step(ch, unfinished)
 
 
+def _namespace_calibrations(ch: Any, unfinished: Unfinished) -> Step:
+    from server.memory.app import calibration_boot
+
+    return calibration_boot.namespaces_step(ch, unfinished)
+
+
+def _embedder_calibrations(ch: Any, unfinished: Unfinished) -> Step:
+    from server.memory.app import calibration_boot
+
+    return calibration_boot.embedders_step(ch, unfinished)
+
+
 # The one-time steps of the first boot under the Postgres authority, in the order a boot runs
 # them: each step's name and the function that makes its `mode_steps.Step` from the ClickHouse
 # client and the scopes it leaves out, or its `mode_steps.Split` for a step every booting
@@ -662,6 +674,9 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     "queue_carried:memory_webhook_outbox": _memory_webhook_outbox,
     # The undelivered watches of the last 30 days, then the ClickHouse table emptied.
     "queue_carried:code_coverage_watches": _code_coverage_watches,
+    # Every namespace's and embedding space's calibration; the ClickHouse tables are kept.
+    "table_copied:namespace_calibration_result": _namespace_calibrations,
+    "table_copied:embedder_calibration": _embedder_calibrations,
 }
 
 

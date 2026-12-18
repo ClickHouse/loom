@@ -146,6 +146,14 @@ async def test_bulk_read_retries_once_when_some_keys_are_missing(
     assert sorted(r.memory_key for r in rows) == ["b", "k"]
     assert len(ch.sqls) == 2 and "select_sequential_consistency = 1" in ch.sqls[1]
 
+    # a strong read locates with the setting already, so its miss is final
+    ch = _CHMany([[_ROW], [_ROW, row_b]])
+    rows = await memory_repo.get_many_by_keys(
+        _ident(), ["k", "b"], ch=ch, strong=True, scope=WHOLE_NAMESPACE
+    )  # type: ignore[arg-type]
+    assert [r.memory_key for r in rows] == ["k"]
+    assert len(ch.sqls) == 1 and "select_sequential_consistency = 1" in ch.sqls[0]
+
     # every key present first time → one query; nothing asked → no query
     ch = _CHMany([[_ROW, row_b]])
     assert (
@@ -163,6 +171,32 @@ async def test_bulk_read_retries_once_when_some_keys_are_missing(
         == 1
     )  # type: ignore[arg-type]
     assert len(ch.sqls) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_miss_inside_a_sequential_scope_is_not_read_again() -> None:
+    """Inside `sequential_reads()` every statement already carries the setting, so the
+    point read, the bulk read and the read of an id's namespaces each take a miss after
+    one statement; outside the scope each reads it once more."""
+    from server.core.ch import sequential_reads
+    from server.memory.store import reads
+
+    row_b = {**_ROW, "memory_key": "b", "memory_id": "22222222-2222-2222-2222-222222222222"}
+    with sequential_reads():
+        ch = _CH([None, _ROW])
+        got = await memory_repo.get_by_key(_ident(), "k", ch=ch, fresh=True, scope=WHOLE_NAMESPACE)  # type: ignore[arg-type]
+        assert got is None and len(ch.sqls) == 1
+        many = _CHMany([[_ROW], [_ROW, row_b]])
+        rows = await memory_repo.get_many_by_keys(
+            _ident(), ["k", "b"], ch=many, scope=WHOLE_NAMESPACE
+        )  # type: ignore[arg-type]
+        assert [r.memory_key for r in rows] == ["k"] and len(many.sqls) == 1
+        many = _CHMany([[]])
+        assert await reads.namespaces_of_id("o", _ROW["memory_id"], strong=False, ch=many) == []  # type: ignore[arg-type]
+        assert len(many.sqls) == 1
+    many = _CHMany([[], []])
+    assert await reads.namespaces_of_id("o", _ROW["memory_id"], strong=False, ch=many) == []  # type: ignore[arg-type]
+    assert len(many.sqls) == 2 and "select_sequential_consistency = 1" in many.sqls[1]
 
 
 def test_every_point_lookup_outside_the_repository_asks_for_fresh_rows() -> None:
@@ -214,6 +248,14 @@ async def test_strong_respects_the_flag(monkeypatch: pytest.MonkeyPatch) -> None
     ch = _CH([_ROW])
     await memory_repo.get_by_key(_ident(), "k", ch=ch, strong=True, scope=WHOLE_NAMESPACE)  # type: ignore[arg-type]
     assert len(ch.sqls) == 1 and "select_sequential_consistency" not in ch.sqls[0]
+    # A strong bulk read locates, then fetches the whole rows: neither asks for it.
+    located = {k: _ROW[k] for k in ("memory_id", "version", "agent", "user_id", "session_id")}
+    many = _CHMany([[{**located, "memory_key": "k"}], [_ROW]])
+    rows = await memory_repo.get_many_by_keys(
+        _ident(), ["k"], ch=many, strong=True, scope=WHOLE_NAMESPACE
+    )  # type: ignore[arg-type]
+    assert [r.memory_key for r in rows] == ["k"] and len(many.sqls) == 2
+    assert not any("select_sequential_consistency" in q for q in many.sqls)
 
 
 @pytest.mark.asyncio
