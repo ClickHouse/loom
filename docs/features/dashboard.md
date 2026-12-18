@@ -2756,19 +2756,22 @@ open or the address names it (`/admin/review_queue?tab=upstream`), and when noth
 waits in any queue the page says "Nothing waits for a decision in team.". Duplicates,
 Definitions, Reports, Corrections and Meetings and chat hold more than what waits (the
 repairs and merges, the definitions, the reports and corrections already settled, the
-decisions marked wrong): while nothing waits in one of them, its tab is under **Browse**
-with no count, for a role that reads it. A namespace switch opens the first queue of the
-new namespace where something waits. The counts come from one `namespace.worklist` read
-with `count_only`, the read the rail's badge sums, made again after each decision taken
-on the page with `fresh`, so the count holds that decision. Conflicts are counted as a
+decisions marked wrong): while nothing waits in one of them, and while the counts are
+read, its tab is under **Browse** with no count, for a role that reads it. A count that
+moves the open tab to the other group is announced to a screen reader ("Nothing waits in
+Reports: it is under Browse."). A namespace switch opens the first queue of the new
+namespace where something waits. The counts come from one `namespace.worklist` read with
+`count_only`, the read the rail's badge sums, made again after each decision taken on
+the page with `fresh`, so the count holds that decision. Conflicts are counted as a
 person decides them: two memories that are flagged against each other are one conflict,
 not two. A queue whose count could not be read, or whose kind a server a release behind
-does not know, shows with no count. A queue of kinds the caller's role is not shown has
-no tab, and where the role reads a queue it does not decide, a line under the tabs names
-who does ("An admin of team decides these."), or who decides the rest where the role
-decides some of it: a writer its own captured sessions' proposals, an opener its
-correction, a participant a meeting's decisions ("An admin of team decides the rest.").
-The strip scrolls the open tab into view.
+does not know, shows with no count, unless the caller's role is known not to read it. A
+queue of kinds the caller's role is not shown has no tab, and where the role reads a
+queue it does not decide, a line under the tabs names who does ("An admin of team
+decides these."), or who decides the rest where the role decides some of it: a writer
+its own captured sessions' proposals, an opener its correction, a participant a
+meeting's decisions ("An admin of team decides the rest."). The strip scrolls the open
+tab into view.
 
 The To decide tabs, in order:
 
@@ -2823,7 +2826,9 @@ The To decide tabs, in order:
   under **Marked wrong** the decisions marked wrong
   ([decisions that wait for review](tasks-and-decisions.md#decisions-that-wait-for-review)).
   It opens on the decisions from conversations the caller took part in when any wait.
-  While a replica still runs a build without the list, the tab says so.
+  While nothing waits, it is under **Browse** only once a decision is marked wrong, and
+  opens there on **Marked wrong**. While a replica still runs a build without the list,
+  the tab says so.
 - **Learnings**: learnings proposed for promotion, with the curator's drafted answers.
 - **Other**: what waits in the worklist kinds that have no tab of their own (memories a
   person contradicted, evidence that changed, stale document sections and verifications,
@@ -2876,10 +2881,12 @@ entry.
 The entry counts the decisions waiting that the caller's role makes: the To decide counts
 of the kinds whose settling role (`settle_role`) the role holds, from the page's
 `namespace.worklist` read. A writer counts what a writer settles, such as disputed
-definitions and document drafts, and an admin every kind; a viewer makes no decision, so
-its entry shows no count and nothing is read. The icon warns while conflicts the role
-decides wait. The count is read when a page loads, every fifth minute, and at once after a
-decision in the Review queue, on a skill's page or in a draft review. A count that cannot
+definitions and document drafts, and an admin every kind; a viewer settles no kind, so
+its entry shows no count and the rail reads nothing for it. The icon warns while
+conflicts the role decides wait. The count is read when a page loads, every fifth minute,
+and at once after a decision in the Review queue, on a skill's page or in a draft review.
+The entry and the Review queue's tabs draw the namespace's latest answer, whichever of the
+two read it. A count that cannot
 be read shows none, and the entry stays. A token narrowed below the namespace is refused
 the worklist, so its entry shows no count. On the collapsed rail the count is part of the
 link's name. While the role is being read the rail shows no entry. When the role cannot

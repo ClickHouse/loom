@@ -13,7 +13,7 @@ import type {
   WhoAmI,
 } from "../../api";
 import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
-import { useStore } from "../../lib/state";
+import { readReviewCounts, reviewDecided, useStore } from "../../lib/state";
 import { invalidateShared } from "../../lib/sharedReads";
 import { axeViolations } from "../../test/axe";
 import { must } from "../../test/must";
@@ -304,6 +304,7 @@ const tabNames = () => screen.getAllByRole("tab").map((t) => t.textContent);
 
 describe("ReviewQueue", () => {
   beforeEach(() => {
+    useStore.setState({ reviewWork: {} });
     window.history.replaceState(null, "", QUEUE);
     vi.mocked(listConflicts).mockReset();
     vi.mocked(countReview).mockReset();
@@ -820,7 +821,6 @@ describe("ReviewQueue", () => {
       "Definitions",
       "Reports",
       "Corrections",
-      "Meetings and chat",
     ]);
     selected(/Auto-resolved/);
     expect(address()).toBe(`${QUEUE}?tab=auto`);
@@ -915,6 +915,98 @@ describe("ReviewQueue", () => {
     await waitFor(() => expect(tabNames()).toHaveLength(12), WAIT);
     expect(tabNames().join()).not.toMatch(/\d/);
     expect(readReviewWork).not.toHaveBeenCalled();
+  });
+
+  // Fails if a writer, whose Definitions panel lists the names whose definitions differ,
+  // loses that tab while nothing waits in it.
+  it("keeps Definitions under Browse for a writer while nothing waits in it", async () => {
+    vi.mocked(readReviewWork).mockResolvedValue(counted({}));
+    seed("ns-a", "writer");
+    render(<ReviewQueue />);
+    expect(await screen.findByText("Nothing waits for a decision in ns-a.", {}, WAIT)).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Browse" }));
+    expect(tabNames()).toContain("Definitions");
+    expect(tabNames()).not.toContain("Duplicates");
+  });
+
+  // Fails if the tabs keep the count this page read while the sidebar's badge reads a newer
+  // one: the two draw the same answer.
+  it("draws the counts the sidebar read last", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(readReviewWork).mockResolvedValue(counted({ conflict: 1 }));
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await waitFor(() => expect(tabNames()).toEqual(["Conflicts1"]), WAIT);
+    invalidateShared();
+    vi.mocked(readReviewWork).mockResolvedValue(counted({ conflict: 1, proposal: 4 }));
+    await act(async () => {
+      await readReviewCounts({ org: ORG, namespace: "ns-a" });
+    });
+    expect(tabNames()).toEqual(["Conflicts1", "Proposals4"]);
+  });
+
+  // Fails if a role refused a queue's list opens on it, or is offered it, while a server a
+  // release behind does not count its kind.
+  it("offers a viewer no Duplicates whose count is not known", async () => {
+    const work = counted({});
+    delete work.counts.duplicate;
+    work.unknown = ["duplicate"];
+    vi.mocked(readReviewWork).mockResolvedValue(work);
+    seed("ns-a", "viewer");
+    render(<ReviewQueue />);
+    expect(await screen.findByText("Nothing waits for a decision in ns-a.", {}, WAIT)).toBeVisible();
+    expect(screen.queryByRole("tab", { name: /Duplicates/ })).toBeNull();
+  });
+
+  // Fails if a viewer, who decides no proposal, is told an admin decides "the rest".
+  it("tells a role that decides none of a queue who decides all of it", async () => {
+    vi.mocked(listProposals).mockResolvedValue({ proposals: [], total: 0 });
+    vi.mocked(readReviewWork).mockResolvedValue(counted({ proposal: 2 }));
+    seed("ns-a", "viewer");
+    render(<ReviewQueue />);
+    await waitFor(() => expect(tabNames()).toEqual(["Proposals2"]), WAIT);
+    expect(screen.getByText("An admin of ns-a decides these.")).toBeVisible();
+  });
+
+  // Fails if a queue that holds more than what waits shows under To decide while its count
+  // is read and then jumps, or moves between the groups unsaid.
+  it("keeps Reports under Browse while counting, and says when a count moves it", async () => {
+    let count: (w: ReviewWork) => void = () => {};
+    vi.mocked(readReviewWork).mockReturnValueOnce(new Promise((r) => (count = r)));
+    window.history.replaceState(null, "", `${QUEUE}?tab=reports`);
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await waitFor(() => selected(/Reports/), WAIT);
+    expect(screen.getByRole("button", { name: "Browse" })).toHaveAttribute("aria-pressed", "true");
+    await act(async () => count(counted({ report: 1 })));
+    await waitFor(() => expect(tabNames()).toEqual(["Reports1"]), WAIT);
+    expect(screen.getByText("Reports has something to decide: it is under To decide.")).toBeInTheDocument();
+    // The last report decided: Reports goes back under Browse, and that is said.
+    vi.mocked(readReviewWork).mockResolvedValue(counted({}));
+    act(() => reviewDecided());
+    expect(await screen.findByText("Nothing waits in Reports: it is under Browse.", {}, WAIT)).toBeInTheDocument();
+    selected(/Reports/);
+    expect(screen.getByRole("button", { name: "Browse" })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  // Fails if Meetings and chat is under Browse with no decision marked wrong, or opens there
+  // on the empty Waiting list rather than on the marked ones.
+  it("lists Meetings and chat under Browse once a decision is marked wrong, opening on those", async () => {
+    vi.mocked(listReviewQueue).mockImplementation(async (_id, f) =>
+      f.markedWrong ? { ...EMPTY_QUEUE, rows: [queueRow()], total: 1 } : EMPTY_QUEUE,
+    );
+    onTestFinished(() => {
+      vi.mocked(listReviewQueue).mockImplementation(async () => EMPTY_QUEUE);
+    });
+    vi.mocked(readReviewWork).mockResolvedValue(counted({}));
+    seed("ns-a", "viewer");
+    render(<ReviewQueue />);
+    await screen.findByText("Nothing waits for a decision in ns-a.", {}, WAIT);
+    await openBrowse(/Meetings and chat/);
+    await waitFor(
+      () => expect(screen.getByRole("button", { name: "Marked wrong" })).toHaveAttribute("aria-pressed", "true"),
+      WAIT,
+    );
   });
 
   // Fails when a count that could not be read hides a queue, or draws a number for it: a
@@ -1393,7 +1485,8 @@ describe("ReviewQueue", () => {
     expect(address()).toBe(QUEUE);
   });
 
-  it("shows Duplicates to every role, read for an admin only; Proposals to a reader; none read for an unknown role", async () => {
+  // Fails if a queue whose count is not known is offered to a role known to be refused it.
+  it("offers Duplicates of unknown count to an admin or an unknown role, Proposals to a reader; none read for an unknown role", async () => {
     vi.mocked(listConflicts).mockResolvedValue({ rows: [conflict("city")], next_before_version: null });
     seed("ns-a");
     render(<ReviewQueue />);
@@ -1410,10 +1503,15 @@ describe("ReviewQueue", () => {
     seed("ns-a", "writer");
     const user = userEvent.setup();
     render(<ReviewQueue />);
-    // Proposals are offered to a reader and read only when the tab opens.
+    // Proposals are offered to a reader and read only when the tab opens; Duplicates, which
+    // a writer cannot read, is not offered.
     expect(await screen.findByRole("tab", { name: /Proposals/ }, WAIT)).toBeInTheDocument();
     expect(listProposals).not.toHaveBeenCalled();
-    await user.click(screen.getByRole("tab", { name: /Duplicates/ }));
+    expect(screen.queryByRole("tab", { name: /Duplicates/ })).toBeNull();
+    cleanup();
+    // An address that names it opens it, saying what it needs.
+    window.history.replaceState(null, "", `${QUEUE}?tab=duplicates`);
+    render(<ReviewQueue />);
     expect(await screen.findByText("Needs admin on ns-a. An admin of it can grant that.", {}, WAIT)).toBeVisible();
     expect(listMemoryDuplicates).not.toHaveBeenCalled();
     expect(listDocumentDuplicates).not.toHaveBeenCalled();
@@ -3967,6 +4065,7 @@ describe("ReviewQueue: a curator draft in Learnings", () => {
   const opener = () => screen.findByRole("button", { name: "curator/gap/3f9a1c20b7d4" }, WAIT);
 
   beforeEach(() => {
+    useStore.setState({ reviewWork: {} });
     window.history.replaceState(null, "", QUEUE);
     for (const mock of [listConflicts, listLearnings, listAutoResolved, curatorStatus, reviewLearning])
       vi.mocked(mock).mockReset();

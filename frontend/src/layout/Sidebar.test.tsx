@@ -15,7 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MyNamespaceEntry, WhoAmI } from "../api";
 import { afterPaint } from "../lib/afterPaint";
 import { DOCS_URL } from "../lib/docsLinks";
-import { reviewDecided, useStore, viewHref } from "../lib/state";
+import { readReviewCounts, reviewDecided, useStore, viewHref } from "../lib/state";
 import { Sidebar } from "./Sidebar";
 import { MobileNav } from "./MobileNav";
 import { invalidateShared } from "../lib/sharedReads";
@@ -94,6 +94,7 @@ const viewer: WhoAmI = {
 
 describe("Sidebar admin drawer", () => {
   beforeEach(() => {
+    useStore.setState({ reviewWork: {} });
     invalidateShared(); // the budget read is shared with the Usage page
     // The store's sidebar state reads localStorage at module load; the
     // matchMedia-free jsdom renders the desktop rail (`hidden md:flex` is a
@@ -566,6 +567,7 @@ describe("Sidebar admin drawer", () => {
 
 describe("the admin list on every width", () => {
   beforeEach(() => {
+    useStore.setState({ reviewWork: {} });
     sessionStorage.clear();
     invalidateShared();
     vi.clearAllMocks();
@@ -712,7 +714,9 @@ describe("the admin list on every width", () => {
     expect(screen.getByRole("link", { name: "Review queue" })).not.toHaveTextContent(/\d/);
   });
 
-  it("shows the reads' answers together, once the slowest settles", async () => {
+  // Fails if the Review queue's count waits for the drawer's slower reads, or a later
+  // answer of those drops it.
+  it("shows the Review queue's count when it is read, and the drawer's once theirs settle", async () => {
     let settle: (n: number) => void = () => {};
     vi.mocked(countNewAgents).mockReturnValueOnce(new Promise<number>((r) => (settle = r)));
     vi.mocked(readReviewWork).mockResolvedValueOnce(counted({ conflict: [3, "admin"] }));
@@ -720,10 +724,28 @@ describe("the admin list on every width", () => {
     useStore.setState({ view: "admin:health" });
     render(<Sidebar />);
     await painted();
-    expect(screen.getByRole("link", { name: /Review queue/ })).not.toHaveTextContent("3");
+    expect(screen.getByRole("link", { name: /Review queue/ })).toHaveTextContent("3");
+    expect(screen.getByRole("link", { name: /Usage/ })).not.toHaveTextContent("2");
     await act(async () => settle(2));
     expect(screen.getByRole("link", { name: /Review queue/ })).toHaveTextContent("3");
     expect(screen.getByRole("link", { name: /Usage/ })).toHaveTextContent("2");
+  });
+
+  // Fails if the badge keeps its own answer while the Review queue page reads a newer one:
+  // the two draw the same count.
+  it("draws the count the Review queue page read last", async () => {
+    vi.mocked(readReviewWork).mockResolvedValueOnce(counted({ proposal: [3, "admin"] }));
+    seed({ ...viewer, roles: ["WRITER"] }, [row("team-a", "admin")]);
+    useStore.setState({ view: "admin:health" });
+    render(<Sidebar />);
+    await painted();
+    expect(screen.getByRole("link", { name: /Review queue/ })).toHaveTextContent("3");
+    invalidateShared();
+    vi.mocked(readReviewWork).mockResolvedValueOnce(counted({ proposal: [5, "admin"] }));
+    await act(async () => {
+      await readReviewCounts({ org: "dev", namespace: "team-a" });
+    });
+    expect(screen.getByRole("link", { name: /Review queue/ })).toHaveTextContent("5");
   });
 });
 
@@ -792,6 +814,7 @@ describe("Sidebar collapsed rail", () => {
 
 describe("the Runs rail badge", () => {
   beforeEach(() => {
+    useStore.setState({ reviewWork: {} });
     vi.clearAllMocks();
     sessionStorage.clear();
   });

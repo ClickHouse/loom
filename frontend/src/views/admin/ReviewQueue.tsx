@@ -53,7 +53,15 @@ import {
 import { DuplicatesPanel } from "./Duplicates";
 import { ProposalsPanel } from "./Proposals";
 import { restateNoteOf, restateOf, useRestates } from "./restates";
-import { reviewDecided, STEWARDSHIP_ITEM_KEYS, setViewParam, urlParam, useIdentity, useStore } from "../../lib/state";
+import {
+  readReviewCounts,
+  reviewDecided,
+  STEWARDSHIP_ITEM_KEYS,
+  setViewParam,
+  urlParam,
+  useIdentity,
+  useStore,
+} from "../../lib/state";
 import { useUrlParam } from "../../lib/useUrlParam";
 import { Panel } from "../../components/ui/Panel";
 import { LoadingSkeleton, PageHeader, SectionHeading, TabTrigger, Unavailable } from "../../components/ui";
@@ -68,11 +76,12 @@ import { confirmAction } from "../../components/ConfirmDialog";
 import { fmtInt, formatValue, truncate, SENSITIVE_READ_BY_KEY } from "../../lib/format";
 import { useAbortableEffect } from "../../lib/hooks";
 import { useNamespaceRoleRead, type NamespaceRole } from "../../lib/namespaceRole";
-import { callReason } from "../../lib/callReason";
+import { callReason, type GatedNamespaceOp } from "../../lib/callReason";
 import { useOpReason } from "../../lib/useOpReason";
 import { GatedIconButton } from "../../components/ui/GatedIconButton";
 import { canCall } from "../../lib/canCall";
-import { sharedReviewCount, sharedReviewWork } from "../../lib/sharedReads";
+import { sharedReviewCount } from "../../lib/sharedReads";
+import { listReviewQueue } from "../../api/reviewQueue";
 import { memoryReadLimits } from "../../lib/readScope";
 import { useRowNav } from "../../lib/useRowNav";
 import {
@@ -204,26 +213,27 @@ export const OTHER_KINDS = [
   "question",
 ];
 
-/** The To decide tabs in order, each with the worklist kinds it lists. `own`: a caller below
- *  the settling role may still decide some of them (a writer its own session memories, a
- *  participant a meeting's decisions, an opener its correction). */
-const DECIDE: readonly { tab: QueueTab; kinds: readonly string[]; icon: IconName; own?: true }[] = [
+/** The To decide tabs in order, each with the worklist kinds it lists. `own`: the op with
+ *  which a caller below the settling role may still decide some of them (a writer its own
+ *  session memories, an opener its correction, a participant a meeting's decisions). */
+const DECIDE: readonly { tab: QueueTab; kinds: readonly string[]; icon: IconName; own?: GatedNamespaceOp }[] = [
   { tab: "conflicts", kinds: ["conflict"], icon: "warning" },
-  { tab: "proposals", kinds: ["proposal"], icon: "question", own: true },
+  { tab: "proposals", kinds: ["proposal"], icon: "question", own: "memory.proposal_decide" },
   { tab: "skills", kinds: ["skill_draft"], icon: "puzzle-piece" },
   { tab: "document_drafts", kinds: ["document_draft"], icon: "document" },
   { tab: "duplicates", kinds: ["duplicate"], icon: "copy" },
   { tab: "definitions", kinds: ["definition_dispute"], icon: "book" },
   { tab: "reports", kinds: ["report"], icon: "flag" },
-  { tab: "corrections", kinds: ["correction"], icon: "pencil", own: true },
+  { tab: "corrections", kinds: ["correction"], icon: "pencil", own: "knowledge.corrections.cancel" },
   { tab: "upstream", kinds: ["upstream_changed"], icon: "tree-structure" },
-  { tab: "meetings_chat", kinds: ["discussion_decision"], icon: "chat", own: true },
+  { tab: "meetings_chat", kinds: ["discussion_decision"], icon: "chat", own: "decision.review" },
   { tab: "learnings", kinds: ["learning", "curator_draft"], icon: "sparkle" },
   { tab: "other", kinds: OTHER_KINDS, icon: "list-bulleted" },
 ];
 /** The To decide tabs that hold more than what waits (the Duplicates tab's repairs and merges,
  *  the Definitions list, the Reports history, the Corrections history, the decisions marked
- *  wrong): with nothing waiting they are under Browse, with no count. */
+ *  wrong): with nothing waiting they are under Browse, with no count. Meetings and chat is
+ *  there once a decision is marked wrong, or while it is open. */
 const ALSO_BROWSED: readonly QueueTab[] = ["duplicates", "definitions", "reports", "corrections", "meetings_chat"];
 /** The Browse tabs in order. */
 const BROWSE: readonly { tab: QueueTab; icon: IconName }[] = [
@@ -252,12 +262,6 @@ export function tabWork(work: Work, kinds: readonly string[]): "hidden" | "unkno
   if (shown.some((k) => !work.counts[k])) return "unknown";
   const counted = shown.map((k) => work.counts[k]);
   return { n: counted.reduce((n, k) => n + k.n, 0), capped: counted.some((k) => k.capped), settleRole: "" };
-}
-
-/** Whether something of a tab's kinds waits by `work`, or its count is not known. */
-function waits(work: Work, kinds: readonly string[]): boolean {
-  const w = tabWork(work, kinds);
-  return w === "unknown" || (w !== null && w !== "hidden" && w.n > 0);
 }
 
 /** Who decides a tab's kinds, for a role that reads them and settles none; null otherwise.
@@ -295,19 +299,22 @@ export function ReviewQueue() {
   const queueRole = useNamespaceRoleRead(identity.namespace);
   const { role } = queueRole;
   const roleKnown = !!whoami && !queueRole.loading;
-  // The worklist's counts, read again after each decision a tab reports.
+  // The worklist's counts: the namespace's latest answer, whoever read it (this page, or
+  // the sidebar's badge, which draws the same one), read again after each decision.
   const decisions = useStore((s) => s.reviewDecisions);
-  const [read, setRead] = useState<{ scope: string; work: ReviewWork | "failed" } | null>(null);
+  const held = useStore((s) => s.reviewWork[scopeKey]);
   // A token narrowed below the namespace is refused the worklist, as the sidebar's badge
   // knows: it is not asked, and every tab shows with no count.
   const wholeNamespace = !memoryReadLimits(storedToken(), whoami).readScope;
-  const work: Work = !wholeNamespace ? "failed" : read?.scope === scopeKey ? read.work : null;
+  const work: Work = !wholeNamespace ? "failed" : (held ?? null);
+  // The namespace whose counts this visit read: the tab the page opens on is picked from
+  // them, not from an answer held from an earlier visit.
+  const [readFor, setReadFor] = useState<string | null>(null);
   useAbortableEffect(
     (_signal, live) => {
       if (!wholeNamespace) return;
-      sharedReviewWork({ org: identity.org, namespace: identity.namespace })
-        .then((w) => live() && setRead({ scope: scopeKey, work: w }))
-        .catch(() => live() && setRead({ scope: scopeKey, work: "failed" }));
+      const settled = () => live() && setReadFor(scopeKey);
+      readReviewCounts({ org: identity.org, namespace: identity.namespace }).then(settled, settled);
     },
     [identity.org, identity.namespace, decisions, wholeNamespace],
   );
@@ -326,6 +333,19 @@ export function ReviewQueue() {
   // One below admin sees what the shared list needs, and the list is not read; the panel
   // reads the names whose definitions differ for a viewer and up.
   const definitionsReason = callReason("memory.definitions.list", queueRole, whoami, identity.namespace);
+  // What the role reads of each queue the page knows a gate for: a queue whose count is not
+  // known is offered only to a role not known to be refused it, and one that holds more
+  // than what waits is under Browse for a role that reads it.
+  const reads: Partial<Record<QueueTab, boolean>> = {
+    proposals: proposalsReason === null,
+    duplicates: duplicatesReason === null,
+    definitions:
+      definitionsReason === null ||
+      callReason("memory.definitions.disputes", queueRole, whoami, identity.namespace) === null,
+    reports: callReason("knowledge.reports.list", queueRole, whoami, identity.namespace) === null,
+    corrections: callReason("knowledge.corrections.list", queueRole, whoami, identity.namespace) === null,
+    meetings_chat: callReason("decision.review_queue", queueRole, whoami, identity.namespace) === null,
+  };
   // The name the Definitions tab's differing names are filtered to (`?term=`). Clearing it
   // rewrites the address in place, which draws nothing: the count draws the page again.
   const term = useUrlParam("term");
@@ -372,20 +392,37 @@ export function ReviewQueue() {
     for (const key of ["tab", "check_state", "upstream"]) setViewParam(key, null);
   }, [scopeKey]);
 
-  // A tab that holds more than what waits is under Browse while nothing of it waits, for a
-  // role that reads it.
-  const browsable: Partial<Record<QueueTab, boolean>> = {
-    duplicates: roleKnown && duplicatesReason === null,
-    definitions: roleKnown && definitionsReason === null,
-    reports: roleKnown && callReason("knowledge.reports.list", queueRole, whoami, identity.namespace) === null,
-    corrections: roleKnown && callReason("knowledge.corrections.list", queueRole, whoami, identity.namespace) === null,
-    meetings_chat: roleKnown && callReason("decision.review_queue", queueRole, whoami, identity.namespace) === null,
+  // Whether a decision was marked wrong, which Meetings and chat lists: read once nothing
+  // waits in it, for a role that reads it.
+  const meetings = tabWork(work, ["discussion_decision"]);
+  const meetingsIdle = roleKnown && reads.meetings_chat === true && typeof meetings === "object" && meetings?.n === 0;
+  const [marked, setMarked] = useState<{ scope: string; any: boolean } | null>(null);
+  useAbortableEffect(
+    (signal, live) => {
+      if (!meetingsIdle) return;
+      listReviewQueue(identity, { markedWrong: true, limit: 1 }, { signal })
+        .then((p) => live() && setMarked({ scope: scopeKey, any: p.total > 0 }))
+        .catch(() => live() && setMarked({ scope: scopeKey, any: false }));
+    },
+    [identity.org, identity.namespace, meetingsIdle, decisions],
+  );
+  // A To decide tab shows while something of it waits, or while its count is not known to
+  // a role not known to be refused it.
+  const offered = (d: (typeof DECIDE)[number]) => {
+    const w = tabWork(work, d.kinds);
+    return w === "unknown" ? !(roleKnown && reads[d.tab] === false) : w !== null && w !== "hidden" && w.n > 0;
   };
-  // A To decide tab shows while something of it waits, or its count is not known. The tab
-  // that is open stays, so the last decision in it does not take it away, unless Browse
-  // holds it then; while the counts are read it stays where it is.
+  // A queue that holds more than what waits is under Browse while nothing of it waits, and
+  // while the counts are read, for a role that reads it.
+  const browses = (t: QueueTab) =>
+    ALSO_BROWSED.includes(t) &&
+    roleKnown &&
+    reads[t] === true &&
+    (t !== "meetings_chat" || t === tab || (marked?.scope === scopeKey && marked.any));
+  // The tab that is open stays, so the last decision in it does not take it away, unless
+  // Browse holds it.
   const decide = DECIDE.map((d) => ({ ...d, work: tabWork(work, d.kinds) })).filter(
-    (d) => waits(work, d.kinds) || (d.tab === tab && (work === null || !browsable[d.tab])),
+    (d) => offered(d) || (d.tab === tab && !browses(d.tab)),
   );
   const browse = [
     ...BROWSE.filter(
@@ -393,18 +430,33 @@ export function ReviewQueue() {
         b.tab === tab ||
         (b.tab === "auto" ? autoReadable : b.tab === "curator" ? roleKnown && curatorReason === null : true),
     ),
-    ...DECIDE.filter((d) => ALSO_BROWSED.includes(d.tab) && browsable[d.tab] && !decide.some((x) => x.tab === d.tab)),
+    ...DECIDE.filter((d) => browses(d.tab) && !decide.some((x) => x.tab === d.tab)),
   ];
   // The tab a page opens on: the first that holds something by the counts alone, so a
-  // namespace switch does not keep the previous namespace's tab.
-  const first = DECIDE.find((d) => waits(work, d.kinds))?.tab ?? null;
+  // namespace switch does not keep the previous namespace's tab. It waits for the role, so
+  // a queue whose count is not known is not opened for a role refused it.
+  const first = DECIDE.find(offered)?.tab ?? null;
+  const counted = !wholeNamespace || readFor === scopeKey;
   useEffect(() => {
-    if (!choose || work === null) return;
+    if (!choose || work === null || !counted || queueRole.loading) return;
     setChoose(false);
     setTab(first);
-  }, [choose, work, first]);
+  }, [choose, work, counted, first, queueRole.loading]);
   const group =
     tab !== null && browse.some((b) => b.tab === tab) && !decide.some((d) => d.tab === tab) ? "browse" : "decide";
+  // The open tab moving to the other group, as a decision or a count moves it, is said.
+  const [moved, setMoved] = useState("");
+  const placed = useRef<{ tab: QueueTab | null; group: string } | null>(null);
+  useEffect(() => {
+    const was = placed.current;
+    placed.current = { tab, group };
+    if (tab === null || was?.tab !== tab || was.group === group) return;
+    setMoved(
+      group === "browse"
+        ? `Nothing waits in ${QUEUE_TABS[tab]}: it is under Browse.`
+        : `${QUEUE_TABS[tab]} has something to decide: it is under To decide.`,
+    );
+  }, [tab, group]);
   useEffect(() => {
     if (tab === "auto") setAutoOpened(true);
   }, [tab]);
@@ -417,9 +469,13 @@ export function ReviewQueue() {
       ?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, [tab, group]);
 
+  // Meetings and chat picked under Browse, where nothing waits in it, opens on the decisions
+  // marked wrong; opened any other way, on those that wait.
+  const [markedFirst, setMarkedFirst] = useState(false);
   const pick = (t: QueueTab | null) => {
     setChoose(false);
     setTab(t);
+    setMarkedFirst(t === "meetings_chat" && group === "browse");
     // Every pick is written: a reload keeps it.
     setViewParam("tab", t);
     // An item's key belongs to the two tabs that read it: Proposals opens the pending
@@ -444,7 +500,9 @@ export function ReviewQueue() {
     if (t !== "upstream") setViewParam("upstream", null);
   };
   const decides = tab ? DECIDE.find((d) => d.tab === tab && d.tab !== "other") : undefined;
-  const decider = decides ? whoDecides(work, decides.kinds, role, identity.namespace, decides.own) : null;
+  const decidesOwn =
+    decides?.own !== undefined && callReason(decides.own, queueRole, whoami, identity.namespace) === null;
+  const decider = decides ? whoDecides(work, decides.kinds, role, identity.namespace, decidesOwn) : null;
   // The line under the tabs describes the open panel.
   const deciderId = useId();
   const describedBy = decider ? deciderId : undefined;
@@ -467,9 +525,12 @@ export function ReviewQueue() {
             if (v !== group) pick(v === "browse" ? (browse[0]?.tab ?? "stewardship") : first);
           }}
         />
+        <p className="sr-only" aria-live="polite">
+          {moved}
+        </p>
       </div>
       {tab === null ? (
-        work === null ? (
+        choose || work === null ? (
           <TableSkeleton label="Loading the review queue" />
         ) : (
           <p className="m-0 text-sm text-text-muted" role="status">
@@ -510,7 +571,7 @@ export function ReviewQueue() {
           <Tabs.Content value="meetings_chat" aria-describedby={describedBy}>
             {/* Keyed by namespace: another namespace's decisions are a new panel. */}
             <Suspense fallback={<TableSkeleton label="Loading decisions" />}>
-              <DiscussionReviewTab key={scopeKey} onReviewed={reviewDecided} />
+              <DiscussionReviewTab key={scopeKey} marked={markedFirst} onReviewed={reviewDecided} />
             </Suspense>
           </Tabs.Content>
           <Tabs.Content value="learnings" aria-describedby={describedBy}>

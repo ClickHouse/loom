@@ -27,6 +27,7 @@ const row = (role: MyNamespaceEntry["role"]): MyNamespaceEntry => ({
 });
 
 beforeEach(() => {
+  useStore.setState({ reviewWork: {} });
   useStore.setState({ view: "memories", whoami: null, identity, myNamespaces: null, policiesOn: false });
 });
 

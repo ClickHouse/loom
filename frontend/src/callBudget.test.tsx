@@ -278,6 +278,7 @@ const BUDGET: Record<
 
 describe("call budget: each page asks each question once on load", () => {
   beforeEach(() => {
+    useStore.setState({ reviewWork: {} });
     vi.clearAllMocks();
     localStorage.clear();
     sessionStorage.clear();

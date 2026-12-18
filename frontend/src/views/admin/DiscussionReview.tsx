@@ -84,8 +84,9 @@ export const MEETINGS_UNAVAILABLE = "Available once every Loom replica runs this
 
 /** The Meetings and chat tab: its count read first (`limit: 1`, default filters), then the
  *  list, and the count read again after each review. A fleet mid-upgrade (503 OVERLOADED)
- *  shows the tab closed; another failed count opens the list with none. */
-export function DiscussionReviewTab({ onReviewed }: { onReviewed?: () => void }) {
+ *  shows the tab closed; another failed count opens the list with none. `marked` opens it
+ *  on the decisions marked wrong, as Browse does while nothing waits. */
+export function DiscussionReviewTab({ marked, onReviewed }: { marked?: boolean; onReviewed?: () => void }) {
   const identity = useIdentity();
   const [reviews, setReviews] = useState(0);
   const [probe, setProbe] = useState<{ total: number; participant_items: number } | "unavailable" | null>(null);
@@ -107,6 +108,7 @@ export function DiscussionReviewTab({ onReviewed }: { onReviewed?: () => void })
   return (
     <DiscussionReviewPanel
       probe={probe}
+      marked={marked}
       onReviewed={() => {
         setReviews((n) => n + 1);
         onReviewed?.();
@@ -120,15 +122,17 @@ export function DiscussionReviewTab({ onReviewed }: { onReviewed?: () => void })
  *  `onReviewed` follows each review made here, so the count is read again. */
 export function DiscussionReviewPanel({
   probe,
+  marked: openMarked = false,
   onReviewed,
 }: {
   probe: { total: number; participant_items: number };
+  marked?: boolean;
   onReviewed?: () => void;
 }) {
   const identity = useIdentity();
   const sourceUri = useUrlParam("source_uri") ?? "";
   const memoryKey = useUrlParam("key") ?? "";
-  const [view, setView] = useState<View>("waiting");
+  const [view, setView] = useState<View>(openMarked ? "marked" : "waiting");
   const [origin, setOrigin] = useState<Origin>("all");
   const [mine, setMine] = useState(probe.participant_items > 0);
   const [withFlags, setWithFlags] = useState(false);

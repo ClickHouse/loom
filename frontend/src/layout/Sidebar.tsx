@@ -3,13 +3,13 @@ import { Badge } from "@clickhouse/click-ui/Badge";
 import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
 import { IconButton } from "../components/IconButton";
 import { Tip } from "../components/ui/Tooltip";
-import { loadPath, useStore, viewHref, type AdminBadges, type View } from "../lib/state";
+import { loadPath, readReviewCounts, useStore, viewHref, type AdminBadges, type View } from "../lib/state";
 import { countNewAgents, storedToken, type MyNamespaceEntry, type WhoAmI } from "../api";
 import { memoryReadLimits } from "../lib/readScope";
 import { reviewBadge, settles } from "../api/reviewWork";
 import { runsBadgeLabel } from "../api/runsNeedYou";
 import { readSession, useAfterPaint, writeSession } from "../lib/afterPaint";
-import { sharedBudgetStatus, sharedHealth, sharedReviewWork, sharedUpstreamProbe } from "../lib/sharedReads";
+import { sharedBudgetStatus, sharedHealth, sharedUpstreamProbe } from "../lib/sharedReads";
 import { canAdministerOrgs, hasOrgAdminClaim, hasPlatformAdminClaim, isNamespaceAdmin } from "../lib/role";
 import { useNamespaceRoleRead, type NamespaceRoleRead } from "../lib/namespaceRole";
 import { canCall } from "../lib/canCall";
@@ -346,17 +346,31 @@ export function Sidebar() {
       adminBadges: wholeNamespace && badgeKey ? readSession<AdminBadges>(badgeKey, BADGE_SESSION_TTL_MS) : null,
     });
   }, [badgeKey, wholeNamespace]);
+  // The Review queue's count draws the namespace's latest answer, whoever read it (this
+  // poll or the page): the page's tabs draw the same one. A failed read hides it.
+  const reviewWork = useStore((s) => (identity ? s.reviewWork[`${identity.org}/${identity.namespace}`] : undefined));
+  useEffect(() => {
+    if (reviewWork === undefined || !wholeNamespace) return;
+    const conflict = reviewWork === "failed" ? undefined : reviewWork.counts.conflict;
+    const counted = {
+      review: reviewWork === "failed" ? null : reviewBadge(reviewWork, roleHere),
+      conflicts: !!conflict && conflict.n > 0 && settles(roleHere, conflict.settleRole),
+    };
+    useStore.setState((s) => ({ adminBadges: { overCap: false, newAgents: 0, ...s.adminBadges, ...counted } }));
+    const shown = useStore.getState().adminBadges;
+    if (shown) writeSession(badgeKey, shown);
+  }, [reviewWork, roleHere, badgeKey, wholeNamespace]);
   useAfterPaint(() => {
     if (!identity || !pollsBadges) return;
     let cancelled = false;
     const fetch_ = async () => {
       const tasks: Promise<void>[] = [];
-      const held = useStore.getState().adminBadges;
-      const next: AdminBadges = { overCap: false, newAgents: 0, review: held?.review, conflicts: held?.conflicts };
+      const next: AdminBadges = { overCap: false, newAgents: 0 };
+      let counted = false;
       // The first read after a decision counts again, where a minute's poll takes what is held.
       const fresh = decisionsCounted.current !== decisions;
-      // The Review queue's count: one worklist answer that counts every kind, which the
-      // page's tabs read too. It costs a read of each kind, so it is asked on the fifth
+      // The Review queue's count: one worklist answer that counts every kind, kept in the
+      // store, where the page's tabs read it too. It costs a read of each kind, so it is asked on the fifth
       // tick, and at once after a decision made in the Review queue. A role that settles no
       // kind (a viewer) counts none and asks nothing: a writer settles the fewest kinds, such
       // as its own session memories (`memory.proposal_decide`). A token narrowed below the
@@ -364,16 +378,12 @@ export function Sidebar() {
       const settlesAny = canCall("memory.proposal_decide", roleHere, whoami);
       if (wholeNamespace && settlesAny && (fresh || agentsTick.current % AGENTS_EVERY_N_TICKS === 0)) {
         tasks.push(
-          sharedReviewWork({ org: identity.org, namespace: identity.namespace })
-            .then((work) => {
-              next.review = reviewBadge(work, roleHere);
-              const conflict = work.counts.conflict;
-              next.conflicts = !!conflict && conflict.n > 0 && settles(roleHere, conflict.settleRole);
-            })
-            .catch(() => {
-              next.review = null;
-              next.conflicts = false;
-            }),
+          readReviewCounts({ org: identity.org, namespace: identity.namespace }).then(
+            () => {
+              counted = true;
+            },
+            () => {},
+          ),
         );
       }
       // The reads below are an admin's, as its drawer is: a viewer's token reaches them
@@ -445,10 +455,13 @@ export function Sidebar() {
       // One answer once every read settles: a failed read hides its badge.
       await Promise.allSettled(tasks);
       if (cancelled) return;
-      // Counted once a count is shown: a read cut off by a re-run or refused leaves the next one fresh.
-      if (typeof next.review === "number") decisionsCounted.current = decisions;
-      useStore.setState({ adminBadges: next });
-      if (wholeNamespace) writeSession(badgeKey, next);
+      // Counted once a count is read: a read cut off by a re-run or refused leaves the next one fresh.
+      if (counted) decisionsCounted.current = decisions;
+      // The Review queue's part is the store's latest answer, drawn above.
+      const held = useStore.getState().adminBadges;
+      const shown = { ...next, review: held?.review, conflicts: held?.conflicts };
+      useStore.setState({ adminBadges: shown });
+      if (wholeNamespace) writeSession(badgeKey, shown);
     };
     void fetch_();
     // 60 s and only while the tab is visible (hidden tabs read nothing).
