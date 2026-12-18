@@ -48,7 +48,7 @@ from server.memory.app.write_fence import lift_after_insert, lift_before_insert
 from server.memory.domain import fact_scope, memory_stage
 from server.memory.domain.conflicts import conflict_date
 from server.memory.domain.embed_text import embedding_texts
-from server.memory.domain.memory_types import judged_alone
+from server.memory.domain.memory_types import is_searchable_type, judged_alone, not_searchable
 from server.memory.domain.webhook_events import EventType
 from server.memory.store import pg_publish
 from server.memory.store.inserts import insert_memory_versions
@@ -728,8 +728,11 @@ async def _set_plain_insert(w: _SetWrite, ch: Any) -> MemorySetOutput:
         namespace=input.namespace,
         memory_key=input.memory_key,
         degraded=_degradations.current(),
-        # No verdict to report; a proposal's writer still reads that its row waits for review.
-        status="proposed" if memory_row.get("status") == "proposed" else "",
+        # No verdict to report; the row's status still says it is stored, or waits for review.
+        status=str(memory_row.get("status") or "active"),
+        advisories=[]
+        if is_searchable_type(input.memory_type)
+        else [not_searchable(input.memory_type)],
     )
 
 
