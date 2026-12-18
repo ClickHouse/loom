@@ -36,8 +36,9 @@ For `own_session`, supply a `session_id` as well.
 
 `GET /v1/whoami` also returns `effective_subject` and `impersonated_by`: the subject a
 call sent with the request's `X-Loom-On-Behalf-Of` runs as, and the trusted caller acting
-for it (`""` when the header is ignored, as it is from any other bearer). A server that
-predates them returns neither.
+for it. `impersonated_by` is `""` when the header is ignored, as it is from a bearer outside
+`LOOM_TRUSTED_CALLERS`, and an end-user token reports the service that signed it, with or
+without the header. A server that predates them returns neither.
 
 ### Health and keys
 

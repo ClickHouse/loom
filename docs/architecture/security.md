@@ -1548,13 +1548,7 @@ it. Claim it again at once after such a restore.
 
 **Impersonation.** A subject in `LOOM_TRUSTED_CALLERS` may send `X-Loom-On-Behalf-Of` over
 HTTP to act as another principal. The header's subject becomes the effective subject, and
-`impersonated_by` records the caller on its `agent_events` rows. `/v1/whoami` sent with the
-header reports the same resolution: `effective_subject` is the subject a call runs as and
-`impersonated_by` the caller, `""` when the header is ignored, as it is from a bearer
-outside `LOOM_TRUSTED_CALLERS`. It answers for the bearer and its own header only, checks
-nothing of the subject it names, so a revoked or unknown subject is reported as sent, and
-lists none of that subject's roles, groups or grants; a subject no trusted caller may act
-for is refused 403 as on any call. A subject revoked outright
+`impersonated_by` records the caller on its `agent_events` rows. A subject revoked outright
 or deprovisioned, in any case and under any spelling it holds in the org the request acts
 in (itself, and the handle and email of each active account of it whose email is
 verified, less an address that spells another subject), is not acted for (403), nor is a
@@ -1576,6 +1570,15 @@ another org, provisions nothing there, so acting for `carol` alone does not stop
 signing up as `carol` and sharing that subject. With self-signup open, have a trusted caller
 act for email subjects, which a sign-up name cannot spell, or grant each handle in
 `LOOM_SELF_SIGNUP_ORG` first ([tokens and grants](../guides/tokens-and-grants.md)).
+
+`/v1/whoami` sent with `X-Loom-On-Behalf-Of` reports how a call resolves the header:
+`effective_subject` is the subject the call runs as and `impersonated_by` the trusted caller
+acting for it, `""` when the header is ignored, as it is from a bearer outside
+`LOOM_TRUSTED_CALLERS`. An end-user token reports the service that signed it as
+`impersonated_by`, with or without the header. Whoami answers for the bearer and its own
+header only: it checks nothing of the subject the header names, so a revoked or unknown
+subject is reported as sent, and it lists none of that subject's roles, groups or grants. A
+header no trusted caller may send, such as a grant principal, is refused 403 as on a call.
 
 **OIDC and OAuth.** OIDC login trusts only the configured issuer's discovery, verified
 emails, nonce-bound id_tokens (a refresh's ID token, from Loom's own token request, is

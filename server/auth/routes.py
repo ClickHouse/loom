@@ -12,9 +12,9 @@ import jwt as pyjwt
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from server.auth.bearer import auth_unavailable, bearer_token
+from server.auth.bearer import auth_unavailable, bearer_token, refused_acting_for
 from server.auth.context import reads_past_claims
-from server.auth.gateway import effective_auth, refused_acting_for
+from server.auth.gateway import effective_auth
 from server.auth.jwt import AuthUnavailable, TokenError, authenticate_token
 from server.observability.metrics import record_auth_refusal
 from server.settings import settings
@@ -102,11 +102,11 @@ async def whoami(request: Request) -> dict[str, object]:
     `reads_org`: the gate admits it in its own org past the namespaces its claim names
     and its grants.
     `effective_subject` and `impersonated_by`: the subject a call sent with this
-    request's `X-Loom-On-Behalf-Of` runs as, and the trusted caller acting for it
-    (`""` when the header is ignored), resolved as the op transports resolve the
-    header. The acted-for subject is not checked, so any subject may be named, and
-    the answer echoes only the name sent, never its roles, groups or grants. An end
-    user's token names the service that signed it as `impersonated_by`.
+    request's `X-Loom-On-Behalf-Of` runs as, resolved as the op transports resolve the
+    header, and the trusted caller acting for it: `""` when the header is ignored, and
+    for an end user's token the service that signed it. The acted-for subject is not
+    checked, so any subject may be named, and the answer echoes only the name sent,
+    never its roles, groups or grants.
     When no token is present (auth_required=False dev mode), returns
     {"authenticated": false}.
 

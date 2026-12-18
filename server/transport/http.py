@@ -32,7 +32,7 @@ from pydantic import ValidationError
 from starlette.requests import ClientDisconnect
 
 from server.auth.authz import ActedForRefused
-from server.auth.bearer import missing_bearer, verify_bearer_header
+from server.auth.bearer import missing_bearer, refused_acting_for, verify_bearer_header
 from server.auth.fail_closed import answered_unverified
 from server.auth.jwt import AuthInfo
 from server.clients._http_errors import ConfigurationRefused, provider_refusal
@@ -170,7 +170,7 @@ async def _extract_auth(request: Request) -> AuthInfo | None:
             raise missing_bearer(surface="op")
         return None
 
-    from server.auth.gateway import effective_auth, refused_acting_for
+    from server.auth.gateway import effective_auth
 
     try:
         return effective_auth(auth, request.headers.get("X-Loom-On-Behalf-Of") or "")

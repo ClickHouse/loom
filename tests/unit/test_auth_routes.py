@@ -15,6 +15,7 @@ import server.auth.revocation as rev
 from server.auth import keyring, routes
 from server.auth.jwt import RevocationUnavailable, mint_token
 from server.settings import settings
+from tests import end_user_issuer
 
 
 def _client() -> TestClient:
@@ -207,8 +208,12 @@ def test_whoami_from_an_untrusted_bearer_ignores_the_header(
     )
 
 
-def test_whoami_never_checks_the_acted_for_subject(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A subject that is revoked, unknown or of another org is reported as sent: the
+@pytest.mark.parametrize("acted_for", ["bob", "nobody@example.com"])
+def test_whoami_never_checks_the_acted_for_subject(
+    monkeypatch: pytest.MonkeyPatch, acted_for: str
+) -> None:
+    """A subject revoked outright (`bob`) or unknown to Loom is reported as sent: whoami
+    runs no acted-for check, which would refuse `bob` however it were called, and the
     answer echoes the name and says nothing of its grants, roles or existence."""
     from server.auth import authz
 
@@ -216,11 +221,37 @@ def test_whoami_never_checks_the_acted_for_subject(monkeypatch: pytest.MonkeyPat
         raise AssertionError("whoami checked the acted-for subject")
 
     monkeypatch.setattr(rev, "_loaded", True)
+    monkeypatch.setattr(rev, "_revoked_jtis", frozenset({"bob"}))
+    monkeypatch.setattr(rev, "_revoked_folded", frozenset({"bob"}))
     monkeypatch.setattr(settings, "trusted_callers", "gateway")
     monkeypatch.setattr(authz, "check_acted_for", _refuses)
-    body = _whoami_as("gateway", "nobody@other.example.com")
-    assert body["effective_subject"] == "nobody@other.example.com"
+    body = _whoami_as("gateway", acted_for)
+    assert body["effective_subject"] == acted_for
     assert set(body) == _WHOAMI_KEYS
+
+
+def test_whoami_from_an_end_user_token_names_the_service_that_signed_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An end user runs for the issuer that signed its token, as its ledger rows record:
+    `impersonated_by` names that issuer, with or without an acting-for header, which an
+    end user's token may not send."""
+    private, public = end_user_issuer.new_key()
+    monkeypatch.setattr(rev, "_loaded", True)
+    monkeypatch.setattr(
+        settings, "jwt_end_user_issuers_json", end_user_issuer.issuers_setting(public)
+    )
+    token = end_user_issuer.mint("acme", "u-1", private_pem=private)
+    for acting_for in ({}, {"X-Loom-On-Behalf-Of": "x"}):
+        headers = {"Authorization": f"Bearer {token}", **acting_for}
+        r = _client().get("/v1/whoami", headers=headers)
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert (body["subject"], body["effective_subject"], body["impersonated_by"]) == (
+            "user:u-1",
+            "user:u-1",
+            end_user_issuer.ISSUER,
+        )
 
 
 def test_whoami_refuses_a_subject_no_trusted_caller_may_act_for(

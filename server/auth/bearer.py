@@ -108,6 +108,14 @@ def gateway_refused() -> HTTPException:
     )
 
 
+def refused_acting_for(e: PermissionError, *, surface: str = "other") -> HTTPException:
+    """The 403 for an `X-Loom-On-Behalf-Of` the bearer may not send
+    (`gateway.effective_auth`'s refusal, whose fixed text names why), counted in
+    `loom.auth.refusals`."""
+    record_auth_refusal(e, transport="http", surface=surface)
+    return HTTPException(status_code=403, detail={"code": "AUTH_INSUFFICIENT", "message": str(e)})
+
+
 def auth_unavailable(e: AuthUnavailable) -> HTTPException:
     """503 AUTH_UNAVAILABLE with Retry-After: the token may be good, try again."""
     return HTTPException(

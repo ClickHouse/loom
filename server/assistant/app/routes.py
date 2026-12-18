@@ -121,8 +121,7 @@ def _internal(e: Exception, request_id: str) -> LoomServerError:
 
 
 async def _bearer(request: Request) -> AuthInfo:
-    """The caller, or its refusal: a missing or refused credential, or none where auth
-    is on."""
+    """The caller, or its refusal: a refused credential, or none where auth is required."""
     # `op`: the route's rows count as assistant.ask's in the request metrics.
     auth = await verify_bearer_header(
         request.headers.get("Authorization"), acts_for_end_users=True, surface="op"

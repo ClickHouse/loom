@@ -3,7 +3,8 @@ it and the answer's ledger row carries it, so a client's id finds the row. An id
 server would not keep is replaced by a fresh one, which the response echoes instead.
 
 Each request is refused before any model call (its `messages` is not a list), so the
-test needs no provider and runs whether the assistant is enabled or auth is on."""
+test needs no provider and runs with or without a configured model and with auth on or
+off."""
 
 from __future__ import annotations
 

@@ -136,7 +136,8 @@ async def test_whoami_from_a_bearer_that_is_not_trusted_reports_no_impersonator(
 async def test_whoami_from_a_trusted_caller_reports_the_person_it_acts_for(
     control_plane_url: str, mint_test_token: Callable[..., str]
 ) -> None:
-    """`gateway` is the caller the development server trusts (LOOM_TRUSTED_CALLERS)."""
+    """`gateway` is the caller the development server and CI's integration jobs trust
+    (LOOM_TRUSTED_CALLERS)."""
     token = mint_test_token(
         org=unique_org("whoami"), namespaces=["test"], roles=["viewer"], subject="gateway"
     )

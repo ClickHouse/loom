@@ -17,12 +17,10 @@ from __future__ import annotations
 
 import dataclasses
 
-from fastapi import HTTPException
-
 from server.auth.jwt import AuthInfo, AuthorizationClaims
 from server.core.principals import USER, personal_name, principal_id, subject_refusal
 
-__all__ = ["effective_auth", "is_end_user", "personal_namespace", "refused_acting_for"]
+__all__ = ["effective_auth", "is_end_user", "personal_namespace"]
 
 
 def is_end_user(auth: AuthorizationClaims | None) -> bool:
@@ -46,15 +44,6 @@ def effective_auth(auth: AuthInfo, on_behalf_of: str) -> AuthInfo:
     if refused:
         raise PermissionError(f"a trusted caller acts for a Loom subject: {refused}")
     return dataclasses.replace(auth, subject=on_behalf_of, impersonated_by=auth.subject)
-
-
-def refused_acting_for(e: PermissionError, *, surface: str = "other") -> HTTPException:
-    """403 for an `X-Loom-On-Behalf-Of` the bearer may not send (`effective_auth`'s
-    refusal, whose fixed text names why), counted as an auth refusal."""
-    from server.observability.metrics import record_auth_refusal
-
-    record_auth_refusal(e, transport="http", surface=surface)
-    return HTTPException(status_code=403, detail={"code": "AUTH_INSUFFICIENT", "message": str(e)})
 
 
 def personal_namespace(auth: AuthInfo | None, org: str, namespace: str) -> str:
