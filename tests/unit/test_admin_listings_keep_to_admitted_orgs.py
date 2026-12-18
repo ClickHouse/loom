@@ -8,9 +8,10 @@ each row of a bot registered there or of one of its agents, so `limit` counts li
 rows; it lists every other row, an `sa:` subject that is no registered bot's among them.
 `workers.status` lists under `code_doc_anchors.repositories` the repositories of the
 orgs that admit the caller, its cap counting listed rows, and serves the text a pass
-wrote only where every org of the namespace directory admits the caller. `ratelimit.set`
-sets a namespace's limit, which applies to that name in every org, only for such a
-caller. A decision that cannot be read in one org answers 503 for `bots.list`,
+wrote only where every org of the namespace directory, and on a cell every org the cell
+holds, admits the caller. `ratelimit.set` sets a namespace's limit, which applies to that
+name in every org, only for such a caller. With no org to ask the caller is admitted. A
+decision that cannot be read in one org answers 503 for `bots.list`,
 `revocations` and the namespace limit, and leaves `repositories` and the pass text out
 of a `workers.status` that still answers. A read that names no org keeps the rows of a
 suspended org that admits the caller. With auth off nothing is left out."""
@@ -30,8 +31,8 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from server.auth import login, machines, revocation, scim
-from server.auth.jwt import mint_token
+from server.auth import login, machines, revocation, scim, tenancy
+from server.auth.jwt import AuthInfo, mint_token
 from server.code.app import memory_links as code
 from server.code.domain.index.state import StateEntry
 from server.core.errors import register_exception_handler
@@ -40,6 +41,7 @@ from server.identity.app import admin_account_routes
 from server.insights.app import admin_routes
 from server.knowledge.app import anchor_pass
 from server.knowledge.domain.anchor_check import PASS_KEY, PassDetail
+from server.operations.base import Role
 from server.workers import pass_context, status_store, supervisor
 from server.workers.status import get_registry
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
@@ -1305,6 +1307,143 @@ def test_the_directory_orgs_are_asked_eight_at_a_time_and_none_after_a_refusal(
     else:  # the check that cannot be read ends the others of its batch
         assert set(asked[1:]) <= set(orgs[:asks])
     assert len(limits) == (1 if status == 200 else 0)
+
+
+# ---- the orgs a cell holds -------------------------------------------------------
+
+
+def _cell_holds(monkeypatch: pytest.MonkeyPatch, *orgs: str) -> None:
+    """A cell whose tenancy table holds `orgs`."""
+
+    async def held_orgs() -> list[str]:
+        return list(orgs)
+
+    monkeypatch.setattr(tenancy, "held_orgs", held_orgs)
+
+
+def _admin() -> AuthInfo:
+    """The caller of `_as_admin`, as the gate hands it to a route."""
+    return AuthInfo(
+        subject="ops",
+        org="acme",
+        namespaces=("*",),
+        roles=(Role.PLATFORM_ADMIN,),
+        is_service_account=False,
+    )
+
+
+async def test_on_a_cell_every_org_it_holds_is_asked(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when an org the cell holds that has no row in the namespace directory is
+    left unasked, so a caller it refuses is admitted; when an org of both lists is asked
+    twice; or when a caller every one of them admits is refused."""
+    _directory(monkeypatch, "acme")
+    _cell_holds(monkeypatch, "initech", "acme", "globex")
+    asked = _refusing(monkeypatch, "globex")
+    assert await admin_routes.every_org_admits(_admin()) is False
+    assert sorted(asked) == ["acme", "globex", "initech"]
+    asked = _refusing(monkeypatch)
+    assert await admin_routes.every_org_admits(_admin()) is True
+    assert sorted(asked) == ["acme", "globex", "initech"]
+
+
+def test_worker_text_and_a_namespaces_limit_ask_the_orgs_the_cell_holds(
+    monkeypatch: pytest.MonkeyPatch, registry: Any, limits: list[Any]
+) -> None:
+    """Fails when an org the cell holds is asked only once it has a namespace: the text
+    of a pass that names it is served to a caller it refuses, or that caller sets a
+    namespace's limit. Fails too when the held orgs cut the text or refuse the limit for
+    a caller each of them admits."""
+    stored = _globex_passes(monkeypatch, registry)
+    _passes(monkeypatch, _TWO_ORGS, stored=stored, directory=())
+    _cell_holds(monkeypatch, "acme", "globex")
+    install = {"namespace": "triage", "op_class": "memory", "capacity": 2, "rate": 0}
+    client = _client()
+
+    _refusing(monkeypatch, "globex")
+    status = client.get("/v1/admin/workers.status", headers=_as_admin())
+    assert all(_is_cut(entry) for entry in _workers(status).values())
+    assert "globex" not in status.text
+    refused = client.post("/v1/admin/ratelimit.set", json=install, headers=_as_admin())
+    assert (refused.status_code, refused.json()["detail"]["code"]) == (403, "AUTH_INSUFFICIENT")
+    assert "globex" not in refused.text and limits == []
+
+    _refusing(monkeypatch)
+    _whole(_workers(client.get("/v1/admin/workers.status", headers=_as_admin())))
+    assert (
+        client.post("/v1/admin/ratelimit.set", json=install, headers=_as_admin()).status_code == 200
+    )
+    assert limits == [("ratelimit.namespace", ("triage", "memory"), {"capacity": 2, "rate": 0})]
+
+
+def test_an_unread_tenancy_answers_as_an_unread_directory(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    registry: Any,
+    limits: list[Any],
+) -> None:
+    """Fails when, while the orgs a cell holds cannot be read, a namespace's limit is
+    set or the text of a pass is served; when the answer differs from the 503 of a
+    directory that cannot be read or carries the failure's text; or when the log lacks
+    the class of what failed."""
+    _passes(monkeypatch, _TWO_ORGS, stored=_globex_passes(monkeypatch, registry))
+    install = {"namespace": "triage", "op_class": "memory", "capacity": 2, "rate": 0}
+    client = _client()
+
+    async def unread(**_: Any) -> list[str]:
+        raise OSError("the statement failed")
+
+    answers = []
+    for module, read in ((admin_routes.admin_repo, "directory_orgs"), (tenancy, "held_orgs")):
+        with (
+            monkeypatch.context() as patched,
+            caplog.at_level(logging.WARNING, logger=admin_routes.__name__),
+        ):
+            caplog.clear()
+            patched.setattr(module, read, unread)
+            answer = client.post("/v1/admin/ratelimit.set", json=install, headers=_as_admin())
+            status = client.get("/v1/admin/workers.status", headers=_as_admin())
+        assert answer.status_code == 503, (read, answer.text)
+        assert "statement failed" not in answer.text
+        assert "the orgs to ask were not read (OSError)" in caplog.text
+        assert all(_is_cut(entry) for entry in _workers(status).values())
+        answers.append(answer.json()["detail"])
+    directory, held = answers
+    assert held["code"] == directory["code"] == "BACKEND_UNAVAILABLE"
+    assert held["message"] == directory["message"] == "the orgs to ask cannot be read yet"
+    assert limits == []
+
+
+async def test_with_no_org_to_ask_the_caller_is_admitted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The gate decides in the token's own org before a route asks the others, so a
+    deployment with no namespace registered and no org held has no org left to refuse
+    its caller. Fails when an empty set of orgs refuses, or when a decision is asked for
+    an org nothing named."""
+    _directory(monkeypatch)
+    _cell_holds(monkeypatch)
+    asked = _refusing(monkeypatch, "acme")
+    assert await admin_routes.every_org_admits(_admin()) is True
+    assert asked == []
+
+
+async def test_off_a_cell_the_directory_alone_is_asked(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a deployment that is no cell, which has no tenancy table, sends a
+    Postgres statement for the orgs to ask, or asks an org its directory does not hold."""
+    from server.core import pg
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        raise AssertionError("no Postgres table is read off a cell")
+
+    monkeypatch.setattr(admin_routes.settings, "cell", "")
+    monkeypatch.setattr(pg, "fetch", fetch)
+    _directory(monkeypatch, "acme", "globex")
+    asked = _refusing(monkeypatch)
+    assert await admin_routes.every_org_admits(_admin()) is True
+    assert sorted(asked) == ["acme", "globex"]
+
+
+# ---- the directory's orgs --------------------------------------------------------
 
 
 class _Directory:

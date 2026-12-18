@@ -8243,8 +8243,9 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
 420. **A platform-admin route names no org that refuses its caller** (no migration):
      N's `workers.status` serves the text of a worker's pass (`last_error`, `namespace`
      and the strings of `last_outcome` and `detail`) where every org of the namespace
-     directory admits the caller, and with auth off, and each worker's state, failure
-     class, counts and outcome numbers to every caller. N's `revocations` leaves out the
+     directory, and on a cell every org the cell holds, admits the caller, and with auth
+     off, and each worker's state, failure class, counts and outcome numbers to every
+     caller. N's `revocations` leaves out the
      rows of a bot, and of its agents, registered in an org that refuses the caller, and
      the rows such a bot or agent revoked. N's `bots.disable`, `bots.provision_agent`,
      `sso.unlink`, `sso.password_link` and `sso.adopt` answer a row found by name in such

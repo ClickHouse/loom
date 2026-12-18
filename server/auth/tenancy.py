@@ -111,6 +111,20 @@ _RECORD = (
     "INSERT INTO loom.tenancy (org) SELECT $1::text FROM loom.tenancy_mode "
     "WHERE mode = 'recording' FOR SHARE ON CONFLICT (org) DO NOTHING RETURNING 1"
 )
+_HELD = "SELECT org FROM loom.tenancy"
+
+
+async def held_orgs() -> list[str]:
+    """Every org this cell holds, one for each `loom.tenancy` row: an org with no
+    namespace yet and a deleted org, whose row is kept, among them. None, with no read,
+    with `LOOM_CELL` unset. Read on every call, since `_held` knows only the orgs this
+    process has served and a list read once misses an org recorded since. A read that
+    fails raises."""
+    if not settings.cell:
+        return []
+    from server.core import pg
+
+    return [str(row["org"]) for row in await pg.fetch(_HELD)]
 
 
 def attributable(org: str) -> bool:
