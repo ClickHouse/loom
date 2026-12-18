@@ -1318,6 +1318,57 @@ partway, is refused.
 deployment's own systems: keep them outside the repository, and commit only synthetic
 fixtures. A refusal names an input by its name, hash and count, never by its content.
 
+### Measured-goal report
+
+`bench/goal_report.py` writes the measured-goal report from stored records alone
+([method](./methodology.md#the-measured-goal-report)). It runs offline and spends
+nothing. A manifest names each record file by its path, relative to the manifest, and its
+sha256; `bench/fixtures/goal_report/manifest.json` is a synthetic one with every part:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/goal_report.py \
+  --from bench/fixtures/goal_report/manifest.json --out /tmp/goal_report
+PYTHONPATH=$PWD .venv/bin/python bench/goal_report.py \
+  --from bench/fixtures/goal_report/manifest.json \
+  --out bench/fixtures/goal_report/expected --check
+```
+
+It writes `report.md` and `report.json` to `--out` (default: the manifest's folder) and
+prints only the lint findings. `--check` writes nothing: it regenerates the report,
+prints the difference from the stored files, and lints the stored `report.json`, so a
+hand edit fails under the rule it breaks. The exit code is 0 when the report is clean, 1
+on a lint error or a `--check` difference, and 2 when the manifest or a record is
+refused: a file the manifest names that is missing, or whose sha256 differs, is refused
+by name with both digests.
+
+The manifest holds `step` (`name`, `kind` as `baseline`, `replay` or `after_cutover`,
+and `started_at`, the report's date), `components` and `run`: the run folder and the
+sha256 of each of its files the report reads, by the names `RUN_FILES` gives. A `replay`
+or `after_cutover` step needs the plan, the rows and the proofs. The optional parts:
+
+- `held_back`: per cohort, `{"questions": {path, sha256}, "arms": {"a0": <cohort>, "b":
+<cohort>}}`, or `{"cannot_split": "<reason>"}`. The questions file is the
+  `questions.jsonl` of a `bench/trace_decompose.py` run over the held-back window whose
+  cohort file gives each arm its own cohort and groups spans by conversation or run, so
+  each unit is one conversation or run.
+- `live_legs`: `window_start`, `window_end` and `legs`, the count of live-search legs
+  over the window by `"<state>:<reason>"` (for example `"skipped:identity"`), saved
+  from the deployment's metrics as the window's increase summed by state and reason.
+- `stale_hits`: `window_start`, `window_end`, `sampled` and `stale`, from a sample of
+  cited hits read again with `fresh`.
+- `worker_cost`: Loom's background cost over a window, as `usd`, `questions`, the window
+  and its `basis`.
+- `cutovers` (`cohort`, `at`) and `exceptions` (`cohort`, `owner`, `reason`, `figures`).
+- `baseline_report` (a stored `report.json` of an earlier step), `replay_classes`
+  (`{"semantic" | "identifier": {n, delta_pp, lb_pp, ub_pp}}` of recall@10) and `rollup`
+  (a saved turn roll-up, `{"rows": [{response_tokens, first_evidence_ms}]}`), each as
+  `{path, sha256}`.
+
+**Private inputs.** Record folders hold a deployment's spans, answers and ledger rows:
+keep them out of the repository and commit only synthetic fixtures. The fixture's inputs
+are written by `tests/unit/_goal_report_world.py`, and its `expected/` files by the
+command itself; neither is edited by hand.
+
 ### Parity replay
 
 `bench/baseline_replay.py` measures a loaded Loom deployment against a baseline search

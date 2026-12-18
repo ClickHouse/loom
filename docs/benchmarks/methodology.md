@@ -791,6 +791,156 @@ The model cost counts tokens only: a reduce path's container time is not priced.
 `spend.jsonl` (`RUN_FILES` in `bench/goal_records.py`). A proof can be computed again
 from the plan, the trials and the ledger rows alone.
 
+## The measured-goal report
+
+`bench/goal_report.py` reads a finished replay and a deployment's saved records and writes
+one report: what the read surface costs and saves against each cohort's per-system tools,
+and the verdicts the decision rule allows. It reads only the stored records a manifest
+names, each checked against its sha256, and calls no server and no provider
+([running it](./running.md#measured-goal-report)).
+
+**Records.** The trace decomposition (`components.json` from
+[`bench/trace_decompose.py`](#trace-decomposition)) and the read-surface run folder (the
+plan, the rows, the A/A rows, the proofs and the label judge's calibration). After a
+cutover it adds the held-back window, owner exceptions, cutover dates, saved counts of
+live legs and of stale hits, Loom's background cost, the turn roll-up, a stored baseline
+report and per-class recall. A report is a `baseline`, `replay` or `after_cutover` step,
+dated by the step and never by a wall clock.
+
+**Cohorts.** The plan says whether a cohort is guarded (a cohort the cutover guard
+holds) or an answer app. The main cohorts are the fewest that carry 80% of the
+decomposition's spend, and there are none while a cohort's spend is unknown. A main
+cohort with fewer than 30 units is reported and not gated.
+
+**Statistics.** Each measure compares B with A0 and with A5 over the questions both arms
+answered, with a 95% interval from a bootstrap over the items' clusters. A question
+enters only when both arms have an ok trial with a value; the rest are counted by reason,
+never filled in.
+
+| Measure                                | Statistic                                                                                                                                                                                                                 |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| tokens per question                    | The mean paired log ratio of B over A, printed as a ratio. A pair with 0 on a side leaves the comparison and is counted.                                                                                                  |
+| tool definitions                       | The same over definition tokens per model call, with each arm's p50, p95 and tools offered.                                                                                                                               |
+| calls and turns                        | B − A paired differences of tool calls, model calls and tool calls per turn.                                                                                                                                              |
+| time to first evidence, time to answer | The mean paired log ratio, each arm's p50 and p95, and p95(B) ÷ p95(A) with a bootstrap of that ratio itself. Time to first evidence reads only the questions with gold evidence.                                         |
+| answer quality                         | The paired gate on majority labels over the trials, under the A/A arm's band scaled from its n to the gate's by √(n_AA ÷ n).                                                                                              |
+| cost-of-pass                           | (model cost + Loom cost) ÷ correct trials, as ln(B) − ln(A) by a bootstrap of the statistic. A resample with no correct trial in an arm is undefined; with more than 1% of resamples undefined, the cell is not measured. |
+| upstream calls                         | B − A paired difference of per-system calls.                                                                                                                                                                              |
+| selection errors                       | Each arm's share of questions with evidence in reach that no call addressed, and the paired difference.                                                                                                                   |
+| Loom-side cost                         | B − A paired difference of ledger cost; B's includes Loom's measured background cost per question.                                                                                                                        |
+| cost per answer                        | Each arm's mean spend per trial, for an answer app.                                                                                                                                                                       |
+
+Every figure carries its basis: measured, estimated or modelled. A modelled figure prints
+under "Modelled, not results" and never as a result. An arm whose proof failed prints no
+number, and an ablation whose guard refused more than 5% of its questions prints "not
+interpretable".
+
+**The held-back comparison.** After a cutover, a cohort that can split its traffic keeps
+a randomized share of its conversations or runs on A0. B against the held-back A0 arm is
+the ratio of the arms' unit means, on each unit's token cost (a cost-weighted mean of
+tokens per question) and on its time to answer. The two arms hold different units, so
+nothing pairs them: each resample draws each arm's units from that arm alone. Drawing
+from the pooled units would mix the arms and estimate no ratio. An arm under 30 units
+prints its mean and gives no bound, and the guard then reads the replay's bounds alone.
+
+**The cutover guard.** B's upper bounds against A0 on tokens per question and on time to
+answer, from the replay and, when the held-back comparison gates, from it too. The guard
+fails when a bound is not below 1, and a missing bound holds the cohort.
+
+**Addressable share.** The share of B's tokens and time the levers can still cut, from
+the ablation arms against B on the questions both answered and the decomposition's
+shares: `compaction = 1 − tool results(B) ÷ tool results(b_snippet)`,
+`turn_cut = 1 − tool turns(B) ÷ tool turns(b_rank)`, and
+`critical_cut = 1 − critical-path tool time(B) ÷ critical-path tool time(b_fanout)`,
+weighted as
+`tool_results · compaction + (output + history) · turn_cut + index_tool_time · critical_cut`.
+It is not measured unless all three arms ran, proved and are interpretable.
+
+**Verdict sentences.** Each gated guarded main cohort gets the first cost sentence that
+applies and one time sentence; upper bounds decide, and a point estimate decides nothing.
+An answer app gets the answer-quality verdict against A0 and no sentence.
+
+| Cost | Sentence                                                                                                                                                                                                                                                 |
+| ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1    | Quality was not shown non-inferior (`fail`, `unresolved` or `withheld`): no saving is claimed.                                                                                                                                                           |
+| 2    | Tokens per question or time to answer is not below A0 (the B/A0 upper bound on tokens per question or time to answer is not below 1): the cohort's cutover is held until a lever closes the gap or the owner records a named exception with the figures. |
+| 3    | Tokens and time to answer are below A0 and cost-of-pass is at least 15% lower than A5 at non-inferior quality: the saving is claimed.                                                                                                                    |
+| 4    | Tokens and time to answer are below A0, and cost-of-pass is less than 15% below A5: the migration is justified on governance, one credential boundary, erasure and quality.                                                                              |
+
+| Time | Sentence                                                                          |
+| ---- | --------------------------------------------------------------------------------- |
+| 1    | Time saving claimed: the upper bound of B/A5 time to answer is below 1.           |
+| 2    | No time saving; within the 1.1× non-inferiority guard.                            |
+| 3    | Slower: B's p95 time to answer passes 1.1 × A5; no claim is made for this cohort. |
+
+Sentence 3 reads B's cost-of-pass upper bound against A5 at or below 0.85; time sentence 2
+reads the upper bound of the p95 ratio at or below 1.1.
+
+**The decision rule** (`RULES` in `bench/goal_report.py`, not a setting):
+
+| Constant                          | Value                                                           |
+| --------------------------------- | --------------------------------------------------------------- |
+| Non-inferiority margin            | 7 or 5 points, as the plan states                               |
+| Judged trials                     | 3 per question                                                  |
+| Judge J floor                     | 0.6                                                             |
+| Saving                            | cost-of-pass at least 15% below A5                              |
+| p95 guard                         | 1.1 × A5                                                        |
+| Units to gate                     | 30, for a cohort and for each held-back arm                     |
+| Main cohorts                      | the fewest carrying 80% of spend                                |
+| Decomposition age                 | at most 14 days before the step                                 |
+| Ablation guard refusals           | at most 5% of the arm's questions                               |
+| Paired timings for a time verdict | ⌈2.8² · sd² ÷ ln(1.1)²⌉, sd from the plan's `time_sd_log_ratio` |
+| Bootstrap                         | 10,000 resamples, seed 7                                        |
+
+**The lint.** An error withholds the verdicts it names, or every verdict of its cohort
+when it names none. The verdict reads `withheld (<code>)`, its sentence becomes
+`No verdict: <message>`, a withheld answer-quality verdict takes its cell with it, and
+the command exits 1. A notice withholds nothing. `--check` lints the stored report.json
+as well, so a hand edit is named by the rule it breaks.
+
+| Code                         | Rule                                                                                                                                              |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `basis_missing`              | A figure without a measured, estimated or modelled basis.                                                                                         |
+| `modelled_as_result`         | A modelled figure in a result column, such as a modelled model cost feeding cost-of-pass.                                                         |
+| `judged_set_small`           | An answer-quality verdict on fewer judged questions than `judged_set_size(J, margin)`.                                                            |
+| `margin_off_rule`            | A plan margin outside 7 and 5, or a verdict read at another margin than the plan's.                                                               |
+| `trials_off_rule`            | A plan with other than 3 trials, or an arm judged fewer times on a compared question.                                                             |
+| `judge_floor`                | No judge J, or one below 0.6: no answer-quality gate runs.                                                                                        |
+| `time_verdict_basis`         | A time verdict without both time statistics against A5, with fewer paired timings than the rule needs, or for a cohort that is not guarded.       |
+| `listing_mismatch`           | An arm B row or proof on another listing than the plan's for its cohort.                                                                          |
+| `a5_incomplete`              | A cost or time verdict against an A5 whose plan record lacks a technique without naming it omitted, or whose proof failed.                        |
+| `first_evidence_definitions` | A time-to-first-evidence comparison whose sides differ in definition, or where a side is a proxy.                                                 |
+| `tokens_estimated`           | Tokens per question estimated on a side, in the replay or before and after the cutover.                                                           |
+| `guard_missing`              | A cost verdict without every upper bound the guard reads, a cost verdict for a cohort that is not guarded, or a gated guarded cohort without one. |
+| `claim_after_failed_guard`   | Cost sentence 3 or 4 for a cohort whose guard failed.                                                                                             |
+| `cutover_without_exception`  | A recorded cutover of a cohort whose guard failed, without an owner exception that carries figures.                                               |
+| `decomposition_stale`        | A verdict on a decomposition window that ended more than 14 days before the step.                                                                 |
+| `no_held_back`               | After a cutover, a gated cohort that can split its traffic without a held-back window, or with an arm of no unit.                                 |
+| `window_change`              | A main cohort's window holding more than one model or prompt version, or recording none.                                                          |
+| `baseline_missing`           | Cost sentence 3 or 4 without a stored baseline report dated before the step.                                                                      |
+| `addressable_exceeded`       | Cost sentence 3 with a tokens-per-question cut beyond the addressable share, or with the share not measured.                                      |
+| `proof_failed`               | A score printed for an arm whose proof failed.                                                                                                    |
+| `cohort_small`               | Notice: a guarded main cohort, or a held-back arm, under 30 units, reported and not gated.                                                        |
+
+**Triggers.** Each reads met, not met or not measurable, with its figure:
+
+| Trigger                        | Met when                                                                                            | Floor                                                    |
+| ------------------------------ | --------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
+| dependent-chain share          | Dependent-chain turns are at least 20% of a main cohort's live-query turns.                         | 200 live-query turns                                     |
+| selection or multi-hop failure | Selection errors have a lower bound of at least 10%, or multi-hop questions fail at least 15%.      | 250 judged questions; 50 multi-hop for the second        |
+| linked multi-hop failure       | Linked multi-hop questions fail at least 15% of the time.                                           | 50 linked multi-hop and 200 single-hop                   |
+| semantic-class recall          | Semantic-class recall@10 gains at least 3 points while the identifier class stays non-inferior.     | 300 queries per class                                    |
+| batched-query saving           | An arm that batches its queries cuts calls, turns or tokens per question by at least 10% against B. | the paired questions a 10% cut at the arm's spread needs |
+| table-default quality          | B with the table format by default is non-inferior to B in answer quality, with a passing proof.    | the judged set and three trials of each question         |
+
+**After the cutover.** The fallback rate per integration and week, where a nonzero week
+prints a line that reopens that integration's cutover; upstream calls per question, the
+per-system calls from the decomposition beside the live legs per question,
+deployment-wide; the share of live legs skipped for identity, deployment-wide; the
+stale-hit rate of a sample of cited hits read again fresh; Loom's background cost per
+question; the turn roll-up's estimates, for trend only; and the decomposition before and
+after the cutover against the stored baseline report.
+
 ## When two numbers compare
 
 All of these must match. If one differs, label the comparison non-comparable.
