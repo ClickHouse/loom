@@ -1,0 +1,259 @@
+"""Single sign-on links under the Postgres authority (`server/auth/sso_links.py` over
+`server/auth/pg_sso_links.py`): every read and write of `loom.sso_links` goes to Postgres
+and sends ClickHouse no statement on it, a sign-in's reads carry its connection's or the
+deployment IdP's view, a link or an unlink rewrites its rows in the transaction that moves
+the orgs' grant generations, a link Postgres cannot store is refused before any statement,
+each read refuses until the one-time step of the boot has copied the table, and the step
+copies every row but one Postgres cannot store. Under ClickHouse-only the statements are
+ClickHouse's and no Postgres statement is sent. The Postgres statements run on a real
+Postgres in tests/integration/test_sso_links_pg.py; here `pg` is faked."""
+
+from __future__ import annotations
+
+import contextlib
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
+
+from server import boot
+from server.auth import identity_index, org_connections, pg_sso_links, sso_links
+from server.core import grant_cache, mode_steps, pg
+from server.core.errors import ValidationError
+from server.erasure.domain.scopes import Unfinished
+from server.settings import settings
+
+MOVED = "loom.sso_links"
+ISSUER = "https://idp.example"
+
+
+class _Recorder:
+    """A ClickHouse client that records each statement and answers from `answers`, the
+    first whose marker is in the statement; `strict` fails a statement on the moved table."""
+
+    def __init__(self, *, strict: bool, answers: dict[str, Any] | None = None) -> None:
+        self.statements: list[str] = []
+        self.strict = strict
+        self.answers = answers or {}
+
+    def _note(self, sql: str) -> Any:
+        self.statements.append(sql)
+        if self.strict:
+            assert MOVED not in sql, sql
+        return next((v for k, v in self.answers.items() if k in sql), None)
+
+    async def query_one(self, sql: str, params: Any = None, **_: Any) -> Any:
+        found = self._note(sql)
+        return found[0] if isinstance(found, list) and found else found
+
+    async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
+        return list(self._note(sql) or [])
+
+    async def insert(self, table: str, rows: list[dict[str, Any]], **_: Any) -> None:
+        self._note(f"INSERT INTO {table}")
+
+
+class _Postgres:
+    """`pg`'s statement functions and `grant_cache.writing`: each statement and its
+    arguments recorded, answered from `answers`, the first whose marker is in it."""
+
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, tuple[Any, ...]]] = []
+        self.answers: dict[str, Any] = {"FROM loom.mode_step_passes": [{"step": sso_links.STEP}]}
+        self.changed: list[str] = []
+
+    def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(pg, "fetch", self.fetch)
+        monkeypatch.setattr(grant_cache, "writing", self.writing)
+
+    def _answer(self, sql: str, args: tuple[Any, ...]) -> Any:
+        self.sent.append((sql, args))
+        return next((v for k, v in self.answers.items() if k in sql), None)
+
+    async def fetch(self, sql: str, *args: Any) -> list[Any]:
+        return list(self._answer(sql, args) or [])
+
+    async def execute(self, sql: str, *args: Any) -> str:
+        self._answer(sql, args)
+        return "INSERT 0 1"
+
+    @contextlib.asynccontextmanager
+    async def writing(self) -> AsyncIterator[grant_cache.Writing]:
+        changes: list[Any] = []
+        yield grant_cache.Writing(self, changes)
+        self.changed += [c.org for c in changes]
+
+
+@pytest.fixture(autouse=True)
+def _steps(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each test finds the step's record itself, and posts no row to the router's index."""
+    monkeypatch.setattr(mode_steps, "_passed", set())
+
+    async def unlinked(email: str, org: str) -> None:
+        pass
+
+    monkeypatch.setattr(identity_index, "unlinked", unlinked)
+
+
+@pytest.fixture
+def no_postgres(monkeypatch: pytest.MonkeyPatch) -> _Recorder:
+    """ClickHouse-only, with a recorder as the client: a Postgres statement fails the test."""
+    monkeypatch.setattr(settings, "storage_authority", "clickhouse")
+
+    def refuse(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("a Postgres statement under ClickHouse-only")
+
+    for name in ("fetch", "fetchrow", "fetchval", "execute", "transaction"):
+        monkeypatch.setattr(pg, name, refuse)
+    ch = _Recorder(strict=False, answers={"max(version)": {"v": 7}})
+    monkeypatch.setattr(sso_links, "get_client", lambda: ch)
+    monkeypatch.setattr(grant_cache, "announced", lambda _org: contextlib.nullcontext())
+    return ch
+
+
+@pytest.fixture
+def postgres(monkeypatch: pytest.MonkeyPatch) -> _Postgres:
+    """The Postgres authority, with a strict ClickHouse recorder as the client."""
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    monkeypatch.setattr(settings, "oidc_issuer", ISSUER + "/")
+    monkeypatch.setattr(sso_links, "get_client", lambda: _Recorder(strict=True))
+
+    async def closed() -> frozenset[str]:
+        return frozenset({"zeta", "beta"})
+
+    monkeypatch.setattr(org_connections, "closed_orgs", closed)
+    fake = _Postgres()
+    fake.install(monkeypatch)
+    return fake
+
+
+def _sent(postgres: _Postgres, marker: str) -> list[tuple[str, tuple[Any, ...]]]:
+    return [(sql, args) for sql, args in postgres.sent if marker in sql]
+
+
+async def test_with_clickhouse_alone_every_statement_is_clickhouses(no_postgres: _Recorder) -> None:
+    await sso_links.reaching("A@x.io")
+    await sso_links.linked("a@x.io")
+    await sso_links.unlinked_accounts("a@x.io")
+    await sso_links.unlinked_in_domain("x.io")
+    await sso_links.reached_by_sso(["a@x.io"])
+    await sso_links.forget_account("acme", "alice", "op")
+    await sso_links.unlink("a@x.io", [("acme", "alice")], "op")
+    assert all(MOVED in sql for sql in no_postgres.statements[:6]), no_postgres.statements
+    assert no_postgres.statements[-1] == f"INSERT INTO {MOVED}"
+
+
+async def test_a_sign_in_reads_the_heads_in_its_view(postgres: _Postgres) -> None:
+    await sso_links.reaching(" A@x.io ", org="acme")
+    ((sql, args),) = _sent(postgres, "FROM loom.namespaces AS n")
+    assert "loom.sso_links" in sql and args == ("a@x.io", "acme")
+    postgres.sent.clear()
+    # The deployment's IdP: no account a connection made, no row of an org whose connection
+    # serves, no link of another issuer, within the org a personal sign-in names.
+    await sso_links.reaching("a@x.io", platform_org="acme")
+    ((sql, args),) = _sent(postgres, "FROM loom.namespaces AS n")
+    assert "NOT ($3::text = ANY(n.tags))" in sql and "l.issuer = ANY($5::text[])" in sql
+    assert args == ("a@x.io", "acme", "org-sso", ["beta", "zeta"], ["", ISSUER, ISSUER + "/"])
+    postgres.sent.clear()
+    await sso_links.unlinked_accounts("a@x.io")
+    await sso_links.reached_by_sso(["a@x.io", "bad\x00@x.io"])
+    unlinked, reached = (args for _sql, args in _sent(postgres, "loom."))
+    assert unlinked[:2] == ("a@x.io", "org-sso")
+    assert reached[0] == ["a@x.io"]  # no row holds text Postgres cannot store
+
+
+async def test_the_operators_reads_go_to_postgres(postgres: _Postgres) -> None:
+    postgres.answers["FROM loom.sso_links WHERE email = $1"] = [{"org": "acme", "namespace": "a"}]
+    assert await sso_links.linked(" A@x.io") == [("acme", "a")]
+    await sso_links.unlinked_in_domain("@X.io", "acme")
+    (sql, args) = _sent(postgres, "right(n.contact_email")[0]
+    assert args == ("@x.io", "acme") and "NOT EXISTS (SELECT 1 FROM loom.sso_links" in sql
+
+
+async def test_an_unlink_rewrites_the_rows_and_moves_the_generations(
+    postgres: _Postgres,
+) -> None:
+    accounts = [("beta", "bob"), ("acme", "alice"), ("acme", "alice")]
+    await sso_links.unlink("A@x.io", accounts, "op")
+    ((sql, args),) = _sent(postgres, "INSERT INTO loom.sso_links")
+    assert "ON CONFLICT (org, namespace, email) DO UPDATE" in sql
+    assert args == (["acme", "beta"], ["alice", "bob"], "a@x.io", False, "op", "", "")
+    assert postgres.changed == ["acme", "beta"]
+
+
+async def test_a_link_postgres_cannot_store_is_refused_before_any_statement(
+    postgres: _Postgres,
+) -> None:
+    with pytest.raises(ValidationError):
+        await pg_sso_links.write("a@x.io", [("acme", "a\x00")], "op", linked=True)
+    with pytest.raises(ValidationError):
+        await pg_sso_links.write("a@x.io", [("acme", "a" * pg.KEY_MAX_BYTES)], "op", linked=True)
+    assert _sent(postgres, "INSERT") == [] and postgres.changed == []
+
+
+async def test_each_read_refuses_until_the_copy_has_passed(postgres: _Postgres) -> None:
+    postgres.answers["FROM loom.mode_step_passes"] = []
+    with pytest.raises(mode_steps.StepOpen, match=sso_links.STEP):
+        await sso_links.reaching("a@x.io")
+    with pytest.raises(mode_steps.StepOpen, match=sso_links.STEP):
+        await pg_sso_links.write("a@x.io", [("acme", "a")], "op", linked=True)
+    assert _sent(postgres, "loom.sso_links") == [] and postgres.changed == []
+
+
+async def test_the_boot_copies_every_link_but_one_postgres_cannot_store(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    at = datetime(2026, 1, 1, 12, tzinfo=UTC)
+    rows = [
+        {
+            "email": "a@x.io",
+            "org": "acme",
+            "namespace": "a",
+            "linked": 1,
+            "linked_by": "self",
+            "linked_at": at.replace(tzinfo=None),
+            "hosted_domain": "x.io",
+            "issuer": ISSUER,
+        },
+        {
+            "email": "b@x.io",
+            "org": "acme",
+            "namespace": "b\x00",
+            "linked": 0,
+            "linked_by": "op",
+            "linked_at": at,
+            "hosted_domain": "",
+            "issuer": "",
+        },
+        {
+            "email": "c@x.io",
+            "org": "beta",
+            "namespace": "c",
+            "linked": 0,
+            "linked_by": "op",
+            "linked_at": at,
+            "hosted_domain": "",
+            "issuer": "",
+        },
+    ]
+    read: list[Any] = []
+
+    async def walk(ch: Any, table: str, key: Any, columns: Any, after: Any) -> Any:
+        read.append((table, tuple(key), tuple(columns), after))
+        return rows, None
+
+    monkeypatch.setattr("server.core.boot_copies.walk", walk)
+    assert boot.MODE_STEPS[sso_links.STEP] is boot._copy_sso_links
+    step = boot.MODE_STEPS[sso_links.STEP](object(), Unfinished())
+    assert step.clear is None
+    page = await step.page(None)
+    assert page.last is None and page.insert is not None
+    conn = _Postgres()
+    assert await page.insert(conn) == 1  # the status the insert answered
+    assert read == [(MOVED, ("email", "org", "namespace"), pg_sso_links.COLUMNS, None)]
+    ((sql, args),) = conn.sent
+    assert sql.endswith("ON CONFLICT DO NOTHING")
+    assert args[:4] == (["a@x.io", "c@x.io"], ["acme", "beta"], ["a", "c"], [True, False])
+    assert args[5] == [at, at]
+    assert "holds text or a key Postgres cannot store" in caplog.text

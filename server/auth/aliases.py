@@ -37,7 +37,6 @@ from collections.abc import Iterable
 from typing import Any
 
 from server.auth.fail_closed import note_unreadable
-from server.core import pg_mirrors
 from server.core.grant_sql import VERIFIED_EMAIL_SQL
 from server.core.logging_config import log_value
 from server.core.principals import account_address_refusal, has_aliases
@@ -97,28 +96,55 @@ async def _rows(
     org: str, subject: str, ch: object | None, *, verified: bool = True
 ) -> list[dict[str, Any]]:
     """The accounts tying `subject` to another spelling, matched in any case:
-    by a verified email only, unless `verified` is False."""
-    from server.core.ch import get_client
+    by a verified email only, unless `verified` is False. Under Postgres from the
+    registry's and the links' heads."""
+    from server.core import pg
 
-    client = ch or get_client()
-    only_verified = f"AND {VERIFIED_EMAIL_SQL}" if verified else ""
-    with pg_mirrors.reading(pg_mirrors.orgs([org])):
-        rows: list[dict[str, Any]] = await client.query_all(  # type: ignore[attr-defined]
-            f"""
-            SELECT owner_email, contact_email
-            FROM loom.namespaces FINAL
-            WHERE org = {{org:String}} AND ifNull(active, true) = true
-              AND contact_email != '' {only_verified}
-              AND (lower({{sub:String}}) = lower(owner_email)
-                   OR lower({{sub:String}}) = lower(contact_email))
-            LIMIT 8
-            """,
-            params={"org": org, "sub": subject},
-        )
+    if pg.enabled():
+        rows = await _rows_in_postgres(org, subject, verified=verified)
+    else:
+        rows = await _rows_in_clickhouse(org, subject, ch, verified=verified)
     # A stored address that spells another subject ties nothing: it is that principal's name.
     return [
         r for r in rows if not account_address_refusal(str(r.get("contact_email") or "").strip())
     ]
+
+
+async def _rows_in_clickhouse(
+    org: str, subject: str, ch: object | None, *, verified: bool
+) -> list[dict[str, Any]]:
+    from server.core.ch import get_client
+
+    client = ch or get_client()
+    only_verified = f"AND {VERIFIED_EMAIL_SQL}" if verified else ""
+    rows: list[dict[str, Any]] = await client.query_all(  # type: ignore[attr-defined]
+        f"""
+        SELECT owner_email, contact_email
+        FROM loom.namespaces FINAL
+        WHERE org = {{org:String}} AND ifNull(active, true) = true
+          AND contact_email != '' {only_verified}
+          AND (lower({{sub:String}}) = lower(owner_email)
+               OR lower({{sub:String}}) = lower(contact_email))
+        LIMIT 8
+        """,
+        params={"org": org, "sub": subject},
+    )
+    return rows
+
+
+async def _rows_in_postgres(org: str, subject: str, *, verified: bool) -> list[dict[str, Any]]:
+    from server.core import pg, pg_grants
+    from server.core.pg_registry import folded
+
+    only_verified = f"AND {pg_grants.VERIFIED_EMAIL}" if verified else ""
+    return await pg.fetch_rows(
+        "SELECT n.owner_email, n.contact_email FROM loom.namespaces AS n"
+        f" WHERE n.org = $1 AND n.active AND n.contact_email <> '' {only_verified}"
+        f" AND ({folded('n.owner_email')} = {folded('$2::text')}"
+        f" OR {folded('n.contact_email')} = {folded('$2::text')}) LIMIT 8",
+        org,
+        subject,
+    )
 
 
 async def read_aliases(org: str, subject: str, ch: object | None) -> list[str]:

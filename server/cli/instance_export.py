@@ -18,7 +18,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from server.auth import pg_machines, pg_revocation, pg_scim, pg_service_accounts
+from server.auth import pg_machines, pg_revocation, pg_scim, pg_service_accounts, pg_sso_links
 from server.auth.revocation import SCIM_PREFIX
 from server.cli.instance_bundle import BundleWriter, TransferRefused
 from server.core import pg, pg_code_repos, pg_grants, pg_registry
@@ -370,14 +370,20 @@ async def _identity_sections(
         {**p, "kinds": list(PERSON_KINDS)},
         written("actor", "revoked_by"),
     )
-    await _table(
-        w,
-        ch,
-        "sso_links",
-        f"SELECT * FROM loom.sso_links FINAL WHERE {in_orgs} AND linked = 1",
-        p,
-        with_row,
-    )
+    if pg.enabled():
+        with w.section("sso_links") as sink:
+            async for r in pg_sso_links.export_rows(orgs):
+                if with_row(r):
+                    sink.write(r)
+    else:
+        await _table(
+            w,
+            ch,
+            "sso_links",
+            f"SELECT * FROM loom.sso_links FINAL WHERE {in_orgs} AND linked = 1",
+            p,
+            with_row,
+        )
     # Listed for their owners to set up again: credentials the source issued or encrypted,
     # and trust it placed in an outside issuer, never move.
     if pg.enabled():

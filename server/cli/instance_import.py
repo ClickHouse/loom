@@ -34,6 +34,7 @@ from datetime import datetime, timedelta
 from itertools import batched
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from server.auth import pg_sso_links
 from server.cli.instance_bundle import (
     SECTIONS,
     Bundle,
@@ -1107,12 +1108,16 @@ async def _write_grants(run: _Run, rows: list[dict[str, Any]]) -> None:
 async def _links(run: _Run) -> None:
     """Under `sso_same_issuer`, each landed account's single sign-on links, but a revoked
     account's; a link the target holds in any state is the target's."""
-    held_links = await run.ch.query_all(
-        "SELECT DISTINCT email, org, namespace FROM loom.sso_links "
-        "WHERE org IN {orgs:Array(String)}",
-        params={"orgs": sorted({d.target_org for d in run.by_source.values()})},
-    )
-    linked = {(r["email"], r["org"], r["namespace"]) for r in held_links}
+    orgs = sorted({d.target_org for d in run.by_source.values()})
+    if pg.enabled():
+        linked = await pg_sso_links.held(orgs)
+    else:
+        held_links = await run.ch.query_all(
+            "SELECT DISTINCT email, org, namespace FROM loom.sso_links "
+            "WHERE org IN {orgs:Array(String)}",
+            params={"orgs": orgs},
+        )
+        linked = {(r["email"], r["org"], r["namespace"]) for r in held_links}
     links = []
     for link in run.bundle.records("sso_links"):
         d = run.by_source.get((link["org"], link["namespace"]))
@@ -1134,7 +1139,12 @@ async def _links(run: _Run) -> None:
             }
         )
         run.count(d, "sso_links")
-    if links:
+    if links and pg.enabled():
+        # A link verifies its account's email, which the gate's grant map reads: the insert
+        # moves each org's generation in its transaction.
+        with _identity():
+            await pg_sso_links.insert_new(links)
+    elif links:
         from server.core import grant_cache
 
         # A link verifies its account's email, which the gate's grant map reads: each

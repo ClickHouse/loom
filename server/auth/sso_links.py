@@ -11,8 +11,13 @@ An org's own sign-in connection (`server.auth.org_connections`) reaches only its
 accounts: its reads here name the org. Its links carry its issuer, and the accounts it
 made carry `ORG_SSO_TAG`. Under the Postgres authority the deployment's own IdP reads
 past those links and accounts, and past every row of an org with a serving connection
-(`env_scope`), so what an org's IdP wrote never captures nor blocks another org's
-sign-in. ClickHouse alone has no connections, and its reads are unchanged.
+(`reach`), so what an org's IdP wrote never captures nor blocks another org's sign-in.
+ClickHouse alone has no connections, and its reads leave nothing out (`scope`).
+
+Under the Postgres authority the links are rows of the Postgres table
+(`server.auth.pg_sso_links`, schemas/pg_migrations/118_sso_links.sql), read beside the
+registry's head in one statement and copied from ClickHouse at the upgrade's boot
+(`copy_step`); ClickHouse-only keeps the ClickHouse table.
 """
 
 from __future__ import annotations
@@ -22,8 +27,8 @@ from contextlib import AsyncExitStack
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
-from server.auth import aliases
-from server.core import grant_cache, pg, pg_registry
+from server.auth import aliases, pg_sso_links
+from server.core import boot_copies, grant_cache, mode_steps, pg, pg_registry
 from server.core.ch import get_client
 from server.core.versions import next_version
 
@@ -33,68 +38,52 @@ ORG_SSO_TAG = "org-sso"
 
 
 class Scope(NamedTuple):
-    """What one sign-in's reads of accounts and links add to their WHERE, and the params."""
+    """What one sign-in's ClickHouse reads of accounts and links add to their WHERE, and the
+    params."""
 
     rows: str
     links: str
     params: dict[str, Any]
 
 
-async def scope(org: str, *, platform_org: str = "") -> Scope:
-    """A connection of `org` reads `org`'s accounts and links alone; with `org` '' the
-    deployment's own IdP reads its view (`env_scope`), within `platform_org` alone when a
-    sign-in under `oidc_jit_org_mode=personal` names the org it signs in to."""
+def scope(org: str, *, platform_org: str = "") -> Scope:
+    """`reach` for the ClickHouse-only statements: a connection of `org` reads `org`'s
+    accounts and links alone; with `org` '' the deployment's own IdP reads every org's,
+    within `platform_org` alone when a sign-in under `oidc_jit_org_mode=personal` names the
+    org it signs in to. ClickHouse alone has no connections, so it leaves nothing else out."""
     if org:
         return Scope(" AND org = {org:String}", " AND org = {org:String}", {"org": org})
-    seen = await env_scope()
     if not platform_org:
-        return seen
+        return Scope("", "", {})
     within = " AND org = {platform_org:String}"
-    return Scope(
-        seen.rows + within, seen.links + within, {**seen.params, "platform_org": platform_org}
-    )
+    return Scope(within, within, {"platform_org": platform_org})
 
 
-async def env_scope() -> Scope:
-    """The deployment's own IdP's view under the Postgres authority: no account an org's
-    connection made, no link one made (an issuer neither '' nor its own), and no row of an
-    org with a serving connection. Nothing left out with ClickHouse alone."""
+async def reach(org: str, *, platform_org: str = "") -> pg_sso_links.Reach:
+    """What one sign-in's Postgres reads see: a connection of `org` reads `org`'s accounts
+    and links alone. With `org` '' the deployment's own IdP reads its view: no account an
+    org's connection made, no link one made (an issuer neither '' nor its own), and no row
+    of an org with a serving connection; within `platform_org` alone when a sign-in under
+    `oidc_jit_org_mode=personal` names the org it signs in to."""
     from server.auth import org_connections
-    from server.core import pg
     from server.settings import settings
 
-    if not pg.enabled():
-        return Scope("", "", {})
+    if org:
+        return pg_sso_links.Reach(org=org)
     own = settings.oidc_issuer.rstrip("/")
-    return Scope(
-        " AND NOT has(tags, {org_sso_tag:String}) AND org NOT IN {closed_orgs:Array(String)}",
-        " AND issuer IN {env_issuers:Array(String)}",
-        {
-            "org_sso_tag": ORG_SSO_TAG,
-            "closed_orgs": sorted(await org_connections.closed_orgs()),
-            "env_issuers": ["", own, f"{own}/"],
-        },
+    return pg_sso_links.Reach(
+        org=platform_org,
+        env=True,
+        tag=ORG_SSO_TAG,
+        closed=tuple(sorted(await org_connections.closed_orgs())),
+        issuers=("", own, f"{own}/"),
     )
 
-
-# The registry columns these reads and `env_scope`'s predicate name. Each read decides
-# with every org's accounts, so under the Postgres authority an org that owes the mirror a
-# row is read from the head instead (`pg_registry.patching`), until sso_links moves too.
-_ACCOUNT_COLUMNS = (
-    "org",
-    "namespace",
-    "owner_email",
-    "contact_email",
-    "created_at",
-    "password_hash",
-    "active",
-    "tags",
-)
 
 # Active password accounts naming an email and not linked to it.
 _UNLINKED = f"""
     SELECT org, namespace, owner_email, contact_email, created_at, password_hash
-    FROM {{source}}
+    FROM loom.namespaces FINAL
     WHERE active = 1 AND password_hash != '' AND {{where}}{{rows}}
       AND (contact_email, org, namespace) NOT IN (
           SELECT email, org, namespace FROM {TABLE} FINAL WHERE linked = 1{{links}}
@@ -107,64 +96,52 @@ async def unlinked_accounts(
     email: str, *, org: str = "", platform_org: str = ""
 ) -> list[dict[str, Any]]:
     """The password accounts naming `email` that SSO does not reach yet: in `org` for its
-    connection, else in the deployment IdP's view (`env_scope`), in `platform_org` alone
+    connection, else in the deployment IdP's view (`reach`), in `platform_org` alone
     when one is named."""
     email = email.strip().lower()
     if not email:  # accounts with no email are nobody's to link
         return []
-    seen = await scope(org, platform_org=platform_org)
-    unlinked = "contact_email = $2 AND active AND password_hash <> ''"
-    with pg_registry.patching(_ACCOUNT_COLUMNS, unlinked, email) as patch:
-        params = {"email": email, **seen.params}
-        source = await patch.source(params)
-        return await get_client().query_all(
-            _UNLINKED.format(
-                source=source,
-                where="contact_email = {email:String}",
-                rows=seen.rows,
-                links=seen.links,
-            ),
-            params=params,
-        )
+    if pg.enabled():
+        return await pg_sso_links.unlinked(email, await reach(org, platform_org=platform_org))
+    seen = scope(org, platform_org=platform_org)
+    return await get_client().query_all(
+        _UNLINKED.format(where="contact_email = {email:String}", rows=seen.rows, links=seen.links),
+        params={"email": email, **seen.params},
+    )
 
 
 async def unlinked_in_domain(domain: str, org: str = "") -> list[dict[str, Any]]:
     """Every password account at `domain` (in `org`, if given) no link reaches, for an
     operator's `loom sso adopt`."""
+    suffix = "@" + domain.strip().lower().lstrip("@")
+    if pg.enabled():
+        return await pg_sso_links.unlinked_at(suffix, org)
     where = "endsWith(contact_email, {suffix:String})"
     if org:
         where += " AND org = {org:String}"
-    suffix = "@" + domain.strip().lower().lstrip("@")
-    at_domain = "active AND password_hash <> '' AND right(contact_email, char_length($2)) = $2"
-    with pg_registry.patching(_ACCOUNT_COLUMNS, at_domain, suffix) as patch:
-        params: dict[str, Any] = {"suffix": suffix, "org": org}
-        source = await patch.source(params)
-        return await get_client().query_all(
-            _UNLINKED.format(source=source, where=where, rows="", links=""), params=params
-        )
+    return await get_client().query_all(
+        _UNLINKED.format(where=where, rows="", links=""),
+        params={"suffix": suffix, "org": org},
+    )
 
 
 async def reached_by_sso(emails: list[str]) -> set[str]:
     """Which of `emails` a sign-in through the deployment's own IdP already reaches: an
-    SSO account, or a link, in its view (`env_scope`)."""
+    SSO account, or a link, in its view (`reach`)."""
     if not emails:
         return set()
-    seen = await env_scope()
-    reached = "active AND password_hash = '' AND contact_email = ANY($2::text[])"
-    with pg_registry.patching(_ACCOUNT_COLUMNS, reached, emails) as patch:
-        params = {"emails": emails, **seen.params}
-        source = await patch.source(params)
-        rows = await get_client().query_all(
-            f"""
-            SELECT contact_email AS email FROM {source}
-            WHERE active = 1 AND password_hash = '' AND contact_email IN {{emails:Array(String)}}
-                  {seen.rows}
-            UNION DISTINCT
-            SELECT email FROM {TABLE} FINAL
-            WHERE linked = 1 AND email IN {{emails:Array(String)}}{seen.links}
-            """,
-            params=params,
-        )
+    if pg.enabled():
+        return await pg_sso_links.reached(emails, await reach(""))
+    rows = await get_client().query_all(
+        f"""
+        SELECT contact_email AS email FROM loom.namespaces FINAL
+        WHERE active = 1 AND password_hash = '' AND contact_email IN {{emails:Array(String)}}
+        UNION DISTINCT
+        SELECT email FROM {TABLE} FINAL
+        WHERE linked = 1 AND email IN {{emails:Array(String)}}
+        """,
+        params={"emails": emails},
+    )
     return {r["email"] for r in rows}
 
 
@@ -286,6 +263,8 @@ async def attest_domain(email: str, org: str, owner: str, claims: dict[str, Any]
 
 async def linked(email: str) -> list[tuple[str, str]]:
     """The (org, namespace) accounts linked to `email`."""
+    if pg.enabled():
+        return await pg_sso_links.linked(email.strip().lower())
     rows = await get_client().query_all(
         f"SELECT org, namespace FROM {TABLE} FINAL WHERE email = {{email:String}} AND linked = 1",
         params={"email": email.strip().lower()},
@@ -296,6 +275,10 @@ async def linked(email: str) -> list[tuple[str, str]]:
 async def forget_account(org: str, namespace: str, by: str, *, ch: Any = None) -> None:
     """Drop every link to (org, namespace): it was released, and a next holder
     of the name is not the person who linked it."""
+    if pg.enabled():
+        for email in await pg_sso_links.linked_to(org, namespace):
+            await _write(email, [(org, namespace)], by, linked=0)
+        return
     ch = ch or get_client()
     rows = await ch.query_all(
         f"SELECT email FROM {TABLE} FINAL WHERE org = {{org:String}} "
@@ -308,24 +291,24 @@ async def forget_account(org: str, namespace: str, by: str, *, ch: Any = None) -
 
 async def reaching(email: str, *, org: str = "", platform_org: str = "") -> list[tuple[str, str]]:
     """The active accounts SSO reaches: passwordless or linked, still naming the email; in
-    `org` for its connection, else in the deployment IdP's view (`env_scope`), in
+    `org` for its connection, else in the deployment IdP's view (`reach`), in
     `platform_org` alone when one is named."""
-    seen = await scope(org, platform_org=platform_org)
     email = email.strip().lower()
-    with pg_registry.patching(_ACCOUNT_COLUMNS, "contact_email = $2 AND active", email) as patch:
-        params = {"email": email, **seen.params}
-        source = await patch.source(params)
-        rows = await get_client().query_all(
-            f"""
-            SELECT org, namespace FROM {source}
-            WHERE contact_email = {{email:String}} AND active = 1{seen.rows}
-              AND (password_hash = '' OR (org, namespace) IN (
-                  SELECT org, namespace FROM {TABLE} FINAL
-                  WHERE email = {{email:String}} AND linked = 1{seen.links}
-              ))
-            """,
-            params=params,
-        )
+    if pg.enabled():
+        rows = await pg_sso_links.reaching(email, await reach(org, platform_org=platform_org))
+        return [(r["org"], r["namespace"]) for r in rows]
+    seen = scope(org, platform_org=platform_org)
+    rows = await get_client().query_all(
+        f"""
+        SELECT org, namespace FROM loom.namespaces FINAL
+        WHERE contact_email = {{email:String}} AND active = 1{seen.rows}
+          AND (password_hash = '' OR (org, namespace) IN (
+              SELECT org, namespace FROM {TABLE} FINAL
+              WHERE email = {{email:String}} AND linked = 1{seen.links}
+          ))
+        """,
+        params={"email": email, **seen.params},
+    )
     return [(r["org"], r["namespace"]) for r in rows]
 
 
@@ -356,6 +339,22 @@ async def _write(
 
     if not accounts:
         return
+    orgs = sorted({org for org, _ in accounts})
+    if pg.enabled():
+        try:
+            with identity_write(*orgs):
+                await pg_sso_links.write(
+                    email.strip().lower(),
+                    accounts,
+                    by,
+                    linked=bool(linked),
+                    hosted_domain=hosted_domain,
+                    issuer=issuer,
+                )
+        finally:
+            for org in orgs:
+                aliases.invalidate_org(org)
+        return
     ch = ch or get_client()
     # Past the email's newest link row, whichever replica's clock wrote it: under
     # FINAL a later unlink with a lower version would be lost.
@@ -364,7 +363,6 @@ async def _write(
     # A link verifies the account's email, which ties it to the owner's grants
     # (`server.auth.aliases`): an unlink must not leave a cached tie admitting,
     # even when its reply is lost after the row landed.
-    orgs = sorted({org for org, _ in accounts})
     async with AsyncExitStack() as announced:
         for org in orgs:
             await announced.enter_async_context(grant_cache.announced(org))
@@ -390,3 +388,25 @@ async def _write(
         finally:
             for org in orgs:
                 aliases.invalidate_org(org)
+
+
+# -- the one-time step of the upgrade's boot (`boot.MODE_STEPS`) ---------------------------
+
+STEP = pg_sso_links.STEP
+
+
+def copy_step(ch: Any) -> mode_steps.Step:
+    """The one-time step that copies every link from ClickHouse into Postgres, a page at a
+    time in key order from the last key copied (`boot_copies.walk`). Unlinked rows come too:
+    `loom instance import` leaves a link the target ever held as the target's. It leaves out
+    no erasure's scope, since no erasure step reaches a link, and it clears nothing: no
+    build reads the ClickHouse rows under the Postgres authority, and they stay as the step
+    found them."""
+
+    async def page(after: str | None) -> mode_steps.Page:
+        rows, last = await boot_copies.walk(
+            ch, TABLE, ("email", "org", "namespace"), pg_sso_links.COLUMNS, after
+        )
+        return mode_steps.Page(lambda conn: pg_sso_links.copy_rows(conn, rows), last)
+
+    return mode_steps.Step(page)

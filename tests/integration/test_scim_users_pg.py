@@ -8,9 +8,9 @@ and no second live user takes it; a userName, email or subject longer than an in
 holds is copied, written and found; SCIM's create, patch, deactivation, reactivation and
 delete write Postgres alone; the person check of a SCIM-enforced cell admits a person
 provisioned after the copy and refuses one deactivated after it; `_held_by_another_inactive`
-answers with its halves in the two stores; the export carries a person deactivated after the
-upgrade; the cell token's deactivation still reaches every org; and the reads use their
-indexes (`server/auth/pg_scim.py`). Every server statement here runs under the Postgres
+answers from the registry's, the links' and the users' heads; the export carries a person
+deactivated after the upgrade; the cell token's deactivation still reaches every org; and
+the reads use their indexes (`server/auth/pg_scim.py`). Every server statement here runs under the Postgres
 authority: the run's moved-table check counts any on a copied ClickHouse table but the copy
 step's own."""
 
@@ -262,8 +262,11 @@ async def test_a_text_longer_than_an_index_entry_is_copied_written_and_found(
     assert await scim.page(1, 10, email=email) == (1, [await scim.get(rows[0]["id"])])
     assert await scim.page(1, 10, email=twin, work=True) == (1, [await scim.get(rows[1]["id"])])
     assert await scim.deactivated(email) and not await scim.deactivated(twin)
-    assert await pg_scim.inactive_among("other", [email])
-    assert not await pg_scim.inactive_among("other", [twin])
+    org = unique_org("scim-long")
+    await _account(ch, org, f"long-{long[:8]}", email)
+    await _account(ch, org, f"twin-{long[:8]}", twin)
+    assert await pg_scim.inactive_reaching("other", f"long-{long[:8]}")
+    assert not await pg_scim.inactive_reaching("other", f"twin-{long[:8]}")
     assert await scim.deleted_subjects([subject, f"{subject}-twin"]) == {subject}
     # SCIM writes one as well.
     other = f"{secrets.token_hex(2000)}@example.com"
@@ -461,7 +464,7 @@ async def test_the_reads_use_their_indexes(admin: Any) -> None:
         "find": await _statements(lambda: scim.find("user77@X.io")),
         "page by address": await _statements(lambda: scim.page(1, 100, email="u77@x.io")),
         "first page": await _statements(lambda: scim.page(1, 100)),
-        "inactive": await _statements(lambda: pg_scim.inactive_among("id-1", ["u300@x.io"])),
+        "inactive": await _statements(lambda: pg_scim.inactive_reaching("id-1", "u300")),
         "deleted subjects": await _statements(lambda: scim.deleted_subjects(["s3000"])),
         "by id": await _statements(lambda: scim.any_deactivated(["u5@x.io"])),
     }

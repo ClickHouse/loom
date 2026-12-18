@@ -76,6 +76,20 @@ def rank_sql(column: str) -> str:
 RANK = rank_sql("role")
 
 
+def verified_email_sql(n: str) -> str:
+    """`grant_sql.VERIFIED_EMAIL_SQL` on the heads: whether the registry row aliased `n`
+    holds its `contact_email` verified, an SSO account's (no password) or one linked in
+    `loom.sso_links`, read on the links' primary key."""
+    return (
+        f"({n}.password_hash = '' OR EXISTS (SELECT 1 FROM loom.sso_links AS l"
+        f" WHERE l.org = {n}.org AND l.namespace = {n}.namespace"
+        f" AND l.email = {n}.contact_email AND l.linked))"
+    )
+
+
+VERIFIED_EMAIL = verified_email_sql("n")
+
+
 def head_values(row: Mapping[str, Any]) -> dict[str, Any]:
     """A grant row as a writer builds it for ClickHouse, as the head's values: every column
     but `version`, a left-out one at its default, times aware UTC in whole seconds. A column
