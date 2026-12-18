@@ -353,17 +353,14 @@ async def apply_delta(
         async with leased():
             await _record_ctor_calls(repo, org, ns, delta.commit, "0")
         stats.ctor_calls_withdrawn = True
-    deleted = {p for p in delta.deleted_files if not out_of_scope(p) and not refused(p)}
-    restored = await _restored(repo, org, ns, tier, delta.commit, deleted - skipped_paths)
-    skipped_paths |= restored  # their rows stay, marked
     rounds = delta.rounds(APPLY_ROUND_FILES, keep)
-    refreshed, applied, marked = await _apply_rounds(
+    refreshed, applied, marked, restored = await _apply_rounds(
         repo, org, ns, tier, delta, rounds, skipped_paths, stats, leased
     )
     # a skipped file the entry would not keep is never marked, and a marked one it no
     # longer keeps (its paths narrowed, an exclude added) is emptied: no apply of the
     # file would come to clear it
-    skipped = {p for p in skipped_paths - restored if not out_of_scope(p) and not refused(p)}
+    skipped = {p for p in skipped_paths if not out_of_scope(p) and not refused(p)}
     refreshed |= {p for p in marked if out_of_scope(p) or refused(p)}
     async with leased():
         await _mark_stale(
@@ -388,14 +385,14 @@ async def apply_delta(
 async def _restored(
     repo: CodeRepo, org: str, ns: str, tier: str, commit: str, deleted: set[str]
 ) -> set[str]:
-    """Of the files of `tier` a delta deletes (`deleted`), those whose live fast-tier row
-    holds bytes a build at `commit` did not compile (`_untied`), by the entry's mirror
-    here: a later commit restored the file, and the batch of the commit that deleted it
-    applies after that commit's build. Their compiler rows stay, marked as those of a file
-    the build did not compile (`_mark_stale`): retired, the file would read current with
-    none. Empty for a tier dated by indexed_at, and where no mirror here reads `commit`
-    or a read of it fails: the deletion retires the rows."""
-    deleted = {p for p in deleted if owns_path(tier, p)}
+    """Of the files a round deletes (`deleted`), each holding a compiler row or a mark of
+    the tier, those whose live fast-tier row holds bytes a build at `commit` did not
+    compile (`_untied`), by the entry's mirror here: a later commit restored the file, and
+    the batch of the commit that deleted it applies after that commit's build. Their
+    compiler rows stay, marked as those of a file the build did not compile
+    (`_mark_stale`): retired, the file would read current with none. Empty for a tier
+    dated by indexed_at, and where no mirror here reads `commit` or a read of it fails:
+    the deletion retires the rows."""
     if not deleted or tier in INDEXED_AT_TIERS:
         return set()
     if not (git_dir := await _mirror_for(org, ns, commit)):
@@ -415,12 +412,14 @@ async def _apply_rounds(
     skipped_paths: set[str],
     stats: ScipApplyStats,
     leased: Callable[[], AbstractAsyncContextManager[Any]],
-) -> tuple[set[str], set[str], set[str]]:
+) -> tuple[set[str], set[str], set[str], set[str]]:
     """Apply `rounds`, each read off the event loop and written in `leased()`: the paths
-    the rounds refreshed, those they applied, and the tier's marks read before them."""
+    the rounds refreshed, those they applied, the tier's marks read before them, and the
+    deleted files whose rows they kept (`_restored`)."""
     reading = False
     refreshed: set[str] = set()
     applied: set[str] = set()
+    restored: set[str] = set()
     try:
         # The tier's marks, read before the rounds: `_mark_stale` empties those of the files
         # this delta applied. A read that fails here aborts the apply with the rounds' file
@@ -442,6 +441,10 @@ async def _apply_rounds(
                 if not (f.deleted and (f.path in skipped_paths or not owns_path(tier, f.path)))
             ]
             batch = await _with_rows_to_retire(repo, org, ns, batch, marked)
+            gone = {f.path for f in batch if f.deleted}
+            if kept := await _restored(repo, org, ns, tier, delta.commit, gone):
+                restored |= kept
+                batch = [f for f in batch if not (f.deleted and f.path in kept)]
             if not batch:
                 continue
             refreshed.update(f.path for f in batch)
@@ -454,7 +457,7 @@ async def _apply_rounds(
         # its thread keeps it until that read returns and the rounds are collected
         if not reading:
             rounds.close()
-    return refreshed, applied, marked
+    return refreshed, applied, marked, restored
 
 
 async def _record_ctor_calls(repo: Any, org: str, ns: str, commit: str, value: str) -> None:
