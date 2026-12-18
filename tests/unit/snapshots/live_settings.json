@@ -1,4 +1,6 @@
 [
+ "answer_judge_max_input_tokens",
+ "answer_judge_model",
  "assistant_model",
  "assistant_provider",
  "audit_verify_max_rows_per_pass",

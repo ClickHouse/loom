@@ -72,6 +72,14 @@ func (c *clientTransport) sendAuthenticated(
 	if c.authErr != nil {
 		return nil, authenticationError(c.authErr, op, *requestID)
 	}
+	// No token is read or renewed for an address that holds an "@", and nothing is sent
+	// to it. Any other address the HTTP client is not handed keeps errBaseURL, below.
+	if httpURLWithHost(req.URL) && strings.Contains(c.baseURL, "@") {
+		if req.URL.User != nil {
+			return nil, fmt.Errorf("%s: %w", op, errBaseURLAt)
+		}
+		return nil, fmt.Errorf("%s: %w%s", op, errBaseURLAt, atInPathAdvice)
+	}
 	ctx, attempts := withAuthAttempts(req.Context(), 0)
 	req = req.WithContext(ctx)
 	if c.auth != nil {
@@ -94,7 +102,7 @@ func (c *clientTransport) sendAuthenticated(
 			return nil, err
 		}
 		// The HTTP client is handed a request only for an http(s) URL with a host.
-		if scheme := req.URL.Scheme; scheme != "http" && scheme != "https" || req.URL.Host == "" {
+		if !httpURLWithHost(req.URL) {
 			return nil, fmt.Errorf("%s: %w", op, errBaseURL)
 		}
 		resp, err := c.http.Do(req)

@@ -671,11 +671,11 @@ async def test_the_name_in_use_check_reads_live_entries_from_the_head(
     assert "loom.memory_current" in sql and args == (ORG, "code-a")
 
     ch = Ch()
-    heads = ledger_reads.pg_in_use_heads()
-    assert heads == {pg_code_repos.TABLE}
-    assert not await namespace_census.in_use(ORG, "code-a", [], ch=ch, heads=heads)
+    pg_answered = ledger_reads.pg_answered_tables()
+    assert pg_answered == {pg_code_repos.TABLE, *steps_pg.PG_IN_USE_FROZEN}
+    assert not await namespace_census.in_use(ORG, "code-a", [], ch=ch, pg_answered=pg_answered)
     (statement,) = ch.sent
-    assert "loom.code_repos" not in statement and "loom.knowledge_sources" in statement
+    assert "loom.code_repos" not in statement and "loom.namespace_grants" in statement
 
 
 async def test_the_name_in_use_check_under_clickhouse_only_reads_the_table(
@@ -698,9 +698,9 @@ async def test_the_name_in_use_check_under_clickhouse_only_reads_the_table(
             return None
 
     assert not await steps_pg.pg_holds_namespace(ORG, "code-a")
-    heads = ledger_reads.pg_in_use_heads()
-    assert heads == frozenset()
-    assert not await namespace_census.in_use(ORG, "code-a", [], ch=Ch(), heads=heads)
+    pg_answered = ledger_reads.pg_answered_tables()
+    assert pg_answered == frozenset()
+    assert not await namespace_census.in_use(ORG, "code-a", [], ch=Ch(), pg_answered=pg_answered)
     (statement,) = sent
     assert "(SELECT 1 FROM loom.code_repos FINAL WHERE org = {org:String}" in statement
 

@@ -447,6 +447,11 @@ settings:
   # [restart]
   # retrieval_judge_model: "gpt-6.1-sol"
 
+  # The online answer judge's model, which its fingerprint names; "" = no judge. Pick a
+  # family other than the answering model's: a same-family judge measures agreement.
+  # [live]
+  # answer_judge_model: ""
+
   # ===== Embedding and LLM providers =====
 
   # Vector width the embedder is asked for and the schema is sized from; the width
@@ -1264,6 +1269,10 @@ settings:
   # estimate; real unpriced models are refused before a send. Zero refuses calls.
   # [restart]
   # assistant_answer_ceiling_usd: 0.1
+
+  # The online answer judge's input token budget, which its fingerprint names
+  # (`answer_judge.fingerprint_in_force`). [live]
+  # answer_judge_max_input_tokens: 32000
 
   # ===== The code plane: ingest, indexes, search, ask, review =====
 

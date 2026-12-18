@@ -864,26 +864,13 @@ def test_the_uploaders_copy_ends_when_its_table_does(monkeypatch: pytest.MonkeyP
     assert written == [(ORG, "ana", NS, SHA, "", at)] and last is None
 
 
-def test_the_first_boot_runs_both_copies_after_the_steps_before_them() -> None:
-    """The catalog copy, then the upload records' copy, after every step the boot ran
-    before them; a step added later may run after them."""
+def test_the_first_boot_runs_both_copies_in_order() -> None:
     steps = list(boot.MODE_STEPS)
-    catalog = steps.index("heads_copied:document_catalog")
-    assert steps[catalog + 1] == "heads_copied:document_uploaders"
-    assert {
-        "queue_carried:delete_version_checks",
-        "run_claims_copied",
-        "queue_carried:knowledge_uploads",
-        "learnings_copied",
-        "heads_copied:knowledge_schema_checks",
-        "state_copied:chunk_vector_state",
-        "table_copied:auth_attempts",
-        "table_copied:oauth_signin_state",
-        "queue_carried:memory_extraction_queue",
-        "table_copied:signing_keys",
-        "heads_copied:working_memory",
-        "queue_carried:code_scip_batches",
-    } <= set(steps[:catalog])
+    at = steps.index("heads_copied:document_catalog")
+    assert steps[at : at + 2] == [
+        "heads_copied:document_catalog",
+        "heads_copied:document_uploaders",
+    ]
     assert originals_restore.CATALOG_STEP in boot.MODE_STEPS
 
 

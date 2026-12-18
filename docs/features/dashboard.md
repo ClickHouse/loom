@@ -2790,10 +2790,14 @@ The To decide tabs, in order:
   settles every conflict A is in: when A is in more than one, the queue names the others
   it has loaded above the two sides, and their lines go with it. **Swap A and B** makes
   the other memory of the line side A, so either can be kept. Each side shows when the
-  memory was first written. Above the queue, a card counts the memories in conflict, not
-  the conflicts, by where they stand (waiting for the resolver, judged by the resolver and
-  still open, or flagged by similarity alone) and by where they came from; it is left out
-  while all its counts are zero. **Show resolver suggestions** lists the pairs the
+  memory was first written. **Keep A** retires the memories flagged against A, **Allow
+  both** keeps them all, and **Drop A** deletes A after a confirm that names the memory
+  that stays; a deleted memory can be restored for 14 days from **Recently deleted**. The
+  notice after a decision says what it did, such as "Kept region; region.v2 retired".
+  Above the queue, a card counts the memories in conflict, not the conflicts, by where
+  they stand (waiting for the resolver, judged by the resolver and still open, or flagged
+  by similarity alone) and by where they came from; it is left out while all its counts
+  are zero. **Show resolver suggestions** lists the pairs the
   resolver judged an update, or says it has no suggestion for these conflicts.
 - **Proposals**: facts on trial, each accepted or rejected.
 - **Skills**: the skill drafts that wait for review.

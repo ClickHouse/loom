@@ -485,11 +485,17 @@ one across namespaces (`erasure.request`), lists the org's legal holds, adopts a
 namespace (`/v1/admin/namespace.adopt`), nor pushes the org's SCIM groups
 (`/scim/v2/Groups`, where the deployment's SCIM token still does), and `erasure.status` and
 `erasure.list` show it the sagas of the namespaces its claim and grants reach, not the
-org's. Such a token of the org keeps the role for the org's other ops that name no
-namespace, such as its accounts, settings and policies (`authz.org_admin_of`); a token of
-`*` is the org admin of no org and passes none of them, nor, on an org host, does a platform
+org's. An impersonated token or a third-party client's session of the org keeps the role for
+the org's other ops that name no namespace, such as its accounts, settings and policies
+(`authz.org_admin_of`); a scoped token passes none of them, its authority being its
+namespaces, and Loom's delegation never gives a token `org_admin`. A token of `*` is the org
+admin of no org: it passes none of them, nor a handler's own check for an org admin of the
+org (the org's extraction rules, an org-scoped blacklist pattern's sweep or removal, a
+source's registration and its stored approval); on an org host, neither does a platform
 admin's token of `*`, which counts as `org_admin` there. The org-wide rollups show such a
-token what its claim and grants reach. The reach never covers:
+token what its claim and grants reach, and a token of `*` what they show a member, whatever
+its claim: the namespaces its claim names and its grants reach
+(`context.reads_every_namespace`). The reach never covers:
 
 - a restricted namespace, which is how an org keeps data from its own admins: the
   restricted gate runs first and asks for a token that names the namespace and a direct

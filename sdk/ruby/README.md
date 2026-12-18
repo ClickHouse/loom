@@ -62,11 +62,12 @@ client = Loom::Client.new(namespace: "user-42") # an argument wins over the conf
 
 An argument to `Client.new` wins over `Loom.configure`, which wins over the environment.
 `Client.new` raises `ArgumentError` for a `base_url` that is no http(s) URL with a host,
-and for one with an `@` after its host, which is written `%40`; the message does not
-repeat the value. It raises `ArgumentError` too for an `api_key` (the argument, the
-configured key, `LOOM_API_KEY` or `~/.loom/token`) that holds a character outside
-printable ASCII once it is stripped, such as a line break or a tab inside it, or a byte
-order mark at the start of the token file; the message holds no part of the key.
+for one with `user:password@` before its host, and for one with an `@` after its host,
+which is written `%40`; the message does not repeat the value. It raises `ArgumentError`
+too for an `api_key` (the argument, the configured key, `LOOM_API_KEY` or `~/.loom/token`)
+that holds a character outside printable ASCII once it is stripped, such as a line break
+or a tab inside it, or a byte order mark at the start of the token file; the message
+holds no part of the key.
 
 ### Tokens
 
@@ -294,7 +295,10 @@ Not carried over yet: pacing on the `X-RateLimit-*` headers before a `429` arriv
 per-call timeout, and a stored `loom login` session (`~/.loom/credentials`).
 
 The client does not follow redirects, so a memory body and token never go to another
-origin: a `3xx` answer raises a `Loom::Error`.
+origin: a `3xx` answer raises a `Loom::Error`. For status 301, 302, 303, 307 or 308 it is
+`Loom::Error` itself with that status, not retryable, and its message is one fixed
+sentence that names `base_url`: no code, category, retry or wait is read from the
+answer's body, and no part of the body or of the `Location` header is in the error.
 
 ## Logging
 

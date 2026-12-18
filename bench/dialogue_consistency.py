@@ -81,6 +81,9 @@ from bench.bootstrap import BootResult, paired_bootstrap
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "dialogue_consistency_smoke.json"
 RUBRIC = Path(__file__).resolve().parent / "rubrics" / "entailment.md"
+# The judge's fingerprint (bench/judge_configs.py) pins this literal, never the
+# environment's override.
+_PINNED_JUDGE_MODEL = "gpt-4o-mini"
 
 _OPENAI_CHAT_URL = (os.environ.get("OPENAI_BASE_URL") or "https://api.openai.com/v1").rstrip(
     "/"
@@ -807,7 +810,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     p.add_argument(
         "--judge",
-        default=os.environ.get("LOOM_DC_JUDGE_MODEL", "gpt-4o-mini"),
+        default=os.environ.get("LOOM_DC_JUDGE_MODEL") or _PINNED_JUDGE_MODEL,
         help="model id or 'none'",
     )
     p.add_argument("--rubric", default=str(RUBRIC))
