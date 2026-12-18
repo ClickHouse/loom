@@ -327,7 +327,6 @@ def test_the_journal_files() -> None:
         "264_code_repo_removed_tokens.sql",
         "265_idempotency_handler_checks.sql",
         "266_conversation_states.sql",
-        "267_control_state.sql",
         "267_ledger_turn_identity.sql",
         "268_issuer_conditions_gate.sql",
         "269_upstream_budgets_km.sql",
@@ -336,6 +335,7 @@ def test_the_journal_files() -> None:
         "272_operator_edges_author_key.sql",
         "273_legal_hold_targets.sql",
         "274_egress_gate.sql",
+        "275_control_state.sql",
     ]
 
 
