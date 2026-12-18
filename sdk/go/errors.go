@@ -61,6 +61,7 @@ type Error struct {
 	// RequestID is the server's X-Request-Id; quote it in a bug report.
 	RequestID      string
 	cause          error
+	notApplied     *notAppliedDetail
 	retryHint      *time.Duration
 	retryableNamed bool
 	redirected     bool
@@ -177,6 +178,10 @@ func networkError(op, requestID string, cause error) *Error {
 }
 
 func (e *Error) Error() string {
+	if e.notApplied != nil {
+		// The message names the op, and the answer was a success.
+		return e.Message
+	}
 	if e.Code == "" {
 		return fmt.Sprintf("%s: HTTP %d: %s", e.Op, e.Status, e.Message)
 	}

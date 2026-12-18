@@ -15,13 +15,13 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any, cast
 
-from server.auth import authz, machines, sharing
+from server.auth import authz, machines, pg_service_accounts, sharing
 from server.auth import context as auth_context
 from server.auth.directory import ClassificationUnavailable, repositories_read_once
 from server.auth.fail_closed import note_answered_unverified
 from server.auth.jwt import AuthInfo
 from server.code.app.groups import listed_members
-from server.core import ch, pg
+from server.core import ch, mode_steps, pg
 from server.core.ch_params import has_one_of, one_of
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.errors import (
@@ -49,6 +49,7 @@ from server.erasure.api.erasure import (
     ErasureStatus,
     ErasureStatusInput,
     ErasureStatusOutput,
+    MemoriesWrittenLeft,
     SourceWithoutReader,
     WaitingOnHold,
 )
@@ -60,6 +61,7 @@ from server.erasure.app.saga import (
     run_saga,
     saga_session,
 )
+from server.erasure.app.saga_steps import folded_spellings
 from server.erasure.app.speaker_authz import saga_visible
 from server.erasure.domain.failure_reason import caller_audit_subject, shown_reason
 from server.erasure.domain.person_hash import person_hash
@@ -79,6 +81,7 @@ from server.erasure.domain.scopes import (
 )
 from server.erasure.store import exports as erasure_exports
 from server.erasure.store import ledger as erasure_ledger
+from server.erasure.store import writes_left
 from server.erasure.store.rows import RequestStatusRow
 from server.erasure.store.stamped import may_have_tombstoned
 from server.identity.app.policy_gate import gate_row
@@ -248,12 +251,10 @@ async def handle_erasure_request(input: ErasureRequestInput) -> ErasureRequestOu
             await _refuse_hidden_namespace(input, auth)
             allowed = True
         if not allowed:
-            named = scope_namespaces(input.scope_type, input.scope_value)
-            target = (
-                f"admin on the target {quoted_name(named[0])}, "
-                if input.scope_type in ("namespace", "session")
-                else ""
-            )
+            target = ""
+            if input.scope_type in ("namespace", "session"):
+                named = scope_namespaces(input.scope_type, input.scope_value)[0]
+                target = f"admin on the target {quoted_name(named)}, "
             raise AuthInsufficientError(
                 authz.unwielded_note(
                     f"erasure on scope_type={input.scope_type!r} requires {target}an org admin "
@@ -280,11 +281,20 @@ async def handle_erasure_request(input: ErasureRequestInput) -> ErasureRequestOu
             previously_completed=set(),
         )
     out.ignored_args = ignored
-    return (
-        ErasureRequestOutput.model_validate(codes_only(out.model_dump()))
-        if row.get("mirror_marked")
-        else out
-    )
+    if input.scope_type == "user_id":
+        out.memories_written_left, out.memories_written_left_truncated = await _written_left(
+            "erasure.request", input.org, input.scope_value
+        )
+    if row.get("mirror_marked"):
+        return ErasureRequestOutput.model_validate(codes_only(out.model_dump()))
+    # Sequential: the saga wrote its hold rows moments ago, perhaps on another replica.
+    with ch.sequential_reads():
+        held = await _hold_fields(
+            "erasure.request", input.org, [(erasure_id, input.scope_type, input.scope_value)]
+        )
+    if (fields := held.get(erasure_id)) is not None:
+        _set_hold_fields(out, fields)
+    return out
 
 
 async def _request_speaker(
@@ -834,13 +844,18 @@ async def _erasure_status(input: ErasureStatusInput) -> ErasureStatusOutput:
         out.sources_without_reader, out.sources_without_reader_truncated = await _sources_left(
             str(row["org"])
         )
+        out.memories_written_left, out.memories_written_left_truncated = await _written_left(
+            "erasure.status", str(row["org"]), str(row["scope_value"])
+        )
     # `codes_only` keeps the sources: they are the organization's present collections,
     # name no mirror or code store, and are no part of the receipt.
     if row.get("mirror_marked") and not authz.is_platform_admin(auth):
         return ErasureStatusOutput.model_validate(codes_only(out.model_dump()))
     fields = (
         await _hold_fields(
-            str(row["org"]), [(out.erasure_id, str(row["scope_type"]), str(row["scope_value"]))]
+            "erasure.status",
+            str(row["org"]),
+            [(out.erasure_id, str(row["scope_type"]), str(row["scope_value"]))],
         )
     ).get(out.erasure_id)
     if fields is not None:
@@ -849,10 +864,10 @@ async def _erasure_status(input: ErasureStatusInput) -> ErasureStatusOutput:
 
 
 async def _hold_fields(
-    org: str, erasures: list[tuple[str, str, str]]
+    op: str, org: str, erasures: list[tuple[str, str, str]]
 ) -> dict[str, hold_waits.HoldFields]:
     """The legal-hold fields of the erasures for the caller; none, noted in `degraded`,
-    when they cannot be read: a status read never fails on holds."""
+    when they cannot be read: an answer never fails on holds."""
     erasures = [
         e for e in erasures if e[1] in ("user_id", "namespace", "namespace_list", "speaker")
     ]
@@ -860,14 +875,15 @@ async def _hold_fields(
         return {}
     try:
         return await hold_waits.hold_fields(org, erasures)
-    except Exception as e:  # noqa: BLE001 — a status read never fails on holds
-        log.warning("erasure hold fields unread: %s", type(e).__name__)
-        degradations.partial("erasure.status", "hold_fields_unread", e)
+    except Exception as e:  # noqa: BLE001 — an answer never fails on holds
+        log.warning("%s: erasure hold fields unread: %s", op, type(e).__name__)
+        degradations.partial(op, "hold_fields_unread", e)
         return {}
 
 
 def _set_hold_fields(
-    out: ErasureStatusOutput | ErasureListRow, fields: hold_waits.HoldFields
+    out: ErasureRequestOutput | ErasureStatusOutput | ErasureListRow,
+    fields: hold_waits.HoldFields,
 ) -> None:
     out.held_skipped = fields.held_skipped
     out.waiting_on_holds = (
@@ -889,6 +905,41 @@ async def _sources_left(org: str) -> tuple[list[SourceWithoutReader] | None, boo
         return None, False
     listed = [SourceWithoutReader(namespace=ns, name=name, kind=kind) for ns, name, kind in sources]
     return listed, truncated
+
+
+async def _written_left(
+    op: str, org: str, user_id: str
+) -> tuple[list[MemoriesWrittenLeft] | None, bool]:
+    """The memories the user wrote under their own account, deleted ones included, which a
+    user erasure's scope (the rows filed under the user id) does not reach, in the
+    namespaces an org-wide read shows the caller, and whether more namespaces hold one than
+    are listed. Their writers are the user's spellings and every token the person made,
+    directly or below a token of theirs, revoked or expired ones included
+    (`writes_left.memories_written_left`). `(None, False)` when a read failed: never a
+    partial list or "none"."""
+    try:
+        shown = erasure_exports.Shown()
+        if auth_context.current_auth() is not None:
+            hidden = set(await auth_context.org_wide_read_hidden(org))
+            if "*" in hidden:
+                raise BackendUnavailableError("the namespaces this caller may read are unread")
+            collections = await auth_context.readable_collections(org)
+            shown = erasure_exports.Shown(
+                hidden=tuple(sorted(hidden)),
+                collections=None if collections is None else tuple(sorted(set(collections))),
+            )
+        if pg.enabled():
+            await mode_steps.ready(pg_service_accounts.STEP)  # the statement reads its tokens
+        counts, truncated = await writes_left.memories_written_left(
+            org, user_id, await folded_spellings(org, user_id), shown=shown
+        )
+    except Exception as e:  # noqa: BLE001 — the answer goes out without the counts
+        log.warning(
+            "%s: memories written under the user's own account unread (%s)", op, type(e).__name__
+        )
+        degradations.partial(op, "memories_written_left_unread")
+        return None, False
+    return [MemoriesWrittenLeft(namespace=ns, memories=n) for ns, n in counts], truncated
 
 
 _SPEAKER_COUNTS = (
@@ -1144,6 +1195,7 @@ async def _erasure_list(input: ErasureListInput) -> ErasureListOutput:
         rows = [codes_only(r) if r.get("mirror_marked") else r for r in rows]
     # One read of the page's wait rows; a withheld mirror receipt carries no hold field.
     fields = await _hold_fields(
+        "erasure.list",
         input.org,
         [
             (str(r["id"]), str(r["scope_type"]), str(r["scope_value"]))

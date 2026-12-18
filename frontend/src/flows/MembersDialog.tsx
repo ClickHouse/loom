@@ -315,7 +315,7 @@ export function MembersDialog({
     canManage || rows === null
       ? null
       : manage === false
-        ? needsRole("admin", name)
+        ? needsRole("admin", name, whoami)
         : manageLine(
             whoami,
             rows.some((r) => namesMe(r, me)),

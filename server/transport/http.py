@@ -461,7 +461,8 @@ async def _resolve_branch_name(
     except UnknownBranchError as e:
         raise _refuse(op, call, e.status_code, error_code=e.code, e=e, detail=e.extra) from e
     except ActedForRefused as e:  # a refused subject, answered as `_authorize` answers it
-        raise _refuse(op, call, 403, error_code=gates.ROLE_REFUSAL_CODE, e=e) from e
+        why = {"reason": e.reason}
+        raise _refuse(op, call, 403, error_code=gates.ROLE_REFUSAL_CODE, e=e, detail=why) from e
     except PermissionError as e:
         # Refused as `_authorize` refuses a code index whose check could not run: the
         # server's failure, worth a retry, never a branch that is not there.
@@ -580,6 +581,8 @@ async def _authorize(
         why: dict[str, object] = (
             ar.reason_fields(ns, unverified=unverified)
             if ns and indexed
+            else {"reason": e.reason}
+            if isinstance(e, ActedForRefused)
             else unverified_class(gates.ROLE_REFUSAL_CODE, unverified)
         )
         raise _refuse(op, call, 403, error_code=gates.ROLE_REFUSAL_CODE, e=e, detail=why) from e
@@ -893,6 +896,7 @@ async def _finish_success(
 
 def _with_error_headers(
     endpoint: Callable[[Request, Response], Awaitable[Any]],
+    error_detail: Callable[[dict[str, Any], int], dict[str, Any]] | None = None,
 ) -> Callable[[Request, Response], Awaitable[Any]]:
     async def respond(request: Request, response: Response) -> Any:
         try:
@@ -907,6 +911,10 @@ def _with_error_headers(
                     error.to_detail(),
                     dict(error.headers() or {}),
                 )
+            # The op's own fields (`Operation.error_detail`) on every coded refusal, the
+            # gates' included.
+            if error_detail is not None and isinstance(detail, dict) and detail.get("code"):
+                detail = error_detail(detail, status)
             # FastAPI replaces the injected response on errors. Copy only
             # diagnostic metadata, never body framing or cookies.
             for name in (
@@ -1022,7 +1030,7 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
             invocation.record_outcome(span, "success")
             return result
 
-    return _with_error_headers(observed)
+    return _with_error_headers(observed, op.error_detail)
 
 
 def _success_headers(

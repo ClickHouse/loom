@@ -165,7 +165,14 @@ export function MoveDocumentsDialog({
       >
         <div className="space-y-4">
           <p className="text-sm text-text-muted">{`From ${fromLabel}`}</p>
-          <Select id="move-documents-to" label="To" value={to} placeholder="Pick a place" onSelect={setTo} showSearch>
+          <Select
+            id="move-documents-to"
+            label="To"
+            value={to || undefined}
+            placeholder="Pick a place"
+            onSelect={setTo}
+            showSearch
+          >
             {places.map((p) => (
               <Select.Item key={p.namespace} value={p.namespace}>
                 <span className="collection-depth" style={{ "--depth": p.depth } as CSSProperties}>

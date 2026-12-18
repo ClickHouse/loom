@@ -20,8 +20,8 @@ import {
 import { useStore, useIdentity } from "../../lib/state";
 import { hasOrgAdminClaim } from "../../lib/role";
 import { canUpdateNamespace, restrictedReason } from "../../lib/namespaceUpdate";
-import { NO_NAMESPACE_PICKED, needsRole, useNamespaceRoleRead } from "../../lib/namespaceRole";
-import { holdsDirectRow, roleGap, scopedUnseen, serverDecides, unreadLine } from "../../lib/callReason";
+import { NO_NAMESPACE_PICKED, needsRole, serverDecides, useNamespaceRoleRead } from "../../lib/namespaceRole";
+import { holdsDirectRow, roleGap, scopedUnseen, unreadLine } from "../../lib/callReason";
 import { invalidateShared, sharedBudgetStatus } from "../../lib/sharedReads";
 import { useGrantRows } from "../../lib/useGrantRows";
 import { Skeleton } from "../../components/Skeleton";
@@ -182,7 +182,7 @@ function SpendTab() {
     if (capUnread && !(canEditCap && bothRead)) return capUnread;
     if (canEditCap) return null;
     if (scopedUnseen(whoami, holdsDirectRow(capRead.rows, ns))) return serverDecides(ns);
-    return needsRole("admin", ns);
+    return needsRole("admin", ns, whoami, capRead.role);
   };
   const capReason = editCapReason();
 

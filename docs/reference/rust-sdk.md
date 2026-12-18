@@ -233,6 +233,17 @@ Calls do not follow redirects. The `Error::Api` for a response with status 301,
 retry hint or detail is read from that response's body, and no part of the body
 or of the `Location` header is in the error.
 
+`Error::NotApplied { op, fields, stored }` reports a 2xx answer that shows the
+server did not apply a request field the operation checks: a server a release
+behind answers a call whose field it does not know without that field, naming it
+in `ignored_args` or leaving out the field only a server that applied it sends.
+`fields` names the fields in the operation's order, and `stored` is true when a
+write was stored without them, so sending it again writes it again. It is
+`Dependency`, retryable only when nothing was stored, and its `CallFailure`
+metadata keeps the answer's `ignored_args`. For an operation whose checked fields
+include `audience`, an answer that does not echo the audience the request sent
+is not applied either.
+
 The default timeout is 60 seconds per HTTP attempt, including the response
 body. Call options override client defaults for one call. Retries after
 dispatch require declared idempotence. Declared idempotent writes reuse one

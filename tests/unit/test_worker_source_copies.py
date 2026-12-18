@@ -56,6 +56,7 @@ from server.knowledge.domain.mcp_worker_source import (
     encode_worker_source,
     worker_copied,
 )
+from server.knowledge.store.source_retirements import Retirement
 from server.operations.base import Role
 from server.settings import settings
 from server.workers import pass_context
@@ -824,9 +825,9 @@ def ending(world: _World, monkeypatch: pytest.MonkeyPatch) -> list[Any]:
         events.append(("lease", namespace))
         yield
 
-    async def queue(src) -> bool:
+    async def queue(src) -> Retirement:
         events.append(("queue", src.source_id))
-        return True
+        return Retirement(src.org, src.namespace, src.name, src.source_id, src.kind, "mirror")
 
     async def insert(src) -> None:
         events.append(("row", src.active, src.pending_delete, src.worker_history))
@@ -835,7 +836,7 @@ def ending(world: _World, monkeypatch: pytest.MonkeyPatch) -> list[Any]:
         events.append(("state", name, detail))
 
     monkeypatch.setattr(w.source_ops, "sources_lease", lease)
-    monkeypatch.setattr(w.source_ops, "_queue_retirement", queue)
+    monkeypatch.setattr(w.source_ops, "_queue_removal", queue)
     from server.knowledge.app import source_push
 
     monkeypatch.setattr(source_push, "retire", AsyncMock())

@@ -174,7 +174,11 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> _Store:
     async def _no_mirror(src: KnowledgeSource) -> bool:
         return False
 
+    async def _no_entry(src: KnowledgeSource) -> None:
+        return None
+
     monkeypatch.setattr(app, "_queue_retirement", _no_mirror)
+    monkeypatch.setattr(app, "_queue_removal", _no_entry)
 
     async def _probe(
         kind: str, config: dict[str, Any], credential: str, *, items: Any = None

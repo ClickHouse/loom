@@ -139,7 +139,8 @@ def parse_namespace_list(scope_value: str) -> list[str]:
 
 def scope_namespaces(scope_type: str, scope_value: str) -> list[str]:
     """The namespaces a namespace, namespace-list, session or speaker scope names; none for
-    any other scope. ValueError for a value it cannot read."""
+    any other scope. ValueError for a value it cannot read, and for a speaker scope in its
+    request form: only its stored or fence form (`speaker_fence_of`) is read."""
     if scope_type == "namespace":
         return [scope_value]
     if scope_type == "namespace_list":

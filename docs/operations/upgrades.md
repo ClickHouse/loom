@@ -917,8 +917,9 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    upgrades](../architecture/rolling-upgrades.md#the-rules), rule 417) writes one row per
    namespace and original and one per uploader of each, at about 25,000 rows a second. The
    steps that copy the document sources' registry, their push setups and the mirrors
-   ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 444) write one
-   row per source name, push setup and mirror. A router runs `loom router migrate` and
+   ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 454) write one
+   row per source name, push setup and mirror, and the steps of rule 460 write one row per
+   pending retirement and one per exclusion list. A router runs `loom router migrate` and
    starts on the new build before the cells ([the org registry](#the-org-registry)). Then,
    before any process of a cell with `LOOM_JWT_END_USER_ISSUERS_JSON` set starts, stage the
    new build's fingerprint of its unchanged configuration, which no longer lists its

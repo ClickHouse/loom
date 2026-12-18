@@ -179,6 +179,7 @@ knowledge_bulk_delete = Operation(
     idempotent=True,
     required_role=Role.WRITER,
     audit=True,
+    criticality="batch",
 )
 
 knowledge_bulk_add = Operation(
@@ -189,6 +190,7 @@ knowledge_bulk_add = Operation(
     idempotent=True,
     required_role=Role.WRITER,
     audit=False,
+    criticality="batch",
 )
 
 knowledge_get = Operation(

@@ -5318,6 +5318,11 @@ export interface ErasureStepResult {
   notes?: string;
 }
 
+export interface MemoriesWrittenLeft {
+  namespace: string;
+  memories: number;
+}
+
 export interface ErasureRequestOutput {
   erasure_id: string;
   status: "in_progress" | "completed" | "failed";
@@ -5328,10 +5333,15 @@ export interface ErasureRequestOutput {
   residue?: Record<string, number>;
   verified_at?: string | null;
   census?: Record<string, number> | null;
+  held_skipped?: number | null;
+  waiting_on_holds?: WaitingOnHold[] | null;
+  holds_partial?: boolean | null;
   purge?: boolean;
   failure_reason?: string;
   steps_completed?: string[];
   ignored_args?: string[];
+  memories_written_left?: MemoriesWrittenLeft[] | null;
+  memories_written_left_truncated?: boolean;
 }
 
 export interface SpeakerIdentifiersInput {
@@ -5484,6 +5494,8 @@ export interface ErasureStatusOutput {
   purge?: boolean;
   sources_without_reader?: SourceWithoutReader[] | null;
   sources_without_reader_truncated?: boolean;
+  memories_written_left?: MemoriesWrittenLeft[] | null;
+  memories_written_left_truncated?: boolean;
   held_skipped?: number | null;
   waiting_on_holds?: WaitingOnHold[] | null;
   holds_partial?: boolean | null;
@@ -12610,7 +12622,7 @@ export interface MemoryCopyToInput {
   from_namespace: string;
   /** Source memory_key to copy. */
   memory_key: string;
-  /** Which agent's row to copy; '*' resolves to the most recently written row for the key under any agent, of from_user_id and from_session_id when named. */
+  /** Which agent's row to copy; '*' takes the row a read of the key under any agent serves, of from_user_id and from_session_id when named. */
   from_agent?: string;
   from_user_id?: string;
   from_session_id?: string;

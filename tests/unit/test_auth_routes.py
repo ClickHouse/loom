@@ -226,6 +226,27 @@ def test_whoami_lists_the_roles_the_checks_count_beside_the_minted_ones(
     assert body["delegated"] is ("creator" in claims)
 
 
+def test_whoami_lists_a_scoped_tokens_namespace_roles_and_where_it_saves(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A token scoped per namespace acts by its `ns_roles`, not its empty `roles`: the answer
+    lists them, and the namespace a call that names none saves to."""
+    monkeypatch.setattr(rev, "_loaded", True)
+    token = mint_token(
+        subject="ben",
+        org="o",
+        namespaces=["gated", "notes"],
+        roles=[],
+        ns_roles={"gated": "admin", "notes": "viewer"},
+        saves_to="gated",
+        is_service_account=False,
+    )
+    body = _client().get("/v1/whoami", headers={"Authorization": f"Bearer {token}"}).json()
+    assert body["roles"] == [] and body["wielded_roles"] == []
+    assert body["ns_roles"] == {"gated": "admin", "notes": "viewer"}
+    assert body["saves_to"] == "gated"
+
+
 def test_the_app_serves_the_routes() -> None:
     from server.main import app
 

@@ -440,9 +440,11 @@ floor, unless `honourAbstain: false`. See
 Every failure is a `LoomError` with `status`, `code` (the server's `detail.code`),
 `message`, `requestId`, `detail` and `op`, plus `category` (an `ErrorCategory`) and
 `retryable` from the server's `detail`
-([the error envelope](./errors.md#the-error-envelope-over-http)). For an error whose body
-has neither, or one the SDK raised itself, the SDK's own class answers (`detail` stays what
-the server sent):
+([the error envelope](./errors.md#the-error-envelope-over-http)); an assistant error's
+`detail` carries `reason`, `next_step` and `outcome`
+([failures and next steps](../architecture/assistant.md#failures-and-next-steps)). For an
+error whose body has no `category` or `retryable`, or one the SDK raised itself, the SDK's
+own class answers (`detail` stays what the server sent):
 
 - an op request whose connection the server never saw (code `NETWORK`) is `dependency`
   and retryable. The fetch must name a connect error: `ECONNREFUSED`, `ENOTFOUND`, `EAI_AGAIN`,
@@ -458,7 +460,10 @@ the server sent):
 - a 2xx whose body is not JSON (`INVALID_RESPONSE`) is `internal`;
 - a 2xx answer that did not apply a field the call sent (`NotAppliedError`) is
   `dependency`, retryable only when the call stored nothing: another replica may know the
-  field, but a write was already made without it;
+  field, but a write was already made without it. The fields checked are the op's
+  `appliedFields`. For an op whose `appliedFields` names `audience`, an answer that does
+  not echo the audience the request sent, in the body or in an `X-Loom-Audience` header of
+  the transport's `headers` option, is not applied either;
 - a `baseUrl` that is not an http(s) URL, or that holds a `user:password@`, a query, a
   fragment or an `@` in its path (written `%40`), is refused when the transport is built,
   with an `input` `LoomError`, not retryable, whose message holds no part of it;
