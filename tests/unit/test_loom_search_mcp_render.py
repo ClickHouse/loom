@@ -648,24 +648,29 @@ def test_each_summary_hint_followed_with_the_listed_schema_reads_its_own_row(
     assert read == [("alice", writer, "s1"), ("alice", writer, "s2")]
 
 
+@pytest.mark.parametrize("other_user", [None, "other"])
 def test_an_assistant_read_named_by_a_shared_hit_s_own_fields_reads_no_shared_copy(
-    harness: Any, monkeypatch: pytest.MonkeyPatch
+    harness: Any, monkeypatch: pytest.MonkeyPatch, other_user: str | None
 ) -> None:
-    """A shared hit's `agent` is `_shared`, which no row of loom.memory carries, and its copy
-    is in loom.shared, which memory.get does not read. On the assistant toolset a read named
-    by the hit's own fields misses under `_shared`, then reads the key's row under any agent
-    of the caller's user: another row of the key, or none."""
+    """A read under `_shared` looks for personal rows in loom.memory. If both reads miss,
+    another user's row in scope can supply a hint but never the answer's value."""
     import server.memory.store as memory_repo
     import server.transport.mcp_call as mcp_call
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 
-    read: list[tuple[str, str, str]] = []
+    read: list[tuple[str, str, str, ReadFilters]] = []
 
-    async def get_by_key(identity: Any, key: str, **_: Any) -> None:
-        read.append((identity.namespace, identity.agent, key))
+    async def get_by_key(
+        identity: Any, key: str, *, scope: ReadFilters, **_: Any
+    ) -> SimpleNamespace | None:
+        read.append((identity.namespace, identity.agent, key, scope))
+        if other_user and identity.agent == "*" and scope == WHOLE_NAMESPACE:
+            return SimpleNamespace(user_id=other_user, value="another user's row")
+        return None
 
     monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
     args = {"namespace": "alice", "memory_key": "pr/7", "agent": "_shared", "session_id": "-"}
-    asyncio.run(
+    response = asyncio.run(
         mcp_call._call_tool(
             1,
             {"name": "loom_memory_get", "arguments": args},
@@ -675,7 +680,17 @@ def test_an_assistant_read_named_by_a_shared_hit_s_own_fields_reads_no_shared_co
             toolset="assistant",
         )
     )
-    assert read == [("alice", "_shared", "pr/7"), ("alice", "*", "pr/7")]
+    assert read == [
+        ("alice", "_shared", "pr/7", WHOLE_NAMESPACE),
+        ("alice", "*", "pr/7", ReadFilters(scope="own_user", user_id="-", session_id=None)),
+        ("alice", "*", "pr/7", WHOLE_NAMESPACE),
+    ]
+    answer = response["result"]["structuredContent"]
+    assert answer["found"] is False and answer["value"] is None
+    if other_user:
+        assert f"user_id {other_user!r}" in answer["next"]
+    else:
+        assert "next" not in answer
 
 
 _DISPUTED_LEAD = (
