@@ -2182,6 +2182,39 @@ def test_a_rebuild_that_skips_the_last_member_still_speaks_for_the_tier(
     assert delta.get("features", []) == (["full"] if every else [])
 
 
+@pytest.mark.parametrize("mode", ["worker", "upload"])
+def test_a_window_that_selects_only_a_member_with_no_config_retires_its_changed_file(
+    tmp_path: Path, mode: str
+) -> None:
+    """The root references `app/build.json`, which neither the base nor the head holds,
+    and `lib`, and the window edits `app/src/a.ts` alone. The rebuild selects `app`, which
+    owns the file by its directory, skips it and indexes nothing: no build compiles a.ts,
+    and the delta lists it as deleted, of the window's files alone, while `lib`'s file,
+    which the window did not change, keeps its rows."""
+    files = {
+        "tsconfig.json": json.dumps(
+            {"files": [], "references": [{"path": "app/build.json"}, {"path": "lib"}]}
+        ),
+        "app/src/a.ts": "export const a = 1;\n",
+        "lib/tsconfig.json": json.dumps({"include": ["src"]}),
+        "lib/src/c.ts": "export const c = 1;\n",
+    }
+    repo, base = _layout(tmp_path, files)
+    (repo / "app/src/a.ts").write_text("export const a = 2;\n")
+    head = _commit(repo, "edit a file of a member with no config")
+    if mode == "worker":
+        proc, out = _compiled_status(tmp_path, repo, base, head), tmp_path / "delta.json"
+    else:
+        proc, out = _uploaded_status(tmp_path, repo, base), tmp_path / "uploaded.json"
+    assert proc.returncode == 0, proc.stderr
+    assert "project app/build.json is not in the tree — skipped" in proc.stderr
+    delta = json.loads(out.read_text())
+    assert delta["files"] == []
+    assert delta["deleted_files"] == ["app/src/a.ts"]
+    assert delta["skipped_files"] == []
+    assert "full" not in delta.get("features", [])
+
+
 @pytest.mark.parametrize("deleted", [False, True], ids=["edited", "deleted"])
 @pytest.mark.parametrize("mode", ["worker", "upload"])
 def test_a_member_config_change_rebuilds_the_configs_that_share_its_directory(

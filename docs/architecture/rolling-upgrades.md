@@ -9035,14 +9035,15 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      which read stale as above. `tests/integration/test_code_scip_tier_watermark.py` checks
      N's writes and ends of the marks, `tests/unit/test_code_scip_go_delta_worker.py` the
      deleted-since key, and `tests/unit/test_run_typescript_delta_umbrella.py` the
-     TypeScript harness's deletions; the mixed-version gate does not check this rule.
-     N's Python harness lists as deleted each file a window changed that the index holds
-     no document for, and after a change to the root `scip-pyrightconfig.json` or
-     `pyrightconfig.json` it converts the whole index and lists so each tracked Python file
-     the index lacks; N-1 lists neither and writes no delta for a window that changes only
-     that config, so those rows read as current on both builds, as they do on N-1 alone,
-     until a window N runs that changes the file or that config, or N's next full run.
-     `tests/unit/test_scip_harness_windows.py` checks N's.
+     TypeScript harness's deletions, and `tests/unit/test_scip_harness_windows.py` the Python
+     harness's. N's Python harness lists as deleted each file a window changed that the
+     index holds no document for, and after a change to the root `scip-pyrightconfig.json`
+     or `pyrightconfig.json` it converts the whole index and lists so each tracked Python
+     file the index lacks; N-1 lists neither, and for a window that changes only that
+     config writes no delta (worker) or an empty one (upload), so those rows read as
+     current on both builds, as they do on N-1 alone, until a window N runs that changes
+     the file or that config, or N's next full run. The mixed-version gate does not check
+     this rule.
 
 447. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
      compiler delta of any tier but the JVM's marks each file it applied whose fast-tier

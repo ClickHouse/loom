@@ -251,8 +251,9 @@ def test_a_python_config_scip_python_does_not_read_rebuilds_nothing(
     tmp_path: Path, config: str
 ) -> None:
     """scip-python reads its config at the root only, and a `pyproject.toml` only when the
-    root holds no config, which the harness writes when the tree has none: a window that
-    changes another changes no file of the index, and writes no delta."""
+    root holds no config, and the harness writes a `pyrightconfig.json` when the tree lacks
+    one: a window that changes another changes no file of the index, and writes no
+    delta."""
     w = _Window(tmp_path, "python")
     (w.repo / config).write_text('[tool.pyright]\nexclude = ["src/a.py"]\n')
     head = _commit(w.repo, f"change {config}")

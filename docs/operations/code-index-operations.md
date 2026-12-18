@@ -967,7 +967,7 @@ memory the workers process has. The full index of such a tree takes about an hou
   changes the root `scip-pyrightconfig.json` or `pyrightconfig.json`, which say which files
   the index holds, converts the whole index and lists as deleted each tracked Python file
   the index lacks. scip-python reads the first of the two that exists, and the harness
-  writes a `pyrightconfig.json` when the tree has neither, so it never reads a
+  writes a `pyrightconfig.json` when the tree lacks one, so it never reads a
   `pyproject.toml`.
 - **A variable a repository's configuration reads reaches a compiler tier only by name,
   and only for an operator's repository.** Each tier sets its own variables (`PATH`,

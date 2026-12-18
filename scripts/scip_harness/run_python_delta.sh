@@ -5,8 +5,9 @@
 # Unlike scip-clang there is no per-TU delta mode — scip-python re-indexes
 # the whole python surface (~2min on the ClickHouse corpus) — so this pass
 # runs the full index and lets the converter's --changed-files filter bound
-# the UPLOAD to the window's changed .py and .pyi files. Watermark: scip_commit_py
-# (producer-scoped on apply; never touches the C++ scip_commit).
+# the UPLOAD to the window's changed .py and .pyi files, or, when the window
+# changes the config scip-python reads, uploads the whole index. Watermark:
+# scip_commit_py (producer-scoped on apply; never touches the C++ scip_commit).
 #
 # Usage: run_python_delta.sh <checkout> <loom_url>
 # Env: LOOM_API_KEY (writer), SCIP_PYTHON (bin), PYTHON (venv python),
@@ -151,8 +152,8 @@ if [[ -n "$BASE" ]]; then
   window_files "$WORK" "$BASE" "$HEAD_SHA" '*.[pP][yY]' '*.[pP][yY][iI]'
   # The project's config says which files the index holds: a window that changes it can
   # drop or add any file, changed or not. scip-python reads the first of these at the root
-  # that exists, and the harness writes the second when the tree has neither (below), so
-  # it never reads a pyproject.toml.
+  # that exists, and the harness writes the second when the tree lacks it (below), so it
+  # never reads a pyproject.toml.
   mkdir -p "$WORK/config-window"
   window_files "$WORK/config-window" "$BASE" "$HEAD_SHA" scip-pyrightconfig.json pyrightconfig.json
   if [[ -s "$WORK/config-window/changed.txt" || -s "$WORK/config-window/deleted.txt" ]]; then
