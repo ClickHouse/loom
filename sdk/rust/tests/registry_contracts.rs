@@ -8956,6 +8956,36 @@ fn cost_summary() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "cost.summary:group_by_values"
     );
+    assert_eq!(
+        encoded["total_storage_bytes"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "cost.summary:total_storage_bytes"
+    );
+    assert_eq!(
+        encoded["total_index_memory_bytes"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "cost.summary:total_index_memory_bytes"
+    );
+    assert_eq!(
+        encoded["total_compute_cpu_s"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "cost.summary:total_compute_cpu_s"
+    );
+    assert_eq!(
+        encoded["total_estimated_cost_usd"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "cost.summary:total_estimated_cost_usd"
+    );
+    assert_eq!(
+        encoded["estimated"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "cost.summary:estimated"
+    );
+    assert_eq!(
+        encoded["compute_from"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "cost.summary:compute_from"
+    );
 }
 #[test]
 fn cost_budget_status() {

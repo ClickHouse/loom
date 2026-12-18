@@ -24,6 +24,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "code.repo.set_documents": {"auto_anchor_exclude": "", "auto_anchors": "", "body_marks": ""},
     # A server a release behind stores offers alone and answers without `read_back`.
     "code.repo.set_pr_decisions": {"read_back": "read_back"},
+    # A server a release behind answers the ledger sums without the measures, and names
+    # `measures` in `ignored_args`.
+    "cost.summary": {"measures": ""},
     # A server a release behind searches `namespace` alone, and names `namespaces` in
     # `ignored_args`.
     "decision.precedents": {"namespaces": ""},

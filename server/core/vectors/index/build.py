@@ -59,7 +59,7 @@ import logging
 import threading
 import time
 from collections import Counter
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -254,6 +254,22 @@ def _ready_graphs(spec: IndexSpec, states: Sequence[IndexState]) -> dict[tuple[s
         for s in states
         if s.method == vi.HNSW and (s.build == vi.READY or vi.READY_AT in s.ages_ms)
     }
+
+
+async def graph_bytes_by_namespace(
+    plane: Plane, org: str, namespaces: Collection[str] | None
+) -> dict[str, int]:
+    """The loaded graph bytes of each of the org's namespaces' ready index on `plane`, as
+    its build row records them (`_ready_graphs`, the figure the cache check counts);
+    `namespaces` None: every indexed namespace of the org.
+    One read of the org's build states; an index turned off holds no graph. A graph still
+    building counts nothing until it is ready."""
+    spec = plane.spec
+    if index_state.disabled(spec):
+        return {}
+    graphs = _ready_graphs(spec, await index_state.org_build_states(spec, org))
+    keep = None if namespaces is None else set(namespaces)
+    return {ns: n for (_, _, ns), n in graphs.items() if keep is None or ns in keep}
 
 
 async def read_pass(plane: Plane, states: Sequence[IndexState]) -> Pass:

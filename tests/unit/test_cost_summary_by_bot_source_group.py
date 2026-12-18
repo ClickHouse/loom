@@ -1,0 +1,187 @@
+"""cost.summary groups the ledger by `bot`, by `source` (the registered source a row's
+`args['source_id']` names, with its name) and by `idp_group` (each identity-provider group
+the caller is in now). A call counts in each of its caller's groups, so those rows
+overlap and the totals count it once. The statements run on clickhouse-local against the
+production table definitions."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
+
+from server.auth.context import OrgScopeFilter
+from server.insights.api.models_cost import CostSummaryInput, CostSummaryOutput
+from server.insights.app import cost as h
+from server.insights.store import cost as cost_store
+from server.knowledge.app import source_names
+from tests.fixtures.ledger_rows import event_row, insert_sql
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+
+NOW = datetime.now(UTC)
+TODAY = NOW.date()
+ALICE, BOB, CAROL = "alice@example.com", "bob@example.com", "carol@example.com"
+DOCS_ID = "5f0c1d2e-0000-4000-8000-000000000001"
+OTHER_ID = "5f0c1d2e-0000-4000-8000-000000000002"
+
+sql_test = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+
+
+def _group(group_id: str, members: list[str], **kw: Any) -> dict[str, Any]:
+    return {
+        "org": "acme",
+        "group_id": group_id,
+        "members": members,
+        "deleted": False,
+        "version": 1,
+        **kw,
+    }
+
+
+def _client() -> LocalCH:
+    """Alice (in eng and ops) and Bob (in eng) ask through a bot, Carol (in no live group)
+    asks directly, and a source's sync turn and a call that proved another source run with
+    no caller."""
+    rows = [
+        event_row(ts=NOW, subject=ALICE, bot="triage-bot", upstream_cost_usd=0.25),
+        event_row(ts=NOW, subject=BOB, bot="triage-bot", upstream_cost_usd=0.125),
+        event_row(ts=NOW, subject=CAROL, upstream_cost_usd=0.0625),
+        event_row(
+            ts=NOW,
+            operation="worker.knowledge_source_sync.turn",
+            kind="worker",
+            request_id="st_" + "a" * 32,
+            args={"source_id": DOCS_ID},
+            upstream_cost_usd=0.5,
+        ),
+        event_row(
+            ts=NOW,
+            operation="knowledge.source_worker.turn",
+            args={"source_id": OTHER_ID},
+        ),
+    ]
+    groups = [
+        _group("eng", [ALICE, BOB]),
+        _group("ops", [ALICE]),
+        # A deleted group, and Carol's group in another org, count for nobody here.
+        _group("old", [CAROL], deleted=True, version=2),
+        _group("other", [CAROL], org="globex"),
+    ]
+    return LocalCH(
+        ddl("agent_events"),
+        ddl("agent_events_private"),
+        ddl("principal_groups"),
+        *(insert_sql("loom.agent_events", [r]) for r in rows),
+        *(insert_sql("loom.principal_groups", [g]) for g in groups),
+    )
+
+
+def _summary(monkeypatch: pytest.MonkeyPatch, group_by: list[str]) -> CostSummaryOutput:
+    monkeypatch.setattr(h, "get_client", _client)
+    inp = CostSummaryInput(
+        org="acme", namespace="team-a", from_date=TODAY, to_date=TODAY, group_by=group_by
+    )
+    return asyncio.run(h.handle_cost_summary(inp))
+
+
+@pytest.fixture
+def named(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, list[str], str | None]]:
+    """The source registry: one source by name; it does not hold the other id."""
+    asked: list[tuple[str, list[str], str | None]] = []
+
+    async def names_of(
+        org: str, ids: list[str], *, namespace: str | None, scope: OrgScopeFilter | None
+    ) -> dict[str, str]:
+        asked.append((org, sorted(ids), namespace))
+        return {DOCS_ID: "design-docs"}
+
+    monkeypatch.setattr(source_names, "names_of", names_of)
+    return asked
+
+
+@sql_test
+def test_by_bot_each_bot_books_its_calls(monkeypatch: pytest.MonkeyPatch) -> None:
+    out = _summary(monkeypatch, ["bot"])
+    by_bot = {r.bot: (r.ops, r.cost_usd) for r in out.rows}
+    assert by_bot == {"triage-bot": (2, 0.375), "": (3, 0.5625)}
+    assert (out.total_ops, out.total_cost_usd) == (5, 0.9375)
+
+
+@sql_test
+def test_by_source_a_row_names_its_source_and_an_unknown_one_reads_empty(
+    monkeypatch: pytest.MonkeyPatch, named: list[tuple[str, list[str], str | None]]
+) -> None:
+    out = _summary(monkeypatch, ["source"])
+    by_source = {r.source: (r.ops, r.cost_usd, r.source_name) for r in out.rows}
+    assert by_source == {
+        DOCS_ID: (1, 0.5, "design-docs"),
+        OTHER_ID: (1, 0.0, ""),
+        "": (3, 0.4375, ""),
+    }
+    assert named == [("acme", sorted(["", DOCS_ID, OTHER_ID]), "team-a")]
+    assert (out.total_ops, out.total_cost_usd) == (5, 0.9375)
+
+
+@sql_test
+def test_by_group_a_call_counts_in_each_group_and_once_in_the_totals(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    out = _summary(monkeypatch, ["idp_group"])
+    by_group = {r.idp_group: (r.ops, r.cost_usd) for r in out.rows}
+    assert by_group == {
+        "group:eng": (2, 0.375),
+        "group:ops": (1, 0.25),
+        # No group: Carol, the sync turn and the call with no caller.
+        "": (3, 0.5625),
+    }
+    assert sum(r.ops for r in out.rows) == 6
+    assert (out.total_ops, out.total_cost_usd) == (5, 0.9375)
+
+
+@sql_test
+def test_by_group_and_day_the_totals_still_count_each_call_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    out = _summary(monkeypatch, ["day", "idp_group"])
+    assert {(r.day, r.idp_group) for r in out.rows} == {
+        (TODAY, "group:eng"),
+        (TODAY, "group:ops"),
+        (TODAY, ""),
+    }
+    assert (out.total_ops, out.total_cost_usd) == (5, 0.9375)
+
+
+def test_only_the_group_grouping_reads_the_group_membership() -> None:
+    assert "principal_groups" in cost_store.scan_source(["day", "idp_group"])
+    for dims in (["bot"], ["source"], ["day", "model"], []):
+        assert "principal_groups" not in cost_store.scan_source(dims)
+    assert cost_store.select_dims(["day", "source", "idp_group", "bot"]) == (
+        "toDate(ts) AS day, args['source_id'] AS source, g.idp_group AS idp_group, bot"
+    )
+
+
+def test_source_names_keep_the_sources_the_summary_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+    found = [(DOCS_ID, "team-a", "design-docs"), (OTHER_ID, "team-b", "elsewhere")]
+    asked: list[list[str]] = []
+
+    async def names_by_id(org: str, ids: list[str]) -> list[tuple[str, str, str]]:
+        asked.append(ids)
+        return found
+
+    async def admitted(scope: OrgScopeFilter, namespaces: list[str]) -> list[str]:
+        return [ns for ns in namespaces if ns == "team-b"]
+
+    monkeypatch.setattr(source_names.store, "names_by_id", names_by_id)
+    monkeypatch.setattr(source_names, "admitted", admitted)
+    one = asyncio.run(
+        source_names.names_of(
+            "acme", [DOCS_ID, "", OTHER_ID, DOCS_ID], namespace="team-a", scope=None
+        )
+    )
+    assert one == {DOCS_ID: "design-docs"}
+    assert asked == [sorted([DOCS_ID, OTHER_ID])]
+    scope = OrgScopeFilter(accessible=True, where="", params={})
+    org_wide = asyncio.run(source_names.names_of("acme", [DOCS_ID], namespace=None, scope=scope))
+    assert org_wide == {OTHER_ID: "elsewhere"}
