@@ -71,8 +71,10 @@ def unservable_name(args: Any) -> ValidationError | None:
     encode), named first in alphabetical order, then an org (`ORG_FIELDS`) or a namespace
     (`NAMESPACE_FIELDS`) past the bound a call may send (`sent_name_refusal`). It names the
     field and never the value: no stored row holds a lone surrogate, and no limiter key,
-    cache entry, statement or ledger row is to hold a name past its bound. A value that is
-    not a string is the model's to refuse."""
+    cache entry, statement or ledger row is to hold a name past its bound. The bound is the
+    length alone, of a new name and of one in use: which names may start a namespace is
+    judged after it, where the name is registered (`namespace_autoregister.refuse_new_name`).
+    A value that is not a string is the model's to refuse."""
     if not isinstance(args, dict):
         return None
     for name in sorted(IDENTITY_KEYS):

@@ -8,9 +8,10 @@ chat route, the task watch, the source push hook and the owner claim refuse them
 they admit a name. The status of an erasure of such a namespace is read with auth off, by
 a platform admin, and by an org-wide admin from whom an org-wide read does not hide the
 namespace, and that of a namespace-list erasure that names one by no caller that reads a
-list only where the gate admits it to every name. The bound counts length only: it judges
-no alphabet, and a name within it must still encode as UTF-8 and is still subject to the
-reserved names."""
+list only where the gate admits it to every name. The bound counts length only, for a new
+name and for one in use, and answers before anything is read of the name. A name within it
+must still encode as UTF-8, is still subject to the reserved names, and starts a namespace
+only where the rule for new names takes it (`namespace_autoregister.refuse_new_name`)."""
 
 from __future__ import annotations
 
@@ -18,6 +19,7 @@ import asyncio
 import dataclasses
 import json
 import logging
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
@@ -38,9 +40,20 @@ from server.auth.jwt import AuthInfo
 from server.core import org_admins, ratelimit, tenant_slots
 from server.core.cell import ORG_MAX_BYTES
 from server.core.errors import BACKEND_NOT_NOW, register_exception_handler
-from server.core.naming import NAMESPACE_MAX_LEN, sent_name_refusal, validate_namespace_name
+from server.core.naming import (
+    NAMESPACE_MAX_LEN,
+    NEW_NAME_REFUSED,
+    fits_rule,
+    sent_name_refusal,
+    validate_namespace_name,
+)
 from server.erasure.app import handlers as erasure_handlers
-from server.identity.app import me_callers, me_routes, traffic_class_registry
+from server.identity.app import (
+    me_callers,
+    me_routes,
+    namespace_autoregister,
+    traffic_class_registry,
+)
 from server.insights.app import admin_routes
 from server.knowledge.app import source_push_routes
 from server.knowledge.app.download_routes import download_router
@@ -59,12 +72,21 @@ from tests.unit.nesting_transports import Transports, probe, wire
 # `wire` serves with the role gate and the limiter stubbed; these cases put both back.
 _AUTHORIZE_OP = member_writes.authorize_op
 _RATE_LIMIT = gates.rate_limit
+# And with what an admitted call leaves stubbed, the first-write registration included:
+# the cases on the rule for new names put it back.
+_ADMITTED = gates.admitted
 
 ORG = "o"
 _PAST = "n" * (NAMESPACE_MAX_LEN + 1)
 _LONG = "n" * 100_000
 _ORG_PAST = "g" * (ORG_MAX_BYTES + 1)
 _ORG_SENTENCE = "org name is 2049 bytes, longer than the 2048 bytes an org name may have"
+# Upper case and an underscore, which the rule for new names does not take
+# (`naming.fits_rule`): the first is at the bound a call may send, the second one past it.
+_OTHER = "Team_X" + "N" * (NAMESPACE_MAX_LEN - 6)
+_BOTH = _OTHER + "N"
+# The registry read of the rule for new names (`namespace_autoregister._registered`).
+_REGISTRY_READ = "FROM loom.namespaces\n"
 
 
 def _token(org: str, *roles: Role, subject: str = "alice") -> AuthInfo:
@@ -420,16 +442,18 @@ def test_a_second_org_past_the_bound_is_refused_by_its_field(
 @pytest.mark.parametrize(
     "name",
     ["Team_A.b/c:d e\x00" * 8 + "abcdefgh", "\U0001f600" * NAMESPACE_MAX_LEN, "acme/app@main"],
-    ids=["every-alphabet", "four-byte-characters", "repository-at-branch"],
+    ids=["mixed-characters", "four-byte-characters", "repository-at-branch"],
 )
 @pytest.mark.parametrize("transport", ["http", "mcp"])
 @pytest.mark.parametrize("caller", ["platform", "off"])
-def test_a_name_within_the_bound_is_admitted_whatever_its_characters(
+def test_the_bound_refuses_no_name_within_it_whatever_its_characters(
     env: _Env, caller: str, transport: str, name: str
 ) -> None:
-    """Fails when the bound judges an alphabet: 128 characters with upper case, `_`, `.`,
-    a slash, a colon, a space and a NUL, and 128 four-byte characters, are served to a
-    platform admin and with auth off."""
+    """Fails when the bound judges anything but the length: a read that names 128
+    characters with upper case, `_`, `.`, a slash, a colon, a space and a NUL, 128
+    four-byte characters, or a repository at a branch is served to a platform admin and
+    with auth off. A read starts no namespace, so the rule for new names
+    (`namespace_autoregister.refuse_new_name`) is not asked of it."""
     assert len(name) <= NAMESPACE_MAX_LEN and not sent_name_refusal("namespace", name)
     env.carry(caller)
     body = {"org": ORG, "namespace": name}
@@ -622,9 +646,10 @@ def test_an_ask_naming_a_namespace_past_the_bound_is_filed_under_no_namespace(
 
 def test_a_saved_default_past_the_bound_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when `POST /v1/me/set-default-namespace` stores a name of more than 128
-    characters, or refuses one of 128."""
+    characters, or refuses for its length one of 128 that a registry row holds."""
     ch = RecordingCH(strict=False).install(monkeypatch)
     monkeypatch.setattr(me_callers, "caller_identity", AsyncMock(return_value=("alice", ORG)))
+    monkeypatch.setattr(bearer_mod, "verify_bearer_header", AsyncMock(return_value=None))
     app = FastAPI()
     app.include_router(me_routes.me_router)
     client = TestClient(app)
@@ -637,6 +662,7 @@ def test_a_saved_default_past_the_bound_is_refused(monkeypatch: pytest.MonkeyPat
     }
     assert ch.calls == []
     kept = "N" * NAMESPACE_MAX_LEN
+    ch.on(_REGISTRY_READ, [{"present": 1}])  # a name in use: the rule for new names takes it
     assert client.post("/v1/me/set-default-namespace", json={"namespace": kept}).status_code == 200
     assert [row["default_namespace"] for row in ch.inserted("loom.user_state")] == [kept]
 
@@ -854,6 +880,113 @@ def test_an_owner_claim_naming_an_org_past_the_bound_looks_no_org_up(
     assert looked_up == []
     assert client.post(path, data={"org": "acme", **claim}).status_code == 404
     assert looked_up == ["acme"]
+
+
+# ------------------------------------------------------------------ the bound beside the rule for new names
+
+
+@pytest.fixture
+def judged(env: _Env) -> Iterator[_Env]:
+    """`env` with what an admitted call leaves put back (`gates.admitted`), so a token's
+    first write registers its namespace and the rule for new names
+    (`namespace_autoregister.refuse_new_name`) is asked, in a process that has judged no
+    name. A token whose namespaces claim is `*` makes the calls: with auth off nothing is
+    registered and the rule judges nothing."""
+    assert not fits_rule(_OTHER) and not sent_name_refusal("namespace", _OTHER)
+    assert not fits_rule(_BOTH) and sent_name_refusal("namespace", _BOTH)
+    env.monkeypatch.setattr(gates, "admitted", _ADMITTED)
+    env.monkeypatch.setattr(me_callers, "caller_identity", AsyncMock(return_value=("alice", ORG)))
+    env.wired.app.include_router(me_routes.me_router)
+    namespace_autoregister.forget_all()
+    env.carry("star")
+    yield env
+    namespace_autoregister.forget_all()
+
+
+# Each path a call names a namespace by, and the field its refusal names (none on the
+# upload route, whose claims check answers 403 with the sentence alone).
+_PATHS: dict[str, tuple[str, str | None]] = {
+    "http": ("VALIDATION_FAILED", "namespace"),
+    "tool": ("VALIDATION_FAILED", "namespace"),
+    "loom_op": ("VALIDATION_FAILED", "namespace"),
+    "copy-target": ("VALIDATION_FAILED", "to_namespace"),
+    "restore-target": ("VALIDATION_FAILED", "target_namespace"),
+    "upload": ("AUTH_INSUFFICIENT", None),
+    "saved-default": ("VALIDATION_FAILED", "namespace"),
+}
+
+
+def _refusal_over(env: _Env, path: str, name: str) -> dict[str, Any]:
+    """What a call that names the namespace `name` on `path` is refused with (the detail of
+    an HTTP refusal, the structured content of a tool error), `{}` for a call that is
+    served."""
+    named = {"org": ORG, "namespace": name}
+    if path in ("tool", "loom_op"):
+        result = env.tool("write", named, loom_op=path == "loom_op")
+        return result["structuredContent"] if result.get("isError") is True else {}
+    if path == "upload":
+        answer = _raw_routes(env).post(
+            "/v1/knowledge.upload",
+            params={**named, "filename": "a.txt"},
+            content=b"text",
+            headers=env._headers(),
+        )
+    elif path == "saved-default":
+        answer = env.wired.http.post("/v1/me/set-default-namespace", json={"namespace": name})
+    elif path == "copy-target":
+        answer = env.post("memory.copy_to", {"org": ORG, "namespace": "n", "to_namespace": name})
+    elif path == "restore-target":
+        body = {"org": ORG, "namespace": "n", "target_namespace": name}
+        answer = env.post("namespace.restore", body)
+    else:
+        answer = env.post("write", named)
+    return {} if answer.status_code == 200 else answer.json()["detail"]
+
+
+@pytest.mark.parametrize("path", sorted(_PATHS))
+def test_a_name_past_the_bound_and_of_another_alphabet_is_answered_by_the_bound_unread(
+    judged: _Env, path: str
+) -> None:
+    """Fails when a path that names a namespace asks the rule for new names before the
+    bound: a name of 129 characters with upper case and an underscore is answered with the
+    bound's sentence and field, never with the form a new name takes, and no statement is
+    sent for it, the registry read and the in-use read of that rule included, nor is a
+    verdict on it kept."""
+    code, field = _PATHS[path]
+    told = "namespace name is 129 characters; the maximum is 128"
+    refused = _refusal_over(judged, path, _BOTH)
+    assert (refused.get("code"), refused.get("field")) == (code, field)
+    assert refused["message"] == (f"`{field}`: {told}" if field else told)
+    assert judged.ran == [] and judged.ch.calls == []
+    assert namespace_autoregister._known.get((ORG, _BOTH)) is None
+    assert _holds_no_run_of(judged.kept(), _BOTH)
+
+
+@pytest.mark.parametrize("path", ["http", "tool", "loom_op"])
+def test_a_new_name_within_the_bound_follows_the_rule_for_new_names(
+    judged: _Env, path: str
+) -> None:
+    """Fails when a token's first write into a namespace of 128 characters with upper case
+    and an underscore, which no registry row holds and no rows are stored under, is
+    answered by the bound or served: within the bound the rule for new names answers, with
+    its own sentence and no field, once the registry is read."""
+    refused = _refusal_over(judged, path, _OTHER)
+    told = (refused.get("code"), refused.get("message"))
+    assert told == ("VALIDATION_FAILED", NEW_NAME_REFUSED)
+    assert "field" not in refused and judged.ran == []
+    assert [call.sql for call in judged.ch.calls if _REGISTRY_READ in (call.sql or "")]
+
+
+@pytest.mark.parametrize("path", ["http", "tool", "loom_op"])
+def test_a_name_in_use_within_the_bound_is_served_whatever_its_characters(
+    judged: _Env, path: str
+) -> None:
+    """Fails when a write into a namespace of 128 characters with upper case and an
+    underscore that a registry row holds is refused, by the bound or by the rule for new
+    names: the bound judges its length alone, and that rule takes a name in use."""
+    judged.ch.on(_REGISTRY_READ, [{"present": 1}])
+    assert _refusal_over(judged, path, _OTHER) == {}
+    assert [inp.namespace for inp in judged.ran] == [_OTHER]
 
 
 # ------------------------------------------------------------------ the erasure of such a namespace

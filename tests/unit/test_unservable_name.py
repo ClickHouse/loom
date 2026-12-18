@@ -64,7 +64,7 @@ def test_the_first_field_in_alphabetical_order_is_named() -> None:
         "non-ASCII names",
         "a key and content",
         "orgs at the bound",
-        "namespaces at the bound, of any alphabet",
+        "namespaces at the bound, of mixed characters",
         "names that are no strings",
         "fields the check does not own",
     ],
@@ -72,8 +72,8 @@ def test_the_first_field_in_alphabetical_order_is_named() -> None:
 def test_arguments_with_no_such_field_are_not_refused(args: Any) -> None:
     """Fails when the check refuses a call for a field it does not own, or for a name
     within its bound: a non-object body, a value of another type, text that encodes, a
-    string outside the identity, an org of 2,048 bytes, a namespace of 128 characters of
-    any alphabet."""
+    string outside the identity, an org of 2,048 bytes, a namespace of 128 characters
+    whatever they are: the check judges the length alone."""
     assert unservable_name(args) is None
 
 
