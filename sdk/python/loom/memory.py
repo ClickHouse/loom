@@ -277,6 +277,7 @@ class _SetCoalescer:
         for listed in res.get("skipped_checks_required") or []:
             held_by_key.setdefault(str(listed.get("memory_key")), []).append(listed)
         proposed = {str(key) for key in res.get("proposed") or []}
+        conflicted = {str(key) for key in res.get("conflicted") or []}
         unchecked: list[tuple[dict[str, Any], asyncio.Future[dict[str, Any]]]] = []
         checked = 0
         for entry, fut in batch:
@@ -319,6 +320,11 @@ class _SetCoalescer:
             if waits and str(row["memory_key"]) in proposed:
                 row["status"] = "proposed"
                 row["advisories"] = [_REVIEW_ADVISORY, *(row.get("advisories") or [])]
+            elif row["version"] and row["conflict_verdict"] == "duplicate":
+                # The status the row holds, as memory.set alone answers it.
+                row["status"] = "duplicate"
+            elif row["conflict_verdict"] == "conflict" and str(row["memory_key"]) in conflicted:
+                row["status"] = "conflicted"
             fut.set_result(row)
         return unchecked, checked
 

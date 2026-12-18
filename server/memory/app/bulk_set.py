@@ -37,6 +37,7 @@ from server.memory.api.models_bulk import (
     MemoryBulkSetOutput,
     _BulkSetEntry,
 )
+from server.memory.api.models_common import set_next_hint
 from server.memory.app import (
     after_write,
     blacklist_guard,
@@ -88,7 +89,7 @@ from server.memory.app.projections import (
 )
 from server.memory.app.provenance import writer_actor
 from server.memory.app.reused_vectors import ReusedVectors
-from server.memory.app.set_commit import set_next, set_peers
+from server.memory.app.set_commit import set_peers
 from server.memory.app.set_entities import declared_entities
 from server.memory.app.triple_projections import reconcile_row_facts, write_derived_facts
 from server.memory.app.write_fence import lift_after_insert, lift_before_insert
@@ -690,7 +691,7 @@ def _settle_results(state: _BulkWriteState, plan: BulkVerdictPlan) -> None:
         )
         if cleared:
             res.conflict_verdict = "clear"
-            res.next = set_next(res.conflict_verdict, res.peers)
+            res.next = set_next_hint(res.conflict_verdict, res.peers)
 
 
 def _answer_conflict(
@@ -707,7 +708,7 @@ def _answer_conflict(
         if res.conflict_verdict == "refines" and res.memory_key in held:
             res.conflict_verdict = "conflict"
             res.peers = set_peers(ConflictResult(verdict="conflict", peers=held[res.memory_key]))
-            res.next = set_next(res.conflict_verdict, res.peers)
+            res.next = set_next_hint(res.conflict_verdict, res.peers)
 
 
 async def _bulk_insert(ch: Any, state: _BulkWriteState) -> None:

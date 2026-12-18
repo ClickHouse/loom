@@ -350,6 +350,7 @@ async def test_a_same_key_write_from_a_lower_source_retires_nothing(
     wrote = _fake_supersede(monkeypatch, {"o1"}, current={"o1": _held("asserted")})
     _lineage(monkeypatch, {"n1": [_source("n1", "derived")]})
     new = [{**_live("n1"), "source_class": successor}]
+    landed: set[str] = set()
     n = await supersede_same_key_rows(
         follows=[],
         org="o",
@@ -357,10 +358,32 @@ async def test_a_same_key_write_from_a_lower_source_retires_nothing(
         new_rows=new,
         ch=_CH(all_=[[new[0], _live("o1")]]),
         policy="newest_wins",
+        flagged=landed,
     )
     assert n == 0 and wrote == []
     assert flagged == [("n1", ["o1"], "ns")]
+    # The write learns that its own row is now `conflicted`.
+    assert landed == {"n1"}
     _one_refusal(emitted, "same_key_newest_wins", "o1", "n1")
+
+
+@pytest.mark.parametrize("mark", ["moved", "clear", "raises"])
+async def test_a_refusal_whose_flag_did_not_land_reports_no_flagged_row(
+    monkeypatch, emitted, mark: str
+) -> None:
+    """Fails when `refuse_outranked` reports a successor its flag did not reach: one the
+    mark found replaced (`moved`), one with no live peer, or one whose mark raised. The
+    refusal is recorded either way."""
+
+    async def _mark(**_: Any) -> str:
+        if mark == "raises":
+            raise RuntimeError("the flag could not be written")
+        return mark
+
+    monkeypatch.setattr("server.memory.app.conflicts.mark_peers_conflicted", _mark)
+    kept = [{"memory_id": "o1", "memory_key": "k", "successor": "n1", "successor_key": "k"}]
+    assert await ar.refuse_outranked(org="o", namespace="ns", kept=kept, path="p") == set()
+    assert len(_refusals(emitted)) == 1
 
 
 @pytest.mark.parametrize(

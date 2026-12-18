@@ -163,6 +163,8 @@ async def test_third_set_inside_the_window_starts_a_bulk(
     assert by_key["c"]["conflict_verdict"] == "clear" and by_key["c"]["noop"] is False
     assert by_key["d"]["conflict_verdict"] == "merge" and by_key["d"]["noop"] is True
     assert by_key["e"]["conflict_verdict"] == "conflict"
+    # The status each row holds, as memory.set alone answers it.
+    assert by_key["e"]["status"] == "conflicted" and "status" not in by_key["c"]
 
 
 async def test_a_coalesced_set_keeps_the_rows_own_verdict(
@@ -339,7 +341,8 @@ async def test_a_coalesced_set_stored_as_a_proposal_says_so(agent: Agent) -> Non
     """Fails when a coalesced set the namespace's review rule stored as a proposal
     comes back without `status: "proposed"` and the advisory line memory.set alone
     answers: the caller's next recall does not return what it wrote. A duplicate, and
-    a set that wrote nothing, wait for nobody and carry neither."""
+    a set that wrote nothing, wait for nobody and carry neither; the duplicate answers
+    the status its row holds."""
     from server.memory.domain.review_policy import SET_ADVISORY
 
     t: Any = agent.transport
@@ -356,7 +359,7 @@ async def test_a_coalesced_set_stored_as_a_proposal_says_so(agent: Agent) -> Non
     waiting = {k: (r.get("status"), r.get("advisories")) for k, r in by_key.items() if k in "cde"}
     assert waiting == {
         "c": ("proposed", [SET_ADVISORY, "the value looks base64"]),
-        "d": (None, None),
+        "d": ("duplicate", None),
         "e": (None, None),
     }
 

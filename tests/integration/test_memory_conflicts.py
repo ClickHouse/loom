@@ -126,6 +126,44 @@ async def test_semantic_conflict_flags_both_rows(
 
 
 @pytest.mark.asyncio
+async def test_a_refused_same_key_retirement_answers_the_conflicted_status(
+    control_plane_url,
+    mint_test_token,
+) -> None:
+    """Under `newest_wins`, a session writes `deploy.window` as an `external` source over
+    another session's asserted row of it. The inline check skips its own key (`clear`),
+    and the older row's higher standing refuses its retirement: both rows are flagged.
+    Fails when the write answers `active` for the row it stored as `conflicted`."""
+    from loom import Agent
+
+    ns = f"conf-{uuid.uuid4().hex[:6]}"
+    tok = mint_test_token(org=ORG, namespaces=[ns], roles=["admin"])
+    scope = {"org": ORG, "namespace": ns, "agent": "t", "memory_key": "deploy.window"}
+    async with Agent(
+        org=ORG, namespace=ns, agent="t", base_url=control_plane_url, api_key=tok
+    ) as a:
+        await a.namespaces.register(owner_email="itest@loom", default_conflict_policy="newest_wins")
+        held = await a.transport.post(
+            "/v1/memory.set",
+            {**scope, "session_id": "s1", "value": "Deploys go out on Tuesday"},
+        )
+        written = await a.transport.post(
+            "/v1/memory.set",
+            {
+                **scope,
+                "session_id": "s2",
+                "value": "Deploys go out on Thursday",
+                "source_class": "external",
+            },
+        )
+        stored = await a.transport.post("/v1/memory.get", {**scope, "session_id": "s2"})
+        kept = await a.transport.post("/v1/memory.get", {**scope, "session_id": "s1"})
+    assert written["conflict_verdict"] == "clear", written
+    assert (written["status"], stored["status"]) == ("conflicted", "conflicted"), written
+    assert (kept["memory_id"], kept["status"]) == (held["memory_id"], "conflicted")
+
+
+@pytest.mark.asyncio
 async def test_canonical_match_returns_existing_id(
     control_plane_url,
     mint_test_token,

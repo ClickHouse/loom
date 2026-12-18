@@ -29,12 +29,12 @@ from server.memory.api.models_bulk import (
     MemoryBulkSetInput,
     _BulkSetResult,
 )
-from server.memory.api.models_common import ChecksHeld
+from server.memory.api.models_common import ChecksHeld, set_next_hint
 from server.memory.app.bulk_verdicts import NOT_LANDING, BulkVerdictPlan, verdict_target
 from server.memory.app.projections import entity_list
 from server.memory.app.provenance import capture_origin, revision_capture_origin, writer_actor
 from server.memory.app.sensitivity_level import decoded_text, resolve_level
-from server.memory.app.set_commit import count_attribute_tags, set_next
+from server.memory.app.set_commit import count_attribute_tags
 from server.memory.domain import fact_scope
 from server.memory.domain import lock as _lock
 from server.memory.domain import provenance as _prov
@@ -716,7 +716,7 @@ def _settle_repeat(step: _Step, src: _Step, held: _Held, rewritten: set[str]) ->
         res.version, res.memory_id = src.result.version, src.result.memory_id
         res.conflict_verdict = "clear"
         res.peers = []
-        res.next = set_next("clear", [])
+        res.next = set_next_hint("clear", [])
         return StepOutcome.LAND
     return StepOutcome.COPY
 

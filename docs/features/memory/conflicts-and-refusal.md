@@ -649,10 +649,12 @@ on the pair.
 Only a refused templated substitution changes what the write answers: `conflict`, not
 `refines`, with the rows left live as its `peers` (a peer that did retire is not
 listed). A refusal on any other path is settled after the write's verdict. A write
-whose same-key retirement was refused, or a `memory.bulk_set` whose pair inside the
-batch was refused, answers the verdict and `status` the row was written with, and its
-`conflicted` list does not name the key; the pair shows in the Review queue, on a read
-of either row and in the audit row.
+whose same-key retirement was refused answers the verdict it was written with and the
+`status` its row then holds: `conflicted` once the flag landed on it, as when a
+templated substitution is refused. A `memory.bulk_set` whose pair inside the batch was
+refused answers the verdict the row was written with, and its `conflicted` list does not
+name the key. Either pair shows in the Review queue, on a read of either row and in the
+audit row.
 
 A row is listed once a re-read after the write finds its superseded version at the head;
 one a later write overtook is not. One the re-read could not see is listed with

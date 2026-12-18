@@ -946,6 +946,7 @@ async def apply_refines(
     reason: str = "",
     follows: list[Follow] | None = None,
     refused: list[str] | None = None,
+    flagged: set[str] | None = None,
     by_decision: bool = False,
 ) -> int:
     """The `refines` verdict, after the new row is in: every non-pinned peer
@@ -965,7 +966,8 @@ async def apply_refines(
 
     A peer whose standing is above the new row's (`server.memory.domain.standing`) is
     not retired: the pair is flagged for review and recorded
-    (`auto_resolution.refuse_outranked`), and its id is added to `refused`. With
+    (`auto_resolution.refuse_outranked`), its id is added to `refused`, and the new row's
+    id to `flagged` when the flag landed on it. With
     `by_decision` (a writer's keep in review of the rows it was shown it replaces),
     standing is not read: no row outranks a writer's decision. A pin, a lock or a row
     judged alone (a definition, requirement, hypothesis or experiment) still refuses."""
@@ -1065,7 +1067,9 @@ async def apply_refines(
         kept = kept_entries(
             tracker.outranked, [{**v, "superseded_by_key": new_memory_key} for v in victims]
         )
-        await refuse_outranked(org=org, namespace=namespace, kept=kept, path=reason)
+        landed = await refuse_outranked(org=org, namespace=namespace, kept=kept, path=reason)
+        if flagged is not None:
+            flagged |= landed
         if refused is not None:
             refused.extend(str(r.memory_id) for r in tracker.outranked)
         if record_into is not None:

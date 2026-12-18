@@ -143,6 +143,7 @@ def set_next_hint(
     repeated_merge: bool = False,
     relations_unlinked: bool = False,
     merged_into_key: str = "",
+    merged_into_user: str = "",
 ) -> str:
     """The `next` nudge on a write response: the same shape as
     `run_next_hint` — the exact op and field the agent should reach for, or
@@ -154,8 +155,9 @@ def set_next_hint(
     `memory.set` with `pinned=true`: the fact keeps arriving, so the agent may want
     later writes not to replace it. A merge into another writer's row says the write's `relations`
     were not linked (`relations_unlinked`). A merge into another key names that key
-    (`merged_into_key`): the key the call named holds no row, so a read of it misses. A
-    first merge into the caller's own key, a duplicate, a clear write: empty.
+    (`merged_into_key`), with the user that holds it when that is another than the
+    caller's (`merged_into_user`): the key the call named holds no row, so a read of it
+    misses. A first merge into the caller's own key, a duplicate, a clear write: empty.
     """
     if verdict == "conflict" and peers:
         p = peers[0]
@@ -178,12 +180,19 @@ def set_next_hint(
     if relations_unlinked:
         hints.append("relations not linked: this merged into a row that is not yours.")
     if merged_into_key:
+        user = f", user_id={merged_into_user!r}" if merged_into_user else ""
         hints.append(
             f"nothing was stored under this key: loom already holds this fact as "
             f"{merged_into_key!r}, so read or revise it there "
-            f"(memory.get(memory_key={merged_into_key!r}))."
+            f"(memory.get(memory_key={merged_into_key!r}{user}))."
         )
-    if repeated_merge and peers:
+        if repeated_merge:
+            hints.append(
+                "Loom has heard it more than once. If later writes should not replace it, "
+                f"memory.set(memory_key={merged_into_key!r}{user}, value=..., pinned=true) "
+                "keeps it."
+            )
+    elif repeated_merge and peers:
         p = peers[0]
         hints.append(
             f"loom already holds this fact as {p.memory_key!r} and has now "
