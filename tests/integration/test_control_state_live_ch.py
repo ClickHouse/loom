@@ -327,6 +327,77 @@ async def test_a_sweep_budget_defers_without_starving_the_keys_behind_it(
         assert await store.read(key) is not None, f"{key} was wrongly deleted"
 
 
+async def test_a_deferral_on_the_first_key_of_a_page_keeps_the_cursor_before_it(
+    store: ControlStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.core import control_state as cs
+
+    prefix = f"sweep-defer-first:{unique_org('cs')}:{os.urandom(4).hex()}:"
+    keys = [prefix + f"k{i}" for i in range(4)]
+    for key in keys:
+        assert await store.create(key, {"dead": True}) == 1
+    judged: list[str] = []
+    defer = {"k0": True}
+
+    async def is_dead(doc: Versioned) -> bool:
+        judged.append(doc.key)
+        if doc.key == keys[0] and defer["k0"]:
+            raise cs.SweepDeferred("budget spent")
+        return True
+
+    monkeypatch.setattr(cs, "_DEAD", {})
+    monkeypatch.setattr(cs, "control_state", lambda _ch=None: store)
+    cs.register_dead(prefix, is_dead)
+    assert await cs.sweep_dead(max_docs=2, budget_s=30.0, term=election_fence.UNFENCED) == 0
+    assert judged == [keys[0]], "the page went past a deferred first key"
+    assert cs._sweep_cursor == (0, None)
+    assert all([await store.read(key) is not None for key in keys])
+
+    defer["k0"] = False
+    judged.clear()
+    assert await cs.sweep_dead(max_docs=2, budget_s=30.0, term=election_fence.UNFENCED) == 2
+    assert judged == keys[:2]
+    assert await store.read(keys[0]) is None and await store.read(keys[1]) is None
+    assert await store.read(keys[2]) is not None
+    assert cs._sweep_cursor == (0, keys[1])
+
+
+async def test_a_deferral_on_the_last_key_of_a_page_resumes_at_it(
+    store: ControlStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.core import control_state as cs
+
+    prefix = f"sweep-defer-last:{unique_org('cs')}:{os.urandom(4).hex()}:"
+    keys = [prefix + f"k{i}" for i in range(4)]
+    for i, key in enumerate(keys):
+        assert await store.create(key, {"dead": i != 0}) == 1
+    judged: list[str] = []
+    defer = {"k1": True}
+
+    async def is_dead(doc: Versioned) -> bool:
+        judged.append(doc.key)
+        if doc.key == keys[1] and defer["k1"]:
+            raise cs.SweepDeferred("budget spent")
+        return bool(doc.body["dead"])
+
+    monkeypatch.setattr(cs, "_DEAD", {})
+    monkeypatch.setattr(cs, "control_state", lambda _ch=None: store)
+    cs.register_dead(prefix, is_dead)
+    assert await cs.sweep_dead(max_docs=2, budget_s=30.0, term=election_fence.UNFENCED) == 0
+    assert judged == keys[:2]
+    assert cs._sweep_cursor == (0, keys[0])
+    assert all([await store.read(key) is not None for key in keys])
+
+    defer["k1"] = False
+    judged.clear()
+    assert await cs.sweep_dead(max_docs=2, budget_s=30.0, term=election_fence.UNFENCED) == 2
+    assert judged == keys[1:3], "the next sweep did not resume at the deferred last key"
+    assert await store.read(keys[0]) is not None
+    assert await store.read(keys[1]) is None and await store.read(keys[2]) is None
+    assert await store.read(keys[3]) is not None
+    assert cs._sweep_cursor == (0, keys[2])
+
+
 async def test_read_prefix_skips_tombstones_and_pages_in_key_order(store: ControlStore) -> None:
     prefix = f"live-prefix:{unique_org('cs')}:{os.urandom(4).hex()}:"
     a, b, c = prefix + "a", prefix + "b", prefix + "c"
@@ -536,6 +607,51 @@ async def test_non_string_object_keys_are_refused_on_every_write_entry(
         await mutate(store, key, bad)
     after = await store.read(key)
     assert after is not None and (after.rev, after.body) == (doc.rev, {"n": 0})
+
+
+@pytest.mark.parametrize(
+    ("body", "path"),
+    [({1: "a"}, "$[1]"), ({"m": {2: "b"}}, "$.m[2]")],
+)
+async def test_a_non_string_object_key_is_refused_on_revive(
+    store: ControlStore, body: dict[str, Any], path: str
+) -> None:
+    key = _key()
+    assert await store.create(key, {"n": 0}) == 1
+    doc = await store.read(key)
+    assert doc is not None
+    assert await store.delete_if(key, doc.rev, doc.gen) is True
+    assert await store.read(key) is None
+
+    with pytest.raises(ValueError) as err:
+        await store.create(key, body)
+    assert path in str(err.value) and "must be a string" in str(err.value)
+    assert await store.read(key) is None, "a refused revive wrote"
+    assert await store.create(key, {"n": 1}) == doc.rev + 2
+    got = await store.read(key)
+    assert got is not None and got.body == {"n": 1}
+
+
+async def test_a_body_with_stringified_numeric_keys_reads_and_a_same_write_is_a_no_op(
+    store: ControlStore,
+) -> None:
+    key = _key()
+    body = {"1": "a", "true": "b", "null": "c", "1.5": "d", "nested": {"2": [1, 2]}}
+    assert await store.create(key, body) == 1
+    got = await store.read(key)
+    assert got is not None and got.body == body
+
+    async def same(_cur: Versioned | None) -> Change[str]:
+        return write(got.body, "same")
+
+    assert (await mutate(store, key, same)).rev == 1
+
+    async def leave(_cur: Versioned | None) -> Change[str]:
+        return keep("keep")
+
+    assert (await mutate(store, key, leave)).rev == 1
+    now = await store.read(key)
+    assert now is not None and (now.rev, now.body) == (1, body)
 
 
 async def test_a_string_keyed_body_round_trips_unchanged(store: ControlStore) -> None:
