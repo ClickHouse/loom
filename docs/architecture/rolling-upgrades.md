@@ -9469,7 +9469,109 @@ before.
      `frontend/src/lib/role.test.ts` and `frontend/src/lib/callReason.test.ts` check N's
      side; the mixed-version gate does not check this rule.
 
-462. **A call names a namespace of at most 128 characters and an org of at most 2,048
+462. **A search of a collection under `this` reads the collections inside it** (no
+     migration, no stored form): N's `knowledge.search` addressed to a collection under
+     `namespace_scope: "this"`, with no `namespaces` and no `known_as_of`, reads the
+     collection and the collections inside it the caller reads, up to
+     `knowledge_search_max_namespaces`, and names the rest in `namespaces_skipped`. N's
+     `memory.ask`, for its knowledge passages and its summary route, and the knowledge leg
+     of N's `search.query` read the same places. N-1 reads the collection alone in all
+     three, so while both builds serve, the same call can answer with the collections
+     inside from one replica and without them from another. N's dashboard sends the
+     collection alone, and its hint says the search reads the collections inside whenever
+     its list of collections shows one, which over-promises when an N-1 replica answers. N's
+     dashboard names a hit's place when the answer spans several, and its report of missing
+     knowledge names the collection's own hits. N-1's dashboard against an N replica shows
+     a hit of a collection inside without its place, and its report names that hit by its
+     address alone, which the report's namespace reads as its own document of that
+     address. Nothing is stored, so a rollback needs no step.
+     `tests/unit/test_source_search_request.py`, `tests/unit/test_sharing.py` and
+     `tests/unit/test_ask_synthesize_route.py` check N's side; the mixed-version gate does
+     not check this rule.
+
+463. **A key read with any identity axis open answers its live row first** (no migration,
+     no stored form): where several identities hold a key, N's key reads with an agent,
+     user or session axis open (`get_by_key`, `get_many_by_keys`, the history's
+     `past_time.holders_at` for a read at a time field, and under the Postgres authority
+     `pg_memory.head_by_key` and `heads_for_identity`) take a live served row (`active` or
+     `conflicted`, and at a time field not past its expiry) before a retired, proposed,
+     duplicate, expired or deleted one, and the newest version within each, where N-1
+     takes the newest version whatever its status. While
+     both builds serve, a key whose newest row is another identity's retired one is
+     answered by N with the live row and by N-1 with the retired one: `memory.get` and
+     `memory.bulk_get` with no agent or `*`, with or without a time field, and the writes
+     that address a key with an axis open act on the row the build that serves them picks:
+     `memory.delete`, `memory.unpin`, `memory.touch`, `memory.lock`, `memory.copy_to`
+     (whose `from_agent` defaults to `*`), `memory.promote`, `memory.outcome` by key (a
+     negative outcome quarantines the row it picked), `memory.link` with `contradicts` and
+     `skill.check` with `from_memories`. A decision on a proposal whose row another write
+     replaced answers `changed` on N while the key still holds a pending row, where N-1
+     answers from the key's newest row. Nothing is stored, so a rollback leaves nothing
+     behind.
+     `tests/integration/test_memory_get_served_row.py`,
+     `tests/integration/test_pg_memory_reads_from_heads.py`,
+     `tests/unit/test_proposal_decide.py` and `tests/unit/test_wildcard_agent_keeps_user.py`
+     check N's side; the mixed-version gate does not check this rule.
+
+464. **The assistant's errors carry `reason`, `next_step` and `outcome`** (no migration,
+     no stored form): N answers every error of `assistant.ask` over HTTP and MCP and of
+     `POST /v1/assistant/chat/completions` with `detail.outcome` and `detail.next_step`,
+     and `detail.reason` where the refusal names one
+     ([failures and next steps](./assistant.md#failures-and-next-steps)); every op's
+     refusal of a refused acted-for subject carries `reason: subject_refused`. N-1's
+     details lack them. While both builds serve:
+     - A client maps a missing `outcome` by `code` and `category` and requires none of the
+       three fields. N's dashboard words an error with no `next_step` as N-1's did.
+     - `retryable` and `category` follow the reason on N: an `ASSISTANT_UPSTREAM_FAILED`
+       from the `assistant.ask` op is retryable on N for a deadline or a failed model or
+       tool and on N-1 never, and an exhausted answer bound is `input` and not retryable
+       on N, `dependency` and retryable from N-1's chat route.
+
+     A rollback leaves nothing behind. `tests/unit/test_assistant_outcomes.py` and
+     `frontend/src/views/assistant/chatStore.test.ts` check N's side. The mixed-version
+     gate does not check this rule.
+
+465. **`reads_org` on `/v1/whoami`, and `classification` on `namespace.list` rows** (no
+     migration, no stored form): N's whoami answers
+     whether the gate admits the token in its own org past its claim and grants
+     (`context.reads_past_claims`: an org or platform admin's own reach, or a flat `*`
+     claim in a tenant org). N's dashboard opens a link to a namespace no claim or active
+     grant names through `namespace.get` for such a token, and lists an org admin's org
+     namespaces from `namespace.list`, which both builds serve. N-1 answers whoami without
+     the field, and N's dashboard then takes the platform admin role for it, as N-1's
+     dashboard does: a tab on N's bundle whose whoami an N-1 replica answered gives an org
+     admin or a `*` claim the no-access page on such a link, and lists no org namespaces,
+     until a reload reaches an N replica. N-1's dashboard ignores the field. N's
+     `namespace.list` rows carry the registry row's `classification`, and N's dashboard
+     leaves a restricted one out of the org namespaces it lists; a row an N-1 replica
+     answers has none and is read as standard, so while both serve an org admin may see a
+     restricted namespace it holds a grant on among those it manages, whose admin controls
+     the server refuses. N-1's SDKs and dashboard ignore the field. The server
+     checks every read on both builds, so the window admits nothing more. A rollback
+     leaves nothing behind. `tests/unit/test_auth_routes.py`,
+     `tests/unit/test_org_admin_reach.py`, `tests/unit/test_namespace_list_restricted.py`,
+     `frontend/src/lib/role.test.ts`, `frontend/src/views/Browse.orgAdmin.test.tsx` and
+     `frontend/src/App.boot.test.tsx` check N's side;
+     the mixed-version gate does not check this rule.
+
+466. **`memory.set` answers the status its row holds and names the key a merge folded it
+     into** (no migration, no stored form): N answers a write whose conflict was flagged
+     with `status: "conflicted"`, the status its row holds once a conflict's mark, a
+     refused substitution or a refused same-key retirement flagged it, where N-1 answers
+     `active`; a proposal answers `proposed` on both. N's answer to a write merged into
+     another key carries a `next` that names that key, and its user when that is another
+     than the caller's, where N-1's first such merge answers no such `next` (only the
+     `relations not linked` hint when the write sent relations into another writer's row);
+     `merged_into_key` names the key on both. N's `memory.bulk_set` lists in `conflicted`
+     the key of each row a refusal flagged, and not a refused substitution whose flag did
+     not land, where N-1 lists the second and not the first. While both builds serve, a
+     client sees either answer for the same write. Nothing is stored, so a rollback leaves
+     nothing behind. `tests/unit/test_memory_set_verdict.py`,
+     `tests/unit/test_standing_retirement.py`, `tests/unit/test_bulk_moved_mark.py` and
+     `tests/integration/test_memory_conflicts.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+467. **A call names a namespace of at most 128 characters and an org of at most 2,048
      bytes** (no migration, no stored form): while both builds serve, an N-1 server
      admits a call that names a longer one and stores rows under it. N refuses a longer
      namespace in `namespace`, `from_namespace`, `to_namespace` or `target_namespace` and

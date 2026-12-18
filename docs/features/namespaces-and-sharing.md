@@ -292,8 +292,8 @@ async with Agent(org="acme", namespace="support", agent="triage-bot") as agent:
 ```
 
 The copy keeps the source key unless `target_key` names another, and it is namespace-owned in the target
-(`target_agent="-"`) unless you name an agent. `from_agent="*"` (the default) copies the most recently written row
-for the key. The rationale is not stored as text: the audit row keeps its SHA-256 and length.
+(`target_agent="-"`) unless you name an agent. `from_agent="*"` (the default) copies the row a read of the key under
+any agent serves: a live `active` or `conflicted` row before a retired one, the newest first. The rationale is not stored as text: the audit row keeps its SHA-256 and length.
 
 Copies are not atomic across namespaces: a copy that fails
 halfway leaves the source intact and the target without the row. The learnings queue

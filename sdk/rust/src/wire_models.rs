@@ -33306,6 +33306,12 @@ pub struct ErasureRequestOutput {
     pub verified_at: Option<String>,
     #[serde(default = "default_erasure_request_output_census")]
     pub census: Option<std::collections::HashMap<String, Integer>>,
+    #[serde(default = "default_erasure_request_output_held_skipped")]
+    pub held_skipped: Option<Integer>,
+    #[serde(default = "default_erasure_request_output_waiting_on_holds")]
+    pub waiting_on_holds: Option<Vec<WaitingOnHold>>,
+    #[serde(default = "default_erasure_request_output_holds_partial")]
+    pub holds_partial: Option<bool>,
     #[serde(default = "default_erasure_request_output_purge")]
     pub purge: bool,
     #[serde(default = "default_erasure_request_output_failure_reason")]
@@ -77938,6 +77944,15 @@ pub enum NamespaceEntryVisibility {
     Public,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum NamespaceEntryClassification {
+    #[serde(rename = "standard")]
+    Standard,
+    #[serde(rename = "restricted")]
+    Restricted,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct NamespaceEntry {
@@ -77974,6 +77989,8 @@ pub struct NamespaceEntry {
     pub user_corrections: Option<bool>,
     #[serde(default = "default_namespace_entry_link_suggestions")]
     pub link_suggestions: Option<bool>,
+    #[serde(default = "default_namespace_entry_classification")]
+    pub classification: NamespaceEntryClassification,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -106973,6 +106990,15 @@ fn default_erasure_request_output_verified_at() -> Option<String> {
 fn default_erasure_request_output_census() -> Option<std::collections::HashMap<String, Integer>> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_erasure_request_output_held_skipped() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_request_output_waiting_on_holds() -> Option<Vec<WaitingOnHold>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_request_output_holds_partial() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_erasure_request_output_purge() -> bool {
     serde_json::from_str("true").expect("schema default")
 }
@@ -114240,6 +114266,9 @@ fn default_namespace_entry_user_corrections() -> Option<bool> {
 }
 fn default_namespace_entry_link_suggestions() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_entry_classification() -> NamespaceEntryClassification {
+    serde_json::from_str("\"standard\"").expect("schema default")
 }
 fn default_namespace_list_output_next_cursor() -> Option<String> {
     serde_json::from_str("null").expect("schema default")

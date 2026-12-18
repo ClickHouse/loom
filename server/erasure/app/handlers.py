@@ -251,12 +251,10 @@ async def handle_erasure_request(input: ErasureRequestInput) -> ErasureRequestOu
             await _refuse_hidden_namespace(input, auth)
             allowed = True
         if not allowed:
-            named = scope_namespaces(input.scope_type, input.scope_value)
-            target = (
-                f"admin on the target {quoted_name(named[0])}, "
-                if input.scope_type in ("namespace", "session")
-                else ""
-            )
+            target = ""
+            if input.scope_type in ("namespace", "session"):
+                named = scope_namespaces(input.scope_type, input.scope_value)[0]
+                target = f"admin on the target {quoted_name(named)}, "
             raise AuthInsufficientError(
                 authz.unwielded_note(
                     f"erasure on scope_type={input.scope_type!r} requires {target}an org admin "
@@ -287,11 +285,16 @@ async def handle_erasure_request(input: ErasureRequestInput) -> ErasureRequestOu
         out.memories_written_left, out.memories_written_left_truncated = await _written_left(
             "erasure.request", input.org, input.scope_value
         )
-    return (
-        ErasureRequestOutput.model_validate(codes_only(out.model_dump()))
-        if row.get("mirror_marked")
-        else out
-    )
+    if row.get("mirror_marked"):
+        return ErasureRequestOutput.model_validate(codes_only(out.model_dump()))
+    # Sequential: the saga wrote its hold rows moments ago, perhaps on another replica.
+    with ch.sequential_reads():
+        held = await _hold_fields(
+            "erasure.request", input.org, [(erasure_id, input.scope_type, input.scope_value)]
+        )
+    if (fields := held.get(erasure_id)) is not None:
+        _set_hold_fields(out, fields)
+    return out
 
 
 async def _request_speaker(
@@ -873,7 +876,9 @@ async def _erasure_status(input: ErasureStatusInput) -> ErasureStatusOutput:
         return ErasureStatusOutput.model_validate(codes_only(out.model_dump()))
     fields = (
         await _hold_fields(
-            str(row["org"]), [(out.erasure_id, str(row["scope_type"]), str(row["scope_value"]))]
+            "erasure.status",
+            str(row["org"]),
+            [(out.erasure_id, str(row["scope_type"]), str(row["scope_value"]))],
         )
     ).get(out.erasure_id)
     if fields is not None:
@@ -882,10 +887,10 @@ async def _erasure_status(input: ErasureStatusInput) -> ErasureStatusOutput:
 
 
 async def _hold_fields(
-    org: str, erasures: list[tuple[str, str, str]]
+    op: str, org: str, erasures: list[tuple[str, str, str]]
 ) -> dict[str, hold_waits.HoldFields]:
     """The legal-hold fields of the erasures for the caller; none, noted in `degraded`,
-    when they cannot be read: a status read never fails on holds."""
+    when they cannot be read: an answer never fails on holds."""
     erasures = [
         e for e in erasures if e[1] in ("user_id", "namespace", "namespace_list", "speaker")
     ]
@@ -893,14 +898,15 @@ async def _hold_fields(
         return {}
     try:
         return await hold_waits.hold_fields(org, erasures)
-    except Exception as e:  # noqa: BLE001 — a status read never fails on holds
-        log.warning("erasure hold fields unread: %s", type(e).__name__)
-        degradations.partial("erasure.status", "hold_fields_unread", e)
+    except Exception as e:  # noqa: BLE001 — an answer never fails on holds
+        log.warning("%s: erasure hold fields unread: %s", op, type(e).__name__)
+        degradations.partial(op, "hold_fields_unread", e)
         return {}
 
 
 def _set_hold_fields(
-    out: ErasureStatusOutput | ErasureListRow, fields: hold_waits.HoldFields
+    out: ErasureRequestOutput | ErasureStatusOutput | ErasureListRow,
+    fields: hold_waits.HoldFields,
 ) -> None:
     out.held_skipped = fields.held_skipped
     out.waiting_on_holds = (
@@ -1212,6 +1218,7 @@ async def _erasure_list(input: ErasureListInput) -> ErasureListOutput:
         rows = [codes_only(r) if r.get("mirror_marked") else r for r in rows]
     # One read of the page's wait rows; a withheld mirror receipt carries no hold field.
     fields = await _hold_fields(
+        "erasure.list",
         input.org,
         [
             (str(r["id"]), str(r["scope_type"]), str(r["scope_value"]))

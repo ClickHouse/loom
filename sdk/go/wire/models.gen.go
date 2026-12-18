@@ -6956,6 +6956,9 @@ type ErasureRequestOutput struct {
 	Residue                      *map[string]int64               `json:"residue,omitempty"`
 	VerifiedAt                   Optional[string]                `json:"verified_at,omitempty"`
 	Census                       Optional[map[string]int64]      `json:"census,omitempty"`
+	HeldSkipped                  Optional[int64]                 `json:"held_skipped,omitempty"`
+	WaitingOnHolds               Optional[[]WaitingOnHold]       `json:"waiting_on_holds,omitempty"`
+	HoldsPartial                 Optional[bool]                  `json:"holds_partial,omitempty"`
 	Purge                        *bool                           `json:"purge,omitempty"`
 	FailureReason                *string                         `json:"failure_reason,omitempty"`
 	StepsCompleted               *[]string                       `json:"steps_completed,omitempty"`
@@ -15738,6 +15741,7 @@ type NamespaceEntry struct {
 	ReviewPolicy         *string           `json:"review_policy,omitempty"`
 	UserCorrections      Optional[bool]    `json:"user_corrections,omitempty"`
 	LinkSuggestions      Optional[bool]    `json:"link_suggestions,omitempty"`
+	Classification       *string           `json:"classification,omitempty"`
 	CreatedAt            string            `json:"created_at"`
 	UpdatedAt            string            `json:"updated_at"`
 }

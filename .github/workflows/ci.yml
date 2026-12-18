@@ -1229,6 +1229,7 @@ jobs:
           tests/integration/test_session_delete.py
           tests/integration/test_own_namespace_recording.py
           tests/integration/test_assistant_history.py
+          tests/integration/test_assistant_refusals.py
           tests/integration/test_analysis_isolation.py
           tests/integration/test_extraction_status_mine.py
           tests/integration/test_token_mint.py

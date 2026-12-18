@@ -623,8 +623,9 @@ class MemorySetOutput(BaseModel):
     memory_id: str = ""  # UUID assigned to this insert; usable with memory.get_by_id
     # SHA-256 of the just-written value; usable as if_match_sha256 on next write.
     content_sha256: str = ""
-    # The written row's lifecycle status (`active`, `duplicate`, `proposed`);
-    # "" on a write that stored no row (merge, dry run).
+    # The written row's lifecycle status (`active`, `conflicted`, `duplicate`,
+    # `proposed`), as stored once the conflict check flagged it; "" on a write that
+    # stored no row (merge, dry run).
     status: str = ""
     # Set when this write was tagged status='duplicate': memory_id of the
     # canonical semantically-identical row. Empty for non-duplicate writes.
@@ -656,8 +657,9 @@ class MemorySetOutput(BaseModel):
     # holds. Empty on `clear`.
     peers: list[MemorySetPeer] = Field(default_factory=list)
     # A short machine hint naming the op to reach for: memory.update(key) on a
-    # conflict, memory.set with pinned=true on a merge the store has seen before, who
-    # decides a row stored as a proposal, "" otherwise.
+    # conflict, the key to read on a merge into another key, memory.set with
+    # pinned=true on a merge the store has seen before, who decides a row stored as a
+    # proposal, "" otherwise.
     next: str = ""
     # True when this call wrote nothing: a `merge` (the store already held the
     # fact; its row was reinforced instead) or a dry run.

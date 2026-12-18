@@ -356,7 +356,10 @@ read `wielded_roles` too: the delegation ceiling (`delegation.ceiling_role`), th
 `/v1/whoami` lists the roles as minted in `roles` and the flat roles the checks count
 in `wielded_roles` (a token with `ns_roles` acts by those), which the dashboard's role
 checks read, so a token that holds `platform_admin` without wielding it is offered no
-platform page. A refusal that turns on the role says it counts as `writer` and why. One
+platform page. Its `reads_org` says whether the gate admits the token in its own org past
+its claim and grants (`context.reads_past_claims`: an org or platform admin's own reach,
+or a flat `*` claim in a tenant org); the dashboard then opens a link to a namespace its
+list does not hold. A refusal that turns on the role says it counts as `writer` and why. One
 rule decides where (`authz.wielding_admits`): the token
 holds the role without wielding it, and the role wielded would admit the call; a token
 that wields the role or never held it gets no note. Where no namespace binds the check

@@ -15,6 +15,7 @@ prints anything but what the server answered.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import shlex
@@ -37,13 +38,16 @@ from server.identity.api.models import (
     NamespaceGetOutput,
     NamespaceJoinInput,
     NamespaceJoinOutput,
+    NamespaceListInput,
     NamespaceListMineInput,
     NamespaceListMineOutput,
+    NamespaceListOutput,
     NamespaceMarkSeenInput,
     NamespaceMarkSeenOutput,
     NamespaceRegisterInput,
     NamespaceRegisterOutput,
     _MineEntry,
+    _NamespaceEntry,
 )
 from server.identity.api.models_namespace_tune import (
     NamespaceTuneApplyInput,
@@ -516,6 +520,162 @@ def test_a_grant_row_prints_the_lower_role_the_token_holds(
         f"notes          {'viewer'.ljust(len(held))}  memory  yes",
         "",
     ]
+
+
+def _token(**claims: Any) -> str:
+    """An unsigned token with `claims`: the CLI reads them and verifies nothing."""
+    payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+    return f"e30.{payload}.sig"
+
+
+@pytest.mark.parametrize(
+    ("claims", "said"),
+    [
+        (
+            {"org": "acme", "namespaces": ["*"], "roles": ["admin"]},
+            "`loom namespace show NAMESPACE --org acme` reads one by name, and an org admin "
+            "of acme lists them all.",
+        ),
+        (
+            {"org": "*", "namespaces": ["*"], "roles": ["org_admin"]},
+            "`loom namespace show NAMESPACE --org acme` reads one by name, and an org admin "
+            "of acme lists them all.",
+        ),
+        (
+            {"org": "acme", "namespaces": ["*"], "roles": ["org_admin"]},
+            "`loom namespace list --all --org acme` lists every namespace of the org.",
+        ),
+        (
+            {"org": "*", "namespaces": ["*"], "roles": ["platform_admin"]},
+            "`loom namespace list --all --org acme` lists every namespace of the org.",
+        ),
+        (
+            # A third-party client's session: the server counts the role as writer.
+            {"org": "acme", "namespaces": ["*"], "roles": ["platform_admin"], "sid": "s1"},
+            "`loom namespace show NAMESPACE --org acme` reads one by name, and an org admin "
+            "of acme lists them all.",
+        ),
+    ],
+    ids=[
+        "star-admin",
+        "star-org-org-admin",
+        "tenant-org-admin",
+        "platform-admin",
+        "platform-admin-held-in-a-session",
+    ],
+)
+def test_a_star_token_is_told_its_list_leaves_namespaces_out_and_what_it_can_run(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    claims: dict[str, Any],
+    said: str,
+) -> None:
+    """Fails when the list of a token that names `*`, which holds grants on only some of
+    the namespaces it reaches, reads as all of them, when the line names `--all` to a
+    token `namespace.list` refuses (a namespace admin, or an org admin of `*`), when it
+    lands on standard output, or when a token that names no `*` is told so."""
+    head = "Your token names `*`, so it reaches namespaces this list leaves out; "
+    _wired(monkeypatch, tmp_path, _Wire([_row("personal-ada", True, role="admin")]))
+    monkeypatch.setenv("LOOM_API_KEY", _token(**claims))
+    for json_flag in ((), ("--json",)):
+        code, out, err = _list(capsys, *json_flag)
+        assert code == 0 and err == f"{head}{said}\n"
+        assert not any("Your token" in line for line in out)
+    monkeypatch.setenv("LOOM_API_KEY", _token(org="acme", namespaces=["personal-ada"]))
+    assert _list(capsys)[2] == ""
+
+
+@pytest.mark.parametrize(
+    "claims",
+    [
+        {"creator": "ada@acme.test"},
+        {"ns_roles": {"*": "writer", "personal-ada": "admin"}},
+    ],
+    ids=["delegated", "scoped"],
+)
+def test_a_delegated_or_scoped_star_token_is_told_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    claims: dict[str, Any],
+) -> None:
+    """Fails when the `*` note is printed for a token whose `*` the gate does not take as
+    the whole org: a delegated token (the one `loom token create` and Settings → Tokens
+    mint) reaches only where its creator holds a grant, and a scoped token only its role
+    map, which list_mine already lists."""
+    _wired(monkeypatch, tmp_path, _Wire([_row("personal-ada", True, role="admin")]))
+    star = {"org": "acme", "namespaces": ["*"], "roles": ["platform_admin"]}
+    monkeypatch.setenv("LOOM_API_KEY", _token(**star, **claims))
+    assert _list(capsys)[2] == ""
+
+
+def _paged(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, pages: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """`namespace.list` answering `pages` in turn; each body, as its input model reads it."""
+    bodies: list[dict[str, Any]] = []
+
+    def server(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/namespace.list"
+        bodies.append(NamespaceListInput.model_validate(json.loads(request.content)).model_dump())
+        return httpx.Response(200, json=pages[len(bodies) - 1])
+
+    _wired(monkeypatch, tmp_path, server)
+    return bodies
+
+
+def test_all_lists_every_namespace_of_the_org_page_by_page(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--all` reads the caller's memberships instead of `namespace.list`,
+    stops after its first page, leaves out a row's kind, visibility or owner, or drops
+    what an earlier page could not read (a restricted namespace left out unread)."""
+    pages = [
+        {
+            "rows": [_entry("agt-o11y", owner_email="pat@acme.test")],
+            "next_cursor": "c1",
+            "degraded": ["identity: restricted_unverified"],
+        },
+        {"rows": [_entry("team", kind="bench", visibility="public")], "next_cursor": None},
+    ]
+    bodies = _paged(monkeypatch, tmp_path, pages)
+    code, out, err = _list(capsys, "--all")
+    assert (code, err) == (0, "degraded: identity: restricted_unverified\n")
+    assert [(b["cursor"], b["limit"]) for b in bodies] == [(None, 2000), ("c1", 2000)]
+    assert out == [
+        "NAMESPACE  KIND    VISIBILITY  OWNER",
+        "agt-o11y   memory  private     pat@acme.test",
+        "team       bench   public      -",
+        "",
+    ]
+    bodies.clear()
+    code, out, err = _list(capsys, "--all", "--json")
+    assert (code, err) == (0, "degraded: identity: restricted_unverified\n")
+    assert [row["namespace"] for row in json.loads("\n".join(out))] == ["agt-o11y", "team"]
+
+
+def test_all_refused_exits_1_with_one_line_and_no_output(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a token `namespace.list` refuses gets a traceback, a partial table, or
+    an exit that reads as success."""
+    server.refusals["namespace.list"] = (
+        403,
+        {"code": "AUTH_INSUFFICIENT", "message": "namespace.list needs an org admin"},
+    )
+    code, out, err = _list(capsys, "--all")
+    assert (code, out) == (1, [""])
+    assert len(err.splitlines()) == 1 and "namespace.list needs an org admin" in err
+
+
+def _entry(namespace: str, **more: Any) -> dict[str, Any]:
+    """A `namespace.list` row as the server's output model serves it."""
+    fields: dict[str, Any] = {"owner_email": "", "description": "", "tags": [], "active": True}
+    fields |= {"created_at": READ_AT, "updated_at": READ_AT}
+    row = _NamespaceEntry(namespace=namespace, **{**fields, **more})
+    served: dict[str, Any] = NamespaceListOutput(rows=[row]).model_dump(mode="json")
+    return served["rows"][0]  # type: ignore[no-any-return]
 
 
 def test_list_notes_go_to_standard_error(

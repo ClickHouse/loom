@@ -109,6 +109,7 @@ from server.transport.mcp_ledger import emit_token_refusal
 from server.transport.mcp_op import (
     LOOM_OP_TOOL_NAME,
     REQUEST_ID_ERROR,
+    TOOLS_BY_NAME,
     envelope_of,
     invalid_request_id,
     op_of,
@@ -125,7 +126,11 @@ from server.transport.mcp_primer import (
     _resources_descriptor,
     inlines_profile,
 )
-from server.transport.mcp_refusals import classify_tool_errors, refusal_result
+from server.transport.mcp_refusals import (
+    classify_tool_errors,
+    refusal_result,
+    with_error_detail,
+)
 from server.transport.mcp_schemas import plugin_profile
 from server.transport.mcp_tools import (
     _tools_descriptor,
@@ -359,19 +364,19 @@ async def _dispatch_request(
     if method == "tools/call":
         from server.transport.lean_results import single_channel
 
+        called = await _call_tool(
+            req_id,
+            params,
+            auth,
+            client_name,
+            mcp_session_id=mcp_session_id,
+            toolset=toolset,
+            schema_profile=schema_profile,
+        )
+        # A `loom_op` call names its op's own tool by now (`mcp_op.route`).
+        op = TOOLS_BY_NAME.get(str(params.get("name") or ""))
         return single_channel(
-            classify_tool_errors(
-                await _call_tool(
-                    req_id,
-                    params,
-                    auth,
-                    client_name,
-                    mcp_session_id=mcp_session_id,
-                    toolset=toolset,
-                    schema_profile=schema_profile,
-                )
-            ),
-            _client_name_to_agent(client_name),
+            classify_tool_errors(_with_op_detail(called, op)), _client_name_to_agent(client_name)
         )
 
     if method == "prompts/get":
@@ -605,7 +610,15 @@ def _early_refused(
     wait (the entry holds a process slot, and sleeping refusals would fill the pool),
     ledgered with the token's identity and no body."""
     emit_token_refusal(_tool_name(req, op), auth, error_code=error.code)
-    return classify_tool_errors(_ok(req["id"], refusal_result(error)))
+    return classify_tool_errors(_with_op_detail(_ok(req["id"], refusal_result(error)), op))
+
+
+def _with_op_detail(resp: dict[str, Any], op: Operation | None) -> dict[str, Any]:
+    """A `tools/call` answer with its op's own error fields (`Operation.error_detail`),
+    on the screen's and the gates' refusals as on the handler's."""
+    if op is None or op.error_detail is None:
+        return resp
+    return with_error_detail(resp, op.error_detail)
 
 
 async def _screened(req: dict[str, Any], auth: Any, toolset: str | None) -> dict[str, Any] | None:
@@ -616,7 +629,9 @@ async def _screened(req: dict[str, Any], auth: Any, toolset: str | None) -> dict
     # An assistant connection's refusals are its own, as its calls are.
     consumer = ASSISTANT_CONSUMER if assistant_connection(toolset) else ""
     screened = await _screen_tool_call(req, auth, consumer=consumer)
-    return classify_tool_errors(screened) if screened is not None else None
+    if screened is None:
+        return None
+    return classify_tool_errors(_with_op_detail(screened, op_of(req)[0]))
 
 
 async def _charged_call(
@@ -877,7 +892,9 @@ def attach(app: FastAPI) -> None:
         ) -> dict[str, Any] | None:
             req, early = route_loom_op(req, auth=auth, **listing)
             if early is not None:
-                return early  # classified where its text is rendered (mcp_op._result)
+                # Classified, with its op's own fields, where its text is rendered
+                # (mcp_op.route).
+                return early
             screened = await _screened(req, auth, listing["toolset"])
             if screened is not None:
                 return screened

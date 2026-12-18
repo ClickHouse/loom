@@ -2883,7 +2883,8 @@ export function Documents() {
                 : null
             }
             notSearched={passagesLeftOut}
-            placeLabel={across ? placeLabel : undefined}
+            nested={(collections.kept?.rows ?? []).some((c) => c.parent === (passagesIn?.[0] ?? identity.namespace))}
+            placeLabel={placeLabel}
             everywhere={across && !then}
             navEnabled={!dialogOpen && keysIn === "passages"}
             onHitsShown={setPassageHitsShown}
