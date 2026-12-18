@@ -144,7 +144,9 @@ def _check_user_scope(scope_type: str, scope_value: str) -> None:
         raise ValueError(f"user_id scope_value {scope_value!r} names no user")
 
 
-def _check_namespace_list(scope_value: str) -> None:
+def _check_namespace_list(scope_value: str) -> list[str]:
+    """The names a `namespace_list` scope value holds; ValueError when it names none,
+    too many, or is no list."""
     try:
         names = parse_namespace_list(scope_value)
     except ValueError as e:
@@ -155,6 +157,7 @@ def _check_namespace_list(scope_value: str) -> None:
         raise ValueError(
             f"namespace_list scope_value names more than {NAMESPACE_LIST_MAX} namespaces"
         )
+    return names
 
 
 def _check_encodable_scope(scope_value: str) -> None:
@@ -359,15 +362,14 @@ class ErasureExportInput(BaseModel):
     section_limit: int = Field(default=10_000, ge=1, le=100_000)
 
     @model_validator(mode="after")
-    def _names_a_user(self) -> ErasureExportInput:
+    def _scope_is_valid(self) -> ErasureExportInput:
         _check_encodable_scope(self.scope_value)
         _check_user_scope(self.scope_type, self.scope_value)
         if self.scope_type == "namespace_list":
-            _check_namespace_list(self.scope_value)
             # A name the list's JSON spells as an escape UTF-8 cannot encode is no stored
             # namespace, and no statement can bind it. A stored saga's scope may hold one,
-            # so the shared check above lets it through and the export refuses it here.
-            if not all(valid_unicode(n) for n in parse_namespace_list(self.scope_value)):
+            # so the shared check lets it through and the export refuses it here.
+            if not all(valid_unicode(n) for n in _check_namespace_list(self.scope_value)):
                 raise ValueError(
                     "namespace_list scope_value names a namespace holding a lone surrogate "
                     "(half of a UTF-16 pair), which UTF-8 cannot encode"

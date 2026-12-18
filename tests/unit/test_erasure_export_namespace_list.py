@@ -75,10 +75,73 @@ async def test_every_section_of_a_list_export_reads_each_named_namespace(
         assert "namespace IN {scope_names:Array(String)}" in sql, table
         assert params["scope_names"] == NAMES, table
         assert scope_value not in params.values(), table
-    # The record keeps the scope as sent, which the audit filter reads the names of.
+    # The record keeps the names the export read, which the audit filter reads.
     [record] = recorded
     assert record["event_type"] == "erasure.exported" and record["namespace"] == "-"
-    assert record["subject"]["scope_value"] == scope_value
+    assert json.loads(record["subject"]["scope_value"]) == {"namespaces": NAMES}
+
+
+async def _exported_record(monkeypatch, scope_value: str) -> dict[str, Any]:
+    """The `erasure.exported` row an org-wide export of `scope_value` emits."""
+    monkeypatch.setattr(store_exports, "_default_client", lambda: _Recording())
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    recorded: list[dict[str, Any]] = []
+
+    async def _emit(**kw: Any) -> str:
+        recorded.append(kw)
+        return "h"
+
+    monkeypatch.setattr(h.audit, "emit", _emit)
+    set_current_auth(None)
+    await h.handle_erasure_export(
+        ErasureExportInput(
+            org=ORG, scope_type="namespace_list", scope_value=scope_value, requester="ops@x"
+        )
+    )
+    [record] = recorded
+    return record
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "scope_value",
+    [
+        '[" vault", "team"]',
+        '["\u00a0vault", "team"]',
+        # Python keeps a repeated key's last value, ClickHouse's JSON functions the first.
+        '{"namespaces": ["team"], "namespaces": ["vault"]}',
+    ],
+    ids=["space", "nbsp", "repeated-key"],
+)
+async def test_a_list_exports_record_is_hidden_from_a_reader_the_list_hides_a_name_from(
+    monkeypatch, scope_value
+) -> None:
+    """The export reads `vault` for each spelling, so its record, which carries the counts
+    it read there, shows to no reader from whom an org-wide read hides `vault`, and to one
+    from whom only another name is hidden. Fails when the record keeps the list as sent,
+    which ClickHouse reads as ` vault` or `team`."""
+    from server.observability.store.erasure_audit import erasure_rows_shown
+
+    record = await _exported_record(monkeypatch, scope_value)
+    insert = (
+        "INSERT INTO loom.audit_log (event_type, org, namespace, actor, subject, request_id)"
+        " VALUES ({event:String}, {org:String}, {ns:String}, 'ops', {subject:String}, 'x')"
+    )
+    row = {
+        "event": record["event_type"],
+        "org": ORG,
+        "ns": record["namespace"],
+        "subject": json.dumps(record["subject"]),
+    }
+
+    def shown(hidden: list[str]) -> int:
+        term, params = erasure_rows_shown(ORG, hidden, None)
+        sql = f"SELECT count() AS n FROM loom.audit_log WHERE org = {{org:String}}{term}"
+        return int(run([ddl("audit_log"), insert], sql, {**row, **params})[0]["n"])
+
+    assert shown(["vault"]) == 0
+    assert shown(["other"]) == 1
 
 
 @pytest.mark.parametrize(

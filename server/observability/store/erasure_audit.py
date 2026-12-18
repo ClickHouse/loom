@@ -26,8 +26,9 @@ _STARTED_NAMES = f"JSONExtract({_SCOPE_VALUE}, 'namespaces', 'Array(String)')"
 # row names its namespaces at the top.
 _REQUEST_NAMES = "JSONExtract(JSONExtractString(subject, 'scope'), 'namespaces', 'Array(String)')"
 _PREVIEW_NAMES = "JSONExtract(subject, 'namespaces', 'Array(String)')"
-# An export's record keeps the scope as sent: a namespace list's members, as an array or
-# an object. A stored value that is no JSON list is read as one namespace's name.
+# An export's record keeps a namespace list as the names the export read,
+# `{"namespaces": [...]}`. A build N-1 replica's record keeps the list as sent, an array
+# or an object, and a stored value that is no JSON list is read as one namespace's name.
 _EXPORTED_NAMES = (
     f"arrayConcat([{_SCOPE_VALUE}], JSONExtract({_SCOPE_VALUE}, 'Array(String)'),"
     f" JSONExtract({_SCOPE_VALUE}, 'namespaces', 'Array(String)'))"
@@ -46,9 +47,9 @@ def erasure_rows_shown(
       `hidden`, nor, for a speaker saga, a collection the reader cannot read;
     - a speaker request's or a speaker preview's row by the namespaces its own subject
       names, the same way;
-    - a namespace-list export's record by the names of the list it keeps, sent as an array
-      or an object (a value that is no list as one name), by `hidden` alone, as the saga of
-      such a list is shown;
+    - a namespace-list export's record by the names it keeps, those the export read (a
+      build N-1 replica's record: the list as sent, an array or an object, and a value
+      that is no list as one name), by `hidden` alone, as the saga of such a list is shown;
     - a user's request, export or export record, and the record of an export of `-`
       itself, which name no namespace.
 

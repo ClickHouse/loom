@@ -18,6 +18,7 @@ from server.core.ch_params import fits
 from server.core.errors import AuthInsufficientError
 from server.erasure.api.erasure import ErasureExportInput
 from server.erasure.app import handlers as h
+from server.erasure.domain.scopes import scope_namespaces
 from server.erasure.store import exports as store_exports
 from server.erasure.store.exports import Shown
 from server.operations.base import Role
@@ -162,7 +163,7 @@ async def test_a_list_export_shows_no_row_of_a_namespace_hidden_from_the_caller(
 
     async def _mem(org, scope_type, scope_value, *, include_tombstoned, limit, shown):
         read.append(shown)
-        names = store_exports.scope_namespaces(scope_type, scope_value)
+        names = scope_namespaces(scope_type, scope_value)
         kept = [{"namespace": ns, "value": "v"} for ns in names if _visible(shown, ns)][:limit]
         return kept, len(kept), False
 

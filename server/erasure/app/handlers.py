@@ -73,6 +73,7 @@ from server.erasure.domain.scopes import (
     parse_namespace_list,
     parse_session_scope,
     parse_speaker_scope,
+    scope_namespaces,
     shown_scope,
     speaker_summary_of,
 )
@@ -113,17 +114,6 @@ async def _admin_of_scope_namespace(input: ErasureRequestInput) -> bool:
     return False
 
 
-def _named_namespaces(input: ErasureRequestInput) -> list[str]:
-    """The namespaces a namespace, session or namespace_list scope names; none for another."""
-    if input.scope_type == "namespace":
-        return [input.scope_value]
-    if input.scope_type == "session":
-        return [parse_session_scope(input.scope_value).namespace]
-    if input.scope_type == "namespace_list":
-        return parse_namespace_list(input.scope_value)
-    return []
-
-
 async def _refuse_hidden_namespace(input: ErasureRequestInput, auth: AuthInfo) -> None:
     """An org admin's org-wide view erases a namespace, a session or a namespace list only
     where an org-wide read shows every namespace it names
@@ -140,7 +130,7 @@ async def _refuse_hidden_namespace(input: ErasureRequestInput, auth: AuthInfo) -
     and the repository registry or a repository's cached grant map that could not be read
     the gate's 503. A user erasure reaches every namespace, and a collection is erased
     though not read."""
-    names = _named_namespaces(input)
+    names = scope_namespaces(input.scope_type, input.scope_value)
     gate = authz.CachedGate(auth, input.org)
     unverified = False
     # A store that could not be read: raised once no name is refused for sure, and after
@@ -258,8 +248,9 @@ async def handle_erasure_request(input: ErasureRequestInput) -> ErasureRequestOu
             await _refuse_hidden_namespace(input, auth)
             allowed = True
         if not allowed:
+            named = scope_namespaces(input.scope_type, input.scope_value)
             target = (
-                f"admin on the target {quoted_name(_named_namespaces(input)[0])}, "
+                f"admin on the target {quoted_name(named[0])}, "
                 if input.scope_type in ("namespace", "session")
                 else ""
             )
@@ -499,6 +490,17 @@ async def _export_agent_events(
     return _page(rows, limit)
 
 
+def _recorded_scope(scope_type: str, scope_value: str) -> str:
+    """The scope an export's record keeps: a namespace list as the names the export read,
+    `{"namespaces": [...]}`, as a saga's record keeps it. The audit filter reads the names
+    with ClickHouse JSON functions, which neither strip a name nor take a repeated key's
+    last value as Python does, so the list as sent could name a namespace other than one
+    the export read."""
+    if scope_type != "namespace_list":
+        return scope_value
+    return json.dumps({"namespaces": scope_namespaces(scope_type, scope_value)})
+
+
 async def _export_audit_log(
     org: str, scope_type: str, scope_value: str, *, limit: int, shown: erasure_exports.Shown
 ) -> tuple[list[dict[str, object]], int, bool]:
@@ -508,7 +510,7 @@ async def _export_audit_log(
     if scope_type != "user_id":
         rows = await erasure_exports.export_audit_namespaces(
             org,
-            erasure_exports.scope_namespaces(scope_type, scope_value),
+            scope_namespaces(scope_type, scope_value),
             limit=limit + 1,
             shown=shown,
         )
@@ -672,7 +674,7 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
         actor=writer_actor(input.requester) or "-",
         subject={
             "scope_type": input.scope_type,
-            "scope_value": input.scope_value,
+            "scope_value": _recorded_scope(input.scope_type, input.scope_value),
             "requester": input.requester,
             "counts": counts,
         },

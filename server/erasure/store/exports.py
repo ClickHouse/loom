@@ -13,7 +13,7 @@ from server.core.datetimes import to_naive_utc
 from server.core.naming import NOT_RESERVED_PG, not_reserved_sql
 from server.core.principals import COLLECTION_PREFIX
 from server.core.repo_base import _CHClient, _default_client
-from server.erasure.domain.scopes import parse_namespace_list
+from server.erasure.domain.scopes import scope_namespaces
 from server.erasure.store.rows import (
     AgentEventExportRow,
     AuditExportRow,
@@ -69,12 +69,6 @@ class Shown:
 
 
 _EVERY = Shown()
-
-
-def scope_namespaces(scope_type: str, scope_value: str) -> list[str]:
-    """The namespaces a namespace export reads: a `namespace` scope's one name, or each
-    name of a `namespace_list` (a JSON array or `{"namespaces": [...]}`)."""
-    return parse_namespace_list(scope_value) if scope_type == "namespace_list" else [scope_value]
 
 
 def _scope_clause(scope_type: str, scope_value: str) -> tuple[str, dict[str, Any]]:
