@@ -137,8 +137,9 @@ def _store(
     (`kind_records`)."""
     ch = _instances(_authority(RecordingCH()), older_build, clock, audit_days, changes, audit_ttl)
     ch.on("FROM loom.org_directory", [{"org": o, "state": st} for o, st in (states or {}).items()])
+    # The receipts' read joins the starts of the runs they name: routed first.
+    ch.on("AS run_from", sessions or [])
     ch.on("event_type = 'erasure.started'", started or [])
-    ch.on("event_type = 'erasure.completed'", sessions or [])
     held = [
         {
             "id": "e-1",
@@ -501,7 +502,7 @@ class _Copy:
     def __init__(self, monkeypatch: pytest.MonkeyPatch, ch: RecordingCH) -> None:
         import server.memory.store as memory_repo
         from server.code.app.index import repo_registry
-        from server.erasure.app import saga
+        from server.erasure.app import saga, saga_steps
         from server.erasure.store import census
         from server.identity.app import grants
         from server.knowledge.store import connected_accounts
@@ -517,8 +518,10 @@ class _Copy:
         self.held: set[tuple[str, ...]] = set()
         self.fail: set[str] = set()
         self.open: list[dict[str, Any]] = []
-        # The rows of each session, by its scope, that the copy's census counts.
+        # The rows of each session, by its scope, that the copy's census counts, and of
+        # each other scope.
         self.sessions: dict[str, int] = {}
+        self.scopes: dict[str, int] = {}
 
         def issuer(name: str, answer: Any = None, *, at: int = 0) -> Any:
             """An in-process op that records its `at`th argument (its keywords when it
@@ -564,8 +567,12 @@ class _Copy:
             self.audits.append((op, kwargs))
             return ""
 
-        async def session_census(org: str, kind: str, scope: Any, **_: Any) -> dict[str, int]:
-            assert kind == "session"
+        async def spellings(org: str, kind: str, scope: Any) -> list[str]:
+            return [str(scope)] if kind == "user_id" else []
+
+        async def census_of(org: str, kind: str, scope: Any, **_: Any) -> dict[str, int]:
+            if kind != "session":
+                return {"loom.memory": self.scopes.get(str(scope), 0)}
             return {"loom.conversations": self.sessions.get(str(scope), 0)}
 
         def blacklist_add(input_obj: Any, pattern_id: str) -> None:
@@ -579,7 +586,8 @@ class _Copy:
         monkeypatch.setattr(refusals, "insert_clickhouse", issuer("refusals", at=1))
         monkeypatch.setattr(blacklist, "add", issuer("blacklist.add", blacklist_add))
         monkeypatch.setattr(saga, "run_saga", issuer("erasure", erased))
-        monkeypatch.setattr(census, "table_residue", session_census)
+        monkeypatch.setattr(census, "table_residue", census_of)
+        monkeypatch.setattr(saga_steps, "census_spellings", spellings)
         monkeypatch.setattr(memory_repo, "find_history_target", find_history_target)
         scrubbed = SimpleNamespace(redacted=True, refused_head=False, redacted_at=None)
         redact = issuer("redaction", (scrubbed, ()))
@@ -951,6 +959,66 @@ def test_a_completion_stamped_within_the_skew_before_the_point_runs_the_erasure_
     assert _run(path, apply=True, ch=copy.ch) == 0
     ((_, kwargs),) = copy.issued
     assert kwargs["previously_completed"] == restore_carry._not_restored()
+
+
+def test_an_erasure_completed_before_the_backup_s_end_is_not_run_in_a_copy_of_its_scope(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Every saga but a session's fences its scope's writes while it runs, and its scope
+    writes again once it completed. In a 4-minute backup that copied the ledger first, an
+    erasure that completed 70 seconds in leaves the copy no checkpoint of it, and a value
+    its user wrote 3 minutes in, which the store kept: run again, its steps would delete
+    it, and no time in every table tells it from the rows the saga deleted. One that
+    completed before the backup's end and the clocks' skew is not carried in a copy that
+    holds rows of its scope, dry run included, and no step runs. In a copy that holds none
+    every step runs, and so it does for one completed later, after the backup copied every
+    table."""
+    from server.erasure.app import speaker_saga
+
+    ch = RecordingCH().on("AND (last_checkpoint_at < {before:DateTime}", [])
+    copy = _Copy(monkeypatch, _copy(ch.on("SELECT mirror, namespace FROM", [])))
+    end = POINT + timedelta(minutes=4)
+
+    def applied(entry: dict[str, Any], *, apply: bool = True, rc: int = 0) -> list[str]:
+        copy.issued.clear()
+        path = _record(tmp_path, entry)
+        assert _run(path, apply=apply, ch=copy.ch, backup_end=end) == rc
+        return copy.names()
+
+    during = _erasure(POINT + timedelta(seconds=70))
+    copy.scopes["u1"] = 1
+    for apply in (False, True):
+        assert applied(during, apply=apply, rc=3) == []
+        out, err = capsys.readouterr()
+        assert "not carried: it completed before the backup's end and the clocks' skew" in out
+        assert "the copy holds 1 rows of its scope" in out
+        assert "1 erasures are not carried" in err
+    # Within the skew of the end's second; past it, every table was copied before.
+    edge = _erasure(end + timedelta(seconds=CLOCK_MARGIN_S, milliseconds=500))
+    assert applied(edge, rc=3) == []
+    assert applied(_erasure(end + timedelta(seconds=CLOCK_MARGIN_S + 1))) == ["erasure"]
+    # A namespace's census counts its scope, and so does a speaker's.
+    copy.scopes["n"] = 2
+    space = during | {"scope_type": "namespace", "scope_value": "n"}
+    assert applied(space, rc=3) == []
+    assert "the copy holds 2 rows of its scope" in capsys.readouterr().out
+
+    async def start_run(org: str, erasure_id: str, scope: str, row: Any, **_: Any) -> Any:
+        return SimpleNamespace(scope=scope)
+
+    async def speaker_residue(run: Any) -> dict[str, int]:
+        return {"turns": 4}
+
+    monkeypatch.setattr(speaker_saga, "start_run", start_run)
+    monkeypatch.setattr(speaker_saga, "speaker_residue", speaker_residue)
+    identifiers = {"emails": ["a" * 64], "slack_user_ids": [], "speaker_names": []}
+    person = {"v": "speaker:v1", "namespaces": ["n"], "identifiers": identifiers}
+    speaker = during | {"scope_type": "speaker", "scope_value": json.dumps(person)}
+    assert applied(speaker, rc=3) == []
+    assert "the copy holds 4 rows of its scope" in capsys.readouterr().out
+    # A copy that holds no row of its scope holds no write since: every step runs.
+    copy.scopes["u1"] = 0
+    assert applied(during) == ["erasure"]
 
 
 @pytest.mark.parametrize("resumed", [True, False])
@@ -2289,10 +2357,12 @@ def test_the_export_carries_the_session_erasures_the_ledger_no_longer_holds(
             "first_at": first,
             "completed_at": done,
             "verified_at": census,
+            "run_from": None,
         }
 
     sessions = [
-        row("e-s", "o", scope, "u1", asked),
+        # With the start of the run its receipt names, as a `DateTime64(6, 'UTC')` streams.
+        row("e-s", "o", scope, "u1", asked) | {"run_from": "2000-01-01 00:00:02.000000"},
         row("e-1", "o", "u1", "ops", asked),
         row("e-x", "x", scope, "u9", asked),
         row("e-t", "o", scope, "u2", "", ""),
@@ -2323,12 +2393,14 @@ def test_the_export_carries_the_session_erasures_the_ledger_no_longer_holds(
         "mirror_marked": False,
         "requested_at": asked,
         "verified_at": verified,
+        "run_from": "2000-01-01T00:00:02+00:00",
     }
+    assert older["run_from"] == ""
     # Whatever their age, streamed: the audit log keeps them for good at its default
     # retention, and a read of all of it has no time limit.
-    (read,) = ch.statements("argMin(JSONExtractString(subject, 'requester'), ts)")
+    (read,) = ch.statements("AS run_from")
     assert read.kind == "raw_stream"
-    assert "JSONExtractString(subject, 'scope_type') = 'session'" in read.sql
+    assert "JSONExtractString(c.subject, 'scope_type') = 'session'" in read.sql
     assert "ts >=" not in read.sql
     # From the first pass's proof of the TTL, and a saga's 7 days.
     assert datetime.fromisoformat(header["sessions_from"]) == PROVED + timedelta(days=7)
@@ -2365,7 +2437,7 @@ def test_the_export_carries_the_census_time_of_a_session_erasure_the_ledger_hold
     out = tmp_path / "carry.jsonl"
     receipt = {"id": "e-s", "org": "o", "scope_value": scope, "requester": "u1"}
     receipt |= {"requested_at": None, "first_at": "2000-01-01 00:00:00.000"}
-    receipt |= {"completed_at": "2000-01-01 00:00:00.000"}
+    receipt |= {"completed_at": "2000-01-01 00:00:00.000", "run_from": None}
     # As `FORMAT JSONEachRow` streams a `DateTime64(6, 'UTC')`; the ledger row's is stale.
     receipt |= {"verified_at": "1999-12-31 23:59:58.125000"}
     ledger = [row("e-s", "1999-12-31 23:00:00"), row("e-u", "1999-12-31 23:59:00")]
@@ -2603,7 +2675,7 @@ def test_the_export_refuses_a_session_erasure_no_receipt_follows(
         assert asyncio.run(restore_carry.export(rerun, out, orgs={"o"})) == 2, last
         assert "e-1 (o " in capsys.readouterr().err
         assert not out.exists()
-    (read,) = ch.statements("event_type = 'erasure.started'")
+    (read,) = ch.statements("AS run_open")
     assert read.kind == "raw_stream"
     assert read.params == {"since": PROVED.replace(tzinfo=None), "run_days": 7, "skew": 61}
 
@@ -2612,7 +2684,7 @@ def test_the_export_refuses_a_session_erasure_no_receipt_follows(
         stale = _store(started=[row("e-s", "o")], changes=changes)
         assert asyncio.run(restore_carry.export(stale, out, orgs={"o"})) == 2
         assert f"e-s (o {scope}, started " in capsys.readouterr().err
-        (read,) = stale.statements("event_type = 'erasure.started'")
+        (read,) = stale.statements("AS run_open")
         assert read.params["since"] == datetime(1970, 1, 1)
     # A suspended org's request is refused: the line says so.
     suspended = _store(started=[row("e-s", "o")], states={"o": "suspended"})
@@ -2644,7 +2716,7 @@ def test_a_point_older_than_the_audit_logs_session_erasures_is_refused_unless_as
     header = json.loads(out.read_text().splitlines()[0])
     # Open session starts are read from the retention's bound, where the audit log holds
     # every row; a saga whose start it dropped may have deleted for 7 days after it.
-    (started,) = store.statements("event_type = 'erasure.started'")
+    (started,) = store.statements("AS run_open")
     assert started.params["since"].replace(tzinfo=UTC) == NOW - timedelta(days=30)
     assert datetime.fromisoformat(header["sessions_from"]) == NOW - timedelta(days=23)
     copy = _Copy(monkeypatch, _copy())
@@ -2693,7 +2765,7 @@ def test_a_point_before_a_longer_audit_retention_landed_is_refused_unless_asked(
     store = _store(audit_days=30, changes=raised(landed))
     assert asyncio.run(restore_carry.export(store, out)) == 0
     header = json.loads(out.read_text().splitlines()[0])
-    (started,) = store.statements("event_type = 'erasure.started'")
+    (started,) = store.statements("AS run_open")
     assert started.params["since"].replace(tzinfo=UTC) == landed
     assert datetime.fromisoformat(header["sessions_from"]) == landed + timedelta(days=7)
     copy = _Copy(monkeypatch, _copy())
@@ -2836,7 +2908,7 @@ def test_the_exports_bounds_hold_however_long_its_scans_take(tmp_path: Path) -> 
     sessions_from = datetime.fromisoformat(header["sessions_from"])
     assert sessions_from == read - timedelta(days=23)
     assert datetime.fromisoformat(header["erasures_from"]) == read - timedelta(days=89)
-    (started,) = store.statements("event_type = 'erasure.started'")
+    (started,) = store.statements("AS run_open")
     since = started.params["since"].replace(tzinfo=UTC)
     assert since == NOW - timedelta(days=30) and sessions_from - since >= timedelta(days=7)
 
@@ -3263,6 +3335,50 @@ def test_a_session_completion_in_the_copy_stands_only_for_a_last_census_before_t
     assert applied(older, rows=2) == ["erasure"]
     assert applied(older | {"at": _iso(early)}, rows=2) == []
     assert applied(older | {"at": _iso(last)}, rows=2, rc=3) == []
+
+
+def test_a_session_run_that_overlaps_the_backup_is_not_carried_whatever_its_census(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A session saga's run deletes from its start on, and its census reads one table after
+    another until its time: a turn written behind a table it read stays. Its census found
+    the conversations empty 2 seconds before a backup that ran 2 seconds and copied a turn
+    written then; it ended 9 seconds in, past the end and the skew. Run again, every step
+    would delete that turn. A run that started before the backup's end and the skew, its
+    census from the skew before the point on, is not carried in a copy that holds rows of
+    the session; with no start in the file its request stands for it. One that started
+    later deleted after the backup copied every table: every step runs."""
+    copy = _Copy(
+        monkeypatch, _copy(RecordingCH().on("AND (last_checkpoint_at < {before:DateTime}", []))
+    )
+    copy.sessions[_SESSION["scope_value"]] = 1
+    end = POINT + timedelta(seconds=2)
+
+    def applied(entry: dict[str, Any], *, rc: int = 0) -> list[str]:
+        copy.issued.clear()
+        assert _run(_record(tmp_path, entry), apply=True, ch=copy.ch, backup_end=end) == rc
+        return copy.names()
+
+    census = POINT + timedelta(seconds=9)
+    started = {"verified_at": _iso(census), "run_from": _iso(POINT - timedelta(seconds=3))}
+    entry = _erasure(census + timedelta(seconds=1)) | _SESSION | started
+    assert applied(entry, rc=3) == []
+    out = capsys.readouterr().out
+    assert "not carried: its last run, from its start" in out
+    assert "overlaps the time the backup may have run" in out
+    # Within the skew of the end's second it overlaps; past it, every step runs.
+    edge = entry | {"run_from": _iso(end + timedelta(seconds=CLOCK_MARGIN_S, milliseconds=500))}
+    assert applied(edge, rc=3) == []
+    late = entry | {"run_from": _iso(end + timedelta(seconds=CLOCK_MARGIN_S + 1))}
+    assert applied(late) == ["erasure"]
+    # No start in the file: its request's time stands for it.
+    unnamed = entry | {"run_from": "", "requested_at": _iso(POINT - timedelta(minutes=1))}
+    assert applied(unnamed, rc=3) == []
+    asked = unnamed | {"requested_at": _iso(end + timedelta(seconds=CLOCK_MARGIN_S + 1))}
+    assert applied(asked) == ["erasure"]
+    # A copy that holds no row of the session: every step runs and finds nothing.
+    copy.sessions.clear()
+    assert applied(entry) == ["erasure"]
 
 
 def test_an_erasure_within_the_skew_runs_again_whatever_the_write_limit(
@@ -4432,6 +4548,51 @@ def test_the_session_receipts_read_keeps_the_last_run_of_each_id() -> None:
             None,
         ),
     ]
+
+
+@pytest.mark.skipif(
+    __import__("tests.unit.clickhouse_local", fromlist=["CLICKHOUSE"]).CLICKHOUSE is None,
+    reason="clickhouse binary not installed",
+)
+def test_the_session_receipts_read_names_the_latest_start_of_a_run_they_name() -> None:
+    """On clickhouse-local, against audit_log as schema.sql has it. Each run of a session
+    saga writes its start before its steps, and its receipt names the run: the read names
+    the latest start of a run a receipt of the saga names, which deleted from then on. A
+    start no receipt names (a run that never completed, or another saga's run of the same
+    id) counts for nothing, and a saga whose receipts name no run (an older build's, an
+    apply's) names none."""
+    from server.observability.audit import audit_row
+    from tests.unit import clickhouse_local
+
+    scope = json.dumps({"namespace": "n", "session_id": "s1"})
+
+    def audit(event: str, erasure_id: str, at: str, run: str, **more: Any) -> str:
+        subject = {"erasure_id": erasure_id, "scope_type": "session", "scope_value": scope}
+        subject |= {"requester": "u1", "run": run, **more}
+        when = datetime.fromisoformat(at).replace(tzinfo=UTC)
+        row = audit_row(event, "o", "n", "human:a", subject, ts=when)
+        return _insert("audit_log", json.dumps(row | {"ts": at}, default=str))
+
+    def done(erasure_id: str, at: str, run: str, **more: Any) -> str:
+        census = {"verified_at": at.replace(" ", "T") + "+00:00"}
+        return audit("erasure.completed", erasure_id, at, run, **census, **more)
+
+    setup = [
+        clickhouse_local.ddl("audit_log"),
+        audit("erasure.started", "e-1", "2026-01-01 00:00:00", "r1"),
+        done("e-1", "2026-01-01 00:00:05", "r1"),
+        audit("erasure.started", "e-1", "2026-01-01 00:01:00", "r2"),
+        done("e-1", "2026-01-01 00:01:10", "r2"),
+        audit("erasure.started", "e-1", "2026-01-01 00:02:00", "r3"),  # never completed
+        audit("erasure.started", "e-2", "2026-01-01 00:00:30", "r1"),
+        done("e-2", "2026-01-01 00:00:40", ""),  # an older build's receipt
+        done("e-3", "2026-01-01 00:00:50", "r9"),
+        audit("erasure.started", "e-4", "2026-01-01 00:00:45", "r9"),
+        done("e-5", "2026-01-01 00:03:00", "", restore_carry=True),
+    ]
+    rows = clickhouse_local.run(setup, restore_carry._SESSION_ERASURES)
+    got = {r["id"]: (r["run_from"] or "")[:19] for r in rows}
+    assert got == {"e-1": "2026-01-01 00:01:00", "e-2": "", "e-3": "", "e-5": ""}
 
 
 @pytest.mark.skipif(

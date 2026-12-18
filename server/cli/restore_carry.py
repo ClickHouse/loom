@@ -424,18 +424,29 @@ _ERASURES = (
 # its receipt last; none when a receipt names none (an older build's). Its request time
 # is the earliest a receipt names, or its first receipt's when that is earlier: an older
 # build's receipt names none, and an apply's names the apply's time (`_session_erasures`).
+# With the latest start of a run a receipt names, by its `erasure.started` row: that run
+# deleted from its start on, before its census (`_run_in_backup`); none when no receipt
+# names a run whose start the log holds (an older build's, an apply's).
 _SESSION_ERASURES = (
-    "SELECT JSONExtractString(subject, 'erasure_id') AS id, org, "
-    "JSONExtractString(subject, 'scope_value') AS scope_value, "
-    "argMin(JSONExtractString(subject, 'requester'), ts) AS requester, "
+    "SELECT id, org, scope_value, argMin(requester, ts) AS requester, "
     "min(asked) AS requested_at, min(ts) AS first_at, max(ts) AS completed_at, "
-    "if(countIf(isNull(census)) > 0, NULL, max(census)) AS verified_at "
-    "FROM (SELECT *, parseDateTime64BestEffortOrNull(JSONExtractString(subject, "
-    "'verified_at'), 6, 'UTC') AS census, parseDateTime64BestEffortOrNull("
-    "JSONExtractString(subject, 'requested_at'), 6, 'UTC') AS asked FROM loom.audit_log "
-    "WHERE event_type = 'erasure.completed' "
-    "AND JSONExtractString(subject, 'scope_type') = 'session') "
-    "GROUP BY id, org, scope_value ORDER BY completed_at"
+    "if(countIf(isNull(census)) > 0, NULL, max(census)) AS verified_at, "
+    "max(started) AS run_from FROM (SELECT JSONExtractString(c.subject, 'erasure_id') AS id, "
+    "c.org AS org, JSONExtractString(c.subject, 'scope_value') AS scope_value, "
+    "JSONExtractString(c.subject, 'requester') AS requester, c.ts AS ts, "
+    "parseDateTime64BestEffortOrNull(JSONExtractString(c.subject, 'verified_at'), 6, 'UTC') "
+    "AS census, parseDateTime64BestEffortOrNull(JSONExtractString(c.subject, "
+    "'requested_at'), 6, 'UTC') AS asked, s.started AS started FROM loom.audit_log AS c "
+    "LEFT JOIN (SELECT org, JSONExtractString(subject, 'erasure_id') AS id, "
+    "JSONExtractString(subject, 'run') AS run, toDateTime64(min(ts), 6, 'UTC') AS started "
+    "FROM loom.audit_log WHERE event_type = 'erasure.started' "
+    "AND JSONExtractString(subject, 'scope_type') = 'session' "
+    "AND JSONExtractString(subject, 'run') != '' GROUP BY org, id, run) AS s "
+    "ON c.org = s.org AND JSONExtractString(c.subject, 'erasure_id') = s.id "
+    "AND JSONExtractString(c.subject, 'run') = s.run "
+    "WHERE c.event_type = 'erasure.completed' "
+    "AND JSONExtractString(c.subject, 'scope_type') = 'session') "
+    "GROUP BY id, org, scope_value ORDER BY completed_at SETTINGS join_use_nulls = 1"
 )
 # The orgs of the deployment's own directory that are not active (no router).
 _ORG_STATES = "SELECT org, state FROM loom.org_directory FINAL WHERE state != 'active'"
@@ -775,12 +786,14 @@ async def _entries(
         if kept(r["org"]):
             yield {"kind": "blacklist", "at": _when(r.pop("created_at")), **r}
     for r in erasures:  # each completed: the export refused an unfinished one
-        left = ("status", "completed_at", "verified_at", "census_at")
+        left = ("status", "completed_at", "verified_at", "census_at", "run_from")
         scope = {c: v for c, v in r.items() if c not in left}
         scope["requested_at"] = _when(r["requested_at"])
         if r["scope_type"] == "session":
             # The census of its last run found the session empty then: its deletes' bound.
             scope["verified_at"] = _when(r["verified_at"]) if r["verified_at"] else ""
+            # And the latest start of a run it completed: its deletes came after it.
+            scope["run_from"] = _when(r["run_from"]) if r.get("run_from") else ""
         yield {"kind": "erasure", "at": _when(r["completed_at"]), **scope}
     async for r in stream_rows(ch, _REVOKED, {}):
         if kept(r["org"]):
@@ -1183,18 +1196,19 @@ async def _session_erasures(
     their census time from the receipts too: once its parts merge the ledger keeps one
     row of a saga, which a run the recovery worker took over may have written last. Their
     time is the last receipt's when that is later than the ledger's completion: it
-    follows its run's census, and stands for it when a receipt names none."""
+    follows its run's census, and stands for it when a receipt names none. So does the
+    latest start of a run a receipt names (`run_from`)."""
     from server.core.ch_stream import stream_rows
 
     read = {str(r["id"]) for r in held}
     sessions = {str(r["id"]): r for r in held if r["scope_type"] == "session"}
     for r in sessions.values():
-        r["verified_at"] = None
+        r["verified_at"] = r["run_from"] = None
     carried: list[dict[str, Any]] = []
     # The whole audit log, streamed: a read under the read limit could fail the export.
     async for r in stream_rows(ch, _SESSION_ERASURES, {}):
         if (own := sessions.get(str(r["id"]))) is not None:
-            own["verified_at"] = r["verified_at"]
+            own["verified_at"], own["run_from"] = r["verified_at"], r["run_from"]
             ends = (own["completed_at"], r["completed_at"])
             own["completed_at"] = max(_at(t) for t in ends if t)
         if str(r["id"]) in read or not kept(str(r["org"])):
@@ -1213,6 +1227,7 @@ async def _session_erasures(
                 "status": "completed",
                 "completed_at": r["completed_at"],
                 "verified_at": r["verified_at"],
+                "run_from": r["run_from"],
             }
         )
     return carried
@@ -2536,14 +2551,19 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
     empty, holds its deletes and the turns written since, which it kept: no step runs,
     and its receipt and completed row are written (`saga.complete_session_carried`). A
     completed row of a session saga from before the point stands only for its last run
-    (`_last_run_in_copy`). While the backup ran, from the clocks' skew before the point to
-    that after its end, the copy's rows of the session may be turns that run deleted or
-    turns written since, and no clock tells which: a copy that holds any is not carried,
-    and no step runs (`_census_in_backup`).
+    (`_last_run_in_copy`). When that run, from its start to its census, overlaps the
+    backup, from the clocks' skew before the point to that after its end, the copy's rows
+    of the session may be turns that run deleted or turns written since, and no clock
+    tells which: a copy that holds any is not carried, and no step runs
+    (`_census_in_backup`).
     So too for a census before the point whose checkpoint of every step the copy's ledger
     lacks (`_ledger_unproven`). One that holds none runs every step, which finds nothing
     to delete, and writes the apply's receipt, which closes a start of the saga the backup
-    copied."""
+    copied. Every other saga fences its scope's writes while it runs, and its scope may
+    write again once it completed: in a copy that holds rows of its scope, one that
+    completed before the backup's end and the skew may hold those writes, which the store
+    kept, and no time in every table tells them from the rows it deleted. It is not
+    carried, and no step runs (`_scope_rows`)."""
     from server.erasure.app.saga import (
         audit_namespace,
         complete_session_carried,
@@ -2569,9 +2589,10 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
         run.not_carried.add(erasure_id)
         if during:
             when = (
-                "its last census, or its time in the file when it names none, falls while "
-                "the backup may have run, from the clocks' skew before the point to that "
-                "after the backup's end (--backup-end),"
+                "its last run, from its start, or its request when the file names none, to "
+                "its last census, or its time in the file when it names none, overlaps the "
+                "time the backup may have run, from the clocks' skew before the point to "
+                "that after the backup's end (--backup-end),"
             )
         else:
             when = (
@@ -2585,6 +2606,20 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
             "backup may have copied before that run deleted them or which were written "
             "since: no step runs; send `erasure.request` again for the session its line in "
             "the record names, which deletes them all"
+        )
+    if (
+        e["scope_type"] != "session"
+        and _before_backup_end(run, _at(e["at"]))
+        and (rows := await _scope_rows(run, e))
+    ):
+        run.not_carried.add(erasure_id)
+        return (
+            "not carried: it completed before the backup's end and the clocks' skew after it "
+            "(--backup-end), so a table the backup copied after it may hold what its scope "
+            f"wrote since, which the store kept, and the copy holds {rows} rows of its scope, "
+            "which no time in them tells from those it deleted: no step runs; send "
+            "`erasure.request` again for the scope its line in the record names, which "
+            "deletes them all"
         )
     done = set(trusted["done"]) if trusted is not None and e["scope_type"] != "session" else set()
     verified_at = None if unproven else census
@@ -2613,13 +2648,11 @@ def _trusted_before(run: _Apply, e: dict[str, Any]) -> datetime:
     (`ledger.trusted_row`). A step's checkpoint is stamped on its process's clock, which
     may lag the backup's by the clocks' skew, so one that landed while the backup ran can
     read up to that much before the point: every saga's but a session's is trusted only
-    before the point less the skew. One that completed while the backup ran then runs
-    again past the steps trusted, which also removes what its scope wrote after it
-    completed that the copy holds, as an `erasure.request` sent again would: the apply
-    removes more than the store did rather than serve what it removed. A session saga
-    runs every step again whatever its checkpoints show done, and its census, read with
-    the skew, tells whether the copy holds its deletes (`_census_before_point`,
-    `_last_run_in_copy`)."""
+    before the point less the skew. One that completed while the backup ran is then not
+    trusted, and runs again past the steps trusted only in a copy that holds no row of its
+    scope (`_erasure`). A session saga runs every step again whatever its checkpoints show
+    done, and its census, read with the skew, tells whether the copy holds its deletes
+    (`_census_before_point`, `_last_run_in_copy`)."""
     from server.storage.retention_state import CLOCK_MARGIN_S
 
     if e["scope_type"] == "session":
@@ -2679,27 +2712,70 @@ def _after_backup(run: _Apply, at: datetime) -> bool:
 
 
 def _census_in_backup(run: _Apply, e: dict[str, Any]) -> bool:
-    """Whether the last census of session erasure `e` falls while the backup may have run:
-    from the clocks' skew before the point to that after the backup's end, each read to
-    the second, which the backup's own time may follow by up to a second. The backup
-    copies its tables one after another, so it may have copied the session's turns before
-    that run deleted them or after, with a turn written since the census, and the ledger
-    before or after the run. A completed row that matches the census proves only that it
-    copied the ledger after the run; a turn written since may be in the copy, and the
-    store kept it."""
-    from server.storage.retention_state import CLOCK_MARGIN_S
-
-    at, end = _last_census(e), run.backup_end.replace(microsecond=0)
+    """Whether the last run of session erasure `e` overlaps the time the backup may have
+    run: from the clocks' skew before the point to that after the backup's end, each read
+    to the second, which the backup's own time may follow by up to a second. The run
+    deletes from its start (`_run_from`) on, and its census reads one table after another
+    until its time: a turn written meanwhile behind a table it read stays. The backup
+    copies its tables one after another too, so it may have copied the session's turns
+    before that run deleted them or after, with a turn written since, and the ledger before
+    or after the run. A completed row that matches the census proves only that it copied
+    the ledger after the run; a turn written since may be in the copy, and the store kept
+    it."""
+    at = _last_census(e)
     return (
         e["scope_type"] == "session"
         and not _before_point(run, at)
-        and at < end + timedelta(seconds=CLOCK_MARGIN_S + 1)
+        and _before_backup_end(run, min(_run_from(e), at))
     )
+
+
+def _before_backup_end(run: _Apply, at: datetime) -> bool:
+    """Whether `at`, a time on a process's clock, is before the backup's end and the
+    clocks' skew after it, the end read to the second, which the backup's own time may
+    follow by up to a second: a table the backup copied may have been read after it."""
+    from server.storage.retention_state import CLOCK_MARGIN_S
+
+    end = run.backup_end.replace(microsecond=0)
+    return at < end + timedelta(seconds=CLOCK_MARGIN_S + 1)
+
+
+def _run_from(e: dict[str, Any]) -> datetime:
+    """From when the last run of session erasure `e` may have deleted: the latest start of
+    a run its receipts name, each of which deleted from its start on, or its request's time
+    in the file when none is held (an older build's receipt names no run, an apply's
+    started none, and the audit log may have dropped a start)."""
+    return datetime.fromisoformat(e.get("run_from") or e["requested_at"])
 
 
 def _last_census(e: dict[str, Any]) -> datetime:
     """The last census of erasure `e` in the file, else its time there, which follows it."""
     return datetime.fromisoformat(e.get("verified_at") or e["at"])
+
+
+async def _scope_rows(run: _Apply, e: dict[str, Any]) -> int:
+    """The rows of erasure `e`'s scope the copy holds, as its census counts them: a
+    namespace's with its mirrors, a user's under each of its spellings and its receipts to
+    the second of its request (`recorded_scope`), as its run would count them."""
+    from server.erasure.app import speaker_saga
+    from server.erasure.app.saga_steps import census_spellings, erased_scope
+    from server.erasure.domain.scopes import parse_namespace_list
+    from server.erasure.store.census import table_residue
+    from server.erasure.store.mutations import recorded_scope
+
+    org, kind, scope = str(e["org"]), str(e["scope_type"]), str(e["scope_value"])
+    _, row = _ledger_row(e, run.actor, detail="")
+    with recorded_scope(row["requested_at"]):
+        if kind == "speaker":
+            state = await speaker_saga.start_run(org, str(e["id"]), scope, row)
+            return sum((await speaker_saga.speaker_residue(state)).values())
+        names: str | list[str] = scope
+        if kind == "namespace_list":
+            kind, names = "namespace", parse_namespace_list(scope)
+        spellings = await census_spellings(org, kind, names)
+        async with erased_scope(org, kind, names, ch=run.ch) as counted:
+            counts = await table_residue(org, kind, counted, ch=run.ch, spellings=spellings)
+    return sum(counts.values())
 
 
 async def _session_rows(run: _Apply, e: dict[str, Any]) -> int:

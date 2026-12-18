@@ -974,6 +974,10 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   as the erasure's `verified_at`, for one the ledger holds too: a run the recovery worker
   took over may write its receipt last, and the ledger keeps one row of a saga once its
   parts merge. A receipt an older build wrote names none, and the erasure then has none.
+  Each also names its run, whose `erasure.started` row the run wrote before its steps: the
+  file carries the latest start of a run a receipt names as the erasure's `run_from`, as
+  that run deleted from then on, and none when no receipt names a run whose start the
+  audit log holds (an older build's receipt, or an apply's).
   Its time in the file is its last receipt's when that is later than its completed ledger
   row: that receipt follows the last run's census. The export also refuses a session saga
   that wrote its `erasure.started` row and that nothing closes: one whose receipt failed
@@ -1061,9 +1065,9 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   same record (`end_time`); a `dev/backup_loom.py` dump's `backup_at` in its manifest is
   stamped after its last table, its end; the dump records no start, so its `--point` is a
   time noted before starting it. When the record gives no exact end, pass a time no
-  earlier: an end too early runs every step of a session erasure whose census fell while
-  the backup ran, which deletes a turn written since, and one too late leaves more of them
-  to the operator. An end before `--point` or after the file's export is refused.
+  earlier: an end too early runs every step of a session erasure whose last run overlapped
+  the backup, or of another erasure that completed while it ran, which deletes what was
+  written since, and one too late leaves more of them to the operator. An end before `--point` or after the file's export is refused.
   `SELECT formatDateTime(start_time, '%FT%TZ', 'UTC'), formatDateTime(end_time, '%FT%TZ', 'UTC') FROM system.backup_log WHERE id = '<backup id>' AND status = 'BACKUP_CREATED'`
   prints both in UTC: the columns read in the server's time zone, with no offset. The
   apply and its dry run refuse a copy that holds a checkpoint of a carried erasure later
@@ -1075,9 +1079,17 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   again past the steps a checkpoint shows done more than 5 seconds, the bound on two
   clocks' skew, before `--point`'s whole second: a step's checkpoint is stamped on the
   clock of the process that ran it, so one that landed while the backup ran may read up to
-  that much earlier. One that completed while the backup ran thus also removes what its
-  scope wrote after it completed that the copy holds, as an `erasure.request` sent again
-  for it would. A checkpoint later than `--backup-end`'s whole second and those 5 seconds
+  that much earlier. Its saga fences its scope's writes while it runs, and its scope
+  writes again once it completed: one that completed before 6 seconds after
+  `--backup-end`'s whole second (the backup's own time may follow it by up to a second)
+  may leave a table the backup copied after it holding what its scope wrote since, which
+  the store kept, and no time in every table tells those rows from the ones it deleted.
+  When the copy holds a row of its scope, as its census counts them, the entry is not
+  carried: the apply runs no step, writes nothing for it and exits 3. An `erasure.request`
+  sent again for the scope the record's line of that erasure names deletes every row of it
+  the copy holds, those written since too, and so does the recovery worker once the
+  deployment runs when the copy holds the saga unfinished. In a copy that holds none it
+  runs again. A checkpoint later than `--backup-end`'s whole second and those 5 seconds
   is in no copy of that backup: the apply and its dry run refuse it, with
   `--checkpoints-after-point` too, and name it, for a wrong `--backup-end` or a store that
   is not that backup's copy. A session's saga runs every step again: it fences no write,
@@ -1098,12 +1110,15 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   holds from before `--point` is trusted only when that census, or with no `verified_at`
   the erasure's time in the file, is as far before `--point`: the recovery worker can
   resume a saga it listed before a run completed it, and that later run deleted the turns
-  written since. From those 5 seconds before `--point`'s whole second to 6 seconds after
+  written since. The last run deleted from its start, the file's `run_from`, or the
+  erasure's request when it names none, to its census, which reads one table after another
+  until its `verified_at`, so a turn written behind a table it read stays. When that span
+  overlaps the time from those 5 seconds before `--point`'s whole second to 6 seconds after
   `--backup-end`'s (the backup's own times may follow them by up to a second), the backup
-  ran: it copies its tables one after another, so no clock tells whether it copied the
-  session's turns before or after the last run deleted them, with a turn written since,
-  and a completed row that names that census shows only that the backup copied the ledger
-  after it. When the copy holds a row of the session, a turn that run deleted or one
+  ran while that run did: it copies its tables one after another, so no clock tells
+  whether it copied the session's turns before or after the run deleted them, with a turn
+  written since, and a completed row that names that census shows only that the backup
+  copied the ledger after it. When the copy holds a row of the session, a turn that run deleted or one
   written since, the entry is not carried: the apply runs no step, writes nothing for it
   and exits 3. An `erasure.request` sent again for the session the record's line of that
   erasure names deletes every row of it the copy holds, a turn written since too, and so
