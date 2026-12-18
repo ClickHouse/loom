@@ -228,6 +228,7 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `context_blobs` | `ReplacingMergeTree(version)` | `(org, namespace, blob_key)` | `toYYYYMM(expires_at)` | `expires_at + toIntervalDay(1)` |  |
 | `control_state` | `KeeperMap('/loom/control_state')` |  |  |  |  |
 | `conversation_embeddings` | `ReplacingMergeTree(ts)` | `(org, namespace, embedding_model, thread_id, msg_id)` | `toYYYYMM(ts)` |  |  |
+| `conversation_states` | `ReplacingMergeTree(version)` | `(org, namespace, thread_id, agent, msg_id)` | `toYYYYMM(ts)` |  | 3 skip index (bloom_filter, minmax) |
 | `conversation_threads` | `ReplacingMergeTree(updated_at)` | `(org, namespace, thread_id)` | `toYYYYMM(created_at)` |  |  |
 | `conversations` | `MergeTree` | `(org, namespace, thread_id, ts, msg_id)` | `toYYYYMM(ts)` |  | 1 skip index (text) |
 | `corrections` | `ReplacingMergeTree(version)` | `(org, namespace, correction_id)` |  |  |  |

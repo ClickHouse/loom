@@ -40,9 +40,11 @@ from typing import Any, Literal
 
 from fastapi import HTTPException
 
+from server.core import pg, pg_registry
 from server.core.ch import sequential_reads
 from server.core.errors import ChecksRequiredError, ValidationError
 from server.core.hashing import hash_text, sha256_value
+from server.core.registry_snapshots import NamedEntries
 from server.core.repo_base import query_all_sliced
 from server.core.ttl_cache import TtlCache
 from server.identity.app.reviewers import NotAReviewer, Reviewer, reviewer_subjects, reviews_own
@@ -152,9 +154,13 @@ def _gate(decision: Decision, decider: Decider) -> None:
 
 
 # (org, namespace) -> (read's start, its policy); the reader checks the start against the
-# live TTL too.
-_POLICY_CACHE: TtlCache[tuple[str, str], tuple[float, ProposalPolicy]] = TtlCache(
-    lambda: settings.memory_proposals_policy_ttl_s, name="memory.proposal_policies", maxsize=50_000
+# live TTL too. Under the Postgres authority a registry notice drops the entry it names.
+_POLICY_CACHE: NamedEntries[tuple[float, ProposalPolicy]] = NamedEntries(
+    TtlCache(
+        lambda: settings.memory_proposals_policy_ttl_s,
+        name="memory.proposal_policies",
+        maxsize=50_000,
+    )
 )
 
 
@@ -168,29 +174,33 @@ async def policy_for(
     now = time.monotonic()
     if hit is not None and not fresh and now - hit[0] < settings.memory_proposals_policy_ttl_s:
         return hit[1]
-    if ch is None:
-        from server.core.ch import get_client
-
-        ch = get_client()
+    heard = _POLICY_CACHE.heard(org)
     try:
-        row = await ch.query_one(
-            """
-            SELECT proposal_policy FROM loom.namespaces FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-            LIMIT 1
-            """,
-            params={"org": org, "ns": namespace},
-        )
+        if pg.enabled():
+            row = await pg_registry.row(org, namespace, ("proposal_policy",))
+        else:
+            if ch is None:
+                from server.core.ch import get_client
+
+                ch = get_client()
+            row = await ch.query_one(
+                """
+                SELECT proposal_policy FROM loom.namespaces FINAL
+                WHERE org = {org:String} AND namespace = {ns:String}
+                LIMIT 1
+                """,
+                params={"org": org, "ns": namespace},
+            )
     except Exception as e:  # noqa: BLE001 — unreadable reads as manual
         log.warning("proposals: policy read failed for %s/%s: %s", org, namespace, e)
         return ProposalPolicy()
     policy = parse_policy((row or {}).get("proposal_policy"))
-    _POLICY_CACHE.put(key, (now, policy), started=now)
+    _POLICY_CACHE.put(key, (now, policy), heard, started=now)
     return policy
 
 
 def invalidate_policy(org: str, namespace: str) -> None:
-    _POLICY_CACHE.pop((org, namespace), None)
+    _POLICY_CACHE.pop((org, namespace))
 
 
 @dataclass(frozen=True)
@@ -379,7 +389,9 @@ async def decide(
     names no hash: it judges a key's graded record, not a text).
     A row whose value an earlier deletion refuses stays pending (`_write_unrefused`).
     An accepted proposal that recorded a contradiction while on trial enters the
-    ordinary conflict flow now (`mark_peers_conflicted`)."""
+    ordinary conflict flow now (`mark_peers_conflicted`). A rejected row's pending link
+    and kind suggestions are dropped, and a kept row's are listed to every member
+    (`link_suggestions.drop_for_rows`, `release_held`)."""
     import server.memory.store as memory_repo
 
     _gate(decision, decider)
@@ -447,6 +459,7 @@ async def decide(
     to_write, decided = await _write_unrefused(to_write, decided, decision, out, ch=ch)
     if not to_write:
         return out
+    await _follow_suggestions(org, namespace, decision, to_write)
     if decision == "accept":
         # The accepted row is the key's first served one: a proposal may not land on a
         # key that holds a fact. A rejected proposal was never served or announced.
@@ -493,6 +506,21 @@ async def _accepts_own(org: str, namespace: str, decider: Decider, picked: dict[
     if all(reviewer.independent_of({proposer}) for proposer in proposers):
         return False
     return await reviews_own(reviewer, org, namespace)
+
+
+async def _follow_suggestions(
+    org: str, namespace: str, decision: Decision, written: list[dict[str, Any]]
+) -> None:
+    """A held row's link and kind suggestions follow its review: dropped with a rejected
+    row, listed to every member of the namespace once it is kept. Only the rows written,
+    never a refused one; each step fails open."""
+    from server.memory.app import link_suggestions
+
+    ids = [str(r["memory_id"]) for r in written]
+    if decision == "reject":
+        await link_suggestions.drop_for_rows(org, namespace, ids, code="row_rejected")
+    elif decision == "accept":
+        await link_suggestions.release_held(org, namespace, ids)
 
 
 async def _accept_peers(

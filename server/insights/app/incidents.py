@@ -187,20 +187,29 @@ async def _workers() -> list[OpsIncident]:
 
 
 async def _reads_org_whole(org: str) -> OrgRead:
+    """`org_whole_read`, naming an unread restricted set, repository registry or tenancy
+    check in `degraded` (`_org_unread`)."""
+    read, unread_kind = await org_whole_read(org)
+    return _org_unread(unread_kind) if unread_kind else read
+
+
+async def org_whole_read(org: str) -> tuple[OrgRead, str]:
     """`read` when the caller may read `org`'s call counts and failing sources. The rollup
     keeps no namespace or user, and the sources span every namespace, so only a caller
     that reads the org whole does (`reads_every_namespace`, the org-wide rollups' rule),
     reading whole namespaces, with no restricted namespace or repository hidden from it
     (`repositories_hidden`); with auth off, the install's caller. The counts include calls
     to collections it cannot read, which they do not name. Fails closed: a member, a
-    narrowed or pinned token, a delegated one (never an org admin), or no token where one
+    narrowed or pinned token, a delegated one, whatever its roles, or no token where one
     is required, is `not_permitted`; an unknown restricted set, an unread repository
     registry, a restricted namespace whose grant could not be read, or an org whose
     tenancy a platform administrator's repository read could not check
     (`tenancy.ensure_held`: a cell that cannot tell, or another cell's org), is `unread`.
-    An unknown restricted set or repository registry and a refused tenancy check name both
-    reads in `degraded` (`_org_unread`); an unread grant is named there by
-    `restricted_hidden`."""
+    With the answer comes the error kind of an unknown restricted set or repository
+    registry or a refused tenancy check, for the caller to name in its `degraded`, else
+    ''; an unread grant is named there by `restricted_hidden`. `ops.health` counts the org
+    under the same rule: a caller that reads part of it could subtract the namespaces it
+    reads from the org's counts."""
     from server.auth.context import (
         current_auth,
         reads_every_namespace,
@@ -211,20 +220,20 @@ async def _reads_org_whole(org: str) -> OrgRead:
 
     auth = current_auth()
     if auth is None:
-        return "not_permitted" if settings.auth_actually_required() else "read"
+        return ("not_permitted" if settings.auth_actually_required() else "read"), ""
     if not reads_every_namespace(auth, org) or request_narrowed():
-        return "not_permitted"
+        return "not_permitted", ""
     try:
         hidden, unverified = await restricted_hidden(org)
         if hidden != ["*"]:
             hidden = [*hidden, *await repositories_hidden(auth, org)]
     except LoomServerError as e:
-        return _org_unread(error_kind(e))
+        return "unread", error_kind(e)
     if "*" in hidden:  # the restricted set or the repository registry is unread
-        return _org_unread("ClassificationUnavailable")
+        return "unread", "ClassificationUnavailable"
     if unverified:
-        return "unread"
-    return "not_permitted" if hidden else "read"
+        return "unread", ""
+    return ("not_permitted" if hidden else "read"), ""
 
 
 def _org_unread(kind: str) -> OrgRead:

@@ -15,6 +15,7 @@ from server.auth import (
     claims,
     oauth_store,
     pg_machines,
+    pg_oauth_store,
     pg_service_accounts,
     revocation,
     scim,
@@ -23,7 +24,7 @@ from server.auth import (
 )
 from server.auth.scim_routes import scim_settings_problem
 from server.cli import cell_control
-from server.core import cell, ch, mode_steps, pg, principals
+from server.core import cell, ch, mode_steps, pg, pg_registry, principals
 from server.core.cell_ch import WHOLE_SQL, Refusal, Refused
 from server.core.datetimes import as_aware_utc
 from server.settings import settings
@@ -153,23 +154,49 @@ def _page_sql(kind: str) -> str:
     )
 
 
-async def _services_page(after: tuple[str, str] | None, deadline: float) -> dict[str, Any]:
-    """Under the Postgres authority, the services page from Postgres, where the tokens
-    live, shaped as `_page_sql`'s: each field bounded, and no identity past the bytes."""
+async def _pg_page(
+    kind: str, after: tuple[str, str] | None, most: int, deadline: float
+) -> dict[str, Any]:
+    """Under the Postgres authority, a page from Postgres: the accounts from the registry's
+    head, the services and sessions from where the tokens and refresh grants live. Shaped
+    as `_page_sql`'s, with no identity past `most` bytes."""
     left = deadline - time.monotonic()
     if left <= 0:
         raise TimeoutError("SCIM provisioning census exhausted its scan budget")
     async with asyncio.timeout(min(left, scim_people._decision_seconds())):
-        rows = await pg_service_accounts.live_page(after, _PAGE)
-    most = scim_people.MAX_BYTES
+        if kind == "accounts":
+            rows = await pg_registry.select(
+                ("org", "namespace", "owner_email", "created_at"),
+                "active AND (org, namespace) > ($1, $2)",
+                *(after or ("", "")),
+                order=("org", "namespace"),
+                limit=_PAGE,
+            )
+            found = [
+                ((r["org"], r["namespace"], r["org"], r["owner_email"], "", ""), 0, r["created_at"])
+                for r in rows
+            ]
+        elif kind == "services":
+            rows = await pg_service_accounts.live_page(after, _PAGE)
+            found = [
+                ((r["org"], r["name"], r["org"], r["sa_subject"], "", ""), 0, r["created_at"])
+                for r in rows
+            ]
+        else:
+            rows = await pg_oauth_store.live_sessions(after[1] if after else None, _PAGE)
+            found = [
+                (
+                    ("", r["id"], r["org"], r["subject"], r["verified_email"], r["family"]),
+                    int(r["generation"]),
+                    r["created_at"],
+                )
+                for r in rows
+            ]
     identities, size = [], 0
-    for r in rows:
-        fields = (r["org"], r["name"], r["org"], r["sa_subject"], "", "")
+    for fields, generation, created_at in found:
         size += sum(len(f.encode()) for f in fields)
-        created = int(as_aware_utc(r["created_at"]).timestamp())
-        bounded = tuple(f if len(f.encode()) <= most else "" for f in fields)
-        identities.append((*bounded, 0, created))
-    return {"n": len(rows), "bytes": size, "identities": identities if size <= most else []}
+        identities.append((*fields, generation, int(as_aware_utc(created_at).timestamp())))
+    return {"n": len(found), "bytes": size, "identities": identities if size <= most else []}
 
 
 async def _query(client: Any, sql: str, params: dict[str, Any], deadline: float) -> Any:
@@ -182,6 +209,15 @@ async def _query(client: Any, sql: str, params: dict[str, Any], deadline: float)
     async with asyncio.timeout(seconds):
         with ch.statement_timeout(seconds):
             return await client.query_one(sql + " " + WHOLE_SQL, params=params)
+
+
+async def _page(client: Any, kind: str, params: dict[str, Any], deadline: float) -> Any:
+    """One census page of `kind` after the cursor in `params`, from Postgres under the
+    Postgres authority."""
+    if not pg.enabled():
+        return await _query(client, _page_sql(kind), params, deadline)
+    after = (params["after0"], params["after1"]) if params["started"] else None
+    return await _pg_page(kind, after, int(params["bytes"]), deadline)
 
 
 async def _refuses_person(org: str, subject: str, email: str, deadline: float) -> bool:
@@ -311,6 +347,10 @@ async def check(
         "deployment_id"
     ):
         raise _refuse("the intended configuration names another deployment")
+    try:
+        await revocation.require_copied()
+    except mode_steps.StepOpen as error:
+        raise _refuse(str(error)) from error
     status = report if report is not None else {}
     status.update(checked=0, revoked=0, unprovisioned=0, complete=False)
     deadline = time.monotonic() + seconds
@@ -365,20 +405,13 @@ async def _source(
     cursor = ("", "")
     started = False
     while True:
-        if kind == "services" and pg.enabled():
-            page = await _services_page(cursor if started else None, deadline)
-        else:
-            page = await _query(
-                client,
-                _page_sql(kind),
-                {
-                    "started": int(started),
-                    "after0": cursor[0],
-                    "after1": cursor[1],
-                    "bytes": scim_people.MAX_BYTES,
-                },
-                deadline,
-            )
+        params = {
+            "started": int(started),
+            "after0": cursor[0],
+            "after1": cursor[1],
+            "bytes": scim_people.MAX_BYTES,
+        }
+        page = await _page(client, kind, params, deadline)
         if page is None or int(page["n"]) > _PAGE or int(page["bytes"]) > scim_people.MAX_BYTES:
             raise _refuse(f"the {kind} census page exceeds its supported metadata size")
         values = sorted(tuple(value) for value in page["identities"])

@@ -127,7 +127,7 @@ export const PAGE_OP_MIN_ROLE = {
   // A question's panel: its answer, and the decisions it shows (its own answer, precedents).
   "question.answer": "writer",
   "decision.precedents": "viewer",
-  "decision.chain": "viewer",
+  "memory.chain": "viewer",
   // The memory drawer's Confirm and Withdraw my confirmation: which of them the caller may
   // take on a decision is the server's answer (`review_actions`).
   "decision.review": "viewer",

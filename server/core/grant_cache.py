@@ -43,11 +43,11 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from server.core import readiness
+from server.core import pg_mirrors, readiness
 from server.core.errors import BackendUnavailableError
 from server.core.grant_sql import GRANT_RANK_SQL, LIVE_GRANT, VERIFIED_EMAIL_SQL
 from server.core.logging_config import log_value
-from server.core.principals import has_aliases
+from server.core.principals import account_address_refusal, has_aliases
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
 
@@ -68,7 +68,8 @@ class GrantMap:
     any status, and the highest live grant rank there (0 when none is live);
     the spellings the read covered; and of those, the ones the subject holds:
     itself first, then the handle and email of each active account of it whose
-    email is verified."""
+    email is verified, less an address that spells another subject
+    (`account_address_refusal`), which still sets the rank."""
 
     ranks: dict[str, int]
     spellings: frozenset[str] = frozenset()
@@ -458,6 +459,11 @@ def on_namespace(hook: Callable[[str, str | None], None]) -> None:
     _namespace_hooks.append(hook)
 
 
+def mark(org: str, kind: str) -> int:
+    """The mark of (org, kind) in this process: it moves with each change it heard of."""
+    return _marks.get((org, kind), 0)
+
+
 def _namespace_changed(org: str, namespace: str | None) -> None:
     for hook in _namespace_hooks:
         try:
@@ -569,11 +575,13 @@ async def _read(org: str, subject: str) -> GrantMap:
     spellings a release kept (`released_aliases`, never the row's current
     owner), still tie it at rank 0 (`capping`): their rows may be the
     revocations that cap, never a grant that admits. One row: the
-    namespaces' ranks, and every spelling read, for `invalidate`."""
+    namespaces' ranks, and every spelling read, for `invalidate`. The `held` it
+    returns is the statement's less an address that spells another subject
+    (`account_address_refusal`)."""
     from server.core.ch import get_client, own_write_reads
 
     human = has_aliases(subject)
-    with own_write_reads():
+    with own_write_reads(), pg_mirrors.reading(pg_mirrors.orgs([org])):
         row = await get_client().query_one(
             """
             WITH (
@@ -618,8 +626,11 @@ async def _read(org: str, subject: str) -> GrantMap:
             params={"org": org, "sub": subject, "human": human},
         )
     row = row or {}
+    first, *pairs = (str(s) for s in row.get("held") or [subject])
     return GrantMap(
         ranks={str(ns): int(rank) for ns, rank in row.get("grants") or []},
         spellings=frozenset(str(s) for s in row.get("spellings") or [subject]),
-        held=tuple(str(s) for s in row.get("held") or [subject]),
+        # The subject, then its pairs: a stored address that spells another subject is
+        # that principal's name, so a revocation of that name is not this subject's.
+        held=(first, *(s for s in pairs if not account_address_refusal(s))),
     )

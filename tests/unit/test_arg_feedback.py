@@ -17,16 +17,17 @@ import json
 import types
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any, Literal, get_args
+from typing import Any, Literal
 
 import pytest
 from pydantic import BaseModel, Field, ValidationError
 
 import server.transport.mcp_call as mcp_call
 from server.memory.api.models_apply import ApplyTarget
-from server.observability.audit import is_credential, is_vocabulary
+from server.observability.audit import is_credential
 from server.operations.arguments import IDENTITY_KEYS
 from server.operations.registry import OPERATIONS_BY_NAME
+from server.tracker.api.models import TrackerSourceRotateInput, TrackerSourceRotateOutput
 from server.transport import arg_check, arg_feedback, mcp_op
 from server.transport._common import validation_errors
 from server.transport.arg_feedback import (
@@ -40,6 +41,7 @@ from server.transport.arg_feedback import (
     required_args,
 )
 from server.transport.lean_results import lean_result
+from tests.unit._credential_fields import credential_fields, models_in
 from tests.unit.nesting_transports import IDENT, probe, wire
 from tests.unit.test_repo_reference_fields import TYPED_FIELDS
 
@@ -324,28 +326,16 @@ def _from_example(message: str) -> list[str]:
     return lines[next(n for n, line in enumerate(lines) if line.startswith("example: ")) :]
 
 
-def _models_in(annotation: Any) -> Iterator[type[BaseModel]]:
-    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
-        yield annotation
-    for arg in get_args(annotation):
-        yield from _models_in(arg)
-
-
-def _credential_calls(
-    model: type[BaseModel], seen: frozenset[type[BaseModel]]
-) -> Iterator[dict[str, Any]]:
-    """One call for each field of `model`, at any depth, whose name marks a credential and
-    whose type is no Literal or Enum, with the made-up value there. A field of a nested
-    model is sent both in an object and in an array of one."""
-    for name, info in model.model_fields.items():
-        if is_credential(name) and not is_vocabulary(info.annotation):
-            yield {name: _SECRET}
-        for sub in _models_in(info.annotation):
-            if sub in seen:
-                continue
-            for call in _credential_calls(sub, seen | {sub}):
-                yield {name: call}
-                yield {name: [call]}
+def _credential_calls(model: type[BaseModel]) -> Iterator[dict[str, Any]]:
+    """One call for each field of `model`, at any depth, that carries a credential
+    (`credential_fields`), with the made-up value there. A field of a nested model is sent
+    both in an object and in an array of one."""
+    for path in credential_fields(model):
+        *above, name = path.split(".")
+        calls: list[dict[str, Any]] = [{name: _SECRET}]
+        for key in reversed(above):
+            calls = [wrapped for call in calls for wrapped in ({key: call}, {key: [call]})]
+        yield from calls
 
 
 @pytest.mark.parametrize(
@@ -380,8 +370,12 @@ def test_the_example_over_the_endpoint_shows_a_placeholder_for_a_credential(
     """Fails when `POST /mcp` answers a refused call, sent by the op's listed tool or
     through `loom_op`, with an example that shows the value of a credential argument, in
     the text or in `structuredContent`, or without the line that says a value is hidden."""
-    op = dataclasses.replace(OPERATIONS_BY_NAME["tracker.source.rotate"], handler=_never_run)
+    # MCP serves no op that takes a credential: a probe with the rotate's input stands in.
+    op = probe(
+        "probe.tracker_rotate", TrackerSourceRotateInput, TrackerSourceRotateOutput, _never_run
+    )
     transports = wire(monkeypatch, [op])
+    monkeypatch.setitem(OPERATIONS_BY_NAME, op.name, op)  # `loom_op` routes by the registry
 
     async def _defaults(auth: Any, client_name: str | None = None) -> dict[str, str]:
         return dict(IDENT)
@@ -405,16 +399,16 @@ def test_the_example_over_the_endpoint_shows_a_placeholder_for_a_credential(
 
 def test_no_op_input_shows_a_credential_field_in_an_example() -> None:
     """Fails when the example would show the value of a registered op's field, at any
-    depth of its input model, whose name marks a credential and whose type is no Literal
-    or Enum."""
+    depth of its input model, that carries a credential: marked `CREDENTIAL`, or named as
+    one on a type that is no Literal or Enum."""
     checked: set[str] = set()
     for op in OPERATIONS_BY_NAME.values():
-        for call in _credential_calls(op.input_model, frozenset({op.input_model})):
+        for call in _credential_calls(op.input_model):
             checked.add(op.name)
             assert _SECRET not in json.dumps(masked(op.input_model, call)), (op.name, call)
     assert {"tracker.source.rotate", "knowledge.query_history.add"} <= checked
     # The walk reaches a nested model's fields, in an object and in an array.
-    nested = list(_credential_calls(_RotateInput, frozenset({_RotateInput})))
+    nested = list(_credential_calls(_RotateInput))
     assert {"login": {"password": _SECRET}} in nested
     assert {"logins": [{"password": _SECRET}]} in nested
     assert all(_SECRET not in json.dumps(masked(_RotateInput, call)) for call in nested)
@@ -487,7 +481,7 @@ def test_the_name_rule_reads_a_key_in_the_spelling_the_caller_chose(key: str, hi
 def _field_names(model: type[BaseModel], seen: frozenset[type[BaseModel]]) -> Iterator[str]:
     for name, info in model.model_fields.items():
         yield name
-        for sub in _models_in(info.annotation):
+        for sub in models_in(info.annotation):
             if sub not in seen:
                 yield from _field_names(sub, seen | {sub})
 
@@ -938,7 +932,7 @@ def _reference_calls(
         if f"{model.__name__}.{name}" in TYPED_FIELDS:
             in_list = "list[" in str(info.annotation)
             yield f"{model.__name__}.{name}", {name: [_CLONE_URL] if in_list else _CLONE_URL}
-        for sub in _models_in(info.annotation):
+        for sub in models_in(info.annotation):
             if sub in seen:
                 continue
             for field, call in _reference_calls(sub, seen | {sub}):

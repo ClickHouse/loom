@@ -16,6 +16,7 @@ import {
   CLOSED,
   correctionChip,
   CORRECTIONS_ABSENT,
+  distinctNames,
   INTERRUPTED,
   planWords,
   REMOVE_REPORT_FILTER,
@@ -68,7 +69,8 @@ const ASK: Record<Filter, CorrectionAsk> = {
 const NONE = <span className="text-text-muted">—</span>;
 
 /** A correction as its row names it: the report it was opened on, and its attempt after the
- *  first; one opened on no report, by the head of its id. */
+ *  first; one opened on no report, by the head of its id. Two rows that would read the same
+ *  (two first attempts on one report) take the head of their ids too (`distinctNames`). */
 function correctionName(row: CorrectionRow, reportName: (id: string) => string): string {
   const [first, ...more] = row.report_ids ?? [];
   const on =
@@ -129,6 +131,10 @@ export function CorrectionsPanel() {
   const scope = { org: identity.org, namespace: identity.namespace };
   const ask: CorrectionAsk = forReport ? { ...ASK[filter], report_id: forReport } : ASK[filter];
   const reportName = useReportNames(identity.org, identity.namespace, !reason, reload);
+  const rowNames = distinctNames(
+    (rows ?? []).map((r) => correctionName(r, reportName)),
+    (rows ?? []).map((r) => r.correction_id),
+  );
 
   // A link, Back and Forward change the address without remounting the panel.
   useEffect(() => {
@@ -271,7 +277,7 @@ export function CorrectionsPanel() {
                 aria-busy={loadingMore || undefined}
                 size="sm"
                 headers={HEADERS}
-                rows={rows.map((r) => ({
+                rows={rows.map((r, i) => ({
                   id: r.correction_id,
                   items: [
                     {
@@ -285,7 +291,7 @@ export function CorrectionsPanel() {
                           className="min-w-0 max-w-full text-left [overflow-wrap:anywhere]"
                           onClick={() => open(r.correction_id)}
                         >
-                          {correctionName(r, reportName)}
+                          {rowNames[i]}
                         </Link>
                       ),
                       overflowMode: "wrap" as const,

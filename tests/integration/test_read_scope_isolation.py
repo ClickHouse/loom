@@ -43,12 +43,14 @@ from typing import Any
 import httpx
 import pytest
 
+from server.core import pg
 from server.erasure.api.models_speaker import ErasureSpeakerPreviewInput, SpeakerIdentifiersInput
 from server.identity.api.models import NamespaceSnapshotOutput
 from server.knowledge.api.models_reports import RemovalTarget
 from server.knowledge.api.models_suites import SuiteCaseDraft
 from server.memory.api.models_apply import ApplyTarget, MemoryApplyInput
 from server.memory.api.models_kinds import MemorySetAsideInput
+from server.memory.api.models_suggestions import MemorySuggestionDecideInput
 from server.memory.domain.copy_rules import CopyRuleConditions
 from server.settings import settings
 from tests.integration import _in_process
@@ -203,6 +205,10 @@ _MODEL_FIELDS: dict[type, dict[str, Any]] = {
     # writes W's plain fact at V's first key, which would answer 422 not_a_kind; the second
     # key is V's alone, so W gets 404.
     MemorySetAsideInput: {"reason": "priority", "memory_key": f"canary/{V}/1"},
+    # An id is 16 hex characters of a suggestion's fingerprint. The seed holds no
+    # suggestion, so W's reject answers not_found; one naming another user's row is
+    # test_cross_principal_leakage.py's.
+    MemorySuggestionDecideInput: {"ids": ["0" * 16], "decision": "reject"},
 }
 
 
@@ -501,7 +507,10 @@ def _payload(model: type, seed: _Seed, user_id: str) -> dict[str, Any] | None:
     }
     out: dict[str, Any] = {}
     fields = model.model_fields
+    given = _MODEL_FIELDS.get(model, {})
     for name, f in fields.items():
+        if name in given:
+            continue  # the model's own value, set below
         if name == "memory_keys" and "memory_key" in fields:
             continue  # an op taking either names one key
         if name == "run_id" and "request_id" in fields:
@@ -533,7 +542,7 @@ def _payload(model: type, seed: _Seed, user_id: str) -> dict[str, Any] | None:
                 out[name] = typing.get_args(ann)[0]
             else:
                 return None
-    for name, value in _MODEL_FIELDS.get(model, {}).items():
+    for name, value in given.items():
         if value is None:
             out.pop(name, None)
         else:
@@ -1166,10 +1175,18 @@ def _v_ledgers(ch: Any, seed: _Seed, tags: dict[str, str]) -> dict[str, list[tup
         "procedure_runs": f"SELECT session_id, ok, note FROM loom.procedure_runs "
         f"WHERE {where} AND memory_key = {{proc:String}} ORDER BY ts",
     }
-    return {
+    ledgers = {
         name: [tuple(r) for r in ch.query(sql, parameters=p).result_rows]
         for name, sql in statements.items()
     }
+    if pg.enabled():
+        # Under Postgres a thread is its Postgres head, which every write reads and changes;
+        # a lane this server does not run publishes its ClickHouse row.
+        from server.knowledge.store import pg_threads
+
+        head = _in_process.run(lambda: pg_threads.fetch_head(seed.org, seed.ns, tags["thread"]))
+        ledgers["thread"] = [] if head is None else [(head.user_id, head.title, head.metadata)]
+    return ledgers
 
 
 def test_writes_aimed_at_vs_runs_threads_records_and_blobs_leave_them_alone(

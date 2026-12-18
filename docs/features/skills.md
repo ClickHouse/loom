@@ -191,7 +191,7 @@ loom skill list --json
       "namespace": "",
       "name": "loom-memory",
       "kind": "builtin",
-      "description": "Loom memory, not code. Use before you write to Loom, when the user states, decides or corrects a fact to keep, and at the end of a substantial task.",
+      "description": "Loom memory, not code. Use before you write to Loom or explain a decision, when a fact is stated, decided or corrected, and at task end.",
       "state": "published",
       "published_revision": 0,
       "latest_revision": 0,
@@ -636,7 +636,7 @@ A draft waits for ever on a server without sign-in that no administrator's token
 - **`sign_in_off`** is answered to a call without a token on a server without sign-in, except a single-user server only its own machine reaches, where the one user publishes. A call with a token is answered for its person, as with sign-in.
 - **`no_other_admin`** is answered when you may not publish the draft yourself and no admin grant in force on the namespace names another subject who may: one other than the draft's `contributors` where the `review_policy` is `independent`, one other than you where it is `off`, compared without regard to case. A namespace with no admin grant answers it too.
 - **The code reads grants, your role and the review rule.** An administrator of the whole org, or a token that carries the admin role, publishes without a grant, so the code can be answered while someone may publish. A grant to a group counts as another administrator, although it may name no person; a service account's grant does not count. Your own aliases in the org's directory are not compared. The code refuses nothing and no surface disables **Publish** for it: the rules above alone decide a publish.
-- **It never fails the call.** When the grants or the review rule cannot be read, the field is empty and the save or the read is answered as without it. On a deployment of several replicas the code may trail a grant by the replication lag.
+- **It never fails the call.** When the grants or the review rule cannot be read, the field is empty and the save or the read is answered as without it. So is it when your role cannot be read, unless the namespace requires independent review and you saved part of the draft, where your role does not change the answer. On a deployment of several replicas the code may trail a grant by the replication lag.
 - **A later server version may answer another code.** A client prints nothing for a code it has no words for.
 
 ## Fork a skill to another namespace

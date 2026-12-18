@@ -293,6 +293,14 @@ class NotFoundError(LoomServerError):
     status_code = 404
 
 
+class NamespaceNotFoundError(LoomServerError):
+    """404 — the namespace is not one the caller may name here: a missing one, or one an
+    org-wide read hides from it, answered alike, with no reason."""
+
+    code = "NAMESPACE_NOT_FOUND"
+    status_code = 404
+
+
 class UnknownBranchError(LoomServerError):
     """404 — a code call named `<repository>@<branch>` and the repository indexes no such
     branch the caller can read. `branches` lists the ones the caller can read; retry
@@ -1514,10 +1522,10 @@ class AssistantUnavailableError(LoomServerError):
     gateway is required. Those routes are Bedrock, Vertex, and a local model at a host
     LOOM_INFERENCE_GATEWAY_HOSTS does not list. With auth off the assistant also refuses while
     the revocation list or signing keyring its answer tokens are checked against is not fresh,
-    retryable since each clears once the process next reads its own table: loom.revoked_tokens
-    from ClickHouse, loom.signing_keys from ClickHouse or, under the Postgres authority, from
-    Postgres. `detail.reason` names the refusal; `/v1/health` reports a configured assistant
-    that cannot answer."""
+    retryable since each clears once the process next reads its own table, loom.revoked_tokens
+    or loom.signing_keys, from ClickHouse or, under the Postgres authority, from Postgres.
+    `detail.reason` names the refusal; `/v1/health` reports a configured assistant that
+    cannot answer."""
 
     code = "ASSISTANT_UNAVAILABLE"
     status_code = 503

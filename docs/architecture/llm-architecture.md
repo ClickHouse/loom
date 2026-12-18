@@ -221,7 +221,7 @@ calibration has no confidence scale. The 10th-percentile cap describes the probe
 pairs, not the namespace: it places no bound on how often search abstains for a function the
 sample did not draw, or for a query whose correct hit never enters the candidate set.
 
-Each search resolves thresholds in three tiers:
+Each search, and each write's conflict check, resolves thresholds in three tiers:
 
 1. a per-namespace calibration (`loom.namespace_calibration_result`, written by
    `code.calibrate`);
@@ -229,10 +229,19 @@ Each search resolves thresholds in three tiers:
 3. the scalar settings (`LOOM_MEMORY_SEARCH_MIN_SIMILARITY`,
    `LOOM_MEMORY_SEARCH_ABSTAIN_THRESHOLD`, `LOOM_MEMORY_SEARCH_HYDE_FALLBACK_THRESHOLD`,
    `LOOM_MEMORY_SEARCH_QUERY_REWRITE_THRESHOLD`, `LOOM_LLM_RERANK_SKIP_ABOVE`,
-   `LOOM_CONFLICT_THRESHOLD`).
+   `LOOM_CONFLICT_THRESHOLD`, `LOOM_DUPLICATE_THRESHOLD`).
 
-`calibration.get` and `/v1/health` (`adaptive_thresholds`) show what is in force;
-`adaptive_thresholds.calibration_hash` is equal on every replica serving the same gates.
+Under the Postgres authority both calibrations are Postgres rows,
+`loom.namespace_calibration` and `loom.embedder_calibration`, written by version and read by
+key ([storage layout](storage-layout.md#how-a-table-moves)).
+
+`calibration.get` shows the thresholds these tiers give a namespace and the tier that set
+them, and `/v1/health` (`adaptive_thresholds`) the cluster calibration;
+`adaptive_thresholds.calibration_hash` is equal on every replica serving the same gates. A
+search's `min_similarity`, or the namespace's default for it, outranks the noise floor; a
+memory type's `dedup_threshold` and the namespace's `conflict_threshold` outrank the
+tiers' conflict threshold; and a duplicate threshold stored on the namespace row outranks
+the tiers' duplicate threshold.
 
 - Every replica serves one calibration. At boot a replica adopts the
   `loom.embedder_calibration` row of its embedder and probes only when there is none

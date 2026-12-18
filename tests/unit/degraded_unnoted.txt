@@ -286,6 +286,7 @@ server/knowledge/app/sources.py::handle_knowledge_source_remove::1              
 server/knowledge/app/sources_queue.py::queued::timeout::1                              write  # the wait for a namespace's sources lease ran out: sources_lease refuses the write as OVERLOADED, nothing smaller is served
 server/knowledge/app/speaker_documents.py::_look_up::1                                 noted_by_caller  # marks the workspace unreachable: resolve_slack_org answers it as slack_unreachable, a reason the speaker preview could not check
 server/knowledge/app/speaker_documents.py::_workspace::1                               noted_by_caller  # None: resolve_slack_org answers it as slack_unreachable, a reason the speaker preview could not check
+server/knowledge/app/state_publish.py::conversation_reads::1                           full_answer_fallback  # a failed probe of the marks reads the block sequentially, never stale
 server/knowledge/app/store_check.py::_slice::1                                         logged_only_nonanswer  # the store check worker's pass; one source's failure is noted on the pass and its slice runs again after the retry wait
 server/knowledge/app/store_check.py::settle_orphans::1                                 logged_only_nonanswer  # the store check worker's pass; one orphan row's failure is noted on the pass and the row settled at a later one
 server/knowledge/app/turn_backfill.py::_mirrored_source::1                             logged_only_nonanswer  # the turn backfill worker's pass; a mirror's failure is only SYNC_FAILED on the pass, and the source is mapped again next pass
@@ -542,6 +543,7 @@ server/memory/app/pg_lanes.py::Lanes.run::1                                     
 server/memory/app/pg_lanes.py::Lanes.run::2                                            logged_only_nonanswer
 server/memory/app/pg_lanes.py::_pass::1                                                logged_only_nonanswer
 server/memory/app/pg_lanes.py::_send_pass::1                                           logged_only_nonanswer
+server/memory/app/pg_lanes.py::run_senders::1                                          logged_only_nonanswer
 server/memory/app/pipeline.py::_adopt_one::1                                           write
 server/memory/app/pipeline.py::_adoption_landed::1                                     write
 server/memory/app/pipeline.py::_conflict_policy::1                                     settings

@@ -26,6 +26,7 @@ from server.code.domain.index import repo_documents
 from server.code.domain.index.remote import PUBLIC_HOST, repo_key, stated_repo_key
 from server.code.domain.index.state import STAGE_KEY, shown_detail
 from server.code.store.index import CodeRepo
+from server.core import pg, pg_registry
 from server.core.errors import IdentityIncompleteError
 from server.core.grant_sql import LIVE_GRANT
 from server.identity.domain.join_policy import effective_join_policy, listed_when_restricted
@@ -733,18 +734,7 @@ async def _repo_directory_state(
         # caller's aliases); a delegated token's own aliases follow, and the grants
         # read waits on both.
         rows, maintained_now, subs = await asyncio.gather(
-            ch.query_all(
-                """
-                SELECT org, namespace, toString(visibility) AS visibility, requires_approval,
-                       ifNull(kind, 'memory') AS kind, toString(join_policy) AS join_policy,
-                       toString(classification) AS classification
-                FROM loom.namespaces FINAL
-                WHERE (org, namespace) IN {keys:Array(Tuple(String, String))} AND active
-                """,
-                params={"keys": keys},
-            ),
-            _maintained_entries(ch, keys),
-            _spellings(subject),
+            _policy_rows(ch, keys), _maintained_entries(ch, keys), _spellings(subject)
         )
         # After the creator's, so the alias reads stay a few at a time.
         own_subs = subs if same else await _spellings(own_subject)
@@ -887,6 +877,36 @@ async def _a_few_at_a_time[A, T](read: Callable[[A], Awaitable[T]], args: list[A
     for i in range(0, len(args), _READS_AT_ONCE):
         out.extend(await asyncio.gather(*(read(a) for a in args[i : i + _READS_AT_ONCE])))
     return out
+
+
+# The directory columns the gate reads of an entry.
+_POLICY_COLUMNS = (
+    "org",
+    "namespace",
+    "visibility",
+    "requires_approval",
+    "kind",
+    "join_policy",
+    "classification",
+)
+
+
+async def _policy_rows(ch: Any, keys: list[tuple[str, str]]) -> list[dict[str, Any]]:
+    """The directory's active rows of `keys`, with what the gate reads of each: from the
+    registry's head under the Postgres authority."""
+    if pg.enabled():
+        return await pg_registry.keyed(_POLICY_COLUMNS, keys, "active")
+    rows: list[dict[str, Any]] = await ch.query_all(
+        """
+        SELECT org, namespace, toString(visibility) AS visibility, requires_approval,
+               ifNull(kind, 'memory') AS kind, toString(join_policy) AS join_policy,
+               toString(classification) AS classification
+        FROM loom.namespaces FINAL
+        WHERE (org, namespace) IN {keys:Array(Tuple(String, String))} AND active
+        """,
+        params={"keys": keys},
+    )
+    return rows
 
 
 async def _maintained_entries(ch: Any, keys: list[tuple[str, str]]) -> _KeySet:

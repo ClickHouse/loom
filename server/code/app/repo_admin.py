@@ -60,7 +60,7 @@ from server.code.domain.index import repo_documents as docs
 from server.code.domain.index import repos as code_repos
 from server.code.domain.index.remote import repo_key
 from server.code.domain.index.repos import registry_repos
-from server.core import leases, org_quota, write_deadline
+from server.core import leases, org_quota, pg, pg_registry, write_deadline
 from server.core.ch import own_write_reads, sequential_reads
 from server.core.datetimes import naive_utc_now
 from server.core.errors import (
@@ -194,6 +194,7 @@ def _indexed(org: str, repo: str, git_remote: str, branch: str) -> bool:
     )
 
 
+@pg_registry.landing()
 async def _register(
     *,
     org: str,
@@ -509,6 +510,13 @@ async def _require_repo_room(org: str) -> None:
         raise RepoQuotaError(org_quota.limit(org, org_quota.CODE_REPOS))
 
 
+def _skipped_branches(out: CodeRepoAddOutput) -> bool:
+    # A replay is refused before any write, so the answer is the only record of the
+    # branches this add did not add, and why.
+    return bool(out.skipped)
+
+
+@pg_registry.landing_keeps(_skipped_branches)
 async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
     require_code_intel()
     _require_self_service()
@@ -620,6 +628,7 @@ def repo_add_audit_subject(input: CodeRepoAddInput, response: Any) -> dict[str, 
     return subject
 
 
+@pg_registry.landing()
 async def handle_code_repo_remove(input: CodeRepoRemoveInput) -> CodeRepoRemoveOutput:
     """A maintainer retires a repository index. The transport's ADMIN gate on the namespace is
     who may call. Needs `confirm` equal to the namespace, so a mis-clicked op cannot purge an
@@ -654,6 +663,12 @@ async def handle_code_repo_remove(input: CodeRepoRemoveInput) -> CodeRepoRemoveO
     return out
 
 
+def _retired_not_erased(out: CodeRepoRemoveAllOutput) -> bool:
+    # No retry lists such a branch again, so the answer is the only record of it.
+    return any(r.retired for r in out.refused)
+
+
+@pg_registry.landing_keeps(_retired_not_erased)
 async def handle_code_repo_remove_all(input: CodeRepoRemoveAllInput) -> CodeRepoRemoveAllOutput:
     """A maintainer retires the branches of a repository their confirmation named, in one
     call. The transport's ADMIN gate on `namespace` (any branch) is who may call, and
@@ -955,6 +970,7 @@ def inherited_rules(src: code_repos.RepoConfig) -> dict[str, Any]:
     }
 
 
+@pg_registry.landing()
 async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepoAddOutput:
     require_code_intel()
     _require_self_service()
@@ -1156,6 +1172,19 @@ async def _require_widening(input: Any, subject: str, ch: Any) -> None:
         )
 
 
+async def _write_directory_access(
+    ch: Any, cfg: Any, row: dict[str, Any], changes: dict[str, Any]
+) -> None:
+    """Write `changes` onto the repository's directory row `row` (under Postgres, onto
+    the head row as it stands under its lock)."""
+    if pg.enabled():
+        await pg_registry.change(cfg.org, cfg.namespace, lambda held: held and {**held, **changes})
+        return
+    with authz.identity_write(cfg.org):
+        await ch.insert("loom.namespaces", [{**row, **changes}])
+
+
+@pg_registry.landing()
 async def handle_code_repo_set_access(input: Any) -> Any:
     """The repository's maintainer (the transport's ADMIN gate
     on the namespace) sets its classification and join policy. The decision
@@ -1239,17 +1268,13 @@ async def handle_code_repo_set_access(input: Any) -> Any:
             )
             directory_updated = True
         elif row is not None:
-            new_row = dict(row)
-            new_row.update(
-                {
-                    "classification": cls,
-                    "join_policy": pol,
-                    "visibility": "private",
-                    "updated_at": datetime.now(UTC).replace(microsecond=0, tzinfo=None),
-                }
-            )
-            with authz.identity_write(cfg.org):
-                await ch.insert("loom.namespaces", [new_row])
+            changes = {
+                "classification": cls,
+                "join_policy": pol,
+                "visibility": "private",
+                "updated_at": datetime.now(UTC).replace(microsecond=0, tzinfo=None),
+            }
+            await _write_directory_access(ch, cfg, row, changes)
             directory_updated = True
         await reg.upsert_access(
             cfg,

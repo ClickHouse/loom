@@ -17,7 +17,7 @@ import contextlib
 import inspect
 import time
 from collections.abc import AsyncIterator
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from types import ModuleType
 from typing import Any, cast
 
@@ -28,6 +28,7 @@ from fastapi import HTTPException
 from server.auth import (
     machines,
     pg_machines,
+    pg_revocation,
     pg_service_accounts,
     revocation,
     scim_people,
@@ -36,7 +37,7 @@ from server.auth import (
 )
 from server.auth.delegation import Delegated
 from server.cli import bots, cell_scim, dispatch
-from server.core import grant_cache, mode_steps, pg
+from server.core import grant_cache, mode_steps, pg, pg_mirrors
 from server.identity.app import me_callers, me_service_accounts, token_grants
 from server.observability import otel_probes
 from server.settings import settings
@@ -660,34 +661,39 @@ async def test_a_bot_is_read_saved_and_found_by_issuer_in_postgres(
 async def test_the_admin_revocation_listing_reads_the_bots_orgs_from_postgres(
     postgres: _Recorder, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The bots the rows name come from ClickHouse and their orgs from Postgres. A listing
-    kept to some orgs reads its rows with their bots once and leaves out, before `limit`,
-    each row whose bot or revoker's bot Postgres holds in another org."""
+    """The rows and the orgs of the bots they name come from Postgres. A listing kept to
+    some orgs reads its rows once, whole, and leaves out, before `limit`, each row that
+    names another org and each whose bot or revoker's bot Postgres holds in another org."""
     asked: list[list[str]] = []
+    limits: list[int | None] = []
 
     async def orgs_of(names: list[str]) -> dict[str, str]:
         asked.append(list(names))
         return {"ci": "acme", "triage": "other"}
 
+    async def active(
+        keys: Any, subject: str | None, since: Any, limit: int | None
+    ) -> list[dict[str, Any]]:
+        limits.append(limit)
+        return [
+            {"jti": jti, "revoked_by": by}
+            for jti, by in (
+                ("jti-1", "admin:ops"),
+                ("sa:triage", "admin:ops"),
+                ("globex/user:u-1", "admin:ops"),
+                ("sa:ci", "admin:ops"),
+                ("jti-2", "process:sa:triage"),
+                ("sa:own-1a2b3c", "admin:ops"),
+            )
+        ]
+
     monkeypatch.setattr(pg_machines, "orgs_of", orgs_of)
-    postgres.answers = {
-        "arrayJoin": [{"bot": "ci"}, {"bot": ""}, {"bot": "triage"}],
-        "AS org FROM": [{"org": "globex"}],
-        "AS by_bot": [
-            {"jti": "jti-1", "bot": "", "by_bot": ""},
-            {"jti": "sa:triage", "bot": "triage", "by_bot": ""},
-            {"jti": "sa:ci", "bot": "ci", "by_bot": ""},
-            {"jti": "jti-2", "bot": "", "by_bot": "triage"},
-            {"jti": "sa:own-1a2b3c", "bot": "own-1a2b3c", "by_bot": ""},
-        ],
-    }
+    monkeypatch.setattr(pg_revocation, "active", active)
     assert await revocation.named_orgs() == ["acme", "globex", "other"]
     listed = await revocation.list_active(orgs=["acme"], limit=3)
-    assert asked == [["ci", "triage"], ["ci", "own-1a2b3c", "triage"]]
-    assert listed == [
-        {"jti": jti, "kind": "revocation"} for jti in ("jti-1", "sa:ci", "sa:own-1a2b3c")
-    ]
-    assert "LIMIT" not in postgres.statements[-1] and "lim" not in postgres.bound[-1]
+    assert asked == [["ci", "own-1a2b3c", "triage"]] * 2
+    assert [r["jti"] for r in listed] == ["jti-1", "sa:ci", "sa:own-1a2b3c"]
+    assert limits == [None, None] and postgres.statements == []
 
 
 async def test_a_release_drops_the_namespace_from_every_bot_in_postgres(
@@ -792,7 +798,20 @@ async def test_the_worker_reads_the_trusts_once_a_period_and_only_its_process_ex
     async def agent_trusts() -> list[dict[str, Any]]:
         return [{"org": "acme", "name": "fleet", "max_agents": 3}]
 
+    # acme owes the registry a delivery: its three agents are read from the head.
+    made = datetime(2030, 1, 1, tzinfo=UTC)
+    head = [{"org": "acme", "tags": ["machine:fleet"], "active": True, "created_at": made}] * 3
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        if "loom.mirror_deliveries" in sql:
+            return [{"org": "acme"}]
+        assert "FROM loom.namespaces" in sql and args[0] == ["acme"]
+        # The head rows are the live, machine-tagged ones the statement counts.
+        assert "AND (active AND EXISTS" in sql and "starts_with(mark, 'machine:')" in sql
+        return head
+
     monkeypatch.setattr(pg_machines, "agent_trusts", agent_trusts)
+    monkeypatch.setattr(pg, "fetch", fetch)
     ch = _Recorder(
         strict=True,
         answers={
@@ -802,7 +821,14 @@ async def test_the_worker_reads_the_trusts_once_a_period_and_only_its_process_ex
     await otel_probes.read_agent_trusts(ch)
     await otel_probes.read_agent_trusts(ch)
     assert len(ch.statements) == 1  # once a period
-    assert "{" not in ch.statements[0].replace("{window:UInt32}", "")  # binds no list
+    sql, bound = ch.statements[0], ch.bound[0]
+    patched = f"{pg_mirrors.PATCH_PARAM}0"
+    assert set(bound) == {"window", pg_mirrors.BEHIND_PARAM, patched}  # binds no trust
+    # acme's mirror rows are left out and its head rows counted in their place.
+    assert f"org NOT IN {{{pg_mirrors.BEHIND_PARAM}:Array(String)}}" in sql
+    assert bound[pg_mirrors.BEHIND_PARAM] == ["acme"]
+    assert f"arrayJoin({{{patched}:" in sql and "ARRAY JOIN tags AS mark" in sql
+    assert bound[patched] == [("acme", ["machine:fleet"], True, made.replace(tzinfo=None))] * 3
     assert probe()["agent_trusts_at_cap"] == [(1.0, {})]  # type: ignore[index]
     # A reading older than two periods is no longer exported.
     series, _ = otel_probes._agent_trusts  # type: ignore[misc]
@@ -880,7 +906,7 @@ async def test_what_the_commands_read_and_write_refuses_until_the_step_passed(
     with pytest.raises(mode_steps.StepOpen):
         await service_accounts.revoke_created_by(["alice@x.io"], revoked_by="cli")
     with pytest.raises(mode_steps.StepOpen):
-        await cell_scim._services_page(None, time.monotonic() + 30)
+        await cell_scim._pg_page("services", None, 65536, time.monotonic() + 30)
     with pytest.raises(mode_steps.StepOpen):
         await pg_machines.active("triage")
     for rows in (pg_service_accounts.export_rows(["acme"]), pg_machines.export_rows(["acme"])):
@@ -961,4 +987,6 @@ def test_a_bot_command_refuses_in_one_line_until_the_step_passed(
     )
     assert dispatch._dispatch(args) == 2
     err = capsys.readouterr().err.strip().splitlines()
-    assert len(err) == 1 and pg_machines.STEP in err[0] and "loom migrate" in err[0]
+    # A create or a disable asks first after the revocations, among which it writes a cutoff.
+    step = pg_machines.STEP if command == "list" else revocation.STEP
+    assert len(err) == 1 and step in err[0] and "loom migrate" in err[0]

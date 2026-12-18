@@ -390,7 +390,7 @@ jobs:
           done
           uvx --python "$PYTHON_VERSION" --from "$coverage_package" coverage lcov -o "$RUNNER_TEMP/python.lcov"
       - name: Report Python changed-line coverage
-        uses: ClickHouse/loom/.github/actions/patch-coverage@63aa00bd388a5636573edaa5b10f34224785e018
+        uses: ClickHouse/loom/.github/actions/patch-coverage@f6618b4849338300e5ffdb3399c812afb8294b18
         with:
           component: Python server and SDK
           report: ${{ runner.temp }}/python.lcov
@@ -881,7 +881,7 @@ jobs:
       - name: Collect dashboard unit coverage
         run: npm run test -- --coverage --testTimeout=10000
       - name: Report dashboard changed-line coverage
-        uses: ClickHouse/loom/.github/actions/patch-coverage@63aa00bd388a5636573edaa5b10f34224785e018
+        uses: ClickHouse/loom/.github/actions/patch-coverage@f6618b4849338300e5ffdb3399c812afb8294b18
         with:
           component: Dashboard
           working-directory: frontend
@@ -1581,6 +1581,11 @@ jobs:
       - name: Test end-user issuer
         id: issuer
         run: python -m tests.end_user_issuer "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      # The web processes run no background work, and a namespace registry write answers
+      # once its mirror row is in ClickHouse: this process holds the mirrors' senders, as a
+      # deployment's worker process does, and takes no publication lane.
+      - name: Start the mirror sender
+        run: nohup python dev/ci_mirror_sender.py > mirror_sender.log 2>&1 &
       - name: Boot control plane
         run: |
           LOOM_WEB_WORKERS=3 nohup sh scripts/serve.sh > server.log 2>&1 &
@@ -1623,6 +1628,8 @@ jobs:
           tests/integration/test_oauth_signin_state_pg.py
           tests/integration/test_signing_keys_pg.py
           tests/integration/test_service_accounts_pg.py
+          tests/integration/test_namespace_invites_pg.py
+          tests/integration/test_revocations_oauth_state_pg.py
           tests/integration/test_audit_verifier.py
           tests/integration/test_bench_drain_rate.py
           tests/integration/test_pg_lanes.py
@@ -1644,6 +1651,7 @@ jobs:
           tests/integration/test_kind_records.py
           tests/integration/test_kind_op_budgets.py
           tests/integration/test_set_aside.py
+          tests/integration/test_suggestion_decide.py::test_accept_under_postgres_authority
           tests/integration/test_experiment_status.py
           tests/integration/test_memory_chain.py
           tests/integration/test_redact_kind_records.py
@@ -1808,6 +1816,12 @@ jobs:
           tests/integration/test_election_fence_pg.py
           tests/integration/test_cache_generations_pg.py
           tests/integration/test_pg_mirrors_pg.py
+          tests/integration/test_namespaces_head_pg.py
+          tests/integration/test_registry_reads_pg.py
+          tests/integration/test_code_repos_head_pg.py
+          tests/integration/test_code_repos_changes_pg.py
+          tests/integration/test_registry_settings_pg.py
+          tests/integration/test_registry_plane_reads_pg.py
           tests/integration/test_jobs_pg.py
           tests/integration/test_delete_version_jobs_pg.py
           tests/integration/test_pg_publish_jobs.py
@@ -1829,6 +1843,11 @@ jobs:
           tests/integration/test_task_handlers_pg.py
           tests/integration/test_webhook_jobs_pg.py
           tests/integration/test_code_coverage_watches_pg.py
+          tests/integration/test_conflict_allowlist_pg.py
+          tests/integration/test_calibration_pg.py
+          tests/integration/test_conversation_states_pg.py
+          tests/integration/test_shared_heads_pg.py
+          tests/integration/test_knowledge_sources_pg.py
           tests/integration/test_knowledge_job_leases_pg.py
           tests/integration/test_pg_learnings_erasure.py
           tests/integration/test_learnings_postgres.py
@@ -2109,6 +2128,7 @@ jobs:
           path: |
             server.log
             server-auth.log
+            mirror_sender.log
 
   # Tenant isolation: the two files that send every op under a token narrowed to one user
   # and probe every read across principals, whole, against a server that requires auth, once
@@ -2202,6 +2222,10 @@ jobs:
           curl -fsS http://127.0.0.1:8790/healthz >/dev/null || { tail -50 extractor.log; exit 1; }
           echo "LOOM_DOCUMENT_EXTRACTOR_URL=http://127.0.0.1:8790" >> "$GITHUB_ENV"
           echo "LOOM_DOCUMENT_EXTRACTOR_TOKEN=$token" >> "$GITHUB_ENV"
+      # integration-postgres's mirror sender: the web processes run no background work.
+      - name: Start the mirror sender
+        if: matrix.postgres
+        run: nohup python dev/ci_mirror_sender.py > mirror_sender.log 2>&1 &
       # Several web processes, as the image runs: a session's calls land on different ones.
       - name: Boot control plane
         run: |
@@ -2226,6 +2250,7 @@ jobs:
           path: |
             server.log
             extractor.log
+            mirror_sender.log
 
   # Tenant isolation on Loom Lite: the same two files against the Lite server on embedded
   # chDB, which starts its own extractor, with auth on (tests/integration/_lite_server.py).
@@ -2380,7 +2405,7 @@ jobs:
       - name: Report Rust SDK changed-line coverage
         if: steps.rust-coverage.outcome == 'success'
         continue-on-error: true
-        uses: ClickHouse/loom/.github/actions/patch-coverage@63aa00bd388a5636573edaa5b10f34224785e018
+        uses: ClickHouse/loom/.github/actions/patch-coverage@f6618b4849338300e5ffdb3399c812afb8294b18
         with:
           component: Rust SDK
           working-directory: sdk/rust
@@ -2445,7 +2470,7 @@ jobs:
       - name: Report TypeScript SDK changed-line coverage
         if: github.event_name == 'pull_request'
         continue-on-error: true
-        uses: ClickHouse/loom/.github/actions/patch-coverage@63aa00bd388a5636573edaa5b10f34224785e018
+        uses: ClickHouse/loom/.github/actions/patch-coverage@f6618b4849338300e5ffdb3399c812afb8294b18
         with:
           component: TypeScript SDK
           working-directory: sdk/typescript

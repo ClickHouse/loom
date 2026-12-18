@@ -208,14 +208,18 @@ describe("DuplicatesPanel", () => {
         }),
     );
     render(<DuplicatesPanel />);
-    await userEvent.click(await screen.findByRole("button", { name: "user_city" }));
+    const key = await screen.findByRole("button", { name: "user_city" });
+    await userEvent.click(key);
     expect(await screen.findByText("Reading home_city")).toBeVisible();
     expect(await screen.findByText("The user lives in Berlin, Germany")).toBeVisible();
     await act(async () => fail());
     const failure = await screen.findByText(/^Couldn't read its text: /);
     expect(failure).toHaveTextContent(`Couldn't read its text: ${errorLine(away, { read: true })}`);
+    expect(failure).toHaveAttribute("role", "alert");
     expect(screen.queryByText("Reading home_city")).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Retry reading home_city" }));
+    // Retry leaves with the failure: the focus waits on the row's key, not on the page.
+    expect(key).toHaveFocus();
     expect(await screen.findByText("Lives in Berlin")).toBeVisible();
     expect(screen.queryByText(/^Couldn't read its text: /)).toBeNull();
     expect(vi.mocked(api.getMemoryById).mock.calls.map(([, id]) => id)).toEqual(["c1", "d1", "c1"]);

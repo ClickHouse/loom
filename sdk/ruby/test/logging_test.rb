@@ -370,17 +370,15 @@ class LoggingTest < LoomTest
     end
   end
 
-  def test_the_debug_line_drops_the_user_information_from_the_base_url
-    respond_json(200, {})
+  def test_a_base_url_with_user_information_builds_no_client_and_reaches_no_line
     url = @server.base_url.sub("://", "://loom-user:mock_password_0123456789@")
-    client(base_url: url, logger: @log, log_level: :debug).memory.get(memory_key: "k")
 
-    debug = @log.at(:debug).first
-    assert_match(%r{→ POST http://127\.0\.0\.1:\d+/v1/memory\.get attempt 1}, debug)
-    @log.lines.each do |_, text|
-      refute_includes text, "mock_password"
-      refute_includes text, "loom-user"
-    end
+    error = assert_raises(ArgumentError) { client(base_url: url, logger: @log, log_level: :debug) }
+
+    refute_includes error.message, "mock_password"
+    refute_includes error.message, "loom-user"
+    assert_empty @log.lines
+    assert_empty @server.requests
   end
 
   def test_the_debug_line_names_the_server_without_the_query_of_the_base_url

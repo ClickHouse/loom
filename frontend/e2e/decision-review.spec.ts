@@ -63,7 +63,7 @@ test("a writer edits and confirms a meeting decision, sending only the field cha
   const reviews: Record<string, unknown>[] = [];
   let decision = meetingDecision(KEY, { review_actions: ["confirm", "correct", "reject"] });
   await page.route("**/v1/memory.get", (r) => r.fulfill({ json: decision }));
-  await page.route("**/v1/decision.chain", (r) =>
+  await page.route("**/v1/memory.chain", (r) =>
     r.fulfill({
       json: {
         seed_decision: {
@@ -76,6 +76,7 @@ test("a writer edits and confirms a meeting decision, sending only the field cha
           made_at: "2026-12-01T10:00:00Z",
         },
         nodes: [],
+        edges: [],
       },
     }),
   );
@@ -179,6 +180,12 @@ test("the Meetings and chat tab lists a waiting decision with its marks, and Con
     reviews.push(call);
     return r.fulfill({ json: decisionReviewed(row, call) });
   });
+  // The Review queue's counts: the tab counts what namespace.worklist counts.
+  await page.route("**/v1/namespace.worklist", (r) =>
+    r.fulfill({
+      json: { kinds: [{ kind: "discussion_decision", total: reviews.length ? 0 : 1, settle_role: "writer" }] },
+    }),
+  );
   await page.goto("/admin/review_queue?tab=meetings_chat");
   const tab = page.getByRole("tab", { name: /Meetings and chat/ });
   await expect(tab).toHaveAttribute("aria-selected", "true");

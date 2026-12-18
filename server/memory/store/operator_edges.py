@@ -23,6 +23,9 @@ sort key, so no status is derived from part of a key's edges and no hypothesis i
 
 A chain walk reads one hop's edges in one statement (`chain_edges`): those out of the
 frontier on the sort key and those into it through the `to_key` bloom, each leg capped.
+
+An accepted link suggestion is written only when its edge is not live already
+(`live_between`): writing a live watched edge again would settle its note.
 """
 
 from __future__ import annotations
@@ -335,24 +338,21 @@ CHAIN_LEG_ROWS: Final = 1000  # not a setting: the edges one leg of a chain hop 
 # the relations whose upstream lies the other way (`NOT IN`), so a relation in neither
 # list, an unmapped verb included, is read on both. `relation` follows `to_key` in the sort
 # key, so `NOT IN` reads the granules an `IN` would.
-_CHAIN_EDGES = """
+_CHAIN_EDGES_SQL = """
 (SELECT 'from' AS leg, from_key, to_key, relation, author, created_at, declared_at
  FROM loom.operator_edges FINAL
  WHERE org = {org:String} AND namespace = {ns:String}
-   AND from_key IN {keys:Array(String)} AND relation NOT IN {from_skip:Array(String)}/*only*/
+   AND from_key IN {keys:Array(String)} AND relation NOT IN {from_skip:Array(String)}
    AND tombstoned_at IS NULL
  LIMIT {per:UInt32})
 UNION ALL
 (SELECT 'to' AS leg, from_key, to_key, relation, author, created_at, declared_at
  FROM loom.operator_edges FINAL
  WHERE org = {org:String} AND namespace = {ns:String}
-   AND to_key IN {keys:Array(String)} AND relation NOT IN {to_skip:Array(String)}/*only*/
+   AND to_key IN {keys:Array(String)} AND relation NOT IN {to_skip:Array(String)}
    AND tombstoned_at IS NULL
  LIMIT {per:UInt32})
 """
-_CHAIN_EDGES_SQL = _CHAIN_EDGES.replace("/*only*/", "")
-# `decision.chain`'s walk, which keeps to its own relations.
-_CHAIN_EDGES_ONLY_SQL = _CHAIN_EDGES.replace("/*only*/", " AND relation IN {only:Array(String)}")
 
 
 class ChainEdgeRead(NamedTuple):
@@ -369,15 +369,14 @@ async def chain_edges(
     keys: Sequence[str],
     from_skip: Collection[str],
     to_skip: Collection[str],
-    only: Collection[str] | None = None,
     *,
     ch: _CHClient | None = None,
 ) -> ChainEdgeRead:
     """The live edges out of `keys` but those of a `from_skip` relation, and into `keys`
-    but those of a `to_skip` relation, each leg at most CHAIN_LEG_ROWS a slice of keys;
-    with `only`, of those relations alone. An empty list is a caller's mistake (ValueError):
-    `NOT IN []` and `IN []` would read every relation or none."""
-    if not from_skip or not to_skip or (only is not None and not only):
+    but those of a `to_skip` relation, each leg at most CHAIN_LEG_ROWS a slice of keys.
+    An empty list is a caller's mistake (ValueError): `NOT IN []` would read every
+    relation."""
+    if not from_skip or not to_skip:
         raise ValueError("chain_edges needs non-empty relation lists")
     ch = ch or _default_client()
     params: dict[str, Any] = {
@@ -387,15 +386,12 @@ async def chain_edges(
         "to_skip": sorted(to_skip),
         "per": CHAIN_LEG_ROWS,
     }
-    sql = _CHAIN_EDGES_SQL
-    if only is not None:
-        sql, params["only"] = _CHAIN_EDGES_ONLY_SQL, sorted(only)
     edges: list[tuple[Literal["from", "to"], Edge]] = []
     cut = False
     for part in chunks(sorted(set(keys))):
         read: list[tuple[Literal["from", "to"], Edge]] = [
             ("from" if r["leg"] == "from" else "to", _chain_edge(r))
-            for r in await ch.query_all(sql, params | {"keys": part})
+            for r in await ch.query_all(_CHAIN_EDGES_SQL, params | {"keys": part})
         ]
         cut = cut or CHAIN_LEG_ROWS in Counter(leg for leg, _ in read).values()
         edges += read
@@ -411,3 +407,39 @@ def _chain_edge(r: dict[str, Any]) -> Edge:
         author=str(r["author"] or ""),
         declared=as_aware_utc(r["declared_at"]),
     )
+
+
+# The live edges among exact triples: the key lists bound the range read, and the tuple
+# test keeps only the triples asked, so no limit cuts a live one.
+_LIVE_BETWEEN_SQL = """
+        SELECT from_key, to_key, relation FROM loom.operator_edges FINAL
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND from_key IN {froms:Array(String)} AND to_key IN {tos:Array(String)}
+          AND (from_key, to_key, relation) IN {triples:Array(Tuple(String, String, String))}
+          AND tombstoned_at IS NULL
+        LIMIT {n:UInt32}
+        """
+
+
+async def live_between(
+    org: str,
+    namespace: str,
+    triples: Sequence[tuple[str, str, str]],
+    *,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The live edges among the `(from_key, to_key, relation)` triples asked, each as its
+    three keys; no statement for none. The triple is the table's key, so FINAL answers at
+    most one row a triple."""
+    wanted = sorted(set(triples))
+    if not wanted:
+        return []
+    params = {
+        "org": org,
+        "ns": namespace,
+        "froms": sorted({f for f, _, _ in wanted}),
+        "tos": sorted({t for _, t, _ in wanted}),
+        "triples": wanted,
+        "n": len(wanted),
+    }
+    return await (ch or _default_client()).query_all(_LIVE_BETWEEN_SQL, params)

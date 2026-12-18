@@ -17,7 +17,7 @@ import json
 from datetime import datetime
 from typing import Any
 
-from server.core import election_fence, org_admins, pg
+from server.core import election_fence, org_admins, pg, pg_mirrors
 from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import as_aware_utc, to_naive_utc
 
@@ -141,6 +141,17 @@ async def open_deletions() -> tuple[list[str], list[Deletion], list[Deletion]]:
         [d for d in open_ if d.org in retired],
         [d for d in open_ if d.org not in retired],
     )
+
+
+async def past_batches() -> frozenset[str]:
+    """Under the Postgres authority, the orgs whose open deletion has passed its Postgres
+    batches: a row copied into a Postgres table of theirs now would outlive the job, or send
+    it round again from its count. Read by a one-time step of the first boot."""
+    rows = await pg.fetch(
+        "SELECT org FROM loom.org_deletions WHERE completed_at IS NULL AND step = ANY($1::text[])",
+        [ERASE, DELETE, COUNT, CLOSE],
+    )
+    return frozenset(str(r["org"]) for r in rows)
 
 
 async def start(org: str, d_s: float) -> Deletion:
@@ -325,7 +336,7 @@ async def meter_totals(org: str) -> dict[str, dict[str, int]]:
 
 async def org_namespaces(org: str) -> list[str]:
     """The namespaces `org` holds rows in: registered, or holding memory or documents."""
-    with sequential_reads():
+    with sequential_reads(), pg_mirrors.reading(pg_mirrors.orgs([org])):
         rows = await get_client().query_all(
             "SELECT DISTINCT namespace FROM ("
             "SELECT namespace FROM loom.namespaces WHERE org = {org:String} "

@@ -1,5 +1,5 @@
 """`loom review show|confirm|correct|reject|withdraw`, against a server answering
-memory.get_by_id, decision.chain and decision.review as the wire models serve them. These tests fail when `show` prints other
+memory.get_by_id, memory.chain and decision.review as the wire models serve them. These tests fail when `show` prints other
 lines than the decision, its origin and confirmation, why a review is closed to the
 caller in the server's words, the quote as served (its offset text, never one made from
 milliseconds), its check flags and its full hash; when `--history` prints a record
@@ -149,10 +149,11 @@ class _Server:
             return httpx.Response(
                 200, json={"build_commit": "abc1234", "schema_version": "1", "ops": ops}
             )
-        if op == "decision.chain":
+        if op == "memory.chain":
             self.chains.append(json.loads(request.content))
             seed = {"memory_key": "decision:redis", "outcome": "Drop the Redis session cache"}
-            return httpx.Response(200, json={"seed_decision": seed, "nodes": []})
+            answer = {"seed": seed["memory_key"], "seed_decision": seed, "nodes": [], "edges": []}
+            return httpx.Response(200, json=answer)
         if op == "decision.review_queue":
             self.queued.append(json.loads(request.content))
             return httpx.Response(200, json=self.queue.pop(0))
@@ -647,6 +648,12 @@ def test_at_a_terminal_correct_and_reject_send_the_shown_hash_after_a_yes(
     assert f"Send {argv[0]} for this text? [y/N] " in captured.err
     if argv[0] == "correct":
         assert "outcome: Drop the Redis session cache -> Keep it at 80 MB" in captured.out
+        ((chain,),) = [server.chains]
+        assert {k: chain.get(k) for k in ("direction", "depth", "max_hops")} == {
+            "direction": "why",
+            "depth": 1,
+            "max_hops": None,
+        }
     ((sent,),) = [server.reviews]
     assert sent["action"] == argv[0] and sent["if_match_sha256"] == SHA
     assert {k: sent[k] for k in body} == body

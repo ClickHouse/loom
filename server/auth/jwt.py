@@ -243,7 +243,8 @@ class AuthorizationClaims:
         client's session included, it counts as `writer`, the role a sign-in carries
         without it (`login.platform_roles`): an admin reach over every org would let such
         a token grant lasting access anywhere. On an org host (`server.auth.org_host`) it
-        counts as `org_admin`, of the host's org alone: there it acts in no other org."""
+        counts as `org_admin`, and the token acts in the host's org alone: one of that org is
+        its org admin there, one of `*` the org admin of no org (`authz.org_admin_of`)."""
         if Role.PLATFORM_ADMIN not in self.roles:
             return self.roles
         if self.wields_platform_admin and not org_host.current():

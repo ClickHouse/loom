@@ -81,6 +81,24 @@ def subject_refusal(subject: str) -> str | None:
     return None
 
 
+# Why an account's address is never a string `has_aliases` holds no person spells: the
+# directory would tie the account's owner to a subject that has one spelling.
+ONE_SPELLING_ADDRESS = (
+    "an account's address may not be a subject with one spelling (a service account's, sa:)"
+)
+
+
+def account_address_refusal(address: str) -> str | None:
+    """Why `address` is no address of an account, or None. An account's address is a
+    spelling of its owner, so never a string no token subject may spell
+    (`subject_refusal`), nor one that is no person's spelling in any case
+    (`has_aliases`: a service account's subject, `sa:`). The rule of the link, of an
+    identity provider's address and of the readers that tie a stored address."""
+    if refusal := subject_refusal(address):
+        return refusal
+    return None if has_aliases(address.lower()) else ONE_SPELLING_ADDRESS
+
+
 def is_principal(subject: str) -> bool:
     """True for `everyone`, and a `user:`, `group:` or `agent:` subject with a
     well-formed id."""

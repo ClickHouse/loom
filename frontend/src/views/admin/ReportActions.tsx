@@ -27,6 +27,7 @@ import { ApiError } from "../../lib/errors";
 import { errorLine } from "../../lib/errorWords";
 import { useMounted } from "../../lib/hooks";
 import { TARGET_ROW_UNSERVED, TARGET_UNREADABLE } from "../../lib/reportReasons";
+import { reviewDecided } from "../../lib/state";
 import {
   ADD_SUITE_CASE,
   CHANGED_ELSEWHERE,
@@ -335,6 +336,7 @@ export function ReportActions({ org, namespace, report, correctionOpen, onChange
     setLine(null);
     try {
       await write();
+      reviewDecided();
       // Another control's form stays: the report may still offer its action.
       if (control === open) {
         setForm(null);

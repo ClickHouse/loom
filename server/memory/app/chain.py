@@ -12,8 +12,6 @@ refuted it or set it aside (the version ladder), a hypothesis's assessments (its
 edges from experiments that count for it, and its writer's stated statuses), the seed's
 decision record and the pending suggestions about the nodes, which stay apart from the
 path. Each edge between two shown nodes is served as a sentence (`chain_text`).
-
-`decision.chain` walks its four relations with the same `walk`.
 """
 
 from __future__ import annotations
@@ -40,6 +38,7 @@ from server.memory.api.models_decision import DecisionRow
 from server.memory.api.models_kinds import KindAssessment, kind_state
 from server.memory.api.models_suggestions import Suggestion
 from server.memory.app import link_suggestions
+from server.memory.app.decision import seed_decision
 from server.memory.app.kind_records import no_live_row
 from server.memory.app.kind_status import assessing_experiments, edge_assessment
 from server.memory.app.serve_line import person_label
@@ -119,19 +118,21 @@ async def walk(
     shown: Shown,
     direction: Direction,
     depth: int,
-    at_to: frozenset[str] = UPSTREAM_AT_TO,
-    at_from: frozenset[str] = UPSTREAM_AT_FROM,
     max_nodes: int = MAX_CHAIN_NODES,
 ) -> Walk:
     """Breadth first from `seed`, up to `depth` hops, each key once at its shortest hop;
     only the keys `shown` keeps expand, and `shown` is called once a hop with at most
-    `max_nodes` keys. Why reads a frontier's edges out but the `at_from` relations and its
-    edges in but the `at_to` ones; impact swaps the two lists. An edge read out of a key
-    reaches its to_key, one read into a key its from_key. The walk stops at the hop where
-    the keys it has shown and the new keys the hop reaches number more than `max_nodes`
-    (a key `shown` leaves out uses none of the room after its hop), or where a read came
-    back full, and says it was cut."""
-    from_skip, to_skip = (at_from, at_to) if direction == "why" else (at_to, at_from)
+    `max_nodes` keys. Why reads a frontier's edges out but the UPSTREAM_AT_FROM relations
+    and its edges in but the UPSTREAM_AT_TO ones; impact swaps the two lists. An edge read
+    out of a key reaches its to_key, one read into a key its from_key. The walk stops at
+    the hop where the keys it has shown and the new keys the hop reaches number more than
+    `max_nodes` (a key `shown` leaves out uses none of the room after its hop), or where a
+    read came back full, and says it was cut."""
+    from_skip, to_skip = (
+        (UPSTREAM_AT_FROM, UPSTREAM_AT_TO)
+        if direction == "why"
+        else (UPSTREAM_AT_TO, UPSTREAM_AT_FROM)
+    )
     seen = {seed}
     hops: list[Hop] = []
     edges: dict[tuple[str, str, str], Edge] = {}
@@ -167,9 +168,6 @@ def _triple(e: Edge) -> tuple[str, str, str]:
 
 
 async def handle_memory_chain(input: MemoryChainInput) -> MemoryChainOutput:
-    # Imported here: `decision` imports this module at load.
-    from server.memory.app.decision import seed_decision
-
     if input.depth == 4:
         note_budget_shape("depth_4")
     org, namespace, seed = input.org, input.namespace, input.memory_key

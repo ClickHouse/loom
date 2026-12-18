@@ -716,7 +716,7 @@ Self-service copy of a memory into another namespace.
 | `from_org` | `str` | required | Org (source and target share it). |
 | `from_namespace` | `str` | required | Source namespace. |
 | `memory_key` | `str` | required | Source memory_key to copy. |
-| `from_agent` | `str` | `'*'` | Which agent's row to copy; '*' resolves to the most-recently-written row for the key (namespace-wide). |
+| `from_agent` | `str` | `'*'` | Which agent's row to copy; '*' resolves to the most recently written row for the key under any agent, of from_user_id and from_session_id when named. |
 | `from_user_id` | `str` | `'-'` | The source row's user id, part of the identity the key is looked up under. |
 | `from_session_id` | `str` | `'-'` | The source row's session id, part of the identity the key is looked up under. |
 | `to_namespace` | `str` | required | Target namespace. |
@@ -885,8 +885,8 @@ WHAT: Tombstone a memory by key (14-day recovery in the dashboard).
 | --- | --- | --- |
 | `tombstoned` | `bool` | True when a live row was found and a tombstone version written over it. |
 | `version` | `int` | Nanosecond version of the tombstone row; when nothing was found, a fresh number that no row carries. |
-| `found` | `bool` | False when no live row of this key exists for the caller's user under any agent or session — already deleted, or never written. |
-| `next` | `str` | When nothing was deleted, why, and the user_id the key is live under when the call named no user; "" when a row was deleted. |
+| `found` | `bool` | False when no live row of this key exists for the caller's user under any agent or session (under the `*` agent with a session named, in that session) — already deleted, or never written. |
+| `next` | `str` | When nothing was deleted, why, and the user_id the key is live under when the call named no user (under the `*` agent with a session named, in that session); "" when a row was deleted. |
 | `dependents_tombstoned` | `int` | Consolidated summaries built from this row (tag `src:<key>`): retired when none of their sources survive, else downgraded to `conflicted`. |
 | `dependents_downgraded` | `int` | Summaries built from this row that keep a live source: set to `conflicted`. |
 
@@ -1393,7 +1393,7 @@ Knowledge-base health for (org, namespace): how much of what is stored is ever r
 | `top_recalled` | `list[MemoryHealthTopRow]` | The live rows with the most recall credits (then use count), at most `top_k`. |
 | `staleness` | `MemoryHealthStaleness` | Age buckets, validity-end, expiry and pin counts, and days since reinforced. |
 | `footprint` | `MemoryHealthFootprint` | Summed value length of the live rows and its chars/4 token estimate. |
-| `conflicted` | `int \| None` | Live conflicted rows in the caller's read scope, restatements of a replaced value included: the count the session primer's conflicts line reads, and `total` beside the Review queue badge's `open_conflicts`, cached per read scope for… |
+| `conflicted` | `int \| None` | Live conflicted rows in the caller's read scope, restatements of a replaced value included: the count the session primer's conflicts line reads, and `total` beside the Review queue's `open_conflicts`, cached per read scope for… |
 | `store_writes` | `MemoryHealthStoreWrites \| None` | Where the coding agents saved, over the sessions closed in the last `silent_after_days` days (from 00:00 UTC): null with no counted session, with `events_only`, or when the totals could not be read. |
 | `user_corrections` | `UserCorrectionRate \| None` | The weekly user-correction rate over `correction_weeks`. |
 | `identity` | `MemoryHealthIdentity \| None` | The one-time identity pass in this namespace. |
@@ -1448,7 +1448,7 @@ Import items another memory system distilled, through every check a write makes.
 
 ## `memory.import_curated`
 
-Split a curated markdown doc into sections, write each via handle_memory_set, returning per-section verdicts.
+Save each section of a curated markdown document as a memory, with a verdict per section; a section a pinned memory contradicts is refused.
 
 `POST /v1/memory.import_curated` · MCP `loom_memory_import_curated` · role `writer` · write · audited · not listed under the MCP `all` toolset
 
@@ -1762,7 +1762,7 @@ Lock one row, refusing a changed source with retryable 503 `ADMISSION_CONTENDED`
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
-| `memory_key` | `str` | required | The key to lock, under this exact identity; under agent `*`, the caller's user's newest row of it under any agent and session (a miss answers `locked: false`). |
+| `memory_key` | `str` | required | The key to lock, under this exact identity; under agent `*`, the caller's user's newest row of it under any agent, in the session named, else in any session (a miss answers `locked: false`). |
 | `mode` | `Literal['read_only', 'no_delete']` | `'read_only'` | `read_only` refuses a changed value, a changed expiry and deletion; `no_delete` lets the value change but refuses tombstone, redact, clear, consolidation and reject. |
 | `reason` | `str` | required | Why the row is locked (1..512 chars); a refused write's 423 quotes it. |
 | `until` | `datetime \| None` | `None` | When the lock lapses (must be in the future); None and no `ttl_seconds` = open-ended. |
@@ -2836,6 +2836,26 @@ The current status of some memories, by id: which automatic retirements still st
 | --- | --- | --- |
 | `rows` | `list[MemoryStatus]` | One entry per id the namespace holds inside the read scope. |
 
+## `memory.suggestion_decide`
+
+Accept or reject link and kind suggestions by id.
+
+`POST /v1/memory.suggestion_decide` · MCP `loom_memory_suggestion_decide` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `ids` | `list[str]` | required | The suggestion ids `memory.suggestions` listed, each decided once. |
+| `decision` | `Literal['accept', 'reject']` | required | `accept` writes each suggestion's kind or link; `reject` refuses its pair for good, at its keys for every user of the namespace. |
+| `user_id` | `str` | `'-'` | The user you act as when the token is not narrowed to one: an accepted kind is set on team rows and on this user's rows; `'-'` (the default) for team rows only. |
+| `approved_sha256` | `dict[str, str]` | *(computed)* | For each id, the `content_sha256` the reviewer read; required to accept, optional to reject, and an id whose suggestion changed since is left as it is. |
+| `note` | `str` | `''` | Why, kept with each decided suggestion when the call names a person (a token, or the local user on a server without sign-in); "" (the default) for no note. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `results` | `list[SuggestionDecided]` | One answer per distinct id, in the order first sent. |
+
 ## `memory.suggestions`
 
 Pending link and kind suggestions in the caller's read scope, newest first.
@@ -2957,7 +2977,7 @@ Unlock one row, refusing a changed source with retryable 503 `ADMISSION_CONTENDE
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
-| `memory_key` | `str` | required | The key to unlock, under this exact identity; under agent `*`, the caller's user's newest row of it under any agent and session. |
+| `memory_key` | `str` | required | The key to unlock, under this exact identity; under agent `*`, the caller's user's newest row of it under any agent, in the session named, else in any session. |
 | `unlocked_by` | `str` | `''` | Actor reported when the server runs without auth; under auth the token subject is reported instead. |
 
 | Output field | Type | Meaning |
