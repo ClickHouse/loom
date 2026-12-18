@@ -1,14 +1,19 @@
-"""The timeline benchmark's task list is the one its pre-registration states, and no sealed file changes."""
+"""The timeline benchmark's task list is the one its pre-registration states, no sealed file changes,
+and the committed rows reproduce the run's result and what the results page quotes."""
 
 import hashlib
 import json
 import re
+import subprocess
+import sys
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
 BENCH = Path(__file__).resolve().parents[2] / "bench"
 HERE = BENCH / "issue_fix_timeline"
+ROWS = BENCH / "results" / "issue_fix_timeline_sessions.tsv"
+RUN_OUTPUT = BENCH / "results" / "issue_fix_timeline.txt"
 TASKS = json.loads((HERE / "tasks.json").read_text(encoding="utf-8"))
 TEXT = " ".join((HERE / "preregistration.txt").read_text(encoding="utf-8").split())  # no layout
 BY_REPO = {r: [t for t in TASKS if t["repository"] == r] for r in {t["repository"] for t in TASKS}}
@@ -18,6 +23,7 @@ SEALED = {
     "preregistration.txt": "489014dd21dc3fa83d24547b924c9b8029d729b700ec2eea4109699b8a74de4a",
     "tasks.json": "ee3e5c5f0b9795cc5eb4b5b1ef7baa0e52a37f2d7a0d26c386e0b1433879e6d5",
     "preregistration-errata.txt": "d4bb1eddf54981eb2b8ceffd2029f621d545f6ce8d372622f08fd6bdd44da2e4",
+    "read.py": "f0e9d30195711c07150f80904390ff1fff98f88d350c3bbe099dbdeb58d9c67e",
 }
 
 
@@ -123,3 +129,80 @@ def test_each_repository_is_one_unbroken_order_of_its_history() -> None:
         cut = len(tasks) // 3
         thirds.update(first=cut, middle=len(tasks) - 2 * cut, last=cut)
     assert f"{thirds['first']}, {thirds['middle']} and {thirds['last']} tasks" in TEXT
+
+
+def _read(*args: str) -> bytes:
+    cmd = [sys.executable, str(HERE / "read.py"), *args]
+    return subprocess.run(cmd, capture_output=True, check=True).stdout
+
+
+def _table(file: Path) -> list[dict[str, str]]:
+    head, *rows = (x.split("\t") for x in file.read_text(encoding="utf-8").splitlines())
+    return [dict(zip(head, r, strict=True)) for r in rows]
+
+
+def test_the_reader_is_the_one_the_errata_names_and_passes_its_selftest() -> None:
+    assert SEALED["read.py"] in (HERE / "preregistration-errata.txt").read_text(encoding="utf-8")
+    _read("--selftest")
+
+
+def test_the_rows_reproduce_the_runs_output_byte_for_byte() -> None:
+    run = RUN_OUTPUT.read_bytes()
+    assert _read(str(ROWS), str(HERE / "tasks.json")) == run
+    assert (
+        hashlib.sha256(run).hexdigest()
+        == "f923a25dce4d0db0bf1ba579233e727805c03635651fe26a1d4cec1742ce2dc5"
+    )
+
+
+def test_the_rows_hold_what_the_page_quotes_beside_the_readers_figures() -> None:
+    rows = _table(ROWS)
+    valid = [r for r in rows if r["state"] == "valid"]
+    assert (len(rows), len(valid)) == (4 * len(TASKS), 610)
+    assert round(sum(float(r["dollars"]) for r in rows), 2) == 71.04
+    assert round(sum(float(r["dollars"]) for r in valid), 2) == 69.54
+    assert Counter(r["arm"] for r in rows if r["set_aside"]) == {"N": 6, "L": 3}
+    pairs: dict[tuple[str, str], list[dict[str, str]]] = {}
+    for r in rows:
+        pairs.setdefault((r["task"], r["repetition"]), []).append(r)
+    aside = [k for k, two in pairs.items() if any(r["set_aside"] for r in two)]
+    assert (len(aside), sum(k[0].startswith("pylint-dev") for k in aside)) == (8, 7)
+    counted = [r for r in valid if (r["task"], r["repetition"]) not in aside]
+    assert len(counted) == 2 * 297
+    for arm, a_request in (("L", 0.0159), ("N", 0.0134)):
+        mine = [r for r in counted if r["arm"] == arm]
+        dollars = sum(float(r["dollars"]) for r in mine)
+        assert round(dollars / sum(int(r["answered_requests"]) for r in mine), 4) == a_request
+
+
+def test_hook_text_file_holds_the_quoted_counts() -> None:
+    loom = _table(BENCH / "results" / "issue_fix_timeline_hook_text.tsv")
+    valid = [r for r in _table(ROWS) if r["arm"] == "L" and r["state"] == "valid"]
+    assert sorted((r["task"], r["repetition"]) for r in loom) == sorted(
+        (r["task"], r["repetition"]) for r in valid
+    )
+
+    def sessions(column: str) -> list[int]:
+        got = [sum(int(r[column]) > 0 for r in loom if r["third"] == t) for t in THIRDS]
+        return [sum(got), *got]
+
+    THIRDS = ("first", "middle", "last")
+    assert [len(loom), *(sum(r["third"] == t for r in loom) for t in THIRDS)] == [305, 100, 106, 99]
+    assert sum(r["counts"] == "yes" for r in loom) == 297
+    assert Counter(r["handover"] for r in loom) == {
+        "before_next_started": 289,
+        "last_of_repository": 16,
+    }
+    assert sessions("conflicts_line_at_start") == [62, 0, 26, 36]
+    for never in (
+        "mentor_hints_at_start",
+        "health_block_at_start",
+        "health_line_at_stop",
+        "mentor_hint_after_loom_tool",
+        "turn_excerpts",
+    ):
+        assert sessions(never)[0] == 0, never
+    assert (sessions("index_pointers")[0], sessions("prompt_recall")[0]) == (297, 283)
+    assert sessions("memories_block") == [271, 66, 106, 99]
+    assert sessions("passage_citations") == [83, 63, 15, 5]
+    assert sessions("file_memories") == [49, 4, 14, 31]
