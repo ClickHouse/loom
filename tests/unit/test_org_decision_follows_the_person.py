@@ -67,16 +67,10 @@ _THEIRS = pytest.mark.parametrize(
 def two_orgs(people: People, monkeypatch: pytest.MonkeyPatch) -> People:
     """Auth on, on a cell that requires provisioning and holds `acme` and `globex`, the
     two orgs of the namespace directory."""
-
-    async def held_orgs() -> list[str]:
-        return ["acme", "globex"]
-
     monkeypatch.setattr(type(admin_routes.settings), "auth_actually_required", lambda self: True)
     _directory(monkeypatch, "acme", "globex")
     monkeypatch.setattr(cell, "gate_reason", lambda: "")
     monkeypatch.setattr(tenancy, "ensure_held", AsyncMock())
-    # The cell's own list of its orgs, for a check that reads it beside the directory.
-    monkeypatch.setattr(tenancy, "held_orgs", held_orgs, raising=False)
     return people
 
 

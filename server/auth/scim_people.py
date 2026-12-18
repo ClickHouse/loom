@@ -257,6 +257,11 @@ class _Decision:
                 {"org": org, "sub": subject, "bytes": MAX_BYTES - self.transferred},
                 many=True,
             )
+        return self._sole_owner(rows)
+
+    def _sole_owner(self, rows: list[dict[str, Any]]) -> str | None:
+        """The owner of an owner read's rows: None with no row, refused with two rows,
+        an oversized owner or an empty one."""
         if len(rows) > 1 or any(r["oversized"] for r in rows):
             raise _Refused
         if not rows:
@@ -349,15 +354,7 @@ class _Decision:
                 {"org": self.org, "addresses": addresses, "bytes": MAX_BYTES - self.transferred},
                 many=True,
             )
-        if len(rows) > 1 or any(r["oversized"] for r in rows):
-            raise _Refused
-        if not rows:
-            return None
-        owner = str(rows[0]["owner"])
-        if not owner:
-            raise _Refused
-        self.transferred_bytes(len(owner.encode()))
-        return owner
+        return self._sole_owner(rows)
 
     async def person_refused(self, subject: str) -> bool:
         from server.auth import scim

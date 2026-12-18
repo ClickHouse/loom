@@ -314,9 +314,8 @@ On a cell that requires SCIM provisioning, a platform admin acts in an org other
 the one they signed in to only where that org holds an account with their verified
 email, under any name, and every email of both accounts is provisioned. An account
 there with only the same name is another person's and admits no one. A person whose
-accounts in two orgs share a name and no verified email signs in to each org on its own,
-or has both accounts linked to one address (`loom sso link`). A `--platform-admin` bot
-acts in every org.
+accounts in two orgs share a name and no verified email signs in to each org on its own.
+A `--platform-admin` bot acts in every org.
 
 A platform admin administers every org, so keep the group to as few people as
 you can. Loom matches the name exactly as the provider sends it, so pick a

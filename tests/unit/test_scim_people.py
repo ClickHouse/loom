@@ -610,6 +610,16 @@ async def test_an_account_that_shares_only_the_name_admits_no_one(people):
     assert await scim.refuses_auth(token, org="acme")
 
 
+async def test_a_kept_decision_answers_only_for_its_tokens_org(people):
+    """`globex` admits its own `q`; that kept decision does not answer for `acme/q`."""
+    people.accounts.append(("acme", "q", _PAT, True))
+    people.accounts.append(("globex", "q", "quinn@corp.test", True))
+    people.provision(_PAT)
+    people.provision("quinn@corp.test")
+    assert not await scim.refuses_auth(_person("q", org="globex"))
+    assert await scim.refuses_auth(_person("q"), org="globex")
+
+
 # id -> (accounts beside acme/pat, provisioned beside the person, deactivated, refused)
 _TIES: dict[
     str, tuple[list[tuple[str, str, str, bool]], tuple[str, ...], tuple[str, ...], bool]
@@ -756,6 +766,26 @@ async def test_an_identity_write_of_the_tokens_org_overtakes_another_orgs_read(p
     assert not await scim.refuses_auth(_person(), org="globex")
     people.on_read = None
     assert _decision_keys() == []
+
+
+async def test_an_identity_write_of_the_empty_org_overtakes_a_read_asked_of_it(people):
+    """The empty org is counted as any other: its decision read while it is written is
+    not kept."""
+    people.provision("alice@example.test")
+    people.on_read = lambda: authz._forget_orgs(("",))
+    assert not await scim.refuses_subject("alice@example.test", org="")
+    people.on_read = None
+    assert _decision_keys() == []
+
+
+async def test_an_identity_write_of_the_empty_org_leaves_another_orgs_own_decision(people):
+    """A decision in the token's own org names that org alone, so a write of the empty
+    org does not drop it."""
+    people.provision("alice@example.test")
+    assert not await scim.refuses_subject("alice@example.test", org="org-a")
+    with authz.identity_write(""):
+        pass
+    assert {k[3] for k in _decision_keys()} == {"org-a"}
 
 
 @pytest.mark.parametrize(

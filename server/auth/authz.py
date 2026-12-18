@@ -369,7 +369,7 @@ def _forgets_of(key: tuple[Hashable, ...]) -> int:
     """The forgets that reach `key`: a person decision has its org's (key[3]) and, where
     the token's org is another (key[4], else ''), that org's too."""
     if _person_decision(key):
-        orgs = {str(key[3]), str(key[4])} - {""}
+        orgs = {str(key[3]), str(key[4]) or str(key[3])}
         return _epoch + sum(_forgets.get(org, 0) for org in orgs)
     return _epoch
 
@@ -389,7 +389,9 @@ def _forget_orgs(orgs: tuple[str, ...]) -> None:
     if not orgs:
         forget_ended("identity", "")
         return
-    _ENDED.pop_where(lambda k, _: _person_decision(k) and (k[3] in orgs or k[4] in orgs))
+    _ENDED.pop_where(
+        lambda k, _: _person_decision(k) and (k[3] in orgs or str(k[4] or k[3]) in orgs)
+    )
     for org in orgs:
         _forgets[org] = _forgets.get(org, 0) + 1
 
