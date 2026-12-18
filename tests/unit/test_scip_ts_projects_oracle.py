@@ -1930,3 +1930,36 @@ def test_a_config_dir_base_files_entry_does_not_select_unrelated_members(
     _members, selected, dropped, _tree, _base_tree = _selection(tmp_path, base, ["a/tsconfig.json"])
     assert set(selected) == {"a", "b"}
     assert dropped == []
+
+
+def test_a_transitively_referenced_project_is_indexed_through_the_closure(
+    tmp_path: Path, compiler: str
+) -> None:
+    _repo(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps({"files": [], "references": [{"path": "a"}]}),
+            "a/tsconfig.json": json.dumps({"include": ["src"], "references": [{"path": "../b"}]}),
+            "a/src/a.ts": "export const a = 1;\n",
+            "b/tsconfig.json": json.dumps({"include": ["src"], "references": [{"path": "../c"}]}),
+            "b/src/b.ts": "export const b = 1;\n",
+            "c/tsconfig.json": json.dumps({"include": ["src"]}),
+            "c/src/c.ts": "export const c = 1;\n",
+        },
+    )
+    members = _MOD.discover_umbrella_projects(tmp_path)
+    assert members == ["a"]
+    full = _merged(tmp_path, members)
+    assert len(full["runs"]) == 3
+    assert full["kept"] == {
+        "a/src/a.ts": "a",
+        "b/src/b.ts": "b",
+        "c/src/c.ts": "c",
+    }
+    base = _git(tmp_path, "rev-parse", "HEAD")
+    _write(tmp_path, "c/src/c.ts", "export const c = 2;\n")
+    _commit(tmp_path, "touch transitive reference")
+    _members, selected, _dropped, tree, _base_tree = _selection(tmp_path, base, ["c/src/c.ts"])
+    assert selected == ["a"]
+    partial = _merged(tmp_path, selected, members, tree)
+    assert partial["kept"] == full["kept"]
