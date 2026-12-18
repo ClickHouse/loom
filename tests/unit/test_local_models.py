@@ -42,7 +42,7 @@ def toy(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[str]:
     monkeypatch.setitem(PINNED, "toy", _TOY)
     monkeypatch.setattr(local_models, "_source", lambda alias, family=None: "org/toy")
     monkeypatch.setattr(settings, "local_embedding_model_dir", str(tmp_path))
-    monkeypatch.setattr(local_models.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(local_models._OPENER, "open", urlopen)
     return fetched
 
 
@@ -102,7 +102,7 @@ def test_a_download_cut_off_leaves_nothing_behind(
         def read(self, size: int | None = -1) -> bytes:
             raise ConnectionResetError("cut off")
 
-    monkeypatch.setattr(local_models.urllib.request, "urlopen", lambda url, timeout: CutOff())
+    monkeypatch.setattr(local_models._OPENER, "open", lambda url, timeout: CutOff())
     with pytest.raises(ConnectionResetError):
         local_models.model_dir("toy")
     assert list((tmp_path / "toy" / "r1").iterdir()) == []
@@ -142,7 +142,7 @@ def toy_tokenizer(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[str]:
     monkeypatch.setitem(PINNED, "toy", _pinned(_TOKENIZER_BODY))
     monkeypatch.setattr(local_models, "_source", lambda alias, family=None: "org/toy")
     monkeypatch.setattr(settings, "local_embedding_model_dir", str(tmp_path))
-    monkeypatch.setattr(local_models.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(local_models._OPENER, "open", urlopen)
     return fetched
 
 
@@ -206,7 +206,7 @@ def toy_reranker(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[str]:
     monkeypatch.setitem(RERANKERS.names, "toy", "org/toy-reranker")  # type: ignore[index]
     monkeypatch.setattr(local_models, "_source", lambda alias, family=None: "org/toy")
     monkeypatch.setattr(settings, "local_embedding_model_dir", str(tmp_path))
-    monkeypatch.setattr(local_models.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(local_models._OPENER, "open", urlopen)
     return fetched
 
 

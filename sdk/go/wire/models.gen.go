@@ -679,6 +679,8 @@ type BudgetStatusOutput struct {
 	NamespaceOverCap    Optional[bool]     `json:"namespace_over_cap,omitempty"`
 	PctOfCap            Optional[float64]  `json:"pct_of_cap,omitempty"`
 	NamespacesWithSpend *int64             `json:"namespaces_with_spend,omitempty"`
+	Partial             *bool              `json:"partial,omitempty"`
+	UnpricedOps         Optional[int64]    `json:"unpriced_ops,omitempty"`
 }
 
 // BulkSetEntry is a model used by Loom operations.
@@ -4283,6 +4285,7 @@ type ConflictRow struct {
 type ConflictSourceCounts struct {
 	PluginCaptured *int64 `json:"plugin_captured,omitempty"`
 	CallerWritten  *int64 `json:"caller_written,omitempty"`
+	AgentWritten   *int64 `json:"agent_written,omitempty"`
 	Unknown        *int64 `json:"unknown,omitempty"`
 }
 
@@ -5569,16 +5572,17 @@ type CostSummaryInput struct {
 
 // CostSummaryOutput is the response from cost.summary.
 type CostSummaryOutput struct {
-	IgnoredArgs   *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean    *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored      *bool              `json:"mirrored,omitempty"`
-	Degraded      *[]string          `json:"degraded,omitempty"`
-	Rows          []CostSummaryRow   `json:"rows"`
-	TotalOps      int64              `json:"total_ops"`
-	TotalErrors   int64              `json:"total_errors"`
-	TotalCostUsd  float64            `json:"total_cost_usd"`
-	CacheHits     *int64             `json:"cache_hits,omitempty"`
-	CacheSavedUsd *float64           `json:"cache_saved_usd,omitempty"`
+	IgnoredArgs      *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean       *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored         *bool              `json:"mirrored,omitempty"`
+	Degraded         *[]string          `json:"degraded,omitempty"`
+	Rows             []CostSummaryRow   `json:"rows"`
+	TotalOps         int64              `json:"total_ops"`
+	TotalErrors      int64              `json:"total_errors"`
+	TotalUnpricedOps *int64             `json:"total_unpriced_ops,omitempty"`
+	TotalCostUsd     float64            `json:"total_cost_usd"`
+	CacheHits        *int64             `json:"cache_hits,omitempty"`
+	CacheSavedUsd    *float64           `json:"cache_saved_usd,omitempty"`
 }
 
 // CostSummaryRow is a model used by Loom operations.
@@ -5605,6 +5609,7 @@ type CostSummaryRow struct {
 	CacheSavedUsd       *float64         `json:"cache_saved_usd,omitempty"`
 	ResponseTokens      Optional[int64]  `json:"response_tokens,omitempty"`
 	ResponseTokensBasis *string          `json:"response_tokens_basis,omitempty"`
+	UnpricedOps         *int64           `json:"unpriced_ops,omitempty"`
 }
 
 // CountBlock is a model used by Loom operations.
@@ -16687,6 +16692,7 @@ type OpsCapabilitiesOutput struct {
 	ConsumerField       *string            `json:"consumer_field,omitempty"`
 	Extractors          *[]ExtractorRoute  `json:"extractors,omitempty"`
 	HiddenTextUnchecked *[]string          `json:"hidden_text_unchecked,omitempty"`
+	Egress              *string            `json:"egress,omitempty"`
 }
 
 // OpsFailingSource is a model used by Loom operations.

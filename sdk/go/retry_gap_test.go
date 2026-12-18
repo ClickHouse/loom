@@ -257,7 +257,7 @@ func TestPermanentErrorFallbackAndNamedFields(t *testing.T) {
 		"CODED_WIDTH_MISMATCH": CategoryConfiguration, "GATEWAY_REQUIRED": CategoryConfiguration,
 		"TENANCY_REFUSED": CategoryConfiguration, "MODEL_CALL_UNATTRIBUTED": CategoryInternal,
 		"PUBLICATION_PENDING": CategoryDependency, "RETRY_BUDGET_EXHAUSTED": CategoryDependency,
-		"MODEL_ENDPOINT_INSECURE": CategoryConfiguration,
+		"MODEL_ENDPOINT_INSECURE": CategoryConfiguration, "EGRESS_REFUSED": CategoryConfiguration,
 	}
 	for code, category := range expected {
 		for _, status := range []int{500, 503} {

@@ -1221,12 +1221,15 @@ export interface CostRow {
   latency_p50_ms: number;
   latency_p95_ms: number;
   latency_p99_ms: number;
+  // Ops that called a model with no price; by model, the ops whose calls of this model had
+  // none. Absent from a server that does not count them.
+  unpriced_ops?: number;
 }
 
 export async function listCostRollup(
   id: Pick<Identity, "org" | "namespace">,
   opts: { days?: number; groupBy?: CostGroupDim[]; orgWide?: boolean; includeCache?: boolean } & RequestOpts = {},
-): Promise<{ rows: CostRow[]; total_ops: number }> {
+): Promise<{ rows: CostRow[]; total_ops: number; total_unpriced_ops?: number }> {
   const body: Record<string, unknown> = {
     org: id.org,
     ...lastDays(opts.days ?? 7),

@@ -144,6 +144,7 @@ describe("Transport", () => {
     for (const code of [
       "ANALYSIS_UNAVAILABLE",
       "CODED_WIDTH_MISMATCH",
+      "EGRESS_REFUSED",
       "GATEWAY_REQUIRED",
       "MODEL_CALL_UNATTRIBUTED",
       "MODEL_ENDPOINT_INSECURE",

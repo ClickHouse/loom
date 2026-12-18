@@ -49,7 +49,7 @@ from email.utils import parsedate_to_datetime
 from typing import Any
 from urllib.parse import quote, unquote
 
-from server.core import pg
+from server.core import hosts, pg
 from server.core.ch import acquire_slot
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.core.slots import loop_semaphore
@@ -297,8 +297,10 @@ def _client_for(endpoint: str, region: str, connect_s: float, read_s: float) -> 
     config = _client_config(connect_s, read_s)
     with _CLIENT_LOCK:
         session = boto3.session.Session()
-        return session.client(
-            "s3", endpoint_url=endpoint or None, region_name=region or None, config=config
+        return hosts.guard_boto_client(
+            session.client(
+                "s3", endpoint_url=endpoint or None, region_name=region or None, config=config
+            )
         )
 
 

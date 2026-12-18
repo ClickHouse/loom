@@ -65,7 +65,7 @@ async def test_an_identity_provider_call_waits_its_setting(monkeypatch: pytest.M
             return None
 
     class _Client:
-        def __init__(self, *, timeout: float, follow_redirects: bool) -> None:
+        def __init__(self, *, timeout: float, follow_redirects: bool, **_: Any) -> None:
             seen.append(timeout)
             assert follow_redirects is False
 

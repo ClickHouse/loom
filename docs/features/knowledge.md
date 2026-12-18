@@ -2885,12 +2885,16 @@ such term. The text index takes only the string's whole inner tokens from the te
 ones the `contains` guard already names, so a search with the flag is pruned as one
 without it.
 
-`loom.chunks` builds its two text indexes when rows are inserted, and its merges leave
-them out. A part that still has its index is pruned by the tokens of a term. A merged
-part has none: there a search with `contains` reads the lower-case text column of every
-live chunk in its scope, and one with `match: "all"` both lower-case text columns, so
-the cost grows with the scope. Name a source with `uri_prefix` to bound a literal
-lookup: the prefix is a primary-key range. `bench/documents_scale.py --leg literal`
+`loom.chunks` builds its two text indexes when rows are inserted, and by default its
+merges leave them out. A part that still has its index is pruned by the tokens of a term.
+A merged part has none: there a search with `contains` reads the lower-case text column of
+every live chunk in its scope, and one with `match: "all"` both lower-case text columns,
+so the cost grows with the scope. `LOOM_KNOWLEDGE_TEXT_INDEX_MERGES=true` keeps both
+indexes through merges, so every part is pruned, at the cost of building them in each
+merge ([turning it on](../operations/upgrades.md#text-indexes-on-document-chunks-through-merges)).
+A `contains` string with no whole inner token has no index term and reads the text of its
+scope either way. Name a source with `uri_prefix` to bound a literal lookup: the prefix is
+a primary-key range. `bench/documents_scale.py --leg literal`
 measures both part states and holds the lookups on merged parts to a p95 of 1,500 ms
 over a namespace of 1,500,000 chunks and 500 ms inside a source of 500,000, one search
 at a time.
@@ -3346,7 +3350,9 @@ not. A search ordered by date (`order: "recent"`) matches through the text index
 instead, whose tokenizer also splits at `~` and at control bytes: there the query
 `head` finds that chunk and the query `head~1` does not. A query word is at least
 three bytes, and a chunk with no text is no candidate
-whatever its context. The candidates are ordered by BM25, then by distance to the
+whatever its context. A ranking over the chunks' text also lets the text indexes skip the
+parts and granules that hold none of the query's words, split as they split them; the
+word test above still decides. The candidates are ordered by BM25, then by distance to the
 query's vector, then by namespace, source, chunk index and version, so chunks of one
 score and one distance return in the same order on every search. Rows stored at one
 namespace, source, chunk index and version are one hit. Chunks whose counts

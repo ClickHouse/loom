@@ -464,8 +464,8 @@ async def test_the_ranking_reads_no_vector_column(
             columns = _chunk_columns(statement)
             assert not columns & {"embedding", "content", "context", "chunk_metadata", "tags"}
             assert {"content_lc", "context_lc", "source_uri", "chunk_idx"} <= columns
-            # By the rows read: a granule at the namespace's edge holds its neighbours'.
-            assert int(statement["read_rows"]) >= MEASURED_CHUNKS
+            # By the rows read: a granule at the namespace's edge holds its neighbours',
+            # and the token guard lets the text indexes skip one that holds no query token.
             assert int(statement["read_bytes"]) / int(statement["read_rows"]) <= 2000
         assert all("embedding" in _chunk_columns(statement) for statement in [*group, *rows])
         print(

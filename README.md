@@ -1,8 +1,8 @@
-<h1 align="center">ClickHouse Loom: memory linked to code, a code index, docs, decisions, and run history</h1>
+<h1 align="center">ClickHouse Loom: the context plane for coding agents</h1>
 
 <p align="center">
-  Lessons follow refactors and are flagged when the code changes.<br>
-  The same server holds a code index, documents, decisions, and run history.
+  Persistent, symbol-linked memory and code intelligence for Claude Code, Codex, Cursor, and any MCP client.<br>
+  Lessons follow refactors and are flagged automatically when code changes — alongside a code index, docs, decisions, and run history.
 </p>
 
 <p align="center">
@@ -37,7 +37,7 @@
   <img src="./docs/assets/screenshots/memory-linked-code.webp" width="88%" alt="A memory's detail in the dashboard: its linked code, one definition current and one changed since a commit">
 </p>
 
-ClickHouse Loom is an open-source, self-hosted memory server that a team's coding agents share: memory linked to code, a code index, document search, decision records, and run history. A lesson that names a function or file is linked to that code.
+ClickHouse Loom is an open-source, self-hosted context plane for coding agents: persistent, symbol-linked memory with automatic stale-memory detection tied to AST and code changes, plus a code index, document search, decision records, and run history on one server. Run it locally with no Docker via [Loom Lite](./docs/architecture/loom-lite.md) (embedded chDB and embedded Keeper), or self-host for a team on Docker or Kubernetes. A lesson that names a function or file is linked to that code.
 
 A coding agent does not carry one session's lessons into the next unless they were
 stored. A note kept apart from the code stays as written when its function is renamed
@@ -68,7 +68,7 @@ reach it over MCP, HTTP, Python or TypeScript, and memory and the code index are
 stored in [ClickHouse](https://loom.clickhouse.com/docs/use-cases/self-hosted-clickhouse).
 In an authenticated team deployment, each agent uses a token scoped to namespaces and
 read or write roles. [Check shared memory and denied access](./docs/getting-started/connect-a-coding-agent.md#share-a-team-namespace-with-separate-credentials).
-Self-host with Docker or [on Kubernetes with the Helm chart](./docs/operations/kubernetes.md).
+Run locally with no Docker via [Loom Lite](./docs/architecture/loom-lite.md) (embedded chDB and embedded Keeper), or self-host for a team with Docker or [on Kubernetes with the Helm chart](./docs/operations/kubernetes.md).
 A deployment can choose [Postgres at first boot](./docs/operations/postgres.md) for live
 memory and knowledge state. The dashboard brings memories, repositories, tasks and runs
 into one place.
@@ -117,12 +117,31 @@ correction for a closed past period without changing the current text.
 
 ## Try it
 
-To try it with nothing installed, open it in a codespace:
+**Fastest solo start — no Docker (Loom Lite, embedded chDB + embedded Keeper):**
+
+Needs at least 4 GiB of memory. No Docker, no separate database server, and no API key needed to start:
+
+```bash
+# Run with Node.js (22.15+ or 23.11+) — installs its own Python 3.13 runtime on first run
+npx @clickhouse/loom-lite
+
+# Or run with uv / pipx (Python 3.12 or 3.13)
+uvx --python 3.13 clickhouse-loom-lite
+pipx install --python 3.13 clickhouse-loom-lite && clickhouse-loom-lite
+```
+
+Loom Lite serves the dashboard at **http://127.0.0.1:7777/**, the HTTP API at `/v1/<op>`, and MCP at `/mcp`, storing data in `~/.loom/lite`. To keep it running across sessions at login on macOS or Linux (`systemd --user`), run `npx @clickhouse/loom-lite service install` (or `clickhouse-loom-lite service install`).
+[Loom Lite package guide](./lite/README.md) ·
+[npm launcher guide](./lite/npm/README.md) ·
+[Local memory server without Docker](./docs/guides/local-memory-server-without-docker.md) ·
+[Loom Lite architecture](./docs/architecture/loom-lite.md)
+
+**Try in the browser (nothing installed):**
 
 [![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/ClickHouse/loom?quickstart=1)
 ([what it runs and who can reach it](./docs/getting-started/quickstart.md#try-it-in-github-codespaces))
 
-For the default personal installation, with Docker installed (on Windows, in a WSL 2
+**Full server with Docker** (personal or team; on Windows, in a WSL 2
 terminal where `docker` works: Docker Desktop with its WSL integration on, or Docker Engine
 installed in the distribution):
 
@@ -241,14 +260,21 @@ Results are specific to the tested workloads.
 
 ## Get started
 
-### 1. Choose your Docker setup
+### 1. Choose your setup
 
-- **Personal use—the default:** no login, localhost-only access and a `dev/local`
-  namespace. One person can connect multiple agents.
-- **Team use:** authenticated accounts and namespace access controls.
-  [Start in multi-user mode from the first boot](./docs/getting-started/quickstart.md#start-in-multi-user-mode).
+- **Solo, no Docker (Loom Lite):** single-process local server backed by embedded chDB and
+  embedded Keeper (`npx @clickhouse/loom-lite` or `clickhouse-loom-lite`), bound to `127.0.0.1` with data in
+  `~/.loom/lite`. Move memories and documents to a team server later with
+  `loom instance export` and `loom instance import`
+  ([moving to the full server](./docs/use-cases/loom-lite.md#moving-to-the-full-server)).
+- **Personal use with Docker (default full server):** no login, localhost-only access and a
+  `dev/local` namespace. One person can connect multiple agents, with compiler-tier code
+  indexers bundled in the image.
+- **Team use (Docker or Kubernetes):** authenticated accounts and namespace access controls.
+  [Start in multi-user mode from the first boot](./docs/getting-started/quickstart.md#start-in-multi-user-mode) ·
+  [Kubernetes Helm chart](./docs/operations/kubernetes.md).
 
-Both modes support the same Loom features, including configured LLMs and embeddings.
+Single-user and team deployments support the same Loom features, including configured LLMs and embeddings.
 Single-user is not a reduced-feature edition. You can also
 [switch an existing installation without deleting its data](./docs/getting-started/quickstart.md);
 grant new accounts access to the existing namespaces.
@@ -320,8 +346,22 @@ where each value came from ([runtime settings](./docs/operations/runtime-setting
 
 ### 3. Connect your agents
 
-If the installer connected your agent, skip the commands below. On the machine running a
-personal installation, the plugins need no token:
+To auto-detect every installed coding agent and MCP client on your machine and wire Loom's
+MCP entry (plus hooks) in one pass, run `loom install` with no `--client` flag:
+
+```bash
+# Auto-detect installed clients and configure MCP + hooks
+loom install
+```
+
+`loom install` detects Claude Code, Codex, Cursor, VS Code, Claude Desktop, Copilot CLI,
+Gemini CLI, Cline, Windsurf, Zed, OpenCode, and Kiro. Pass `--hook` to install code hooks
+for Cursor, Copilot CLI, Gemini CLI, and OpenCode without prompting, `--dry-run` to preview
+changes, or `--client <name>` to target specific clients
+([CLI reference](./docs/reference/cli.md#connect-a-client)).
+
+To install the native Claude Code or Codex plugins directly on a personal installation (no
+token needed):
 
 ```bash
 # Claude Code

@@ -19,6 +19,7 @@ from server.core.naming import WILDCARD_REFUSED
 from server.core.vectors import codes_state
 from server.embedding import get_embedder
 from server.embedding.documents import document_vectors
+from server.identity.app.namespace_autoregister import refuse_new_name
 from server.identity.app.policy_gate import gate_row
 from server.identity.app.request_scope import request_scope
 from server.memory.api.models_lifecycle import (
@@ -335,6 +336,8 @@ async def handle_memory_cross_promote(
                 input.from_org,
                 ns,
             )
+    # A copy starts its target as a first write does, judged once the caller may write it.
+    await refuse_new_name(input.from_org, input.to_namespace)
     await gate_row("memory.cross_promote")
 
     # In from_namespace, the one the ADMIN check above covered: a row of the id in any
@@ -461,6 +464,8 @@ async def handle_memory_copy_to(
             input.from_org,
             input.to_namespace,
         )
+    # A copy starts its target as a first write does, judged once the caller may write it.
+    await refuse_new_name(input.from_org, input.to_namespace)
     await gate_row("memory.copy_to")
 
     identity = memory_repo.Identity(

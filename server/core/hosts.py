@@ -1,28 +1,273 @@
-"""DNS lookups on the event loop: the gate a host passes before loom connects to it on a
-caller's behalf (`vet_host`), and a name's TXT records (`txt_records`).
+"""The gate a host passes before loom connects to it, and DNS lookups on the event loop:
+the outbound host allowlist (`egress_check`), the public-address check (`vet_host`) and
+a name's TXT records (`txt_records`).
 
-A host must be public: it resolves, and every address it resolves to is globally reachable
-(`ipaddress.is_global`, not multicast) once an IPv4 address carried inside IPv6 (mapped,
-compatible, NAT64) is unwrapped. The caller connects to the address vetted here, so a
-second lookup cannot swap in another. Tracker sources, task and memory webhooks, a
-namespace's classifier and the repository-job egress proxy share this gate.
+The outbound calls of a server process pass `egress_check`: the shared clients of
+`server/clients/_http.py` and every client built by `egress_client` run it as their first
+request hook, `vet_host` runs it before any lookup (the repository jobs' egress proxy
+too), a boto3 client runs it before each send (`guard_boto_client`), the model download
+and the cloud credential refresh run it before they open a connection, and a repository
+job without the sandbox before it starts (`server/code/app/index/sandbox.py`).
+`outbound_hosts_mode` decides what an unlisted host does: `off` checks nothing, `report`
+tells the refusal observers (a log line, a metric and a ledger row, wired by
+`server/wiring.py`) and sends, `enforce` tells them and refuses (`EgressRefused`). A host
+is listed when `outbound_hosts_allowlist` names it, when a URL in an endpoint setting
+(`server.settings.ENDPOINT_SETTINGS`) names it, or when it is loopback.
+
+A host `vet_host` accepts must also be public: it resolves, and every address it resolves
+to is globally reachable (`ipaddress.is_global`, not multicast) once an IPv4 address
+carried inside IPv6 (mapped, compatible, NAT64) is unwrapped. The caller connects to the
+address vetted here, so a second lookup cannot swap in another. Tracker sources, task and
+memory webhooks, a namespace's classifier and the repository-job egress proxy share this
+gate.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import ipaddress
+import json
+import logging
 import os
+import re
 import socket
+import threading
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any, Literal
 
 import dns.asyncresolver
 import dns.exception
 import dns.resolver
+import httpx
 
-from server.core.errors import caller_text
+from server.core import retirement
+from server.core.errors import EgressRefused, caller_text
+from server.core.ttl_cache import TtlCache
+from server.settings import ENDPOINT_SETTINGS, settings
+from server.settings._env import decode_json_or_b64
+from server.settings.catalog import ascii_host, url_host
+
+log = logging.getLogger(__name__)
 
 # The NAT64 well-known prefix: its low 32 bits are the IPv4 address a packet reaches
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")
+
+EgressMode = Literal["off", "report", "enforce"]
+# schemas/migrations/274_egress_gate.sql: the first release whose every outbound client runs
+# `egress_check`. `outbound_hosts_mode=enforce` waits until every live process runs it.
+EGRESS_MIGRATION = 274
+
+# not a setting: how long a changed endpoint setting's host may go unseen by the check
+_ALLOW_TTL_S = 5.0
+# A URL inside a setting's value: the whole value, an entry of a comma list, a JSON string.
+_SETTING_URL = re.compile(r"https?://[^\s,\"'<>]+", re.IGNORECASE)
+# The component a refusal names, by the role this process enrolled as.
+_COMPONENTS = {"server": "web", "worker": "workers"}
+
+RefusalObserver = Callable[[str, str, EgressMode], None]
+_observers: list[RefusalObserver] = []
+
+
+def add_refusal_observer(fn: RefusalObserver) -> None:
+    """Call `fn(host, component, mode)` for each call to an unlisted host in report or
+    enforce mode; a second registration of the same function is a no-op."""
+    if fn not in _observers:
+        _observers.append(fn)
+
+
+def _ip_or_none(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    try:
+        return ipaddress.ip_address(host)
+    except ValueError:
+        return None
+
+
+def _normal(host: str) -> str:
+    """`host` as the allowlist spells it (`ascii_host`, no brackets around an address)."""
+    bare = (host or "").strip().strip("[]")
+    try:
+        return ascii_host(bare)
+    except ValueError:  # IDNA cannot encode it: no entry can name it either
+        return bare.lower()
+
+
+@dataclass(frozen=True, slots=True)
+class Allowlist:
+    """Allowlist entries indexed for the check every outbound call makes."""
+
+    entries: tuple[str, ...]
+    names: frozenset[str]
+    suffixes: frozenset[str]  # each with its leading dot
+    networks: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]
+
+    @classmethod
+    def of(cls, entries: Iterable[str]) -> Allowlist:
+        """Entries spelled as `outbound_entry` spells them, or bare hosts."""
+        kept = tuple(dict.fromkeys(filter(None, (e.strip().lower().rstrip(".") for e in entries))))
+        names, suffixes, networks = set(), set(), []
+        for e in kept:
+            if e.startswith("."):
+                suffixes.add(e)
+                continue
+            try:
+                networks.append(ipaddress.ip_network(e.strip("[]"), strict=False))
+            except ValueError:
+                names.add(e)
+        return cls(kept, frozenset(names), frozenset(suffixes), tuple(networks))
+
+    def admits(self, host: str) -> bool:
+        """Whether `host` (as `_normal` spells it) is an exact entry, under a `.suffix`
+        entry (its apex too) or, as an address literal, inside a CIDR entry. A CIDR never
+        admits a name, and nothing is a wildcard."""
+        ip = _ip_or_none(host)
+        if ip is not None:
+            return any(ip in net for net in self.networks)
+        if host in self.names:
+            return True
+        tail = "." + host
+        while tail not in self.suffixes:
+            cut = tail.find(".", 1)
+            if cut < 0:
+                return False
+            tail = tail[cut:]
+        return True
+
+
+def egress_listed(host: str, allowlist: Sequence[str]) -> bool:
+    """Whether `allowlist` admits `host` (`Allowlist.admits`)."""
+    return Allowlist.of(allowlist).admits(_normal(host))
+
+
+def _setting_urls(name: str, value: str) -> list[str]:
+    """The URLs in a setting's value: in its text with JSON's escaped slash (`\\/`) read
+    as `/`, or in the JSON a `*_json` setting holds base64-encoded (`decode_json_or_b64`)."""
+    text = value.replace("\\/", "/")
+    if "://" not in text and name.endswith("_json"):
+        with contextlib.suppress(ValueError):  # no base64 JSON: the text is all there is
+            text = json.dumps(decode_json_or_b64(value, name), ensure_ascii=False)
+    return _SETTING_URL.findall(text)
+
+
+def configured_hosts() -> frozenset[str]:
+    """The host of every URL an endpoint setting holds (`ENDPOINT_SETTINGS`: a URL, a
+    comma list of them, a JSON object or array naming them, raw or base64-encoded),
+    defaults included, and the inference gateway's hosts: the deployment's own
+    configuration names them."""
+    found = set(settings.gateway_hosts())
+    for name in ENDPOINT_SETTINGS:
+        value = getattr(settings, name)
+        if value:
+            found.update(url_host(url) for url in _setting_urls(name, value))
+    found.discard("")
+    return frozenset(found)
+
+
+# Keyed by outbound_hosts_allowlist, so a change of the list is seen at once; a changed
+# endpoint setting within `_ALLOW_TTL_S`. Sender threads (boto3, the credential refresh,
+# the model download) check beside the event loop, and a TtlCache is not thread-safe.
+_allow_cache: TtlCache[str, Allowlist] = TtlCache(_ALLOW_TTL_S, name="egress.allowlist", maxsize=1)
+_allow_lock = threading.Lock()
+
+
+def _allowlist() -> Allowlist:
+    key = settings.outbound_hosts_allowlist
+    with _allow_lock:
+        found = _allow_cache.get(key)
+        if found is None:
+            found = Allowlist.of((*settings.outbound_host_entries(), *sorted(configured_hosts())))
+            _allow_cache.put(key, found)
+    return found
+
+
+def effective_allowlist() -> tuple[str, ...]:
+    """outbound_hosts_allowlist and the hosts of the configured endpoints
+    (`configured_hosts`), as `Allowlist.of` keeps them."""
+    return _allowlist().entries
+
+
+def process_component() -> str:
+    """What a refusal names as its sender: `web` for a server, `workers` for the worker
+    process, `cli` for any other process (a command, the router)."""
+    return _COMPONENTS.get(retirement.get_gate().role, "cli")
+
+
+def is_loopback_host(host: str) -> bool:
+    """`localhost` or a loopback address (127.0.0.0/8, ::1, IPv4-mapped too), bracketed or
+    not: a bind address, a peer or a URL host that never leaves this machine. A name under
+    `localhost` is not one: a resolver may send it upstream."""
+    h = host.strip().strip("[]").lower()
+    if h == "localhost":
+        return True
+    ip = _ip_or_none(h)
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return ip is not None and ip.is_loopback
+
+
+def egress_check(host: str, *, component: str = "") -> str:
+    """ "" when a call to `host` may go; in enforce mode, the refusal sentence for a host
+    the allowlist does not admit. In report and enforce mode an unlisted host is told to
+    the refusal observers, with `component` (this process's, by default)."""
+    mode: EgressMode = settings.outbound_hosts_mode
+    if mode == "off":
+        return ""
+    h = _normal(host)
+    if not h or is_loopback_host(h) or _allowlist().admits(h):
+        return ""
+    who = component or process_component()
+    for fn in tuple(_observers):
+        try:
+            fn(h, who, mode)
+        except Exception as e:  # noqa: BLE001 — telemetry must never decide a send
+            log.warning("egress: a refusal observer failed: %s", type(e).__name__)
+    if mode == "report":
+        return ""
+    return f"{h} is not on the outbound host allowlist (outbound_hosts_mode=enforce)"
+
+
+async def egress_hook(request: httpx.Request) -> None:
+    """An httpx request hook: `EgressRefused` for a request `egress_check` refuses, before
+    any byte is sent. A pinned send (the `sni_hostname` extension) is not checked again:
+    `vet_host` checked its name before the address was pinned."""
+    if request.extensions.get("sni_hostname"):
+        return
+    refused = egress_check(request.url.raw_host.decode("ascii"))
+    if refused:
+        raise EgressRefused(refused)
+
+
+def egress_hooks(
+    hooks: Mapping[str, Sequence[Callable[..., Any]]] | None = None,
+) -> dict[str, list[Callable[..., Any]]]:
+    """httpx `event_hooks` with `egress_hook` ahead of `hooks`' request hooks: a refused
+    request reaches no other hook, so no key, identity header or budget goes with it."""
+    given = hooks or {}
+    return {
+        "request": [egress_hook, *given.get("request", ())],
+        "response": [*given.get("response", ())],
+    }
+
+
+def egress_client(**kwargs: Any) -> httpx.AsyncClient:
+    """An `httpx.AsyncClient` with `egress_hook` first (`egress_hooks`): the constructor of a
+    client of its own (its transport, TLS or redirect rule) for a core module, which cannot
+    import `server.clients`. `server.clients._http.new_client` is this."""
+    return httpx.AsyncClient(**kwargs | {"event_hooks": egress_hooks(kwargs.get("event_hooks"))})
+
+
+def guard_boto_client(client: Any) -> Any:
+    """`client` (a boto3 client) with each request's host checked by `egress_check` before
+    it is sent: a refusal raises `EgressRefused`, which botocore neither retries nor wraps."""
+    client.meta.events.register("before-send", _boto_before_send)
+    return client
+
+
+def _boto_before_send(request: Any, **_: Any) -> None:
+    refused = egress_check(url_host(request.url))
+    if refused:
+        raise EgressRefused(refused)
 
 
 def _embedded_ipv4(
@@ -124,10 +369,14 @@ async def vet_host(
     up on the event loop (`_resolve_in_loop`), not in a thread: the names are a
     caller's, and a lookup cut by the caller's deadline holds nothing after it. An
     `allow_private` host is looked up by the system's resolver, /etc/hosts and
-    search domains included: the operator listed it."""
+    search domains included: the operator listed it. Either passes `egress_check` first,
+    before any lookup: the private-host list is not the outbound host allowlist."""
     h = (host or "").strip()
     if not h:
         return "host is required", ""
+    refused = egress_check(h)
+    if refused:
+        return refused, ""
     try:
         if allow_private:
             addrs = await asyncio.to_thread(_resolve, h)

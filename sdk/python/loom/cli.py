@@ -2,7 +2,7 @@
 copy-rule | proposals | review | history | corrections | reports | worklist | holds | audit |
 erasure | sources | memory | namespace | instructions | repo-group | docs | agent-use |
 rename-plan | lookup | suites | definitions | learnings | stewardship | tasks | git-hook |
-runs | guardrails | why | pr | catch-up | questions`:
+runs | guardrails | why | pr | catch-up | questions | parity`:
 use the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it
 with only the SDK installed; the server's `loom` command hands these commands to it.
 
@@ -160,6 +160,10 @@ read behind each; at your terminal it remembers where you got to (`loom catch-up
 and `loom questions dismiss` answer or close one by its id or the first characters of it
 (`loom questions --help`).
 
+`loom parity run` replays a baseline search system's recorded queries against the server
+under read-only tokens and writes a report of coverage, recall and identifier parity, with
+an exit code from its thresholds (`loom parity --help`).
+
 An op name is POSTed to /v1/<op> with org and namespace filled in from the
 token (`--org`, `--namespace` override). Its fields are typed from the op table of
 the installed SDK. `name=text` sends a number or a boolean where the field takes
@@ -233,6 +237,7 @@ from loom import (
     cli_memory,
     cli_namespace,
     cli_output,
+    cli_parity,
     cli_pr_decisions,
     cli_proposals,
     cli_questions,
@@ -265,7 +270,7 @@ class _Family(Protocol):
     def add_parser(self, sub: Any, /) -> None: ...
 
     def run(self, args: argparse.Namespace, base_url: str | None, /) -> int:
-        """Run the parsed command against `base_url`; the exit code."""
+        """Run the parsed command against `base_url` (None for `OWN_SERVER`); the exit code."""
         ...
 
 
@@ -305,7 +310,11 @@ FAMILIES: tuple[tuple[str, _Family], ...] = (
     ("pr", cli_pr_decisions),
     ("catch-up", cli_catch_up),
     ("questions", cli_questions),
+    ("parity", cli_parity),
 )
+# Families that read their server from their own flags and are handed none: a parity
+# replay goes only to a server it was named, so no stored session is read for it.
+OWN_SERVER = frozenset({"parity"})
 
 COMMANDS = (
     "login",
@@ -1061,7 +1070,7 @@ def run(args: argparse.Namespace) -> int:
 def _run(args: argparse.Namespace) -> int:
     try:
         if family := dict(FAMILIES).get(args.cmd):
-            return family.run(args, _server(args))
+            return family.run(args, None if args.cmd in OWN_SERVER else _server(args))
         if args.cmd == "login":
             credentials.login(
                 args.server,

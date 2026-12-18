@@ -109,6 +109,12 @@ class CostSummaryRow(BaseModel):
     response_tokens: int | None = None
     # How `response_tokens` is counted: an estimate, never a provider's token count.
     response_tokens_basis: Literal["estimated_bytes_by_class"] = "estimated_bytes_by_class"
+    # Ops in this row that called a model with no price for that kind of call (completion
+    # or embedding): `cost_usd` holds $0 for those calls, or the other kind's rate for a
+    # model priced only as that kind. Grouped by `model`, the ops whose calls of that model
+    # had none. A marked request counts only for a platform admin. Rows written by builds
+    # that do not count them read 0.
+    unpriced_ops: int = 0
 
 
 class CostSummaryOutput(BaseModel):
@@ -121,6 +127,9 @@ class CostSummaryOutput(BaseModel):
     # Sum of `errors` (ops that failed) over the returned rows; grouped by `model`, each
     # failed op counts once, as in `total_ops`.
     total_errors: int
+    # Sum of `unpriced_ops` over the returned rows; grouped by `model`, each op counts once,
+    # as in `total_ops`. Above 0, `total_cost_usd` leaves out the price of those ops' calls.
+    total_unpriced_ops: int = 0
     # Sum of the upstream provider spend (`upstream_cost_usd`) over the returned rows, in USD.
     total_cost_usd: float
     # Exact-prompt response cache over the window —
@@ -161,6 +170,13 @@ class BudgetStatusOutput(BaseModel):
     # Fraction spent, clamped to 0..1; null when uncapped or user spend is withheld.
     pct_of_cap: float | None = None
     namespaces_with_spend: int = 0  # org-wide mode only
+    # True when an op in the window called a model with no price, so the spend leaves out
+    # the price of those calls and a cap compares priced spend only. A marked request
+    # counts only for a platform admin. Rows from builds that do not count unpriced calls
+    # never set it.
+    partial: bool = False
+    # Those ops; null when user spend is withheld.
+    unpriced_ops: int | None = 0
 
 
 class TurnUsage(BaseModel):

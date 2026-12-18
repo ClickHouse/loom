@@ -16,13 +16,14 @@ from typing import Any
 
 from server.core import pg_registry
 from server.core.ch import CHClient
-from server.core.event_source import ALL_EVENTS
+from server.core.event_source import ALL_EVENTS, not_egress_sql
 from server.core.naming import not_reserved_sql
 
 # One row per (org, namespace, agent, operation, kind, transport, traffic
 # class) of UTC day {day:Date}. `kind` is 'request', 'worker' (a worker pass),
-# 'verdict' or 'settle' (deferred ask and conflict judgements); `users` and
-# `sessions` leave out the '-' of a call that named none. `slow` and the
+# 'verdict' or 'settle' (deferred ask and conflict judgements), never the
+# deployment's 'egress' rows; `users` and `sessions` leave out the '-' of a call
+# that named none. `slow` and the
 # latency quantiles are the SLI rollup's (migration 045): over the rows it
 # reads, `ok` requests only, slow past their budget (a budget of 0 makes every
 # one slow); 0 when none. Rows outside it (`/v1/me/*`, a settle judgement, a
@@ -82,7 +83,7 @@ FROM (
     FROM {ALL_EVENTS} AS raw
     WHERE raw.ts >= toDateTime64({{day:Date}}, 3, 'UTC')
       AND raw.ts < toDateTime64({{day:Date}} + 1, 3, 'UTC')
-      AND {not_reserved_sql("raw.namespace")}
+      AND {not_reserved_sql("raw.namespace")} AND {not_egress_sql("raw.kind")}
 )
 GROUP BY {USAGE_KEY}
 """

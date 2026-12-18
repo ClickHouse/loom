@@ -178,14 +178,19 @@ class SuggestionDecided(BaseModel):
     # The suggestion's state after the call (`pending`, `accepted`, `rejected`, `dropped`
     # or `stale`); "" when no suggestion the caller can see has the id.
     state: str = ""
-    # Why the id was left as it is, "" when decided: `not_found`, `not_pending`,
-    # `expired`, `changed` (the hash is not the suggestion's, or missing on an accept),
-    # `row_changed` (a row it names changed), `row_held` (a row it names waits for its
-    # review), `not_permitted` (a kind on another person's row, or a link accepted by a
-    # token narrowed to one user or session, since an edge has no user axis), `needs_kind`
-    # (its hypothesis or experiment kind is not accepted yet), `planned_has_outcome` (a
-    # planned experiment cannot support or refute) or `write_failed` (retry). A client
-    # shows a code it does not know as one to reload for.
+    # Why the id was left as it is, "" when decided: `not_found` (or a `supersedes` link
+    # with no live decision the caller can read at its older key; it stays pending),
+    # `not_pending`, `expired`, `changed` (the hash is not the suggestion's, or missing on
+    # an accept), `row_changed` (a row it names changed), `row_held` (a row it names waits
+    # for its review), `not_permitted` (a kind on another person's row, a link accepted by
+    # a token narrowed to one user or session, since an edge has no user axis, or a
+    # `supersedes` link whose older decision the caller may not retire: another person's
+    # or session's, pinned or locked, or at a key that holds another live decision),
+    # `needs_kind` (its hypothesis or experiment kind is not accepted yet),
+    # `planned_has_outcome` (a planned experiment cannot support or refute) or
+    # `write_failed` (retry; also a `supersedes` link of a new decision past the call's
+    # first two, which the same id sent again takes). A client shows a code it does not
+    # know as one to reload for.
     code: str = ""
     # The edge an accepted link names, already there or written by this call.
     edge: SuggestionEdge | None = None
