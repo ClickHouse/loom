@@ -177,6 +177,7 @@ class ScipApplyStats(BaseModel):
     files_skipped_out_of_scope: int = 0
     files_skipped_excluded: int = 0  # the entry's path denylist
     files_skipped_other_tier: int = 0  # a file another compiler tier owns (`owns_path`)
+    files_skipped_later: int = 0  # a late delta's file a later build wrote (`_written_past`)
 
 
 def _path_refusal(org: str, ns: str) -> Any:
@@ -296,18 +297,23 @@ async def apply_delta(
     *,
     tier: str,
     leased: Callable[[], AbstractAsyncContextManager[Any]] = contextlib.nullcontext,
+    late: bool = False,
 ) -> ScipApplyStats:
     """Apply `delta` a round of files at a time, each round read off the event loop; its
-    deleted paths go last. `tier` is the compiler tier the delta comes from: its skipped
-    files are marked stale under it, and so is each file it applies whose row nothing here
-    ties to the delta's commit (`_mark_stale`, `uncovered_of`), but for a tier dated by
-    indexed_at (`INDEXED_AT_TIERS`). A native pass's first apply claims the tier's rows of
-    the entry first, and applies nothing when a batch moved the tier's watermark while the
-    pass built (`claim_tier_rows`), and names its apply under the tier's `applying_key`
-    before its first row, which its move gives up (`name_pass_apply`). Each write phase (a
-    round, the stale marks, each constructor-call record) runs in `leased()`: a caller
-    that holds a job renews it there and bounds the phase's inserts by the renewed
-    lease."""
+    deleted paths go last. A `late` delta, an uploaded batch whose commit the tier's
+    watermark follows (`watermark_past`), leaves each file a later build wrote
+    (`_written_past`), ties no row, and marks stale at its commit each file whose rows it
+    rewrote: a later build that found a file's rows unchanged keeps their commit, so the
+    delta's answers for such a file can be older than the watermark's. `tier` is the
+    compiler tier the delta comes from: its skipped files are marked stale under it, and so
+    is each file it applies whose row nothing here ties to the delta's commit
+    (`_mark_stale`, `uncovered_of`), but for a tier dated by indexed_at
+    (`INDEXED_AT_TIERS`). A native pass's first apply claims the tier's rows of the entry
+    first, and applies nothing when a batch moved the tier's watermark while the pass built
+    (`claim_tier_rows`), and names its apply under the tier's `applying_key` before its
+    first row, which its move gives up (`name_pass_apply`). Each write phase (a round, the
+    stale marks, each constructor-call record) runs in `leased()`: a caller that holds a job
+    renews it there and bounds the phase's inserts by the renewed lease."""
     await claim_tier_rows(repo, org, ns)
     await name_pass_apply(repo, org, ns, delta.commit)
     stats = ScipApplyStats()
@@ -354,13 +360,16 @@ async def apply_delta(
             await _record_ctor_calls(repo, org, ns, delta.commit, "0")
         stats.ctor_calls_withdrawn = True
     rounds = delta.rounds(APPLY_ROUND_FILES, keep)
-    refreshed, applied, marked, restored = await _apply_rounds(
-        repo, org, ns, tier, delta, rounds, skipped_paths, stats, leased
+    refreshed, applied, marked, restored, rewritten = await _apply_rounds(
+        repo, org, ns, tier, delta, rounds, skipped_paths, stats, leased, late=late
     )
     # a skipped file the entry would not keep is never marked, and a marked one it no
     # longer keeps (its paths narrowed, an exclude added) is emptied: no apply of the
     # file would come to clear it
     skipped = {p for p in skipped_paths if not out_of_scope(p) and not refused(p)}
+    if late:
+        skipped |= rewritten
+        applied = set()
     refreshed |= {p for p in marked if out_of_scope(p) or refused(p)}
     async with leased():
         await _mark_stale(
@@ -402,6 +411,34 @@ async def _restored(
     return await _untied(git_dir, commit, revisions) or set()
 
 
+async def _written_past(
+    repo: CodeRepo, org: str, ns: str, commit: str, files: list[ScipFile]
+) -> set[str]:
+    """Of `files`, the paths holding a live compiler row a build wrote at a commit `commit`
+    does not contain, by the entry's mirror: a later build, whose rows a late delta of
+    `commit` leaves (`apply_delta`'s `late`). Every path holding a row of another commit
+    when no mirror here reads `commit`."""
+    from server.code.app.index import gitrepo
+    from server.code.domain.index.blame_range import sha_text
+
+    paths = sorted({f.path for f in files})
+    with own_write_reads():
+        rows = [
+            await repo.live_symbols_for_paths(org, ns, paths, "scip"),
+            await repo.live_edges_for_paths(org, ns, paths, "scip"),
+        ]
+    at: dict[str, set[str]] = {}
+    for held in rows:
+        for path, live in held.items():
+            at.setdefault(path, set()).update(sha_text(r.get("indexed_commit")) for r in live)
+    others = {c for commits in at.values() for c in commits if c and c != commit}
+    if not others:
+        return set()
+    git_dir = await _mirror_for(org, ns, commit)
+    beyond = await gitrepo.not_contained(git_dir, others, commit) if git_dir else others
+    return {p for p, commits in at.items() if commits & beyond}
+
+
 async def _apply_rounds(
     repo: CodeRepo,
     org: str,
@@ -412,14 +449,18 @@ async def _apply_rounds(
     skipped_paths: set[str],
     stats: ScipApplyStats,
     leased: Callable[[], AbstractAsyncContextManager[Any]],
-) -> tuple[set[str], set[str], set[str], set[str]]:
+    *,
+    late: bool,
+) -> tuple[set[str], set[str], set[str], set[str], set[str]]:
     """Apply `rounds`, each read off the event loop and written in `leased()`: the paths
-    the rounds refreshed, those they applied, the tier's marks read before them, and the
-    deleted files whose rows they kept (`_restored`)."""
+    the rounds refreshed, those they applied, the tier's marks read before them, the
+    deleted files whose rows they kept (`_restored`), and those whose rows they rewrote
+    (`_apply_files`). A `late` delta's round leaves the files a later build wrote."""
     reading = False
     refreshed: set[str] = set()
     applied: set[str] = set()
     restored: set[str] = set()
+    rewritten: set[str] = set()
     try:
         # The tier's marks, read before the rounds: `_mark_stale` empties those of the files
         # this delta applied. A read that fails here aborts the apply with the rounds' file
@@ -445,19 +486,22 @@ async def _apply_rounds(
             if kept := await _restored(repo, org, ns, tier, delta.commit, gone):
                 restored |= kept
                 batch = [f for f in batch if not (f.deleted and f.path in kept)]
+            if late and (newer := await _written_past(repo, org, ns, delta.commit, batch)):
+                stats.files_skipped_later += len(newer)
+                batch = [f for f in batch if f.path not in newer]
             if not batch:
                 continue
             refreshed.update(f.path for f in batch)
             applied.update(f.path for f in batch if not f.deleted)
             async with leased():
-                await _apply_files(repo, org, ns, delta.commit, batch, stats)
+                await _apply_files(repo, org, ns, delta.commit, batch, stats, rewritten=rewritten)
             del batch  # freed before the next round is read
     finally:
         # a failed apply releases the read's file now; a read cancelled while it runs in
         # its thread keeps it until that read returns and the rounds are collected
         if not reading:
             rounds.close()
-    return refreshed, applied, marked, restored
+    return refreshed, applied, marked, restored, rewritten
 
 
 async def _record_ctor_calls(repo: Any, org: str, ns: str, commit: str, value: str) -> None:
@@ -567,14 +611,15 @@ async def watermark_stamp(repo: CodeRepo, org: str, ns: str, tier: str) -> datet
     return entry["updated_at"]
 
 
-async def superseded_by(repo: CodeRepo, org: str, ns: str, tier: str, commit: str) -> str:
-    """The commit `tier`'s watermark holds when a build of it is later than `commit` in the
-    entry's history: another commit, which the entry's mirror here reads `commit` an
-    ancestor of. A batch of `commit` applied then would replace the rows that build
-    wrote, and a file whose bytes the two commits share would read current with the
-    older build's answers, its imports resolved as `commit`'s configuration resolved
-    them. '' when the watermark is unset, holds `commit`, or holds a commit that is not
-    later, and when no mirror here holds both: the batch applies."""
+async def watermark_past(repo: CodeRepo, org: str, ns: str, tier: str, commit: str) -> str:
+    """The commit `tier`'s watermark holds when it follows `commit` in the entry's history:
+    another commit, which the entry's mirror here reads `commit` an ancestor of. A batch
+    of `commit` that applies then is late (`apply_delta`'s `late`): moved back, the
+    watermark would vouch for its answers where the later build wrote others, as for a
+    file whose bytes the two commits share and whose imports `commit`'s configuration
+    resolved elsewhere, and its rows would replace that build's. '' when the watermark is
+    unset, holds `commit`, or holds a commit that does not follow it, and when no mirror
+    here holds both."""
     from server.code.app.index import gitrepo
 
     with own_write_reads():
@@ -811,7 +856,7 @@ async def _mark_stale(
     marked: set[str],
     applied: set[str],
     *,
-    restored: set[str] | None = None,
+    restored: set[str],
 ) -> None:
     """One `set_states` call over `tier`'s marks only (`SCIP_STALE_PREFIX`): each skipped
     file marked at `commit`, as is each file this delta applied whose fast-tier row, written
@@ -830,7 +875,7 @@ async def _mark_stale(
     applied = set() if tier in INDEXED_AT_TIERS else applied - skipped
     held_to = await watermark_stamp(repo, org, ns, tier) if applied else None
     uncovered = await uncovered_of(repo, org, ns, commit, sorted(applied), held_to=held_to)
-    uncovered |= restored or set()
+    uncovered |= restored
     refreshed -= skipped | uncovered
     prefix = f"{SCIP_STALE_PREFIX}{tier}:"
     gone = await _gone_at(org, ns, commit, marked - refreshed - skipped - uncovered)
@@ -861,19 +906,28 @@ async def _with_rows_to_retire(
 
 
 async def _apply_files(
-    repo: Any, org: str, ns: str, commit: str, files: list[ScipFile], stats: ScipApplyStats
+    repo: Any,
+    org: str,
+    ns: str,
+    commit: str,
+    files: list[ScipFile],
+    stats: ScipApplyStats,
+    *,
+    rewritten: set[str],
 ) -> None:
     """One round of files: one read and insert per table where the store has the round
-    reads, else file by file."""
+    reads, else file by file. Adds to `rewritten` each path whose rows it rewrote
+    (`_apply_file`)."""
     # A pass that lost its workers' lease writes no further round.
     pass_context.check_stop()
     await _settle_held_edges(repo, org, ns, files, stats)
     if _has_round_reads(repo):
-        await _apply_round(repo, org, ns, commit, files, stats)
+        await _apply_round(repo, org, ns, commit, files, stats, rewritten=rewritten)
         return
     for f in files:
         pass_context.check_stop()
-        await _apply_file(repo, org, ns, commit, f, stats)
+        if await _apply_file(repo, org, ns, commit, f, stats):
+            rewritten.add(f.path)
         stats.files += 1
 
 
@@ -913,9 +967,12 @@ async def _apply_round(
     commit: str,
     files: list[ScipFile],
     stats: ScipApplyStats,
+    *,
+    rewritten: set[str],
 ) -> None:
     """One round: the three reads once for every path, the per-file
-    key-diff unchanged, the rows of the round in one insert per table."""
+    key-diff unchanged, the rows of the round in one insert per table. Adds to `rewritten`
+    each path whose rows it rewrote (`_apply_file`)."""
     paths = sorted({f.path for f in files})
     symbols = await repo.live_symbols_for_paths(org, ns, paths, "scip")
     edges = await repo.live_edges_for_paths(org, ns, paths, "scip")
@@ -928,7 +985,7 @@ async def _apply_round(
             (str(r["kind"]), int(r["start_line"]), int(r["end_line"]))
             for r in spans_by_path.get(f.path, [])
         ]
-        await _apply_file(
+        rewrote = await _apply_file(
             repo,
             org,
             ns,
@@ -941,6 +998,8 @@ async def _apply_round(
             fn_symbol_spans=_function_symbol_spans(fast_symbols.get(f.path, [])),
             sink=sink,
         )
+        if rewrote:
+            rewritten.add(f.path)
         stats.files += 1
     if sink.symbols:
         await _publish(repo, "code_symbols", sink.symbols)
@@ -972,13 +1031,16 @@ async def _apply_file(
     spans: list[tuple[str, int, int]] | None = None,
     fn_symbol_spans: list[tuple[int, int]] | None = None,
     sink: _RoundSink | None = None,
-) -> None:
+) -> bool:
     """One file's key-diff. Alone it reads its own live rows and inserts;
     inside a round (`_apply_round`) the live rows and chunk spans come in
-    and the rows go to `sink` for the round's insert."""
+    and the rows go to `sink` for the round's insert. True when the file held compiler
+    rows and this apply wrote or retired one of them."""
     # ---- symbols ---------------------------------------------------------
     if existing is None:
         existing = await repo.live_symbols_for_path(org, ns, f.path, "scip")
+    if existing_edges is None:
+        existing_edges = await repo.live_edges_for_path(org, ns, f.path, "scip")
     existing_keys = {(str(r["qualified_name"]), str(r["symbol_id"])): r for r in existing}
     new_keys: set[tuple[str, str]] = set()
     sym_rows = []
@@ -1044,6 +1106,7 @@ async def _apply_file(
         sink.edges.extend(edge_rows)
     else:
         await _publish(repo, "code_edges", edge_rows)
+    return bool(existing or existing_edges) and bool(sym_rows or tombstones or edge_rows)
 
 
 async def _diff_edges(
@@ -1053,15 +1116,13 @@ async def _diff_edges(
     commit: str,
     f: ScipFile,
     stats: ScipApplyStats,
-    existing_edges: list[dict[str, Any]] | None,
+    existing_edges: list[dict[str, Any]],
     spans: list[tuple[str, int, int]] | None,
     fn_symbol_spans: list[tuple[int, int]] | None = None,
 ) -> list[dict[str, Any]]:
     """The edge rows a file writes — fresh edges, declaration lines dropped —
     plus the tombstones of live edges the delta no longer holds. Reads the
-    live edges and chunk spans itself unless the round handed them in."""
-    if existing_edges is None:
-        existing_edges = await repo.live_edges_for_path(org, ns, f.path, "scip")
+    chunk spans itself unless the round handed them in."""
     existing_edge_keys: dict[tuple[str, str, str, str, int], dict[str, Any]] = {
         (
             str(r["edge_kind"]),

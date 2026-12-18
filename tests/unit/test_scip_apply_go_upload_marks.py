@@ -952,7 +952,7 @@ async def test_a_batch_holds_its_tier_from_its_apply_through_its_move(
 
         native.append(asyncio.create_task(run(), context=contextvars.Context()))
 
-    async def applied(*_: Any) -> None:
+    async def applied(*_: Any, **__: Any) -> None:
         native_pass_applies()
         await asyncio.sleep(0.05)
         assert not native[-1].done()

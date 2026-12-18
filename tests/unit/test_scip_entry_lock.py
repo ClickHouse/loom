@@ -1405,7 +1405,7 @@ async def test_without_the_lease_store_a_batch_stays_pending_and_a_pass_fails(
     repo = AsyncMock()
     batch: Any = {"org": "o", "namespace": "n", "batch_id": "b1", "producer": "go"}
     delta = ScipDelta(commit="c" * 40)
-    assert await scip_apply._apply_held(repo, batch, delta, tier="go", at=None) is None
+    assert await scip_apply._apply_held(repo, batch, delta, tier="go", at=None, digest="") is None
     assert repo.mock_calls == []
     async with el.tier_rows("scip_commit_go", "o", "n"):
         with pytest.raises(el.EntryLockUnavailable, match=f"^rows lease {_ROWS}: "):
@@ -1476,7 +1476,7 @@ async def test_a_batch_write_after_its_rows_lease_lapsed_names_the_rows_lease(
     batch: Any = {"org": "o", "namespace": "n", "batch_id": "b1", "producer": "go"}
     with caplog.at_level("WARNING", logger="loom.workers.code_scip_apply"):
         stats = await scip_apply._apply_held(
-            _store(), batch, ScipDelta(commit="c" * 40), tier="go", at=None
+            _store(), batch, ScipDelta(commit="c" * 40), tier="go", at=None, digest=""
         )
     assert stats is None and keeper.keys == {}
     assert f"waits for its tier: lease {_ROWS} lost" in caplog.text

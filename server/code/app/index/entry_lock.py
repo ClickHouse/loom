@@ -322,14 +322,15 @@ class NamedBatch(NamedTuple):
     reached their cap; "" when it was recorded applied),
     `since`, the version the rows of every attempt of it are read from: the earlier of
     the key row's and its upload's (`named_detail`), less the clock margin
-    (`named_since`), and `parts`, the digest of the parts its apply read, "" for a key
-    that names none."""
+    (`named_since`), and `digest`, the digest of the parts its apply read
+    (`scip_apply.parts_digest`), "" for a key that names none, a native pass's apply, or
+    a key a build before this one wrote."""
 
     batch_id: str
     commit: str
     owed: Literal["pending", "expired", ""]
     since: int = 0
-    parts: str = ""
+    digest: str = ""
 
 
 class _RowsClaim:
@@ -548,7 +549,7 @@ async def named_batch(repo: CodeRepo, org: str, namespace: str, watermark: str) 
     with own_write_reads():
         entry = await repo.get_state_entry(org, namespace, applying_key(watermark)) or {}
         batch_id = str(entry.get("value") or "")
-        commit, uploaded, parts = named_detail_of(entry.get("detail"))
+        commit, uploaded, digest = named_detail_of(entry.get("detail"))
         # every attempt's rows follow the upload, one that named itself again after a
         # later batch replaced the key included
         version = int(entry.get("version") or 0)
@@ -556,18 +557,18 @@ async def named_batch(repo: CodeRepo, org: str, namespace: str, watermark: str) 
         if not batch_id:
             return NamedBatch("", "", "")
         if batch_id.startswith(PASS_APPLY):  # a native pass's apply, its move not followed
-            return NamedBatch(batch_id, commit, "expired", since, parts)
+            return NamedBatch(batch_id, commit, "expired", since, digest)
         status, total, payload = await _batch_status(repo, org, namespace, batch_id)
         if status in ("", "failed"):
-            return NamedBatch(batch_id, commit, "expired", since, parts)
+            return NamedBatch(batch_id, commit, "expired", since, digest)
         if status != "pending":
-            return NamedBatch(batch_id, commit, "", since, parts)
+            return NamedBatch(batch_id, commit, "", since, digest)
         if payload is not None and payload.get("parts_in") == "bucket":
             received = await pg_scip_jobs.parts_kept(org, namespace, batch_id, payload)
         else:
             received = await repo.scip_parts_received(org, namespace, batch_id)
     complete = received and received >= total
-    return NamedBatch(batch_id, commit, "pending" if complete else "expired", since, parts)
+    return NamedBatch(batch_id, commit, "pending" if complete else "expired", since, digest)
 
 
 async def _batch_status(

@@ -2067,6 +2067,7 @@ async def _stage(
         ns,
         batch,
         commit_sha=delta.commit,
+        base_sha=delta.base,
         total_parts=1,
         producer=producer,
         created_at=existing.get("created_at") if existing else None,
@@ -2142,15 +2143,15 @@ async def test_an_attempt_of_other_parts_under_a_batch_s_id_leaves_the_first_s_f
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("late", ["applies", "deletes"])
-async def test_a_late_batch_of_a_commit_the_watermark_s_build_follows_applies_nothing(
+async def test_a_late_batch_leaves_the_files_a_later_build_wrote_and_the_watermark(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, late: str
 ) -> None:
     """`a` and `b` hold the same bytes of `web/app.ts`, and `b` changes only the project's
     `tsconfig.json`, which resolves the file's import elsewhere. The build of `b` applied,
-    then the late batch of `a`: its rows would read current, as the file's bytes are
-    `b`'s too, with `a`'s answers. The batch applies and moves nothing and is recorded
-    applied: the file keeps what `b`'s build wrote, whether `a`'s batch lists the file or
-    deletes it."""
+    then the late batch of `a`, which `b` follows: its rows would read current, as the
+    file's bytes are `b`'s too, with `a`'s answers. The batch leaves the file as `b`'s
+    build wrote it, whether it lists the file or deletes it, and the watermark at `b`, and
+    is recorded applied."""
     git_dir, c, blobs = _history(tmp_path, ["web/tsconfig.json", TS])
     org, ns = unique_org("scip-ts-late"), "code-ts-late"
     _entry(monkeypatch, org, ns, git_dir)
@@ -2215,3 +2216,55 @@ async def test_a_batch_that_deletes_a_file_a_later_commit_restored_keeps_its_row
     await _apply_uploads(org, monkeypatch, _ago(30))
     assert await _names(repo, org, ns, TS) == {"b.f"}
     assert await repo.scip_stale_paths(org, ns, [TS]) == set()
+
+
+@pytest.mark.asyncio
+async def test_a_late_batch_applies_the_files_no_later_build_wrote_and_marks_those_it_rewrote(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Each upload names the commit before it as its base, and `b`'s, of the window from
+    `a`, applies before `a`'s, of the window from `base`, as a producer's jobs can finish
+    out of order. `b`'s build wrote `web/b.ts` alone, so `a`'s batch applies `web/app.ts`,
+    which `a` changed, and `web/new.ts`, which it added, and leaves the watermark at `b`.
+    The rows of `web/app.ts` it rewrote were `base`'s build's, which a build of `b` that
+    found them unchanged would have left as they were, so the file reads stale, marked at
+    `a`, until a build applies it again; `web/new.ts` held no row and reads current."""
+    other, added = "web/b.ts", "web/new.ts"
+    root = tmp_path / "mirror"
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "main")
+    c: dict[str, str] = {}
+    for name, paths in (("base", [TS, other]), ("a", [TS, added]), ("b", [other])):
+        for path in paths:
+            (root / path).parent.mkdir(parents=True, exist_ok=True)
+            (root / path).write_text(f"// {name}\n")
+        _git(root, "add", "-A")
+        _git(root, "commit", "-q", "-m", name)
+        c[name] = _git(root, "rev-parse", "HEAD")
+    org, ns = unique_org("scip-ts-chained"), "code-ts-chained"
+    _entry(monkeypatch, org, ns, str(root / ".git"))
+    repo = await _repo()
+    paths = [TS, other, added]
+    blobs = {p: _git(root, "rev-parse", f"{c['b']}:{p}") for p in paths}
+    _fast_tier_writes(ch_client, org, ns, paths, _ago(180), c["b"], blobs)
+    seeded = ScipDelta(commit=c["base"], files=[_symbol_file(TS, "app"), _symbol_file(other, "b")])
+    await _stage(repo, org, ns, seeded, producer="scip-typescript")
+    await _apply_uploads(org, monkeypatch, _ago(150))
+    later = ScipDelta(commit=c["b"], base=c["a"], files=[_symbol_file(other, "b.b")])
+    await _stage(repo, org, ns, later, producer="scip-typescript")
+    await _apply_uploads(org, monkeypatch, _ago(120))
+    files = [_symbol_file(TS, "app.a"), _symbol_file(added, "new.a")]
+    batch = await _stage(
+        repo,
+        org,
+        ns,
+        ScipDelta(commit=c["a"], base=c["base"], files=files),
+        producer="scip-typescript",
+    )
+    await _apply_uploads(org, monkeypatch, _ago(60))
+    assert await repo.get_state(org, ns, "scip_commit_ts") == c["b"]
+    assert (await repo.get_scip_batch(org, ns, batch) or {}).get("status") == "applied"
+    names = {p: await _names(repo, org, ns, p) for p in paths}
+    assert names == {TS: {"app.a"}, other: {"b.b"}, added: {"new.a"}}
+    assert await repo.scip_stale_paths(org, ns, paths) == {TS}
+    assert await repo.scip_stale_marks(org, ns, "typescript", value=c["a"]) == {TS}

@@ -9299,17 +9299,20 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      that finds the key so, or naming a batch still pending with every part in, marks them
      before it names itself, and gives the key up once it is recorded applied. An N batch
      whose parts differ from those the key names it with (the key's detail holds their
-     digest, `parts`), as an upload sent again under the same ID leaves it, marks the files
-     the earlier attempt wrote the same way before it names itself again. N applies no batch
-     whose commit the entry's mirror reads an ancestor of the commit its tier's watermark
-     holds: it records the batch applied with nothing written, where N-1 applies it and
-     moves the watermark back to it. N's apply of a compiler delta writes, retires and marks
-     only the files of the tier that owns them (`path_tier`), where N-1's takes every path
-     the delta names, so an N-1 upload whose producer names no tier, applied for the C++
-     tier, can write or retire another tier's rows. N keeps the rows of a file a delta
-     deletes whose fast-tier row the delta's commit did not compile, by the entry's mirror,
-     marked `revision:` and the commit, where N-1 retires them, and the file then reads
-     current there with no compiler row. Under the Postgres authority the batch is a job (rule 408): N reads the named batch from it,
+     digest), as an upload sent again under the same ID leaves it, marks the files the
+     earlier attempt wrote the same way before it names itself again. An N batch whose
+     commit the entry's mirror reads an ancestor of the commit its tier's watermark holds
+     leaves the watermark and each file whose compiler rows were written at a commit the
+     batch's does not contain, and marks stale at its commit each file whose rows it
+     rewrote, where N-1 applies every file and moves the watermark back to it. N's apply
+     of a compiler delta writes, retires and marks only the files of the tier that owns
+     them (`path_tier`), where N-1's takes every path the delta names, so an N-1 upload
+     whose producer names no tier, applied for the C++ tier, can write or retire another
+     tier's rows. N keeps the rows of a file a delta deletes whose fast-tier row the
+     delta's commit did not compile, by the entry's mirror, marked `revision:` and the
+     commit, where N-1 retires them, and the file then reads current there with no
+     compiler row. Under the Postgres authority the batch is a job (rule 408): N reads
+     the named batch from it,
      gives the key up before the job ends, keeps a job whose batch waits for the lease or
      its fence running, its namespace's later batches of every tier behind it, until a later
      pass, and runs a failing job the key still names again up to the job's cap, whose last

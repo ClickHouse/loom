@@ -57,17 +57,18 @@ def applying_key(watermark: str) -> str:
 PASS_APPLY = "pass:"
 
 
-def named_detail(commit: str, uploaded: datetime | None, parts: str = "") -> str:
+def named_detail(commit: str, uploaded: datetime | None, digest: str = "") -> str:
     """The detail a batch writes beside its ID under its tier's `applying_key`: the commit
     it applies, when its first part arrived (`created_at`, naive UTC), in nanoseconds,
     which every row of every attempt of it follows, one that named itself again after a
     later batch replaced the key included (`entry_lock.named_batch`), and the digest of
     its parts (`scip_apply.parts_digest`), which an upload may replace while the batch is
-    pending: an attempt of other parts under the same ID is another batch's."""
+    pending: an attempt of other parts under the same ID is another batch's. A native
+    pass names no parts."""
     at = 0 if uploaded is None else int(uploaded.replace(tzinfo=UTC).timestamp()) * 10**9
     held: dict[str, object] = {"commit": commit, "uploaded": at}
-    if parts:
-        held["parts"] = parts
+    if digest:
+        held["digest"] = digest
     return json.dumps(held, separators=(",", ":"))
 
 
@@ -83,7 +84,7 @@ def named_detail_of(detail: object) -> tuple[str, int, str]:
     return (
         str(held.get("commit") or ""),
         int(held.get("uploaded") or 0),
-        str(held.get("parts") or ""),
+        str(held.get("digest") or ""),
     )
 
 
