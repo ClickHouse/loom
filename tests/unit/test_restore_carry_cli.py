@@ -186,7 +186,7 @@ def _store(
     ch.on("duplicate_of AS moved_to FROM loom.memory_versions", [])
     # The calls that asked for the tombstones: a `memory.delete` of the store's one.
     deleted = [{"namespace": "n", "user_id": "u1", "memory_key": "k1"}]
-    deleted[0] |= {"agent": "a", "session_id": "-", "last": "2000-01-01 00:00:01.000"}
+    deleted[0] |= {"agent": "a", "session_id": "-", "times": ["2000-01-01 00:00:01.000"]}
     ch.on("event_type = 'memory.delete'", calls if calls is not None else deleted)
     ch.on("event_type = 'memory.clear'", [])
     redacted = {
@@ -1042,7 +1042,7 @@ def test_an_erasure_completed_before_the_backup_s_end_is_not_run_in_a_copy_of_it
     # The copy's ledger holds it unfinished: the line says the recovery worker runs it.
     copy.open.append(during)
     assert applied(during, rc=3) == []
-    assert "the recovery worker of a server started on the copy runs it again" in (
+    assert "the recovery worker of a server started on the copy may run it again" in (
         capsys.readouterr().out
     )
     copy.open.clear()
@@ -1291,7 +1291,7 @@ def test_an_unhashed_tombstone_is_recorded_when_a_point_refusal_holds_its_value(
     ch.on("AS fingerprints", [])
     called: list[dict[str, Any]] = []
     calls = [{"namespace": "n", "user_id": "u1", "memory_key": "k1", "agent": "a"}]
-    calls[0] |= {"session_id": "-", "last": "2000-01-01 00:00:00"}
+    calls[0] |= {"session_id": "-", "times": ["2000-01-01 00:00:00"]}
 
     def delete_calls(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         called.append(params)
@@ -1333,9 +1333,9 @@ def test_an_unhashed_tombstone_is_recorded_when_a_point_refusal_holds_its_value(
         return [e["memory_key"] for e in map(json.loads, lines) if e.get("unproven")]
 
     # A call of k3 before its tombstone asked for an earlier value; one after it proves it.
-    calls.append(calls[0] | {"memory_key": "k3", "last": "1999-12-31 23:59:59"})
+    calls.append(calls[0] | {"memory_key": "k3", "times": ["1999-12-31 23:59:59"]})
     assert unproven("before.jsonl") == ["k3", "k4"]
-    calls[-1]["last"] = "2000-01-01 00:00:02"
+    calls[-1]["times"] = ["2000-01-01 00:00:02"]
     assert unproven("after.jsonl") == ["k4"]
 
 
@@ -4241,6 +4241,19 @@ def test_a_tombstone_its_value_s_refusal_alone_matched_needs_a_call_that_asked_f
     versions.append(_version_row("n", "V", next(ids), 2, beta, agent="p", **in_s9))
     refusals += [json.dumps(refusal | {"agent": "z", "user_id": "x", "session_id": "s3"})]
     refusals += [json.dumps(refusal | {"agent": "p", "user_id": "x", "session_id": "s9"})]
+    # V2 likewise, and a call of any agent in session `-` reads every session. Q: a client
+    # (m, sm) deleted the hooks' Q in s1 a second after, then their Q in s2 later: the
+    # first call proves the first. Y of agent c2: a clear of user '' and agent c2 is not
+    # one of every user.
+    versions.append(_version_row("n", "V2", next(ids), 2, beta, agent="p", **in_s9))
+    versions.append(_version_row("n", "Q", next(ids), 2, beta, agent="h", **in_s1))
+    in_s2h = in_s2 | {"tombstoned_at": removed}
+    versions.append(_version_row("n", "Q", next(ids), 2, beta, agent="h", **in_s2h))
+    in_y = {"user_id": "x", "tombstoned_at": expired}
+    versions.append(_version_row("n", "Y", next(ids), 2, beta, agent="c2", **in_y))
+    for agent, session in (("h", "s1"), ("h", "s2"), ("c2", "-")):
+        who = {"agent": agent, "user_id": "x", "session_id": session}
+        refusals.append(json.dumps(refusal | who))
     refusals += [json.dumps(refusal | {"agent": "p", "user_id": "x", "session_id": "s1"})]
     refusals += [json.dumps(refusal | {"agent": "k", "user_id": "y"})]
 
@@ -4259,6 +4272,17 @@ def test_a_tombstone_its_value_s_refusal_alone_matched_needs_a_call_that_asked_f
         call("memory.delete", later, agent="q", user_id="x", session_id="s2", memory_key="R"),
         call("memory.delete", later, agent="q", user_id="x", session_id="s2", memory_key="W"),
         call("memory.delete", later, agent="*", user_id="x", session_id="s1", memory_key="V"),
+        call("memory.delete", later, agent="*", user_id="x", session_id="-", memory_key="V2"),
+        call(
+            "memory.delete",
+            "2026-01-01 00:00:01",
+            agent="m",
+            user_id="x",
+            session_id="sm",
+            memory_key="Q",
+        ),
+        call("memory.delete", later, agent="m", user_id="x", session_id="sm", memory_key="Q"),
+        call("memory.clear", later, user_id="", agent="c2"),
         call("memory.clear", later, user_id="*", agent="k"),
     ]
     setup = [clickhouse_local.ddl(t) for t in ("memory_versions", "memory_refusals")]
@@ -4286,7 +4310,7 @@ def test_a_tombstone_its_value_s_refusal_alone_matched_needs_a_call_that_asked_f
         return sorted((e["agent"], e["memory_key"]) for e in got if e.get("unproven"))
 
     every_a = [(agent, "A") for agent in removals]
-    others = [("p", "P"), ("p", "V"), ("p", "W")]
+    others = [("c2", "Y"), ("p", "P"), ("p", "V"), ("p", "W")]
     assert unproven() == sorted([*every_a, ("g", "K"), ("g", "M"), *others])
     # A clear of user w from after the tombstones proves K and M.
     audits.append(call("memory.clear", later, user_id="w", agent=None))

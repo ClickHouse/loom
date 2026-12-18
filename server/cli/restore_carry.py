@@ -126,12 +126,13 @@ _NAMED_DELETES = (
     "LIMIT {page:UInt32}"
 )
 # The `memory.delete` calls that named each of a list of a namespace, a user and a key,
-# the latest of each agent and session, and the latest `memory.clear` call of each scope
+# the times of each agent and session's, and the latest `memory.clear` call of each scope
 # in a list of namespaces: an op's transport writes its audit row once the handler
 # returned, after its tombstones, and its subject names the call's input. A delete looks
 # for its key under the call's own agent and session, then, when that holds no live row,
-# under any of its user's (`handle_memory_delete`); `*` names any. A clear names a user,
-# an agent or both, either '' or `*` when it names any. They prove a tombstone that no
+# under any of its user's (`handle_memory_delete`); `*` names any, and a session `-` any
+# under an agent `*`. A clear names a user, an agent or both, and any where it leaves one
+# out or names `*`: `*` stands for any here, '' for the empty name. They prove a tombstone that no
 # mark names was a removal its writer asked for (`_proofs`): a refusal names its identity
 # and a value, never a key, and no time ties it to a key (a clear stamps every tombstone
 # with its start and records each page's refusals as it writes them).
@@ -139,7 +140,7 @@ _DELETE_CALLS = (
     "SELECT namespace, JSONExtractString(subject, 'user_id') AS user_id, "
     "JSONExtractString(subject, 'memory_key') AS memory_key, "
     "JSONExtractString(subject, 'agent') AS agent, "
-    "JSONExtractString(subject, 'session_id') AS session_id, max(ts) AS last "
+    "JSONExtractString(subject, 'session_id') AS session_id, groupUniqArray(ts) AS times "
     "FROM loom.audit_log WHERE org = {org:String} AND event_type = 'memory.delete' "
     "AND (namespace, user_id, memory_key) IN {keys:Array(Tuple(String, String, String))} "
     "GROUP BY namespace, user_id, memory_key, agent, session_id"
@@ -152,8 +153,10 @@ _KEY_TOMBSTONES = (
     "AND (namespace, user_id, memory_key) IN {keys:Array(Tuple(String, String, String))}"
 )
 _CLEAR_CALLS = (
-    "SELECT namespace, JSONExtractString(subject, 'user_id') AS user_id, "
-    "JSONExtractString(subject, 'agent') AS agent, max(ts) AS last FROM loom.audit_log "
+    "SELECT namespace, if(JSONType(subject, 'user_id') = 'String', "
+    "JSONExtractString(subject, 'user_id'), '*') AS user_id, "
+    "if(JSONType(subject, 'agent') = 'String', JSONExtractString(subject, 'agent'), '*') "
+    "AS agent, max(ts) AS last FROM loom.audit_log "
     "WHERE org = {org:String} AND event_type = 'memory.clear' "
     "AND namespace IN {namespaces:Array(String)} GROUP BY namespace, user_id, agent"
 )
@@ -988,13 +991,13 @@ async def _proved(ch: Any, org: str, page: list[dict[str, Any]]) -> list[dict[st
         params = {"org": org, "keys": sorted(named)}
         for read, into in ((_DELETE_CALLS, deletes), (_KEY_TOMBSTONES, tombs)):
             for c in await query_all_sliced(ch, read, params, "keys"):
-                at = _at(c["last"] if read is _DELETE_CALLS else c["tombstoned_at"])
+                times = c["times"] if read is _DELETE_CALLS else [c["tombstoned_at"]]
                 key = (str(c["namespace"]), str(c["user_id"]), str(c["memory_key"]))
-                into.setdefault(key, []).append((str(c["agent"]), str(c["session_id"]), at))
+                who = (str(c["agent"]), str(c["session_id"]))
+                into.setdefault(key, []).extend((*who, _at(t)) for t in times)
         params = {"org": org, "namespaces": sorted({str(r["namespace"]) for r in asked})}
         for c in await query_all_sliced(ch, _CLEAR_CALLS, params, "namespaces"):
-            user, agent = ("" if str(c[k]) == "*" else str(c[k]) for k in ("user_id", "agent"))
-            scope = (str(c["namespace"]), user, agent)
+            scope = (str(c["namespace"]), str(c["user_id"]), str(c["agent"]))
             cleared[scope] = max(_at(c["last"]), cleared.get(scope, UNIX_EPOCH))
 
     def called(r: dict[str, Any]) -> bool:
@@ -1003,7 +1006,7 @@ async def _proved(ch: Any, org: str, page: list[dict[str, Any]]) -> list[dict[st
         key: _UserKey = (ns, user, str(r["memory_key"]))
         if _called(r, at, deletes.get(key, []), tombs.get(key, [])):
             return True
-        calls = [cleared.get((ns, u, a)) for u in ("", user) for a in ("", agent)]
+        calls = [cleared.get((ns, u, a)) for u in ("*", user) for a in ("*", agent)]
         return any(last is not None and last >= at for last in calls)
 
     return [_delete_entry(org, r, _marked(r) or called(r)) for r in page]
@@ -1016,29 +1019,23 @@ def _called(
     tombs: list[tuple[str, str, datetime]],
 ) -> bool:
     """Whether a `memory.delete` call of its key, from the tombstone's second `at` on,
-    asked for the tombstone `r`. One under its own agent and session did. A call removes
-    one row at most: one that named any agent (`*`, in the same session or any) or any
-    session of its agent, or whose own agent and session wrote no tombstone of the key
-    from `at` to the call, so that it looked under any of the user's (`handle_memory_delete`),
-    did only when `r`'s is the user's latest tombstone of the key up to the call, and no
-    other identity's shares its second."""
+    asked for the tombstone `r`. One under its own agent and session did. Any other call
+    removes one row at most: under its own agent and session, else, when those hold no
+    live row, under any of the user's; and one of any agent (`*`) reads only the session
+    it names, unless that is `*` or `-` (`handle_memory_delete`). It did only when `r`'s is
+    the user's latest tombstone of the key up to the call, and no other identity's shares
+    its second."""
     agent, session = str(r["agent"]), str(r["session_id"])
     for by_agent, by_session, last in calls:
         if last < at:
             continue
         if (by_agent, by_session) == (agent, session):
             return True
-        named = (by_agent == "*" and by_session in (session, "*")) or (
-            by_agent == agent and by_session == "*"
-        )
-        # Only a call that names its agent falls back; one of any session reads them all.
-        fell_back = by_agent != "*" and not any(
-            a == by_agent and by_session in (s, "*") and at <= t <= last for a, s, t in tombs
-        )
+        reads = by_agent != "*" or by_session in (session, "*", "-")
         latest = not any(
             at < t <= last or ((a, s) != (agent, session) and t == at) for a, s, t in tombs
         )
-        if (named or fell_back) and latest:
+        if reads and latest:
             return True
     return False
 
@@ -2842,8 +2839,8 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
 async def _resumed(run: _Apply, erasure_id: str) -> str:
     """What a not-carried erasure the copy's ledger holds as one that will run
     (`ledger.WILL_RUN`, in its live window) adds to its line: the recovery worker of a
-    server started on the copy runs it again, which deletes them as well; '' when it does
-    not."""
+    server started on the copy may run it again, unless it abandons it for its attempts
+    first, which deletes them as well; '' when it does not."""
     from server.erasure.domain.failure_reason import (
         ABANDONED_REASON_PREFIX,
         REPLAY_PENDING_REASON,
@@ -2863,7 +2860,7 @@ async def _resumed(run: _Apply, erasure_id: str) -> str:
         return ""
     return (
         "; the copy's ledger holds it unfinished, and the recovery worker of a server "
-        "started on the copy runs it again, which deletes them too"
+        "started on the copy may run it again, which deletes them too"
     )
 
 
