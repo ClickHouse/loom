@@ -345,6 +345,8 @@ export interface OrgNamespace {
   description: string;
   tags: string[];
   visibility: "private" | "public";
+  /** Absent from a server a release behind, which is read as standard. */
+  classification?: "standard" | "restricted";
 }
 
 /** The rows of `namespace.list` one page holds at most. */

@@ -1104,7 +1104,7 @@ describe("a link's namespace", () => {
   it("lists a platform admin's reached namespace once when a second boot (StrictMode's) reaches it again", async () => {
     await bootReached();
     const [row] = useStore.getState().reachedNamespaces;
-    useStore.getState().addReachedNamespaces([{ ...row }]);
+    useStore.getState().addReachedNamespace({ ...row });
     expect(useStore.getState().reachedNamespaces).toEqual([row]);
     expect(useStore.getState().myNamespaces?.filter((m) => m.namespace === "group-b-shared")).toHaveLength(1);
   });

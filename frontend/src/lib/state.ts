@@ -677,7 +677,7 @@ export interface AppState {
   setGateReason: (r: GateReason) => void;
   setSessionExpired: (v: boolean) => void;
   setMyNamespaces: (rows: MyNamespaceEntry[] | null) => void;
-  addReachedNamespaces: (rows: MyNamespaceEntry[]) => void;
+  addReachedNamespace: (row: MyNamespaceEntry) => void;
   setOrgNamespaces: (rows: MyNamespaceEntry[]) => void;
   setReachRefused: (namespace: string) => void;
   setWhoami: (w: WhoAmI | null) => void;
@@ -810,18 +810,10 @@ export const useStore = create<AppState>((set, get) => ({
   setMyNamespaces: (rows) => set((s) => ({ myNamespaces: rows && withReached(rows, s.reachedNamespaces) })),
   // Once per namespace: a second boot (StrictMode's) asks namespace.get again. Neither
   // reach setter keeps anything once whoami lacks the reach (gone while the read was out).
-  addReachedNamespaces: (rows) =>
+  addReachedNamespace: (row) =>
     set((s) => {
-      if (!readsOrg(s.whoami)) return {};
-      const held = new Set(s.reachedNamespaces.map((r) => r.namespace));
-      const added: MyNamespaceEntry[] = [];
-      for (const r of rows) {
-        if (held.has(r.namespace)) continue;
-        held.add(r.namespace);
-        added.push(r);
-      }
-      if (added.length === 0) return {};
-      const reachedNamespaces = [...s.reachedNamespaces, ...added];
+      if (!readsOrg(s.whoami) || s.reachedNamespaces.some((r) => r.namespace === row.namespace)) return {};
+      const reachedNamespaces = [...s.reachedNamespaces, row];
       return { reachedNamespaces, myNamespaces: s.myNamespaces && withReached(s.myNamespaces, reachedNamespaces) };
     }),
   setOrgNamespaces: (orgNamespaces) => set((s) => (hasOwnReach(s.whoami) ? { orgNamespaces } : {})),

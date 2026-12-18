@@ -16212,6 +16212,7 @@ export interface NamespaceEntry {
   review_policy?: string;
   user_corrections?: boolean | null;
   link_suggestions?: boolean | null;
+  classification?: "standard" | "restricted";
   created_at: string; // date-time
   updated_at: string; // date-time
 }

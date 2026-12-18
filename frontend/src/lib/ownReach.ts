@@ -34,7 +34,7 @@ export async function reachAtBoot(org: string, linked: string | null, saved: str
   const stillReaches = () => readsOrg(useStore.getState().whoami);
   const opens = async (ns: string) => {
     const row = await reachRow(org, ns);
-    if (row) useStore.getState().addReachedNamespaces([row]);
+    if (row) useStore.getState().addReachedNamespace(row);
     return row !== null && stillReaches();
   };
   if (linked !== null) {
@@ -57,7 +57,8 @@ export function sharedOrgNamespaces(org: string): Promise<{ rows: OrgNamespace[]
   // 2,000-row page too; a kind filter on the op lifts that ceiling.
   return shared(`org-namespaces:${org}`, 30_000, () =>
     listOrgNamespaces(org).then((r) => ({
-      rows: r.rows.filter((n) => (n.kind || "memory") === "memory"),
+      // A restricted namespace is read through a grant, never the reach: list_mine lists it.
+      rows: r.rows.filter((n) => (n.kind || "memory") === "memory" && n.classification !== "restricted"),
       truncated: r.truncated,
     })),
   );

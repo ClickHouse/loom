@@ -351,6 +351,9 @@ class _NamespaceEntry(BaseModel):
     user_corrections: bool | None = None
     # False when link and kind suggestions are off here; None when never set.
     link_suggestions: bool | None = None
+    # `standard` or `restricted` (loom.namespaces.classification). An org admin's reach
+    # covers no restricted namespace: a listed one is read through a grant.
+    classification: Literal["standard", "restricted"] = "standard"
     created_at: datetime
     updated_at: datetime
 

@@ -117,8 +117,9 @@ Open **Namespaces in your org**
 (`/spaces`, the namespaces you manage and the org's public namespaces, with each one's
 [guide](namespaces-and-sharing.md#a-namespaces-guide) summary, and the guide itself for
 a namespace you belong to) from the namespace picker. For an org admin, the namespaces it
-manages are every memory namespace of its org (`namespace.list`, up to 2,000; a line says
-when the org holds more), and it manages a public one from its row rather than joining it.
+manages are every memory namespace of its org but a restricted one, which it reads only
+through a grant (`namespace.list`, up to 2,000; a line says when the org holds more), and it
+manages a public one from its row rather than joining it.
 A public namespace you belong to says the role you hold there (**You: viewer**). A row's **Join** asks which role to
 join at: viewer, picked when you hold no role there, is granted at once where the
 namespace's rule resolves to `open`; a writer or admin request, and any request where the
@@ -2615,8 +2616,8 @@ shows the same namespace.
   repository before its first index pass has no namespace row yet), deleted, or refused (a
   restricted namespace, or a repository, which an org admin's reach does not cover), the
   page above opens. Where a request is waiting, it says so. Otherwise it says Loom finds no
-  namespace by that name that the role reaches, and that a restricted namespace or a
-  repository may need a grant from one of its admins. A token of org `*` reaches no org this way: whoami answers `reads_org: false`. When `namespace.get` cannot answer, the link opens and the server answers each read.
+  namespace by that name that the role reaches, that a restricted namespace needs a grant
+  and a token that names it, and that a repository needs a grant, from one of its admins. A token of org `*` reaches no org this way: whoami answers `reads_org: false`. When `namespace.get` cannot answer, the link opens and the server answers each read.
   A URL without `?namespace=`, or a link that stays denied, reads `namespace.get` the same
   way for a saved pick that no `namespace.list_mine` row names, a claim the list leaves out
   included, and opens it when found live.
@@ -2671,8 +2672,9 @@ shows the same namespace.
   share a prefix into groups of their own. An org admin's picker also lists its org's
   memory namespaces (`namespace.list`) in **Other namespaces in your org**, a group that
   starts open, and so does a namespace a link opened through the reach described above.
-  Picking one opens it as such a link does. The org's list stays out of every other view: the
-  questions bell and the Runs board read your own namespaces only. A uuid in a name counts as one part, so names
+  Picking one opens it as such a link does. The org's namespaces you have not picked or
+  opened stay out of the questions bell and the Runs board; one you picked or opened joins
+  them. A uuid in a name counts as one part, so names
   built as `<kind>-<owner uuid>-<id>` fold per owner. A namespace you reach and have
   not taken up is badged **Not in your sessions** until you pick it there
   (`namespace.mark_seen`): picking it takes it up, which is when

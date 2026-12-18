@@ -9531,7 +9531,8 @@ before.
      `frontend/src/views/assistant/chatStore.test.ts` check N's side. The mixed-version
      gate does not check this rule.
 
-465. **`reads_org` on `/v1/whoami`** (no migration, no stored form): N's whoami answers
+465. **`reads_org` on `/v1/whoami`, and `classification` on `namespace.list` rows** (no
+     migration, no stored form): N's whoami answers
      whether the gate admits the token in its own org past its claim and grants
      (`context.reads_past_claims`: an org or platform admin's own reach, or a flat `*`
      claim in a tenant org). N's dashboard opens a link to a namespace no claim or active
@@ -9540,11 +9541,17 @@ before.
      the field, and N's dashboard then takes the platform admin role for it, as N-1's
      dashboard does: a tab on N's bundle whose whoami an N-1 replica answered gives an org
      admin or a `*` claim the no-access page on such a link, and lists no org namespaces,
-     until a reload reaches an N replica. N-1's dashboard ignores the field. The server
+     until a reload reaches an N replica. N-1's dashboard ignores the field. N's
+     `namespace.list` rows carry the registry row's `classification`, and N's dashboard
+     leaves a restricted one out of the org namespaces it lists; a row an N-1 replica
+     answers has none and is read as standard, so while both serve an org admin may see a
+     restricted namespace it holds a grant on among those it manages, whose admin controls
+     the server refuses. N-1's SDKs and dashboard ignore the field. The server
      checks every read on both builds, so the window admits nothing more. A rollback
      leaves nothing behind. `tests/unit/test_auth_routes.py`,
-     `tests/unit/test_org_admin_reach.py`,
-     `frontend/src/lib/role.test.ts` and `frontend/src/App.boot.test.tsx` check N's side;
+     `tests/unit/test_org_admin_reach.py`, `tests/unit/test_namespace_list_restricted.py`,
+     `frontend/src/lib/role.test.ts`, `frontend/src/views/Browse.orgAdmin.test.tsx` and
+     `frontend/src/App.boot.test.tsx` check N's side;
      the mixed-version gate does not check this rule.
 
 ## What checks them

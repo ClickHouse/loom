@@ -30,9 +30,10 @@ const mineRow = (namespace: string, role: MyNamespaceEntry["role"]): MyNamespace
   is_new: false,
   kind: "memory",
 });
-const org = (namespace: string, kind = "memory"): OrgNamespace => ({
+const org = (namespace: string, kind = "memory", classification?: "restricted"): OrgNamespace => ({
   namespace,
   kind,
+  classification,
   owner_email: "",
   description: `${namespace} notes`,
   tags: [],
@@ -143,6 +144,20 @@ describe("Namespaces in your org for an org admin", () => {
     expect(vi.mocked(confirmAction).mock.lastCall?.[0].message).toMatch(
       /As an admin of the org you still read and manage it/,
     );
+  });
+
+  it("leaves out a restricted namespace it holds only a viewer grant on: the reach covers none", async () => {
+    useStore.setState({ whoami: who(["ORG_ADMIN"], true) });
+    listMine.mockResolvedValue([mineRow("annadmin", "admin"), mineRow("vault", "viewer")]);
+    listOrgNamespaces.mockResolvedValue({
+      rows: [org("annadmin"), org("team-x"), org("vault", "memory", "restricted")],
+      truncated: false,
+    });
+    render(<Browse />);
+    const section = await managed();
+    expect(await within(section).findByRole("button", { name: "team-x" })).toBeInTheDocument();
+    expect(within(section).queryByRole("button", { name: "vault" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Invite people to vault" })).toBeNull();
   });
 
   it("draws the first rows of a long managed list, then all of them on Show all", async () => {
