@@ -1198,6 +1198,17 @@ describe("ReviewQueue", () => {
     selected(/Reports/);
   });
 
+  // Fails when the rows past their writer's recheck time wait unseen: the Other tab and the
+  // badge leave them uncounted, and the tab does not list them.
+  it("counts and lists the rows due for a recheck under Other", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(readReviewWork).mockResolvedValue(counted({ recheck_due: 2 }, "writer"));
+    seed("ns-a", "writer");
+    render(<ReviewQueue />);
+    await waitFor(() => expect(tabNames()).toContain("Other2"), WAIT);
+    expect(OTHER_KINDS).toContain("recheck_due");
+  });
+
   // Fails when a kind with no tab of its own waits unseen, or its rows do not say why they
   // wait and open where they are settled.
   it("lists what waits with no tab of its own under Other, each row opening where it is settled", async () => {

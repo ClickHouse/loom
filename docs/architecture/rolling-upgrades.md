@@ -9178,7 +9178,8 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      no window, can serve such a precedent without `recheck_due_keys` for up to
      `LOOM_MEMORY_ASK_PRECEDENTS_FAST_MAX_AGE_HOURS` after N-1 last reused it. N-1's
      reads carry no `recheck_due` and its guidance never reads the time; its worklist has
-     no `recheck_due` kind and answers the name in `unknown_kinds`. A `memory.get` or
+     no `recheck_due` kind and answers the name in `unknown_kinds`, so N's Review queue
+     answered by it shows the Other tab with no count. A `memory.get` or
      `memory.bulk_get` whose `fields` names `recheck_at`, `recheck_after_seconds` or
      `recheck_due` answers 422 on N-1, which knows no such field. A due row's guidance is
      derived per read and adds no value to a closed enum: its step `recheck_source` and
