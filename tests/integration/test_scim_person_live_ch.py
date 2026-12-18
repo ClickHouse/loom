@@ -64,6 +64,25 @@ class People:
         )
         return namespace
 
+    async def link(
+        self, email: str, namespace: str, at: datetime, *, org: str = "", linked: int = 1
+    ) -> None:
+        """One link row of `email` to the account `namespace`, written at `at`."""
+        await self.client.insert(
+            "loom.sso_links",
+            [
+                {
+                    "email": email,
+                    "org": org or self.org,
+                    "namespace": namespace,
+                    "linked": linked,
+                    "linked_by": "test",
+                    "linked_at": at,
+                    "version": time.time_ns(),
+                }
+            ],
+        )
+
     async def provision(
         self, email: str, *, active: bool = True, deleted: bool = False, work: tuple[str, ...] = ()
     ) -> None:
@@ -235,7 +254,7 @@ async def test_another_org_admits_through_the_one_owner_that_holds_the_address_v
 
     async def refused(org: str) -> bool:
         authz.forget_ended("identity", "")
-        return await scim.refuses_subject("pat", org=org, home=home)
+        return await scim.refuses_subject("pat", org=org, home=home, issued_at=int(time.time()))
 
     await people.account("unlinked", address, password=True, org=asked)
     await people.account("inactive", address, org=asked, active=False)
@@ -266,7 +285,7 @@ async def test_another_org_admits_through_the_one_owner_that_holds_the_address_v
     await people.account("patricia", address.upper(), org=asked)
     assert await holder() == "patricia"
     assert not await refused(asked)
-    tie = next(row for sql, _, row in reversed(people.results) if "addresses:Array" in sql)
+    tie = next(row for sql, _, row in reversed(people.results) if "lower(contact_email) IN" in sql)
     assert tie == [{"owner": "patricia", "oversized": 0}]
 
     # The same name with another person's address is no account of the person.
@@ -277,6 +296,56 @@ async def test_another_org_admits_through_the_one_owner_that_holds_the_address_v
     with pytest.raises(scim_people._Refused):
         await holder()
     assert await refused(asked)
+
+
+async def test_another_org_reads_the_newest_link_of_the_persons_password_accounts(
+    people: People,
+) -> None:
+    """Another org admits a name of the token's org only on a token issued after every
+    live link that verifies one of the person's verified addresses on an active password
+    account of the person in the token's org: whole seconds of the link's time, from six
+    seconds after it on. An unlinked row, a live row of an address its account no longer
+    names, a passwordless account's row, another owner's, an inactive account's and
+    another org's row refuse no token. The token's own org reads no link time."""
+    home, asked, third = people.org, unique_org("scim-asked"), unique_org("scim-third")
+    address, old, more = people.email("linked"), people.email("old"), people.email("more")
+    second = int(time.time()) - 5000
+    newest = datetime.fromtimestamp(second + 0.9, UTC)
+    never = datetime.fromtimestamp(second + 100_000, UTC)  # past every token asked below
+
+    account = await people.account("pat", address, password=True)
+    await people.link(address, account, newest)
+    earlier = await people.account("pat", more, password=True)
+    await people.link(more, earlier, newest - timedelta(seconds=5000))
+    await people.account("patricia", address, org=asked)
+    for email in (address, old, more):
+        await people.provision(email)
+
+    unlinked = await people.account("pat", address, password=True)
+    await people.link(address, unlinked, never, linked=0)
+    await people.link(old, account, never)  # the account names `address`, not `old`
+    passwordless = await people.account("pat", old)
+    await people.link(old, passwordless, never)
+    another = await people.account("lee", address, password=True)
+    await people.link(address, another, never)
+    inactive = await people.account("pat", address, password=True, active=False)
+    await people.link(address, inactive, never)
+    elsewhere = await people.account("pat", address, password=True, org=third)
+    await people.link(address, elsewhere, never, org=third)
+
+    async def refused(org: str, after: int) -> bool:
+        authz.forget_ended("identity", "")
+        people.results.clear()
+        return await scim.refuses_subject("pat", org=org, home=home, issued_at=second + after)
+
+    def link_times() -> list[Any]:
+        return [row for sql, _, row in people.results if "AS newer" in sql]
+
+    assert not await refused(home, -600)
+    assert link_times() == []
+    for after, refuses in [(-600, 1), (-1, 1), (0, 1), (1, 1), (5, 1), (6, 0), (300, 0)]:
+        assert await refused(asked, after) is bool(refuses), after
+        assert link_times() == [{"newer": 1} if refuses else None], after
 
 
 @pytest.mark.parametrize("count,refused", [(1024, False), (1025, True)])

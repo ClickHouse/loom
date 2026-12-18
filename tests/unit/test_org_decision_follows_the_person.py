@@ -8,12 +8,19 @@ another org answers by that rule: the acted-for check, the op gate's order, the 
 routes' org checks, the listings, the every-org check and the registration of a
 platform-admin bot. A sign-in that lands on a linked account carries that account's name
 and org, so it is decided the same way. The decision is asked of another org in one
-place, which the last case holds."""
+place, which the last case holds.
+
+Another org admits the person only on a token issued after the newest link of their
+password accounts in the token's org, and a session ends at its next refresh once its
+account no longer names the address it signed in with: the cases under "a token and a
+session issued before a link"."""
 
 from __future__ import annotations
 
 import ast
-from contextlib import asynccontextmanager
+import time
+from collections.abc import Iterator
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -29,6 +36,7 @@ from server.auth import (
     login,
     machines,
     oauth,
+    oidc,
     revocation,
     scim,
     sso_links,
@@ -44,6 +52,7 @@ from server.insights.app import admin_routes
 from server.observability import audit
 from server.operations.base import Role
 from server.settings import settings
+from tests.unit.oauth_store_fake import MemoryOAuthStore
 from tests.unit.test_admin_listings_keep_to_admitted_orgs import (
     _cell_holds,
     _client,
@@ -57,6 +66,7 @@ from tests.unit.test_scim_people import people as people
 
 _PAT = "pat@corp.test"
 _QUINN = "quinn@corp.test"
+_SECOND = "second@corp.test"
 
 # What `globex` holds under the name `q`, and whether it admits the token of `acme/q`,
 # whose account holds the verified address `pat@corp.test`.
@@ -204,15 +214,18 @@ class Directory(People):
     verified on a row with no password and on a linked one."""
 
     rows: dict[tuple[str, str], dict[str, Any]] = field(default_factory=dict)
-    links: set[tuple[str, str, str]] = field(default_factory=set)  # (email, org, namespace)
+    # (email, org, namespace) -> the second the live link was written
+    links: dict[tuple[str, str, str], int] = field(default_factory=dict)
     audits: list[tuple[str, str, str]] = field(default_factory=list)  # (event, org, actor)
 
-    def account(self, org: str, name: str, email: str, *, password: bool = False) -> None:
-        """The account `org/name`, owned by `name`, under `email`."""
+    def account(
+        self, org: str, name: str, email: str, *, password: bool = False, owner: str = ""
+    ) -> None:
+        """The account `org/name`, owned by `name` (or `owner`), under `email`."""
         self.rows[(org, name)] = {
             "org": org,
             "namespace": name,
-            "owner_email": name,
+            "owner_email": owner or name,
             "contact_email": email,
             "password_hash": "h" if password else "",
             "active": True,
@@ -230,10 +243,30 @@ class Directory(People):
                 or (r["contact_email"], r["org"], r["namespace"]) in self.links,
             )
             for r in self.rows.values()
+            if r["active"]
         ]
+
+    def link(self, email: str, org: str, name: str, *, ago: int = 0) -> None:
+        """A live link of `org/name` to `email`, written `ago` seconds before now."""
+        self.links[(email, org, name)] = int(time.time()) - ago
+        self.fold()
 
     async def query_one(self, sql: str, params: Any = None) -> Any:
         p = params or {}
+        if "AS newer" in sql:  # a live link of the owner's password accounts, by its second
+            for (email, org, name), linked in self.links.items():
+                row = self.rows.get((org, name), {})
+                if (
+                    org == p["org"]
+                    and email in p["addresses"]
+                    and row.get("active")
+                    and row.get("password_hash")
+                    and row.get("contact_email") == email
+                    and str(row.get("owner_email")).lower() == p["owner"]
+                    and linked + p["margin"] > p["issued"]
+                ):
+                    return {"newer": 1}
+            return None
         if "AS held" in sql:  # another account of the org holding the old address verified
             return None
         if "loom.namespaces" in sql and "email" in p:  # an account of any org naming it
@@ -281,11 +314,16 @@ def directory(two_orgs: People, monkeypatch: pytest.MonkeyPatch) -> Directory:
         return sorted((org, ns) for address, org, ns in world.links if address == email)
 
     async def link(email: str, accounts: Any, by: str, **_k: Any) -> None:
-        world.links.update((email, org, ns) for org, ns in accounts)
-        world.fold()
+        for org, ns in accounts:
+            world.link(email, org, ns)
+
+    async def link_live(email: str, accounts: Any, by: str, **_k: Any) -> list[tuple[str, str]]:
+        await link(email, accounts, by)
+        return list(accounts)
 
     async def unlink(email: str, accounts: Any, by: str) -> None:
-        world.links.difference_update((email, org, ns) for org, ns in accounts)
+        for org, ns in accounts:
+            world.links.pop((email, org, ns), None)
         world.fold()
 
     async def emit(event: str, **kw: Any) -> str:
@@ -300,6 +338,7 @@ def directory(two_orgs: People, monkeypatch: pytest.MonkeyPatch) -> Directory:
     monkeypatch.setattr(namespaces, "fetch_row", fetch_row)
     monkeypatch.setattr(sso_links, "linked", linked)
     monkeypatch.setattr(sso_links, "link", link)
+    monkeypatch.setattr(sso_links, "link_live", link_live)
     monkeypatch.setattr(sso_links, "unlink", unlink)
     monkeypatch.setattr(sso_links, "attest_domain", AsyncMock())
     monkeypatch.setattr(identity_index, "account_added", AsyncMock())
@@ -346,6 +385,325 @@ async def test_a_sign_in_on_a_linked_account_is_decided_by_that_accounts_address
     with pytest.raises(authz.ActedForRefused):
         await tenancy.acted_for_and_held("globex", info)
     assert await admin_routes.every_org_admits(info) is False
+
+
+# ---- a token and a session issued before a link ------------------------------------
+
+_HOW = ["the address signed in with", "the login handle", "both addresses", "the provider's group"]
+
+
+def _confer(monkeypatch: pytest.MonkeyPatch, how: str) -> dict[str, Any]:
+    """Confer `platform_admin` on `acme/pat` by `how`; the sign-in in flight that carries it."""
+    entries = {_HOW[0]: _PAT, _HOW[1]: "pat", _HOW[2]: f"{_PAT},{_SECOND}"}.get(how, "")
+    monkeypatch.setattr(settings, "platform_admins", entries)
+    pending = {"kind": "dashboard", "nonce": "n", "code_verifier": "v", "state": "s"}
+    if how == _HOW[3]:
+        monkeypatch.setattr(settings, "oidc_platform_admin_group", "loom-admins")
+        pending["matched_admin_group"] = "loom-admins"
+    return pending
+
+
+@contextmanager
+def _clock(monkeypatch: pytest.MonkeyPatch, offset: int) -> Iterator[None]:
+    """The wall clock `offset` seconds from now, for the tokens and links made inside."""
+    real = time.time
+    with monkeypatch.context() as patched:
+        patched.setattr(time, "time", lambda: real() + offset)
+        yield
+
+
+def _linked_account(world: Directory, email: str = _PAT) -> None:
+    """`acme/pat`, a password account linked to `email` an hour ago, both addresses provisioned."""
+    world.account("acme", "pat", email, password=True)
+    world.link(email, "acme", "pat", ago=3600)
+    for address in (_PAT, _SECOND):
+        world.provision(address)
+
+
+def _globex_holds(world: Directory, email: str) -> None:
+    """The account a sign-in of `email` makes in `globex`."""
+    with authz.identity_write("globex"):
+        world.account("globex", "second", email)
+
+
+async def _sign_in(pending: dict[str, Any], email: str) -> AuthInfo:
+    """The token of a dashboard sign-in of `email`."""
+    claims = {"email": email, "email_verified": True}
+    response = await oauth.finish_sign_in(dict(pending), email, claims, "upstream")
+    assert response.status_code == 302, response.body
+    return verify_token(response.headers["location"].split("#token=")[1])
+
+
+def _password_login(ago: int) -> AuthInfo:
+    """A token of `acme/pat` as a password login mints it, `ago` seconds before now: no session."""
+    issued = int(time.time()) - ago
+    minted = mint_token(
+        "pat", "acme", ["*"], ["platform_admin"], is_service_account=False, issued_at=issued
+    )
+    return verify_token(minted)
+
+
+async def _in_acme_only(info: AuthInfo) -> None:
+    """`acme` admits the token; `globex` refuses it at the gate and it is no caller every
+    org admits."""
+    assert not await scim.refuses_auth(info)
+    assert await admin_routes.admitted_orgs(info, ["acme", "globex"]) == ["acme"]
+    assert await admin_routes.every_org_admits(info) is False
+    with pytest.raises(authz.ActedForRefused):
+        await tenancy.acted_for_and_held("globex", info)
+
+
+@pytest.mark.parametrize("how", _HOW)
+async def test_a_token_issued_before_a_link_acts_in_its_own_org_only(
+    directory: Directory, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """`acme/pat`, a linked password account, signs in as a platform admin and links the
+    account to a second provisioned address. Once `globex` holds an account for that
+    address, the token issued before the link acts in `acme` only. A sign-in two seconds
+    after the link is refused by `globex`; one ten seconds after acts in both orgs where
+    it wields the role."""
+    pending = _confer(monkeypatch, how)
+    _linked_account(directory)
+    with _clock(monkeypatch, -600):
+        earlier = await _sign_in(pending, _PAT)
+    assert earlier.has_role(Role.PLATFORM_ADMIN)
+    assert await admin_routes.admitted_orgs(earlier, ["acme", "globex"]) == ["acme"]
+
+    with _clock(monkeypatch, -10):
+        link = routes.LinkInput(email=_SECOND, org="acme", namespace="pat")
+        answer = await routes.sso_link(link, earlier)
+    assert answer == {
+        "linked": {"org": "acme", "namespace": "pat"},
+        "was": _PAT,
+        "carried_revoked": [],
+        "elsewhere": False,
+    }
+    with _clock(monkeypatch, -8):
+        soon = await _sign_in(pending, _SECOND)
+    later = await _sign_in(pending, _SECOND)
+    _globex_holds(directory, _SECOND)
+
+    await _in_acme_only(earlier)
+    assert await scim.refuses_auth(soon, org="globex")
+    assert not await scim.refuses_auth(later, org="globex")
+    wields = how != _HOW[0]
+    assert later.has_role(Role.PLATFORM_ADMIN) is wields
+    both = await admin_routes.admitted_orgs(later, ["acme", "globex"])
+    assert both == (["acme", "globex"] if wields else ["acme"])
+    assert await admin_routes.every_org_admits(later) is wields
+
+
+@pytest.fixture
+def sessions(directory: Directory, monkeypatch: pytest.MonkeyPatch) -> MemoryOAuthStore:
+    """The OAuth store in memory, an identity provider that rotates every refresh, and a
+    refresh that keeps the session's roles."""
+    store = MemoryOAuthStore()
+
+    async def rotate(grant: Any, refresh: str, provider: Any) -> oidc.Refreshed:
+        return oidc.Refreshed("upstream-next", "", "")
+
+    async def revoke(value: str, **_k: Any) -> bool:
+        return True
+
+    async def roles(subject: str, org: str, held: list[str]) -> list[str]:
+        return held
+
+    monkeypatch.setattr(oauth, "store", store)
+    monkeypatch.setattr(oauth, "_ask_identity_provider", rotate)
+    monkeypatch.setattr(oidc, "revoke", revoke)
+    monkeypatch.setattr(login, "refreshed_roles", roles)
+    monkeypatch.setattr(tenancy, "check_registry", AsyncMock())
+    return store
+
+
+async def _session(email: str) -> str:
+    """The refresh token of a session of `acme/pat` signed in under `email`."""
+    now = int(time.time())
+    grant: Any = {
+        "client_id": "unit-client",
+        "redirect_uri": "",
+        "code_challenge": "",
+        "subject": "pat",
+        "org": "acme",
+        "namespaces": ["pat"],
+        "roles": ["platform_admin"],
+        "exp": now + oauth._REFRESH_TTL,
+        "family": "family-1",
+        "upstream_refresh": "upstream",
+        "verified_email": email,
+    }
+    return str((await oauth.issue_tokens(grant, "unit-client", since=now))["refresh_token"])
+
+
+async def _refresh(refresh_token: str) -> dict[str, Any]:
+    return await oauth._refresh_token_grant(
+        {"client_id": "unit-client", "refresh_token": refresh_token}
+    )
+
+
+async def _refresh_refused(refresh_token: str) -> None:
+    """The refresh answers 400 `invalid_grant` for a person provisioning refuses, and a
+    second spend of the retired token is refused too."""
+    with pytest.raises(oauth.OAuthError) as refused:
+        await _refresh(refresh_token)
+    assert (refused.value.error, refused.value.status_code) == ("invalid_grant", 400)
+    policy = "this person cannot sign in under the cell's provisioning policy"
+    assert refused.value.description == policy
+    with pytest.raises(oauth.OAuthError) as again:
+        await _refresh(refresh_token)
+    assert (again.value.error, again.value.status_code) == ("invalid_grant", 400)
+
+
+async def test_the_earlier_session_is_refused_at_its_refresh_after_a_link_to_another_address(
+    directory: Directory, sessions: MemoryOAuthStore
+) -> None:
+    """A session of `acme/pat` signed in under one address refreshes while the account
+    names it. Once the account is linked to another provisioned address, its next
+    refresh is refused and its refresh token retired."""
+    _linked_account(directory)
+    first = await _session(_PAT)
+    second = str((await _refresh(first))["refresh_token"])
+    await account_admin.link_account(_SECOND, "acme", "pat", by="cli:operator")
+    await _refresh_refused(second)
+
+
+async def test_the_first_link_of_a_password_account_admits_its_earlier_token_at_home_only(
+    directory: Directory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`acme/pat` is a password account that was never linked, its handle a platform
+    admin: no org admits its token. Linked to a provisioned address, the token issued
+    before the link acts in `acme`, and in `acme` only once `globex` holds the address."""
+    monkeypatch.setattr(settings, "platform_admins", "pat")
+    directory.account("acme", "pat", "pat@home.test", password=True)
+    directory.provision(_SECOND)
+    token = _password_login(ago=600)
+    assert await scim.refuses_auth(token)
+    assert await admin_routes.admitted_orgs(token, ["acme", "globex"]) == []
+    await account_admin.link_account(_SECOND, "acme", "pat", by="cli:operator")
+    assert await admin_routes.admitted_orgs(token, ["acme", "globex"]) == ["acme"]
+    _globex_holds(directory, _SECOND)
+    await _in_acme_only(token)
+
+
+async def test_tokens_kept_by_an_adopt_act_in_their_own_org_only(directory: Directory) -> None:
+    """An adopt that keeps the owners' tokens links `acme/pat` to the address it names.
+    The token issued before it acts in `acme` only, `globex` holding the address; a
+    token issued ten seconds after it acts in both."""
+    directory.account("acme", "pat", _PAT, password=True)
+    directory.account("globex", "second", _PAT)
+    directory.provision(_PAT)
+    kept = _password_login(ago=600)
+    plan = [{"email": _PAT, "org": "acme", "owner": "pat", "namespace": "pat", "skip": ""}]
+    assert await account_admin.adopt(plan, by="cli:operator", keep_tokens=True) == 1
+    directory.link(_PAT, "acme", "pat", ago=10)
+    await _in_acme_only(kept)
+    assert not await scim.refuses_auth(_password_login(ago=0), org="globex")
+
+
+async def test_the_sign_in_that_links_an_account_is_refused_by_another_org_until_its_refresh(
+    directory: Directory, sessions: MemoryOAuthStore
+) -> None:
+    """The owner's own link is written during their sign-in, so `globex` refuses the
+    first token of that session. The session refreshes, and `globex` admits a token it
+    is issued once the link is past its margin."""
+    directory.account("acme", "pat", _PAT, password=True)
+    directory.account("globex", "second", _PAT)
+    directory.provision(_PAT)
+    await sso_links.link_live(_PAT, [("acme", "pat")], "self")
+    now = int(time.time())
+    grant: Any = {
+        "subject": "pat",
+        "org": "acme",
+        "namespaces": ["pat"],
+        "roles": ["platform_admin"],
+        "family": "family-1",
+        "upstream_refresh": "upstream",
+        "verified_email": _PAT,
+    }
+    issued = await oauth.issue_tokens(grant, "unit-client", since=now)
+    first = verify_token(issued["access_token"])
+    assert not await scim.refuses_auth(first)
+    assert await scim.refuses_auth(first, org="globex")
+    with authz.identity_write("acme"):
+        directory.link(_PAT, "acme", "pat", ago=10)
+    refreshed = verify_token((await _refresh(issued["refresh_token"]))["access_token"])
+    assert not await scim.refuses_auth(refreshed, org="globex")
+
+
+async def test_a_link_row_a_set_password_wrote_counts_as_any_link(directory: Directory) -> None:
+    """A set-password leaves a linked password account. `globex` refuses a token issued
+    before that link and admits one issued after it."""
+    directory.account("acme", "pat", _PAT, password=True)
+    directory.account("globex", "second", _PAT)
+    directory.provision(_PAT)
+    await sso_links.link(_PAT, [("acme", "pat")], "password-link")
+    directory.link(_PAT, "acme", "pat", ago=300)
+    await _in_acme_only(_password_login(ago=600))
+    assert not await scim.refuses_auth(_password_login(ago=0), org="globex")
+
+
+async def test_a_released_accounts_session_is_refused_at_its_refresh(
+    directory: Directory, sessions: MemoryOAuthStore
+) -> None:
+    """A claim release clears the account and forgets its links, and its owner keeps
+    another namespace. The session signed in under the account's address is refused at
+    its next refresh: no active account of the owner names that address."""
+    _linked_account(directory)
+    directory.account("acme", "notes", "", owner="pat")
+    refresh = await _session(_PAT)
+    with authz.identity_write("acme"):
+        directory.rows[("acme", "pat")]["active"] = False
+        del directory.links[(_PAT, "acme", "pat")]
+        directory.fold()
+    await _refresh_refused(refresh)
+
+
+async def test_an_unlink_leaves_the_session_refreshing_and_refuses_its_tokens(
+    directory: Directory, sessions: MemoryOAuthStore
+) -> None:
+    """An unlink ends no session: the account still names the address, so the refresh
+    answers. The account holds it unverified, so no org admits its tokens."""
+    _linked_account(directory)
+    directory.account("globex", "second", _PAT)
+    token = _password_login(ago=600)
+    refresh = await _session(_PAT)
+    assert not await scim.refuses_auth(token)
+    with authz.identity_write("acme"):
+        assert await account_admin.unlink(_PAT, "acme", by="cli:operator") == [("acme", "pat")]
+    assert await scim.refuses_auth(token)
+    assert await admin_routes.admitted_orgs(token, ["acme", "globex"]) == []
+    assert "refresh_token" in await _refresh(refresh)
+
+
+async def test_a_link_writes_no_revocation(
+    directory: Directory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`sso.link` writes the account, the link and one audit row, and revokes nothing."""
+    cut = AsyncMock()
+    for write in ("cut_off", "record_cutoff", "revoke"):
+        monkeypatch.setattr(revocation, write, cut)
+    audited: list[tuple[str, str, str, dict[str, Any]]] = []
+
+    async def emit(event: str, **kw: Any) -> str:
+        audited.append((event, kw["org"], kw["actor"], kw["subject"]))
+        return ""
+
+    monkeypatch.setattr(audit, "emit", emit)
+    monkeypatch.setattr(settings, "platform_admins", "pat")
+    _linked_account(directory)
+    admin = verify_token(_signed_in("pat"))
+    link = routes.LinkInput(email=_SECOND, org="acme", namespace="pat")
+    assert (await routes.sso_link(link, admin))["was"] == _PAT
+    assert cut.await_count == 0
+    linked = {
+        "email": _SECOND,
+        "was": _PAT,
+        "by": "admin:pat",
+        "subject": "pat",
+        "carried_revoked": [],
+        "elsewhere": False,
+    }
+    assert audited == [("auth.sso_linked", "acme", "admin:pat", linked)]
 
 
 # ---- where the decision is asked --------------------------------------------------
@@ -406,14 +764,16 @@ def test_another_org_is_asked_about_a_token_in_one_place() -> None:
     """Fails when a new caller asks the decision of another org by a name: a call of
     `refuses_auth` outside authentication and the provisioning gate, a call of
     `refuses_subject` outside the listed own-org callers or one that passes a token's
-    org, a decision built elsewhere, or `refuses_auth` not passing the token's org."""
+    org or issue time, a decision built elsewhere, or `refuses_auth` not passing the
+    token's org and issue time."""
     calls = _calls()
     assert {(f, fn) for f, fn, _ in calls["refuses_auth"]} == _ASKS_FOR_A_TOKEN
     subject_calls = calls["refuses_subject"]
     outside = [(f, fn, c) for f, fn, c in subject_calls if f not in _OWN_MODULES]
     assert {(f, fn) for f, fn, _ in outside} == _ASKS_FOR_A_SUBJECT
-    assert not [(f, fn) for f, fn, c in outside if any(k.arg == "home" for k in c.keywords)]
+    of_a_token = ("home", "issued_at")
+    assert not [(f, fn) for f, fn, c in outside if any(k.arg in of_a_token for k in c.keywords)]
     assert {(f, fn) for f, fn, _ in calls["_Decision"]} == _BUILDS_A_DECISION
     (passed,) = [c for f, fn, c in subject_calls if (f, fn) == (_OWN_MODULES[0], "refuses_auth")]
-    home = {k.arg: ast.unparse(k.value) for k in passed.keywords}.get("home")
-    assert home == "auth.org"
+    given = {k.arg: ast.unparse(k.value) for k in passed.keywords}
+    assert (given.get("home"), given.get("issued_at")) == ("auth.org", "auth.issued_at")

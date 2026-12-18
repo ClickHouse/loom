@@ -67,6 +67,7 @@ SITES = {
     "server/auth/scim.py::_subjects": "patch: 503; beside sso_links",
     "server/auth/scim_people.py::contacts": "orgs: 503; beside sso_links (the verified-email clause)",
     "server/auth/scim_people.py::holder": "orgs: 503; beside sso_links (the verified-email clause)",
+    "server/auth/scim_people.py::linked_since": "orgs: 503; beside sso_links",
     "server/auth/scim_people.py::owner": "orgs: 503; beside sso_links (the verified-email clause)",
     "server/auth/self_signup.py::_claim_checked": "ch_only: the head's writer or reader under Postgres",
     "server/auth/self_signup.py::_provision_agent": "ch_only: the head's writer or reader under Postgres",

@@ -72,6 +72,7 @@ async def refuses_subject(
     verified_email: str = "",
     also: tuple[str, ...] = (),
     home: str = "",
+    issued_at: int | None = None,
 ) -> bool:
     """Whether provisioning refuses `subject`, or one of the roots in `also`, in `org`.
 
@@ -80,7 +81,15 @@ async def refuses_subject(
     `@`, no `sa:`) is the account `home` holds under it: `org` admits it only through one
     owner of its own active accounts that holds, verified, an address that account holds
     verified, and only while every address of both owners qualifies. An account of `org`
-    that only shares the name admits no one. An address is decided alike in every org."""
+    that only shares the name admits no one. An address is decided alike in every org.
+
+    `issued_at` is the issue time of that token. An org other than `home` admits a name
+    only on a token issued after the newest link of the password accounts of the name's
+    person in `home` (`_Decision.linked_since`), and refuses a token with no issue time.
+
+    `verified_email` is the address a sign-in, a token issue or a refresh verified for
+    `subject`. Where `org` holds an account under `subject`, an active account of its
+    owner must name that address: a session whose account names another is refused."""
     from server.auth import authz, login, scim
 
     try:
@@ -89,6 +98,8 @@ async def refuses_subject(
         return True
     if home == org or home in cell.ORG_FREE or org in cell.ORG_FREE:
         home = ""
+    if issued_at is not None and type(issued_at) is not int:  # a bool is no issue time
+        return True
     email = scim.normalized(verified_email)
     required = requires_provisioning()
     if not required:
@@ -96,12 +107,26 @@ async def refuses_subject(
             if await authz._remembered(("scim", address), scim.deactivated):
                 return True
         return False
-    # authz's memo reads the org at [3], the token's org at [4] and the subject last.
-    key = ("scim_people", cell.deployment_id(), settings.cell, org, home, email, extra, subject)
+    # authz's memo reads the org at [3], the token's org at [4] and the subject last. The
+    # issue time decides in another org alone: None there is a token with none.
+    issued = issued_at if home else 0
+    key = (
+        "scim_people",
+        cell.deployment_id(),
+        settings.cell,
+        org,
+        home,
+        issued,
+        email,
+        extra,
+        subject,
+    )
 
     async def read(primary: str) -> bool:
         seconds = _decision_seconds()
-        decision = _Decision(org, primary, email, _now() + seconds, home=home)
+        decision = _Decision(
+            org, primary, email, _now() + seconds, home=home, issued_at=issued_at, session=True
+        )
         try:
             async with asyncio.timeout(seconds):
                 with ch.own_write_reads(), ch.query_tag("auth.scim_people"):
@@ -121,6 +146,8 @@ class _Decision:
     verified_email: str
     deadline: float
     home: str = ""  # the org of the token, where it is a concrete org other than `org`
+    issued_at: int | None = None  # the issue time of that token
+    session: bool = False  # set by `refuses_subject`: its address is asked of its account
     visiting: set[str] = field(default_factory=set)
     completed: set[str] = field(default_factory=set)
     emails: set[str] = field(default_factory=set)
@@ -236,7 +263,14 @@ class _Decision:
             if self.home and "@" not in folded:
                 await self.elsewhere(folded, mandatory, witnesses)
             else:
-                await self.account(self.org, folded, mandatory, witnesses)
+                named: set[str] = set()
+                owner = await self.account(self.org, folded, named, witnesses)
+                # A session keeps the address it verified only while the account under
+                # its subject names it; the provisioning census sets no `session`.
+                if self.session and subject == self.primary and self.verified_email:
+                    if owner is not None and self.verified_email not in named:
+                        raise _Refused
+                mandatory.update(named)
         self.emails.update(mandatory | witnesses)
         if len(self.emails) > MAX_ITEMS:
             raise _Refused
@@ -308,28 +342,33 @@ class _Decision:
 
     async def account(
         self, org: str, subject: str, mandatory: set[str], witnesses: set[str]
-    ) -> None:
+    ) -> str | None:
         """Add the addresses of the owner `org` holds under `subject`: all of them to
-        `mandatory`, the verified ones and an owner that is itself an address to both."""
+        `mandatory`, the verified ones and an owner that is itself an address to both.
+        Returns that owner, None where `org` holds no account under `subject`."""
         owner = await self.owner(org, subject)
         if owner is not None:
             if "@" in owner:
                 mandatory.add(owner)
                 witnesses.add(owner)
             await self.contacts(org, owner, mandatory, witnesses)
+        return owner
 
     async def elsewhere(self, name: str, mandatory: set[str], witnesses: set[str]) -> None:
         """A name of the token's org asked in another: the account the token's org holds
         under it, and the one owner of `self.org` that holds, verified, an address that
         account holds verified. The addresses of both are mandatory; the witnesses are
-        those of the owner in `self.org`. With no such owner there is no witness."""
+        those of the owner in `self.org`. With no such owner, on a token with no issue
+        time and on one issued before the account's newest link there is no witness."""
         own: set[str] = set()
         verified: set[str] = set()
-        await self.account(self.home, name, own, verified)
-        if not verified:
+        owner = await self.account(self.home, name, own, verified)
+        if owner is None or not verified:
             return
         holder = await self.holder(sorted(verified))
         if holder is None:
+            return
+        if self.issued_at is None or await self.linked_since(owner, sorted(verified)):
             return
         mandatory.update(own)
         if "@" in holder:
@@ -355,6 +394,38 @@ class _Decision:
                 many=True,
             )
         return self._sole_owner(rows)
+
+    async def linked_since(self, owner: str, addresses: list[str]) -> bool:
+        """Whether the token was issued before the newest link of `owner`'s password
+        accounts in the token's org, among the live links that verify one of `addresses`.
+
+        A link changes the address an account holds verified, and a token carries no
+        address, so another org admits the person only on a token issued after every
+        such link. The compare is in whole seconds with the margin of a cutoff
+        (`revocation.past_every_token_before`), since another replica's clock stamps the
+        issue time. A passwordless account is verified without a link and its rows do
+        not count."""
+        from server.auth import revocation
+
+        with pg_mirrors.reading(pg_mirrors.orgs([self.home])):
+            row = await self.query(
+                """SELECT 1 AS newer FROM loom.sso_links FINAL
+                WHERE org = {org:String} AND linked = 1 AND email IN {addresses:Array(String)}
+                  AND toUnixTimestamp(linked_at) + {margin:UInt32} > {issued:Int64}
+                  AND (org, namespace, email) IN (
+                      SELECT org, namespace, contact_email FROM loom.namespaces FINAL
+                      WHERE org = {org:String} AND lower(owner_email) = {owner:String}
+                        AND ifNull(active, true) = true AND password_hash != '')
+                LIMIT 1""",
+                {
+                    "org": self.home,
+                    "owner": owner,
+                    "addresses": addresses,
+                    "issued": self.issued_at,
+                    "margin": 1 + revocation.CLOCK_SKEW_S,
+                },
+            )
+        return row is not None
 
     async def person_refused(self, subject: str) -> bool:
         from server.auth import scim

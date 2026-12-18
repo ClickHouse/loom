@@ -46,7 +46,8 @@ if TYPE_CHECKING:
 
 async def refuses_auth(auth: AuthorizationClaims, *, org: str | None = None) -> bool:
     """Check the effective person and every bearer, creator and parent behind it. Their
-    names are names of the token's own org, whichever org is asked (`refuses_subject`)."""
+    names are names of the token's own org, whichever org is asked, and another org
+    decides them by the token's issue time (`refuses_subject`)."""
     from server.auth.gateway import is_end_user
     from server.auth.scim_people import MAX_ITEMS
 
@@ -65,7 +66,11 @@ async def refuses_auth(auth: AuthorizationClaims, *, org: str | None = None) -> 
     if auth.impersonated_by:
         extra += (auth.impersonated_by,)
     return await refuses_subject(
-        auth.subject, org=auth.org if org is None else org, also=extra, home=auth.org
+        auth.subject,
+        org=auth.org if org is None else org,
+        also=extra,
+        home=auth.org,
+        issued_at=auth.issued_at,
     )
 
 

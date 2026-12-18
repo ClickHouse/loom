@@ -22,6 +22,8 @@ class People:
     users: dict[str, dict[str, Any]] = field(default_factory=dict)
     services: dict[str, dict[str, Any]] = field(default_factory=dict)
     bots: dict[str, bool] = field(default_factory=dict)
+    # (org, owner) -> the second of the newest live link of that owner's password accounts
+    linked_at: dict[tuple[str, str], int] = field(default_factory=dict)
     reads: list[dict[str, Any]] = field(default_factory=list)
     unavailable: bool = False
     on_read: Callable[[], None] | None = None
@@ -73,6 +75,10 @@ class People:
             self.on_read()
         if self.unavailable:
             raise ConnectionError("identity store unavailable")
+        if "AS newer" in sql:  # before the accounts arm: this statement names both tables
+            linked = self.linked_at.get((p["org"], p["owner"]))
+            newer = linked is not None and linked + p["margin"] > p["issued"]
+            return {"newer": 1} if newer else None
         if "loom.namespaces" in sql:
             accounts = [
                 (email.lower(), verified)
@@ -556,7 +562,9 @@ async def test_an_admin_route_reads_the_scim_decision_in_the_org_it_acts_in(
     monkeypatch.setattr(tenancy, "ensure_held", held)
     unlinked = AsyncMock(return_value=[])
     monkeypatch.setattr(account_admin, "unlink", unlinked)
-    admin = principal(Role.PLATFORM_ADMIN, org="acme", subject="ops", service_account=False)
+    admin = principal(
+        Role.PLATFORM_ADMIN, org="acme", subject="ops", service_account=False, issued_at=_ISSUED
+    )
     call = routes.sso_unlink(routes.EmailInput(email="lee@example.test", org="beta"), admin)
     if answer == "provisioned":
         assert await call == {"unlinked": []}
@@ -574,14 +582,18 @@ async def test_an_admin_route_reads_the_scim_decision_in_the_org_it_acts_in(
 # ---- a token's names in an org other than its own ----------------------------------
 
 _PAT = "pat@corp.test"
+_SECOND = "second@corp.test"
+_LINKED = 1_700_000_000  # the second of a link
+_ISSUED = _LINKED + 3600  # an issue time past it
 
 
 def _person(subject: str = "pat", org: str = "acme", **fields: Any) -> Any:
-    """A person's own token of `org`, with no creator, parent or bearer behind it but
-    the ones `fields` names."""
+    """A person's own token of `org`, issued at `_ISSUED`, with no creator, parent or
+    bearer behind it but the ones `fields` names."""
     from server.operations.base import Role
     from tests.unit.principals import principal
 
+    fields.setdefault("issued_at", _ISSUED)
     return principal(
         Role.PLATFORM_ADMIN,
         org=org,
@@ -766,7 +778,9 @@ async def test_a_personal_service_account_is_read_in_the_tokens_org(people):
     people.accounts.append(("globex", "patricia", _PAT, True))
     people.provision(_PAT)
     people.services["sa:personal:one"] = {"created_by": "pat", "lineage": []}
-    assert not await scim.refuses_subject("sa:personal:one", org="globex", home="acme")
+    assert not await scim.refuses_subject(
+        "sa:personal:one", org="globex", home="acme", issued_at=_ISSUED
+    )
     rows = [p["org"] for p in people.reads if p.get("sub") == "sa:personal:one"]
     assert rows == ["acme"]
 
@@ -809,9 +823,9 @@ async def test_an_identity_write_of_either_org_overtakes_another_orgs_read(peopl
     assert await scim.refuses_auth(_person(), org="globex")
 
 
-@pytest.mark.parametrize("failing", range(1, 6))
+@pytest.mark.parametrize("failing", range(1, 7))
 async def test_a_decision_in_another_org_with_a_statement_unread_admits_no_one(people, failing):
-    """Whichever of its five statements cannot be read, the decision answers that
+    """Whichever of its six statements cannot be read, the decision answers that
     sign-in is unavailable, reads no further and is not kept."""
     people.accounts.append(("acme", "pat", _PAT, True))
     people.accounts.append(("globex", "pat", _PAT, True))
@@ -849,21 +863,172 @@ async def test_an_identity_write_of_the_empty_org_leaves_another_orgs_own_decisi
 
 
 @pytest.mark.parametrize(
-    ("theirs", "refused", "statements"), [(_PAT, False, 5), ("q@corp.test", True, 3)]
+    ("theirs", "linked", "refused", "statements"),
+    [(_PAT, None, False, 6), ("q@corp.test", None, True, 3), (_PAT, _ISSUED, True, 4)],
+    ids=["admitted", "no owner holds the address", "issued before the link"],
 )
 async def test_a_decision_in_another_org_reads_a_bounded_number_of_statements(
-    people, theirs, refused, statements
+    people, theirs, linked, refused, statements
 ):
     """Cold, an admission reads the person's account (two statements), the owner that
-    holds their address, that owner's accounts and the provisioned users; a refusal for
-    want of such an owner stops after the third. A repeat reads nothing."""
+    holds their address, the newest link of the person's password accounts, that owner's
+    accounts and the provisioned users: six. A refusal for want of such an owner stops
+    after the third, and a refusal by the link time after the fourth. A repeat reads
+    nothing."""
     people.accounts.append(("acme", "pat", _PAT, True))
     people.accounts.append(("globex", "pat", theirs, True))
     people.provision(_PAT)
     people.provision(theirs)
+    if linked is not None:
+        people.linked_at[("acme", "pat")] = linked
     token = _person()
     assert await scim.refuses_auth(token, org="globex") is refused
     assert len(people.reads) == statements
     for _ in range(3):
         assert await scim.refuses_auth(token, org="globex") is refused
     assert len(people.reads) == statements
+
+
+# ---- the issue time of a token and the newest link of its person's accounts ---------
+
+
+def _shared_address(people: People) -> None:
+    """`acme/pat` and an account of `globex` hold one verified, provisioned address."""
+    people.accounts.append(("acme", "pat", _PAT, True))
+    people.accounts.append(("globex", "pat", _PAT, True))
+    people.provision(_PAT)
+
+
+def _link_time_reads(people: People) -> list[dict[str, Any]]:
+    return [p for p in people.reads if "margin" in p]
+
+
+@pytest.mark.parametrize(
+    ("after", "refused"),
+    [(-600, True), (-1, True), (0, True), (5, True), (6, False), (300, False)],
+)
+async def test_another_org_admits_only_a_token_issued_after_the_persons_newest_link(
+    people, after, refused
+):
+    """`globex` admits `acme/pat` through their shared address only on a token issued
+    after the newest link of the person's password accounts in `acme`: whole seconds,
+    with the margin of a cutoff, so from six seconds after the link's second on. `acme`
+    admits every one of them."""
+    _shared_address(people)
+    people.linked_at[("acme", "pat")] = _LINKED
+    token = _person(issued_at=_LINKED + after)
+    assert not await scim.refuses_auth(token, org="acme")
+    assert await scim.refuses_auth(token, org="globex") is refused
+    (read,) = _link_time_reads(people)
+    assert (read["org"], read["owner"], read["addresses"]) == ("acme", "pat", [_PAT])
+    assert (read["issued"], read["margin"]) == (_LINKED + after, 6)
+
+
+@pytest.mark.parametrize(("after", "refused"), [(-1, True), (6, False)], ids=["before", "after"])
+@pytest.mark.parametrize(
+    "behind",
+    [{"creator": "lee"}, {"parent_subjects": ("lee",)}, {"impersonated_by": "lee"}],
+    ids=["creator", "parent", "bearer"],
+)
+async def test_a_name_behind_a_token_is_decided_by_the_tokens_issue_time(
+    people, behind, after, refused
+):
+    """The creator, a parent and the bearer of a token are decided with the token's
+    issue time: `globex` refuses a token of `pat` with `acme/lee` behind it issued before
+    the newest link of `acme/lee`'s account and admits one issued after it."""
+    _shared_address(people)
+    people.accounts.append(("acme", "lee", "lee@corp.test", True))
+    people.accounts.append(("globex", "lee", "lee@corp.test", True))
+    people.provision("lee@corp.test")
+    people.linked_at[("acme", "lee")] = _LINKED
+    token = _person(issued_at=_LINKED + after, **behind)
+    assert not await scim.refuses_auth(token, org="acme")
+    assert await scim.refuses_auth(token, org="globex") is refused
+
+
+async def test_another_org_refuses_a_principal_with_no_issue_time(people):
+    """A principal with no issue time is refused by every org but its own, with no read
+    of a link time."""
+    _shared_address(people)
+    token = _person(issued_at=None)
+    assert not await scim.refuses_auth(token, org="acme")
+    assert await scim.refuses_auth(token, org="globex")
+    assert not _link_time_reads(people)
+
+
+async def test_the_tokens_own_org_does_not_read_the_link_time(people):
+    """The token's own org decides a token older than the newest link as any other,
+    and reads no link time."""
+    _shared_address(people)
+    people.linked_at[("acme", "pat")] = _LINKED
+    token = _person(issued_at=_LINKED - 600)
+    assert not await scim.refuses_auth(token)
+    assert not await scim.refuses_auth(token, org="acme")
+    assert not _link_time_reads(people)
+
+
+@pytest.mark.parametrize("later_first", [True, False], ids=["later first", "earlier first"])
+async def test_tokens_issued_either_side_of_a_link_do_not_share_a_memo_entry(people, later_first):
+    """In another org a kept decision answers for one issue time: the token issued after
+    the link is admitted and the one issued before it refused, whichever is asked first.
+    In the token's own org the two share one entry, and the second sends no statement."""
+    _shared_address(people)
+    people.linked_at[("acme", "pat")] = _LINKED
+    earlier, later = _person(issued_at=_LINKED - 600), _person(issued_at=_LINKED + 300)
+    asked = [(later, False), (earlier, True)]
+    for token, refused in asked if later_first else reversed(asked):
+        assert await scim.refuses_auth(token, org="globex") is refused
+    assert not await scim.refuses_auth(earlier)
+    sent = len(people.reads)
+    assert not await scim.refuses_auth(later)
+    assert len(people.reads) == sent
+
+
+# ---- a session and the address it signed in with ------------------------------------
+
+
+async def test_a_session_is_refused_once_its_account_names_another_address(people):
+    """A sign-in, a token issue and a refresh carry the address the session verified.
+    Once the account under the subject names another address, the decision that carries
+    the earlier one is refused, both addresses provisioned; the one that carries the
+    address the account names is admitted."""
+    people.accounts.append(("acme", "pat", _SECOND, True))
+    people.provision(_PAT)
+    people.provision(_SECOND)
+    assert await scim.refuses_subject("pat", org="acme", verified_email=_PAT)
+    assert not await scim.refuses_subject("pat", org="acme", verified_email=_SECOND)
+
+
+# id -> (accounts of `acme`, the subject asked, the other arguments of the decision)
+_SESSIONS_ADMITTED: dict[str, tuple[list[tuple[str, str, str, bool]], str, dict[str, Any]]] = {
+    "the account names the address unverified": (
+        [("acme", "pat", _PAT, False)],
+        "pat",
+        {"verified_email": _PAT},
+    ),
+    "no account under the subject": ([], "pat", {"verified_email": _PAT}),
+    "no verified address": ([("acme", "pat", _SECOND, True)], "pat", {}),
+    "a root other than the primary subject": (
+        [("acme", "pat", _PAT, True), ("acme", "lee", _SECOND, True)],
+        "pat",
+        {"verified_email": _PAT, "also": ("lee",)},
+    ),
+    "the owner is itself the address": (
+        [("acme", _PAT, _SECOND, True)],
+        _PAT,
+        {"verified_email": _PAT},
+    ),
+}
+
+
+@pytest.mark.parametrize("case", _SESSIONS_ADMITTED, ids=list(_SESSIONS_ADMITTED))
+async def test_a_session_whose_address_the_account_names_is_decided_by_provisioning(people, case):
+    """The address a session verified is asked of the account under its primary subject
+    alone, and only where the org holds one: an account that names the address
+    unverified or is owned by it, no account, no address and another root are decided
+    by provisioning."""
+    accounts, subject, asked = _SESSIONS_ADMITTED[case]
+    people.accounts.extend(accounts)
+    people.provision(_PAT)
+    people.provision(_SECOND)
+    assert not await scim.refuses_subject(subject, org="acme", **asked)

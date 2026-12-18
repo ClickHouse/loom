@@ -118,7 +118,10 @@ account keeps its subject, grants, namespaces and data; no new one is made.
   revokes every token the adopted subjects hold, so people sign in again, and
   that includes the service-account and MCP tokens they made from their
   sessions: CI using one of those breaks until it gets a bot of its own (see
-  below). `--keep-tokens` keeps them, and with them any tokens a squatter made.
+  below). `--keep-tokens` keeps them, and with them any tokens a squatter made;
+  on a cell that requires SCIM provisioning the kept tokens act in the account's
+  own org only, until the person signs in again
+  ([platform admins](#platform-admins)).
   That revocation holds in every org, so `/v1/admin/sso.adopt` applies without
   `keep_tokens` only with auth off or for a caller every org of the namespace
   directory, and on a cell every org the cell holds, admits: any other caller is
@@ -137,9 +140,11 @@ account keeps its subject, grants, namespaces and data; no new one is made.
 link --email <their provider address> --org <org> --namespace <ns>` shows
   the account, and `--apply` makes that address its contact and links it, so
   their next SSO sign-in lands on it with its subject, grants, data and tokens
-  (none are revoked). On a cell that requires SCIM provisioning, every org from
-  then on decides the tokens issued for the account before the link by the
-  address the account now holds ([platform admins](#platform-admins)). The link
+  (none are revoked). On a cell that requires SCIM provisioning, a session
+  signed in under the old address ends at its next refresh, so the person signs
+  in again under the new one, and an org other than the account's own admits the
+  person only on a token issued after the link
+  ([platform admins](#platform-admins)). The link
   needs SSO on, as adopt does: with self-signup closed,
   nobody can register the freed address and inherit what it named. The old
   address's links go, and a grant once revoked under it is carried to the
@@ -318,7 +323,12 @@ On a cell that requires SCIM provisioning, a platform admin whose subject is a h
 acts in an org other than the one they signed in to only where that org holds an account
 with their verified email, under any name, and every email of both accounts is
 provisioned. An account there with only the same name is another person's and admits no
-one. A person whose accounts in two orgs share a name and no verified email signs in to
+one. A link revokes no token, and the account's own org goes on admitting them. Another
+org admits the person only on a token issued after the newest link of their password
+account: a token issued before that link, or in the six seconds after it, acts in no
+other org, so a platform admin signs in again after a link. A session signed in under an
+address its account no longer names ends at its next refresh. A person whose accounts in
+two orgs share a name and no verified email signs in to
 each org on its own. A platform admin whose subject is their provisioned email is decided
 by that email in every org. A `--platform-admin` bot acts in every org.
 
