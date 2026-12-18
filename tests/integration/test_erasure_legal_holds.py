@@ -522,26 +522,16 @@ async def test_a_write_that_read_before_a_users_erasure_stores_no_name_after_it(
     assert _left(await _census(api.org, "user_id", user)) == {}
 
 
-@pytest.mark.slow
-async def test_a_users_document_step_waits_for_a_write_under_its_claim_and_rewrites_again(
-    control_plane_url: str, ch_client: Any, mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A write holds its document's claim, with the row read under it, while a user's
-    documents step rewrites the protector's name in place: the write then stores the name
-    it read. The step waits for that claim, finds the name again and rewrites it, so it
-    ends only after the write and leaves no version that names the user. In this
-    process, so ClickHouse only: under the Postgres authority the saga first waits out
-    the copiers."""
-    from server.core import pg
-
-    if pg.enabled():
-        pytest.skip("the step runs here without the saga's wait for the copiers")
+async def _step_beside_a_write(
+    api: _Api, user: str, uri: str, monkeypatch: Any, rewritten_once: Callable[[], Awaitable[None]]
+) -> tuple[Any, int]:
+    """A person's write of `uri` held under its document's claim, with the row read
+    under it, while `user`'s documents step runs in this process. Once the step waits on
+    that claim `rewritten_once` runs, inside this process's stores, and the write is let
+    go. (the write's answer, the versions the step rewrote)."""
     from server.erasure.app import saga_steps
     from server.knowledge.app import source_claims
 
-    api, ns, user, uri = await _a_protected_doc(
-        control_plane_url, mint_test_token, monkeypatch, "erasewait"
-    )
     claimed, go, waiting = asyncio.Event(), asyncio.Event(), asyncio.Event()
     heads_under_claim = source_claims.heads_under_claim
 
@@ -564,15 +554,86 @@ async def test_a_users_document_step_waits_for_a_write_under_its_claim_and_rewri
         )
         await asyncio.wait_for(waiting.wait(), 120)
         # The first rewrite is in, and the step does not end while the write runs.
-        assert _protectors(ch_client, api.org, ns, uri) == {"<erased>"}
+        await rewritten_once()
         assert not step.done()
 
         go.set()
         written = await asyncio.wait_for(write, 120)
-        assert await asyncio.wait_for(step, 120) == 2  # a version at each rewrite
+        return written, await asyncio.wait_for(step, 120)
+
+
+@pytest.mark.slow
+async def test_a_users_document_step_waits_for_a_write_under_its_claim_and_rewrites_again(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A write holds its document's claim, with the row read under it, while a user's
+    documents step rewrites the protector's name in place: the write then stores the name
+    it read. The step waits for that claim, finds the name again and rewrites it, so it
+    ends only after the write and leaves no version that names the user. In this
+    process, so ClickHouse only: under the Postgres authority the saga first waits out
+    the copiers."""
+    from server.core import pg
+
+    if pg.enabled():
+        pytest.skip("the step runs here without the saga's wait for the copiers")
+    api, ns, user, uri = await _a_protected_doc(
+        control_plane_url, mint_test_token, monkeypatch, "erasewait"
+    )
+
+    async def rewritten_once() -> None:
+        assert _protectors(ch_client, api.org, ns, uri) == {"<erased>"}
+
+    written, rewritten = await _step_beside_a_write(api, user, uri, monkeypatch, rewritten_once)
+    assert rewritten == 2  # a version at each rewrite
     assert (written.outcome, written.revision) == ("published", 2)
     assert _protectors(ch_client, api.org, ns, uri) == {"<erased>"}
     assert _protector(api, uri) == "<erased>"  # the version the write stored
+    assert _left(await _census(api.org, "user_id", user)) == {}
+
+
+async def _head(org: str, ns: str, uri: str) -> dict[str, Any]:
+    """The document's head row under the Postgres authority."""
+    async with pg.transaction() as conn:
+        row = await conn.fetchval(
+            "SELECT row FROM loom.knowledge_heads"
+            " WHERE org = $1 AND namespace = $2 AND source_uri = $3",
+            org,
+            ns,
+            uri,
+        )
+    return dict(row)
+
+
+@pytest.mark.slow
+async def test_under_postgres_a_users_document_step_waits_for_a_write_under_its_claim(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under the Postgres authority a write holds its document's claim, with the head
+    read under it, while a user's documents step rewrites the protector's name in the
+    head and on ClickHouse's versions: the write then commits the name it read as the
+    document's head. The step waits for that claim, finds the name in the head again and
+    rewrites it, so it ends only after the write, and the head and every ClickHouse
+    version hold `<erased>`. The test's own writes are published before the step runs,
+    so the step meets no delivery still owed."""
+    pg.enabled() or pytest.skip("this process does not run the Postgres authority")
+    api, ns, user, uri = await _a_protected_doc(
+        control_plane_url, mint_test_token, monkeypatch, "erasewaitpg"
+    )
+
+    async def rewritten_once() -> None:
+        head = await _head(api.org, ns, uri)
+        assert (int(head["revision"]), head["protected_by"]) == (1, "<erased>")
+        assert _protectors(ch_client, api.org, ns, uri) == {"<erased>"}
+
+    written, rewritten = await _step_beside_a_write(api, user, uri, monkeypatch, rewritten_once)
+    assert rewritten == 2  # a version at each rewrite
+    assert (written.outcome, written.revision) == ("published", 2)
+    async with stores():
+        head = await _head(api.org, ns, uri)
+    # The head is the version the write committed, with the name the step rewrote there.
+    assert (int(head["revision"]), head["protected_by"]) == (2, "<erased>")
+    assert _protectors(ch_client, api.org, ns, uri) == {"<erased>"}
+    assert _protector(api, uri) == "<erased>"
     assert _left(await _census(api.org, "user_id", user)) == {}
 
 
