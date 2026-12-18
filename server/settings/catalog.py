@@ -3686,7 +3686,7 @@ class MemorySettings(BaseModel):
     memory_link_suggestions_concurrency: Annotated[int, LIVE] = Field(default=4, ge=1)
     # Share (0, 0.5] of the namespace's daily cost cap the suggestion pass may spend, and the
     # share it leaves to every other caller: it also stops once the namespace has spent all
-    # but this share. Above half, that stop would come before the pass's own share.
+    # but this share. Above half, that stop would come before the suggestion pass's own share.
     memory_link_suggestions_cap_share: Annotated[float, LIVE] = Field(default=0.25, gt=0.0, le=0.5)
     # USD a day the suggestion pass may spend in a namespace with no daily cost cap;
     # 0 leaves it unbounded.
