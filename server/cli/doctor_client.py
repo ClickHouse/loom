@@ -71,7 +71,7 @@ from server.cli.install_hooks import (
     written_entries,
 )
 from server.code.domain.clients import HOOK_CLIENTS, HOOK_INSTALL_CLIENTS
-from server.code.domain.index.remote import without_user_info
+from server.code.domain.index.remote import identity_parts
 from server.code.domain.units import LARGE_REPLY_TOOLS
 from server.identity.app.token_clients import CODEX_OUTPUT_TOKEN_LIMIT
 
@@ -828,9 +828,19 @@ def duplicate_registration_check(name: str, entry: dict[str, Any]) -> Check:
     )
 
 
-def _checkout_slug(cwd: Path) -> str:
-    """owner/name of the checkout's origin remote, read without the user info of its
-    URL; "" outside a git repo."""
+# What `client:code-access` says of a checkout whose origin names no repository: no
+# part of the origin.
+_ORIGIN_NOT_NAMED = (
+    "the origin of this checkout names no repository, so the code index was not checked for it"
+)
+
+
+def _checkout_slug(cwd: Path) -> str | None:
+    """owner/name of the checkout's origin remote: the last two parts of the reduction
+    every repository reference is read by (`identity_parts`), so no login, query or
+    fragment is a part of it, and an origin whose path has one part is named by its
+    host and name. "" outside a git repo and without an origin; None for an origin with
+    no repository identity or with one part, which names no repository."""
     try:
         url = subprocess.run(
             ["git", "-C", str(cwd), "config", "--get", "remote.origin.url"],
@@ -841,12 +851,14 @@ def _checkout_slug(cwd: Path) -> str:
         ).stdout.strip()
     except (OSError, subprocess.SubprocessError):
         return ""
-    m = re.search(r"[:/]([^/:]+)/([^/]+?)(?:\.git)?/?$", without_user_info(url))
-    return f"{m.group(1)}/{m.group(2)}" if m else ""
+    if not url:
+        return ""
+    parts = identity_parts(url)
+    return "/".join(parts[-2:]) if len(parts) >= 2 else None
 
 
 def code_access_check(
-    slug: str,
+    slug: str | None,
     base_url: str,
     credentials: list[tuple[str, str]],
     post_json: PostJson | None,
@@ -855,8 +867,11 @@ def code_access_check(
     read the checkout's code index? code.repos (named repo)
     omits an entry the caller cannot read, so "no row" for every credential
     is the state in which every loom_code_* call refuses and the model retries
-    them on each connection."""
+    them on each connection. For a checkout whose origin names no repository (`slug`
+    None) nothing is asked, and the one line holds no part of the origin."""
 
+    if slug is None:
+        return [("client:code-access", WARN, _ORIGIN_NOT_NAMED)]
     if not slug or post_json is None or not credentials:
         return []
     seen: dict[str, list[str]] = {}

@@ -8380,7 +8380,10 @@ in ClickHouse as before.
      `loom-repo:` value, a
      repository URL in a memory's text, and the remote of a checkout that
      `loom ingest-sessions` and `loom import-native-memory` tag by, which then carries
-     its `project:` tag alone. N resolves such a reference as it resolves an
+     its `project:` tag alone. The id the two commands tag is the one the coding-agent
+     plugins stamp for a remote that holds no `?` or `#` and no `@` but the one that
+     ends its login; for any other remote they tag by this rule. N resolves such a
+     reference as it resolves an
      `owner/name`, by the name the code registry holds for the caller: a run is stored
      under that repository's id and name, else with no repository, and
      `decision.pr_block` answers its 404 for one the registry does not hold. A replica
@@ -8395,13 +8398,16 @@ in ClickHouse as before.
      value, for a `--repo` with no `host/owner/name` that holds `://`, an `@`, a `?` or
      a `#`; `loom pr decisions` takes a `host/owner/name` or a URL that names one, so
      it names no repository whose remote names none. Its `loom docs` commands read a
-     `--repo` and the checkout's origin by the same rule: one that names a
-     `host/owner/name` is sent and printed as that alone, any other as given when it
-     holds none of the four, and one that names no `host/owner/name` and holds one of
-     them is sent nowhere and printed nowhere. A command that looks the repository up
-     before it acts asks `code.repos` by the `owner/name` of the reference, and
-     `--repo repo:<id>` or the code namespace names a repository whose remote is not
-     sent. An entry of the code registry has one id
+     `--repo` and the checkout's origin, and `loom skill save` its `--source-repo`, by
+     the same rule: one that names a `host/owner/name` is sent and printed as its host
+     and path alone, every part of the path included, any other as given when it holds
+     none of the four, and one that names no `host/owner/name` and holds one of them is
+     sent nowhere and printed nowhere. A command that looks the repository up before
+     it acts asks `code.repos` by the `owner/name` of the reference, and `--repo` with
+     the host and path of the repository, its `repo:<id>` or its code namespace names
+     a repository whose remote is not sent. `loom doctor` asks `code.repos` by the
+     last two parts of the origin's reduction, and asks nothing and prints no part of
+     an origin with no identity. An entry of the code registry has one id
      on both builds, derived from its remote whatever the path of that remote holds,
      so `code.repos`, the repository documents pass, the anchor pass and the run links
      name it alike on both and no pass sees an id change; a repository whose remote
@@ -8428,9 +8434,12 @@ in ClickHouse as before.
      `tests/unit/test_run_active.py` and `tests/unit/test_run_visibility_app.py` check
      N's side, and `tests/unit/test_cli_why.py`, `tests/unit/test_cli_catch_up.py`,
      `tests/unit/test_cli_runs_active.py`, `tests/unit/test_cli_pr_decisions.py`,
-     `tests/unit/test_cli_docs_check.py`, `tests/unit/test_cli_docs_common.py` and
-     `tests/unit/test_cli_docs_stale.py` the commands. The mixed-version gate does not
-     check this rule.
+     `tests/unit/test_cli_docs_check.py`, `tests/unit/test_cli_docs_common.py`,
+     `tests/unit/test_cli_docs_covering.py`, `tests/unit/test_cli_docs_from_code.py`,
+     `tests/unit/test_cli_docs_confirm.py`, `tests/unit/test_cli_docs_stale.py`,
+     `tests/unit/test_sdk_skill_save_command.py` and
+     `tests/unit/test_doctor_client_registration.py` the commands. The mixed-version
+     gate does not check this rule.
 
 422. **An MCP `initialize` sent with a verified token draws its caller's rate limit on
      N, and a holder keeps a share of the kept agents** (`POST /mcp`; no migration, no

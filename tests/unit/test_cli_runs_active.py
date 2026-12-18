@@ -678,8 +678,8 @@ def test_pr_takes_the_repository_of_the_checkout_or_refuses_with_2(
     assert (code, out) == (2, "")
     assert err == (
         "loom runs: --repo names no repository: pass repo:<id>, a code namespace, an "
-        "owner/name or host/owner/name with no @, ? or #, or a URL that names a host, an "
-        "owner and a name\n"
+        "owner/name or host/owner/name with no @, ? or #, or a URL of a host, an owner and "
+        "a name with no @, ? or # after the host\n"
     )
     assert "made-up" not in json.dumps(server.calls)
     # Each name that line offers is sent as given, and the URL as its host/owner/name.

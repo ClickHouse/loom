@@ -21,9 +21,11 @@ from pathlib import Path
 import pytest
 from loom import _checkout, cli
 
+from server.code.app import repo_scope
 from server.code.app.repos import repo_slug
 from server.code.domain.index import remote as server_remote
 from server.code.domain.index.remote import identity_parts, reference_tag, repo_id_of
+from tests.unit import code_registry_fake
 from tests.unit.code_fixtures import assert_linear
 from tests.unit.git_repo import git
 
@@ -76,6 +78,46 @@ def test_a_repo_reference_with_a_raw_slash_in_its_user_info_names_the_repository
     assert sent == "git.example/acme/api"
     with pytest.raises(ValueError, match="--repo names no repository"):
         _checkout.repo_reference("https://git.example:made-up/acme/api@v2.git")
+
+
+NESTED = "git.example/acme/platform/api"
+
+
+@pytest.mark.parametrize(
+    "ref",
+    [
+        "https://ci:made-up@git.example/acme/platform/api.git",
+        "ci@git.example:acme/platform/api.git",
+        "ssh://ci@git.example:22/Acme/Platform/API",
+        NESTED,
+    ],
+)
+def test_a_repo_reference_holds_every_part_of_a_path_of_more_than_two_parts(ref: str) -> None:
+    """Fails when the reference sent for a repository whose path has more than two parts
+    leaves a part out, or holds a part of a user info: the server matches a name by the
+    last two parts of what it is sent."""
+    assert _checkout.repo_reference(ref) == NESTED
+
+
+@pytest.mark.parametrize("host", ["git.example", "mirror.example"])
+def test_the_reference_sent_names_a_nested_repository_to_the_server(
+    monkeypatch: pytest.MonkeyPatch, host: str
+) -> None:
+    """Fails when the server does not resolve the reference a command sends, for a
+    checkout or a `--repo` of a repository whose path has more than two parts, to that
+    repository: by its id under the host the registry holds, and by its name, the last
+    two parts, under another host name. The registry here is the real resolver over that
+    repository and one named by the first two parts of the same path."""
+    nested = code_registry_fake.entry(
+        "code-api", "acme/platform/api", f"https://{NESTED}.git", org="o"
+    )
+    other = code_registry_fake.entry(
+        "code-platform", "acme/platform", "https://other.example/acme/platform.git", org="o"
+    )
+    code_registry_fake.configure(monkeypatch, nested, other)
+    sent = _checkout.repo_reference(f"https://ci:made-up@{host}/acme/platform/api.git")
+    found = repo_scope.resolve_repository("o", sent)
+    assert found is not None and found.code_namespace == "code-api"
 
 
 NAMED = "https://git.example/acme/api.git"
@@ -143,6 +185,52 @@ def test_a_reference_that_names_no_host_owner_name_is_not_sent(ref: str) -> None
     with pytest.raises(ValueError, match="--repo names no repository"):
         _checkout.repo_reference(ref)
     assert _checkout.owner_name(ref) == ""
+
+
+def _offered(ref: str) -> bool:
+    """Whether a reference is a form the refusal of `--repo` offers: a `repo:<id>`, a
+    code namespace, an owner/name or a host/owner/name with no `@`, `?` or `#`, or a URL
+    of a host, an owner and a name with none of the three after the host."""
+    if not any(c in ref for c in ("://", "@", "?", "#")):
+        return True
+    _, scheme, rest = ref.partition("://")
+    authority, _, path = rest.partition("/")
+    host = authority.rpartition("@")[2]
+    named = [part for part in path.split("/") if part]
+    return bool(scheme and host and len(named) >= 2) and not any(c in host + path for c in "@?#")
+
+
+@pytest.mark.parametrize("ref", UNNAMED)
+def test_the_refusal_offers_no_form_it_refuses(ref: str) -> None:
+    """Fails when the line a refused `--repo` ends with offers a form the reference it
+    refused has: the forms it names are ones the command takes."""
+    assert not _offered(ref)
+    with pytest.raises(ValueError) as refused:
+        _checkout.repo_reference(ref)
+    assert str(refused.value) == (
+        "--repo names no repository: pass repo:<id>, a code namespace, an owner/name or "
+        "host/owner/name with no @, ? or #, or a URL of a host, an owner and a name with no "
+        "@, ? or # after the host"
+    )
+
+
+@pytest.mark.parametrize(
+    ("ref", "sent"),
+    [
+        ("repo:f838eeb29e", "repo:f838eeb29e"),
+        ("code-api", "code-api"),
+        ("acme/api", "acme/api"),
+        ("git.example/acme/api", "git.example/acme/api"),
+        ("https://git.example/acme/api.git", "git.example/acme/api"),
+        ("https://ci:made-up@git.example/acme/api.git", "git.example/acme/api"),
+        ("ssh://ci@git.example:2222/acme/platform/api", "git.example/acme/platform/api"),
+    ],
+)
+def test_each_form_the_refusal_offers_is_taken(ref: str, sent: str) -> None:
+    """Fails when `--repo` refuses a form its refusal offers, or sends more of it than
+    what names the repository."""
+    assert _offered(ref)
+    assert _checkout.repo_reference(ref) == sent
 
 
 @pytest.mark.parametrize(

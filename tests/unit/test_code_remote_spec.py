@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import re
 from pathlib import Path
 
 import pytest
@@ -9,6 +10,9 @@ from server.code.domain.index.remote import parse_remote, repo_key, written_ref
 
 SERVER = Path(__file__).resolve().parents[2] / "server"
 REMOTE = "server.code.domain.index.remote"
+# The folders of a source tree whose modules can load the server's functions: the
+# server, and the benchmark harnesses, which import it and hold no registry entry.
+FOLDERS = ("server", "bench")
 # What reduces and hashes the remote of a registry entry.
 OF_AN_ENTRY = {"repo_tag", "host_owner_name"}
 # The functions that take an entry's remote as their `git_remote` parameter and pass it.
@@ -194,12 +198,17 @@ def test_a_written_ref_keeps_no_scheme_or_user_info(ref: str, shown: str) -> Non
 
 
 class _Sources:
-    """The modules under `root`/server whose text holds a name a function of OF_AN_ENTRY
-    goes by, each parsed once, with the names it binds to one of the two by an import."""
+    """The modules under the FOLDERS of `root` whose text holds a name a function of
+    OF_AN_ENTRY goes by, each parsed once, with the names it binds to one of the two by
+    an import."""
 
     def __init__(self, root: Path) -> None:
         self.root = root
-        texts = {p: p.read_text(encoding="utf-8") for p in sorted((root / "server").rglob("*.py"))}
+        texts = {
+            p: p.read_text(encoding="utf-8")
+            for folder in FOLDERS
+            for p in sorted((root / folder).rglob("*.py"))
+        }
         known = set(OF_AN_ENTRY)
         while True:  # a module can import one of the two under another name
             self.paths = {
@@ -323,8 +332,8 @@ def _of_an_entry(arg: ast.expr | None, passes_parameter: bool) -> bool:
 
 
 def _entry_loads(root: Path) -> tuple[int, list[str]]:
-    """Every load of a function of OF_AN_ENTRY in the modules under `root`/server other
-    than REMOTE that the walk judges: (how many are a call whose first argument,
+    """Every load of a function of OF_AN_ENTRY in the modules under the FOLDERS of `root`
+    other than REMOTE that the walk judges: (how many are a call whose first argument,
     positional or keyword, is the remote of a registry entry, each other one as
     `file:line`). It judges three forms. A name an import statement binds to one of the
     two, in REMOTE or in a module that imports it: a plain, a relative, a star or a
@@ -369,13 +378,13 @@ def _entry_loads(root: Path) -> tuple[int, list[str]]:
 
 
 def test_the_registry_reduction_is_called_with_the_remote_of_an_entry_alone() -> None:
-    """Fails when a module of server/ other than remote.py reads `repo_tag` or
-    `host_owner_name`, in one of the forms `_entry_loads` judges, otherwise than to call
-    it with the `git_remote` of a registry entry as its first argument: the two reduce
-    and hash the remote of an entry, whose id they keep whatever its path holds. A
-    reference a request, a document, a command or a checkout names is reduced by
-    `identity_parts` and hashed by `reference_tag`. The count is every call site: a new
-    one is a new reader of an entry's remote, and is added here."""
+    """Fails when a module of server/ other than remote.py, or one of bench/, reads
+    `repo_tag` or `host_owner_name`, in one of the forms `_entry_loads` judges, otherwise
+    than to call it with the `git_remote` of a registry entry as its first argument: the
+    two reduce and hash the remote of an entry, whose id they keep whatever its path
+    holds. A reference a request, a document, a command, a checkout or a benchmark seed
+    names is reduced by `identity_parts` and hashed by `reference_tag`. The count is
+    every call site: a new one is a new reader of an entry's remote, and is added here."""
     assert _entry_loads(SERVER.parent) == (13, [])
 
 
@@ -451,6 +460,18 @@ PLANTED: dict[str, tuple[str, list[int]]] = {
         "    return getattr(remote, 'repo_tag')(url), key, row['repo_tag']\n",
         [5],
     ),
+    # a benchmark seed, which holds a reference and no entry; its own function of the
+    # same name is not the registry's
+    "bench/seed.py": (
+        "from server.code.domain.index.remote import repo_tag\n\n"
+        "def repo_id(repo):\n    return repo_tag(repo).removeprefix('repo:')\n",
+        [4],
+    ),
+    "bench/copy.py": (
+        "def repo_tag(remote):\n    return remote\n\n"
+        "def tag(remote):\n    return repo_tag(remote)\n",
+        [],
+    ),
     # a function of the same name that another module defines is not the registry's
     "server/memory/domain/user_corrections.py": (
         "def repo_tag(tags):\n    return next(iter(tags), '')\n",
@@ -470,10 +491,10 @@ def test_the_walk_names_each_other_way_to_reach_the_registry_reduction(tmp_path:
     it, a bare reference passed on, a keyword call with another value, a dotted, a
     relative or a star import, another name given at the import, a local variable
     named `git_remote`, a dotted chain under an imported package, a name assigned the
-    module or assigned such a name, or either name given to `getattr` as text; or when
-    it names a function of the same name that another module defines, reached by a
-    chain or an assigned name too, a field of that name, another name given to
-    `getattr`, or the text of either name used as a key."""
+    module or assigned such a name, either name given to `getattr` as text, or a call
+    in a module of bench/; or when it names a function of the same name that another
+    module defines, reached by a chain or an assigned name too, a field of that name,
+    another name given to `getattr`, or the text of either name used as a key."""
     (tmp_path / "server/code/domain/index").mkdir(parents=True)
     (tmp_path / "server/code/domain/index/remote.py").write_text("def repo_tag(remote): ...\n")
     for name, (text, _) in PLANTED.items():
@@ -481,3 +502,131 @@ def test_the_walk_names_each_other_way_to_reach_the_registry_reduction(tmp_path:
         (tmp_path / name).write_text(text, encoding="utf-8")
     named = sorted(f"{name}:{line}" for name, (_, lines) in PLANTED.items() for line in lines)
     assert _entry_loads(tmp_path) == (1, named)
+
+
+# The two client packages: the commands of the Python SDK and of the server package.
+CLIENTS = ("sdk/python/loom", "server/cli")
+# Each function of CLIENTS that asks git for the URL of a remote, with the function of
+# the one reduction its value goes through there, before a part of it is compared, sent
+# or printed: sdk/python/loom/_checkout.py holds the SDK's, and
+# server/code/domain/index/remote.py the server package's.
+REMOTE_READERS = {
+    ("sdk/python/loom/_checkout.py", "origin_repo"): "without_user_info",
+    ("sdk/python/loom/_checkout.py", "push_remote"): "canonical_remote",
+    ("server/cli/native_memory.py", "checkout_remote"): "without_user_info",
+    ("server/cli/doctor_client.py", "_checkout_slug"): "identity_parts",
+}
+# The functions of CLIENTS that cut a `.git` suffix, which a pattern that takes an owner
+# or a name out of a remote does: the SDK's reduction, and the comparison of the source
+# of a plugin marketplace with one name, which sends and prints none of it.
+SUFFIX_CUTS = {
+    ("sdk/python/loom/_checkout.py", "_identity_parts"),
+    ("server/cli/doctor_client.py", "_codex_marketplace_is_ours"),
+}
+_REMOTE_URL = re.compile(r"remote\.\S*\burl\b|get-url|ls-remote")
+
+
+def _client_readers(root: Path) -> tuple[dict[tuple[str, str], set[str]], set[tuple[str, str]]]:
+    """What the modules under the CLIENTS of `root` hold: ({(file, function): the names
+    it calls} for each function that asks git for the URL of a remote, the (file,
+    function) of each cut of a `.git` suffix). A read is a text, outside a docstring,
+    that names the `url` key of a remote or `get-url` or `ls-remote`, an f-string
+    included; a cut is that suffix escaped in a pattern, or given to `removesuffix` or
+    `endswith`. A function is named by itself, an enclosed one by its own name, and the
+    module's own level as ''."""
+    readers: dict[tuple[str, str], set[str]] = {}
+    cuts: set[tuple[str, str]] = set()
+    for path in sorted(p for folder in CLIENTS for p in (root / folder).rglob("*.py")):
+        text = path.read_text(encoding="utf-8")
+        if "remote" not in text and ".git" not in text and "get-url" not in text:
+            continue
+        tree, where = ast.parse(text), path.relative_to(root).as_posix()
+        functions = [
+            f for f in ast.walk(tree) if isinstance(f, ast.FunctionDef | ast.AsyncFunctionDef)
+        ]
+        inside = {id(n): f.name for f in functions for n in ast.walk(f)}
+        called = {
+            f.name: {
+                getattr(n.func, "id", "") or getattr(n.func, "attr", "")
+                for n in ast.walk(f)
+                if isinstance(n, ast.Call)
+            }
+            for f in functions
+        }
+        documented = [tree, *functions, *(c for c in ast.walk(tree) if isinstance(c, ast.ClassDef))]
+        skipped = {
+            id(d.body[0].value)
+            for d in documented
+            if d.body and isinstance(d.body[0], ast.Expr) and ast.get_docstring(d) is not None
+        }
+        for node in ast.walk(tree):
+            at = (where, inside.get(id(node), ""))
+            if isinstance(node, ast.JoinedStr):
+                parts = [v.value if isinstance(v, ast.Constant) else "{}" for v in node.values]
+                held = "".join(str(part) for part in parts)
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+                held = "" if id(node) in skipped else node.value
+            else:
+                held = ""
+            if _REMOTE_URL.search(held):
+                readers[at] = called.get(at[1], set())
+            suffix = (
+                isinstance(node, ast.Call)
+                and getattr(node.func, "attr", "") in {"removesuffix", "endswith"}
+                and any(isinstance(a, ast.Constant) and a.value == ".git" for a in node.args)
+            )
+            if suffix or "\\.git" in held:
+                cuts.add(at)
+    return readers, cuts
+
+
+def test_a_client_reads_a_remote_through_the_one_reduction_alone() -> None:
+    """Fails when a function of sdk/python/loom or server/cli that is not listed asks git
+    for the URL of a remote, when a listed one does not pass it to the function of the
+    reduction named beside it, or when another function of the two packages cuts a `.git`
+    suffix, as a pattern of its own that takes an owner or a name out of a remote does.
+    The readers of a remote and of a repository option are the functions of
+    sdk/python/loom/_checkout.py and the server's reduction: a new reader goes through
+    one of them and is added here."""
+    readers, cuts = _client_readers(SERVER.parent)
+    assert sorted(readers) == sorted(REMOTE_READERS)
+    assert {
+        at: through for at, through in REMOTE_READERS.items() if through not in readers[at]
+    } == {}
+    assert cuts == SUFFIX_CUTS
+
+
+def test_the_client_walk_names_a_reader_and_a_pattern_of_its_own(tmp_path: Path) -> None:
+    """Fails when the walk over the client packages passes a function that asks git for
+    the URL of a remote by its config key, by an f-string of it or by `get-url`, or one
+    that cuts a `.git` suffix in a pattern or with `removesuffix`; or when it names a
+    docstring that holds the key, or a text that names the `.git` folder."""
+    planted = {
+        "server/cli/slug.py": (
+            "import re, subprocess\n\n"
+            "def slug(cwd):\n"
+            '    """Reads remote.origin.url."""\n'
+            '    url = subprocess.run(["git", "config", "--get", "remote.origin.url"]).stdout\n'
+            '    return re.search(r"[:/]([^/:]+)/([^/]+?)(?:\\.git)?/?$", url)\n\n'
+            "def said():\n"
+            '    """Asks for remote.origin.url nowhere."""\n'
+            '    return (root / ".git").exists()\n'
+        ),
+        "sdk/python/loom/named.py": (
+            "def pushed(git, name):\n"
+            '    return git(["remote", "get-url", "--push", name])\n\n'
+            "def any_remote(git, name):\n"
+            '    return git(["config", f"remote.{name}.url"]).removesuffix(".git")\n'
+        ),
+    }
+    for name, text in planted.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    readers, cuts = _client_readers(tmp_path)
+    assert sorted(readers) == [
+        ("sdk/python/loom/named.py", "any_remote"),
+        ("sdk/python/loom/named.py", "pushed"),
+        ("server/cli/slug.py", "slug"),
+    ]
+    assert readers["server/cli/slug.py", "slug"] == {"run", "search"}
+    assert cuts == {("server/cli/slug.py", "slug"), ("sdk/python/loom/named.py", "any_remote")}

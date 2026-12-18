@@ -948,6 +948,38 @@ def test_commit_asks_for_and_names_a_repository_with_a_login_by_its_name_alone(
     assert not holds_user_info(server, out, err)
 
 
+@pytest.mark.parametrize("named", ["origin", "--repo"])
+@pytest.mark.parametrize("option", [(), ("--json",)], ids=("text", "json"))
+def test_commit_names_a_repository_whose_path_has_more_than_two_parts_by_every_part(
+    wired: Wire,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    named: str,
+    option: tuple[str, ...],
+) -> None:
+    """`confirm --commit` with a `--repo`, or in a checkout with an origin, whose path has
+    more than two parts. Fails when `knowledge.list` is sent a `repo` without a part of
+    the path (the server matches a name by its last two parts), when `code.repos` is
+    asked for another name than those last two parts, or when the note for a repository
+    the server does not know, on standard output or under `--json` on standard error,
+    names it otherwise or holds a part of the login."""
+    reference = "https://ci:made-up@git.example/acme/platform/api.git"
+    if named == "origin":
+        checkout(tmp_path / "api", reference, {"a.md": "# A\n"})
+        monkeypatch.chdir(tmp_path / "api")
+    server = wired(NoRepository())
+    nested = "git.example/acme/platform/api"
+    note = f"{nested}: not checked: unknown to this server, or you cannot read it\n"
+    typed = ("--repo", reference) if named == "--repo" else ()
+    args = ["--commit", COMMIT, "--moved", "--note", "x", *typed, *option]
+    code, out, err = docs(capsys, "confirm", *args)
+    assert [b["repo"] for b in server.sent("knowledge.list")] == [nested]
+    assert [b["repo"] for b in server.sent("code.repos")] == ["platform/api"]
+    assert (code, out, err) == ((2, "", note) if option else (2, note, ""))
+    assert not holds_user_info(server, out, err)
+
+
 @pytest.mark.parametrize("reference", NOT_NAMED)
 @pytest.mark.parametrize("named", ["origin", "--repo"])
 @pytest.mark.parametrize("option", [(), ("--json",)], ids=("text", "json"))
@@ -974,7 +1006,8 @@ def test_commit_sends_and_prints_nothing_of_a_reference_that_names_no_host_owner
         2,
         "",
         "loom docs confirm: --repo, or without it the origin of this checkout, names no "
-        "repository; pass --repo repo:<id> or a code namespace\n",
+        "repository; pass --repo with the host and path of the repository (no @, ? or #), "
+        "its repo:<id> or its code namespace\n",
     )
     assert server.bodies == {}
 

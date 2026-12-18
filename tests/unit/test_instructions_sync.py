@@ -821,8 +821,8 @@ async def test_a_marker_whose_ref_sits_here_is_never_unwritable(world: World) ->
 def test_repo_given_as_a_remote_url_is_its_tag() -> None:
     from server.code.domain.index.remote import reference_tag
 
-    url = "https://user:secret@github.com/Owner/App.git"
-    assert instructions.normalise_repo(url) == reference_tag(url)
+    url = "https://ci:made-up@git.example/Acme/Api.git"
+    assert instructions.normalise_repo(url) == reference_tag(url) == "repo:f838eeb29e"
     assert instructions.normalise_repo(TAG) == TAG
     with pytest.raises(ValidationError) as e:
         instructions.normalise_repo("not a repository")

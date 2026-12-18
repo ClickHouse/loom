@@ -100,8 +100,10 @@ def without_user_info(reference: str) -> str:
     reads a reference by the same rule (`without_user_info` in
     server/code/domain/index/remote.py). An option of this package's commands that takes
     a repository reference declares this as its `type`, so what a command reduces and
-    compares is the value read here; what it sends and prints is `repo_reference` of
-    that value."""
+    compares is the value read here; what it sends and prints is what names the
+    repository in that value (`repo_reference`, or the `canonical_remote` or `owner_name`
+    a lookup asks by), and nothing of a value that names none and holds `://`, an `@`,
+    a `?` or a `#`."""
     value = _invisible.strip(reference).strip()
     scheme = SCHEME.match(value)
     if scheme is None:
@@ -300,10 +302,17 @@ def reads_checkout(checkout: Checkout, repo: str, namespace: str | None) -> bool
     return owner_name(repo) == owner_name(checkout.remote)
 
 
-# What `repo_reference` refuses a value with: the names that work, and none of the value.
+# The two forms that state a host and that `repo_reference` takes. Every value it
+# refuses is neither: a URL it refuses names no owner or holds one of the three
+# characters after the host it is read with.
+HOSTED = (
+    "host/owner/name with no @, ? or #, or a URL of a host, an owner and a name with no "
+    "@, ? or # after the host"
+)
+# What `repo_reference` refuses the value of `{option}` with: the names that work, and
+# none of the value.
 NOT_NAMED = (
-    "--repo names no repository: pass repo:<id>, a code namespace, an owner/name or "
-    "host/owner/name with no @, ? or #, or a URL that names a host, an owner and a name"
+    "{option} names no repository: pass repo:<id>, a code namespace, an owner/name or " + HOSTED
 )
 
 
@@ -315,16 +324,20 @@ def unnamed(repo: str) -> bool:
     return not canonical_remote(repo) and ("://" in repo or any(c in repo for c in "@?#"))
 
 
-def repo_reference(repo: str) -> str:
-    """The repository a command's `--repo` names, as the command sends it: the
-    `host/owner/name` of a remote URL or a host/owner/name reference, read without the
-    user info of a URL, else the value itself (an owner/name, a code namespace or a
-    `repo:<id>`); '' for none. ValueError(`NOT_NAMED`) for a value that is `unnamed`: a
-    URL that names no repository, and any value with an `@`, a `?` or a `#` that names
-    none."""
+def repo_reference(repo: str, *, option: str = "--repo") -> str:
+    """The repository the value of a command's `option` names, as the command sends and
+    prints it: the host and path of a remote URL or a host/owner/name reference, every
+    part of its reduction (`_identity_parts`) joined, so read without the user info of a
+    URL; else the value itself (an owner/name, a code namespace or a `repo:<id>`); ''
+    for none. Every part is sent, not the first three: the server derives the id from
+    the first three and matches a name by the last two, so a repository whose path has
+    more than two parts is found by either. ValueError(`NOT_NAMED`, which names
+    `option`) for a value that is `unnamed`: a URL that names no repository, and any
+    value with an `@`, a `?` or a `#` that names none."""
     if unnamed(repo):
-        raise ValueError(NOT_NAMED)
-    return canonical_remote(repo) or repo
+        raise ValueError(NOT_NAMED.format(option=option))
+    parts = _identity_parts(repo)
+    return "/".join(parts) if len(parts) >= 3 else repo
 
 
 def no_repository(checkout: Checkout | None) -> str:

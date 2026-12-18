@@ -181,7 +181,8 @@ NO_HOST_OWNER_AND_NAME = [
 # names the two forms `--repo` takes for a repository whose remote has no identity.
 NOT_NAMED = (
     "loom docs confirm: --repo, or without it the origin of this checkout, names no "
-    "repository; pass --repo repo:<id> or a code namespace\n"
+    "repository; pass --repo with the host and path of the repository (no @, ? or #), "
+    "its repo:<id> or its code namespace\n"
 )
 
 

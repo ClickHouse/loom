@@ -337,10 +337,11 @@ record `mcp`.
 
 `loom docs stale` and `loom docs confirm` run with the session `loom login` stored, from
 any terminal. They print the server's notes as served. A `loom docs` command that takes
-the repository from the checkout names it by the URL of the checkout's `origin` remote,
-and sends and prints that URL without the user info (`user@` or `user:password@`) of a
-URL with a scheme; an origin in the `user@host:path` form is sent and printed as git
-prints it. A URL given with `--repo` is sent and printed the same way.
+the repository from the checkout reads the URL of the checkout's `origin` remote, and a
+URL given with `--repo`, by
+[one rule](code-index/repositories.md#how-loom-reads-a-repository-reference): it sends
+and prints the host and path the URL names, never the URL, and nothing of one that
+names no `host/owner/name`.
 
 ```bash
 loom docs stale                         # the repository of this checkout's origin remote

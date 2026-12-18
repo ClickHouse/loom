@@ -32,10 +32,10 @@ from tests.unit.docs_cli import (
 )
 
 COMMIT = "a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0"
-ORIGIN = "https://example.com/acme/widgets.git"
+ORIGIN = "https://git.example/acme/api.git"
 # What the lookup asks `code.repos` for in a checkout of ORIGIN, and how a line names
 # the repository: its `owner/name`, and its `host/owner/name`.
-ASKED, NAMED = "acme/widgets", "example.com/acme/widgets"
+ASKED, NAMED = "acme/api", "git.example/acme/api"
 
 
 @pytest.fixture
@@ -48,7 +48,7 @@ def _repos() -> dict[str, Any]:
         "namespace": "widgets",
         "primary_namespace": "widgets",
         "readable": True,
-        "repo_key": "example.com/acme/widgets",
+        "repo_key": NAMED,
         "documents": {"repo_id": "r1"},
     }
     return {"repos": [row]}
@@ -768,10 +768,48 @@ def test_a_repository_reference_with_no_identity_is_not_sent_or_printed(
     assert (code, out) == (2, "")
     assert err == (
         "loom docs check: --repo, or without it the origin of this checkout, names no "
-        "repository; pass --repo repo:<id> or a code namespace\n"
+        "repository; pass --repo with the host and path of the repository (no @, ? or #), "
+        "its repo:<id> or its code namespace\n"
     )
     assert "made" not in err and "unknown to this server" not in err
     assert server.bodies == {}
+
+
+def test_a_checkout_whose_origin_has_a_path_of_one_part_is_named_by_its_host_and_path(
+    wired: Wire, branch: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the checkout check, in a checkout whose origin is a URL with a path of
+    one part, sends a request or ends otherwise than with exit 2 and the line that says
+    what `--repo` takes; or when the first form that line offers, the host and path of
+    the repository, is refused, is asked of `code.repos` otherwise than as given, or
+    does not check the files of the repository the server lists for it. Such a
+    repository has no id, so its host and path is the name a reference gives it."""
+    origin = "https://ci:made-up@git.example/api.git"
+    subprocess.run(["git", "remote", "set-url", "origin", origin], cwd=branch, check=True)
+    row = {
+        "namespace": "api",
+        "primary_namespace": "api",
+        "readable": True,
+        "repo_key": "git.example/api",
+        "documents": {"repo_id": ""},
+    }
+    answer = {"check_results": [_text_result("docs/a.md"), _text_result("docs/new.md")]}
+    server = wired(ScriptedServer(code_repos=[{"repos": [row]}], knowledge_inspect=[answer]))
+    assert docs(capsys, "check", "--changed", "main") == (
+        2,
+        "",
+        "loom docs check: --repo, or without it the origin of this checkout, names no "
+        "repository; pass --repo with the host and path of the repository (no @, ? or #), "
+        "its repo:<id> or its code namespace\n",
+    )
+    assert server.bodies == {}
+    code, out, err = docs(capsys, "check", "--changed", "main", "--repo", "git.example/api")
+    assert (code, err) == (0, "")
+    assert [sent["repo"] for sent in server.sent("code.repos")] == ["git.example/api"]
+    (sent,) = server.sent("knowledge.inspect")
+    assert sent["namespace"] == "api"
+    assert [t["repo_path"] for t in sent["check_texts"]] == ["docs/a.md", "docs/new.md"]
+    assert not holds_user_info(server, out, err)
 
 
 def test_a_shallow_clone_without_the_base_exits_2(

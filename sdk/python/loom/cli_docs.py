@@ -82,10 +82,12 @@ CLI_TEXT: Mapping[str, str] = {
     "cli.declined": "nothing was changed",
     "cli.no_such_document": "loom docs {cmd}: {address}: no such document",
     "cli.repo_unknown": "loom docs {cmd}: {ref}: unknown to this server, or you cannot read it",
-    # For a reference nothing is sent for, and for one that is not printed: no value.
+    # For a reference nothing is sent for, and for one that is not printed: no value. It
+    # offers what names any repository: one whose path has one part has no id.
     "cli.repo_not_named": (
         "loom docs {cmd}: --repo, or without it the origin of this checkout, names no "
-        "repository; pass --repo repo:<id> or a code namespace"
+        "repository; pass --repo with the host and path of the repository (no @, ? or #), "
+        "its repo:<id> or its code namespace"
     ),
     "cli.repo_ambiguous": (
         "loom docs {cmd}: {ref} names more than one repository ({names}); name one by its "
@@ -928,10 +930,10 @@ def need_terminal(cmd: str) -> int:
 
 
 def sent_reference(ref: str, *, cmd: str) -> str:
-    """`ref` as a command sends and prints it (`_checkout.repo_reference`): its
-    `host/owner/name`, else the value itself, which holds none of `://`, `@`, `?` and
-    `#`; '' for none. A reference that names no repository ends the command with the
-    line that holds none of it."""
+    """`ref` as a command sends and prints it (`_checkout.repo_reference`): its host and
+    path, the `host/owner/name` with any part after it, else the value itself, which
+    holds none of `://`, `@`, `?` and `#`; '' for none. A reference that names no
+    repository ends the command with the line that holds none of it."""
     try:
         return _checkout.repo_reference(ref)
     except ValueError:

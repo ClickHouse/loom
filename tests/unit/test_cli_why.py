@@ -158,16 +158,28 @@ def test_outside_a_checkout_the_repository_must_be_named(
     assert code == 2 and "pass --repo" in err and not server.sent
 
 
+@pytest.mark.parametrize(
+    "repo",
+    [
+        "https://ci:made-up@git.example/acme",
+        "https://git.example/acme/api.git?name=made-up",
+        "https://git.example/acme/api#made-up",
+        "https://git.example/acme/api@v2",
+    ],
+)
 def test_a_repo_url_that_names_no_repository_is_refused_unsent(
-    monkeypatch, tmp_path, outside, capsys
+    monkeypatch, tmp_path, outside, capsys, repo: str
 ) -> None:
+    """Fails when a URL that is none of the forms the refusal offers is sent: one of a
+    host and a name alone, or of a host, an owner and a name with a `?`, a `#` or an
+    `@` after the host; or when the refusal holds a part of it."""
     server = _wired(monkeypatch, tmp_path, _Server(FOUND))
-    code, out, err = _why(capsys, "src/a.py:10", "--repo", "https://ci:made-up@git.example/acme")
+    code, out, err = _why(capsys, "src/a.py:10", "--repo", repo)
     assert (code, out) == (2, "") and not server.sent
     assert err == (
         "loom why: --repo names no repository: pass repo:<id>, a code namespace, an "
-        "owner/name or host/owner/name with no @, ? or #, or a URL that names a host, an "
-        "owner and a name\n"
+        "owner/name or host/owner/name with no @, ? or #, or a URL of a host, an owner and "
+        "a name with no @, ? or # after the host\n"
     )
 
 

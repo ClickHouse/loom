@@ -755,20 +755,27 @@ and neither holds a part of the value. An operation answers it as a 422
 `VALIDATION_FAILED`, and `loom decisions extract --repo` exits 2 before it connects. A
 `loom` command the Python SDK serves that sends the value as it read it shows the
 refusal of the operation it calls. `loom why`, `loom catch-up`, `loom runs` with no
-action and every `loom docs` command read a reference, given as `--repo` or read from
-the checkout's origin, by one rule. One that names a `host/owner/name` is sent and
-printed as that `host/owner/name` alone; a `loom docs` command that looks the
-repository up before it acts (`check`, `enable`, a path named with `--repo`, a file of
-the checkout, `stale`, `confirm --commit`) asks `code.repos` by the `owner/name` of the
-reference, the last two parts of its reduction, and matches the host the reference
+action, every `loom docs` command and `loom skill save` read a reference, given as
+`--repo` (`--source-repo` of `loom skill save`) or read from the checkout's origin, by
+one rule. One that names a `host/owner/name` is sent and printed as its host and path
+alone: the `host/owner/name` and every part of the path after it, lowercased, with no
+scheme, user info, port or `.git`. Every part is sent since the server derives the id
+from the first three and matches a name by the last two, so a repository whose path has
+more than two parts is found by either. `loom why`, `loom catch-up` and `loom runs`
+name the origin of a checkout by its `host/owner/name`. A `loom docs` command that looks
+the repository up before it acts (`check`, `enable`, a path named with `--repo`, a file
+of the checkout, `stale`, `confirm --commit`) asks `code.repos` by the `owner/name` of
+the reference, the last two parts of its reduction, and matches the host the reference
 states itself. Any other is sent and printed as given, and only when it holds none of
 `://`, `@`, `?` and `#`. One that names no `host/owner/name` and holds one of them
-(`https://host/name`, `git@host:name.git`, `https://host/owner/name@v2`) is sent nowhere
-and printed nowhere: a `--repo` exits 2 with a line that holds none of the value, and
-`loom why`, `loom catch-up` and `loom runs` read a checkout whose origin is such a value
-as one with no origin that names a repository. Name the repository by
-`--repo repo:<id>` or `--repo` with its code namespace, or by its `owner/name` when that
-holds no `@`, `?` or `#`. `loom why` and
+(`https://host/name`, `git@host:name.git`, `https://host/owner/name@v2`,
+`https://host/owner/name?ref=main`) is sent nowhere and printed nowhere: a `--repo` or
+a `--source-repo` exits 2 with a line that holds none of the value and names the forms
+that work, and `loom why`, `loom catch-up` and `loom runs` read a checkout whose origin
+is such a value as one with no origin that names a repository. Name the repository by
+`--repo repo:<id>` or `--repo` with its code namespace, or by its host and path or its
+`owner/name` when they hold no `@`, `?` or `#`: a repository whose path has one part has
+no id, and `--repo host/name` names it. `loom why` and
 `loom catch-up` take the code namespace as `--namespace` too; `--namespace` of
 `loom runs` names the namespaces whose runs are listed, and no repository.
 `loom pr decisions` sends the `host/owner/name` of the value, of gh's default repository
@@ -781,11 +788,18 @@ In a checkout whose origin names no `host/owner/name` and holds one of the four,
 `loom docs check`, `covering`, `from-code` and `confirm --commit` exit 2 with the line
 of a `--repo`; a file of the checkout is read as a `source_uri` of the token's
 namespace; and `loom docs stale` lists the token's namespace and compares no section
-with the checkout. `--repo repo:<id>` or `--repo` with its code namespace names the
-repository for them, and so does `--namespace` where the command takes one.
+with the checkout. `--repo` with the host and path of the repository, when they hold
+no `@`, `?` or `#`, with its `repo:<id>` or with its code namespace names the repository
+for them, as that line says, and so does `--namespace` where the command takes one.
 `loom ingest-sessions` and
 `loom import-native-memory` tag what they import from a checkout whose remote has no
-identity with its `project:` tag alone.
+identity with its `project:` tag alone. The `repo:<id>` they tag is the one the
+coding-agent plugins stamp for a remote that holds no `?` or `#` and no `@` but the one
+that ends its login; for any other remote they tag by this reduction.
+`loom doctor` asks `code.repos` by the last two parts of the reduction of the
+checkout's origin: its `owner/name`, or the `host/name` of an origin whose path has one
+part. For an origin with no identity, or one whose reduction is one part, it asks
+nothing, and its `client:code-access` line holds no part of the origin.
 The coding-agent plugins send `host/owner/name`, `owner/name` or `repo:<id>`. Where a
 `loom docs` command looks up the repository of the checkout's origin, a lookup the
 operation refuses is read as a checkout of a repository this server does not index. A

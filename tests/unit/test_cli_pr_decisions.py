@@ -866,8 +866,8 @@ def test_a_repo_that_names_no_host_is_not_readable(monkeypatch, tmp_path, outsid
 # What the command says of a `--repo`, and of an origin, with no host/owner/name that
 # holds `://`, an `@`, a `?` or a `#`.
 TAKEN = (
-    "a host/owner/name with no @, ? or #, or a URL that names a host, an owner and a "
-    "name; loom pr decisions takes no other name.\n"
+    "a host/owner/name with no @, ? or #, or a URL of a host, an owner and a name with "
+    "no @, ? or # after the host; loom pr decisions takes no other name.\n"
 )
 REPO_NOT_NAMED = f"--repo names no repository: pass {TAKEN}"
 ORIGIN_NOT_NAMED = f"this checkout's origin names no repository: pass --repo with {TAKEN}"

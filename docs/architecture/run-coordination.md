@@ -93,8 +93,9 @@ except that the overlap read takes a key's `summary` from its row seen last (`ar
 come in no fixed order.
 
 `repo_id` is the 10-hex id a remote names (`repo_id_of` and `reference_tag` in
-`server/code/domain/index/remote.py`), the id the coding plugins compute from the
-`origin` remote. For a reference with a
+`server/code/domain/index/remote.py`): the id the coding plugins compute from an
+`origin` remote that holds no `?` or `#` and no `@` but the one that ends its login.
+For a reference with a
 [repository identity](../features/code-index/repositories.md#how-loom-reads-a-repository-reference)
 it exists whether or not the repository is in the code index; a run that names only
 `owner/name` or a code namespace, or whose reference has no identity, gets the id the

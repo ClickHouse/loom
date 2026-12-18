@@ -87,10 +87,7 @@ _BODY_PARTS: Final = frozenset({"block_markers_broken", "body_too_long"})
 _PR_PATH = re.compile(r"/pull/\d+/?$")
 # What the command says of a `--repo`, and of an origin, that `_checkout.unnamed` holds
 # back: neither line holds a part of the value, and each names what `--repo` takes here.
-_TAKEN: Final = (
-    "a host/owner/name with no @, ? or #, or a URL that names a host, an owner and a "
-    "name; loom pr decisions takes no other name."
-)
+_TAKEN: Final = f"a {_checkout.HOSTED}; loom pr decisions takes no other name."
 REPO_NOT_NAMED: Final = f"--repo names no repository: pass {_TAKEN}"
 ORIGIN_NOT_NAMED: Final = f"this checkout's origin names no repository: pass --repo with {_TAKEN}"
 

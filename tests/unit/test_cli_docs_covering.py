@@ -518,7 +518,8 @@ NOT_NAMED = [
 ]
 NOT_NAMED_LINE = (
     "loom docs covering: --repo, or without it the origin of this checkout, names no "
-    "repository; pass --repo repo:<id> or a code namespace\n"
+    "repository; pass --repo with the host and path of the repository (no @, ? or #), "
+    "its repo:<id> or its code namespace\n"
 )
 
 
@@ -590,6 +591,48 @@ def test_the_more_line_names_a_typed_repo_by_its_host_owner_and_name(
                     "--limit", "50"]  # fmt: skip
     assert [b["repo"] for b in server.sent(OP)] == [NAMED]
     assert not holds_user_info(server, out)
+
+
+# A repository whose path has more than two parts, as it is sent and printed, and a
+# reference that names it and holds a login.
+NESTED = "git.example/acme/platform/api"
+NESTED_WITH_A_LOGIN = "https://ci:made-up@git.example/acme/platform/api.git"
+
+
+@pytest.mark.parametrize("named", ["origin", "--repo"])
+def test_a_repository_whose_path_has_more_than_two_parts_is_named_by_every_part(
+    wired: Wire,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    named: str,
+) -> None:
+    """A path, a path under `--json` and the more line, for a `--repo` or an origin whose
+    path has more than two parts. Fails when the `repo` sent to knowledge.covering, the
+    note printed for a repository the server does not know, the answer printed under
+    `--json` or the command of the more line leaves a part of the path out (the server
+    matches a name by its last two parts) or holds a part of the login."""
+    root = tmp_path / "widgets"
+    changed_checkout(root)
+    if named == "origin":
+        git(root, "remote", "set-url", "origin", NESTED_WITH_A_LOGIN)
+    monkeypatch.chdir(root)
+    typed = ("--repo", NESTED_WITH_A_LOGIN) if named == "--repo" else ()
+    note = f"{NESTED}: not checked: unknown to this server, or you cannot read it"
+    server = wired(NoRepository())
+    of_path = docs(capsys, "covering", FILE, *typed)
+    code, out, err = docs(capsys, "covering", FILE, *typed, "--json")
+    assert [b["repo"] for b in server.sent(OP)] == [NESTED, NESTED]
+    assert of_path == (2, f"{note}\n", "")
+    assert (code, err) == (2, "")
+    printed = json.loads(out)
+    assert (printed["repo"], printed["checked"]["repo"]) == (NESTED, NESTED)
+    assert not holds_user_info(server, out)
+    server = covering(wired, answer(row("[a.md] A"), total=12))
+    more = docs(capsys, "covering", FILE, "--repo", NESTED_WITH_A_LOGIN)[1].splitlines()[-1]
+    argv = shlex.split(more.removeprefix("11 more: "))
+    assert argv[argv.index("--repo") + 1] == NESTED
+    assert not holds_user_info(server, more)
 
 
 @pytest.mark.parametrize("reference", NOT_NAMED)

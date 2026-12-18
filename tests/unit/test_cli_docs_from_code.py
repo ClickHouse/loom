@@ -293,6 +293,39 @@ def test_a_repository_with_a_login_is_sent_and_printed_as_its_host_owner_and_nam
     assert not holds_user_info(server, out, err)
 
 
+@pytest.mark.parametrize("named", ["origin", "--repo"])
+@pytest.mark.parametrize("option", [(), ("--json",)], ids=("text", "json"))
+def test_a_repository_whose_path_has_more_than_two_parts_is_sent_and_printed_by_every_part(
+    wired: Wire,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    named: str,
+    option: tuple[str, ...],
+) -> None:
+    """Fails when a `--repo` or an origin whose path has more than two parts is sent as
+    `repo` of `code.draft_doc`, or printed in the command that continues a tree,
+    without a part of its path (the server matches a name by its last two parts) or
+    with a part of its login, on standard output, on standard error or under `--json`."""
+    typed = "https://ci:made-up@git.example/acme/platform/api.git"
+    answer = _answer([_row("code-doc:services/auth", "unchanged")], next_cursor=RESUME, remaining=3)
+    server = wired(ScriptedServer(code_draft_doc=[answer]))
+    if named == "origin":
+        checkout(tmp_path / "api", typed, {"services/a.py": "x = 1\n"})
+        monkeypatch.chdir(tmp_path / "api")
+    given = ("--repo", typed) if named == "--repo" else ()
+    code, out, err = docs(capsys, "from-code", "services", "--tree", *given, *option)
+    assert (code, err) == (0, "")
+    (sent,) = server.sent("code.draft_doc")
+    assert sent["repo"] == "git.example/acme/platform/api"
+    if not option:
+        assert out.endswith(
+            "3 modules left: loom docs from-code services --tree --repo "
+            "git.example/acme/platform/api --resume c-91e2\n"
+        )
+    assert not holds_user_info(server, out, err)
+
+
 @pytest.mark.parametrize(
     "reference",
     [
@@ -326,7 +359,8 @@ def test_a_reference_that_names_no_host_owner_and_name_is_not_sent_or_printed(
         2,
         "",
         "loom docs from-code: --repo, or without it the origin of this checkout, names no "
-        "repository; pass --repo repo:<id> or a code namespace\n",
+        "repository; pass --repo with the host and path of the repository (no @, ? or #), "
+        "its repo:<id> or its code namespace\n",
     )
     assert server.bodies == {}
 
