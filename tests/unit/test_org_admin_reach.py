@@ -300,7 +300,7 @@ async def test_an_unread_restricted_set_refuses_an_org_admin_erasure_as_retryabl
     monkeypatch.setattr(classification, "restricted_set", restricted)
     with acting_as(_org_admin()):
         for scope_type, named in [("namespace", SECRET), ("namespace_list", [STANDARD])]:
-            with pytest.raises(AuthInsufficientError, match="could not read") as refused:
+            with pytest.raises(AuthInsufficientError, match="could not tell") as refused:
                 await erase(scope_type, named)
             assert refused.value.extra == {"category": "dependency", "retryable": True}
     restricted.reset_mock()
@@ -311,10 +311,11 @@ async def test_an_unread_restricted_set_refuses_an_org_admin_erasure_as_retryabl
 
 
 async def test_an_unread_grant_elsewhere_leaves_a_sure_refusal_a_404(erase, monkeypatch):
-    """Only the names sent are read: an unread grant is a 503 with a 5 s wait for its own
-    namespace alone, so a restricted name refused for sure, or a repository hidden by
-    reach, stays a 404 beside it."""
-    from server.core.errors import BackendUnavailableError, NamespaceNotFoundError
+    """Only the names sent are read, and a name refused for sure (a restricted one, or a
+    repository hidden by reach) is a 404 whatever else could not be read, before it or
+    after it. An unread grant alone is the retryable 403 an unread restricted set gives,
+    which names no classification."""
+    from server.core.errors import AuthInsufficientError, NamespaceNotFoundError
     from tests.unit.principals import acting_as
 
     restricted = AsyncMock(return_value=frozenset({SECRET, "vault"}))
@@ -325,12 +326,25 @@ async def test_an_unread_grant_elsewhere_leaves_a_sure_refusal_a_404(erase, monk
 
     monkeypatch.setattr(authz, "restricted_verdict", verdict)
     with acting_as(_org_admin()):
-        for named in ([SECRET, "vault"], [REPO, "vault"]):
+        for named in ([SECRET, "vault"], ["vault", SECRET], [REPO, "vault"], ["vault", REPO]):
             with pytest.raises(NamespaceNotFoundError):
                 await erase("namespace_list", named)
-        with pytest.raises(BackendUnavailableError) as unread:
-            await erase("namespace_list", [STANDARD, "vault"])
-        assert unread.value.extra["retry_after_s"] == 5
+        with pytest.raises(AuthInsufficientError, match="could not tell") as unread:
+            await erase("namespace_list", ["vault", STANDARD])
+        assert unread.value.extra == {"category": "dependency", "retryable": True}
+        assert "restricted" not in str(unread.value)
+
+
+async def test_a_refused_session_erasure_names_its_namespace(erase):
+    """A session erasure refused for want of admin names the namespace, quoted, not the
+    scope's JSON."""
+    from server.core.errors import AuthInsufficientError
+    from tests.unit.principals import acting_as
+
+    member = principal(Role.WRITER, org=ORG, namespaces=("personal",), service_account=False)
+    with acting_as(member), pytest.raises(AuthInsufficientError) as refused:
+        await erase("session", STANDARD)
+    assert f"admin on the target {STANDARD!r}, " in str(refused.value)
 
 
 async def test_an_unread_registry_refuses_an_org_admin_erasure_with_a_503(erase, monkeypatch):

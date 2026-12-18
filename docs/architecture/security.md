@@ -537,14 +537,17 @@ holds no grant and claim for, or a repository its reach does not cover, is refus
 the request, before any saga, with the 404 `NAMESPACE_NOT_FOUND` that
 `/v1/admin/namespace.adopt` gives an unknown name. The 404 names no reason, but an unknown
 name's erasure is admitted, so it does tell a hidden name from a missing one. Only the
-names sent are read, and each is answered as the gate answers it: an unread grant on a
-named restricted namespace is a 503 with a 5 s wait, an unread restricted set a retryable
-403 `AUTH_INSUFFICIENT`, and an unread repository registry a 503, which a namespace or
-session erasure outside the caller's claim already meets in its admin check. No namespace
-saga is left that its requester cannot read; a session saga's status still asks admin of
-the namespace of anyone but the session's owner. A platform admin and the namespace's own
-admins erase it. A collection the org admin's grants do not open is erased, and its saga's
-status is the org admin's to read.
+names sent are read, and a name refused for sure is refused whatever else could not be
+read. Otherwise an unread grant or restricted set answers a retryable 403
+`AUTH_INSUFFICIENT` that names no classification, as the gate's own refusal does, and an
+unread repository registry a 503, which a namespace or session erasure outside the caller's
+claim already meets in its admin check. No namespace saga is left that its requester cannot
+read; a session saga's status still asks admin of the namespace of anyone but the session's
+owner. A platform admin and the namespace's own admins erase it. A collection the org
+admin's grants do not open is erased, and its saga's status is the org admin's to read.
+`erasure.list` and `erasure.status` decide a platform admin the same way as an org admin:
+one that holds no grant on a restricted namespace does not see a namespace-list saga naming
+it, its own included, as for a namespace saga.
 
 **Who may change who administers an org** (`org_admin.own_authority` in
 `server/identity/app/org_admin.py`). Every op that changes who is or becomes an org admin,

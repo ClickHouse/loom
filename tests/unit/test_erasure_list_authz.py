@@ -227,20 +227,26 @@ def _named(*namespaces: str) -> str:
 @pytest.mark.asyncio
 async def test_list_hides_namespace_list_sagas_naming_a_hidden_namespace(monkeypatch):
     """A namespace-list saga, a platform admin's say, that names a namespace hidden from
-    the org admin is not listed to it: its scope would name the namespace."""
-    org_admin = _auth("ops", ("*",), (Role.ORG_ADMIN,))
+    the org admin is not listed to it: its scope would name the namespace. A platform
+    admin without the namespace's grant is decided the same way, its own saga included,
+    as for a namespace saga."""
     sagas = [
         ("namespace_list", _named("mine"), "human:ops"),
         ("namespace_list", _named("mine", "vault"), "human:root"),
     ]
-    assert await _listed(monkeypatch, org_admin, hidden=["vault"], sagas=sagas) == [_named("mine")]
+    for caller in (
+        _auth("ops", ("*",), (Role.ORG_ADMIN,)),
+        _auth("root", ("*",), (Role.PLATFORM_ADMIN,)),
+    ):
+        listed = await _listed(monkeypatch, caller, hidden=["vault"], sagas=sagas)
+        assert listed == [_named("mine")], caller.subject
 
 
 @pytest.mark.asyncio
 async def test_a_namespace_list_saga_naming_a_hidden_namespace_is_not_served_by_id(monkeypatch):
-    """erasure.status serves a namespace-list saga to an org admin or a member's flat
-    token only where it names no namespace an org-wide read hides from the caller, and
-    none while that cannot be told."""
+    """erasure.status serves a namespace-list saga to an org admin, a platform admin or a
+    member's flat token only where it names no namespace an org-wide read hides from the
+    caller, none while that cannot be told, and none whose scope does not parse."""
     from unittest.mock import AsyncMock
 
     import server.auth.context as ctx
@@ -256,12 +262,18 @@ async def test_a_namespace_list_saga_naming_a_hidden_namespace_is_not_served_by_
 
     hidden = AsyncMock(return_value=["vault"])
     monkeypatch.setattr(ctx, "org_wide_read_hidden", hidden)
-    for auth in (_auth("ops", ("*",), (Role.ORG_ADMIN,)), _auth("bob", ("mine",), (Role.VIEWER,))):
+    for auth in (
+        _auth("ops", ("*",), (Role.ORG_ADMIN,)),
+        _auth("root", ("*",), (Role.PLATFORM_ADMIN,)),
+        _auth("bob", ("mine",), (Role.VIEWER,)),
+    ):
         monkeypatch.setattr(ctx, "current_auth", lambda auth=auth: auth)
         assert await h._authorize_status_read(row("mine"))
         assert not await h._authorize_status_read(row("mine", "vault"))
     hidden.return_value = ["*"]
     assert not await h._authorize_status_read(row("mine"))
+    hidden.return_value = []
+    assert not await h._authorize_status_read({**row("mine"), "scope_value": "not json"})
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
