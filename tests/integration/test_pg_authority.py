@@ -1898,8 +1898,9 @@ async def test_a_check_run_an_erasure_fenced_leaves_no_job_and_no_event(
 ) -> None:
     """A worker run paused between its retirement and its announce, while an erasure of its
     key's namespace or user runs: resumed while `pg_cell_jobs.delete` waits out its job's
-    lease, its event job lands under the lease and the step's second fence deletes it;
-    resumed after the erasure, it is past its lease and enqueues nothing. Either way no job
+    lease, its event job lands under the lease, the residue census counts it and the saga
+    runs the step again; resumed after the erasure, it is past its lease and enqueues
+    nothing. Either way no job
     of the kind and no memory.tombstoned event of the erased key is left."""
     from server.core import rmt_carry
     from server.memory.app import webhooks

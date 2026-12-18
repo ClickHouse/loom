@@ -1086,23 +1086,18 @@ async def _erase_cell_jobs(org: str, namespaces: list[str] | None, user_id: str 
     many finished jobs the scope keeps for its status reads. Then two transactions. The
     first cancels the jobs the step deletes and scrubs the scope's part from the others,
     raising each token, so no run starts on what the step erases and a run in flight writes
-    nothing more. Once those runs' leases have passed, the second fences the scope again,
-    for the jobs a fenced run enqueued under its lease after the first (the webhook event
-    of a write it finished), and deletes the cancelled jobs and the scrubbed jobs' index
-    rows of what their payloads no longer hold, and a namespace's coverage watches. A run
-    of the step after a crash between any two finds the rest and waits again."""
-
-    async def fence(conn: Any) -> jobs.Fenced:
-        if user_id is None:
-            return await jobs.fence_namespaces(conn, org, namespaces or [])
-        return await jobs.fence_user(conn, org, user_id)
-
+    nothing more. Once those runs' leases have passed, the second deletes the cancelled jobs
+    and the scrubbed jobs' index rows of what their payloads no longer hold, and a
+    namespace's coverage watches. A run of the step after a crash between any two finds
+    the rest and waits again."""
     finished = await jobs.erase_finished(org, namespaces=namespaces, user_id=user_id)
     async with pg.dedicated(session_class="long") as conn, conn.transaction():
-        fenced = await fence(conn)
+        if user_id is None:
+            fenced = await jobs.fence_namespaces(conn, org, namespaces or [])
+        else:
+            fenced = await jobs.fence_user(conn, org, user_id)
     await pg.wait_out(fenced.leases)
     async with pg.dedicated(session_class="long") as conn, conn.transaction():
-        fenced = await fence(conn)
         removed = await jobs.erase_fenced(conn, org, fenced, namespaces=namespaces, user_id=user_id)
         if namespaces is not None:
             removed += await _delete_coverage_watches(conn, org, namespaces)

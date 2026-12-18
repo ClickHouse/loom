@@ -5,6 +5,7 @@ server/memory/workers/webhook_deliver.py).
 - an announcement is one `enqueue_many` for all its events and webhooks, and inserts no
   outbox row; an event's job carries its id as 32 hex digits, its webhook as its keys,
   its key under its user, and `memory.erased` in namespace '' with no user;
+- a run's announcement past its lease enqueues nothing;
 - a pass and webhook.deliveries send no statement on the outbox or its attempts, and the
   ClickHouse authority's pass and announcement reach no job;
 - an event whose end fails keeps its lease and ends its webhook's turn with no next claim;
@@ -123,7 +124,7 @@ async def test_an_announcement_past_its_lease_enqueues_nothing(
     postgres: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A run's events land within its lease, as its ClickHouse inserts do: an erasure that
-    fenced the run deletes what landed once the lease passed, and nothing may land later."""
+    fenced the run counts what landed once the lease passed, and nothing may land later."""
     sent: list[list[jobs.NewJob]] = []
 
     async def enqueue_many(batch: list[jobs.NewJob], **_: Any) -> int:
