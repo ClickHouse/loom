@@ -50,7 +50,7 @@ from server.settings import settings
 from server.workers import pass_context
 from server.workers import pg_publish_jobs as loop
 from tests.integration._pg_database import own_database
-from tests.integration._resources import ch_client_from_env, unique_org
+from tests.integration._resources import ch_client_from_env, register_rows, unique_org
 from tests.unit.session_reach_fakes import everyone
 
 pytestmark = pytest.mark.asyncio
@@ -957,6 +957,35 @@ async def test_compacted_turns_leave_the_thread_the_search_and_the_sql_view(
     finally:
         await sql_access.revoke(user, ch=client)
     assert seen == [("b", "m0"), ("a", "m2"), ("a", "m3")]
+
+
+async def test_the_titler_counts_a_thread_by_its_live_turns(stores: str, ch_client: Any) -> None:
+    """The titler's candidates keep a thread whose live turns still reach the minimum and
+    leave out one a compaction took below it."""
+    org = unique_org("states")
+    row = {"org": org, "namespace": NS, "owner_email": "", "active": True}
+    await register_rows(ch.get_client(), [{**row, "conversation_logging_enabled": True}])
+    t0 = _now() - timedelta(minutes=10)
+    _rows(
+        ch_client,
+        [
+            {"org": org, "thread_id": tid, "msg_id": f"m{i}", "ts": t0 + timedelta(seconds=i)}
+            for tid, turns in (("t", 4), ("u", 3))
+            for i in range(turns)
+        ],
+    )
+    compacted = [("t", "a", "m0", t0), ("u", "a", "m0", t0)]
+    taken, pending = await state_tombstones.tombstone(
+        org, NS, compacted, at=_now(), summary_msg_id="s1"
+    )
+    assert taken == {r[:3] for r in compacted} and pending is None
+
+    # Other tests share the ClickHouse: the limit leaves room for their threads.
+    found = await conversation_repo.titler_candidates(
+        window_hours=1, min_turns=3, limit=10_000, exclude_orgs=()
+    )
+    mine = [(r["thread_id"], r["agent"], r["n"]) for r in found if r["org"] == org]
+    assert mine == [("t", "a", 3)]
 
 
 async def test_a_turn_saved_after_the_window_was_read_is_not_tombstoned(

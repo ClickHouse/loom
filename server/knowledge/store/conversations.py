@@ -1741,12 +1741,16 @@ async def titler_candidates(
         return candidates
     keys = [(str(r["org"]), str(r["namespace"]), str(r["thread_id"])) for r in candidates]
     bound = "(org, namespace, thread_id) IN {keys:Array(Tuple(String, String, String))}"
+    # The live turns are filtered in a subquery: in this SELECT's WHERE, the key tuple's
+    # `agent` would name the `argMax` alias, an aggregate ClickHouse refuses there.
     return await ch.query_all(
         f"""
         SELECT org, namespace, thread_id, argMax(agent, ts) AS agent, count() AS n,
                min(ts) AS created_at
-        FROM loom.conversations
-        WHERE {bound} AND ts > now() - toIntervalHour({{wh:UInt32}}) AND {_live(bound)}
+        FROM (
+            SELECT org, namespace, thread_id, agent, ts FROM loom.conversations
+            WHERE {bound} AND ts > now() - toIntervalHour({{wh:UInt32}}) AND {_live(bound)}
+        )
         GROUP BY org, namespace, thread_id
         HAVING n >= {{mt:UInt32}}
         ORDER BY max(ts) DESC
