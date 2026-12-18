@@ -858,3 +858,26 @@ async def test_the_records_leg_does_not_run_under_an_exclusion() -> None:
     assert ch.calls == []
     await _search_memory_records(ch, _q())
     assert len(ch.calls) == 1
+
+
+def test_the_request_fields_reach_the_search_query() -> None:
+    """Fails when `read_filters` drops either field: the fact leg, the supplemental legs and
+    memory.search_trace (which has no belt) build their query from it."""
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app.search.filters import read_filters
+
+    inp = MemorySearchInput(
+        org="o",
+        namespace="ns",
+        agent="a",
+        query="retries",
+        tags=["retry", "billing"],
+        tags_every=True,
+        exclude_tags=["wip"],
+    )
+    fields = read_filters(inp)
+    assert (fields["tags_every"], fields["exclude_tags"]) == (True, ["wip"])
+    q = SearchQuery(
+        org="o", namespace="ns", embedding_model="m", query_vec=[0.1], top_k=5, **fields
+    )
+    assert hard_tag_filter(q) == TagFilter(("retry", "billing"), "exact_all", ("wip",))

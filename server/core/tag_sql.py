@@ -47,16 +47,23 @@ def excluded_where(tag_filter: TagFilter, params: dict[str, Any], column: str = 
     return f"hasAny({_tags_of(column, folded)}, {_asked('exclude_tags', folded)})"
 
 
+def required_where(tag_filter: TagFilter, params: dict[str, Any], column: str = "tags") -> str:
+    """The predicate for rows carrying the filter's tags under its match, any one or every
+    one; binds `tags`. The filter must name tags to require. `column` is the expression that
+    holds a row's tags."""
+    params["tags"] = list(tag_filter.tags)
+    fn = "hasAll" if tag_filter.match.endswith("_all") else "hasAny"
+    folded = tag_filter.folded
+    return f"{fn}({_tags_of(column, folded)}, {_asked('tags', folded)})"
+
+
 def tag_where(tag_filter: TagFilter, params: dict[str, Any], column: str = "tags") -> str:
     """The predicate for rows carrying the filter's tags under its match and none of its
     excluded ones; binds `tags` and `exclude_tags` for the lists it has. `column` is the
     expression that holds a row's tags."""
     parts = []
     if tag_filter.tags:
-        params["tags"] = list(tag_filter.tags)
-        fn = "hasAll" if tag_filter.match.endswith("_all") else "hasAny"
-        folded = tag_filter.folded
-        parts.append(f"{fn}({_tags_of(column, folded)}, {_asked('tags', folded)})")
+        parts.append(required_where(tag_filter, params, column))
     if tag_filter.exclude:
         parts.append(f"NOT {excluded_where(tag_filter, params, column)}")
     return parts[0] if len(parts) == 1 else f"({' AND '.join(parts)})"

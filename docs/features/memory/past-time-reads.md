@@ -519,9 +519,8 @@ namespace that shares nothing: no gap of theirs and none of them in
 `candidates_total`. The private hits keep the `rank_score` of the ranking the copies
 took part in. A request that requires a tag, or filters by run, user or session, returns
 no shared copy: a copy lies under no user and carries no tag, so `exclude_tags` leaves
-every copy in. A read by key (`memory.get`,
-`memory.get_by_id`, `memory.bulk_get`, `memory.list`) returns no shared copy with a time
-field, as without one, and names `shared` at level `none` with the reason
+every copy in. A read by key (`memory.get`, `memory.get_by_id`, `memory.bulk_get`,
+`memory.list`) returns no shared copy with a time field, as without one, and names `shared` at level `none` with the reason
 `this op reads no shared copy`. `loom history search --shared` searches the copies
 alone and marks each `(shared)` after its key; the dashboard's Recall page labels a
 shared hit **Shared copy**.

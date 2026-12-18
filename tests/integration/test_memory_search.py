@@ -539,6 +539,16 @@ async def _faceted(agent: Any) -> None:
     await eventually(all_served, description="the four embedding rows to be flushed")
 
 
+async def _legs_held(agent: Any, **fields: Any) -> set[str]:
+    """The keys a raw memory.search serves, after checking the legs held the filter: the
+    post-fusion belt ran and dropped nothing, and no chunk statement failed open."""
+    out = await agent.call("memory.search", query=_RETRIES, top_k=10, **fields)
+    work = out.get("retrieval_work") or {}
+    assert work.get("tag_filter_dropped") == 0, work
+    assert not any("chunk" in str(d) for d in out.get("degraded") or []), out.get("degraded")
+    return {h["memory_key"] for h in out["results"]}
+
+
 @pytest.mark.asyncio
 async def test_tags_every_keeps_only_rows_carrying_every_tag(agent) -> None:
     await _faceted(agent)
@@ -551,6 +561,10 @@ async def test_tags_every_keeps_only_rows_carrying_every_tag(agent) -> None:
     assert await keys(tags=facets) == set(_FACETED)
     assert await keys(tags=facets, tags_every=True) == {"retry/billing", "retry/billing-draft"}
     assert await keys(tags=facets, tags_every=True, exclude_tags=["wip"]) == {"retry/billing"}
+    assert await _legs_held(agent, tags=facets, tags_every=True) == {
+        "retry/billing",
+        "retry/billing-draft",
+    }
     with pytest.raises(ValidationError) as refused:
         await agent.memory.search(_RETRIES, tags=facets, tags_every=True, tags_soft=True)
     assert "tags_every" in str(refused.value.detail)
@@ -570,6 +584,7 @@ async def test_an_excluded_tag_is_never_served_and_the_window_fills_from_the_res
     )
     assert {h.memory_key for h in hits} == kept
     assert all("wip" not in (h.tags or []) for h in hits)
+    assert await _legs_held(agent, exclude_tags=["wip"]) == kept
 
 
 @pytest.mark.asyncio

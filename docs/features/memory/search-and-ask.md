@@ -113,11 +113,11 @@ with the value it replaced still count beside those of its current value.
 A hard tag filter (`tags` without `tags_soft`, and `exclude_tags` always) holds on every
 result drawn from memory rows. Facts, the current-state observation and a computed date
 difference come only from the rows it keeps. A chunk of a row's value is tested by its
-key: it is served when some live row of that key passes the required tags and no live row
-of that key carries an excluded tag, so another writer's tags under the same key decide
-for it too. Records,
-entity summaries and `derived_aggregate` carry no tags to check, so a search with a hard
-tag filter serves none of them. A session digest is written from a session's turns, not
+key, among the rows the read reaches (its user, session and run bounds): it is served when
+some live row of that key passes the required tags and none carries an excluded tag, so
+another writer's row under the same key decides for it too. Records, entity summaries and
+`derived_aggregate` carry no tags to check, so a search with a hard tag filter serves none
+of them. A session digest is written from a session's turns, not
 from memory rows, and is served as without the filter.
 
 `LOOM_READS_LLM_FREE=true` applies the same rule to every search, whatever its recipe or budget, and

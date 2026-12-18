@@ -110,6 +110,35 @@ def test_excluded_tags_alone_keep_session_only_chunks() -> None:
     assert params["exclude_tags"] == ["wip"] and "tags" not in params
 
 
+def test_a_key_is_tested_among_the_rows_the_read_reaches() -> None:
+    """Fails when a row outside the read's user, session or run decides a chunk: under
+    `own_session` a row in another session that carries an excluded tag would leave out
+    the caller's own chunks, and say through that whether such a row exists."""
+    import re
+
+    from server.memory.app.retrieval.chunks import _chunk_parent_pred
+
+    params: dict[str, Any] = {}
+    q = _q(tags=["t"], exclude_tags=["wip"], user_id="u1", session_id="s1", run_id="r1", agent="*")
+    pred = _chunk_parent_pred(q, params)
+    subqueries = re.findall(
+        r"IN \(SELECT memory_key FROM loom\.memory_embeddings FINAL [^)]*", pred
+    )
+    assert len(subqueries) == 2
+    for sub in subqueries:
+        assert "user_id = {user_id:String}" in sub
+        assert "session_id = {session_id:String}" in sub
+        assert "run_id = {run_id:String}" in sub
+    assert (params["user_id"], params["session_id"], params["run_id"]) == ("u1", "s1", "r1")
+    spanning = _chunk_parent_pred(_q(exclude_tags=["wip"], session_ids=["s1", "s2"]), {})
+    assert "session_id IN {session_ids:Array(String)}" in spanning
+    unbounded = _chunk_parent_pred(_q(exclude_tags=["wip"], agent="*"), {})
+    (sub,) = re.findall(
+        r"IN \(SELECT memory_key FROM loom\.memory_embeddings FINAL [^)]*", unbounded
+    )
+    assert "user_id" not in sub and "session_id" not in sub and "run_id" not in sub
+
+
 def test_cross_agent_read_has_no_agent_term() -> None:
     from server.memory.app.retrieval.chunks import _chunk_parent_pred
 
