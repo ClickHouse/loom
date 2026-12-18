@@ -981,10 +981,16 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   row at most, its own identity's or, failing that, one of the user's, and one of any agent
   (`*`) reads only the session it names unless that is `*` or `-`: it counts only for the
   user's latest tombstone of the key up to it, when no other identity's shares its second
-  and no other tombstone of the key it reads, its own identity's included, is from the
-  call's write deadline (ten minutes) and a minute before its audit row. A delete records
+  and no other tombstone of the key it reads, its own identity's included, falls in the
+  eleven minutes before its audit row (its write deadline and a minute). A delete records
   its call after it retires what was derived from the row, so an expiry may land between
-  its tombstone and that row.
+  its tombstone and that row. A memory retention window may have dropped the call's own
+  tombstone with its row's history, so a refusal another identity the call reads recorded
+  in those minutes holds it back too. A build below migration
+  `274_session_erasure_receipts.sql` may predate the write deadline: a call recorded
+  while one ran counts only when no other tombstone or refusal it reads came before it.
+  A call under a token whose read scope is its own session counts as one that reads all
+  of the user's sessions: its audit row does not name the scope.
   Without one its entry says `unproven`: the apply leaves the copy's head of
   its key, names the line of the file that holds the entry, and exits 3; delete the key if
   its writer did. A delete no op call made (the extraction's forget, a procedure's

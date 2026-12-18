@@ -135,13 +135,16 @@ _NAMED_DELETES = (
 # out or names `*`: `*` stands for any here, '' for the empty name. They prove a tombstone that no
 # mark names was a removal its writer asked for (`_proofs`): a refusal names its identity
 # and a value, never a key, and no time ties it to a key (a clear stamps every tombstone
-# with its start and records each page's refusals as it writes them).
+# with its start and records each page's refusals as it writes them). An apply's own
+# delete rows are left out: its tombstones are marked, and a run again writes the row
+# after a tombstone an earlier run wrote.
 _DELETE_CALLS = (
     "SELECT namespace, JSONExtractString(subject, 'user_id') AS user_id, "
     "JSONExtractString(subject, 'memory_key') AS memory_key, "
     "JSONExtractString(subject, 'agent') AS agent, "
     "JSONExtractString(subject, 'session_id') AS session_id, groupUniqArray(ts) AS times "
     "FROM loom.audit_log WHERE org = {org:String} AND event_type = 'memory.delete' "
+    "AND NOT JSONExtractBool(subject, 'restore_carry') "
     "AND (namespace, user_id, memory_key) IN {keys:Array(Tuple(String, String, String))} "
     "GROUP BY namespace, user_id, memory_key, agent, session_id"
 )
@@ -151,6 +154,25 @@ _KEY_TOMBSTONES = (
     "SELECT DISTINCT namespace, user_id, memory_key, agent, session_id, tombstoned_at "
     "FROM loom.memory_versions WHERE org = {org:String} AND tombstoned_at IS NOT NULL "
     "AND (namespace, user_id, memory_key) IN {keys:Array(Tuple(String, String, String))}"
+)
+# The seconds in which each identity of a list of a namespace and a user recorded a
+# refusal, between two times: a delete records one of the value it removed under the row's
+# own identity, and no retention window drops it, as one may drop the tombstone with the
+# rest of the row's history (`retention_overrides`), or a decision purge.
+_CALL_REFUSALS = (
+    "SELECT DISTINCT scope_value AS namespace, user_id, agent, session_id, created_at "
+    "FROM loom.memory_refusals WHERE org = {org:String} AND scope_kind = 'identity' "
+    "AND (scope_value, user_id) IN {users:Array(Tuple(String, String))} "
+    "AND created_at BETWEEN {since:DateTime} AND {until:DateTime}"
+)
+# From when only builds that bound a call's writes by its write deadline ran: the newest
+# beat of a build below the session receipts migration, plus how long it may have taken
+# requests after it, or the time that migration was applied, whichever is later.
+_WINDOWED_BEAT = (
+    "SELECT toUnixTimestamp64Milli(max(heartbeat_at)) AS beat_ms, (SELECT "
+    "toUnixTimestamp(max(applied_at)) FROM loom._migrations WHERE startsWith(filename, "
+    "{receipts_file:String})) AS applied_s FROM loom.instances "
+    "WHERE schema_version < {receipts:UInt32}"
 )
 _CLEAR_CALLS = (
     "SELECT namespace, if(JSONType(subject, 'user_id') = 'String', "
@@ -800,7 +822,10 @@ async def _deployment_id(ch: Any) -> str:
 
 
 async def _entries(
-    ch: Any, erasures: list[dict[str, Any]], kept: Callable[[str], bool]
+    ch: Any,
+    erasures: list[dict[str, Any]],
+    kept: Callable[[str], bool],
+    windowed_from: datetime,
 ) -> AsyncIterator[dict[str, Any]]:
     from server.core.ch_stream import stream_rows
     from server.memory.domain.delete_marks import RESTORE_CARRY_TRACE
@@ -814,9 +839,9 @@ async def _entries(
             yield {"kind": "refusal", "at": _when(at), "org": org, **r}
         marks = {"org": org, "sweep": SWEEP_REASON_PREFIX, "carried": RESTORE_CARRY_TRACE}
         for deletes in (stream_rows(ch, _DELETES, marks), _named_deletes(ch, marks)):
-            async for entry in _proofs(ch, org, deletes):
+            async for entry in _proofs(ch, org, deletes, windowed_from):
                 yield entry
-        async for entry in _proofs(ch, org, _unhashed(ch, org)):
+        async for entry in _proofs(ch, org, _unhashed(ch, org), windowed_from):
             yield entry
         async for entry in _redaction_entries(ch, org):
             yield entry
@@ -942,7 +967,7 @@ def _marked(r: dict[str, Any]) -> bool:
 
 
 async def _proofs(
-    ch: Any, org: str, deletes: AsyncIterator[dict[str, Any]]
+    ch: Any, org: str, deletes: AsyncIterator[dict[str, Any]], windowed_from: datetime
 ) -> AsyncIterator[dict[str, Any]]:
     """The entries of `deletes`, a page at a time, read to their end first (`_spooled`). A
     tombstone that a mark names (`_marked`) is a delete as it is read. Any other one, a
@@ -951,15 +976,17 @@ async def _proofs(
     when a call of its writer's asked for it, a `memory.delete` naming its key (`_called`)
     or a `memory.clear` of a scope that holds its identity, at or after its second, and is
     `unproven` otherwise. The audit log's retention bounds the calls it holds; a delete no
-    op call made (the extraction's forget, a procedure's supersession) has none."""
+    op call made (the extraction's forget, a procedure's supersession) has none. A call
+    recorded before `windowed_from` (`_windowed_from`) has no write deadline to bound when
+    it wrote."""
     page: list[dict[str, Any]] = []
     async for r in _spooled(deletes):
         page.append(r)
         if len(page) == _PROOF_PAGE:
-            for entry in await _proved(ch, org, page):
+            for entry in await _proved(ch, org, page, windowed_from):
                 yield entry
             page = []
-    for entry in await _proved(ch, org, page):
+    for entry in await _proved(ch, org, page, windowed_from):
         yield entry
 
 
@@ -978,13 +1005,17 @@ async def _spooled(rows: AsyncIterator[dict[str, Any]]) -> AsyncIterator[dict[st
 _UserKey = tuple[str, str, str]  # (namespace, user, key)
 
 
-async def _proved(ch: Any, org: str, page: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """`_proofs` of one page, its calls and its keys' tombstones read at once."""
+async def _proved(
+    ch: Any, org: str, page: list[dict[str, Any]], windowed_from: datetime
+) -> list[dict[str, Any]]:
+    """`_proofs` of one page, its calls, its keys' tombstones and its users' refusals from
+    the earliest time a call may have written on, read at once."""
     from server.core.repo_base import query_all_sliced
 
     asked = [r for r in page if not _marked(r)]
     deletes: dict[_UserKey, list[tuple[str, str, datetime]]] = {}
     tombs: dict[_UserKey, list[tuple[str, str, datetime]]] = {}
+    refused: dict[tuple[str, str], list[tuple[str, str, datetime]]] = {}
     cleared: dict[tuple[str, str, str], datetime] = {}
     if asked:
         named = {(str(r["namespace"]), str(r["user_id"]), str(r["memory_key"])) for r in asked}
@@ -995,6 +1026,15 @@ async def _proved(ch: Any, org: str, page: list[dict[str, Any]]) -> list[dict[st
                 key = (str(c["namespace"]), str(c["user_id"]), str(c["memory_key"]))
                 who = (str(c["agent"]), str(c["session_id"]))
                 into.setdefault(key, []).extend((*who, _at(t)) for t in times)
+        if times_called := [t for calls in deletes.values() for *_, t in calls]:
+            since = min(_wrote_from(t, windowed_from) for t in times_called)
+            users = sorted({(ns, user) for ns, user, _ in deletes})
+            between = {"since": to_naive_utc(since), "until": to_naive_utc(max(times_called))}
+            asks: dict[str, Any] = {"org": org, "users": users, **between}
+            for c in await query_all_sliced(ch, _CALL_REFUSALS, asks, "users"):
+                who = (str(c["agent"]), str(c["session_id"]))
+                at = _at(c["created_at"])
+                refused.setdefault((str(c["namespace"]), str(c["user_id"])), []).append((*who, at))
         params = {"org": org, "namespaces": sorted({str(r["namespace"]) for r in asked})}
         for c in await query_all_sliced(ch, _CLEAR_CALLS, params, "namespaces"):
             scope = (str(c["namespace"]), str(c["user_id"]), str(c["agent"]))
@@ -1004,10 +1044,11 @@ async def _proved(ch: Any, org: str, page: list[dict[str, Any]]) -> list[dict[st
         at = _at(r["tombstoned_at"])
         ns, user, agent = str(r["namespace"]), str(r["user_id"]), str(r["agent"])
         key: _UserKey = (ns, user, str(r["memory_key"]))
-        if _called(r, at, deletes.get(key, []), tombs.get(key, [])):
+        calls, held = deletes.get(key, []), tombs.get(key, [])
+        if _called(r, at, calls, held, refused.get((ns, user), []), windowed_from):
             return True
-        calls = [cleared.get((ns, u, a)) for u in ("*", user) for a in ("*", agent)]
-        return any(last is not None and last >= at for last in calls)
+        clears = [cleared.get((ns, u, a)) for u in ("*", user) for a in ("*", agent)]
+        return any(last is not None and last >= at for last in clears)
 
     return [_delete_entry(org, r, _marked(r) or called(r)) for r in page]
 
@@ -1017,6 +1058,8 @@ def _called(
     at: datetime,
     calls: list[tuple[str, str, datetime]],
     tombs: list[tuple[str, str, datetime]],
+    refused: list[tuple[str, str, datetime]],
+    windowed_from: datetime,
 ) -> bool:
     """Whether a `memory.delete` call of its key, from the tombstone's second `at` on,
     asked for the tombstone `r`. One under its own agent and session did. Any other call
@@ -1024,12 +1067,12 @@ def _called(
     live row, under any of the user's; and one of any agent (`*`) reads only the session
     it names, unless that is `*` or `-` (`handle_memory_delete`). It did only when `r`'s is
     the user's latest tombstone of the key up to the call, no other identity's shares its
-    second, and no other tombstone of the key the call reads, its own identity's included,
-    is one it may have written, from `_call_span` before its audit row on: a delete
-    retires what was derived from the row after its tombstone and before the row of its
-    call, so an expiry may land in between."""
+    second, and the call may have written no other tombstone of the key it reads, its own
+    identity's included, from `_wrote_from` on: a delete retires what was derived from the row
+    after its tombstone and before the row of its call, so an expiry may land in between.
+    A tombstone a retention window dropped with its row's history leaves the refusal
+    `refused` holds of another identity the call reads in that time, which counts as one."""
     agent, session = str(r["agent"]), str(r["session_id"])
-    span = _call_span()
     for by_agent, by_session, last in calls:
         if last < at:
             continue
@@ -1038,7 +1081,7 @@ def _called(
         wide = by_agent != "*" or by_session in ("*", "-")
         if not wide and by_session != session:
             continue
-        since = last - span
+        since = _wrote_from(last, windowed_from)
         alone = not any(
             at < t <= last
             or ((a, s) != (agent, session) and t == at)
@@ -1048,17 +1091,27 @@ def _called(
                 and (a, s, t) != (agent, session, at)
             )
             for a, s, t in tombs
+        ) and not any(
+            since <= t <= last and (wide or s == by_session) and (a, s) != (agent, session)
+            for a, s, t in refused
         )
         if alone:
             return True
     return False
 
 
+def _wrote_from(last: datetime, windowed_from: datetime) -> datetime:
+    """The earliest time a call recorded at `last` may have written: `_call_span` before
+    it, for a call recorded from `windowed_from` on, and any time for one before."""
+    return last - _call_span() if last >= windowed_from else UNIX_EPOCH
+
+
 def _call_span() -> timedelta:
     """How long before its audit row a call may have written: its admission drew its write
     deadline before the handler ran, and the row is built only before that deadline
     (`post_rows`). With the clocks' margin, which holds the second a tombstone's time is
-    cut to and the wait between that check and the row's time."""
+    cut to and the wait between that check and the row's time. A build below the session
+    receipts migration may predate the deadline (`_windowed_from`)."""
     from server.core.write_deadline import DEADLINE_S
     from server.erasure.app.ledger_reads import LEDGER_CLOCK_MARGIN_S
 
@@ -1508,6 +1561,25 @@ async def _receipts_from(ch: Any) -> datetime:
     return UNIX_EPOCH + timedelta(milliseconds=int(row["newest_ms"]), seconds=after)
 
 
+async def _windowed_from(ch: Any) -> datetime:
+    """From when every `memory.delete` call the audit log records was bounded by its write
+    deadline (`_call_span`): the build that brought the deadline is older than the session
+    receipts migration, so one below it may not be (`_WINDOWED_BEAT`)."""
+    from server.core import instances
+    from server.erasure.app.saga import SESSION_RECEIPTS_MIGRATION
+
+    params = {
+        "receipts": SESSION_RECEIPTS_MIGRATION,
+        "receipts_file": f"{SESSION_RECEIPTS_MIGRATION:03d}_",
+    }
+    row = await ch.query_one(_WINDOWED_BEAT, params)
+    if row is None:
+        raise ValueError("loom.instances returned no row")
+    after = instances.live_window_s() + instances.SHUTDOWN_DRAIN_BUDGET_S
+    beat = UNIX_EPOCH + timedelta(milliseconds=int(row["beat_ms"]), seconds=after)
+    return max(beat, UNIX_EPOCH + timedelta(seconds=int(row["applied_s"] or 0)))
+
+
 def _start_line(r: dict[str, Any]) -> str:
     """The export's refusal's line for one open session start, its org's state with it,
     and from when a receipt of its session closes it."""
@@ -1609,6 +1681,7 @@ async def export(ch: Any, out: Path, *, orgs: Collection[str] | None = None) -> 
             "sessions_from": sessions_from.isoformat(),
             "receipts_from": (await _receipts_from(ch)).isoformat(),
         }
+        windowed_from = await _windowed_from(ch)
         try:
             f = _created(out)
         except FileExistsError:
@@ -1621,7 +1694,7 @@ async def export(ch: Any, out: Path, *, orgs: Collection[str] | None = None) -> 
         try:
             with f:
                 f.write(json.dumps(header) + "\n")
-                async for entry in _entries(ch, erasures, kept):
+                async for entry in _entries(ch, erasures, kept, windowed_from):
                     f.write(json.dumps(entry, default=str) + "\n")
                     counts[entry["kind"]] += 1
                 # Its last line: a record cut off before it is refused.

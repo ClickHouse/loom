@@ -18,6 +18,7 @@ import pytest
 
 from server.cli import app, restore_carry
 from server.cli._apply import APPLY_HINT
+from server.core.datetimes import UNIX_EPOCH
 from server.erasure.store import ledger as erasure_ledger
 from server.memory.domain.provenance import cli_actor, pipeline_actor
 from server.storage.audit_retention import LANDED, SEEN
@@ -105,6 +106,7 @@ def _instances(
     engine = f"MergeTree ORDER BY (org, namespace, event_type, ts){ttl} SETTINGS x = 1"
     ch.on("SELECT engine_full FROM system.tables", [{"engine_full": engine}])
     ch.on("event_type = {event:String} ORDER BY ts", changes)
+    ch.on("AS beat_ms", [{"beat_ms": 0, "applied_s": 0}])  # every call under the deadline
     return ch.on("WHERE schema_version <", [{"newest_ms": _ms(beat)}])
 
 
@@ -189,6 +191,7 @@ def _store(
     deleted[0] |= {"agent": "a", "session_id": "-", "times": ["2000-01-01 00:00:01.000"]}
     ch.on("event_type = 'memory.delete'", calls if calls is not None else deleted)
     ch.on("event_type = 'memory.clear'", [])
+    ch.on("created_at BETWEEN {since:DateTime}", [])  # no refusal near a call
     redacted = {
         "namespace": "n",
         "memory_id": "m-0",
@@ -1298,6 +1301,7 @@ def test_an_unhashed_tombstone_is_recorded_when_a_point_refusal_holds_its_value(
         return calls
 
     ch.on("event_type = 'memory.delete'", delete_calls)
+    ch.on("created_at BETWEEN {since:DateTime}", [])
     ch.on("content_sha256 IN ('', '0')", page)
     ch.on("FROM loom.memory_versions", [])
     ch.on("FROM loom.audit_log", [])
@@ -2917,6 +2921,27 @@ def test_a_point_before_a_longer_audit_retention_landed_is_refused_unless_asked(
     assert datetime.fromisoformat(header["sessions_from"]) == landed + timedelta(days=7)
 
 
+def test_calls_are_bounded_by_their_write_deadline_from_when_no_older_build_runs() -> None:
+    """A build below the session receipts migration may predate the write deadline: its
+    calls are bounded from its last beat and the time it may have run on after it, or from
+    when the migration was applied, whichever is later."""
+    from server.core import instances
+    from server.erasure.app.saga import SESSION_RECEIPTS_MIGRATION as receipts
+
+    after = _after_beat(instances)
+    beat, applied = NOW - timedelta(days=10), NOW - timedelta(days=20)
+    for older, migrated, want in (
+        (beat, applied, beat + after),
+        (EPOCH, applied, applied),
+        (EPOCH, EPOCH, EPOCH + after),
+    ):
+        row = {"beat_ms": _ms(older), "applied_s": int(migrated.timestamp())}
+        ch = RecordingCH().on("AS beat_ms", [row])
+        assert asyncio.run(restore_carry._windowed_from(ch)) == want
+        (read,) = ch.statements("AS beat_ms")
+        assert read.params == {"receipts": receipts, "receipts_file": f"{receipts:03d}_"}
+
+
 def test_a_point_before_an_older_build_last_ran_is_refused_unless_asked(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -2934,7 +2959,7 @@ def test_a_point_before_an_older_build_last_ran_is_refused_unless_asked(
     after = _after_beat(instances)
     cutover = NOW - timedelta(days=10) + after
     assert datetime.fromisoformat(header["receipts_from"]) == cutover
-    assert len(store.statements("WHERE schema_version <")) == 1
+    assert len(store.statements("AS newest_ms")) == 1
     # A store no older build ever ran on holds them all.
     fresh = tmp_path / "fresh.jsonl"
     assert asyncio.run(restore_carry.export(_store(), fresh)) == 0
@@ -4249,8 +4274,10 @@ def test_a_tombstone_its_value_s_refusal_alone_matched_needs_a_call_that_asked_f
     versions.append(_version_row("n", "W", next(ids), 2, beta, agent="z", **in_s3))
     in_s9 = in_s1 | {"session_id": "s9"}
     versions.append(_version_row("n", "V", next(ids), 2, beta, agent="p", **in_s9))
-    refusals += [json.dumps(refusal | {"agent": "z", "user_id": "x", "session_id": "s3"})]
-    refusals += [json.dumps(refusal | {"agent": "p", "user_id": "x", "session_id": "s9"})]
+    # User x's refusals were recorded long before the calls, which they do not hold back.
+    early = {"user_id": "x", "created_at": "2025-12-31 22:00:00"}
+    refusals += [json.dumps(refusal | early | {"agent": "z", "session_id": "s3"})]
+    refusals += [json.dumps(refusal | early | {"agent": "p", "session_id": "s9"})]
     # V2 likewise, and a call of any agent in session `-` reads every session. Q: a client
     # (m, sm) deleted the hooks' Q in s1 a second after, then their Q in s2 later: the
     # first call proves the first. Y of agent c2: a clear of user '' and agent c2 is not
@@ -4262,9 +4289,22 @@ def test_a_tombstone_its_value_s_refusal_alone_matched_needs_a_call_that_asked_f
     in_y = {"user_id": "x", "tombstoned_at": expired}
     versions.append(_version_row("n", "Y", next(ids), 2, beta, agent="c2", **in_y))
     for agent, session in (("h", "s1"), ("h", "s2"), ("c2", "-")):
-        who = {"agent": agent, "user_id": "x", "session_id": session}
-        refusals.append(json.dumps(refusal | who))
-    refusals += [json.dumps(refusal | {"agent": "p", "user_id": "x", "session_id": "s1"})]
+        refusals.append(json.dumps(refusal | early | {"agent": agent, "session_id": session}))
+    refusals += [json.dumps(refusal | early | {"agent": "p", "session_id": "s1"})]
+    # The call's window: a call at 00:10:01 may have written from 23:59:01 on. X's row of j
+    # went a second before that and X2's at it: X is proven, X2 not.
+    for key, gone in (("X", "2025-12-31 23:59:00"), ("X2", "2025-12-31 23:59:01")):
+        versions.append(_version_row("n", key, next(ids), 2, beta, agent="p", **at_call))
+        j = in_s1 | {"tombstoned_at": gone}
+        versions.append(_version_row("n", key, next(ids), 2, alpha, agent="j", **j))
+    # Under user x2: q2 in s4 deleted its own P2 a second before p's P2 expired, and a
+    # retention window has dropped its tombstone with its row's history since; the refusal
+    # its delete recorded holds the call back.
+    x2 = {"user_id": "x2", "session_id": "s1", "tombstoned_at": removed}
+    versions.append(_version_row("n", "P2", next(ids), 2, beta, agent="p", **x2))
+    refusals += [json.dumps(refusal | early | {"agent": "p", "user_id": "x2", "session_id": "s1"})]
+    q2 = {"agent": "q2", "user_id": "x2", "session_id": "s4", "digest": alpha}
+    refusals += [json.dumps(refusal | q2 | {"created_at": "2026-01-01 00:09:59"})]
     refusals += [json.dumps(refusal | {"agent": "k", "user_id": "y"})]
 
     def call(event: str, at: str, **subject: Any) -> str:
@@ -4285,6 +4325,19 @@ def test_a_tombstone_its_value_s_refusal_alone_matched_needs_a_call_that_asked_f
         call("memory.delete", later, agent="*", user_id="x", session_id="-", memory_key="V2"),
         call("memory.delete", later, agent="*", user_id="x", session_id="s1", memory_key="U"),
         call("memory.delete", later, agent="*", user_id="x", session_id="s1", memory_key="U2"),
+        call("memory.delete", later, agent="q", user_id="x", session_id="s2", memory_key="X"),
+        call("memory.delete", later, agent="q", user_id="x", session_id="s2", memory_key="X2"),
+        call("memory.delete", later, agent="q2", user_id="x2", session_id="s4", memory_key="P2"),
+        # An apply's own row of a delete proves nothing: its tombstones are marked.
+        call(
+            "memory.delete",
+            later,
+            agent="q",
+            user_id="x",
+            session_id="s2",
+            memory_key="V",
+            restore_carry=True,
+        ),
         call(
             "memory.delete",
             "2025-12-31 23:00:01",
@@ -4306,6 +4359,8 @@ def test_a_tombstone_its_value_s_refusal_alone_matched_needs_a_call_that_asked_f
         async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
             return clickhouse_local.run(setup + audits, sql, params or {})
 
+    windowed = UNIX_EPOCH
+
     def unproven() -> list[tuple[str, str]]:
         marks = {"org": "o", "sweep": SWEEP_REASON_PREFIX, "carried": RESTORE_CARRY_TRACE}
         rows = clickhouse_local.run(setup, restore_carry._DELETES, marks)
@@ -4315,18 +4370,25 @@ def test_a_tombstone_its_value_s_refusal_alone_matched_needs_a_call_that_asked_f
                 for r in rows:
                     yield r
 
-            return [e async for e in restore_carry._proofs(Local(), "o", stream())]
+            return [e async for e in restore_carry._proofs(Local(), "o", stream(), windowed)]
 
         got = asyncio.run(entries())
         assert len(got) == len(rows)
         return sorted((e["agent"], e["memory_key"]) for e in got if e.get("unproven"))
 
     every_a = [(agent, "A") for agent in removals]
-    others = [("c2", "Y"), ("p", "P"), ("p", "U"), ("p", "V"), ("p", "W")]
+    others = [("c2", "Y"), ("p", "P"), ("p", "P2"), ("p", "U"), ("p", "V"), ("p", "W")]
+    others += [("p", "X2")]
     assert unproven() == sorted([*every_a, ("g", "K"), ("g", "M"), *others])
     # A clear of user w from after the tombstones proves K and M.
     audits.append(call("memory.clear", later, user_id="w", agent=None))
     assert unproven() == sorted([*every_a, *others])
+    # Calls recorded while a build older than the write deadline ran have no window: any
+    # earlier tombstone or refusal of another identity they read holds each back. Q stays
+    # proven by the clear of agent h.
+    windowed = datetime(2026, 1, 2, tzinfo=UTC)
+    held = [("p", "R"), ("p", "U2"), ("p", "V2"), ("p", "X")]
+    assert unproven() == sorted([*every_a, *others, *held, ("z", "W")])
 
 
 @pytest.mark.skipif(
@@ -5071,7 +5133,7 @@ def test_a_key_moved_to_a_live_row_is_kept_through_its_redacted_tombstone(
 
     async def entries() -> list[dict[str, Any]]:
         ch = clickhouse_local.LocalCH(*setup)
-        return [e async for e in restore_carry._entries(ch, [], lambda org: True)]
+        return [e async for e in restore_carry._entries(ch, [], lambda org: True, UNIX_EPOCH)]
 
     got = asyncio.run(entries())
     deleted = sorted(e["memory_key"] for e in got if e["kind"] == "memory_delete")
@@ -5262,7 +5324,7 @@ def test_a_key_moved_to_a_live_row_is_no_delete_of_a_value_its_identity_refused(
 
     async def entries() -> list[dict[str, Any]]:
         ch = clickhouse_local.LocalCH(*setup)
-        return [e async for e in restore_carry._entries(ch, [], lambda org: True)]
+        return [e async for e in restore_carry._entries(ch, [], lambda org: True, UNIX_EPOCH)]
 
     got = asyncio.run(entries())
     deleted = sorted(e["memory_key"] for e in got if e["kind"] == "memory_delete")
