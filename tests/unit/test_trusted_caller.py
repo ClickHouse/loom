@@ -641,6 +641,43 @@ def test_the_acted_for_check_reads_the_held_spellings_not_every_tied_one(
         asyncio.run(acting)
 
 
+@pytest.mark.claim_cap
+@pytest.mark.parametrize("key", ["acme/user:u-1@acme.example", "sa:ci@corp.example-0a1b2c"])
+def test_a_stored_address_that_spells_a_subject_key_is_not_held(
+    monkeypatch: pytest.MonkeyPatch, key: str
+) -> None:
+    """The grant read does not hold an account's stored address that spells an end
+    user's revocation key or a service account's subject, so a trusted caller acts for
+    the account's owner while that key alone is revoked. A held address that spells
+    none refuses when it is revoked."""
+    from server.auth import authz, revocation
+    from server.core import grant_cache
+
+    pairs = {"person": ["person", key], "lee": ["lee", "lee@corp.com"]}
+
+    class _CH:
+        async def query_all(self, sql: str, *a: Any, **k: Any) -> list[dict[str, Any]]:
+            return []
+
+        async def query_one(self, sql: str, params: dict[str, Any], **k: Any) -> dict[str, Any]:
+            held = [params["sub"], *pairs[params["sub"]]]  # the subject, then its pair
+            return {"grants": [("team-x", 2)], "spellings": held, "held": held}
+
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _CH())
+    monkeypatch.setattr(revocation, "_revoked_folded", frozenset({key, "lee@corp.com"}))
+    grant_cache.clear()
+    read = asyncio.run(grant_cache._read("team", "person"))
+    assert read.held == ("person", "person")
+    # The ranks and the spellings an invalidation reads are as the statement answers.
+    assert read.ranks == {"team-x": 2} and read.spellings == frozenset({"person", key})
+    asyncio.run(authz.check_acted_for(_acting("person", "team"), "team"))  # admitted
+    with pytest.raises(authz.ActedForRefused):
+        asyncio.run(authz.check_acted_for(_acting("lee", "team"), "team"))
+    # The subject itself stays first, whatever it spells.
+    pairs[key] = ["person", key]
+    assert asyncio.run(grant_cache._read("team", key)).held == (key, "person")
+
+
 @pytest.mark.parametrize(
     ("subject", "disabled", "refused"),
     [

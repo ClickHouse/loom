@@ -63,7 +63,7 @@ test("a writer edits and confirms a meeting decision, sending only the field cha
   const reviews: Record<string, unknown>[] = [];
   let decision = meetingDecision(KEY, { review_actions: ["confirm", "correct", "reject"] });
   await page.route("**/v1/memory.get", (r) => r.fulfill({ json: decision }));
-  await page.route("**/v1/decision.chain", (r) =>
+  await page.route("**/v1/memory.chain", (r) =>
     r.fulfill({
       json: {
         seed_decision: {
@@ -76,6 +76,7 @@ test("a writer edits and confirms a meeting decision, sending only the field cha
           made_at: "2026-12-01T10:00:00Z",
         },
         nodes: [],
+        edges: [],
       },
     }),
   );

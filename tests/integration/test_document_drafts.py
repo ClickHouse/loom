@@ -276,6 +276,8 @@ async def test_a_stored_draft_reads_back_every_field(ns: str) -> None:
         "decided_at": None,
         "published_revision": 0,
         "replaces": [],
+        "creates": False,
+        "drafted_from": "",
         "bytes": row.bytes,
         "created_at": row.created_at,
         "updated_at": row.updated_at,

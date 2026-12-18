@@ -8787,8 +8787,9 @@ async def test_a_decision_deleted_without_its_publish_loses_its_record_when_deli
     assert owed & pg_memory.DECISION_RECORD, owed
     await _published(pg_conn, org, ns)
     assert statuses(key) == {first: "tombstoned"}
-    chain = await call("decision.chain", {"namespace": ns, "agent": "a", "memory_key": key})
-    assert chain.status_code == 200 and chain.json().get("seed_decision") is None, chain.text
+    # The deleted key holds no live row: the chain answers it as missing.
+    chain = await call("memory.chain", {"namespace": ns, "agent": "a", "memory_key": key})
+    assert chain.status_code == 404 and chain.json()["detail"]["code"] == "NOT_FOUND", chain.text
 
     # Deleted again unpublished, then recorded anew before the old tombstone is delivered.
     again, _ = await record("still postgres")
