@@ -3320,7 +3320,9 @@ nothing. Their standing is not read: the new decision is most often a capture's
 retirement is the acceptor's choice after reading both, as a keep in review retires the
 rows it was shown ([standing](#standing-of-a-retiring-row)). A pin, a lock, and a decision
 of another person or session still stay live, and the suggestion stays pending; the pass
-suggests no older decision the new decision's writer may not retire. An older decision
+suggests no older decision the new decision's writer may not retire, nor one whose key
+holds another live decision inside the writer's read scope
+(`decision_supersede.shared_keys`, the same read as the accept's). An older decision
 already behind the new one still binds the suggestion: an accept that failed after the
 retirement is sent again, `supersede_keys` answers the key as superseded and closes its
 record, and the edge is written.

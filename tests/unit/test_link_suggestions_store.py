@@ -154,6 +154,7 @@ def _end(label: str, key: str) -> domain.PromptRow:
         session_id="s-1",
         held=False,
         stage="",
+        key_shared=False,
     )
 
 

@@ -348,6 +348,24 @@ async def test_a_chosen_retirement_retires_only_the_rows_shown(world: _World) ->
     assert _skipped(result) == {_E: ("not_permitted", ds._UNCHOSEN)}
 
 
+async def test_shared_keys_name_the_keys_a_chosen_retirement_leaves_whole(
+    world: _World,
+) -> None:
+    # The keys the suggestion pass leaves out: one holding another live decision beside
+    # the one shown, whoever's it is. A row of another type or one already superseded
+    # shares nothing, and a key not shaped as a decision key is not read.
+    world.rows = [
+        _row("team-d", _D),
+        _row("other-d", _D, user="u2"),
+        _row("team-e", _E),
+        _row("note-e", _E, memory_type="semantic"),
+        _row("team-f", _F),
+        _row("old-f", _F, status="superseded", superseded_by="x"),
+    ]
+    shown = {_D: "team-d", _E: "team-e", _F: "team-f", "not-a-key": "note"}
+    assert await ds.shared_keys("o", "n", shown, scope=WHOLE_NAMESPACE) == {_D}
+
+
 async def test_a_decision_stored_as_a_proposal_supersedes_nothing(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

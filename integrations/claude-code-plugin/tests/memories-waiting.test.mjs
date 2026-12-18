@@ -1248,7 +1248,7 @@ test("apply: not_permitted names the kind for a kind, the token for a link, and 
       code: 0,
       text:
         "3 suggestions not applied (only its writer can set this kind; this token cannot add links here; " +
-        "this token cannot add links here, or you may not retire the older decision).",
+        "this token cannot add links here, or you may not retire the older decision alone).",
     });
   } finally {
     server.close();

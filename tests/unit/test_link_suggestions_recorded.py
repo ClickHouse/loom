@@ -43,6 +43,7 @@ _UNSET: dict[str, Any] = {
     "session_id": "-",
     "held": False,
     "stage": "",
+    "key_shared": False,
 }
 
 Item = tuple[str, ...]

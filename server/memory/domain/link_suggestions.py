@@ -357,6 +357,9 @@ class PromptRow:
     # Decisions only: who decided it (`memory_stage.row_stage`); an assistant-only capture
     # is "undecided" even when `status` reads decided. "" for any other row.
     stage: MemoryStage
+    # Stored decisions only: its key holds another live decision, so an accept that chose
+    # this one retires nothing there (`decision_supersede.shared_keys`).
+    key_shared: bool
 
     @property
     def is_new(self) -> bool:
@@ -557,16 +560,18 @@ def _kind_and_status(row: PromptRow, suggested: Mapping[str, tuple[str, str]]) -
 def _supersedes_drop(a: PromptRow, b: PromptRow) -> str:
     """Why a `supersedes` link from `a` to `b` is left out, "" when it is kept: only a new
     decision a person decided replaces a stored decision at a decision key that its writer
-    may retire, the one pair an accept retires as `decision.record(supersedes=...)` does.
-    Both ends are decisions as stored: the accept reads the stored rows' kind and stage, so
-    a kind only suggested retires nothing."""
+    may retire and that holds no other live decision, the one pair an accept retires as
+    `decision.record(supersedes=...)` does. Both ends are decisions as stored: the accept
+    reads the stored rows' kind and stage, so a kind only suggested retires nothing."""
     if not a.is_new or b.is_new or a.kind != "decision" or b.kind != "decision":
         return "direction"
     if not is_decision_key(b.key):
         return "not_decision_key"
     if not may_retire(b.user_id, b.session_id, a.user_id, a.session_id):
         return "not_retirable"
-    return "" if a.stage == "decided" else "undecided"
+    if a.stage != "decided":
+        return "undecided"
+    return "shared_key" if b.key_shared else ""
 
 
 def _link(

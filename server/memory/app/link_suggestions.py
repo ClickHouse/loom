@@ -1179,10 +1179,16 @@ def _job_scope(job: Job) -> ReadFilters:
 
 
 def _prompt_row(
-    label: str, row: MemoryRow, chars: int, *, pending: tuple[str, str] = ("", "")
+    label: str,
+    row: MemoryRow,
+    chars: int,
+    *,
+    pending: tuple[str, str] = ("", ""),
+    key_shared: bool = False,
 ) -> domain.PromptRow:
     """`row` as the prompt shows it under `label`; a new row (`N…`) with who said it and
-    whether it is held for review, a stored one with the kind suggested for it."""
+    whether it is held for review, a stored one with the kind suggested for it and whether
+    its key holds another live decision."""
     new = label.startswith("N")
     state = record_kinds.state_of(row.memory_type, row.tags)
     return domain.PromptRow(
@@ -1200,6 +1206,7 @@ def _prompt_row(
         session_id=row.session_id,
         held=new and row.status == PROPOSED_STATUS,
         stage=memory_stage.row_stage(row) if state and state.kind == "decision" else "",
+        key_shared=key_shared,
     )
 
 
@@ -1277,7 +1284,8 @@ async def candidates(
     each new row, those of the capture's workstream nearest all of them, and the rows with
     a pending kind suggestion; each read again inside `scope` on the capture's line, served,
     not `high`, and read by every reader of every new row. The workstream's rows first,
-    then the repository's, then the rest, nearest first."""
+    then the repository's, then the rest, nearest first; a decision with whether its key
+    holds another live decision (`_shared_keys`)."""
     embedder = get_embedder()
     vectors = await embedder.embed_many([r.value[: domain.CANDIDATE_CHARS] for r in new])
     workstream = workstream_of(job.line_tags)
@@ -1322,10 +1330,31 @@ async def candidates(
         return 2 if repo and fact_scope.REPO_PREFIX + repo in r.tags else 3
 
     rows.sort(key=lambda r: (tier(r), -near.get(r.memory_key, 0.0), r.memory_key))
+    shown = rows[: domain.CANDIDATES]
+    shared = await _shared_keys(job, new, shown, scope)
     return [
-        _prompt_row(f"S{i}", r, domain.CANDIDATE_CHARS, pending=pending.get(r.memory_key, ("", "")))
-        for i, r in enumerate(rows[: domain.CANDIDATES], 1)
+        _prompt_row(
+            f"S{i}",
+            r,
+            domain.CANDIDATE_CHARS,
+            pending=pending.get(r.memory_key, ("", "")),
+            key_shared=r.memory_key in shared,
+        )
+        for i, r in enumerate(shown, 1)
     ]
+
+
+async def _shared_keys(
+    job: Job, new: Sequence[domain.PromptRow], shown: Sequence[MemoryRow], scope: ReadFilters
+) -> set[str]:
+    """The keys of the decisions in `shown` that hold another live decision inside
+    `scope`, any the prompt leaves out included; read only beside a new decision a person
+    decided, the one row a `supersedes` link starts from. An accept retires only the
+    decision its card shows, so a link to one of these could never be accepted."""
+    if not any(n.kind == "decision" and n.stage == "decided" for n in new):
+        return set()
+    decisions = {r.memory_key: r.memory_id for r in shown if r.memory_type == "decision"}
+    return await decision_supersede.shared_keys(job.org, job.namespace, decisions, scope=scope)
 
 
 async def _ask(llm: LLMClient, system: str, user: str, max_tokens: int) -> LLMResult:

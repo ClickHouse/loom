@@ -80,7 +80,8 @@ replaced or no longer chosen. Its new end is a decided decision: not a proposal,
 one the assistant alone stated that no person attested. Its other end is a stored decision
 under a decision key, as `decision.record` writes one: the only decision an accept can
 retire. It is a team decision or the new decision's writer's own, since an accept retires
-it as that writer.
+it as that writer, and the only live decision at its key that the capture's writer can
+read, since an accept retires nothing at a key that holds another.
 
 Each link quotes the new memory's own words, which the reviewer reads, and every
 suggestion carries a reason of at most 200 characters and who said the new memory: the

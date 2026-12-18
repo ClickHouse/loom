@@ -5,7 +5,8 @@ team rows and the caller's own rows retire; another person's row, a pinned or lo
 or one that outranks the new row is reported and stays live, and a new decision stored as
 a proposal retires nothing. A retirement a person chose after reading both decisions (an
 accepted `supersedes` suggestion) retires only the rows they read, and reads no standing:
-no row outranks that choice. The same call sent again answers a key whose rows already
+no row outranks that choice; `shared_keys` names the keys where it retires nothing, which
+the suggestion pass leaves out. The same call sent again answers a key whose rows already
 left behind its decision as superseded, so a call that failed after rows retired closes
 their records when it is sent again."""
 
@@ -23,6 +24,7 @@ from server.core.errors import (
     IdentityIncompleteError,
 )
 from server.identity.app.request_scope import request_scope
+from server.identity.domain.read_scope import ReadFilters
 from server.memory.api.models_decision import SupersedeSkipped
 from server.memory.app import key_supersession
 from server.memory.app import standing as row_standing
@@ -137,11 +139,7 @@ async def supersede_keys(
     live = [r for r in rows if r["status"] != "superseded"]
     # A person chose only the rows they read: a key holding any other live row retires
     # none of them rather than leaving the key half retired.
-    unchosen = (
-        set()
-        if chosen is None
-        else {r["memory_key"] for r in live if str(r["memory_id"]) not in chosen}
-    )
+    unchosen = set() if chosen is None else _unchosen(live, chosen)
     planned = [
         {**key_supersession.victim(r, new_memory_id), "superseded_by_key": new_key}
         for r in live
@@ -188,19 +186,42 @@ def _not_permitted(key: str, message: str) -> SupersedeSkipped:
     return SupersedeSkipped(key=key, reason="not_permitted", message=message)
 
 
+async def shared_keys(
+    org: str, namespace: str, shown: Mapping[str, str], *, scope: ReadFilters
+) -> set[str]:
+    """The decision keys of `shown` (each with the memory id of the decision a person
+    would be shown there) that hold another live decision inside `scope`: an accept that
+    chose the one shown retires nothing at them (`supersede_keys(chosen=...)`)."""
+    keys = [k for k in shown if is_decision_key(k)]
+    return _unchosen(await _live_decisions(org, namespace, keys, scope), set(shown.values()))
+
+
+def _unchosen(rows: Iterable[Mapping[str, Any]], chosen: Collection[str]) -> set[str]:
+    """The keys of `rows` that hold a row whose memory id is not in `chosen`."""
+    return {r["memory_key"] for r in rows if str(r["memory_id"]) not in chosen}
+
+
 async def _decision_rows(
     input: Supersession, keys: list[str], new_memory_id: str
 ) -> list[dict[str, Any]]:
     """The decision rows of `keys` inside the caller's read scope that are live or already
     superseded behind `new_memory_id`; none when that scope does not resolve."""
-    if not keys:
-        return []
     try:
         scope = request_scope()
     except (AuthInsufficientError, IdentityIncompleteError):
         return []
+    return await _live_decisions(input.org, input.namespace, keys, scope, new_memory_id)
+
+
+async def _live_decisions(
+    org: str, namespace: str, keys: list[str], scope: ReadFilters, superseded_by: str = ""
+) -> list[dict[str, Any]]:
+    """The decision rows of `keys` inside `scope` that are live, or already superseded
+    behind `superseded_by`."""
+    if not keys:
+        return []
     rows = await key_supersession.live_rows(
-        input.org, input.namespace, keys, ch=get_client(), scope=scope, superseded_by=new_memory_id
+        org, namespace, keys, ch=get_client(), scope=scope, superseded_by=superseded_by
     )
     return [r for r in rows if r["memory_type"] == "decision"]
 
