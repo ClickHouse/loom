@@ -602,7 +602,10 @@ would drop the time on its next version of the row. A `memory.bulk_set` restatem
 confirmation is not retried: the batch answers with `recheck_unconfirmed` among its
 `degraded` notes and the row stays due. A delete and `memory.redact` are
 served; a redacted row that holds a time waits like any other
-([rolling upgrades](../../architecture/rolling-upgrades.md)).
+([rolling upgrades](../../architecture/rolling-upgrades.md)). `recheck_unconfirmed` has two
+other causes on any deployment: the row's head moved after the batch read it, or the
+blacklist's matcher was too busy to check the stored value. Sending the entry again
+confirms the row once that clears.
 `memory.update` answers that 503 as retryable only when its own revision was refused; one
 a later step of the call raised comes after the revision is in, so read the memory back
 before sending it again.

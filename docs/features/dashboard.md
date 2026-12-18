@@ -1078,10 +1078,9 @@ value too, so they read the memory's recheck time again and send it back with th
 which leaves the time where it is; when that read fails, finds another memory of the
 key or finds other text, the drawer makes no change and says the memory changed since it
 was opened. The write carries the text's hash, so text changed after that read refuses it
-too, and the drawer then reads the memory again. A memory
-an event also makes out of date shows the recheck line in its **Out of date** row, whose
-one **Still true** settles both. The worklist's **Due for a recheck** group opens these
-memories.
+too, and the drawer then reads the memory again. A memory an event also makes out of date
+shows the recheck line in its **Out of date** row, whose one **Still true** settles both.
+The worklist's **Due for a recheck** group opens these memories.
 
 ### Upstream changes
 
@@ -2860,10 +2859,9 @@ The To decide tabs, in order:
 - **Other**: what waits in the worklist kinds that have no tab of their own (memories a
   person contradicted, evidence that changed, stale document sections and verifications,
   rows due for a recheck, overdue stewardship reviews, suite drafts and questions), a
-  section per kind that says
-  why its rows wait, each row opening where it is settled. A kind whose count was cut short
-  before it found any is named ("Evidence changed: the count was cut short before it
-  found any.").
+  section per kind that says why its rows wait, each row opening where it is settled. A
+  kind whose count was cut short before it found any is named ("Evidence changed: the
+  count was cut short before it found any.").
 
 The Browse tabs, each shown to a role that reads it; an address that names one the role
 cannot read opens it with what the role needs. After them come the To decide tabs above
