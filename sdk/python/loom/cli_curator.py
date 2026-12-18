@@ -89,6 +89,7 @@ from typing import Any
 from loom import cli_output
 from loom.cli_apply import APPLY_HINT, add_apply_flags
 from loom.cli_declaration import agent_options
+from loom.cli_default_namespace import command_name, take_identity
 from loom.cli_output import _entries, notes, print_notes
 from loom.credentials import SERVER_HELP
 from loom.errors import LoomError
@@ -349,8 +350,12 @@ def _session_options(p: argparse.ArgumentParser, **keywords: Any) -> None:
 
 
 @contextlib.asynccontextmanager
-async def _session(args: argparse.Namespace, base_url: str | None) -> AsyncIterator[Any]:
-    """An agent on `--namespace` with the stored session, closed on the way out."""
+async def _session(
+    args: argparse.Namespace, base_url: str | None, *, defaults_namespace: bool = False
+) -> AsyncIterator[Any]:
+    """An agent on `--namespace` with the stored session, closed on the way out. The org
+    is `--org`, else the token's (`take_identity`); the namespace, when not given, is the
+    token's default only where `defaults_namespace`."""
     from loom.agent import Agent
 
     agent = Agent(
@@ -362,10 +367,13 @@ async def _session(args: argparse.Namespace, base_url: str | None) -> AsyncItera
         **agent_options(),
     )
     try:
-        if not args.org:
-            # The org, from the token unless given, as `loom call` reads it.
-            claims = agent.transport.token_claims()
-            agent.org = (claims.org if claims else None) or "dev"
+        await take_identity(
+            agent,
+            command_name(args),
+            org=args.org or "",
+            namespace=args.namespace or "",
+            defaults=defaults_namespace,
+        )
         yield agent
     finally:
         await agent.close()

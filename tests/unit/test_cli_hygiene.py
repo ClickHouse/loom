@@ -436,6 +436,33 @@ def test_a_mint_for_an_agent_principal_names_the_service_account_subject(
     assert capsys.readouterr().err == f"  ✗ {RESERVED_SUBJECT}: {subject!r}\n{hint}"
 
 
+def test_an_operator_command_with_no_clickhouse_says_so_in_one_line(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `loom settings list` with no ClickHouse at the configured address
+    prints the driver's traceback in place of one line that names the address and the
+    settings that set it."""
+    from server.core import ch
+
+    class _Unreachable:
+        connected = False
+
+        async def connect(self) -> None:
+            raise OSError("Connect call failed ('127.0.0.1', 8123)")
+
+    monkeypatch.setattr(ch, "get_client", _Unreachable)
+    monkeypatch.setattr(settings, "ch_host", "127.0.0.1")
+    monkeypatch.setattr(settings, "ch_port", 8123)
+    with pytest.raises(SystemExit) as refused:
+        cli.main(["settings", "list"])
+    # The interpreter prints a text exit code on standard error and exits 1.
+    assert refused.value.code == (
+        "  ✗ could not connect to ClickHouse at 127.0.0.1:8123 (Connect call failed "
+        "('127.0.0.1', 8123)): run this where the deployment's LOOM_CH_* settings are set"
+    )
+    assert capsys.readouterr().err == ""
+
+
 def test_a_revocation_for_another_deployment_is_refused_as_such(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
