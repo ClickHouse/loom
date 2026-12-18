@@ -120,7 +120,7 @@ impl ErrorKind {
 }
 
 /// 5xx codes the SDK never resends, with their class.
-const NEVER_RETRIED: [(&str, ErrorCategory); 8] = [
+const NEVER_RETRIED: [(&str, ErrorCategory); 9] = [
     ("ANALYSIS_UNAVAILABLE", ErrorCategory::Configuration),
     ("ASSISTANT_UNAVAILABLE", ErrorCategory::Configuration),
     ("CODED_WIDTH_MISMATCH", ErrorCategory::Configuration),
