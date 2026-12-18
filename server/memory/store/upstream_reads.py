@@ -6,7 +6,8 @@ columns the rule reads and no value: the identities holding each key from
 as `past_time.ladder` does. Only for a key where it read a requirement, hypothesis or
 experiment version, or a decision version `memory.set_aside` wrote, a second statement
 reads the state and cause of each kind version (`version_states`), so a namespace without
-kinds reads no `tags`. The value of a version is read only where two hashes differ
+kinds reads no `tags`; a caller that reads no state, or the states it needs beside the
+ladder, turns it off. The value of a version is read only where two hashes differ
 (`past_time.version_rows`). Under the Postgres authority `pg_head_versions` reads the
 heads the history must hold for the read to be caught up. The worklist narrows the
 upstream keys it evaluates to those whose rows changed after the first edge into them
@@ -158,12 +159,14 @@ async def ladder_versions(
     keys: Sequence[str],
     *,
     scope: ReadFilters,
+    states: bool = True,
     ch: _CHClient | None = None,
 ) -> tuple[dict[str, list[Version]], set[KeyId]]:
     """The versions of each of `keys` inside `scope`, every identity's newest
-    `LADDER_VERSIONS`, with no value, each kind version with its state; and the identities
-    whose list of a key was cut, so a version older than its oldest listed one may be held.
-    A key the history holds no version of maps to an empty list."""
+    `LADDER_VERSIONS`, with no value, each kind version with its state unless `states` is
+    False; and the identities whose list of a key was cut, so a version older than its
+    oldest listed one may be held. A key the history holds no version of maps to an empty
+    list."""
     out: dict[str, list[Version]] = {k: [] for k in keys}
     if not keys:
         return out, set()
@@ -193,12 +196,12 @@ async def ladder_versions(
         kind = r["memory_type"]
         if kind in NON_DECISION_KINDS or (kind == "decision" and r["aside"]):
             stated.add(key_id[3])
-    if stated:
-        states = await version_states(org, namespace, sorted(stated), scope=scope, ch=ch)
+    if states and stated:
+        found = await version_states(org, namespace, sorted(stated), scope=scope, ch=ch)
         for key in stated:
             out[key] = [
                 replace(v, state=held[0], state_cause=held[1])
-                if (held := states.get((v.memory_id, v.version)))
+                if (held := found.get((v.memory_id, v.version)))
                 else v
                 for v in out[key]
             ]

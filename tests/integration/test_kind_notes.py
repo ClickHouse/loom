@@ -48,14 +48,14 @@ CAPTURED = {"memory_type": "decision", "tags": ["decision", "decision:proposed"]
 
 
 def _person(org: str, ns: str, subject: str) -> str:
-    """A signed-in person's token."""
+    """A signed-in writer's token: writer is the role that settles an upstream note."""
     from server.auth.jwt import mint_token
 
     return mint_token(
         subject=subject,
         org=org,
         namespaces=[ns],
-        roles=["admin"],
+        roles=["writer"],
         ttl_seconds=600,
         is_service_account=False,
     )

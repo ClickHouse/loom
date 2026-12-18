@@ -433,10 +433,13 @@ def reference_time(edge: Edge, run: Sequence[Version], own_start: datetime = EPO
 
 def parse_cause(state: str, raw: str) -> Cause | None:
     """The cause a version in `state` holds as `raw` (`record_kinds.cause_value`): what
-    refuted it, an experiment's key or `writer`; or the reason and note it was set aside
-    for, on two lines. None for no state."""
+    refuted it, an experiment's key, or its writer for `writer` or no key, as
+    `served_label.kind_label` reads it; or the reason and note it was set aside for, on two
+    lines. None for no state."""
     if state == "refuted":
-        return Cause("writer") if raw == WRITER else Cause("experiment", experiment_key=raw)
+        if raw in ("", WRITER):
+            return Cause("writer")
+        return Cause("experiment", experiment_key=raw)
     if state == "set_aside":
         reason, _, note = raw.partition("\n")
         return Cause("set_aside", reason=cast(SetAsideReason, reason), note=note)

@@ -5,9 +5,10 @@ reports by state answers as the served `kind_state` reads it.
 The upstream reads that take a version's state from them: `ladder_versions` reads each
 kind version's state with a second statement, only for a key with a requirement,
 hypothesis or experiment version or a decision version `memory.set_aside` wrote, and
-`changed_upstreams` lists a refuted or set-aside key whose state began after its time or
-before its declaration, in a namespace whose gate read (`holds_state_rows`) found kind
-rows, which reads no granule of a namespace without them.
+never for a caller that turns the states off; `changed_upstreams` lists a refuted or
+set-aside key whose state began after its time or before its declaration, in a namespace
+whose gate read (`holds_state_rows`) found kind rows, which reads no granule of a
+namespace without them.
 
 Skips without LOOM_CH_HOST; the cases seeded through the record ops skip without
 LOOM_BASE_URL too.
@@ -109,14 +110,14 @@ async def ns(control_plane_url: str, mint_test_token: Any, ch: Any) -> AsyncIter
         yield kinds
 
 
-async def _ladder(ns: KindsNamespace, keys: list[str]) -> tuple[dict[str, Any], int]:
+async def _ladder(ns: KindsNamespace, keys: list[str], **kw: Any) -> tuple[dict[str, Any], int]:
     """`ladder_versions` of `keys` in `ns`, and the statements it ran on the history."""
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.memory.store.upstream_reads import ladder_versions
 
     run = f"it.kind_states.{uuid.uuid4().hex[:8]}"
     with query_tag(run):
-        versions, _ = await ladder_versions(ns.org, ns.namespace, keys, scope=WHOLE_NAMESPACE)
+        versions, _ = await ladder_versions(ns.org, ns.namespace, keys, scope=WHOLE_NAMESPACE, **kw)
     return versions, len(await _logged(run))
 
 
@@ -184,6 +185,20 @@ async def test_the_version_states_match_the_twins(ns: KindsNamespace) -> None:
             assert v.state_cause == record_kinds.cause_value(memory_type, held), (key, v)
         heads[key] = versions[key][0].state
     assert heads == {HYP: "refuted", req: "set_aside", decision: "set_aside"}
+
+
+async def test_ladder_versions_without_states_runs_no_follow_up(ns: KindsNamespace) -> None:
+    # A caller that reads no state, or reads the states it needs beside the ladder.
+    agent = ns.agent
+    await record_hypothesis(agent, memory_key=HYP, name="ledger latency", claim="Locks help.")
+    req = (await record_requirement(agent, name="ledger p50", statement="p50 under 20 ms."))[
+        "memory_key"
+    ]
+    await set_aside(agent, req, "constraint", note="the contract changed")
+    versions, statements = await _ladder(ns, [HYP, req], states=False)
+    assert statements == 1
+    assert versions[HYP] and versions[req]
+    assert {v.state for key in (HYP, req) for v in versions[key]} == {""}
 
 
 async def test_ladder_versions_runs_no_follow_up_without_a_kind_version(

@@ -44,13 +44,14 @@ given the same `--scenario`, `--edges` and `--other-edges`.
 `--scenario chain` measures memory.chain in `notes` instead. `--build --scenario chain`
 adds to a built `notes` the memory `chain/seed`, which on its why side rests on one key
 (hop 1), that on one (hop 2), that on 197 (hop 3) and each of those on 5 (hop 4); its
-impact side holds the same `depends_on` edges the other way. The rows, each of random
-words, are written through the server, the edges straight into ClickHouse. A walk's last
-read takes a frontier of 197 keys, the most its cap of 200 keys leaves, and a walk four
-deep ends cut. `--run --scenario chain` sends memory.chain (`direction: both`) at depths
-3 and 4 to `notes` alone and holds each p99 to the op's catalog budget (500 ms; the
-`depth_4` shape's 800 ms); an answer whose deepest node is short of the depth asked
-counts as untreated.
+impact side holds the same `depends_on` edges the other way. The rows, requirements of
+random words, each set aside, are written through the server, the edges straight into
+ClickHouse; a walk reads the state of every row it shows. A walk's last read takes a
+frontier of 197 keys, the most its cap of 200 keys leaves, and a walk four deep ends cut.
+`--run --scenario chain` sends memory.chain (`direction: both`) at depths 3 and 4 to
+`notes` alone and holds each p99 to the op's catalog budget (500 ms; the `depth_4`
+shape's 800 ms); an answer whose deepest node is short of the depth asked counts as
+untreated.
 
 Free: the server runs the fake embedder and the fake LLM, and `--build` refuses a
 ClickHouse that holds another org's memory, so point it only at one started for it.
@@ -116,6 +117,12 @@ CHAIN_FAN = 5
 # and 2 and one key of hop 4.
 CHAIN_WIDE = 197
 CHAIN_DEPTHS = (3, 4)
+# The chain fixture's rows are requirements, each set aside for this reason, so a walk
+# reads the state of every row it shows.
+CHAIN_TYPE, CHAIN_ASIDE = "requirement", "priority"
+# The rate-limit refusals a chain build write waits out: it sends two writes a row,
+# `WRITERS` at once, past the namespace's write rate.
+CHAIN_WAITS_429 = 30
 
 
 class HarnessError(RuntimeError):
@@ -512,7 +519,7 @@ def _words() -> str:
 def _build_chain(args: argparse.Namespace, http: httpx.Client) -> None:
     """The chain fixture, added to a built `notes`: its rows through the server, so a walk
     shows them, and its edges straight into ClickHouse."""
-    send = functools.partial(post_json, http, timeout_s=120)
+    send = functools.partial(post_json, http, timeout_s=120, waits_429=CHAIN_WAITS_429)
     began = time.monotonic()
     links = chain_links()
     keys = sorted({k for link in links for k in link})
@@ -523,15 +530,14 @@ def _build_chain(args: argparse.Namespace, http: httpx.Client) -> None:
         if loop.run_until_complete(_chain_built(ch, args.org)):
             raise HarnessError(f"{NOTES} holds {CHAIN_SEED} already: run --erase first")
         body = {"org": args.org, "namespace": NOTES, "agent": AGENT}
+
+        def row(key: str) -> None:
+            at = body | {"memory_key": key}
+            send("/v1/memory.set", at | {"value": _words(), "memory_type": CHAIN_TYPE})
+            send("/v1/memory.set_aside", at | {"reason": CHAIN_ASIDE})
+
         with ThreadPoolExecutor(WRITERS) as pool:
-            list(
-                pool.map(
-                    lambda key: send(
-                        "/v1/memory.set", body | {"memory_key": key, "value": _words()}
-                    ),
-                    keys,
-                )
-            )
+            list(pool.map(row, keys))
         loop.run_until_complete(_chain_edges(ch, args.org, links))
     print(
         f"built {len(keys)} rows and {len(links)} edges in {time.monotonic() - began:.0f} s",

@@ -144,6 +144,8 @@ def test_a_set_aside_upstream_raises_a_set_aside_change_with_reason_and_note() -
 def test_parse_cause_reads_each_state() -> None:
     assert parse_cause("refuted", "exp:a") == Cause("experiment", experiment_key="exp:a")
     assert parse_cause("refuted", "writer") == Cause("writer")
+    # A refuted row with no `kind-status-by:` tag was refuted by its writer, as its label says.
+    assert parse_cause("refuted", "") == Cause("writer")
     assert parse_cause("set_aside", "premise\n") == Cause("set_aside", reason="premise")
     assert parse_cause("", "") is None
 

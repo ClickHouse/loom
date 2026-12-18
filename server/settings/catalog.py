@@ -8146,8 +8146,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # the kind states of refuted or set-aside rows, a hypothesis's evidence, record history
     # and sources, the seed's decision record and the pending suggestions, side by side.
     # Default depth 3; depth 4 is the "depth_4" shape. bench/upstream_note_cost.py
-    # --scenario chain (a namespace of 10^6 edges, both ways, 399 rows shown, 15
-    # statements) measured p50 203-210 ms and p99 254-450 ms over 200 calls.
+    # --scenario chain (a namespace of 10^6 edges, both ways, 399 rows shown, each a
+    # set-aside requirement, 16 statements) measured p50 250-275 ms and p99 279-412 ms
+    # over 200 calls.
     "memory.chain": 500,
     # 6 ALTER UPDATEs against bounded scopes.
     "memory.clear": 600,
@@ -8277,13 +8278,14 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # (the graph legs run concurrently; each waits for its row links, then its edges
     # or triples).
     "memory.set": 250,
-    # The kinds gate's fleet read, the key's kind heads, a version write of the set-aside
+    # The kinds gate's fleet read, the key's kind heads, the upstream notes it settles (the
+    # watched edges out of the key, the version ladder of the key and its upstreams, and
+    # the state of the kind versions the ladder read), a version write of the set-aside
     # tags and its vector-row mirror (20, as in hypothesis.record's recompute) and the
-    # audit row: 23 statements on ClickHouse. Against a local server, timed over HTTP
-    # after 20 warm-up calls, three runs of 200 calls alternating a set-aside and a
-    # restore measured p50 375, 375 and 373 ms, p99 425, 429 and 428 ms, at a statement
-    # p99 of 39 ms. Priced as statements times the statement p99: 23 at 39 ms, about
-    # 900 ms.
+    # audit row: 26 statements on ClickHouse for a key with a watched edge. Against a
+    # local server, timed over HTTP after 20 warm-up calls, three runs of 200 calls, each
+    # setting aside a hypothesis of its own that rests on a fact, measured p50 444, 439
+    # and 434 ms, p99 593, 488 and 498 ms, at a statement p99 of 37 to 40 ms.
     "memory.set_aside": 900,
     # LLM extraction (~7K-token prompt) + bulk_set (~200 ms) + ~4 batched-insert waits.
     "memory.set_from_messages": 2700,
@@ -8461,11 +8463,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # The run, its person, three or four reads side by side (among them a precedent
     # search, which embeds the question), the blacklist check, then the task's insert.
     "question.ask": 1500,
-    # As decision.record with a second edge insert, the kinds gate's fleet read and the
-    # row's read-back, and none of its similar-decision reads (49 statements on ClickHouse
-    # with one depends_on and one derived_from). Against a local server, timed over HTTP
-    # after 20 warm-up calls, five runs of 200 calls measured p50 695, 694, 702, 694 and
-    # 668 ms, p99 1,042, 1,112, 895, 1,048 and 966 ms.
+    # As decision.record with a second edge insert, the kinds gate's fleet read, the state
+    # of the requirement versions its edge check reads and the row's read-back, and none of
+    # its similar-decision reads (50 statements on ClickHouse with one depends_on and one
+    # derived_from). Against a local server, timed over HTTP after 20 warm-up calls, three
+    # runs of 200 calls measured p50 750, 769 and 736 ms, p99 947, 930 and 849 ms.
     "requirement.record": 1500,
     # One read of the live state of up to 5,000 runs by the namespaces' key prefix, then
     # two pairs reads side by side, four slices at a time: the run rows, and the check
@@ -8836,8 +8838,8 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     "memory.delete": {"webhook": 80, "kinds": 2700, "webhook_kinds": 2750},
     # "depth_4": a walk four hops deep, whose last edge read takes a frontier of up to 197
     # keys through the `to_key` bloom index, which passes most of the namespace's granules.
-    # The same bench (401 rows shown, 19 statements, 3.3 million edge rows read) measured
-    # p50 272-307 ms and p99 333-384 ms over 200 calls.
+    # The same bench (401 rows shown, 20 statements, 3.3 million edge rows read) measured
+    # p50 325-348 ms and p99 373-528 ms over 200 calls.
     "memory.chain": {"depth_4": 800},
     # "kinds" and "webhook_kinds": as memory.delete's, over this op's base budgets; not
     # measured.
