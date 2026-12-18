@@ -1703,7 +1703,7 @@ async def copy_scope(
     return out
 
 
-# Why a refusal Postgres cannot index stops the move: skipped, a write it refuses would pass.
+# Why a refusal Postgres cannot index stops the move: skipped, a write it refuses passes.
 _KEPT = (
     "the Postgres authority cannot keep it, and only the org's deletion removes a refusal, so "
     "the deployment stays on the ClickHouse authority while it stands"
@@ -1759,8 +1759,8 @@ async def copy_refusals(
                     status = await conn.execute(
                         _INSERT_REFUSALS, *[[r[c] for r in rows] for c in REFUSAL_COLUMNS]
                     )
-                    # Within a scope and user, `kind` sorts 'anchored' before 'literal', so a
-                    # literal's mark is in its page or already in the table.
+                    # Within a scope and user, `kind` sorts 'anchored' before 'literal', so
+                    # a literal's mark is in its page or already in the table.
                     await refusals.hint_unmarked(conn, rows)
                 except asyncpg.exceptions.ProgramLimitExceededError as e:
                     named = overlong_refusals(org, rows)

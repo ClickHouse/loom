@@ -225,9 +225,9 @@ async def test_a_key_too_long_for_an_index_refuses_naming_the_addresses_that_can
     bound or its bytes wrongly, a shorter dataset's or user id's bytes for a document's
     longest, a document once for each version, or one text of a row over the bound in both;
     or when it counts characters for bytes, or names more than five addresses or miscounts
-    the rest. With the scope's text, each named text but the multi-byte address and the
-    longer dataset is one byte over the bound, and the first row is at it in both
-    indexes."""
+    the rest. With the scope's text, each named text but the multi-byte address, the longer
+    dataset and the later user id is one byte over the bound, and the first row is at it in
+    both indexes."""
 
     class _Conn:
         async def execute(self, *_: Any) -> None:

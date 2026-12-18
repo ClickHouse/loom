@@ -66,14 +66,15 @@ _PAGE_GROUPS = {
 
 def test_the_design_page_classes_every_table_as_the_mover_does() -> None:
     """Fails when the design page's table of Postgres table classes leaves a table out,
-    names one the migrations do not create, or gives one another class than
-    `authority_copy.TABLE_CLASSES`."""
+    names one the migrations do not create or names one twice, or gives one another class
+    than `authority_copy.TABLE_CLASSES`."""
     page = (DOCS_DIR / "architecture" / "authority-migration.md").read_text()
     table = page.split("\n| Postgres table", 1)[1].split("\n\n", 1)[0]
     classes: dict[str, str] = {}
     for line in table.splitlines()[2:]:
         name, cls = (cell.strip() for cell in line.split("|")[1:3])
         for t in re.findall(r"`(\w+)`", name) or _PAGE_GROUPS[name]:
+            assert t not in classes, t
             classes[t] = cls
     assert classes == dict(authority_copy.TABLE_CLASSES)
 

@@ -1637,7 +1637,7 @@ async def test_a_document_address_too_long_for_an_index_refuses_the_pass_by_name
         )
         assert await pg.fetchval(held, org) == 1
     finally:
-        # As for a scope Postgres cannot store: the module's ClickHouse is every later test's.
+        # As for a scope Postgres cannot store: later tests read the module's ClickHouse.
         for table in mover.FINGERPRINTED:
             await stores.execute(
                 f"ALTER TABLE {db}.{table} DELETE WHERE org = {{org:String}} "
@@ -1651,8 +1651,8 @@ async def test_a_refusal_key_too_long_for_an_index_refuses_the_pass_by_name(
     stores: Any, clickhouse_databases: tuple[str, str]
 ) -> None:
     """Fails when a refusal whose key is longer than a Postgres index entry holds, as a long
-    user id is twice in the key of a user's erasure's refusal, stops the pass with Postgres's
-    error alone, which names no org and no key."""
+    user id is twice in the key of a user's erasure's refusal, stops the pass with
+    Postgres's error alone, which names no org and no key."""
     org = unique_org("mover-long-refusal")
     # Random letters, which Postgres's compression of an index entry does not shorten.
     user = "".join(random.choices(string.ascii_letters + string.digits, k=1_400))
@@ -1682,7 +1682,7 @@ async def test_a_refusal_key_too_long_for_an_index_refuses_the_pass_by_name(
         assert "only the org's deletion removes a refusal" in text
         assert "DETAIL" not in text and "HINT" not in text, text
     finally:
-        # As for a scope Postgres cannot store: the module's ClickHouse is every later test's.
+        # As for a scope Postgres cannot store: later tests read the module's ClickHouse.
         for table in mover.FINGERPRINTED:
             await stores.execute(
                 f"ALTER TABLE {db}.{table} DELETE WHERE org = {{org:String}} "

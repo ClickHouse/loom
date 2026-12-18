@@ -955,14 +955,14 @@ async def _document_people_left(
     *,
     resume: bool,
 ) -> int:
-    """For a user saga, the document versions of any writer that name the user, before
-    its census, as the person who published them from a draft, protected them or chose
-    their hidden passages (`PERSON_COLUMNS`), which an erasure run by a build with no
-    rewrite for them leaves: counted, and with `resume` rewritten under the saga's
-    documents step, in the Postgres authority's heads and owed rows first, as the step
-    does: a head still naming the user would carry the name into the next version written
-    from it. Then, on every `resume`, the saga's copy step takes the user's namespaces out of
-    a `loom authority migrate` pre-copy. A document under legal hold keeps the name, as the
+    """For a user saga, the document versions of any writer that name the user, before its
+    census, as the person who published them from a draft, protected them or chose their
+    hidden passages (`PERSON_COLUMNS`), which an erasure run by a build with no rewrite for
+    them leaves: counted, and with `resume` rewritten under the saga's documents step, in
+    the Postgres authority's heads and owed rows first, as the step does: a head still
+    naming the user would carry the name into the next version written from it. Then, on
+    every `resume`, the saga's copy step takes the user's namespaces out of a
+    `loom authority migrate` pre-copy. A document under legal hold keeps the name, as the
     step keeps it. How many are left; 0 for a namespace, whose documents are erased whole."""
     from server.erasure.app.saga_steps import beside_holds, forget_copy_by_user
     from server.erasure.store import mutations as erasure_mutations
