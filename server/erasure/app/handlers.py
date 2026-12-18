@@ -700,7 +700,7 @@ async def _reads_unnamed(auth: AuthInfo | None, row_org: str, namespace: str) ->
     every caller with auth off, a platform admin, whose role alone requests that erasure,
     and an org-wide admin of the saga's org from whom an org-wide read does not hide the
     namespace (`auth_context.org_wide_read_hidden`). One it hides from that admin is a
-    saga `erasure.list` leaves out and an erasure `erasure.request` refuses it. None for
+    saga `erasure.list` leaves out and an erasure `erasure.request` refuses. None for
     a namespace within the bound."""
     if not sent_name_refusal("namespace", namespace):
         return None

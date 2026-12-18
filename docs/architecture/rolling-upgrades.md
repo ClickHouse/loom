@@ -9175,6 +9175,7 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      until it expires or a redaction of the version on N runs the scrub again. A
      rollback leaves the edges and kinds a person accepted, as ordinary data.
      `tests/integration/test_suggestion_decide.py` checks N's side; the mixed-version
+     gate does not check this rule.
 
 452. **A call names a namespace of at most 128 characters and an org of at most 2,048
      bytes** (no migration, no stored form): while both builds serve, an N-1 server
@@ -9188,7 +9189,9 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      push hook a 403 with no body, and an owner claim as a claim no org has. N answers a
      read by id of a row stored under such a name as for a missing row.
      `/v1/admin/ratelimit.set` on N installs no override for a longer namespace and
-     clears one an N-1 server stored. A token whose saved default namespace an N-1 server
+     clears one an N-1 server stored, and `/v1/admin/cell.ratelimit_namespace_set` on N
+     refuses the same install as `invalid_arguments`, where N-1 installs it. A token
+     whose saved default namespace an N-1 server
      stored past the bound is refused that name by N's gate, so N's default pick takes
      the caller's next candidate where N-1 picks the saved name. `erasure.status` of an
      erasure of a longer namespace answers on N with auth off, to a platform admin, and
