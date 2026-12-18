@@ -520,6 +520,14 @@ async def every_namespace_scope(org: str, *, column: str = "namespace") -> OrgSc
     return OrgScopeFilter(accessible=True, where=where, params=params, hidden=tuple(hidden))
 
 
+def flat_star_claim(auth: AuthInfo) -> bool:
+    """Whether `auth`'s `*` claim covers every namespace of its org with its roles, as the
+    gate takes it: a flat token's, not a scoped one's, whose role map the gate reads
+    instead, nor a delegated one's, which the gate admits only where its creator holds a
+    live grant (`authz._check_delegated`)."""
+    return "*" in auth.namespaces and not auth.has_ns_roles() and not auth.creator
+
+
 def reads_every_namespace(auth: AuthInfo, org: str) -> bool:
     """Whether `auth` reads `org` whole, but for the restricted namespaces it holds no
     grant for and, by an org admin's reach, the repositories it does not read
@@ -541,13 +549,7 @@ def reads_every_namespace(auth: AuthInfo, org: str) -> bool:
     return (
         auth.has_role(Role.PLATFORM_ADMIN)
         or org_reach(auth, org)
-        or (
-            not auth.has_ns_roles()
-            and not auth.creator
-            and auth.has_role(Role.ORG_ADMIN)
-            and auth.org in ("*", org)
-            and "*" in auth.namespaces
-        )
+        or (flat_star_claim(auth) and auth.has_role(Role.ORG_ADMIN) and auth.org in ("*", org))
     )
 
 
@@ -608,6 +610,7 @@ __all__ = [
     "current_auth_var",
     "delegated_candidates",
     "every_namespace_scope",
+    "flat_star_claim",
     "named_claims",
     "org_wide_read_hidden",
     "org_wide_read_shows",

@@ -334,7 +334,9 @@ the publish revision brings that strategy back too: follow it the same way. Then
   counts the SSO sign-ins in flight (a code, a device grant,
   an approval or link awaiting its click) whose identity-provider token only the old root
   opens: they are not rewritten, and expire within minutes; the check names when the last
-  one does. A value it lists as opening with neither root was lost before this rotation:
+  one does. Under the Postgres authority it waits the same way for the SSO sessions whose
+  refresh token was issued before the new root was recorded, which lapse within 30 days.
+  A value it lists as opening with neither root was lost before this rotation:
   enter it again. Without it, the stored credentials stop opening: enter them again.
   Neither the reseal nor its check reaches a tracker feed's token or API key, which is
   kept in the team's own record database: a successful `loom tracker-feed sync` turn

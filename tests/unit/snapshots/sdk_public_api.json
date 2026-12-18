@@ -809,10 +809,6 @@
         "decision": {
           "class": "DecisionOps",
           "methods": {
-            "chain": [
-              "body",
-              "options"
-            ],
             "outcome": [
               "body",
               "options"
@@ -3164,11 +3160,6 @@
     "decision": {
       "class": "DecisionClient",
       "methods": {
-        "chain": [
-          "memory_key",
-          "direction",
-          "max_hops"
-        ],
         "outcome": [
           "memory_key",
           "realized_outcome",

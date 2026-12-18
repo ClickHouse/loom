@@ -1194,14 +1194,6 @@ class DecisionOps:
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
 
-    async def chain(
-        self, body: _ops.DecisionChainBody | None = None, /, **options: Any
-    ) -> _ops.DecisionChainOutput:
-        """`decision.chain`."""
-        return cast(
-            "_ops.DecisionChainOutput", await self._agent.call("decision.chain", body, **options)
-        )
-
     async def outcome(
         self, body: _ops.DecisionOutcomeBody | None = None, /, **options: Any
     ) -> _ops.DecisionOutcomeOutput:

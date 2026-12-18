@@ -12,6 +12,7 @@ import json
 import pytest
 
 from server.auth.jwt import AuthInfo
+from server.core.errors import BACKEND_NOT_NOW
 from server.operations.base import Role
 from tests.unit.clickhouse_local import CLICKHOUSE
 
@@ -328,6 +329,20 @@ async def test_a_namespace_list_saga_naming_a_hidden_namespace_is_not_served_by_
 
 
 @pytest.mark.asyncio
+async def test_a_member_is_served_a_namespace_list_saga_only_where_it_reads_every_name(
+    monkeypatch, classified
+):
+    """A flat token without the org-wide view reads a namespace-list saga by id only where
+    its claim or a grant lets it read every name, as for the namespace sagas it reads."""
+    import server.auth.context as ctx
+
+    monkeypatch.setattr(ctx, "current_auth", lambda: _auth("bob", ("mine",), (Role.VIEWER,)))
+    assert await _decided(_status_row("mine")) == (True, False)
+    assert await _decided(_status_row("other")) == (False, False)
+    assert await _decided(_status_row("mine", "other")) == (False, False)
+
+
+@pytest.mark.asyncio
 async def test_a_namespace_list_status_that_could_not_be_decided_is_the_servers(
     monkeypatch, classified
 ):
@@ -355,17 +370,20 @@ async def test_a_namespace_list_status_that_could_not_be_decided_is_the_servers(
 
 
 @pytest.mark.asyncio
-async def test_an_unread_grant_map_leaves_a_sure_status_refusal_unmarked(monkeypatch, classified):
-    """A repository whose grant map could not be read is undecided, never a 503 that would
-    tell the caller the id exists: beside a restricted name refused for sure, either
-    order, the saga is refused unmarked, and alone it is refused as the server's."""
+@pytest.mark.parametrize("error", BACKEND_NOT_NOW)
+async def test_an_unread_grant_map_leaves_a_sure_status_refusal_unmarked(
+    monkeypatch, classified, error
+):
+    """A repository whose grant map could not be read, whatever the backend's failure, is
+    undecided, never a 503 or 504 that would tell the caller the id exists: beside a
+    restricted name refused for sure, either order, the saga is refused unmarked, and alone
+    it is refused as the server's."""
     from unittest.mock import AsyncMock
 
     import server.auth.context as ctx
     from server.core import grant_cache
-    from server.core.errors import BackendUnavailableError
 
-    unread = AsyncMock(side_effect=BackendUnavailableError("grants could not be read"))
+    unread = AsyncMock(side_effect=error("grants could not be read"))
     monkeypatch.setattr(grant_cache, "grant_map", unread)
     monkeypatch.setattr(ctx, "current_auth", lambda: _OPS)
     assert await _decided(_status_row("code-private", "board")) == (False, False)
@@ -437,7 +455,8 @@ async def test_a_namespace_list_saga_is_listed_exactly_when_its_status_is_served
 ):
     """On the same reads, erasure.list keeps a namespace-list saga for each caller of
     `_viewers` exactly when erasure.status serves it. (A member's flat token lists no
-    namespace-list saga, though it is served one by id.)"""
+    namespace-list saga, though it is served one by id that names only namespaces it
+    reads.)"""
     from unittest.mock import AsyncMock
 
     import server.auth.context as ctx
@@ -524,12 +543,14 @@ def _delegated(*namespaces: str) -> AuthInfo:
     )
 
 
-def _creator_holds(monkeypatch, namespace: str) -> None:
-    """`human:carol` holds a live viewer grant on `namespace` alone."""
+def _creator_holds(monkeypatch, *namespaces: str) -> None:
+    """`human:carol` holds a live viewer grant on `namespaces` alone."""
     from server.core import grant_cache
 
     async def maps(org, subject):
-        return grant_cache.GrantMap({namespace: 1} if subject == "human:carol" else {})
+        return grant_cache.GrantMap(
+            dict.fromkeys(namespaces, 1) if subject == "human:carol" else {}
+        )
 
     monkeypatch.setattr(grant_cache, "grant_map", maps)
 
@@ -538,11 +559,12 @@ def _creator_holds(monkeypatch, namespace: str) -> None:
 async def test_a_delegated_star_token_is_served_a_repository_only_through_its_creator(
     monkeypatch, classified
 ):
-    """A `*` claim spares a delegated token no repository: erasure.status serves it a
-    namespace-list saga naming `code-private` only while its creator holds a grant there,
-    and one naming `code-open` by its org-wide readability, as the gate admits them. The
-    restricted `code-vault` is refused, and a creator's grant map that cannot be read
-    refuses as the server's."""
+    """A `*` claim spares a delegated token no namespace: erasure.status serves it a
+    namespace-list saga naming `mine` only while its creator holds a grant there, one
+    naming `code-private` too only while the creator holds a grant on both, and one naming
+    `code-open` by its org-wide readability, as the gate admits them. The restricted
+    `code-vault` is refused, and a creator's grant map that cannot be read refuses as the
+    server's."""
     from unittest.mock import AsyncMock
 
     import server.auth.context as ctx
@@ -552,11 +574,13 @@ async def test_a_delegated_star_token_is_served_a_repository_only_through_its_cr
 
     monkeypatch.setattr(ctx, "current_auth", lambda: _delegated("*"))
     monkeypatch.setattr(delegation, "creator_account_active", AsyncMock(return_value=True))
+    assert await _decided(_status_row("mine")) == (False, False)
+    _creator_holds(monkeypatch, "mine")
     assert (await _decided(_status_row("mine")))[0]
     assert (await _decided(_status_row("mine", "code-open")))[0]
     assert await _decided(_status_row("mine", "code-private")) == (False, False)
     assert await _decided(_status_row("mine", "code-vault")) == (False, False)
-    _creator_holds(monkeypatch, "code-private")
+    _creator_holds(monkeypatch, "mine", "code-private")
     assert (await _decided(_status_row("mine", "code-private")))[0]
     unread = AsyncMock(side_effect=BackendUnavailableError("grants could not be read"))
     monkeypatch.setattr(grant_cache, "grant_map", unread)
@@ -861,18 +885,18 @@ async def test_a_namespace_admin_lists_no_speaker_saga_while_its_repositories_ar
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("error", BACKEND_NOT_NOW)
 async def test_a_speaker_status_whose_grant_map_is_unread_is_refused_as_the_servers(
-    monkeypatch, classified
+    monkeypatch, classified, error
 ) -> None:
     """A speaker saga whose view cannot be read, a grant map among its repositories
-    unread, is refused as the server's, as a namespace-list saga's is, never a 503 that
-    would tell the id exists."""
+    unread whatever the backend's failure, is refused as the server's, as a
+    namespace-list saga's is, never a 503 or 504 that would tell the id exists."""
     from unittest.mock import AsyncMock
 
     from server.core import grant_cache
-    from server.core.errors import BackendUnavailableError
 
-    unread = AsyncMock(side_effect=BackendUnavailableError("grants could not be read"))
+    unread = AsyncMock(side_effect=error("grants could not be read"))
     for who in ("admin_of_a", "delegated_star"):
         _speaker_world(monkeypatch, who)
         monkeypatch.setattr(grant_cache, "grant_map", unread)

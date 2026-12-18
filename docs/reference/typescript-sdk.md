@@ -613,7 +613,10 @@ passed.
 
 The SDK's version is the product release version; the server does not gate on
 it. Guard a newer op or field with `probe` or `capabilities()` rather than on a
-version number. See [Client and server versions](./http-api.md#client-and-server-versions).
+version number. An op the server removed answers as unknown: `decision.chain` is
+removed, so an older SDK's call of it throws `NotFound` against a server without it;
+upgrade the SDK to a release that has `memory.chain` and call it instead. See
+[Client and server versions](./http-api.md#client-and-server-versions).
 Each release's changes are in its [GitHub Release](https://github.com/ClickHouse/loom/releases) notes.
 
 ## Examples and the package README

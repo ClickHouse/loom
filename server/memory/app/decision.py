@@ -1,18 +1,17 @@
-"""Decision handlers: record, precedents, chain, outcome.
+"""Decision handlers: record, precedents, outcome.
 
 Composition over new storage: a decision is a typed record (schema
 `decision`, registered on first use per namespace) plus a searchable memory
 row under the same key plus authored edges. Precedents = memory.search over
-memory_type="decision"; the chain = `chain.walk` over its four relations of
-loom.operator_edges; the outcome = a record revision that also credits the
-deciding run's memories.
+memory_type="decision"; the outcome = a record revision that also credits the
+deciding run's memories. `memory.chain` serves a seed's record (`seed_decision`).
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any, NamedTuple
 
@@ -39,9 +38,6 @@ from server.knowledge.app.resting_documents import (
 )
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.api.models_decision import (
-    ChainNodeRow,
-    DecisionChainInput,
-    DecisionChainOutput,
     DecisionOutcomeInput,
     DecisionOutcomeOutput,
     DecisionPrecedentsInput,
@@ -52,11 +48,10 @@ from server.memory.api.models_decision import (
 )
 from server.memory.api.models_records import MemoryRecordWriteInput
 from server.memory.api.models_search import MemorySearchInput
-from server.memory.app import chain, upstream_settle
 from server.memory.app import decisions as svc
+from server.memory.app import upstream_settle
 from server.memory.app.answer_provenance import record_provenance
 from server.memory.app.auto_resolution import Follow, follow_beside_response
-from server.memory.app.chain import Direction
 from server.memory.app.decision_supersede import SupersedeResult, named_keys, supersede_keys
 from server.memory.app.kind_edges import (
     edge_input,
@@ -97,7 +92,6 @@ from server.memory.store import (
     get_by_key,
     live_writer_record,
     next_version,
-    operator_edges,
     tombstone_kind_records,
 )
 from server.observability import degradations
@@ -747,7 +741,7 @@ async def _precedents_in(
 
 
 async def seed_decision(org: str, namespace: str, key: str) -> DecisionRow | None:
-    """The decision recorded at `key`, as a chain serves its seed's: None when the key
+    """The decision recorded at `key`, as `memory.chain` serves its seed's: None when the key
     holds no active decision record, or when its writer lies outside the caller's read
     scope."""
     scope = request_scope()
@@ -757,68 +751,6 @@ async def seed_decision(org: str, namespace: str, key: str) -> DecisionRow | Non
         if row_in_read_scope(scope, *rec["_identity"][1:])
     }
     return (await _decision_rows(org, namespace, records, {})).get(key)
-
-
-async def _every_key(keys: list[str]) -> list[str]:
-    """decision.chain shows and expands every key it reaches: the op is refused to a token
-    bounded below the namespace (`read_scope.SCOPED_OPS` does not name it), so its caller
-    reads every row there."""
-    return keys
-
-
-async def handle_decision_chain(input: DecisionChainInput) -> DecisionChainOutput:
-    async def fetch(
-        keys: Sequence[str], *, from_skip: Collection[str], to_skip: Collection[str]
-    ) -> operator_edges.ChainEdgeRead:
-        # Its four relations alone: `supersedes`, `contradicts` and the rest stay out of it.
-        read = await operator_edges.chain_edges(
-            input.org, input.namespace, keys, from_skip, to_skip, only=svc.CHAIN_RELATIONS
-        )
-        # The answer has no `cut` to mark a hop read in part, so the walk reads on past a
-        # full leg rather than end there unmarked.
-        return read._replace(cut=False)
-
-    directions: list[Direction] = (
-        ["why", "impact"]
-        if input.direction == "both"
-        else ["why" if input.direction == "upstream" else "impact"]
-    )
-    # `both` shares one node cap between its two walks: the answer holds at most
-    # MAX_CHAIN_NODES nodes.
-    hops: list[chain.Hop] = []
-    for d in directions:
-        if len(hops) >= chain.MAX_CHAIN_NODES:
-            break
-        walked = await chain.walk(
-            input.memory_key,
-            fetch=fetch,
-            shown=_every_key,
-            direction=d,
-            depth=input.max_hops,
-            at_to=svc.UPSTREAM_IS_TO,
-            at_from=frozenset(svc.CHAIN_RELATIONS) - svc.UPSTREAM_IS_TO,
-            max_nodes=chain.MAX_CHAIN_NODES - len(hops),
-        )
-        hops += walked.hops
-    records = await _decision_records(
-        get_client(), input.org, input.namespace, [input.memory_key, *(h.key for h in hops)]
-    )
-    rows = await _decision_rows(input.org, input.namespace, records, {})
-    return DecisionChainOutput(
-        seed=input.memory_key,
-        seed_decision=rows.get(input.memory_key),
-        nodes=[
-            ChainNodeRow(
-                memory_key=h.key,
-                hop=h.hop,
-                relation=h.relation,
-                direction="upstream" if h.direction == "why" else "downstream",
-                via=h.via,
-                decision=rows.get(h.key),
-            )
-            for h in hops
-        ],
-    )
 
 
 def _outcome_payload(input: DecisionOutcomeInput, writer: WriterRecord) -> dict[str, Any]:
