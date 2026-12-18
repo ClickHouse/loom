@@ -635,7 +635,16 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   the user's name on other writers' documents (`document_people.scrub`) whatever that
   checkpoint lists, and rewrites only a name set up to the second the erasure completed
   in, in Postgres's heads and owed rows and on ClickHouse's versions: a name set after
-  that second is a write the erasure did not cover. Its restored ledger row reads
+  that second is a write the erasure did not cover. A replay keeps the documents a legal
+  hold covers, as every run of the erasure does: it reads the holds from
+  `loom.legal_holds`, which a ClickHouse restore brings back as of the point, and after a
+  ClickHouse restore it writes the erasure's `waiting` rows of `loom.erasure_hold_waits`
+  again as its last step. In the restored table a hold released after the point is in
+  force again, so the replay keeps its documents: release it again once the deployment
+  is started, and the release leg erases them. A hold placed after the point is not in
+  the restored table, and the replay reads no such hold: place it again after the start.
+  After a Postgres restore the replay reads the holds ClickHouse has, and its Postgres
+  document steps leave the held documents out by address. Its restored ledger row reads
   completed once every step ran; until then, after a ClickHouse restore, it reads
   `failed` with "replay after a restore pending", a row neither the recovery worker nor
   `loom erasure-re-verify --resume` runs. One whose restored row read completed before

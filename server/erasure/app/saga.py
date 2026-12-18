@@ -45,6 +45,7 @@ from server.erasure.app.backends import ErasureBackendError, ExternalEraseBacken
 from server.erasure.app.saga_steps import (
     DOCUMENT_PEOPLE_STEP,
     DOCUMENT_STEPS,
+    HOLD_WAITS_STEP,
     NAMESPACE_STEPS,
     PG_ONLY_STEPS,
     SESSION_STEPS,
@@ -426,11 +427,14 @@ async def _reopen_checkpointed_steps(
     run that stopped between it and the terminal row left no census on the ledger, so a
     resume that skipped it would complete without one. A user saga's rewrite of the
     user's name on other writers' documents always runs again too: the census counts a
-    name under `documents.tombstone`, which rewrites none. A step that owns a table the
-    last census found rows in runs again, and under Postgres its mark in the ledger row
-    is dropped (`pg_ledger.unmark_steps`); `memory.refusals.delivered` runs again
-    whenever `pg_memory.delete` does."""
-    completed = set(previously_completed) - {"verify.residue", DOCUMENT_PEOPLE_STEP}
+    name under `documents.tombstone`, which rewrites none. So does the record of held
+    documents: a hold placed since the last run makes a step that runs again skip a
+    document no row waits for. A step that owns a table the last census found rows in
+    runs again, and under Postgres its mark in the ledger row is dropped
+    (`pg_ledger.unmark_steps`); `memory.refusals.delivered` runs again whenever
+    `pg_memory.delete` does."""
+    always = {"verify.residue", DOCUMENT_PEOPLE_STEP, HOLD_WAITS_STEP}
+    completed = set(previously_completed) - always
     reopened = erasure_census.steps_to_reopen(residue, census_scope) & completed
     if reopened:
         log.warning(
@@ -1047,7 +1051,7 @@ async def _saga_user_id(
     await _step(DOCUMENT_PEOPLE_STEP, _beside_holds_by_user, people, org, user_id)
     # The held documents the steps skipped, kept until their holds are released.
     await _step(
-        "erasure_hold_waits.record",
+        HOLD_WAITS_STEP,
         _record_waits,
         org,
         "user_id",
@@ -1135,7 +1139,7 @@ async def _saga_namespace(
         )
     # The held documents the steps skipped, kept until their holds are released.
     await _step(
-        "erasure_hold_waits.record",
+        HOLD_WAITS_STEP,
         _marked,
         lambda o, ns: _record_waits(o, "namespace", ns, row),
     )

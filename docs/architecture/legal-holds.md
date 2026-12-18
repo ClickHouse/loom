@@ -329,6 +329,12 @@ other writers' documents, runs beside the holds of its scope
 (`beside_holds`), for a namespace, a list of namespaces and a user alike, and the census
 leaves what the holds keep out of its counts. The erasure completes; the documents it
 skipped wait for their holds, and the release leg erases them once no hold keeps them.
+The step that records them (`erasure_hold_waits.record`) runs at every run of the saga,
+whatever its checkpoint names: a step that runs again beside a hold placed since the last
+run skips a document, and the record writes its `waiting` row. A replay after a restore
+(`loom reconcile`) runs the same steps beside the holds `loom.legal_holds` has then.
+After a ClickHouse restore it runs the record last, and its completed row names the
+step; after a Postgres restore it writes no wait row, since ClickHouse has them.
 A mirror is a held namespace while its namespace has an active hold, and its held
 documents are the copies its namespace's source targets cover.
 
@@ -369,7 +375,8 @@ Under `include` a table that holds no document of its own (rules, decision linea
 configuration) is left alone: a page erases its documents, never the namespace's other
 rows, which the `outside` run already erased.
 
-A Postgres statement of the replay after a Postgres restore and of
+A Postgres statement of the replay after a Postgres restore (its two document steps and
+a user erasure's name rewrite) and of
 `loom erasure-re-verify --completed-since` leaves the held documents out by address
 (`HeldScope.by_address`), however many they are: such an `exclude` filter carries no
 hashes and is for no ClickHouse statement.

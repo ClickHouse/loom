@@ -728,25 +728,56 @@ async def _step_scrub_document_people_by_user(
 
 
 async def held_by_address(
-    org: str, user_id: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+    org: str,
+    scope_type: str,
+    scope: str | Sequence[str],
+    *,
+    spellings: Sequence[str] | None = None,
+    ch: _CHClient | None = None,
 ) -> DocFilter | None:
-    """The filter that leaves a user's held documents out of a Postgres statement, by
-    address (`HeldScope.by_address`). A caller reads it once and hands it to every
-    statement it runs, so each leaves out the same documents. None with no held
-    namespace, and without the Postgres authority, where no such statement runs and no
-    hold is read. The held documents are `held_scope`'s: those with a ClickHouse row of
-    the user, which after a completed erasure are the ones it skipped, and the held heads
-    a delivery still owes that name them. HoldsUnreadable when the holds cannot be read.
-    `ch`: the client the hold reads go through."""
+    """The filter that leaves a scope's held documents out of a Postgres statement, by
+    address (`HeldScope.by_address`): a user's (`scope_type` "user_id") or a namespace
+    scope's ("namespace"). A caller hands it to every statement it runs for one step, so
+    each leaves out the same documents. None with no held namespace, and without the
+    Postgres authority, where no such statement runs and no hold is read. The held
+    documents are `held_scope`'s: those with a ClickHouse row of the scope, which after
+    a completed erasure are the ones it skipped, and the held heads a delivery still
+    owes. HoldsUnreadable when the holds cannot be read. `spellings`: the user's, when
+    the caller read them. `ch`: the client the hold reads go through."""
     if not pg.enabled():
         return None
-    holders = await held_steps.scope_holders(org, "user_id", user_id, ch=ch)
+    holders = await held_steps.scope_holders(org, scope_type, scope, ch=ch)
     if not holders[0]:
         return None
+    user_id = str(scope) if scope_type == "user_id" else ""
+    if user_id and spellings is None:
+        spellings = await folded_spellings(org, user_id)
     held = await held_steps.held_scope(
-        org, "user_id", user_id, user_id=user_id, spellings=spellings, holders=holders, ch=ch
+        org,
+        scope_type,
+        scope,
+        user_id=user_id,
+        spellings=spellings or (),
+        holders=holders,
+        ch=ch,
     )
     return held.by_address()
+
+
+async def beside_holds_by_address(
+    org: str, scope_type: str, scope: str | Sequence[str], run: Callable[[], Awaitable[int]]
+) -> int:
+    """Run a document step whose statements are all Postgres's so that it skips the
+    documents a legal hold covers, by address (`held_by_address`), for the replay of a
+    completed erasure after a Postgres restore (`replay.replay`): once, however many
+    documents are held. `beside_holds` past one filter runs a page of the scope's
+    addresses in ClickHouse that no hold covers, and a completed erasure left none, so
+    no page would reach the restored heads of a held namespace. A catalog row or upload
+    record of a held namespace stays whole: the originals only an erased document named
+    are read from ClickHouse rows the erasure removed. HoldsUnreadable, before any
+    statement, when the holds cannot be read."""
+    with doc_filter_scope(await held_by_address(org, scope_type, scope)):
+        return await run()
 
 
 async def scrub_pg_document_people_beside_holds(
@@ -1030,6 +1061,12 @@ async def beside_holds(
     return n
 
 
+# The user and namespace sagas' step that records the held documents the document steps
+# skipped. Every run of a saga runs it, whatever its checkpoint names, and so does a
+# replay after a ClickHouse restore. The ledger's `steps_completed` stores the name.
+HOLD_WAITS_STEP = "erasure_hold_waits.record"
+
+
 async def record_held_waits(
     org: str,
     scope_type: str,
@@ -1040,7 +1077,8 @@ async def record_held_waits(
 ) -> int:
     """The `erasure_hold_waits.record` step: one wait row per held document of the scope
     that still holds a row in it, with the holds covering it, so the release leg finishes
-    the erasure for it once they are released. The rows written."""
+    the erasure for it once they are released. A `waiting` row is written again above its
+    version, and a `done` row stays done. The rows written."""
     from server.erasure.app import hold_waits
     from server.knowledge.app import legal_holds
 

@@ -629,6 +629,15 @@ async def test_a_resume_always_runs_the_census_again(monkeypatch) -> None:
     )
 
 
+async def test_a_resume_always_records_the_held_documents_again(monkeypatch) -> None:
+    """Fails when a run skips a checkpointed `erasure_hold_waits.record`: a hold placed
+    since the last run makes a step that runs again skip a document, and with the record
+    skipped no row waits for it, so no release finishes the erasure for it."""
+    done = {"memory.tombstone", "erasure_hold_waits.record"}
+    _, seen = await _drive(monkeypatch, previously_completed=done, residue=None)
+    assert seen["completed_at_entry"] == {"memory.tombstone"}
+
+
 def _speaker_row() -> dict[str, Any]:
     """A failed speaker saga's ledger row: its stored scope, ticket id and counts."""
     from server.erasure.domain import scopes

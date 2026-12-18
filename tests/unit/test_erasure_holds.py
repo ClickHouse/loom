@@ -597,7 +597,7 @@ def test_the_postgres_people_scrub_leaves_out_the_held_addresses_however_many(
     calls = _pg_people(monkeypatch)
     scope["held"] = HELD_SCOPE
     scope["fits"] = fits
-    held = asyncio.run(saga_steps.held_by_address("o", "u", ["u"]))
+    held = asyncio.run(saga_steps.held_by_address("o", "user_id", "u", spellings=["u"]))
     assert held == HELD_BY_ADDRESS
     scrub = saga_steps.scrub_pg_document_people_beside_holds("o", ["u"], held, before=CUT)
     assert asyncio.run(scrub) == 3
@@ -611,7 +611,7 @@ def test_the_postgres_people_count_reads_under_the_held_addresses(
     calls = _pg_people(monkeypatch)
     scope["held"] = HELD_SCOPE
     scope["fits"] = False
-    held = asyncio.run(saga_steps.held_by_address("o", "u", ["u", "U@x"]))
+    held = asyncio.run(saga_steps.held_by_address("o", "user_id", "u", spellings=["u", "U@x"]))
     count = saga_steps.count_pg_document_people_beside_holds("o", ["u", "U@x"], held, before=CUT)
     assert asyncio.run(count) == 2
     assert calls == [("count", "o", ["u", "U@x"], CUT, HELD_BY_ADDRESS)]
@@ -621,7 +621,7 @@ def test_the_postgres_people_scrub_with_nothing_held_runs_under_no_filter(
     scope: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     calls = _pg_people(monkeypatch)
-    held = asyncio.run(saga_steps.held_by_address("o", "u", ["u", "v"]))
+    held = asyncio.run(saga_steps.held_by_address("o", "user_id", "u", spellings=["u", "v"]))
     assert held is None
     scrub = saga_steps.scrub_pg_document_people_beside_holds("o", ["u", "v"], held, before=CUT)
     assert asyncio.run(scrub) == 3
@@ -639,11 +639,11 @@ def test_unread_holds_fail_the_read_of_the_held_addresses(
     calls = _pg_people(monkeypatch)
     scope["held"] = HoldsUnreadable("ValueError")
     with pytest.raises(HoldsUnreadable):
-        asyncio.run(saga_steps.held_by_address("o", "u", ["u"]))
+        asyncio.run(saga_steps.held_by_address("o", "user_id", "u", spellings=["u"]))
     assert calls == []
     # Without the Postgres authority no such row exists, and no hold is read for one.
     monkeypatch.setattr(steps_pg.pg, "enabled", lambda: False)
-    assert asyncio.run(saga_steps.held_by_address("o", "u", ["u"])) is None
+    assert asyncio.run(saga_steps.held_by_address("o", "user_id", "u", spellings=["u"])) is None
 
 
 @pytest.mark.legal_holds
@@ -670,7 +670,7 @@ def test_the_held_addresses_are_read_through_the_callers_client(
     monkeypatch.setattr(steps_held, "scope_holders", scope_holders)
     monkeypatch.setattr(steps_held, "held_scope", held_scope)
     client = object()
-    held = saga_steps.held_by_address("o", "u", ["u", "U@x"], ch=client)  # type: ignore[arg-type]
+    held = saga_steps.held_by_address("o", "user_id", "u", spellings=["u", "U@x"], ch=client)  # type: ignore[arg-type]
     assert asyncio.run(held) == HELD_BY_ADDRESS
     read_under = {"user_id": "u", "spellings": ["u", "U@x"], "holders": holders}
     assert reads == [
@@ -856,6 +856,86 @@ def test_the_record_step_counts_the_rows_it_wrote(
     waits.stored = {"doc://a": {"state": "done", "version": 1, "created_at": None}}
     n = asyncio.run(saga_steps.record_held_waits("o", "namespace", "legal", erasure_id=ERASURE))
     assert n == 1 and [r["source_uri"] for r in waits.written] == ["doc://b"]
+
+
+@pytest.mark.legal_holds
+@pytest.mark.usefixtures("no_mirrors")
+@pytest.mark.parametrize("scope_type, scope_value", [("user_id", "u"), ("namespace", "legal")])
+def test_a_run_again_records_the_document_a_hold_placed_since_made_its_step_skip(
+    monkeypatch: pytest.MonkeyPatch,
+    scope: dict[str, Any],
+    waits: _WaitStore,
+    scope_type: str,
+    scope_value: str,
+) -> None:
+    """Fails when a run of a saga skips the record of held documents because the
+    checkpoint it resumes from names it: the run before checkpointed the record with
+    nothing held and failed its census, a hold was placed, and this run's reopened
+    document step skips the held document. Without its `waiting` row the erasure's
+    status counts no held document and no release finishes the erasure for it."""
+    from server.erasure.api.erasure import ErasureRequestInput
+    from server.erasure.store import census as erasure_census
+    from server.knowledge.app import legal_holds
+    from server.knowledge.domain.legal_holds import HeldSet
+    from tests.unit.erasure_saga_stub import saga_runner
+
+    filters: list[DocFilter | None] = []
+    left = {"loom.documents": 1}
+
+    async def tombstone(org: str, s: Any) -> int:
+        filters.append(mutations.current_doc_filter())
+        return 1
+
+    async def no_names(org: str, s: Any) -> int:
+        return 0
+
+    async def census(*_a: Any, **_k: Any) -> dict[str, int]:
+        return dict(left)
+
+    async def held_set(*_a: Any, **_k: Any) -> HeldSet:
+        return HeldSet(sources={"plans": (1,)}, docs={})
+
+    async def by_tags(*_a: Any, **_k: Any) -> dict[str, tuple[int, ...]]:
+        return {}
+
+    saga_runner(monkeypatch)  # a saga's ledger, audit trail and write marks, stood in for
+    steps = (("documents.tombstone", tombstone),)
+    monkeypatch.setattr(saga, "USER_STEPS", (*steps, (saga_steps.DOCUMENT_PEOPLE_STEP, no_names)))
+    monkeypatch.setattr(saga, "NAMESPACE_STEPS", steps)
+    monkeypatch.setattr(erasure_census, "residue_census", census)
+    monkeypatch.setattr(legal_holds, "held_set", held_set)
+    monkeypatch.setattr(legal_holds, "held_documents", by_tags)
+
+    async def run(done: set[str], residue: dict[str, int] | None, begun: Any = None) -> Any:
+        if begun is None:
+            request = ErasureRequestInput(
+                org="o", scope_type=scope_type, scope_value=scope_value, requester="ops"
+            )
+            begun = await saga.begin_erasure(request)
+        inp, row, erasure_id, now = begun
+        out = await saga.run_saga(
+            input=inp,
+            row=row,
+            erasure_id=erasure_id,
+            requested_at=now,
+            previously_completed=done,
+            residue=residue,
+        )
+        return out, begun
+
+    first, begun = asyncio.run(run(set(), None))
+    assert first.status == "failed" and first.failure_reason.startswith("verify.residue")
+    assert "erasure_hold_waits.record" in first.steps_completed
+    assert filters == [None] and waits.written == []
+
+    scope["held"] = HELD_SCOPE  # a hold is placed on a document of the scope
+    left.clear()
+    second, _ = asyncio.run(run(set(first.steps_completed), first.residue, begun))
+    assert second.status == "completed"
+    assert filters[-1] is not None and filters[-1].mode == "exclude"
+    (row,) = waits.written
+    assert (row["namespace"], row["source_uri"], row["state"]) == ("legal", "doc://held", "waiting")
+    assert str(row["erasure_id"]) == second.erasure_id and row["hold_ids"] == [1]
 
 
 # ---- the hold fields of erasure.status and erasure.list ----

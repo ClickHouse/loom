@@ -53,6 +53,16 @@ Postgres in `loom.erasure_ledger`, ClickHouse in `loom.erasure_requests`.
 - An abandoned erasure (out of attempts) is not run: the operator's `loom
   erasure-re-verify` owns it.
 
+A replay keeps the documents a legal hold covers, as the saga does: every step of
+`DOCUMENT_STEPS` but `chunk_vectors.drop` runs beside the holds of the erasure's scope
+(`_beside_holds`), read from `loom.legal_holds` as it is when the replay runs, and holds
+that cannot be read fail the step before any statement. After a ClickHouse restore the
+record of the held documents (`erasure_hold_waits.record`) runs last, whatever the
+restored checkpoint names, and the completed row names it. After a Postgres restore the
+two Postgres document steps leave the held documents out by address
+(`beside_holds_by_address`) and no record runs: ClickHouse, which was not restored, holds
+the wait rows.
+
 External backends are not restored, so their steps are never run again. Every step is
 idempotent, so a reconcile cut off is run again whole. A user erasure's
 `chunk_vectors.drop` is not run again after a Postgres restore, though its two resets of
@@ -62,7 +72,7 @@ written over the pending one the restore may bring back.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Mapping, Sequence
 from datetime import datetime, timedelta
 from functools import partial
 from typing import Any, Literal
@@ -82,13 +92,18 @@ from server.erasure.app.saga import (
 from server.erasure.app.saga_steps import (
     CH_AUTHORITY_STEPS,
     DOCUMENT_PEOPLE_STEP,
+    DOCUMENT_STEPS,
+    HOLD_WAITS_STEP,
     PG_AUTHORITY_STEPS,
     PG_ONLY_STEPS,
     ErasureStepError,
+    beside_holds,
+    beside_holds_by_address,
     census_spellings,
     erased_scope,
     folded_spellings,
     held_by_address,
+    record_held_waits,
     scrub_pg_document_people_beside_holds,
     steps_for,
 )
@@ -257,8 +272,55 @@ async def _scrub_restored_names(org: str, user_id: str, *, before: datetime) -> 
     versions were not restored. HoldsUnreadable, before any statement, when the holds
     cannot be read. The values rewritten."""
     spellings = await folded_spellings(org, user_id)
-    held = await held_by_address(org, user_id, spellings)
+    held = await held_by_address(org, "user_id", user_id, spellings=spellings)
     return await scrub_pg_document_people_beside_holds(org, spellings, held, before=before)
+
+
+# The scopes whose sagas run their document steps beside legal holds and record the held
+# documents; a session holds no document, and a speaker saga's steps read the holds and
+# record their waits themselves.
+_HELD_SCOPES = frozenset({"user_id", "namespace", "namespace_list"})
+
+
+def _beside_holds(scope_type: str, name: str, step: Any) -> Any:
+    """`step` as a replay runs it: a document step of a user or namespace erasure beside
+    legal holds, as the erasure's own run runs it (`saga_steps.beside_holds`), so a
+    document a hold covers keeps its rows, chunks, original and head and the names on
+    it. The holds are the ones the stores hold when the step runs: after a ClickHouse
+    restore, the restored `loom.legal_holds`. A step of the Postgres authority, which a
+    replay runs after a Postgres restore alone, takes the filter by address
+    (`saga_steps.beside_holds_by_address`). `chunk_vectors.drop` reads the held
+    namespaces itself, as in the saga. Unreadable holds fail the step before any of its
+    statements."""
+    if scope_type not in _HELD_SCOPES or name not in DOCUMENT_STEPS - {"chunk_vectors.drop"}:
+        return step
+    kind = "user_id" if scope_type == "user_id" else "namespace"
+
+    async def run(org: str, scope: str | Sequence[str]) -> int:
+        def call() -> Awaitable[int]:
+            return step(org, scope)  # type: ignore[no-any-return]
+
+        if name in PG_ONLY_STEPS:
+            return await beside_holds_by_address(org, kind, scope, call)
+        user_id = str(scope) if kind == "user_id" else ""
+        return await beside_holds(org, kind, scope, call, user_id=user_id)
+
+    return run
+
+
+def _record_waits(input: ErasureRequestInput, erasure_id: str) -> Any:
+    """The saga's record of held documents (`saga_steps.record_held_waits`), as a step a
+    replay after a ClickHouse restore runs last: the restore put back
+    `loom.erasure_hold_waits` as it was before the erasure, and the replay's document
+    steps skipped the held documents again."""
+
+    async def record(org: str, scope: str | Sequence[str]) -> int:
+        user_id = str(scope) if input.scope_type == "user_id" else ""
+        return await record_held_waits(
+            org, input.scope_type, scope, erasure_id=erasure_id, user_id=user_id
+        )
+
+    return record
 
 
 async def replay(entry: Mapping[str, Any], restored: Restored, point: datetime) -> str:
@@ -280,10 +342,15 @@ async def replay(entry: Mapping[str, Any], restored: Restored, point: datetime) 
         # A Postgres step the restored copy records as committed ran before the point:
         # run again, it would delete what the user wrote after it.
         marked = await pg_ledger.pg_steps(input.org, erasure_id)
-        steps = [s for s in _replayed(input.scope_type, restored) if s[0] not in marked]
+        steps = [
+            (n, _beside_holds(input.scope_type, n, step))
+            for n, step in _replayed(input.scope_type, restored)
+            if n not in marked
+        ]
         if input.scope_type == "user_id":
             # The Postgres side of the name rewrite, last and whatever the restored row
             # marks: it deletes nothing, and no step of the Postgres authority owns it.
+            # Not through `_beside_holds`: it reads the filter by address itself.
             rewrite = partial(_scrub_restored_names, before=names_before)
             steps.append((DOCUMENT_PEOPLE_STEP, rewrite))
         await _run_steps(input, erasure_id, steps, row)
@@ -294,8 +361,8 @@ async def replay(entry: Mapping[str, Any], restored: Restored, point: datetime) 
     # run of the reconcile wrote: completed, nothing runs again; still running, the
     # steps it names as done do not run again (the saga was running at the point),
     # except the name rewrite, which runs whatever the checkpoint names, and only for a
-    # name set up to the second the erasure completed in. The pending row keeps that
-    # list for a run again.
+    # name set up to the second the erasure completed in, and the record of held
+    # documents. The pending row keeps that list for a run again.
     trusted = await erasure_ledger.trusted_row(
         input.org, erasure_id, before=point, actor=REPLAY_ACTOR
     )
@@ -303,7 +370,8 @@ async def replay(entry: Mapping[str, Any], restored: Restored, point: datetime) 
         await _promote_mark(row)
     if trusted is not None and trusted["status"] == "completed":
         return "completed"
-    done = (set(trusted["done"]) if trusted is not None else set()) - {DOCUMENT_PEOPLE_STEP}
+    always = {DOCUMENT_PEOPLE_STEP, HOLD_WAITS_STEP}
+    done = (set(trusted["done"]) if trusted is not None else set()) - always
     await checkpoint(
         row=row,
         status="failed",
@@ -312,12 +380,24 @@ async def replay(entry: Mapping[str, Any], restored: Restored, point: datetime) 
         failure_reason=REPLAY_PENDING_REASON,
     )
     steps = [
-        (n, partial(step, before=names_before) if n == DOCUMENT_PEOPLE_STEP else step)
+        (
+            n,
+            _beside_holds(
+                input.scope_type,
+                n,
+                partial(step, before=names_before) if n == DOCUMENT_PEOPLE_STEP else step,
+            ),
+        )
         for n, step in _replayed(input.scope_type, restored)
         if n not in done
     ]
-    await _run_steps(input, erasure_id, steps, row)
     names = [n for n, _ in steps_for(input.scope_type)]
+    if input.scope_type in _HELD_SCOPES:
+        # The record of held documents, last and whatever the restored checkpoint
+        # names: the wait rows are ClickHouse rows, restored to before the erasure.
+        steps.append((HOLD_WAITS_STEP, _record_waits(input, erasure_id)))
+        names.append(HOLD_WAITS_STEP)
+    await _run_steps(input, erasure_id, steps, row)
     await checkpoint(
         row=row,
         status="completed",

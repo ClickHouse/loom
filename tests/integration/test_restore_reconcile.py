@@ -998,6 +998,147 @@ async def test_a_postgres_restore_replay_keeps_a_users_name_on_a_held_document_a
     assert await _protectors(api.org, "knowledge_heads") == {held: erased, free: erased}
 
 
+# The ClickHouse tables one org's documents, legal holds and wait rows live in.
+_CH_DOCUMENT_TABLES = ("documents", "chunks", "chunk_terms", "legal_holds", "erasure_hold_waits")
+
+
+async def _held_and_free(
+    control_plane_url: str, mint_test_token: Any, stores: Any, monkeypatch: Any, prefix: str
+) -> tuple[Any, str, str, str, str, str]:
+    """(admin, namespace, user, own, kept, free): the user's documents `own` and `free`,
+    and the admin's document `kept` that the user protected. Hold H-1 covers `own` and
+    `kept`."""
+    from tests.integration.test_erasure_legal_holds import _admin, _Api, _place, _protect
+
+    org, tag = unique_org(prefix), uuid.uuid4().hex[:6]
+    ns, user = f"rh-{tag}", f"u-{tag}@acme.com"
+    own, kept, free = (f"doc://{name}-{tag}.md" for name in ("own", "kept", "free"))
+    writer = mint_test_token(
+        org=org,
+        namespaces=[ns],
+        roles=["writer"],
+        subject=user,
+        read_user_id=user,
+        is_service_account=False,
+    )
+    author = _Api(control_plane_url, writer, org, ns)
+    author.add(own)
+    author.add(free)
+    api = _admin(control_plane_url, mint_test_token, org, ns)
+    api.add(kept)
+    await _protect(org, ns, user, [kept], monkeypatch)
+    await stores.connect()  # `_protect` left this process's stores closed
+    assert _place(api, own, kept) == "H-1"
+    return api, ns, user, own, kept, free
+
+
+def _waits(ch_sync: Any, org: str) -> set[tuple[str, str]]:
+    """The org's wait rows: (address, state)."""
+    return _ch_rows(
+        ch_sync,
+        "SELECT source_uri, state FROM loom.erasure_hold_waits FINAL WHERE org = {o:String}",
+        org,
+    )
+
+
+async def test_a_clickhouse_restore_replay_keeps_the_held_documents_and_records_them_again(
+    control_plane_url: str,
+    mint_test_token: Any,
+    stores: Any,
+    ch_client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The replay of a user erasure after a ClickHouse restore keeps the documents a legal
+    hold covers, the user's own and the one the user protected, with the user's name on
+    the second in both stores. It erases the user's other document again, writes the
+    erasure's wait rows again, and `erasure.status` counts the two held documents. After
+    the release the leg erases the user's held document and the name on the other."""
+    from tests.integration.test_erasure_legal_holds import _leg, _release, _rows
+
+    api, ns, user, own, kept, free = await _held_and_free(
+        control_plane_url, mint_test_token, stores, monkeypatch, "restorechheld"
+    )
+    org, name, erased = api.org, f"human:{user}", "<erased>"
+    assert _rows(ch_client, "loom.documents", org, ns, free) > 0
+    backup = {
+        t: ch_client.query(
+            f"SELECT * FROM loom.{t} WHERE org = {{o:String}}",
+            settings=_SEQUENTIAL,
+            parameters={"o": org},
+        )
+        for t in (*_CH_TABLES, *_CH_DOCUMENT_TABLES)
+    }
+    point = datetime.now(UTC)
+    await asyncio.sleep(1)  # the point is before the erasure, at a second's grain
+    out = api.ok("erasure.request", scope_type="user_id", scope_value=user, requester="drill")
+    assert out["status"] == "completed", out
+    waiting = {(own, "waiting"), (kept, "waiting")}
+    assert _waits(ch_client, org) == waiting
+    assert _rows(ch_client, "loom.documents", org, ns, free) == 0
+
+    # The restore: the org's rows as the backup held them.
+    for t, rows in backup.items():
+        ch_client.command(f"DELETE FROM loom.{t} WHERE org = {{o:String}}", parameters={"o": org})
+        if rows.result_rows:
+            ch_client.insert(f"loom.{t}", rows.result_rows, column_names=rows.column_names)
+    assert _rows(ch_client, "loom.documents", org, ns, free) > 0  # the document came back
+    assert _waits(ch_client, org) == set()  # and the restored copy holds no wait row
+
+    rc = await _reconcile_clickhouse(point, stores, org)
+    assert rc == 0, f"orgs that hold source worker rows: {worker_history_orgs(ch_client)}"
+    for uri in (own, kept):
+        assert _rows(ch_client, "loom.chunks", org, ns, uri) > 0, uri
+    assert _rows(ch_client, "loom.documents", org, ns, free) == 0
+    assert _ch_protector(ch_client, org, ns, kept) == [(name,)]
+    assert (await _protectors(org, "knowledge_heads"))[kept] == name
+    assert _waits(ch_client, org) == waiting
+    assert api.ok("erasure.status", erasure_id=out["erasure_id"])["held_skipped"] == 2
+
+    _release(api, "H-1")
+    assert await _leg(org, ns) == 2
+    assert _rows(ch_client, "loom.documents", org, ns, own) == 0
+    assert _ch_protector(ch_client, org, ns, kept) == [(erased,)]
+    assert _waits(ch_client, org) == {(own, "done"), (kept, "done")}
+
+
+async def test_a_postgres_restore_replay_keeps_the_head_of_a_held_document(
+    control_plane_url: str,
+    mint_test_token: Any,
+    stores: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The replay of a user erasure after a Postgres restore keeps the heads of the
+    documents a legal hold covers, the user's own and the one the user protected, and
+    deletes the head of the user's other document again; the release leg then deletes the
+    head of the user's held document."""
+    from tests.integration.test_erasure_legal_holds import _leg, _release
+
+    api, ns, user, own, kept, free = await _held_and_free(
+        control_plane_url, mint_test_token, stores, monkeypatch, "restorepgheld"
+    )
+    org, name = api.org, f"human:{user}"
+    copy = await _copy_authority_rows(org)
+    point = datetime.now(UTC)
+    out = api.ok("erasure.request", scope_type="user_id", scope_value=user, requester="drill")
+    assert out["status"] == "completed", out
+    assert set(await _protectors(org, "knowledge_heads")) == {own, kept}
+
+    await _put_back(org, copy)
+    assert set(await _protectors(org, "knowledge_heads")) == {own, kept, free}
+
+    assert await reconciled_live("postgres", point, apply=True, ch=stores) == 0
+    heads = await _protectors(org, "knowledge_heads")
+    assert set(heads) == {own, kept}
+    assert heads[kept] == name
+
+    _release(api, "H-1")
+    assert await _leg(org, ns) == 2
+    await stores.connect()  # `_leg` left this process's stores closed
+    heads = await _protectors(org, "knowledge_heads")
+    assert set(heads) == {kept}
+    assert heads[kept] == "<erased>"
+
+
 def _twin_rows(ch_sync: Any, org: str) -> set[tuple[Any, ...]]:
     """The org's refusal rows in ClickHouse's twin, each by its Postgres key."""
     rows = ch_sync.query(
