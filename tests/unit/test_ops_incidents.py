@@ -484,8 +484,9 @@ async def test_only_a_caller_that_reads_the_org_whole_reads_its_request_counts(
     third-party client session narrowed to some namespaces (no org admin reach), an org
     admin pinned to one user, an org admin's token that carries a role per
     namespace, a token an org admin delegated (capped at admin, since `org_admin` is never
-    delegated, flat or per namespace), an org-wide token that names no org, and no token
-    where one is required read no counts, and each answer says so in `requests`."""
+    delegated, flat or per namespace), a `*` token that carries `org_admin` and a creator
+    (minted by hand), an org-wide token that names no org, and no token where one is
+    required read no counts, and each answer says so in `requests`."""
     import time
 
     from server.auth.delegation import delegate
@@ -521,6 +522,7 @@ async def test_only_a_caller_that_reads_the_org_whole_reads_its_request_counts(
         await _incidents(auth=_token()),  # a member
         await _incidents(auth=child),
         await _incidents(auth=per_namespace),
+        await _incidents(auth=_token(roles=admin, creator="human:carol")),
         await _incidents(auth=_token(namespaces=("team",), roles=admin, session_id="s1")),
         await _incidents(auth=_token(roles=admin, ns_roles=(("team", "viewer"),))),
         await _incidents(auth=_token(roles=admin, read_scope="own_user", read_user_id="ada")),

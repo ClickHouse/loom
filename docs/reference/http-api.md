@@ -579,7 +579,10 @@ read it through `POST /v1/admin/consumers`.
 ## Client and server versions
 
 The server does not gate on client versions: an SDK or plugin of any version calls what the
-server serves, and the catalogue above says what that is. The SDKs name themselves in
+server serves, and the catalogue above says what that is. A removed op is the exception: the
+server answers it as an unknown operation (404), whichever SDK sends it. `decision.chain` is
+removed, so an SDK from an earlier release that calls it gets that answer; call
+`memory.chain` instead. The SDKs name themselves in
 `User-Agent` and `X-Loom-SDK` (`loom-py/<version>`, `loom-ts/<version>`) for proxy logs; the
 server does not read them, so attribute calls with the [consumer tag](#the-consumer-tag).
 An op an SDK has no method for is still reachable by name (`call` in Python, `callRaw` in
@@ -705,7 +708,8 @@ admin reads `knowledge.suites.get`, `knowledge.suites.list`,
   namespace override applies to calls that name that namespace, and sizes no slot. A
   `namespace` override names no org and applies to the namespace of that name in every
   org: it is installed or cleared with auth off, or by a caller that every org of the
-  namespace directory admits, and any other caller answers 403 `AUTH_INSUFFICIENT`. It is
+  namespace directory, and on a cell every org the cell holds, admits, and any other
+  caller answers 403 `AUTH_INSUFFICIENT`. It is
   stored in `loom.runtime_overrides` and every process adopts it within
   `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS` (default 10), so it survives a restart;
   `clear: true` removes it. Bucket fill stays per host.

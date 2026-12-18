@@ -38,7 +38,7 @@ stored session is used only for the server it signed in to. `loom.whoami()` asks
 who that credential is, in the same order, at `server=`, else `LOOM_BASE_URL`,
 else the server `loom login` signed in to, else localhost, as `loom call` picks
 it; with `profile` named, who that session is. A session is asked at its own server,
-however the address writes it. The answer names a session in `profile`, and any other
+however an address the transport takes writes it. The answer names a session in `profile`, and any other
 credential in `credential` (`LOOM_API_KEY`, `LOOM_CLIENT_ID` or `~/.loom/token`) with
 no `profile`. A refused session names the `loom login` to run. A refused key or bot
 says to replace or unset it, since a call sends it before any sign-in; a refused
@@ -75,7 +75,17 @@ an error message, the lines `loom.login()` prints and the `server` of
 `loom.login()` takes the server's address alone, an `@` in its path written
 `%40`, and refuses any other before it sends a request: the refusal names the
 address to give where it can tell one, and otherwise says how to write the
-address.
+address. A bot login (`loom.machine.MachineLogin`) is refused when it is built
+for a server address the transport refuses, with the transport's `input`
+`LoomError` under the subject `MachineLogin: server`;
+`loom.credentials.org_server()` builds no sign-in client for such an address and
+raises the same error under the subject `server`, and so does `loom.login()` for
+an address that passes its own refusal and is no http(s) URL with a host. A
+session stored under an address the transport refuses
+is sent nothing: reading its token, renewing it, `loom.whoami()`, a call
+through it, `Agent(profile=...)` and a `loom` command that takes it raise an
+`AuthInvalid` that names the `loom login` to run, and `loom.logout()` forgets it
+here, asks the server nothing and returns `False`.
 
 ## Quick example
 
@@ -615,7 +625,9 @@ whose body has neither, or one the SDK raised itself:
   `; an @ in its path is written %40` when what stands before the `@` cannot be told
   from a path, and for a `%40` in the host part: the client sends nothing to an address
   that holds a `user:password@`. Such a `base_url` given with a `profile` that holds a
-  session is refused the same way. The client sends no credential to a proxy in front of
+  session is refused the same way, and one given without a profile is refused before a
+  bot login is built, a stored session is looked up or `~/.loom/token` is read. The
+  client sends no credential to a proxy in front of
   the server, so such a proxy has to let the Loom token through; a forward proxy is named
   by the `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` and `NO_PROXY` variables, which the
   client reads;
@@ -776,9 +788,12 @@ package index. See [Code generation](../development/code-generation.md).
 ## Versioning
 
 The SDK's version is the product release version; the server does not gate on
-it. An older SDK keeps working against a newer server, and a newer SDK works for
-every op and field the older server serves: guard newer ones with `probe` or
-`capabilities()` rather than on version numbers. See
+it. An older SDK keeps working against a newer server, except for an op the server
+removed, and a newer SDK works for every op and field the older server serves:
+guard newer ones with `probe` or `capabilities()` rather than on version numbers.
+`decision.chain` is removed: an older SDK's `agent.decision.chain` and
+`agent.client.decision.chain` raise `NotFound` against a server without it; upgrade
+the SDK to a release that has `agent.client.memory.chain` and call it instead. See
 [Client and server versions](./http-api.md#client-and-server-versions). Each release's changes are in
 its [GitHub Release](https://github.com/ClickHouse/loom/releases) notes.
 

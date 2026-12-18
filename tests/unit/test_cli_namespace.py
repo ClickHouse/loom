@@ -766,6 +766,41 @@ def test_set_names_assist_and_points_at_the_curator_help(
     assert out.split("\n")[1:] == ["  curator_mode  off -> findings", APPLY_HINT, ""]
 
 
+AUTO_NOTE = (
+    "proposal_policy mode auto rejects a proposal once its failed graded runs reach "
+    "reject_after_fails, and this policy's reject_after_fails is 0, so it rejects none. "
+    "No mode accepts a proposal: an admin of the namespace does."
+)
+
+
+def test_set_says_when_an_automatic_proposal_policy_rejects_nothing(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`mode=auto` only rejects, at `reject_after_fails` failed graded runs: over the
+    default count of 0 it changes nothing, which the dry run and the applied change say."""
+    auto = json.dumps({**MANUAL, "mode": "auto"})
+    code, out, err = _run(capsys, "set", "support", "proposal_policy.mode=auto")
+    assert (code, err) == (0, "")
+    assert out.split("\n")[1:] == [
+        f"  proposal_policy  {json.dumps(MANUAL)} -> {auto}",
+        AUTO_NOTE,
+        APPLY_HINT,
+        "",
+    ]
+    code, out, err = _run(capsys, "set", "support", "proposal_policy.mode=auto", "--apply")
+    assert (code, err) == (0, "")
+    assert out.split("\n")[2:] == [AUTO_NOTE, ""]
+    # A count to reject at gives the mode its effect.
+    code, out, err = _run(
+        capsys,
+        "set",
+        "support",
+        "proposal_policy.mode=auto",
+        "proposal_policy.reject_after_fails=3",
+    )
+    assert (code, err) == (0, "") and AUTO_NOTE not in out
+
+
 def test_set_exits_1_when_the_server_did_not_apply_a_field(
     server: _Server, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -198,6 +198,32 @@ def test_under_postgres_a_held_copy_is_read_back_before_its_catalog_row(
     assert [name for name, _ in postgres] == []
 
 
+def test_the_clickhouse_authority_locates_many_originals_in_a_read_a_chunk_of_keys(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each sha's latest row, read without its data; a value that is no sha256, which the
+    FixedString key would refuse, is never bound."""
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    _no_postgres(monkeypatch)
+    shas = [hashlib.sha256(str(i).encode()).hexdigest() for i in range(2000)]
+
+    def rows(_: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [{"sha": s, "size": 7, "location": "s3://originals/k"} for s in params["shas"][:1]]
+
+    ch = RecordingCH().on("FROM loom.document_blobs", rows)
+
+    found = asyncio.run(blobs.locate_many(ORG, NS, [*shas, shas[0], "x", "A" * 64], ch=ch))
+
+    reads = ch.statements("FROM loom.document_blobs")
+    assert len(reads) > 1
+    assert [s for r in reads for s in r.params["shas"]] == shas
+    assert found == {r.params["shas"][0]: blobs.Stored(7, "s3://originals/k") for r in reads}
+    assert all((r.params["org"], r.params["ns"]) == (ORG, NS) for r in reads)
+    assert "argMax(location, created_at)" in reads[0].sql and "data" not in reads[0].sql
+    assert asyncio.run(blobs.locate_many(ORG, NS, ["x"], ch=ch)) == {}
+    assert len(ch.calls) == len(reads)
+
+
 def test_under_postgres_reads_of_the_catalog_send_clickhouse_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -208,16 +234,23 @@ def test_under_postgres_reads_of_the_catalog_send_clickhouse_nothing(
     async def locate(org: str, ns: str, sha: str) -> pg_blobs.Entry | None:
         return entry if sha == SHA else None
 
+    async def locate_many(org: str, ns: str, shas: list[str]) -> list[pg_blobs.Entry]:
+        return [e for e in (entry, moved) if e.sha in shas]
+
     async def page(org: str, ns: str, after: str, limit: int) -> list[pg_blobs.Entry]:
         return [entry, moved][:limit]
 
     monkeypatch.setattr(pg_blobs, "locate", locate)
+    monkeypatch.setattr(pg_blobs, "locate_many", locate_many)
     monkeypatch.setattr(pg_blobs, "page", page)
     ch = RecordingCH()
     held = blobs.Held(ORG, NS, SHA, 3, entry.version_ms)
 
     assert asyncio.run(blobs.locate(ORG, NS, SHA, ch=ch)) == blobs.Stored(3, "")
     assert asyncio.run(blobs.locate(ORG, NS, "c" * 64, ch=ch)) is None
+    assert asyncio.run(blobs.locate_many(ORG, NS, [moved.sha, "c" * 64], ch=ch)) == {
+        moved.sha: blobs.Stored(4, "s3://originals/k")
+    }
     assert asyncio.run(blobs.latest(held, ch=ch)) == blobs.Latest("", entry.version_ms)
     full = asyncio.run(blobs.held_in_clickhouse(ORG, NS, "", 2, ch=ch))
     assert full == blobs.HeldPage([held], moved.sha)
@@ -315,6 +348,8 @@ def test_reads_binding_text_postgres_cannot_store_answer_as_no_row(
 ) -> None:
     _no_postgres(monkeypatch)
     assert asyncio.run(pg_blobs.locate("a\x00", NS, SHA)) is None
+    assert asyncio.run(pg_blobs.locate_many("a\x00", NS, [SHA])) == []
+    assert asyncio.run(pg_blobs.locate_many(ORG, NS, ["\x00", "\ud800"])) == []
     assert asyncio.run(pg_blobs.page(ORG, NS, "\ud800", 5)) == []
     assert not asyncio.run(pg_blobs.row_names((ORG, "\x00", SHA), "s3://b/k"))
     assert asyncio.run(pg_blobs.located([(ORG, NS, "\x00")])) == {}
@@ -829,8 +864,10 @@ def test_the_uploaders_copy_ends_when_its_table_does(monkeypatch: pytest.MonkeyP
     assert written == [(ORG, "ana", NS, SHA, "", at)] and last is None
 
 
-def test_the_first_boot_runs_both_copies_last() -> None:
-    assert list(boot.MODE_STEPS)[-2:] == [
+def test_the_first_boot_runs_both_copies_in_order() -> None:
+    steps = list(boot.MODE_STEPS)
+    at = steps.index("heads_copied:document_catalog")
+    assert steps[at : at + 2] == [
         "heads_copied:document_catalog",
         "heads_copied:document_uploaders",
     ]

@@ -37,6 +37,7 @@ it is optional runs without it, except a `code.*` op, which takes the code names
 | A collection is read without a grant                                  | Only grants of the request's principals, inherited down the tree, open one                                                                                                                                                                                                                                                                                                                               | `server/auth/sharing.py`, `server/auth/authz.py` (`check_authorized`)                                                             |
 | A hostile document takes over a parser                                | Parsing runs in the extractor service, never the server: each extraction in a child with no token, no environment, no socket (seccomp) while extractions run one at a time (the default), no new process and bounded memory and CPU; the server checks what it returns as untrusted                                                                                                                      | `extractor/loom_extractor/child.py`, `server/knowledge/domain/extract/validate.py`, [document extraction](document-extraction.md) |
 | A hostile repository file stalls a code parser or exhausts its memory | Every tree-sitter parse runs first in a child process (resource limits, not a sandbox) under `code_parse_timeout_s` and `code_parse_memory_mb`, and is parsed in the server, one parse at a time and off the event loop, only when it finished there within both; a PR overlay starts no overlay job later than one parse deadline past its window. The bounds and their overhead are in `bounded_parse` | `server/code/domain/extract/bounded_parse.py`, `server/code/domain/extract/parse_child.py`, `server/code/app/index/pr_overlay.py` |
+| A hostile chat export exhausts a server process                       | A workspace export's ZIP is opened in the server with the standard library alone: the end records and the directory's size and entry count are bounded before `zipfile` reads the directory, a member past its bound is refused from its directory sizes, inflation stops at the declared size and checks the CRC, and every step runs off the event loop                                                | `server/knowledge/app/archive_parts.py`, [document extraction](document-extraction.md#the-service-boundary)                       |
 
 Out of scope: an attacker who already operates the ClickHouse database, vulnerabilities
 in ClickHouse or the integrated backends, and third-party MCP clients.
@@ -122,11 +123,12 @@ the address a redirect names: a transcript's download link that
 answers a redirect to another of the store's hosts is read there once, without the token.
 Any other address that answers a redirect to another scheme, host or port fails as any
 status that is no success does; where it is a setting or a repository entry's remote,
-configure the address it redirects to. The rule does not
+configure the address it redirects to. The cloud credential refresh follows no redirect:
+one fails the refresh as a credential service that cannot be reached does. The rule does not
 cover the download of pinned model files, which holds no credential and checks each file by
-hash, or the senders inside libraries, such as the database driver, the cloud credential
-refresh and the object store. `tests/unit/test_server_senders_follow_no_redirect.py` reads
-the server, the extractor and the source worker for a sender that asks otherwise.
+hash, or the senders inside libraries, such as the database driver and the object store.
+`tests/unit/test_server_senders_follow_no_redirect.py` reads the server with its client
+commands, the extractor and the source worker for a sender that asks otherwise.
 
 **Model calls behind the gateway.** While the gateway is required
 (`LOOM_INFERENCE_GATEWAY_REQUIRED`, a token exchange, or the workload token sent as the
@@ -245,8 +247,8 @@ credential is spent exactly once" below. A read that fails answers a retryable 5
 leaves the credential usable.
 
 Every token an OAuth exchange mints takes its issue time before it reads the subject's
-revocations from ClickHouse, so a `revoke-token --subject` that landed while it ran still
-postdates the token.
+revocations from their store (ClickHouse, or Postgres under the Postgres authority), so a
+`revoke-token --subject` that landed while it ran still postdates the token.
 
 ## Authorization
 
@@ -316,10 +318,11 @@ Each op declares `required_role`.
   `/v1/admin/bots.create` refuses the flag to every service account's token, so a token
   holding the role cannot mint itself a lasting successor, and a third-party client's
   session reaches no admin route ([who wields the role](#who-wields-platform_admin)).
-  Over the API the person is one every org of the namespace directory admits, since the
-  bot's tokens act in every org: any other caller answers 403 `AUTH_INSUFFICIENT`, the
-  same for every body whose org admits the caller, and 503 while the orgs or a decision
-  cannot be read. `loom bot create --platform-admin` on the host asks no org.
+  Over the API the person is one every org of the namespace directory, and on a cell every
+  org the cell holds, admits, since the bot's tokens act in every org: any other caller
+  answers 403 `AUTH_INSUFFICIENT`, the same for every body whose org admits the caller,
+  and 503 while the orgs or a decision cannot be read.
+  `loom bot create --platform-admin` on the host asks no org.
   `loom mint-token --platform-admin` mints it only for a non-agent `sa:` subject, for at
   most 90 days, and audits each mint.
   Both token issuance paths require a fresh fleet view with every replica protecting
@@ -479,13 +482,22 @@ an org admin cannot hand its reach to a client or an agent, nor reach it again t
 Such a token erases a namespace or a session only where its claim or a grant makes it the
 namespace's admin. It holds no org-wide view either (`authz.org_wide_admin`): it neither
 erases nor exports a user or a namespace list (`erasure.request`, `erasure.export`),
-previews or erases a speaker across namespaces or under `["*"]` (`erasure.speaker_preview`,
-`erasure.request`), lists the org's legal holds, adopts an orphaned namespace
-(`/v1/admin/namespace.adopt`), nor pushes the org's SCIM groups (`/scim/v2/Groups`, where
-the deployment's SCIM token still does), and `erasure.status` and `erasure.list` show it the
-sagas of the namespaces its claim and grants reach, not the org's. Such a token keeps the
-role for the org's other org-level ops, such as its accounts, settings and policies, and the
-org-wide rollups show it what its claim and grants reach. The reach never covers:
+previews a speaker across namespaces or under `["*"]` (`erasure.speaker_preview`) or erases
+one across namespaces (`erasure.request`), lists the org's legal holds, adopts an orphaned
+namespace (`/v1/admin/namespace.adopt`), nor pushes the org's SCIM groups
+(`/scim/v2/Groups`, where the deployment's SCIM token still does), and `erasure.status` and
+`erasure.list` show it the sagas of the namespaces its claim and grants reach, not the
+org's. An impersonated token or a third-party client's session of the org keeps the role for
+the org's other ops that name no namespace, such as its accounts, settings and policies
+(`authz.org_admin_of`); a scoped token passes none of them, its authority being its
+namespaces, and Loom's delegation never gives a token `org_admin`. A token of `*` is the org
+admin of no org: it passes none of them, nor a handler's own check for an org admin of the
+org (the org's extraction rules, an org-scoped blacklist pattern's sweep or removal, a
+source's registration and its stored approval); on an org host, neither does a platform
+admin's token of `*`, which counts as `org_admin` there. The org-wide rollups show such a
+token what its claim and grants reach, and a token of `*` what they show a member, whatever
+its claim: the namespaces its claim names and its grants reach
+(`context.reads_every_namespace`). The reach never covers:
 
 - a restricted namespace, which is how an org keeps data from its own admins: the
   restricted gate runs first and asks for a token that names the namespace and a direct
@@ -541,12 +553,17 @@ An org admin's org-wide reads of a person's data leave the same repositories out
 namespace-list and speaker sagas `erasure.list` shows and `erasure.status` serves, where a
 namespace-list saga's status reads only the names it holds (`context.org_wide_read_shows`);
 any flat token of the org reads a namespace-list saga only where it names none of the
-namespaces this read hides from that token. An export that cannot tell what to leave out is
-refused with a retryable 403 `AUTH_INSUFFICIENT`. An org admin's org-wide erasure does not
-leave them out: `erasure.request` of a user reaches every namespace that holds the user's
-rows, repositories included, and a speaker erasure's own check admits a repository it names
-(`speaker_authz.org_wide_view` with `erasing`), since deleting a person's rows reads none
-of them and an erasure must be complete. The request's answer says what it found, and a
+namespaces this read hides from that token, and one with neither that view nor a `*` claim,
+or a delegated one, only where the gate admits it to every name. A delegated token reads a
+repository only through its creator's live grant or the repository's org-wide readability,
+whatever its claim: a `*` claim does not spare it the gate there, and `erasure.list` shows
+it the sagas of the namespaces its creator holds a live grant on, as for a delegated token
+that names them. An export of a user or a namespace list that cannot tell what to leave out
+is refused with a retryable 403 `AUTH_INSUFFICIENT`. An org admin's org-wide erasure does
+not leave them out: `erasure.request` of a user reaches every namespace that holds the
+user's rows, repositories included, and a speaker erasure's own check admits a repository it
+names (`speaker_authz.org_wide_view` with `erasing`), since deleting a person's rows reads
+none of them and an erasure must be complete. The request's answer says what it found, and a
 speaker saga that names such a repository then stays hidden from the org admin in
 `erasure.status` and `erasure.list`, as every read of the repository does.
 
@@ -555,25 +572,26 @@ namespace it names to be one an org-wide read shows the caller
 (`handlers._refuse_hidden_namespace`). One that names a restricted namespace the caller
 holds no grant and claim for, or a repository its reach does not cover, is refused whole at
 the request, before any saga, with the 404 `NAMESPACE_NOT_FOUND` that
-`/v1/admin/namespace.adopt` gives an unknown name. A `*` claim's reach covers every
-repository but one the claim also names, where the gate caps the claim at the subject's
-live grant (`authz.claim_cap`): a `*` claim that names a repository whose grant is gone is
-refused it, and `erasure.list` and `erasure.status` leave out the sagas naming it. The 404
-names no reason, but an unknown name's erasure is admitted, so it does tell a hidden name
-from a missing one. Only the names sent are read, and a name refused for sure is refused
-whatever else could not be read. Otherwise a restricted namespace's direct grant that could
-not be read (`authz.grant_role_for` answers no grant and notes the failure) or an unread
-restricted set answers a retryable 403 `AUTH_INSUFFICIENT` that names no classification, as
-the gate's own refusal does. An unread repository registry answers a 503, which a namespace
-or session erasure outside the caller's claim already meets in its admin check, and so does
-a repository's cached grant map that could not be read (`grant_cache` raises once no copy
-within the stale bound is left). Where both apply, the 403 comes first. No namespace saga
-is left that its requester cannot read; a session saga's status still asks admin of the
-namespace of anyone but the session's owner. A platform admin and the namespace's own
-admins erase it. A collection the org admin's grants do not open is erased, and its saga's
-status is the org admin's to read. In `erasure.list` and `erasure.status`, a platform admin
-that the restricted gate does not admit to a restricted namespace other than a repository
-does not see a namespace-list saga naming it, its own included, as for a namespace saga.
+`/v1/admin/namespace.adopt` gives an unknown name. A `*` claim covers every repository
+except one it names where its subject's grant row is not live (`authz.claim_cap`): such a
+repository is refused, unless it is readable org-wide or the token is a service account
+whose inheriting creator holds a grant there (`authz._grant_role`), and `erasure.list` and
+`erasure.status` leave out the sagas naming one it refuses. The 404 names no reason, but an
+unknown name's erasure is admitted, so it does tell a hidden name from a missing one. Only
+the names sent are read, and a name refused for sure is refused whatever else could not be
+read. Otherwise a restricted namespace's direct grant that could not be read
+(`authz.grant_role_for` answers no grant and notes the failure) or an unread restricted set
+answers a retryable 403 `AUTH_INSUFFICIENT` that names no classification, as the gate's own
+refusal does. An unread repository registry answers a 503, which a namespace or session
+erasure outside the caller's claim already meets in its admin check, and so does a
+repository's cached grant map that could not be read (`grant_cache` raises once no copy
+within the stale bound is left). Where both apply, the 403 comes first. No namespace saga is
+left that its requester cannot read; a session saga's status still asks admin of the
+namespace of anyone but the session's owner. A platform admin and the namespace's own admins
+erase it. A collection the org admin's grants do not open is erased, and its saga's status
+is the org admin's to read. In `erasure.list` and `erasure.status`, a platform admin that
+the restricted gate does not admit to a restricted namespace other than a repository does
+not see a namespace-list saga naming it, its own included, as for a namespace saga.
 
 **Who may change who administers an org** (`org_admin.own_authority` in
 `server/identity/app/org_admin.py`). Every op that changes who is or becomes an org admin,
@@ -676,8 +694,10 @@ which settles no conflict: that branch (`server/memory/app/definition_allow.py`)
 `admin` on the token itself, so the agent gets `resolved: false` there and records
 nothing.
 
-The `all_mine` fan-out and the org-wide rollups use the same predicate, so they never
-exceed the gate.
+The `all_mine` fan-out and the org-wide rollups use the same predicate, so they never exceed
+the gate. An org admin's token whose claim is `*` reads the rollups whole, but a delegated
+one reads them as a member does, through the namespaces its creator holds a live grant on,
+as the gate admits it (`context.reads_every_namespace`).
 
 **Why platform authority covers every namespace but a repository.** The role spans every
 org: the platform-admin routes, the org-wide rollups (`context.reads_every_namespace`)
@@ -1634,7 +1654,9 @@ cannot read in an org it reads; `workers.status` leaves its repositories out ins
 answers the rest.
 
 What names no org and holds for every org is served or set only where every org of the
-namespace directory admits the person (and with auth off). A worker's pass runs for every
+namespace directory, and on a cell every org the cell holds
+([which orgs a cell asks](cells.md#the-tenancy-check-and-placement)), admits the person
+(and with auth off, and with no org to ask). A worker's pass runs for every
 org, so `workers.status` serves the text a pass wrote (`last_error`, `namespace` and the
 strings of `last_outcome` and `detail`) to such a caller alone; any other caller, and
 every token caller while the orgs or one decision cannot be read, gets each worker with
@@ -1767,19 +1789,20 @@ the next token, so none was handed out) is taken over by the next presenter of t
 one of them by compare-and-set. The guarantee is the store's, Keeper's or Postgres's, not a
 lease's: no timing or replica lag can let two requests through. Codes and device grants are
 the key's value itself; a refresh token's grant is a `loom.oauth_state` row written before
-the token is handed out and read with sequential consistency. Each key carries its
-credential's expiry and is swept once it passes. Starting a sign-in writes nothing on the
-server, so every key is created by a credential (an authenticated callback, a device sign-in
-start, a code) or by a sign-out, and expires with it. Sign-in starts are limited per address
-(an IPv6 /64 counts as one), and the table's key limit is the backstop: past it new sign-ins
-answer 503 and `/v1/health` reports `oauth_signin_state_full` ([the
-limit](../operations/sso.md#in-clickhouse-keeper)). Under the Postgres authority the table
-has no key limit: the device sign-in start, the one key written before anyone has vouched
-for the person, is bounded across the deployment instead, and past the bound answers 429
-([the bound](../operations/sso.md#under-the-postgres-authority)). When Keeper fails
-mid-change, the change is undone before the client is told to retry, so its retry is not
-taken for a replay; a session's end is kept, since another request may already have acted on
-it. A refresh token without a family is refused, so its owner signs in again.
+the token is handed out and read with sequential consistency (from Postgres under the
+Postgres authority). Each key carries its credential's expiry and is swept once it passes.
+Starting a sign-in writes nothing on the server, so every key is created by a credential (an
+authenticated callback, a device sign-in start, a code) or by a sign-out, and expires with
+it. Sign-in starts are limited per address (an IPv6 /64 counts as one), and the table's key
+limit is the backstop: past it new sign-ins answer 503 and `/v1/health` reports
+`oauth_signin_state_full` ([the limit](../operations/sso.md#in-clickhouse-keeper)). Under
+the Postgres authority the table has no key limit: the device sign-in start, the one key
+written before anyone has vouched for the person, is bounded across the deployment instead,
+and past the bound answers 429 ([the
+bound](../operations/sso.md#under-the-postgres-authority)). When Keeper fails mid-change,
+the change is undone before the client is told to retry, so its retry is not taken for a
+replay; a session's end is kept, since another request may already have acted on it. A
+refresh token without a family is refused, so its owner signs in again.
 
 The OIDC-verified email is carried explicitly through resolved sign-in, consent, codes,
 device approval and refresh grants. `verified_email` is optional session metadata in the
@@ -2199,11 +2222,11 @@ in use, and a first write's auto-registration names no owner on a name in use (r
 or a run leaves aside, `namespace_autoregister.READ_TRACES`, which a fresh
 `namespace.register` still counts), so only an admin of the name completes the registration,
 a writer that is one included. It names none either for a token of another org (a platform
-administrator's, `namespace_autoregister.maybe_autoregister`): a name in a tenant org is
-that org's to own. The exchange sets aside the rows a request writes about itself under the
-name it names (`namespace_census.REQUEST_TRACES`: a latency reading, an exposure, a search
-trace), so a lookup of an agent's name before its first exchange does not take the name
-from the agent; a run's ledger row counts there. Every other path that registers a name
+administrator's): a name in a tenant org is that org's to own. A workload trust's exchange
+sets aside the rows a request writes about itself under the name it names
+(`namespace_census.REQUEST_TRACES`: a latency reading, an exposure, a search trace), so a
+lookup of an agent's name before its first exchange does not take the name from the agent; a
+run's ledger row counts there. Every other path that registers a name
 as new and makes its caller admin (`namespace.register`, `namespace.restore` into a
 fresh target, `collection.create`, a self-service code repository or tracker source,
 which checks again under the account's claim after its remote probe) refuses a name in
@@ -2217,6 +2240,20 @@ rest, an ownerless auto-registered row (`owner_email = ''`, tagged `auto-registe
 included. An auto-registered row written before first writes checked for use may name an
 owner of a name that held another identity's data; an operator reviews rows tagged
 `auto-registered` and not `adopted`, with an owner, and re-registers one as its admin.
+
+On a free name, the first write's row names a person as owner, or nobody
+(`namespace_autoregister.row_owner`). A trusted caller acting for a subject names that
+subject, and an end user's token from its issuer names that end user (`user:<id>`), unless
+the subject is a bot's or one of its agents' (`sa:`, which `authz.check_acted_for` admits).
+A token acting for nobody names its own subject when it is a person's: a sign-in, or a
+`--user-token` token not pinned with `--read-user-id`. Acting for nobody, a
+service-account token (`loom mint-token` without `--user-token`, a bot's token), a token
+whose subject is a service account's (`sa:`) whatever its `sa` claim, and a minted token
+pinned to one end user's rows (`--read-user-id`) name nobody. A delegated token names
+nobody either: the gate admits its write only through its creator's live grant on the
+name (`authz._check_delegated`), and that grant puts the name in use. An auto-registered row
+written before first writes checked the token may name a service account's subject; an admin
+of the namespace re-registers it with the `owner_email` it should name (`''` for none).
 
 JIT sign-in and an IdP owner redeem pass over a name in use to the next name through one
 walk (`jit.free_name`, which asks `jit.holds_state` of a name with no account), so both give

@@ -1208,6 +1208,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::MemorySuggestionsOutput>, crate::CallFailure> {
         self.call("memory.suggestions", &request, options)
     }
+    /// Call `memory.suggestion_decide`.
+    pub fn memory_suggestion_decide(
+        &self,
+        request: crate::MemorySuggestionDecideInput,
+    ) -> Result<crate::MemorySuggestionDecideOutput, crate::Error> {
+        self.memory_suggestion_decide_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `memory.suggestion_decide` with per-request options and metadata.
+    pub fn memory_suggestion_decide_with_options(
+        &self,
+        request: crate::MemorySuggestionDecideInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::MemorySuggestionDecideOutput>, crate::CallFailure> {
+        self.call("memory.suggestion_decide", &request, options)
+    }
     /// Call `memory.consolidate`.
     pub fn memory_consolidate(
         &self,
@@ -4151,23 +4168,6 @@ impl crate::blocking::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::DecisionPrecedentsOutput>, crate::CallFailure> {
         self.call("decision.precedents", &request, options)
-    }
-    /// Call `decision.chain`.
-    pub fn decision_chain(
-        &self,
-        request: crate::DecisionChainInput,
-    ) -> Result<crate::DecisionChainOutput, crate::Error> {
-        self.decision_chain_with_options(request, crate::CallOptions::default())
-            .map(|result| result.data)
-            .map_err(|failure| failure.error)
-    }
-    /// Call `decision.chain` with per-request options and metadata.
-    pub fn decision_chain_with_options(
-        &self,
-        request: crate::DecisionChainInput,
-        options: crate::CallOptions,
-    ) -> Result<crate::CallResult<crate::DecisionChainOutput>, crate::CallFailure> {
-        self.call("decision.chain", &request, options)
     }
     /// Call `decision.outcome`.
     pub fn decision_outcome(

@@ -191,7 +191,7 @@ loom skill list --json
       "namespace": "",
       "name": "loom-memory",
       "kind": "builtin",
-      "description": "Loom memory, not code. Use before you write to Loom, when the user states, decides or corrects a fact to keep, and at the end of a substantial task.",
+      "description": "Loom memory, not code. Use before you write to Loom or explain a decision, when a fact is stated, decided or corrected, and at task end.",
       "state": "published",
       "published_revision": 0,
       "latest_revision": 0,

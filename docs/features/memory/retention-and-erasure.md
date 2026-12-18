@@ -100,6 +100,13 @@ erasure the session's jobs and rejections and every suggestion one of whose vers
 the session; a `user_id` erasure the jobs of the user's captures, the rejections naming a
 row of the user, and every suggestion naming a row of the user at either end or decided or
 captured by the user under any of their spellings, all its versions included.
+An accepted link is an ordinary edge between the two keys, whose evidence names the
+suggestion and the capture by id and holds none of its reason or quote, so the edge's text
+adds nothing the erasure of a user must reach. A redaction of a memory's version
+(`memory.redact`) drops the pending suggestions bound to that version at either end, with
+their reason and quote blanked, and deletes every stored version of a suggestion bound to
+it that still holds either, unless the live row still holds the same text. A redaction
+whose scrub fails is not done, and answers an error.
 
 The server stores no chat with the assistant and caches no answer: a question carries its
 earlier turns, and they are discarded when the request ends. The dashboard keeps a person's
@@ -560,7 +567,8 @@ flowchart TD
   the call answers `in_progress` and the worker resumes it.
 - **Document sources stop before the documents go.** A namespace erasure retires the
   namespace's [document sources](../knowledge.md#document-sources) in
-  `knowledge_sources.retire`, its first step, clearing their credentials, then waits for
+  `knowledge_sources.retire` (`pg_knowledge_sources.retire` under the Postgres authority),
+  its first step, clearing their credentials, then waits for
   each source's sync turn still running (up to 30 seconds in all; a turn still running
   fails the step with `OVERLOADED`, and `erasure_recovery` retries the saga), so no sync
   writes back a document or a mined decision after the later steps erase them.

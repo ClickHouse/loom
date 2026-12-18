@@ -135,7 +135,6 @@ module ClickHouse
         "cost.summary" => OpSpec.new("cost.summary", "cost", "summary", true, true, "viewer", "stable", %w[org namespace from_date to_date group_by agent operation user_id traffic_class instance_label include_cache].freeze, %w[org from_date to_date].freeze),
         "curator.opinions_request" => OpSpec.new("curator.opinions_request", "curator", "opinions_request", true, false, "admin", "experimental", %w[org namespace memory_ids dry_run].freeze, %w[org namespace memory_ids].freeze),
         "curator.status" => OpSpec.new("curator.status", "curator", "status", true, false, "admin", "experimental", %w[org namespace sections limit memory_ids candidate_ids].freeze, %w[org namespace].freeze),
-        "decision.chain" => OpSpec.new("decision.chain", "decision", "chain", true, true, "viewer", "experimental", %w[org namespace memory_key direction max_hops].freeze, %w[org namespace memory_key].freeze),
         "decision.outcome" => OpSpec.new("decision.outcome", "decision", "outcome", false, false, "writer", "experimental", %w[org namespace memory_key realized_outcome success agent].freeze, %w[org namespace memory_key realized_outcome].freeze),
         "decision.pr_block" => OpSpec.new("decision.pr_block", "decision", "pr_block", true, true, "viewer", "experimental", %w[org namespace repo pr_number run_id branch pr_files pr_files_complete body namespaces].freeze, %w[org namespace].freeze),
         "decision.precedents" => OpSpec.new("decision.precedents", "decision", "precedents", true, true, "viewer", "experimental", %w[org namespace agent query category top_k with_outcome_only namespaces].freeze, %w[org namespace query].freeze),
@@ -374,6 +373,7 @@ module ClickHouse
         "memory.set_from_messages" => OpSpec.new("memory.set_from_messages", "memory", "set_from_messages", false, false, "writer", "stable", %w[org namespace agent user_id session_id run_id messages extra_tags source_class session_values changed_files count_user_corrections served_keys max_tokens judge_extraction record_schema memory_key observation_date llm_cache detect_updates last_messages extraction_instructions coverage_sweep agent_learnings proposed expire_offered_before pipeline_steps valid_at defer].freeze, %w[org namespace agent messages].freeze),
         "memory.stack" => OpSpec.new("memory.stack", "memory", "stack", true, true, "viewer", "experimental", %w[org namespace agent user_id session_id run_id token_budget pinned_limit recent_limit include_knowledge knowledge_top_k seed_query procedure_limit].freeze, %w[org namespace agent].freeze),
         "memory.statuses" => OpSpec.new("memory.statuses", "memory", "statuses", true, true, "viewer", "experimental", %w[org namespace memory_ids].freeze, %w[org namespace memory_ids].freeze),
+        "memory.suggestion_decide" => OpSpec.new("memory.suggestion_decide", "memory", "suggestion_decide", true, false, "writer", "experimental", %w[org namespace ids decision user_id approved_sha256 note].freeze, %w[org namespace ids decision].freeze),
         "memory.suggestions" => OpSpec.new("memory.suggestions", "memory", "suggestions", true, true, "viewer", "experimental", %w[org namespace mine since memory_keys workstream count_only limit cursor].freeze, %w[org namespace].freeze),
         "memory.sweep_expired" => OpSpec.new("memory.sweep_expired", "memory", "sweep_expired", true, false, "admin", "experimental", %w[org namespace limit dry_run].freeze, %w[org namespace].freeze),
         "memory.timeline" => OpSpec.new("memory.timeline", "memory", "timeline", true, true, "viewer", "experimental", %w[org namespace agent user_id session_id run_id entity tags memory_key_prefix since until top_k order].freeze, %w[org namespace agent].freeze),
@@ -1041,7 +1041,7 @@ module ClickHouse
         end
 
         # `code.repo.set_source` (admin, Idempotency-Key, experimental).
-        # A maintainer sets the trackers this repository reads (records of issues, PRs,
+        # A maintainer sets the trackers this repository reads (the registered records of its
         # Required: org, namespace, tracker_namespaces.
         def repo_set_source(body = nil, request_options: nil, **fields)
           call_op("code.repo.set_source", body, fields, request_options)
@@ -1470,12 +1470,6 @@ module ClickHouse
 
       # The `decision.*` operations.
       class DecisionOps < OpGroup
-        # `decision.chain` (viewer, read-only, experimental).
-        # Required: org, namespace, memory_key.
-        def chain(body = nil, request_options: nil, **fields)
-          call_op("decision.chain", body, fields, request_options)
-        end
-
         # `decision.outcome` (writer, experimental).
         # Required: org, namespace, memory_key, realized_outcome.
         def outcome(body = nil, request_options: nil, **fields)
@@ -3125,6 +3119,13 @@ module ClickHouse
         # Required: org, namespace, memory_ids.
         def statuses(body = nil, request_options: nil, **fields)
           call_op("memory.statuses", body, fields, request_options)
+        end
+
+        # `memory.suggestion_decide` (writer, Idempotency-Key, experimental).
+        # Accept or reject link and kind suggestions by id.
+        # Required: org, namespace, ids, decision.
+        def suggestion_decide(body = nil, request_options: nil, **fields)
+          call_op("memory.suggestion_decide", body, fields, request_options)
         end
 
         # `memory.suggestions` (viewer, read-only, experimental).

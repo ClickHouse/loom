@@ -1659,25 +1659,15 @@ def _cmd_worker_resources(args: argparse.Namespace) -> int:
     return _call(args, "knowledge.source.worker_resources", body, has_status=True, show=show)
 
 
-# The keys of a capabilities answer, in the order the command prints them.
-_CAPABILITY_KEYS = (
-    "listing",
-    "search",
-    "revisions",
-    "removal_evidence",
-    "subscriptions",
-    "list_changes",
-    "complete_enumeration",
-    "document_permissions",
-)
-
-
 def _show_capabilities(out: dict[str, Any]) -> None:
-    """What a server supports in words: on standard output a line a key, the key and its
-    word, each kept on its line (`_one_line`). A status other than `ok` prints none."""
+    """What a server supports in words: on standard output a line a key, in the order of
+    the worker's capability words, the key and its word, each kept on its line
+    (`_one_line`). A status other than `ok` prints none."""
+    from server.knowledge.domain.source_contract import WORKER_WORDS
+
     if out.get("status") != "ok":
         return
-    for key in _CAPABILITY_KEYS:
+    for key in WORKER_WORDS:
         print(f"{key}: {_one_line(str(out.get(key)))}")
 
 

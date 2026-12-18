@@ -1816,7 +1816,7 @@ A maintainer turns decision offers or read-back on or off for one repository.
 
 ## `code.repo.set_source`
 
-A maintainer sets the trackers this repository reads (records of issues, PRs, tests and incidents registered with `tracker.source.add`), in order.
+A maintainer sets the trackers this repository reads (the registered records of its issues, PRs, tests and incidents), in order.
 
 `POST /v1/code.repo.set_source` · MCP `loom_code_repo_set_source` · role `admin` · idempotent · audited · not listed under the MCP `all` toolset
 

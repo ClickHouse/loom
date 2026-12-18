@@ -382,7 +382,7 @@ The org's own OIDC sign-in connections, each with whether it signs people in now
 
 A field left out keeps its stored value on a change, or takes its default on a create.
 
-`POST /v1/org.sso.set` · MCP `loom_org_sso_set` · role `org_admin` · idempotent, no replay · audited · not listed under the MCP `all` toolset
+`POST /v1/org.sso.set` · not served over MCP · role `org_admin` · idempotent, no replay · audited
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

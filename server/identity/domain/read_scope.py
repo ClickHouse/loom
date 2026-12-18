@@ -551,6 +551,10 @@ NARROW_SAFE_OPS: dict[str, str] = {
     "memory.unpin": "a write",
     "memory.set_aside": "a write: the pinned user's rows and the team's rows at the key "
     "change; another user's reads as missing",
+    "memory.suggestion_decide": "a write: a suggestion is decided only while both its rows "
+    "lie inside the scope, else it reads as not found; a kind is set only on the pinned "
+    "user's rows, and a link is accepted only by a namespace-wide token, since an edge has "
+    "no user axis; a reject refuses the pair at its keys for every user of the namespace",
     "memory.outcome": "a write",
     "working_memory.set": "a write",
     "working_memory.append": "a write",

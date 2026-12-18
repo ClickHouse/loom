@@ -2758,7 +2758,9 @@ waits in any queue the page says "Nothing waits for a decision in team.". Duplic
 Definitions, Reports, Corrections and Meetings and chat hold more than what waits (the
 repairs and merges, the definitions, the reports and corrections already settled, the
 decisions marked wrong): while nothing waits in one of them, and while the counts are
-read, its tab is under **Browse** with no count, for a role that reads it. A count that
+read, its tab is under **Browse** with no count, for a role that reads it. A tab that
+held something to decide while it was open stays under **To decide** after its last
+decision, with no count, until another tab or namespace is opened. A count that
 moves the open tab to the other group is announced to a screen reader: "Nothing waits in
 Reports: it is under Browse.", or "Reports has something to decide: it is under To
 decide." when its count is above 0 and "Reports may have something to decide: it is
@@ -2790,10 +2792,16 @@ The To decide tabs, in order:
   settles every conflict A is in: when A is in more than one, the queue names the others
   it has loaded above the two sides, and their lines go with it. **Swap A and B** makes
   the other memory of the line side A, so either can be kept. Each side shows when the
-  memory was first written. Above the queue, a card counts the memories in conflict, not
-  the conflicts, by where they stand (waiting for the resolver, judged by the resolver and
-  still open, or flagged by similarity alone) and by where they came from; it is left out
-  while all its counts are zero. **Show resolver suggestions** lists the pairs the
+  memory was first written. **Keep A** retires the memories flagged against A, **Allow
+  both** keeps them all, and **Drop A** deletes A after a confirm that names the memory
+  that stays, as side B's card names it. Memories → **Recently deleted** can restore a
+  deleted memory for 14 days, as an active memory beside the one that stayed: the
+  conflict does not come back to the queue. The notice after a decision says what it did,
+  such as "Kept region; region.v2 retired".
+  Above the queue, a card counts the memories in conflict, not the conflicts, by where
+  they stand (waiting for the resolver, judged by the resolver and still open, or flagged
+  by similarity alone) and by where they came from; it is left out while all its counts
+  are zero. **Show resolver suggestions** lists the pairs the
   resolver judged an update, or says it has no suggestion for these conflicts.
 - **Proposals**: facts on trial, each accepted or rejected.
 - **Skills**: the skill drafts that wait for review.
@@ -3354,14 +3362,17 @@ selected row was passed over. A request that files nothing, because no proposal 
 plan is still to be asked about, reads the plan of every selected row again. The cost is
 estimated for the guide and the texts as the plan read them: a guide saved before the
 curator's check is the one sent. A prerequisite of the curator that is not met is
-shown with its title and who can change it, a namespace outside `assist` mode reads that
-opinions are asked for in that mode, a request that is already queued or running is said,
+said as what opinions need ("Opinions need this first: The curator is turned on for this
+deployment. An operator of this deployment can change this."), a namespace outside
+`assist` mode reads that opinions are asked for in that mode, a request that is already queued or running is said,
 and a busy curator offers **Retry**. The rows stay selected when the dialog closes.
 
 A proposal's review offers **Get an opinion** beside its decisions. It opens the same
 dialog on that one proposal, over the review, which stays open. It is unavailable, with the
 reason, for a role that cannot file a request and for a sensitive proposal, which is not
-sent to a model.
+sent to a model. It and **Get opinions…** are also unavailable while a prerequisite of
+opinions does not hold, with that line; the tab reads the prerequisites (`setup` and
+`mode`) from the `curator.status` answer that carries the rows' opinions.
 
 Under the toolbar the tab says how the namespace's newest
 [request for opinions](memory/writing.md#a-models-opinion-on-a-proposal) stands, whoever

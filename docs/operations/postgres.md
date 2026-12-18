@@ -483,7 +483,7 @@ in Postgres that ClickHouse refused `LOOM_PG_DELIVERY_MAX_ATTEMPTS` times, and t
 superseded versions whose cleared payload left nothing to send (below). One whose `targets`
 holds none of 1, 2 and 4 has its memory row in ClickHouse (its search document too when it
 gets one), its audit row there or in `loom.audit_outbox`, and owes only retirements: 8, its
-deleted decision's record, which `decision.chain` still serves until it is retired; 16, the
+deleted decision's record, which `run.get` still serves until it is retired; 16, the
 vectors of the version it replaced, which search still finds until they are retired (for a
 `high` row, its fence hides the served model's vectors meanwhile). One out of attempts is
 not retried; its `last_error` in `loom.memory_deliveries` holds the error's type and its

@@ -43,7 +43,7 @@ from typing import Any, NamedTuple
 
 import httpx
 
-from loom._address import SERVER_PLACEHOLDER, parses, path_shown, sendable, server_shown
+from loom._address import not_sendable, path_shown, sendable, server_shown
 from loom._logging import is_header_name, logger, redact_headers, redact_secret
 from loom._not_applied import check_applied
 from loom._protected_stream import protect_event_stream
@@ -52,6 +52,7 @@ from loom.credentials import (
     DEFAULT_SERVER,
     StoredLogin,
     _header_text,
+    check_stored_address,
     login_command,
     same_server,
     signed_in_server,
@@ -447,25 +448,13 @@ def check_headers(where: str, headers: Mapping[Any, Any], source: str) -> None:
 SESSION_PROTECTION_HEADER = "X-Loom-Session-Protection"
 
 
-def _base_url_refusal(base_url: str) -> str:
-    """What refuses `base_url`, a value `sendable` does not take: an http(s) URL with a
-    host is refused for its `@`, or for the `%40` of its host part. The text holds no
-    part of the value."""
-    if not parses(base_url):
-        return "Transport: base_url must be an http(s) URL with a host"
-    escaped = (
-        "; an @ in its path is written %40" if server_shown(base_url) == SERVER_PLACEHOLDER else ""
-    )
-    return f"Transport: base_url must be an http(s) URL without user:password@{escaped}"
-
-
 def checked_base_url(base_url: str) -> str:
     """`base_url` without its trailing slashes, as a transport is built on it. Raises
-    the `input` `LoomError`, not retryable, of `_base_url_refusal` for a value
+    the `input` `LoomError`, not retryable, that `not_sendable` words for a value
     `sendable` does not take."""
     address = base_url.rstrip("/")
     if not sendable(address):
-        bad = LoomError(_base_url_refusal(address))
+        bad = LoomError(not_sendable("Transport: base_url", address))
         _set_sdk_class(bad, "input", False)
         raise bad
     return address
@@ -486,20 +475,23 @@ def resolve_credential(
     base_url: str | None, api_key: str | None, profile: str | None
 ) -> Credential:
     """The server and credential a call uses. A `profile` named here is the `loom login`
-    session to use, on the server it signed in to; a `base_url` given with a profile that
-    holds a session is judged as the transport judges it (`checked_base_url`) before it
-    is compared with that server. Otherwise the server is `base_url=`, else
-    LOOM_BASE_URL, else localhost, and the credential, first found wins: `api_key=`,
-    LOOM_API_KEY, a bot's LOOM_CLIENT_ID (loom.machine), the session of LOOM_PROFILE
-    (else `default`) for that server, `~/.loom/token` (what `loom mint-token --save`
-    writes); an `api_key=` or a LOOM_API_KEY that is empty or only whitespace counts as
-    not given."""
+    session to use, on the server it signed in to: a session stored under an address no
+    request goes to is refused with the sign-in to run (`check_stored_address`), and a
+    `base_url` given with a profile that holds a session is judged as the transport
+    judges it (`checked_base_url`) before it is compared with that server. Otherwise the
+    server is `base_url=`, else LOOM_BASE_URL, else localhost, judged the same way
+    before a credential is looked up for it, and the credential, first found wins:
+    `api_key=`, LOOM_API_KEY, a bot's LOOM_CLIENT_ID (loom.machine), the session of
+    LOOM_PROFILE (else `default`) for that server, `~/.loom/token` (what
+    `loom mint-token --save` writes); an `api_key=` or a LOOM_API_KEY that is empty or
+    only whitespace counts as not given."""
     if profile:
         server = signed_in_server(profile)
         if server is None:
             raise AuthInvalid(
                 f"not signed in (profile {profile!r}); run `{login_command(profile, base_url)}`"
             )
+        check_stored_address(profile, server)
         if base_url:
             # The comparison below reads no `user:password@`: the address is judged as
             # given, not as the session's server.
@@ -511,6 +503,9 @@ def resolve_credential(
             )
         return Credential(server, None, StoredLogin(profile, server), f"login:{profile}")
     base_url = base_url or os.environ.get("LOOM_BASE_URL") or DEFAULT_SERVER
+    # No bot login is built, no session looked up and no token file read for an address
+    # the transport refuses.
+    checked_base_url(base_url)
     if key := first_key(api_key):
         return Credential(base_url, key, None, "api_key")
     if key := first_key(os.environ.get("LOOM_API_KEY")):

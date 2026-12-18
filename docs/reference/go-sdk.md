@@ -7,7 +7,7 @@ description: Connect a Go service to self-hosted Loom to save, retrieve, search,
 
 The Go SDK stores and retrieves agent memory from a running Loom server over HTTP. Use it to persist facts and decisions from a Go service and recall them in another session. It needs Go 1.26 or later and uses `github.com/google/uuid` to generate request IDs and idempotency keys.
 
-This page describes the SDK in this source checkout. The module selected by `go get` can have fewer methods and retry options.
+This page describes the SDK in this source checkout. The module selected by `go get` can have fewer methods and retry options. The server does not gate on the module's version, but an op it removed answers as unknown: `decision.chain` is removed, so an older module's `client.Decision.Chain` returns a `*loom.Error` with `Status` 404 against a server without it; upgrade the module to one that has `client.Memory.Chain` and call it instead.
 
 ## Install
 
@@ -89,9 +89,9 @@ Set `LOOM_BASE_URL` to the server URL and load the bearer token into `LOOM_API_K
 | `SessionProtection`         | No store: the client observes nothing.                                                                                                |
 | `DeclareSessionProtection`  | No header is sent.                                                                                                                    |
 
-The SDK returns a redirect as `*loom.Error` when the HTTP client has no custom `CheckRedirect` policy. Use the server's final URL for a request carrying a token or memory body.
+The SDK returns a redirect as `*loom.Error` when the HTTP client has no custom `CheckRedirect` policy. For an answer with status 301, 302, 303, 307, or 308, the error keeps the status, is not retryable, and its `Message` is one fixed sentence that names `Config.BaseURL`: no `Code`, category, or retry hint is read from the answer's body, and no part of the body or of the `Location` header is in the error. Use the server's final URL for a request carrying a token or memory body.
 
-The server address is an `http` or `https` URL with a host. With any other address, every call returns an error before a request is sent. The error is not a `*loom.Error`; its text names `Config.BaseURL` and `LOOM_BASE_URL` and holds no part of the address. On an address with user information, a client with no key and no session sends that user information as `Authorization: Basic` credentials.
+The server address is an `http` or `https` URL with a host and no `@`: it carries no `user:password@`, and an `@` in its path is written `%40`. With any other address, every call returns an error before a request is sent, and no token is read or renewed for an address that holds an `@`. The error is not a `*loom.Error`; its text names `Config.BaseURL` and `LOOM_BASE_URL` and holds no part of the address.
 
 ## Use a CLI session
 

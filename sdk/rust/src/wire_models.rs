@@ -471,6 +471,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ),
     ("memory.suggestions", true, true, &["namespace", "org"], &[]),
     (
+        "memory.suggestion_decide",
+        true,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
+    (
         "memory.consolidate",
         false,
         false,
@@ -1443,7 +1450,6 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &["namespace", "org"],
         &[],
     ),
-    ("decision.chain", true, true, &["namespace", "org"], &[]),
     (
         "decision.outcome",
         false,
@@ -30666,102 +30672,6 @@ impl CuratorStatusInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<CuratorStatusOutput>, crate::CallFailure> {
         client.call("curator.status", &self, options).await
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct ChainNodeRow {
-    pub memory_key: String,
-    pub hop: Integer,
-    pub relation: String,
-    pub direction: String,
-    pub via: String,
-    #[serde(default = "default_chain_node_row_decision")]
-    pub decision: Option<DecisionRow>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct DecisionChainOutput {
-    pub seed: String,
-    #[serde(default = "default_decision_chain_output_seed_decision")]
-    pub seed_decision: Option<DecisionRow>,
-    pub nodes: Vec<ChainNodeRow>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub enum DecisionChainInputDirection {
-    #[serde(rename = "upstream")]
-    Upstream,
-    #[serde(rename = "downstream")]
-    Downstream,
-    #[serde(rename = "both")]
-    Both,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct DecisionChainInput {
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_value"
-    )]
-    pub org: Option<String>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_value"
-    )]
-    pub namespace: Option<String>,
-    pub memory_key: String,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_value"
-    )]
-    pub direction: Option<DecisionChainInputDirection>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_value"
-    )]
-    pub max_hops: Option<Integer>,
-}
-impl DecisionChainInput {
-    pub fn new(memory_key: impl Into<String>) -> Self {
-        Self {
-            org: None,
-            namespace: None,
-            memory_key: memory_key.into(),
-            direction: None,
-            max_hops: None,
-        }
-    }
-    pub fn org(mut self, org: impl Into<String>) -> Self {
-        self.org = Some(org.into());
-        self
-    }
-    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
-        self.namespace = Some(namespace.into());
-        self
-    }
-    pub fn direction(mut self, direction: DecisionChainInputDirection) -> Self {
-        self.direction = Some(direction);
-        self
-    }
-    pub fn max_hops(mut self, max_hops: impl Into<Integer>) -> Self {
-        self.max_hops = Some(max_hops.into());
-        self
-    }
-    pub async fn send(
-        self,
-        client: &crate::Client,
-        options: crate::CallOptions,
-    ) -> Result<crate::CallResult<DecisionChainOutput>, crate::CallFailure> {
-        client.call("decision.chain", &self, options).await
     }
 }
 
@@ -73423,6 +73333,129 @@ impl MemoryStatusesInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SuggestionEdge {
+    pub from_key: String,
+    pub to_key: String,
+    pub relation: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SuggestionDecided {
+    pub id: String,
+    pub decided: bool,
+    #[serde(default = "default_suggestion_decided_state")]
+    pub state: String,
+    #[serde(default = "default_suggestion_decided_code")]
+    pub code: String,
+    #[serde(default = "default_suggestion_decided_edge")]
+    pub edge: Option<SuggestionEdge>,
+    #[serde(default = "default_suggestion_decided_recorded_kind")]
+    pub recorded_kind: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MemorySuggestionDecideOutput {
+    pub results: Vec<SuggestionDecided>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemorySuggestionDecideInputDecision {
+    #[serde(rename = "accept")]
+    Accept,
+    #[serde(rename = "reject")]
+    Reject,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MemorySuggestionDecideInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub ids: Vec<String>,
+    pub decision: MemorySuggestionDecideInputDecision,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub user_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub approved_sha256: Option<std::collections::HashMap<String, String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub note: Option<String>,
+}
+impl MemorySuggestionDecideInput {
+    pub fn new(
+        ids: impl IntoIterator<Item = impl Into<String>>,
+        decision: MemorySuggestionDecideInputDecision,
+    ) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            ids: ids.into_iter().map(Into::into).collect(),
+            decision,
+            user_id: None,
+            approved_sha256: None,
+            note: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn user_id(mut self, user_id: impl Into<String>) -> Self {
+        self.user_id = Some(user_id.into());
+        self
+    }
+    pub fn approved_sha256(
+        mut self,
+        approved_sha256: std::collections::HashMap<String, String>,
+    ) -> Self {
+        self.approved_sha256 = Some(approved_sha256);
+        self
+    }
+    pub fn note(mut self, note: impl Into<String>) -> Self {
+        self.note = Some(note.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<MemorySuggestionDecideOutput>, crate::CallFailure> {
+        client
+            .call("memory.suggestion_decide", &self, options)
+            .await
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum SuggestionType {
@@ -106212,12 +106245,6 @@ fn default_curator_drafts_rewritten_30d() -> Integer {
 fn default_curator_status_output_drafts() -> Option<CuratorDrafts> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_decision_chain_output_seed_decision() -> Option<DecisionRow> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_chain_node_row_decision() -> Option<DecisionRow> {
-    serde_json::from_str("null").expect("schema default")
-}
 fn default_decision_outcome_output_memories_credited() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -113223,6 +113250,18 @@ fn default_memory_status_superseded_by() -> String {
 }
 fn default_memory_statuses_output_rows() -> Vec<MemoryStatus> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_suggestion_decided_state() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_suggestion_decided_code() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_suggestion_decided_edge() -> Option<SuggestionEdge> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_suggestion_decided_recorded_kind() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_suggestion_memory_excerpt() -> String {
     serde_json::from_str("\"\"").expect("schema default")

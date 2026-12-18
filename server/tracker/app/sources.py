@@ -22,7 +22,7 @@ from server.auth import authz
 from server.auth.context import current_auth, current_caller
 from server.auth.grant_claims import accounts_change, to_its_end_within_claims
 from server.auth.single_user import acting_subject
-from server.core import pg_mirrors
+from server.core import pg, pg_registry
 from server.core.datetimes import utc_now
 from server.core.errors import (
     AuthInsufficientError,
@@ -82,13 +82,30 @@ def _serves_trackers(org: str) -> bool:
     return bool(settings.tracker_org) and str(org) == str(settings.tracker_org)
 
 
+# The directory columns a tracker namespace's listing reads.
+_DIRECTORY_COLUMNS = (
+    "namespace",
+    "visibility",
+    "join_policy",
+    "requires_approval",
+    "classification",
+    "kind",
+    "active",
+)
+
+
 async def _directory_rows(org: str, names: list[str]) -> dict[str, dict[str, Any]]:
-    """The loom.namespaces rows of the tracker namespaces, by name."""
+    """The loom.namespaces rows of the tracker namespaces, by name (under the Postgres
+    authority, the registry head's)."""
     if not names:
         return {}
     from server.core.ch import get_client
 
-    with pg_mirrors.reading(pg_mirrors.orgs([org])):
+    if pg.enabled():
+        rows = await pg_registry.select(
+            _DIRECTORY_COLUMNS, "org = $1 AND namespace = ANY($2::text[])", org, names
+        )
+    else:
         rows = await get_client().query_all(
             """
             SELECT namespace, toString(visibility) AS visibility,

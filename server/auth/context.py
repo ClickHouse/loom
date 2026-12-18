@@ -407,15 +407,19 @@ async def rollup_member_namespaces(org: str) -> list[str]:
 
 
 def _wildcard_claim(auth: AuthInfo, org: str) -> bool:
-    return "*" in auth.namespaces and auth.org in ("*", org)
+    """Whether `auth`'s `*` claim in `org` covers every repository it does not name, as
+    the gate takes it. A delegated token's does not: the gate admits it to a repository
+    only through its creator's grant or the repository's org-wide readability
+    (`authz._check_delegated`)."""
+    return not auth.creator and "*" in auth.namespaces and auth.org in ("*", org)
 
 
-def reads_repository_unasked(auth: AuthInfo, org: str, ns: str) -> bool:
+def _reads_repository_unasked(auth: AuthInfo, org: str, ns: str) -> bool:
     """Whether an org-wide read by `auth` shows the repository `ns` of `org` without the
     gate being asked: a platform admin's, whose repository reads the gate admits whatever
     its claim (`authz._standard_code_read`), and a `*` claim's of `org` where the claim
-    does not also name `ns`. A claim that names a namespace is capped at the subject's
-    live grant there (`authz.claim_cap`), so the gate decides it."""
+    does not also name `ns` (`_wildcard_claim`). A claim that names a namespace is capped
+    at the subject's live grant there (`authz.claim_cap`), so the gate decides it."""
     from server.auth.authz import names_namespace
     from server.operations.base import Role
 
@@ -427,19 +431,21 @@ def reads_repository_unasked(auth: AuthInfo, org: str, ns: str) -> bool:
 async def repositories_hidden(auth: AuthInfo, org: str) -> list[str]:
     """The repositories of `org` an org-wide view that `auth` holds by an org admin's own
     reach leaves out, as the gate does (`authz.org_reach` covers no repository): every one
-    its claim, a grant or org-wide readability does not admit, but those it
-    `reads_repository_unasked`. Of a `*` claim's only those it names can be left out, so
-    only those are looked up. `["*"]` when the repository registry cannot be read."""
-    from server.auth.authz import CachedGate
+    its claim, a grant or org-wide readability does not admit. Of a `*` claim's
+    (`_wildcard_claim`) only one it names whose grant is not live can be left out
+    (`authz.claim_cap`, from the cached grant map), so only those are looked up in the
+    registry. `["*"]` when the repository registry cannot be read."""
+    from server.auth.authz import CachedGate, claim_cap
     from server.operations.base import Role
 
     if auth.has_role(Role.PLATFORM_ADMIN):
         return []
     try:
         if _wildcard_claim(auth, org):
+            capped = [ns for ns in named_claims(auth, org) if await claim_cap(auth, org, ns) == 0]
             names = [
                 ns
-                for ns in named_claims(auth, org)
+                for ns in capped
                 if await directory().is_repository(org, ns, self_service_off_too=True)
             ]
         else:
@@ -448,12 +454,7 @@ async def repositories_hidden(auth: AuthInfo, org: str) -> list[str]:
         note_answered_unverified()
         return ["*"]
     gate = CachedGate(auth, org)  # a repository's answer is the token's without its reach
-    return [
-        ns
-        for ns in sorted(names)
-        if not reads_repository_unasked(auth, org, ns)
-        and not await gate.admits_without_reach(ns, Role.VIEWER)
-    ]
+    return [ns for ns in sorted(names) if not await gate.admits_without_reach(ns, Role.VIEWER)]
 
 
 async def org_wide_read_hidden(org: str) -> list[str]:
@@ -474,7 +475,7 @@ async def org_wide_read_shows(gate: CachedGate, ns: str) -> bool | None:
     """Whether an org-wide read by `gate.auth` shows `ns`, decided for that one name as
     `org_wide_read_hidden` decides the whole org: a restricted namespace only where the
     restricted gate admits a viewer, a repository only where the token without its own
-    reach is admitted or it `reads_repository_unasked`. None when a grant or the restricted
+    reach is admitted or it `_reads_repository_unasked`. None when a grant or the restricted
     set could not be read. Raises `ClassificationUnavailable` when the repository registry
     cannot be read and `BackendUnavailableError` when a grant map cannot."""
     from server.auth.authz import restricted_verdict
@@ -488,7 +489,7 @@ async def org_wide_read_shows(gate: CachedGate, ns: str) -> bool | None:
                 return verdict
     except ClassificationUnavailable:
         return None
-    if reads_repository_unasked(gate.auth, org, ns):
+    if _reads_repository_unasked(gate.auth, org, ns):
         return True
     if not await directory().is_repository(org, ns, self_service_off_too=True):
         return True
@@ -519,36 +520,42 @@ async def every_namespace_scope(org: str, *, column: str = "namespace") -> OrgSc
     return OrgScopeFilter(accessible=True, where=where, params=params, hidden=tuple(hidden))
 
 
+def flat_star_claim(auth: AuthInfo) -> bool:
+    """Whether `auth`'s `*` claim covers every namespace of its org with its roles, as the
+    gate takes it: a flat token's, not a scoped one's, whose role map the gate reads
+    instead, nor a delegated one's, which the gate admits only where its creator holds a
+    live grant (`authz._check_delegated`)."""
+    return "*" in auth.namespaces and not auth.has_ns_roles() and not auth.creator
+
+
 def reads_every_namespace(auth: AuthInfo, org: str) -> bool:
     """Whether `auth` reads `org` whole, but for the restricted namespaces it holds no
     grant for and, by an org admin's reach, the repositories it does not read
     (`every_namespace_scope`): a platform admin, an org admin whose own authority reaches
     past its claim in `org` (`authz.org_reach`), or an org admin of `org` whose claim is
-    `*`.
+    `*`, but a delegated token: whatever its claim, the gate admits it only where its
+    creator holds a live grant, or to a repository readable org-wide
+    (`authz._check_delegated`), so it reads as a member does.
 
-    An org admin administers its own org; only a platform admin spans orgs. Both read
-    the org whole whatever their claim, as the gate admits them: a dashboard session
-    lists only the person's own namespaces (`login._identity_from_rows`). A token scoped
-    to namespaces reads as a member does, whatever its flat roles and claim, as the gate
-    reads its role on a namespace from its map."""
+    An org admin administers its own org; only a platform admin spans orgs. A platform
+    admin and an org admin's own token read the org whole whatever their claim, as the
+    gate admits them: a dashboard session lists only the person's own namespaces
+    (`login._identity_from_rows`). A token scoped to namespaces reads as a member does,
+    whatever its flat roles and claim, as the gate reads its role on a namespace from its
+    map."""
     from server.auth.authz import org_reach
     from server.operations.base import Role
 
     return (
         auth.has_role(Role.PLATFORM_ADMIN)
         or org_reach(auth, org)
-        or (
-            not auth.has_ns_roles()
-            and auth.has_role(Role.ORG_ADMIN)
-            and auth.org in ("*", org)
-            and "*" in auth.namespaces
-        )
+        or (flat_star_claim(auth) and auth.has_role(Role.ORG_ADMIN) and auth.org == org)
     )
 
 
 async def resolve_org_scope(org: str, *, column: str = "namespace") -> OrgScopeFilter:
     """WHERE fragment scoping an org-wide read to the namespaces the caller
-    may see. Platform admins and org admins whose claim is `*` get
+    may see. A caller that reads the org whole (`reads_every_namespace`) gets
     `every_namespace_scope`'s exclusions, the auth-off path every namespace
     but the mirrors and code stores; everyone else is constrained to `resolve_my_namespaces`,
     and a caller with no accessible namespaces yields ``accessible=False`` to
@@ -603,13 +610,13 @@ __all__ = [
     "current_auth_var",
     "delegated_candidates",
     "every_namespace_scope",
+    "flat_star_claim",
     "named_claims",
     "org_wide_read_hidden",
     "org_wide_read_shows",
     "readable_collections",
     "readable_named_claims",
     "reads_every_namespace",
-    "reads_repository_unasked",
     "resolve_my_namespaces",
     "resolve_org_scope",
     "restricted_hidden",

@@ -23,7 +23,7 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
-from server.core import pg
+from server.core import pg, pg_code_repos
 from server.core.errors import PreconditionFailedError, ValidationError
 from server.settings import settings
 from server.tasks.api import models_task as wire
@@ -780,7 +780,7 @@ class _ExportCH:
     def __init__(self) -> None:
         self.sent: list[str] = []
 
-    async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+    async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
         self.sent.append(sql)
         if "UNION ALL" not in sql:
             return []
@@ -791,12 +791,21 @@ async def test_an_export_counts_the_tasks_it_leaves_behind_where_they_live(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from server.cli import instance_export
+    from server.knowledge.store import pg_sources
 
     async def counts(table: str, orgs: list[str], keys: list[str] | None) -> list[dict[str, Any]]:
         assert orgs == [ORG] and keys == [f"{ORG}/team", f"{ORG}/"]
         return [{"org": ORG, "namespace": "team", "n": 3}] if table == "loom.tasks" else []
 
+    async def no_rows(*_: Any) -> list[Any]:
+        return []
+
     monkeypatch.setattr(instance_export, "_pg_counts", counts)
+    # The repository registry's head and the source registry's own reads are read apart
+    # from these counts; test_knowledge_sources_pg.py checks the latter.
+    monkeypatch.setattr(pg_code_repos, "active_entries", no_rows)
+    monkeypatch.setattr(pg_sources, "resynced_tags", no_rows)
+    monkeypatch.setattr(pg_sources, "to_register", no_rows)
     monkeypatch.setattr(pg, "enabled", lambda: True)
     ch = _ExportCH()
     left = await instance_export._left_behind(ch, [ORG], {ORG: ["team"]})

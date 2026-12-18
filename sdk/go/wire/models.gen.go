@@ -920,16 +920,6 @@ type ChainNode struct {
 	Rows      []ChainRow `json:"rows"`
 }
 
-// ChainNodeRow is a model used by Loom operations.
-type ChainNodeRow struct {
-	MemoryKey string                `json:"memory_key"`
-	Hop       int64                 `json:"hop"`
-	Relation  string                `json:"relation"`
-	Direction string                `json:"direction"`
-	Via       string                `json:"via"`
-	Decision  Optional[DecisionRow] `json:"decision,omitempty"`
-}
-
 // ChainRow is a model used by Loom operations.
 type ChainRow struct {
 	KindState   Optional[KindState] `json:"kind_state,omitempty"`
@@ -6052,26 +6042,6 @@ type DatasetRejectedOut struct {
 	Row    int64  `json:"row"`
 	Column string `json:"column"`
 	Reason string `json:"reason"`
-}
-
-// DecisionChainInput is the request to decision.chain.
-type DecisionChainInput struct {
-	Org       string  `json:"org"`
-	Namespace string  `json:"namespace"`
-	MemoryKey string  `json:"memory_key"`
-	Direction *string `json:"direction,omitempty"`
-	MaxHops   *int64  `json:"max_hops,omitempty"`
-}
-
-// DecisionChainOutput is the response from decision.chain.
-type DecisionChainOutput struct {
-	IgnoredArgs  *[]string             `json:"ignored_args,omitempty"`
-	DidYouMean   *map[string]string    `json:"did_you_mean,omitempty"`
-	Mirrored     *bool                 `json:"mirrored,omitempty"`
-	Degraded     *[]string             `json:"degraded,omitempty"`
-	Seed         string                `json:"seed"`
-	SeedDecision Optional[DecisionRow] `json:"seed_decision,omitempty"`
-	Nodes        []ChainNodeRow        `json:"nodes"`
 }
 
 // DecisionChangeOut is a model used by Loom operations.
@@ -15035,6 +15005,26 @@ type MemoryStatusesOutput struct {
 	Rows        *[]MemoryStatus    `json:"rows,omitempty"`
 }
 
+// MemorySuggestionDecideInput is the request to memory.suggestion_decide.
+type MemorySuggestionDecideInput struct {
+	Org            string             `json:"org"`
+	Namespace      string             `json:"namespace"`
+	Ids            []string           `json:"ids"`
+	Decision       string             `json:"decision"`
+	UserID         *string            `json:"user_id,omitempty"`
+	ApprovedSHA256 *map[string]string `json:"approved_sha256,omitempty"`
+	Note           *string            `json:"note,omitempty"`
+}
+
+// MemorySuggestionDecideOutput is the response from memory.suggestion_decide.
+type MemorySuggestionDecideOutput struct {
+	IgnoredArgs *[]string           `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string  `json:"did_you_mean,omitempty"`
+	Mirrored    *bool               `json:"mirrored,omitempty"`
+	Degraded    *[]string           `json:"degraded,omitempty"`
+	Results     []SuggestionDecided `json:"results"`
+}
+
 // MemorySuggestionsInput is the request to memory.suggestions.
 type MemorySuggestionsInput struct {
 	Org        string           `json:"org"`
@@ -21254,6 +21244,23 @@ type Suggestion struct {
 	NeedsKind       *[]string        `json:"needs_kind,omitempty"`
 	SuggestedAt     string           `json:"suggested_at"`
 	ExpiresAt       string           `json:"expires_at"`
+}
+
+// SuggestionDecided is a model used by Loom operations.
+type SuggestionDecided struct {
+	ID           string                   `json:"id"`
+	Decided      bool                     `json:"decided"`
+	State        *string                  `json:"state,omitempty"`
+	Code         *string                  `json:"code,omitempty"`
+	Edge         Optional[SuggestionEdge] `json:"edge,omitempty"`
+	RecordedKind *string                  `json:"recorded_kind,omitempty"`
+}
+
+// SuggestionEdge is a model used by Loom operations.
+type SuggestionEdge struct {
+	FromKey  string `json:"from_key"`
+	ToKey    string `json:"to_key"`
+	Relation string `json:"relation"`
 }
 
 // SuiteCase is a model used by Loom operations.

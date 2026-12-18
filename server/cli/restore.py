@@ -42,9 +42,13 @@ from server.cli._ch import OrgFree, reads, run_connected, writes
 if TYPE_CHECKING:
     from server.erasure.app.replay import Restored
 
-# Under the Postgres authority, the step `--allow-live` leaves out, and so fails.
+# Under the Postgres authority, the steps `--allow-live` leaves out, each failing the run.
 THREADS_NOT_REBUILT_LIVE = (
     "loom reconcile: the conversation thread projection was not rebuilt under "
+    "--allow-live; run again with every server and worker stopped"
+)
+SHARED_NOT_FOLLOWED_LIVE = (
+    "loom reconcile: the shared copies' projection was not made to follow their heads under "
     "--allow-live; run again with every server and worker stopped"
 )
 # The conversation state step runs only once every step before it completed.
@@ -335,6 +339,7 @@ async def reconcile(
         if apply and restored == "postgres":
             await _forget_leases(steps)
             await _copy_source_states(ch, steps)
+            await _copy_source_registry(ch, steps)
             await _reassert_latch(ch, steps)
             await _rewind_link_cursors(steps)
         return await _reconcile(restored, point, apply=apply, live=live, ch=ch, steps=steps)
@@ -391,6 +396,18 @@ async def _copy_source_states(ch: Any, steps: list[StepTime]) -> None:
     print(f"source sync states: {step.rows} copied from ClickHouse")
 
 
+async def _copy_source_registry(ch: Any, steps: list[StepTime]) -> None:
+    """The first boot's copies of the document-source registry, its push setups and the
+    mirrors, before anything reads them: after a restore to before one passed, it runs
+    again."""
+    from server.erasure.store import org_deletions
+    from server.knowledge.app import sources_boot
+
+    with _timed(steps, "source_registry") as step:
+        step.rows = await sources_boot.copy_after_restore(ch, org_deletions.past_batches)
+    print(f"source registry: {step.rows} rows copied from ClickHouse")
+
+
 async def _source_requests(after: datetime, *, apply: bool, ch: Any, steps: list[StepTime]) -> None:
     """After a Postgres restore, a full listing for each source ClickHouse shows changed
     since `after`, whose full request the restore lost; the dry run counts them."""
@@ -409,9 +426,9 @@ async def _reassert_latch(ch: Any, steps: list[StepTime]) -> None:
 
     with _timed(steps, "mirror_latch"):
         if await latch_boot.reassert_after_restore(ch):
-            print("knowledge mirror latch: set, since ClickHouse holds a live mirror")
+            print("knowledge mirror latch: set, since a mirror's documents may remain")
         else:
-            print("knowledge mirror latch: as restored; ClickHouse holds no live mirror")
+            print("knowledge mirror latch: as restored; no mirror is live or left documents")
 
 
 async def _rewind_link_cursors(steps: list[StepTime]) -> None:
@@ -508,7 +525,10 @@ async def _reconcile(
             "not complete; run again",
             file=sys.stderr,
         )
-    return await _conversations(ch, store, after, failed=failed, live=live, steps=steps)
+    # A head queued after a failed erasure or redaction would publish what it left.
+    shared = 0 if failed else await _shared_heads(ch, store, live=live, steps=steps)
+    conversations = await _conversations(ch, store, after, failed=failed, live=live, steps=steps)
+    return max(shared, conversations)
 
 
 async def _reopen_org_deletions(point: datetime, steps: list[StepTime]) -> None:
@@ -558,6 +578,26 @@ async def _code_repos_mirror(ch: Any, steps: list[StepTime]) -> None:
         else:
             step.rows = await pg_code_repos.rebuild_mirror(ch)
             print(f"  code_repos mirror: rebuilt from the Postgres head ({step.rows} rows)")
+
+
+async def _shared_heads(ch: Any, store: Restored, *, live: bool, steps: list[StepTime]) -> int:
+    """The shared copies' projection made to follow their heads, once the first boot under
+    the Postgres authority has copied them there: 0, or 1 when `--allow-live` skips it."""
+    from server.memory.app import restore_reconcile
+
+    if not await restore_reconcile.shared_heads_follow():
+        return 0
+    if live:
+        # A serving deployment changes the heads and loom.shared under the comparison.
+        print(SHARED_NOT_FOLLOWED_LIVE, file=sys.stderr)
+        return 1
+    with _timed(steps, "shared_heads") as step:
+        enqueued, deleted = await restore_reconcile.shared_follow_heads(ch, store)
+        step.rows = enqueued + deleted
+        print(
+            f"  shared copies: {enqueued} heads to publish again, {deleted} projection rows deleted"
+        )
+    return 0
 
 
 async def _erasures(

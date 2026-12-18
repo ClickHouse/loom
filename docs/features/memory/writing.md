@@ -633,8 +633,10 @@ again once it is established. A key that already holds a fact answers 409
 each. A run in the proposal's namespace counts toward its trial when it names the key in
 `run.complete(memories_used=…)`, is graded with `run.grade`, and started at or after the
 proposal's current text was first written. Pass thresholds mark a
-proposal ready for review. With `proposal_policy.mode="auto"`, `reject_after_fails` can
-reject a proposal; automatic acceptance is refused. See [runs](../runs.md).
+proposal ready for review. With `proposal_policy.mode="auto"`, `run.grade` rejects a
+proposal once its failed graded runs reach `reject_after_fails`; over the default count of
+0 it rejects none, which `loom namespace set` says when it sets one. No mode accepts a
+proposal. See [runs](../runs.md).
 
 The counts follow the text. A proposal's floor is the time its current text was first
 written in its present unbroken run of versions, read from the stored content hash of the
@@ -827,6 +829,9 @@ row's `source_role` tags, so the row reads as decided. Every decision supplies
 read. A missing hash or changed content leaves that key undecided. The approved revision
 records the reviewer's identity and content hash. Pending review survives rejection,
 metadata changes, tombstones and snapshot restoration; ordinary writes cannot activate it.
+A rejected proposal's pending link and kind suggestions are dropped with it, and a kept
+one's are listed to every member of the namespace. Either step failing leaves the decision
+as made and names the step in `degraded`.
 A pending row cannot be moved to another key. The **Proposals** tab of the **Review queue**
 at `/admin/review_queue?tab=proposals` lists each proposal with who proposed it and, under
 its text, the advice on it and the reasons. A

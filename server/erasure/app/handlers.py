@@ -25,6 +25,7 @@ from server.core import ch, pg
 from server.core.ch_params import has_one_of, one_of
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.errors import (
+    BACKEND_NOT_NOW,
     AuthInsufficientError,
     BackendUnavailableError,
     NamespaceNotFoundError,
@@ -133,11 +134,12 @@ async def _refuse_hidden_namespace(input: ErasureRequestInput, auth: AuthInfo) -
     erasure is admitted, so it tells a hidden name from a missing one. No namespace saga
     is left that its requester cannot read; a session saga's status still asks admin of
     the namespace of anyone but the session's owner. Only the names sent are read, and a
-    name refused for sure is refused whatever else could not be read. Otherwise a grant
-    or a restricted set that could not be read answers a retryable 403 that names no
-    classification, as the gate's own refusal does, and an unread repository registry or
-    grant map the gate's 503. A user erasure reaches every namespace, and a collection is
-    erased though not read."""
+    name refused for sure is refused whatever else could not be read. Otherwise a
+    restricted namespace's direct grant or the restricted set that could not be read
+    answers a retryable 403 that names no classification, as the gate's own refusal does,
+    and the repository registry or a repository's cached grant map that could not be read
+    the gate's 503. A user erasure reaches every namespace, and a collection is erased
+    though not read."""
     names = _named_namespaces(input)
     gate = authz.CachedGate(auth, input.org)
     unverified = False
@@ -264,8 +266,8 @@ async def handle_erasure_request(input: ErasureRequestInput) -> ErasureRequestOu
             raise AuthInsufficientError(
                 authz.unwielded_note(
                     f"erasure on scope_type={input.scope_type!r} requires {target}an org admin "
-                    f"signed in itself, or a platform admin; principal {quoted_name(auth.subject)} "
-                    "doesn't have it",
+                    f"of org {quoted_name(input.org)} signed in itself, or a platform admin; "
+                    f"principal {quoted_name(auth.subject)} doesn't have it",
                     authz.wielding_admits(auth),
                     auth,
                 )
@@ -563,7 +565,7 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
                 raise AuthInsufficientError(
                     authz.unwielded_note(
                         f"erasure.export scope_type={input.scope_type!r} needs an org admin "
-                        "signed in itself, or a platform admin",
+                        f"of org {quoted_name(input.org)} signed in itself, or a platform admin",
                         authz.wielding_admits(auth),
                         auth,
                     )
@@ -704,35 +706,42 @@ async def _authorize_status_read(row: RequestStatusRow) -> bool:
     token of the saga's org. A session saga names a namespace, a session and who deleted
     it: its requester reads it while they may read the namespace, and so does an admin of
     the namespace. A namespace list needs flat membership of the saga's org and no
-    namespace it names hidden from an org-wide read by the caller. False on refusal, so the
-    caller answers found=False exactly as for an unknown id — a 403 would confirm the id
-    exists and name its org. With auth disabled (LOOM_AUTH_REQUIRED=false) a namespace or a
-    session saga goes through the same row check, which admits a call with no principal and
-    notes the saga's namespace, so that namespace's history rules judge the read; any other
-    saga is True, but one whose scope names mirrors and code stores only, which only a
-    platform admin's token reads.
+    namespace it names hidden from an org-wide read by the caller, and without the org-wide
+    view (an org-wide admin's, or a `*` claim's that is not delegated) every name one the
+    gate admits it to. False on refusal, and on a backend failure in any saga's check, so
+    the caller answers found=False exactly as for an unknown id — a 403, 503 or 504 would
+    confirm the id exists and name its org. With auth disabled (LOOM_AUTH_REQUIRED=false) a
+    namespace or a session saga goes through the same row check, which admits a call with no
+    principal and notes the saga's namespace, so that namespace's history rules judge the
+    read; any other saga is True, but one whose scope names mirrors and code stores only,
+    which only a platform admin's token reads.
     """
     auth = auth_context.current_auth()
     if only_reserved(str(row["scope_type"]), str(row["scope_value"])):
         return authz.is_platform_admin(auth)
     row_org = str(row["org"])
-    if str(row["scope_type"]) == "namespace":
-        namespace = str(row["scope_value"])
-        # An org admin may erase a collection its grants do not open (a deleted
-        # one's documents go no other way), so it sees that erasure's status.
-        if (
-            auth is not None
-            and sharing.is_collection(namespace)
-            and authz.org_wide_admin(auth, row_org)
-        ):
-            return True
-        return await authz.row_in_scope(row_org, namespace, Role.VIEWER, files_row=True)
-    if str(row["scope_type"]) == "session":
-        namespace = parse_session_scope(str(row["scope_value"])).namespace
-        # With no principal the row check admits at either role: the viewer's is asked.
-        if auth is None or str(row["requester"]) == session_owner():
-            return await authz.row_in_scope(row_org, namespace, Role.VIEWER, files_row=True)
-        return await authz.row_in_scope(row_org, namespace, Role.ADMIN, files_row=True)
+    if str(row["scope_type"]) in ("namespace", "session"):
+        if str(row["scope_type"]) == "namespace":
+            namespace, role = str(row["scope_value"]), Role.VIEWER
+            # An org admin may erase a collection its grants do not open (a deleted
+            # one's documents go no other way), so it sees that erasure's status.
+            if (
+                auth is not None
+                and sharing.is_collection(namespace)
+                and authz.org_wide_admin(auth, row_org)
+            ):
+                return True
+        else:
+            namespace = parse_session_scope(str(row["scope_value"])).namespace
+            # With no principal the row check admits at either role: the viewer's is asked.
+            own = auth is None or str(row["requester"]) == session_owner()
+            role = Role.VIEWER if own else Role.ADMIN
+        try:
+            return await authz.row_in_scope(row_org, namespace, role, files_row=True)
+        except (ClassificationUnavailable, *BACKEND_NOT_NOW):  # the registry, SCIM, a grant map
+            # Refused as the server's, never a 503 or 504 that would tell the id exists.
+            note_answered_unverified()
+            return False
     if auth is None:
         return True
     if str(row["scope_type"]) == "speaker":
@@ -742,7 +751,12 @@ async def _authorize_status_read(row: RequestStatusRow) -> bool:
             )
         except ValueError:
             namespaces = None
-        return await saga_visible(auth, row_org, namespaces)
+        try:
+            return await saga_visible(auth, row_org, namespaces)
+        except (ClassificationUnavailable, *BACKEND_NOT_NOW):  # a grant map, as below
+            # Refused as the server's, never a 503 or 504 that would tell the id exists.
+            note_answered_unverified()
+            return False
     if str(row["scope_type"]) == "user_id":
         return auth.org in ("*", row_org) and authz.org_wide_admin(auth, row_org)
     # A namespace list spans namespaces, and a scoped token's authority is its
@@ -758,11 +772,14 @@ async def _authorize_status_read(row: RequestStatusRow) -> bool:
     # Every name is read, as the request reads them: one refused for sure refuses unmarked,
     # and otherwise one that could not be decided marks the refusal the server's.
     gate = authz.CachedGate(auth, row_org)
+    member = not (authz.org_wide_admin(auth, row_org) or auth_context.flat_star_claim(auth))
     unverified = False
     for ns in named:
         try:
             shown = await auth_context.org_wide_read_shows(gate, ns)
-        except (ClassificationUnavailable, BackendUnavailableError):  # the registry, a grant map
+            if shown and member:
+                shown = await gate.admits(ns, Role.VIEWER)
+        except (ClassificationUnavailable, *BACKEND_NOT_NOW):  # the registry, a grant map
             shown = None
         if shown is False:
             return False
@@ -964,7 +981,7 @@ async def _list_scope(org: str) -> tuple[str, dict[str, Any]] | None:
         return erasure_ledger.NOT_ONLY_RESERVED, {}
     me = session_owner()
     admin_view = authz.org_wide_admin(auth, org)
-    if admin_view or _flat_wildcard(auth):
+    if admin_view or auth_context.flat_star_claim(auth):
         hidden = await auth_context.org_wide_read_hidden(org)
         if hidden == ["*"]:
             return None
@@ -1011,10 +1028,15 @@ async def _list_scope(org: str) -> tuple[str, dict[str, Any]] | None:
     params = {"nslist": ns_list, "me": me}
     speaker = ""
     if hidden != ["*"]:
-        speaker = (
-            f" OR (scope_type = 'speaker' AND hasAny({_SCOPE_NS}, {{admin_ns:Array(String)}}))"
-        )
-        params["admin_ns"] = await _admin_namespaces(org)
+        params["admin_ns"] = admin_ns = await _admin_namespaces(org)
+        # A speaker saga is listed as `saga_visible` serves it: through the caller's view,
+        # which also leaves out the repositories the gate does not admit it to.
+        repositories = await auth_context.repositories_hidden(auth, org) if admin_ns else []
+        if repositories != ["*"]:
+            hidden = sorted({*hidden, *repositories})
+            speaker = (
+                f" OR (scope_type = 'speaker' AND hasAny({_SCOPE_NS}, {{admin_ns:Array(String)}}))"
+            )
     where = (
         " AND ((scope_type = 'namespace' AND scope_value IN {nslist:Array(String)})"
         " OR (scope_type = 'session' AND requester = {me:String}"
@@ -1042,17 +1064,12 @@ def _person_where(org: str, email: str, org_admin: bool, params: dict[str, Any])
     )
 
 
-def _flat_wildcard(auth: AuthInfo) -> bool:
-    """A flat token whose namespaces are `*`: it reaches every namespace with its roles."""
-    return not auth.has_ns_roles() and "*" in (auth.namespaces or ())
-
-
 async def _administers_any(auth: AuthInfo | None, org: str, params: Mapping[str, Any]) -> bool:
     """Whether the caller is admin anywhere in `org`; `params` are `_list_scope`'s, whose
     admin namespaces are not read twice."""
     if auth is None or authz.org_wide_admin(auth, org):
         return True
-    if _flat_wildcard(auth):
+    if auth_context.flat_star_claim(auth):
         return auth.has_role(Role.ADMIN)
     if "admin_ns" in params:
         return bool(params["admin_ns"])

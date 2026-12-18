@@ -72,11 +72,7 @@ async def current_permit(scope: Scope, *, fresh: bool = True) -> AdminPermit:
     caches, as an indexed read does."""
     scope.check()
     auth = current_auth()
-    if (
-        not isinstance(auth, AuthInfo)
-        or not auth.has_role(Role.ORG_ADMIN)
-        or not authz.may_act_in_org(auth, scope.org)
-    ):
+    if not isinstance(auth, AuthInfo) or not authz.org_admin_of(auth, scope.org):
         raise Refused()
     registrant = await aliases.canonical_subject(scope.org, auth.subject)
     metadata = _CLAIMS.validate_json(json.dumps(dataclasses.asdict(auth)), strict=True)
@@ -93,7 +89,7 @@ async def capture(auth: AuthInfo, scope: Scope) -> tuple[str, str]:
     if auth.signing_authority is None or not auth.signing_authority.current():
         raise Refused()
     await authz.check_authorized(auth, Role.ADMIN, scope.org, scope.namespace)
-    if not auth.has_role(Role.ORG_ADMIN) or current_auth() is not auth:
+    if not authz.org_admin_of(auth, scope.org) or current_auth() is not auth:
         raise Refused()
     registrant = await aliases.canonical_subject(scope.org, auth.subject)
     frame = {
@@ -191,6 +187,12 @@ class Approval:
         ]
         if claims.creator:
             subjects.append((claims.creator, oldest))
+        # `validate` requires org_admin (`authz.org_admin_of`), which a token keeps until its
+        # verify refuses it (`jwt._check_org_admin_kept`): the token's own holders, whose
+        # subject an on-behalf call moved to `impersonated_by`.
+        if Role.ORG_ADMIN in claims.roles and claims.org not in ("", "*"):
+            own = [(claims.impersonated_by or claims.subject, claims.issued_at), *subjects[1:]]
+            subjects += [(revocation.org_admin_key(claims.org, s), iat) for s, iat in own]
         if claims.impersonated_by:
             subjects.append((claims.impersonated_by, claims.issued_at))
         cutoffs = await revocation.cutoffs([*ids, *(s for s, _ in subjects)])
@@ -212,8 +214,7 @@ class Approval:
             or not claims.signing_authority.current()
             or claims.issued_at is None
             or claims.issued_at > _now() + settings.jwt_leeway_seconds
-            or not claims.has_role(Role.ORG_ADMIN)
-            or not authz.may_act_in_org(claims, scope.org)
+            or not authz.org_admin_of(claims, scope.org)
             or claims.expires_at is not None
             and _now() > claims.expires_at + settings.jwt_leeway_seconds
             or not await tenancy.is_held(scope.org)

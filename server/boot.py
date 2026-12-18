@@ -583,6 +583,18 @@ def _copy_namespaces(ch: Any, unfinished: Unfinished) -> Step:
     return pg_registry.copy_step(ch)
 
 
+def _copy_revocations(ch: Any, unfinished: Unfinished) -> Step:
+    from server.auth import revocation
+
+    return revocation.copy_step(ch)
+
+
+def _copy_oauth_state(ch: Any, unfinished: Unfinished) -> Step:
+    from server.auth import oauth_store
+
+    return oauth_store.copy_step(ch)
+
+
 def _document_catalog(ch: Any, unfinished: Unfinished) -> Step:
     from server.knowledge.app import blobs_boot
 
@@ -645,6 +657,45 @@ def _copy_code_repos(ch: Any, unfinished: Unfinished) -> Step:
     return pg_code_repos.copy_step(ch, org_deletions.past_batches)
 
 
+# The source registry's steps copy the rows of unfinished erasures too, and leave out the
+# orgs whose deletion has passed its Postgres batches (`server.knowledge.app.sources_boot`).
+def _knowledge_sources(ch: Any, unfinished: Unfinished) -> Step:
+    from server.erasure.store import org_deletions
+    from server.knowledge.app import sources_boot
+
+    return sources_boot.sources_step(ch, org_deletions.past_batches)
+
+
+def _knowledge_source_push(ch: Any, unfinished: Unfinished) -> Step:
+    from server.erasure.store import org_deletions
+    from server.knowledge.app import sources_boot
+
+    return sources_boot.push_step(ch, org_deletions.past_batches)
+
+
+def _knowledge_mirrors(ch: Any, unfinished: Unfinished) -> Step:
+    from server.erasure.store import org_deletions
+    from server.knowledge.app import sources_boot
+
+    return sources_boot.mirrors_step(ch, org_deletions.past_batches)
+
+
+def _shared_copy(ch: Any, unfinished: Unfinished) -> Step:
+    from server.erasure.store import scope_reads
+    from server.memory.app import shared_boot
+
+    async def summaries(org: str, user_id: str) -> set[str]:
+        return set((await scope_reads.user_summary_rows(org, user_id, ch=ch)).sources)
+
+    return shared_boot.copy_step(ch, unfinished, summaries)
+
+
+def _shared_unpartition(ch: Any, unfinished: Unfinished) -> Step:
+    from server.memory.app import shared_boot
+
+    return shared_boot.unpartition_step(ch, unfinished)
+
+
 # The one-time steps of the first boot under the Postgres authority, in the order a boot runs
 # them: each step's name and the function that makes its `mode_steps.Step` from the ClickHouse
 # client and the scopes it leaves out, or its `mode_steps.Split` for a step every booting
@@ -686,6 +737,11 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     COPY_CODE_REPOS: _copy_code_repos,
     # The live conflict-allowlist pairs; the ClickHouse table is kept.
     "heads_copied:conflict_allowlist": _conflict_allowlist,
+    # Every unexpired revocation.
+    "table_copied:revoked_tokens": _copy_revocations,
+    # The live clients, refresh grants and owed revocations, then ClickHouse's partition of
+    # refresh grants dropped.
+    "table_copied:oauth_state": _copy_oauth_state,
     "heads_copied:document_catalog": _document_catalog,
     "heads_copied:document_uploaders": _document_uploaders,
     # The active and abandoned projection failures, then the ClickHouse rows deleted but for
@@ -698,6 +754,13 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     # Every namespace's and embedding space's calibration; the ClickHouse tables are kept.
     "table_copied:namespace_calibration_result": _namespace_calibrations,
     "table_copied:embedder_calibration": _embedder_calibrations,
+    # Each source name's, push setup's and mirror's newest row; the ClickHouse rows stay.
+    "heads_copied:knowledge_sources": _knowledge_sources,
+    "heads_copied:knowledge_source_push": _knowledge_source_push,
+    "heads_copied:knowledge_mirrors": _knowledge_mirrors,
+    # The shared copies' heads from loom.shared, then loom.shared rebuilt unpartitioned.
+    "shared_copy": _shared_copy,
+    "shared_unpartition": _shared_unpartition,
 }
 
 

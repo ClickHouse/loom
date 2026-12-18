@@ -5,7 +5,7 @@ import { ApiError } from "../../api";
 import { curatorOpinionsRequest, type CuratorOpinionsRequest } from "../../api/curator";
 import { toast } from "../../components/Toast";
 import { axeViolations } from "../../test/axe";
-import { ProposalOpinionsRequest } from "./ProposalOpinionsRequest";
+import { opinionsGate, ProposalOpinionsRequest } from "./ProposalOpinionsRequest";
 
 // The dialog of "Get opinions…": the plan it reads on open, what it says of the cost and
 // the wait, what each refusal reads as, and that nothing is sent before "Ask the model".
@@ -165,11 +165,39 @@ describe("The Get opinions dialog", () => {
     );
     const { dialog } = await open();
     expect(within(dialog).getByRole("alert")).toHaveTextContent(
-      "Not met yet: The org's model calls are switched on. An org admin can change this.",
+      "Opinions need this first: The org's model calls are switched on. An org admin can change this.",
     );
     expect(within(dialog).queryByRole("button", { name: "Ask the model" })).toBeNull();
     expect(within(dialog).queryByRole("button", { name: "Retry" })).toBeNull();
     expect(await axeViolations(dialog)).toEqual([]);
+  });
+
+  it("reads from curator.status the first prerequisite of opinions that does not hold", () => {
+    // Fails when a prerequisite only a draft needs gates opinions, when a curator mode other
+    // than assist passes, or when an unread status gates anything.
+    const entry = (code: string, needed_for: string, met: boolean) => ({
+      code,
+      title: `${code} holds`,
+      needed_for,
+      met,
+      changed_by: "namespace_admin",
+    });
+    expect(opinionsGate(null)).toBeNull();
+    expect(opinionsGate({ setup: undefined, mode: undefined })).toBeNull();
+    const drafts = entry("shared_documents", "drafts", false);
+    expect(opinionsGate({ mode: "assist", setup: [entry("mode", "pass", true), drafts] })).toBeNull();
+    expect(
+      opinionsGate({
+        mode: "assist",
+        setup: [entry("guide", "opinions", false), entry("provider", "opinions", false)],
+      }),
+    ).toBe("Opinions need this first: guide holds. A namespace admin can change this.");
+    // The mode met in another mode than assist does not hold for opinions.
+    expect(opinionsGate({ mode: "report", setup: [entry("mode", "pass", true)] })).toBe(
+      "Opinions are asked for in assist mode. A namespace admin can change the namespace's curator mode.",
+    );
+    // A server that answers no mode is read by the entry's own flag.
+    expect(opinionsGate({ setup: [entry("mode", "pass", true)] })).toBeNull();
   });
 
   it("a namespace outside assist mode reads which mode opinions are asked for in", async () => {

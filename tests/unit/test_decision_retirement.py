@@ -198,11 +198,9 @@ async def _search_hits_the_key(_inp: Any) -> Any:
 
 
 async def _seed_decision() -> Any:
-    from server.memory.api.models_decision import DecisionChainInput
-    from server.memory.app import decision as h
+    from server.memory.app.decision import seed_decision
 
-    out = await h.handle_decision_chain(DecisionChainInput(org="o", namespace="n", memory_key=_KEY))
-    return out.seed_decision
+    return await seed_decision("o", "n", _KEY)
 
 
 @pytest.mark.asyncio
@@ -355,7 +353,6 @@ async def test_a_memory_apply_delete_retires_the_record(local: KeptCH) -> None:
 async def test_a_move_without_a_redirect_retires_the_record(
     local: KeptCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from server.memory.api.models_decision import DecisionChainInput
     from server.memory.api.models_move import MemoryMoveInput
     from server.memory.app import decision as h
     from server.memory.app.move import handle_memory_move
@@ -374,10 +371,7 @@ async def test_a_move_without_a_redirect_retires_the_record(
     )
     assert await _history() == ["tombstoned", "active"]
     # The new key has no record; recording the decision again lands on its derived key.
-    chain = await h.handle_decision_chain(
-        DecisionChainInput(org="o", namespace="n", memory_key="decision:moved")
-    )
-    assert chain.seed_decision is None
+    assert await h.seed_decision("o", "n", "decision:moved") is None
     again = await h.handle_decision_record(
         record_input(
             category="deploy",

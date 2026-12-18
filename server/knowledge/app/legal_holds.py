@@ -41,6 +41,7 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
+from server.core.listed_names import quoted_name
 from server.erasure.domain.scopes import HOLD_WAITS_MIGRATION
 from server.knowledge.api.models_legal_holds import (
     HeldDocument,
@@ -1351,8 +1352,8 @@ async def _org_wide_scope(org: str) -> _ListScope:
     auth = auth_context.current_auth()
     if auth is not None and not authz.org_wide_admin(auth, org):
         raise AuthInsufficientError(
-            "Listing legal holds across namespaces needs an org admin signed in itself, or a "
-            "platform admin"
+            "Listing legal holds across namespaces needs an org admin of org "
+            f"{quoted_name(org)} signed in itself, or a platform admin"
         )
     scope = await auth_context.every_namespace_scope(org)
     if not scope.accessible:

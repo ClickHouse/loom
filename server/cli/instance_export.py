@@ -18,7 +18,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from server.auth import pg_machines, pg_service_accounts
+from server.auth import pg_machines, pg_revocation, pg_service_accounts
 from server.auth.revocation import SCIM_PREFIX
 from server.cli.instance_bundle import BundleWriter, TransferRefused
 from server.core import pg, pg_code_repos, pg_registry
@@ -28,7 +28,9 @@ from server.core.grant_sql import LIVE_GRANT
 from server.core.shielded import in_thread
 from server.erasure.domain.ledger_sql import LIVE_SESSION_ROWS
 from server.identity.domain.instance_map import org_refusal, quoted
+from server.knowledge.domain import turn_liveness
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+from server.knowledge.store import pg_sources
 from server.memory.domain.entity_identity import PERSON_KINDS
 from server.memory.domain.temporal_sql import TYPE_HOLDER_SQL
 from server.memory.domain.trust import subject_of
@@ -53,19 +55,36 @@ _NAMING = (
 # as `scim.any_deactivated` reads them.
 _DEACTIVATED = "SELECT id FROM loom.scim_users FINAL WHERE id IN {ids:Array(String)} AND active = 0"
 PG_PAGE = 5000  # not a setting: rows per Postgres read; every size reads the same rows
+
+
 # A knowledge source's copy that a source registered there writes again, or one removed
 # with its copies retires: it keeps only its own copies, those its `source:<name>` tag
 # (`source_tag`) marks (`source_sync.ours`), of a source of {orgs} that is registered or
 # removed with its copies to retire. A recording source lists its last weeks only and its
 # transcripts are settled when written, so its copies move, as do those of a source removed
 # with its copies kept, which no source writes again.
-_RESYNCED = (
-    "actor = {sync:String} AND JSONExtractString(metadata, 'source_kind') != 'recording' "
-    "AND hasAny(arrayMap(t -> concat(org, '/', namespace, '/', t), tags), "
+def _resynced(tags: str) -> str:
+    return (
+        "actor = {sync:String} AND JSONExtractString(metadata, 'source_kind') != 'recording' "
+        f"AND hasAny(arrayMap(t -> concat(org, '/', namespace, '/', t), tags), {tags})"
+    )
+
+
+_RESYNCED = _resynced(
     "(SELECT groupArray(concat(org, '/', namespace, '/source:', name)) "
     "FROM loom.knowledge_sources FINAL WHERE org IN {orgs:Array(String)} "
-    "AND (active OR pending_delete)))"
+    "AND (active OR pending_delete))"
 )
+# Under the Postgres authority the registry is a Postgres table, so its tags are read there
+# and bound as {resynced}.
+_PG_RESYNCED = _resynced("{resynced:Array(String)}")
+
+
+async def _resynced_tags(orgs: list[str]) -> dict[str, Any]:
+    """The {resynced} parameter of `_PG_RESYNCED`, under the Postgres authority only."""
+    if not pg.enabled():
+        return {}
+    return {"resynced": await pg_sources.resynced_tags(orgs)}
 
 
 async def _deployment_id(ch: Any) -> str:
@@ -242,9 +261,16 @@ async def revocations(ch: Any, keys: list[str]) -> list[dict[str, Any]]:
 
 
 async def revoked_among(ch: Any, lowered: Sequence[str]) -> list[dict[str, Any]]:
-    """`REVOKED` over `lowered`, in parts one form field carries (`ch_params.chunks`)."""
+    """`REVOKED` over `lowered`, in parts one form field carries (`ch_params.chunks`); from
+    Postgres under the Postgres authority, `PG_PAGE` subjects a statement."""
     from server.core.ch_params import chunks
 
+    if pg.enabled():
+        return [
+            r
+            for start in range(0, len(lowered), PG_PAGE)
+            for r in await pg_revocation.outright_among(lowered[start : start + PG_PAGE])
+        ]
     return [
         r for part in chunks(lowered) for r in await ch.query_all(REVOKED, params={"lowered": part})
     ]
@@ -483,6 +509,8 @@ async def _documents(
     originals: list[tuple[str, str, str, str]] = []
     with w.section("documents") as sink:
         for org, names in selected.items():
+            resynced = await _resynced_tags([org])
+            synced = _PG_RESYNCED if resynced else _RESYNCED
             for ns in names:
                 # An end user's document stays behind: the writer takes its user from the
                 # caller's token only, so the target could not erase it as theirs. So does
@@ -492,8 +520,8 @@ async def _documents(
                     ch,
                     "SELECT * FROM loom.documents FINAL WHERE org = {org:String} "
                     "AND namespace = {ns:String} AND superseded_at IS NULL AND user_id = '-' "
-                    f"AND NOT ({_RESYNCED})",
-                    {"org": org, "ns": ns, "sync": SYNC_WORKER_ACTOR, "orgs": [org]},
+                    f"AND NOT ({synced})",
+                    {"org": org, "ns": ns, "sync": SYNC_WORKER_ACTOR, "orgs": [org], **resynced},
                 ):
                     if d.get("blob_path") and not d.get("blob_erased_at"):
                         originals.append((org, ns, str(d["blob_path"]), str(d["source_uri"])))
@@ -586,7 +614,7 @@ _TYPED_LIVE_VALUE = (
 # What the import does not write, counted per namespace: (kind, table, its live rows).
 _LEFT_BEHIND = (
     # Content
-    ("conversations", "loom.conversations", "tombstoned_at IS NULL"),
+    ("conversations", "loom.conversations", turn_liveness.stamp_sql()),
     ("session_briefs", "loom.session_briefs FINAL", "tombstoned_at IS NULL"),
     ("tasks", "loom.tasks FINAL", "is_deleted = 0"),
     ("shared", "loom.shared FINAL", "tombstoned_at IS NULL"),
@@ -634,38 +662,62 @@ async def _left_behind(
     the whole orgs, or with `--namespace` of the exported namespaces (org → names) only."""
     # An org's own settings (namespace '') reach each of its namespaces.
     keys = [f"{o}/{n}" for o, names in (only or {}).items() for n in [*names, ""]]
-    p = {"orgs": orgs, "keys": keys, "sync": SYNC_WORKER_ACTOR}
+    resynced = await _resynced_tags(orgs)
+    p = {"orgs": orgs, "keys": keys, "sync": SYNC_WORKER_ACTOR, **resynced}
     scope = "org IN {orgs:Array(String)}" + (
         " AND concat(org, '/', namespace) IN {keys:Array(String)}" if only is not None else ""
     )
-    if pg.enabled():
+    heads = pg.enabled()
+    if heads:
         repos = await pg_code_repos.active_entries(orgs, keys if only is not None else None)
+        to_register = await pg_sources.to_register(orgs, keys if only is not None else None)
+        synced = _PG_RESYNCED
     else:
         repos = await ch.query_all(
             f"SELECT org, namespace, repo, git_remote FROM loom.code_repos FINAL WHERE {scope} "
             "AND active",
             params=p,
         )
-    to_register = await ch.query_all(
-        "SELECT org, namespace, name, kind FROM loom.knowledge_sources FINAL "
-        f"WHERE {scope} AND active AND NOT pending_delete",
-        params=p,
-    )
+        to_register = await ch.query_all(
+            "SELECT org, namespace, name, kind FROM loom.knowledge_sources FINAL "
+            f"WHERE {scope} AND active AND NOT pending_delete",
+            params=p,
+        )
+        synced = _RESYNCED
     # Under the Postgres authority these kinds are counted in Postgres.
-    moved = _PG_LEFT_BEHIND if pg.enabled() else {}
+    moved = _PG_LEFT_BEHIND if heads else {}
     legs = " UNION ALL ".join(
         f"SELECT '{kind}' AS kind, org, namespace, count() AS n FROM {table} "
-        f"WHERE {scope} AND {live.replace(_SCOPE, scope)} GROUP BY org, namespace"
-        for kind, table, live in _LEFT_BEHIND
+        f"WHERE {scope} AND {live.replace(_SCOPE, scope).replace(_RESYNCED, synced)} "
+        "GROUP BY org, namespace"
+        for kind, table, live in _left_behind_legs(scope, heads=heads)
         if kind not in moved
     )
-    rows = await ch.query_all(f"SELECT * FROM ({legs}) ORDER BY kind, org, namespace", params=p)
+    # Only the Postgres authority's join takes settings; ClickHouse-only sends none.
+    joined = {"settings": turn_liveness.GONE_JOIN_SETTINGS} if heads else {}
+    rows = await ch.query_all(
+        f"SELECT * FROM ({legs}) ORDER BY kind, org, namespace", params=p, **joined
+    )
     for kind, table in moved.items():
         counted = await _pg_counts(table, orgs, None if only is None else keys)
         rows += [{"kind": kind, **r} for r in counted]
     if moved:
         rows.sort(key=lambda r: (r["kind"], r["org"], r["namespace"]))
     return {"code_repos": repos, "knowledge_sources": to_register, "rows": rows}
+
+
+def _left_behind_legs(scope: str, *, heads: bool) -> list[tuple[str, str, str]]:
+    """`_LEFT_BEHIND`, where under the Postgres authority (`heads`) the conversations
+    leave out the turns the projection tombstoned within `scope`."""
+    if not heads:
+        return list(_LEFT_BEHIND)
+    gone = turn_liveness.gone_join(scope)
+    return [
+        (kind, table + gone, turn_liveness.joined_live_sql())
+        if kind == "conversations"
+        else (kind, table, live)
+        for kind, table, live in _LEFT_BEHIND
+    ]
 
 
 async def _pg_counts(table: str, orgs: list[str], keys: list[str] | None) -> list[dict[str, Any]]:

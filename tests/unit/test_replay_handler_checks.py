@@ -657,6 +657,7 @@ _NOTES_NOTHING = {
     "claims_reach": "judges claims no request carries",
     "platform_reach": "reads the token's own flat role, which a stored answer does not record",
     "org_reach": "reads the token's own flat role, which a stored answer does not record",
+    "org_admin_of": "reads the token's own flat role, which a stored answer does not record",
     "own_reach": "reads the token's own flat role, which a stored answer does not record",
     "names_namespace": "reads the token's claim alone and admits nobody",
     "wielding_admits": "words a refusal",
@@ -688,6 +689,7 @@ _DECIDES_UNNOTED = {
     "claims_reach",
     "platform_reach",
     "org_reach",
+    "org_admin_of",
     "own_reach",
     "grant_role_for",
     "read_grant_role",
@@ -780,6 +782,9 @@ _UNNOTED_CALLERS = {
         "asks `row_in_scope` at admin after the restricted gate"
     ),
     ("server/identity/app/org_admin.py", "own_authority"): (
+        "admits by the token's own flat role, which a stored answer does not record"
+    ),
+    ("server/memory/app/blacklist.py", "_require_scope_authority"): (
         "admits by the token's own flat role, which a stored answer does not record"
     ),
     ("server/identity/app/scim_groups.py", "_caller"): (

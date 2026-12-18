@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from server.erasure.store.census import namespace_tables
-from server.erasure.store.steps_pg import PG_IN_USE_LIVE, PG_IN_USE_TABLES
+from server.erasure.store.steps_pg import PG_IN_USE_FROZEN, PG_IN_USE_LIVE, PG_IN_USE_TABLES
 from server.identity.store.namespace_census import STATE_TABLES
 from tests.unit._pg_tables import migrated_sql
 from tests.unit.test_migrations_additive import _without_comments
@@ -203,6 +203,7 @@ PG_EXEMPT: dict[str, str] = {
     "loom.memory_redactions": "a redaction's record; kept past its namespace's last memory",
     "loom.memory_usage_counters": "the usage fold's counts of a memory; beside its head",
     "loom.content_keys": "a memory's content key; beside its rows",
+    "loom.shared_sources": "the sources of a shared head, which the in-use check reads",
     "loom.erased_memories": "evidence that rows were erased; holds no content",
     "loom.erased_documents": "evidence that documents were erased; holds no content",
     "loom.audit_outbox": _REQUEST,
@@ -245,6 +246,7 @@ PG_EXEMPT: dict[str, str] = {
     ),
     "loom.namespace_invites": "made only on an active name, whose registry row keeps it",
     "loom.namespace_calibration": _DERIVED,
+    "loom.oauth_state": "clients and refresh grants for names a registered row holds",
 }
 
 
@@ -325,6 +327,13 @@ def test_every_postgres_table_keyed_by_namespace_is_read_or_exempt() -> None:
 
 def test_each_postgres_head_the_check_reads_stands_in_for_a_state_table() -> None:
     """Under Postgres the ClickHouse statement leaves out the mirror of each head
-    `pg_holds_namespace` reads its live rows from (`ledger_reads.pg_in_use_heads`)."""
+    `pg_holds_namespace` reads its live rows from (`ledger_reads.pg_answered_tables`)."""
     assert set(PG_IN_USE_LIVE) <= set(STATE_TABLES)
     assert not set(PG_IN_USE_LIVE) & set(PG_IN_USE_TABLES)
+
+
+def test_each_frozen_table_the_check_leaves_out_is_read_in_postgres() -> None:
+    """Under Postgres the ClickHouse statement leaves out each table whose ClickHouse rows
+    go stale, and `pg_holds_namespace` reads its Postgres rows."""
+    assert PG_IN_USE_FROZEN <= set(PG_IN_USE_TABLES)
+    assert PG_IN_USE_FROZEN <= set(STATE_TABLES) | set(namespace_tables())
