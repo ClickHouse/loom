@@ -38,9 +38,9 @@ Run (needs a live control plane + CH):
 Exit 0 when every check passes, 1 when one fails, 2 when the run cannot finish: the
 server is down or answers 5xx or 429, a namespace cannot be claimed, the scenario is not
 fully written, the two ingestions' record stamps leave no `known_as_of` between them, a
-past-time read is still `pending` at the settle timeout, or any other error stops the
-run before the checks are scored. A checked read refused with any other 4xx fails its
-check.
+past-time read is still `pending` at the settle timeout, any other error stops the
+run before the checks are scored, or the CSV cannot be written. A checked read refused
+with any other 4xx fails its check.
 """
 
 from __future__ import annotations
@@ -461,7 +461,12 @@ def main() -> int:
                 return 2
     if rows is None:
         return 2
-    return 0 if report(rows, Path(args.out)) else 1
+    try:
+        passed = report(rows, Path(args.out))
+    except OSError as e:
+        print(f"could not write {args.out}: {e}", file=sys.stderr)
+        return 2
+    return 0 if passed else 1
 
 
 if __name__ == "__main__":

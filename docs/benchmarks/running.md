@@ -778,13 +778,13 @@ registration that fails, stops the run before its first write. It exits 0 when e
 check passes, 1 when one fails and 2 when the run cannot finish: the server is down or
 answers 5xx or 429, a namespace cannot be claimed, the scenario is not fully written, the
 two ingestions' record stamps leave no `known_as_of` between them, a `known_as_of` read
-is still `pending` after `--settle-timeout-s` (300 s), or any other error stops the run
-before the checks are scored. A checked read refused with any other 4xx fails its check.
-The run takes about the settle window (the ClickHouse read and write timeouts plus a
-margin, 150 s by default), because a `known_as_of` newer than that answers `pending`: the
-harness polls until the read settles and uses no fixed sleep. The CSV has one row per
-check (`axis`, `surface`, `as_of`, `knowledge`, `expected`, `got`, `verdict`), and stays
-out of commits.
+is still `pending` after `--settle-timeout-s` (300 s), any other error stops the run
+before the checks are scored, or the CSV cannot be written. A checked read refused with
+any other 4xx fails its check. The run takes about the settle window (the ClickHouse read
+and write timeouts plus a margin, 150 s by default), because a `known_as_of` newer than
+that answers `pending`: the harness polls until the read settles and uses no fixed sleep.
+The CSV has one row per check (`axis`, `surface`, `as_of`, `knowledge`, `expected`,
+`got`, `verdict`), and stays out of commits.
 
 | Axis                 | Asserts                                                                                                                                                                                                                         |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

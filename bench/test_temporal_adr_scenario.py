@@ -220,7 +220,7 @@ def test_a_read_refused_with_another_4xx_fails_its_check_and_a_5xx_stops_the_run
 
 
 def _setup(
-    *, exists: bool = False, register_fails_for: str | None = None, written: bool = True
+    *, exists: bool = False, refuse: str | None = None, written: bool = True, match: str
 ) -> tuple[list[str], list[str]]:
     """Run the harness's setup against a fake server under its erase-on-exit block and
     return the ops it posted and the namespaces it asked to erase."""
@@ -232,8 +232,9 @@ def _setup(
         ops.append(op)
         if op == "namespace.get":
             return {"found": exists}
-        if op == "namespace.register" and register_fails_for is not None:
-            if str(body["namespace"]).endswith(register_fails_for):
+        # `refuse`: "all" registrations, or only the "-facts" one, answer with an error.
+        if op == "namespace.register" and refuse is not None:
+            if refuse == "all" or str(body["namespace"]).endswith(f"-{refuse}"):
                 raise RuntimeError("refused")
         if op == "erasure.request":
             erased.extend(_chunk_of(body))
@@ -242,38 +243,38 @@ def _setup(
         return {}
 
     args = argparse.Namespace(org="o", keep_namespaces=False, settle_timeout_s=0.0)
-    with pytest.raises(RuntimeError), erase_on_exit_sync(post, org="o"):
+    with pytest.raises(RuntimeError, match=match), erase_on_exit_sync(post, org="o"):
         e2e.run(post, args)
     return ops, erased
 
 
 def test_a_name_that_already_exists_is_neither_registered_written_nor_erased() -> None:
-    ops, erased = _setup(exists=True)
+    ops, erased = _setup(exists=True, match="already exists")
     assert ops == ["namespace.get"]
     assert erased == []
 
 
 def test_a_failed_registration_stops_the_run_and_erases_nothing() -> None:
-    ops, erased = _setup(register_fails_for="")
+    ops, erased = _setup(refuse="all", match="refused")
     assert ops == ["namespace.get", "namespace.register"]
     assert erased == []
 
 
 def test_a_failed_second_claim_erases_only_the_first_name_and_writes_nothing() -> None:
-    ops, erased = _setup(register_fails_for="-facts")
+    ops, erased = _setup(refuse="facts", match="refused")
     assert ops.count("namespace.register") == 2
     assert "memory.bulk_set" not in ops
     assert len(erased) == 1 and not erased[0].endswith("-facts")
 
 
 def test_a_failed_first_write_erases_only_the_two_namespaces_the_run_created() -> None:
-    ops, erased = _setup(written=False)
+    ops, erased = _setup(written=False, match="not fully written")
     assert ops.count("namespace.register") == 2
     assert ops.count("memory.bulk_set") == 1
     memory_ns, facts_ns = erased
     assert memory_ns.startswith("bench-adr-") and facts_ns == f"{memory_ns}-facts"
     # A second run mints names of its own.
-    assert _setup(written=False)[1][0] != memory_ns
+    assert _setup(written=False, match="not fully written")[1][0] != memory_ns
 
 
 def _facts_reader(rows: list[dict[str, object]]) -> e2e.Reader:
