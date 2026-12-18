@@ -25,7 +25,7 @@ cargo add clickhouse-loom
 Cargo records the selected version in your application's `Cargo.toml` and
 resolves its dependencies automatically.
 
-To install from source, clone this repository and add the SDK by path:
+To test a checkout before its version is published, add the SDK by path:
 
 ```bash
 cargo add clickhouse-loom --path ../loom/sdk/rust
@@ -51,6 +51,25 @@ as `clickhouse_loom`.
 The crate uses reqwest with Rustls and HTTP/2. It also depends on
 serde, serde_json, Tokio, rand, uuid, httpdate, log, derive_more, base64,
 unicode-general-category, tempfile, filetime, hostname and, on Unix, libc.
+
+## Upgrade from `0.1.2`
+
+The `0.2` crate includes changes to generated Rust APIs. Move required
+constructor arguments that became optional to the corresponding builder
+methods:
+
+| `0.1.2` | `0.2` |
+| --- | --- |
+| `ConversationGetInput::new(thread_id)` | `ConversationGetInput::new().thread_id(thread_id)` |
+| `ConversationSearchInput::new(query)` | `ConversationSearchInput::new().query(query)` |
+| `ConversationDeleteInput::new(thread_id, confirm_thread_id)` | `ConversationDeleteInput::new(confirm_thread_id).thread_id(thread_id)` |
+| `KnowledgeIngestInput::new(upload_id, source_uri)` | `KnowledgeIngestInput::new(source_uri).upload_id(upload_id)` |
+
+Read `ConversationHit::said` instead of `role`, and
+`ConversationDeleteOutput::deleted_at` instead of `tombstoned_at`. Remove uses
+of `MemorySetFromMessagesInput::recalled_keys` and `RunGetOutput::memories_written`,
+which are no longer exposed. Match `MemoryImportResultReason` and
+`TuneProposalTarget` by variant name rather than casting to an integer.
 
 ## Use
 
@@ -792,6 +811,24 @@ Construction and destruction are allowed inside Tokio, but blocking calls return
 `spawn_blocking` closures. Use the async client there or call from a separate
 OS thread. The default async feature set does not include the blocking client.
 
+## Agent workflows
+
+- **Ingest a local file.** Call `knowledge_start_file_ingest` to upload and
+  submit the file. Save the returned ingestion ID before calling
+  `knowledge_wait_for_ingest`, so a later process can resume waiting without
+  resubmitting the file.
+- **Stream an answer.** Use `client.assistant().stream(...)` for async
+  events, or the blocking client's assistant stream for a synchronous
+  iterator.
+- **Record one run.** Start with `client.start_run(...)`, use the handle's
+  bound client for the work, and finish the run explicitly. A run labels
+  calls without narrowing search to the run.
+- **Authenticate a workload.** Pass `MachineLogin` as the credential provider
+  to exchange a workload identity for a Loom token without a stored user login.
+- **Expose tools to a model.** Use `tool_definitions` to supply tool schemas
+  to the model and `client.tools()` to dispatch its calls through the
+  configured client.
+
 ## Examples
 
 The [examples guide](examples/README.md) covers configuration, prerequisites,
@@ -803,6 +840,10 @@ the call sequence, output and cleanup for each program:
 | [operations.rs](examples/operations.rs)                           | Async memory, knowledge and context calls, per-call options, metadata and request `send` |
 | [blocking.rs](examples/blocking.rs)                               | The memory, knowledge and context flow with the blocking client                          |
 | [renew_login.rs](examples/renew_login.rs)                         | Read memory using a stored login profile and its renewal credentials                     |
+| [ingest_file.rs](examples/ingest_file.rs)                          | Submit a local file, save the ingestion ID and wait for the job                           |
+| [assistant_stream.rs](examples/assistant_stream.rs)                | Read assistant events from an async stream                                               |
+| [assistant_stream_blocking.rs](examples/assistant_stream_blocking.rs) | Read assistant events from a blocking iterator                                      |
+| [workload_auth.rs](examples/workload_auth.rs)                      | Read memory with workload identity credentials                                           |
 | [agent_memory.rs](examples/agent_memory.rs)                       | Travel recall and grounded answers                                                       |
 | [document_search.rs](examples/document_search.rs)                 | Document citations and off-topic abstention                                              |
 | [code_lookup.rs](examples/code_lookup.rs)                         | Selected code lookup with bounded evidence                                               |
