@@ -596,10 +596,18 @@ flowchart TD
 - **A person's name on documents other people wrote.** A user erasure writes `<erased>`
   where another writer's document names the user as the person who published a revision
   from a draft, protected it or reviewed its hidden passages. A document write that races
-  the erasure stores no erased name: the write reads those names again under its
-  document's claim, and the erasure's step waits for the writes in flight and rewrites
-  again until no version names the user
-  ([living documents](../../architecture/living-documents.md#review-drafts)).
+  the erasure stores no erased name (`knowledge.add`, `knowledge.upsert`,
+  `knowledge.bulk_add`, `knowledge.update_metadata`, `knowledge.move`,
+  `knowledge.restore`, an ingest's publication and a write that replaces a document
+  under another address): the write reads those names again under its document's claim,
+  a write that replaces a document under another address holds the claims of both
+  addresses, and the erasure's step waits for the writes in flight and rewrites again
+  until no version names the user
+  ([living documents](../../architecture/living-documents.md#review-drafts)). While a
+  document still names the user after three rewrites, the erasure stops at this step,
+  runs no later step in that attempt, is retried by `erasure_recovery` and ends abandoned
+  after 5 attempts ([abandoned sagas](#abandoned-sagas)); the server log names how many
+  documents still name the user and their namespaces.
 - **Uploaded originals** of knowledge documents: the namespace's rows of
   `loom.document_blobs` are deleted first, and `blob_erased_at` is stamped. A user erasure
   deletes the originals that user uploaded and no other writer's live document shares,

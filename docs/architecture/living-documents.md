@@ -1138,12 +1138,20 @@ heads Postgres locked), waits for the writes that held the claim of one of them 
 rewrite ended (until a read finds the claims free, and at most the claim's 60 seconds
 and a margin, since a claim is never renewed and one live after that was taken by a write
 that reads the rewritten row), then looks again and rewrites again until a read finds no
-version that names the user. After three rewrites a name still found fails the step,
-which the saga runs again. A write reads the rewritten row with sequential consistency
-under the ClickHouse authority; under the Postgres authority the head, rewritten first,
-answers for the name ([storage authority](storage-authority.md#knowledge-documents)).
-`knowledge.move` writes its copy and its tombstone, and `knowledge.restore` the row it
-brings back, from the rows read under their claims. A note names no one for `<erased>`
+version that names the user. The rewrite counts the versions it rewrites with sequential
+consistency, as the address read does. While a document still names the user after three
+rewrites the step fails: the erasure stops there, runs no later step in that attempt, is
+retried by `erasure_recovery` and ends abandoned after 5 attempts, and the server log
+names how many addresses still name the user and their namespaces. A write reads the
+rewritten row with sequential consistency under the ClickHouse authority; under the
+Postgres authority the head, rewritten first, answers for the name, and a source with no
+head or with a row newer than its head is read again with sequential consistency
+([storage authority](storage-authority.md#knowledge-documents)). `knowledge.move` writes
+its copy and its tombstone, and `knowledge.restore` the row it brings back, from the rows
+read under their claims. A write that replaces a live document under another address (a
+repository file's document under a new repository id) holds the claim of that address
+with its own, from its read of the former document to its insert, so the step waits for
+it too. A note names no one for `<erased>`
 (`mark_notes.actor_label`): an agent's refusal says only that the document is protected,
 and only an admin of the namespace removes the protection. Both predicates read a
 principal column (`actor`, `decided_by` and the `PERSON_COLUMNS`) as the user under any
