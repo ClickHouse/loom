@@ -42,11 +42,13 @@ from server.cli._ch import OrgFree, reads, run_connected, writes
 if TYPE_CHECKING:
     from server.erasure.app.replay import Restored
 
-# Under the Postgres authority, the one step `--allow-live` leaves out, and so fails.
+# Under the Postgres authority, the step `--allow-live` leaves out, and so fails.
 THREADS_NOT_REBUILT_LIVE = (
     "loom reconcile: the conversation thread projection was not rebuilt under "
     "--allow-live; run again with every server and worker stopped"
 )
+# The conversation state step runs only once every step before it completed.
+STATES_SKIPPED = "  conversation states: not reconciled, since a step before them failed"
 
 
 def _add_reconcile_parser(sub: Any) -> None:
@@ -505,9 +507,7 @@ async def _reconcile(
             "not complete; run again",
             file=sys.stderr,
         )
-        return 1
-    # Once every erasure ran again: the rebuild would copy a head a failed one left.
-    return await _thread_projection(ch, live=live, steps=steps)
+    return await _conversations(ch, store, after, failed=failed, live=live, steps=steps)
 
 
 async def _reopen_org_deletions(point: datetime, steps: list[StepTime]) -> None:
@@ -601,6 +601,44 @@ async def _thread_projection(ch: Any, *, live: bool, steps: list[StepTime]) -> i
             return 1
         step.rows = rebuilt.rows or 0
         print(f"  {rebuilt.line}")
+    return 0
+
+
+async def _conversations(
+    ch: Any, store: Restored, since: datetime, *, failed: int, live: bool, steps: list[StepTime]
+) -> int:
+    """Last, once every step before them completed: the conversation thread projection
+    rebuilt, then the message states brought together. 1 when a step failed, before them
+    or here."""
+    from server.core import pg
+
+    # The rebuild would copy a head a failed erasure left.
+    if failed or await _thread_projection(ch, live=live, steps=steps):
+        if pg.enabled():
+            print(STATES_SKIPPED)
+        return 1
+    return await _conversation_states(ch, store, since, steps=steps)
+
+
+async def _conversation_states(
+    ch: Any, store: Restored, since: datetime, *, steps: list[StepTime]
+) -> int:
+    """Under the Postgres authority, the conversation message heads and their projection
+    brought together once the erasures ran again (`state_restore`): 0, or 1 with its
+    failure on one line."""
+    from server.core import pg
+    from server.knowledge.app import state_restore
+
+    if not pg.enabled():
+        return 0
+    with _timed(steps, "conversation_states") as step:
+        try:
+            done = await state_restore.reconcile(ch, store, since)
+        except Exception as e:  # noqa: BLE001 — a failure is reported on one line, not a traceback
+            print(f"loom reconcile: conversation state reconcile failed: {e}", file=sys.stderr)
+            return 1
+        step.rows = done.rows
+        print(f"  {done.line()}")
     return 0
 
 

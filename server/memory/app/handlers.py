@@ -473,7 +473,7 @@ async def _point_lookup(
             identity,
             input.memory_key,
             include_usage_totals=with_totals,
-            fresh=True,  # the SDK pattern is set → get; a miss re-reads once
+            fresh=True,  # moot here: the caller's own_write_reads makes it one sequential read
             strong=strong,
             include_expired=False,  # an expired fact reads as gone, like search
             scope=request_scope(),
