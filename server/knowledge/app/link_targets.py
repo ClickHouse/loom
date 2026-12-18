@@ -377,10 +377,10 @@ async def resolve(
 async def resolve_many(
     org: str, namespace: str, entries: Sequence[LinkEntry]
 ) -> list[LinkPlan | None]:
-    """Each bulk entry's plan, in order. The first refusal names its entry: an entry's
-    address fault (the page itself, an address named twice, a malformed address, `@me`
-    from a caller with no personal namespace) before any entry's unusable document, which
-    only the reads find."""
+    """Each bulk entry's plan, in order. The first refusal names its entry: a list longer
+    than its setting before any entry's address fault (the page itself, an address named
+    twice, a malformed address, `@me` from a caller with no personal namespace), and an
+    address fault before any entry's unusable document, which only the reads find."""
     return await _resolve(org, namespace, entries, bulk=True)
 
 
@@ -557,18 +557,19 @@ async def declaring_replaces(org: str, docs: Sequence[Address]) -> set[Address]:
     return {(e["namespace"], e["source_uri"]) for e in edges if e["declared_by"] == "field"}
 
 
-def _field(doc: Declared, field: Sequence[str], limit: int) -> list[_Entry]:
+def _field(doc: Declared, field: Sequence[str]) -> list[_Entry]:
     """The entries of a write of `doc` that sends `replaces` `field`, read as its
-    frontmatter's are."""
-    return _bounded(Declared(doc.key, doc.tags, [("replaces", raw) for raw in field]), [], limit)
+    frontmatter's are, every one of them: a field longer than its setting (a draft's,
+    stored under a higher one) is refused by `_resolve`, never cut."""
+    links = [("replaces", raw) for raw in field]
+    return _bounded(Declared(doc.key, doc.tags, links), [], len(links))
 
 
 def named(doc: Declared, field: Sequence[str] | None) -> tuple[set[Address], set[Address] | None]:
     """The documents the frontmatter of `doc` names, and those the `replaces` `field` of
     its write names (None when not sent)."""
-    limit = settings.knowledge_replaces_max
-    frontmatter = {at for _, _, at in _bounded(doc, [], limit)}
-    return frontmatter, None if field is None else {at for _, _, at in _field(doc, field, limit)}
+    frontmatter = {at for _, _, at in _bounded(doc, [], settings.knowledge_replaces_max)}
+    return frontmatter, None if field is None else {at for _, _, at in _field(doc, field)}
 
 
 async def newly_replaced(
@@ -579,10 +580,9 @@ async def newly_replaced(
     (`_usable_targets`), once, unless a live replaces edge of the document names it
     already; and the addresses of the field's entries they would not hold, each of which
     refuses the write (`resolve`)."""
-    limit = settings.knowledge_replaces_max
-    sent = _field(doc, field, limit)
+    sent = _field(doc, field)
     entries: dict[Address, _Entry] = {}
-    for entry in (*sent, *_bounded(doc, [], limit)):
+    for entry in (*sent, *_bounded(doc, [], settings.knowledge_replaces_max)):
         entries.setdefault(entry[2], entry)
     found = await _usable_targets(org, {doc.key: list(entries.values())})
     usable = found.get(doc.key, [])

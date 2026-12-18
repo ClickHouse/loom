@@ -2106,12 +2106,15 @@ collision names nothing. `document_links.insert` sends
 **Bounds.** A write names at most `knowledge_derived_from_max` sources and
 `knowledge_replaces_max` replaced documents. `link_targets.resolve` refuses a longer list
 (`derived_from_limit`, `replaces_limit`, naming the count and the setting) before any
-read, for every entry of a bulk call. The wire bound of each field is its setting's
-ceiling (`DERIVED_FROM_CEILING`, `REPLACES_CEILING` in `server/settings/catalog.py`), so
-raising a setting changes no published schema. The edge read of a document
-(`document_links.of_documents`) takes up to the sum of the ceilings and `DECISIONS_MAX`,
-never the current settings, so a lowered setting hides no edge stored under a higher one,
-and the next write's diff does not end it.
+source or replaced document is read, for every entry of a bulk call. The wire bound of
+each field is its setting's ceiling (`DERIVED_FROM_CEILING`, `REPLACES_CEILING` in
+`server/settings/catalog.py`), so raising a setting changes no published schema. A
+document holds at most `DERIVED_FROM_CEILING` derived_from edges, twice
+`REPLACES_CEILING` replaces edges (the field and the frontmatter each name up to the
+setting, and `plan_replaces` keeps both, by address) and `DECISIONS_MAX` rests_on edges.
+The edge read of a document (`document_links.of_documents`) takes up to that sum, never
+the current settings, so a lowered setting hides no edge stored under a higher one, and
+the next write's diff does not end it.
 
 **Writes.** `link_targets.resolve` checks a write's sources before anything is
 embedded, with reads shared by every entry of a bulk call: one permission check per

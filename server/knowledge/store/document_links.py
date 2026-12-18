@@ -54,8 +54,9 @@ BOTH_KINDS: tuple[Kind, ...] = ("derived_from", "replaces")  # the edges between
 RESTS_ON: tuple[Kind, ...] = ("rests_on",)
 # not a setting: the most derived_from, replaces and rests_on edges a document can hold,
 # from the ceilings of their settings, so a lowered setting never cuts the read of edges
-# stored under a higher one
-EDGES_PER_DOCUMENT = DERIVED_FROM_CEILING + REPLACES_CEILING + DECISIONS_MAX
+# stored under a higher one. Replaces counts twice: the field and the frontmatter each
+# name up to the setting, and the document holds both, by address (`plan_replaces`).
+EDGES_PER_DOCUMENT = DERIVED_FROM_CEILING + 2 * REPLACES_CEILING + DECISIONS_MAX
 NAMING_MAX = 10_000  # not a setting: the edges naming some documents one read takes
 _HISTORY_MAX = 10_000  # not a setting: every version of one document's edges
 # the reverse table's sort key after its org, typed as its columns so a keyed read matches

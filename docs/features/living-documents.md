@@ -496,8 +496,8 @@ A page made from other documents, such as a summary or an FAQ, names them in
 `derived_from` on `knowledge.add`, `knowledge.upsert` or a `knowledge.bulk_add` entry: up
 to `knowledge_derived_from_max` sources (50 by default), each with the revision the text
 was made from. A longer list is refused with 422, reason `derived_from_limit`, before
-anything is read. `namespace` names a source in another namespace you can read (`@me` for
-your personal one); omitted, the page's own.
+any source is read. `namespace` names a source in another namespace you can read (`@me`
+for your personal one); omitted, the page's own.
 
 ```json
 {
@@ -812,12 +812,12 @@ $ loom docs stale --namespace team-arch --cause decision
 A document that supersedes others names them in `replaces` on `knowledge.add`,
 `knowledge.upsert`, a `knowledge.bulk_add` entry or `knowledge.update_metadata`: up to
 `knowledge_replaces_max` addresses (10 by default); a longer list is refused with 422,
-reason `replaces_limit`. A plain `source_uri` names a document in the same namespace;
-`knowledge:<namespace>/<source_uri>` names one in another namespace, which you must be able
-to write. A repository's own document may name another file of its repository by its path,
-relative to its own (`../api/old.md`) or to the repository's root (`/docs/old.md`). The
-frontmatter keys `replaces` and `supersedes` declare the same links in the text, as a list
-or as one comma-separated value:
+reason `replaces_limit`, before any replaced document is read. A plain `source_uri` names
+a document in the same namespace; `knowledge:<namespace>/<source_uri>` names one in
+another namespace, which you must be able to write. A repository's own document may name
+another file of its repository by its path, relative to its own (`../api/old.md`) or to
+the repository's root (`/docs/old.md`). The frontmatter keys `replaces` and `supersedes`
+declare the same links in the text, as a list or as one comma-separated value:
 
 ```markdown
 ---
@@ -839,7 +839,7 @@ Stored; supersedes: docs/old.md is not linked: it names no document you can writ
 ```
 
 Only the first `knowledge_replaces_max` frontmatter entries are linked; one
-`limit_exceeded` warning names the rest.
+`limit_exceeded` warning counts the entries.
 
 A frontmatter entry in another namespace that a sync or a worker wrote is linked by the
 next save from a person or an agent, whose write grant can be checked.

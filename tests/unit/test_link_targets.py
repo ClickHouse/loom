@@ -13,7 +13,8 @@ source or another document names the same address; a link to a document deleted 
 that the replacer's next save ends; a frontmatter entry that refuses its write; a worker's
 parse that links another namespace's document with no caller to check; a list longer than
 its setting read before it is refused, refused under another reason, or bounded by a value
-other than the setting's current one."""
+other than the setting's current one; a draft's review that cuts a field stored under a
+higher setting, naming its later entries as links the document stops holding."""
 
 from __future__ import annotations
 
@@ -603,3 +604,22 @@ async def test_a_drafts_review_lists_only_what_publishing_newly_replaces(world: 
     assert gone[1] == [("team", "kb/gone.md")]
     typo_fix = _declared(("supersedes", "knowledge:team/kb/old.md"))
     assert await link_targets.newly_replaced(ORG, typo_fix, []) == ([], [])
+
+
+@pytest.mark.asyncio
+async def test_a_drafts_review_reads_every_entry_of_a_field_past_a_lowered_setting(
+    world: _World, settings_override: Callable[..., None]
+) -> None:
+    """A draft stored under a higher setting: its review names every document its field
+    names and every entry its publish would be refused for, as `resolve` reads the field
+    whole, while its frontmatter stays bounded by the setting, as its parse is."""
+    world.heads |= {(NS, f"kb/{i}.md"): DocumentHead(50 + i, "h", "-", 1) for i in range(8)}
+    settings_override(knowledge_replaces_max=3)
+    doc = _declared(*[("replaces", f"kb/{i}.md") for i in range(4, 8)])
+    field = [f"kb/{i}.md" for i in range(4)]
+    frontmatter, sent = link_targets.named(doc, field)
+    assert frontmatter == {(NS, f"kb/{i}.md") for i in range(4, 7)}
+    assert sent == {(NS, uri) for uri in field}
+    newly, refused = await link_targets.newly_replaced(ORG, doc, [*field, "kb/missing.md"])
+    assert sorted(t.source_uri for t in newly) == [f"kb/{i}.md" for i in range(7)]
+    assert refused == [(NS, "kb/missing.md")]
