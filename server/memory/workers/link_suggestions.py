@@ -65,12 +65,19 @@ async def _end(p: _Pass, job: Job, state: domain.JobState, reason: str, **counts
 
 async def _sweep_stale(p: _Pass) -> None:
     """End the jobs still owed or running past the due read's window as skipped, `stale`:
-    no pass takes them any more, and the TTL drops them."""
-    now = naive_utc_now()
-    ended = [
-        store.job_version(Job.from_row(r), now=now, state="skipped", skip_reason="stale")
+    no pass takes them any more, and the TTL drops them. Each is read again in sequence
+    first and left when it is gone or has a newer version, as `_run_one` leaves a job."""
+    stale = [
+        Job.from_row(r)
         for r in await store.stale_jobs(now=p.now)
         if org_registry.takes_work(str(r["org"]), p.inactive)
+    ]
+    newest = await store.newest_versions([(j.org, j.namespace, j.capture_id) for j in stale])
+    now = naive_utc_now()
+    ended = [
+        store.job_version(j, now=now, state="skipped", skip_reason="stale")
+        for j in stale
+        if newest.get((j.org, j.namespace, j.capture_id)) == j.version
     ]
     await store.put_jobs(ended)
     p.counts["skipped"] += len(ended)

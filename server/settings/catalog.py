@@ -3684,9 +3684,10 @@ class MemorySettings(BaseModel):
     memory_link_suggestions_max_pass_seconds: float = Field(default=120.0, gt=0, lt=180)
     # Model calls a suggestion pass makes at once.
     memory_link_suggestions_concurrency: Annotated[int, LIVE] = Field(default=4, ge=1)
-    # Share (0, 1] of the namespace's daily cost cap the suggestion pass may spend; it also
-    # stops once the namespace has spent all but this share of the cap.
-    memory_link_suggestions_cap_share: Annotated[float, LIVE] = Field(default=0.25, gt=0.0, le=1.0)
+    # Share (0, 0.5] of the namespace's daily cost cap the suggestion pass may spend, and the
+    # share it leaves to every other caller: it also stops once the namespace has spent all
+    # but this share. Above half, that stop would come before the pass's own share.
+    memory_link_suggestions_cap_share: Annotated[float, LIVE] = Field(default=0.25, gt=0.0, le=0.5)
     # USD a day the suggestion pass may spend in a namespace with no daily cost cap;
     # 0 leaves it unbounded.
     memory_link_suggestions_fallback_cap_usd: Annotated[float, LIVE] = Field(default=0.25, ge=0.0)

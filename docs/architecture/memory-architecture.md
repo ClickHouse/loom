@@ -3326,9 +3326,12 @@ The flow has three tables ([storage layout](storage-layout.md)):
    (`server/memory/workers/link_suggestions.py`) reads up to 32 jobs of the last day that
    are owed or whose lease ran out, and ends older ones `skipped`/`stale`. A job out of
    attempts, as a pass cut mid-call leaves one, ends `failed`; one whose namespace is over
-   the pass's cap, or whose org's model calls are off, ends `skipped`. Before it writes a
-   job, the pass reads it again in sequence and leaves it when it is gone or has a newer
-   version, so a job a user erasure deleted since the due read is not written back. It
+   the pass's cap, or whose org's model calls are off, ends `skipped`. Before it claims a
+   job or ends it without a call, a stale one included, the pass reads it again in
+   sequence and leaves it when it is gone or has a newer version, so a job a user erasure
+   deleted since the read is not written back. The version that ends a job after its call
+   has no such read: an erasure during the call can leave that version, with the person's
+   principals, until the TTL drops it, as it can leave any row a running pass writes. It
    claims a job by writing it `running` with a 180-second lease and one more attempt, then
    reads it back and runs it only when its own version is the newest, so two replicas
    seldom pay for one job. A customer hold leaves it owed with its attempt given back
@@ -3369,7 +3372,11 @@ namespaces (`budget.namespaces_over_share`) and again before each call
 made, since the calls in flight at once can cross it together. Both raise on a failed
 read, which is no reached cap: the first ends the pass and the second leaves its job, both
 owed for the next pass, with no call made. `paused_reason` reads it fail-open
-(`budget.namespace_over_cap`), so the notice does not flap with a failed read.
+(`budget.namespace_over_cap`), so the notice does not flap with a failed read; before it,
+the notice answers `off` for an org whose model calls are switched off, whose jobs the
+pass skips. The share is both the pass's part and the part it leaves, so the setting
+takes at most 0.5: above that, the stop on the namespace's spend would come before the
+pass's own share.
 
 **The fleet.** No job is written until every live replica runs the tables' migration
 (`instances.every_live_replica_at`): an older replica's erasure has no step for them

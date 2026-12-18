@@ -5718,9 +5718,9 @@
         "memory_link_suggestions_cap_share": {
           "default": 0.25,
           "exclusiveMinimum": 0.0,
-          "maximum": 1.0,
+          "maximum": 0.5,
           "type": "number",
-          "description": "Share (0, 1] of the namespace's daily cost cap the suggestion pass may spend; it also stops once the namespace has spent all but this share of the cap."
+          "description": "Share (0, 0.5] of the namespace's daily cost cap the suggestion pass may spend, and the share it leaves to every other caller: it also stops once the namespace has spent all but this share. Above half, that stop would come before the pass's own share."
         },
         "memory_link_suggestions_concurrency": {
           "default": 4,

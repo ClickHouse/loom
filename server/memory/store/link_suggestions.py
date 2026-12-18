@@ -404,6 +404,25 @@ async def job(
         )
 
 
+async def newest_versions(
+    keys: Sequence[tuple[str, str, str]], *, ch: _CHClient | None = None
+) -> dict[tuple[str, str, str], int]:
+    """The newest version of each `(org, namespace, capture_id)` job still stored, read in
+    sequence in one statement: the check before the stale sweep ends the jobs it read."""
+    if not keys:
+        return {}
+    with sequential_reads():
+        rows = await (ch or _default_client()).query_all(
+            """
+            SELECT org, namespace, capture_id, version FROM loom.memory_suggestion_jobs FINAL
+            WHERE (org, namespace, capture_id) IN {keys:Array(Tuple(String, String, String))}
+            LIMIT {n:UInt32}
+            """,
+            params={"keys": list(keys), "n": len(keys)},
+        )
+    return {(r["org"], r["namespace"], r["capture_id"]): int(r["version"]) for r in rows}
+
+
 async def by_fingerprints(
     org: str, namespace: str, fps: Sequence[str], *, ch: _CHClient | None = None
 ) -> dict[str, dict[str, Any]]:

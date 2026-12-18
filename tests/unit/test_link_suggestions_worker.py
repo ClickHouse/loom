@@ -5,7 +5,8 @@ owed; a job read again before any write, and one erased or taken since the due r
 alone; a claim read back before the call, and a lost one left alone; a hold leaving the
 job owed with no attempt spent until it ends; an error backing off from the failure until
 the attempts run out, a pass cut mid-call included; one job's error never stopping
-another; one cost event per job run; stale jobs ended."""
+another; one cost event per job run; stale jobs ended, unless erased or moved on since
+their read."""
 
 from __future__ import annotations
 
@@ -124,6 +125,15 @@ def wired(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
             return current | {"version": current["version"] + 1}
         return current
 
+    async def newest_versions(keys: list[tuple[str, str, str]], **_: Any) -> dict[Any, int]:
+        rows = [*q.stale, *q.versions]
+        newest = {}
+        for key in keys:
+            mine = [r["version"] for r in rows if r["capture_id"] == key[2]]
+            if mine and key[2] not in q.erased:
+                newest[key] = max(mine) + (key[2] in q.moved)
+        return newest
+
     async def work_refused() -> list[str] | None:
         return seen["refused"]
 
@@ -155,6 +165,7 @@ def wired(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(store, "stale_jobs", stale_jobs)
     monkeypatch.setattr(store, "put_jobs", put_jobs)
     monkeypatch.setattr(store, "job", job)
+    monkeypatch.setattr(store, "newest_versions", newest_versions)
     monkeypatch.setattr(org_registry, "work_refused", work_refused)
     monkeypatch.setattr(org_registry, "takes_work", lambda org, refused: org not in refused)
     monkeypatch.setattr(budget, "namespaces_over_share", namespaces_over_share)
@@ -388,3 +399,25 @@ def test_stale_jobs_end_skipped(wired: dict[str, Any]) -> None:
     ended = [v for v in wired["q"].versions if v["capture_id"] == "old"]
     assert [(v["state"], v["skip_reason"]) for v in ended] == [("skipped", "stale")]
     assert not [v for v in wired["q"].versions if v["capture_id"] == "old-gone"]
+
+
+@pytest.mark.parametrize("change", ["erased", "moved"])
+def test_a_stale_job_gone_or_moved_on_is_not_written_back(
+    wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    """Fails when the sweep ends a job a user erasure deleted, or another pass wrote, since
+    the sweep's read: the insert would bring back the erased person's principals."""
+    q = wired["q"]
+    q.stale = [job_row("old"), job_row("old-kept")]
+    setattr(q, change, {"old"})
+    written: list[str] = []
+    put_jobs = store.put_jobs
+
+    async def recorded(rows: list[dict[str, Any]], **kw: Any) -> None:
+        written.extend(r["capture_id"] for r in rows)
+        await put_jobs(rows, **kw)
+
+    monkeypatch.setattr(store, "put_jobs", recorded)
+    run_pass()
+    assert "old" not in written
+    assert q.current("old-kept")["skip_reason"] == "stale"  # type: ignore[index]

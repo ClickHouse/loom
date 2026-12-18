@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from server.llm import customer
 from server.memory.app import link_suggestions
 from server.observability import budget
 from server.settings import settings
@@ -59,6 +60,29 @@ def test_suggestions_never_take_the_last_share_of_the_cap() -> None:
     assert not over(1.0, {"memory.ask": 0.74}, **args)
 
 
+def test_a_half_share_stops_at_either_half(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the largest share the setting takes stops the pass before it spends, or
+    lets it past its own half or past the half it leaves to the other callers."""
+    monkeypatch.setattr(settings, "memory_link_suggestions_cap_share", 0.5)
+    args = link_suggestions.cap_args()
+    assert not over(1.0, {}, **args)
+    assert not over(1.0, {OP: 0.2, "memory.ask": 0.29}, **args)
+    assert over(1.0, {OP: 0.5}, **args)
+    assert over(1.0, {"memory.ask": 0.5}, **args)
+
+
+def test_the_share_is_at_most_half() -> None:
+    """Fails when a share above half is taken: the stop at the share the pass leaves would
+    come before its own share, and a share of 1 would stop it before it spends anything."""
+    from pydantic import ValidationError
+
+    from server.settings.catalog import MemorySettings
+
+    with pytest.raises(ValidationError, match="memory_link_suggestions_cap_share"):
+        MemorySettings(memory_link_suggestions_cap_share=0.6)
+    assert MemorySettings(memory_link_suggestions_cap_share=0.5).memory_link_suggestions_cap_share
+
+
 def test_callers_without_a_share_read_as_today() -> None:
     """Fails when a caller that names no reserve or fallback reads the cap otherwise: only
     the whole cap stops it, and an uncapped namespace never does."""
@@ -70,8 +94,8 @@ def test_callers_without_a_share_read_as_today() -> None:
     assert not guard(1.0, {"memory.ask": 0.49, OP: 0.5})
     assert guard(1.0, {"memory.ask": 1.0})
     assert not guard(0.0, {"memory.ask": 100.0})
-    assert not guard(1.0, {"worker.conflict_resolver": 0.5, "memory.ask": 0.4},
-                     operation="worker.conflict_resolver", share=0.6)  # fmt: skip
+    resolver = {"operation": "worker.conflict_resolver", "share": 0.6}
+    assert not guard(1.0, {"worker.conflict_resolver": 0.5, "memory.ask": 0.4}, **resolver)
 
 
 def test_a_failed_read_raises_for_the_pass_and_answers_the_guards_choice() -> None:
@@ -93,14 +117,20 @@ def test_fallback_bounds_an_uncapped_namespace(monkeypatch: pytest.MonkeyPatch) 
 
 
 def test_paused_reason_reads_the_same_args(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Fails when the list's notice reads other cap arguments than the pass, or a failed
-    cost read pauses it."""
+    """Fails when the list's notice reads other cap arguments than the pass, a failed
+    cost read pauses it, or it says suggestions are made for an org whose model calls are
+    off, which the pass skips."""
     seen: list[dict[str, Any]] = []
-    answer = {"over": True}
+    answer: dict[str, Any] = {"over": True, "calls_off": False}
 
     async def namespace_over_cap(org: str, namespace: str, **kw: Any) -> bool:
         seen.append(kw)
         return answer["over"]
+
+    async def switched_off(org: str) -> bool:
+        if answer["calls_off"] is None:
+            raise customer.SwitchUnread("unread")
+        return bool(answer["calls_off"])
 
     class _Switch:
         on_value = True
@@ -110,6 +140,7 @@ def test_paused_reason_reads_the_same_args(monkeypatch: pytest.MonkeyPatch) -> N
 
     switch = _Switch()
     monkeypatch.setattr(budget, "namespace_over_cap", namespace_over_cap)
+    monkeypatch.setattr(customer, "switched_off", switched_off)
     monkeypatch.setattr(link_suggestions, "model_missing", lambda: None)
     monkeypatch.setattr(link_suggestions, "LINK_SUGGESTIONS", switch)
     monkeypatch.setattr(settings, "memory_link_suggestions_enabled", True)
@@ -118,6 +149,12 @@ def test_paused_reason_reads_the_same_args(monkeypatch: pytest.MonkeyPatch) -> N
     assert seen == [link_suggestions.cap_args()]
     answer["over"] = False
     assert asyncio.run(link_suggestions.paused_reason(*PAIR)) is None
+    answer["calls_off"] = True
+    assert asyncio.run(link_suggestions.paused_reason(*PAIR)) == "off"
+    # An unread model-call switch is no reason the notice gives: the pass waits for it.
+    answer["calls_off"] = None
+    assert asyncio.run(link_suggestions.paused_reason(*PAIR)) is None
+    answer["calls_off"] = False
     switch.on_value = False
     assert asyncio.run(link_suggestions.paused_reason(*PAIR)) == "off"
     switch.on_value = True

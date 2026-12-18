@@ -963,15 +963,21 @@ def cap_args() -> dict[str, Any]:
 
 async def paused_reason(org: str, namespace: str) -> str | None:
     """Why the pass makes no suggestions in the namespace: `off` (the setting off, no key
-    for the model, or the namespace's switch off) or `cost_cap` (the pass's cap reached);
-    None when it makes them. A failed cost read reads as not capped, so the notice does
-    not flap with that read; a failed switch read reads off, as the capture's gate does."""
+    for the model, the namespace's switch off, or the org's model calls off) or `cost_cap`
+    (the pass's cap reached); None when it makes them. A failed cost read reads as not
+    capped, and an unread model-call switch as on, so the notice does not flap with either
+    read; a failed namespace switch read reads off, as the capture's gate does."""
     from server.observability.budget import namespace_over_cap
 
     if not settings.memory_link_suggestions_enabled or model_missing():
         return "off"
     if not await LINK_SUGGESTIONS.on(org, namespace):
         return "off"
+    try:
+        if await customer.switched_off(org):
+            return "off"
+    except customer.SwitchUnread:
+        pass  # the pass waits for the read; its jobs stay owed
     if await namespace_over_cap(org, namespace, **cap_args()):
         return "cost_cap"
     return None
@@ -984,10 +990,11 @@ def _capture_ids(state: WorkflowState) -> list[str]:
     return list(dict.fromkeys([*written, *adopted]))
 
 
-async def _gate(state: WorkflowState) -> str:
-    """Why the capture writes no job, the cheapest check first; "" when it writes one. A
-    capture from no coding session stops at `not_coding`, before the reasons the drop
-    ledger counts, whatever its source class or session."""
+async def _gate(state: WorkflowState) -> str | ReadFilters:
+    """Why the capture writes no job, the cheapest check first, or, past every check, the
+    writer's read scope the job stores. A capture from no coding session stops at
+    `not_coding`, before the reasons the drop ledger counts, whatever its source class or
+    session."""
     if not settings.memory_link_suggestions_enabled:
         return "off"
     if not memory_stage.is_coding_capture(state.extra_tags):
@@ -1004,7 +1011,10 @@ async def _gate(state: WorkflowState) -> str:
         return "no_model"
     if not await LINK_SUGGESTIONS.on(state.org, state.namespace):
         return "switched_off"
-    return ""
+    try:
+        return request_scope()
+    except (AuthInsufficientError, IdentityIncompleteError):
+        return "scope_refused"
 
 
 async def enqueue_after_capture(state: WorkflowState) -> None:
@@ -1013,18 +1023,12 @@ async def enqueue_after_capture(state: WorkflowState) -> None:
     its writer's principals and read scope, never text. Never raises: a capture never
     fails for its job."""
     try:
-        reason = await _gate(state)
-        scope: ReadFilters | None = None
-        if not reason:
-            try:
-                scope = request_scope()
-            except (AuthInsufficientError, IdentityIncompleteError):
-                reason = "scope_refused"
-        if reason or scope is None:
-            if reason in domain.QUIET:
-                metrics.record_memory_drop(stage=domain.DROP_STAGE, reason=reason)
+        scope = await _gate(state)
+        if isinstance(scope, str):  # why the capture writes no job
+            if scope in domain.QUIET:
+                metrics.record_memory_drop(stage=domain.DROP_STAGE, reason=scope)
             else:
-                record_drop(state.org, state.namespace, domain.DROP_STAGE, reason)
+                record_drop(state.org, state.namespace, domain.DROP_STAGE, scope)
             return
         job = store.job_row(
             org=state.org,

@@ -95,8 +95,9 @@ you" only in that person's own session).
 
 - **Accepting** a link writes the edge as `memory.link` does, with the acceptor as its
   author and the suggestion and capture as its evidence. Accepting a kind sets the memory's
-  kind, and an experiment's or hypothesis's status. A link that needs a suggested kind is
-  accepted with that kind in the same call or not at all.
+  kind, and an experiment's planned or done status; a hypothesis reads what its evidence
+  decides. A link that needs a suggested kind is accepted with that kind in the same call
+  or not at all.
 - **Rejecting** writes nothing to the memories and stops the same suggestion for that pair
   coming back.
 - **Held memories.** With capture review on, a suggestion on a memory held for review is
@@ -127,16 +128,17 @@ suggestions of a reply cut twice are kept. The calls are billed to the namespace
 The pass is the namespace's lowest-priority spender. With a
 [daily spend cap](../observability/cost-and-usage.md#daily-spend-caps), it stops for the
 day once its own spend reaches `LOOM_MEMORY_LINK_SUGGESTIONS_CAP_SHARE` (0.25) of the cap,
-and also once the namespace's whole spend reaches the rest of the cap, which it leaves to
-every other caller. A namespace whose other spend nears its cap gets no suggestions that
-day, even with the pass's own share unspent. With no cap, the pass stops once its own
+and also once the namespace's whole spend reaches the rest of the cap: the share is both
+the pass's part and the part it leaves to every other caller, so it is at most 0.5. A
+namespace whose other spend nears its cap gets no suggestions that day, even with the
+pass's own share unspent. With no cap, the pass stops once its own
 spend reaches `LOOM_MEMORY_LINK_SUGGESTIONS_FALLBACK_CAP_USD` ($0.25), about 25 calls a
 day. A spend read that fails makes no call and leaves the job waiting for the next pass.
 A capture whose job waits past its day ends unanswered.
 
 Every `memory.suggestions` answer carries `paused_reason`: `off` when suggestions are
-switched off or there is no key for the model, `cost_cap` when the pass's cap is reached,
-and null when suggestions are being made.
+switched off, there is no key for the model or the org's model calls are switched off,
+`cost_cap` when the pass's cap is reached, and null when suggestions are being made.
 
 ## Switches
 
@@ -155,7 +157,7 @@ and null when suggestions are being made.
 | `LOOM_MEMORY_LINK_SUGGESTIONS_INTERVAL_SECONDS` | `15`          | Seconds the worker waits after a pass.                                                |
 | `LOOM_MEMORY_LINK_SUGGESTIONS_MAX_PASS_SECONDS` | `120`         | Seconds a pass may run; under the 180 seconds a job is claimed for.                   |
 | `LOOM_MEMORY_LINK_SUGGESTIONS_CONCURRENCY`      | `4`           | Model calls a pass makes at once; live.                                               |
-| `LOOM_MEMORY_LINK_SUGGESTIONS_CAP_SHARE`        | `0.25`        | The pass's share of the namespace's daily spend cap, and the share it leaves; live.   |
+| `LOOM_MEMORY_LINK_SUGGESTIONS_CAP_SHARE`        | `0.25`        | The pass's share of the daily spend cap, and the share it leaves; at most 0.5; live.  |
 | `LOOM_MEMORY_LINK_SUGGESTIONS_FALLBACK_CAP_USD` | `0.25`        | USD a day the pass may spend in a namespace with no cap; 0 leaves it unbounded; live. |
 
 The full list is in the [configuration reference](../../reference/configuration.md).

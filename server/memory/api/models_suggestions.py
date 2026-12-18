@@ -127,9 +127,9 @@ class MemorySuggestionsOutput(BaseModel):
     # The suggestions this page read past that name a row the caller cannot read, or one
     # whose text changed since the suggestion was made; they are never named.
     hidden: int = 0
-    # Why no new suggestions are being made in the namespace: `off` (switched off, or no
-    # model to call) or `cost_cap` (the day's share of the cost cap is spent); None when
-    # they are.
+    # Why no new suggestions are being made: `off` (switched off, or no model call can be
+    # made) or `cost_cap` (the pass's share of the day's cost cap, the rest of the cap, or
+    # an uncapped namespace's allowance is spent); None when they are.
     paused_reason: str | None = None
 
 

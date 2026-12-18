@@ -7,9 +7,11 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Final
 
+from server.memory.domain.fact_scope import tag_value
+
 WORK_TAG_PREFIX: Final = "work:"
 
 
 def workstream_of(tags: Iterable[str]) -> str:
     """The value of the first `work:` tag; "" when there is none."""
-    return next((t[len(WORK_TAG_PREFIX) :] for t in tags if t.startswith(WORK_TAG_PREFIX)), "")
+    return tag_value(tags, WORK_TAG_PREFIX)

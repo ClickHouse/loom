@@ -77,6 +77,12 @@ async def test_due_jobs_takes_owed_and_lapsed_leases(local: KeptCH) -> None:
     await store.put_jobs([store.job_version(job, now=NOW, state="running")], ch=local)
     claimed = await store.job("o", "team", "owed", ch=local)
     assert claimed is not None and claimed["state"] == "running"
+    # The sweep's re-read answers each job's newest version, and nothing for a job gone.
+    keys = [("o", "team", "owed"), ("o", "team", "old"), ("o", "team", "erased")]
+    assert await store.newest_versions(keys, ch=local) == {
+        keys[0]: claimed["version"],
+        keys[1]: stale[0]["version"],
+    }
 
 
 async def test_final_keeps_the_newest_version(local: KeptCH) -> None:
