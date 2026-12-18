@@ -318,10 +318,11 @@ Each op declares `required_role`.
   `/v1/admin/bots.create` refuses the flag to every service account's token, so a token
   holding the role cannot mint itself a lasting successor, and a third-party client's
   session reaches no admin route ([who wields the role](#who-wields-platform_admin)).
-  Over the API the person is one every org of the namespace directory admits, since the
-  bot's tokens act in every org: any other caller answers 403 `AUTH_INSUFFICIENT`, the
-  same for every body whose org admits the caller, and 503 while the orgs or a decision
-  cannot be read. `loom bot create --platform-admin` on the host asks no org.
+  Over the API the person is one every org of the namespace directory, and on a cell every
+  org the cell holds, admits, since the bot's tokens act in every org: any other caller
+  answers 403 `AUTH_INSUFFICIENT`, the same for every body whose org admits the caller,
+  and 503 while the orgs or a decision cannot be read.
+  `loom bot create --platform-admin` on the host asks no org.
   `loom mint-token --platform-admin` mints it only for a non-agent `sa:` subject, for at
   most 90 days, and audits each mint.
   Both token issuance paths require a fresh fleet view with every replica protecting
@@ -1653,7 +1654,9 @@ cannot read in an org it reads; `workers.status` leaves its repositories out ins
 answers the rest.
 
 What names no org and holds for every org is served or set only where every org of the
-namespace directory admits the person (and with auth off). A worker's pass runs for every
+namespace directory, and on a cell every org the cell holds
+([which orgs a cell asks](cells.md#the-tenancy-check-and-placement)), admits the person
+(and with auth off, and with no org to ask). A worker's pass runs for every
 org, so `workers.status` serves the text a pass wrote (`last_error`, `namespace` and the
 strings of `last_outcome` and `detail`) to such a caller alone; any other caller, and
 every token caller while the orgs or one decision cannot be read, gets each worker with

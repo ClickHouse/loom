@@ -187,6 +187,12 @@ class Approval:
         ]
         if claims.creator:
             subjects.append((claims.creator, oldest))
+        # `validate` requires org_admin (`authz.org_admin_of`), which a token keeps until its
+        # verify refuses it (`jwt._check_org_admin_kept`): the token's own holders, whose
+        # subject an on-behalf call moved to `impersonated_by`.
+        if Role.ORG_ADMIN in claims.roles and claims.org not in ("", "*"):
+            own = [(claims.impersonated_by or claims.subject, claims.issued_at), *subjects[1:]]
+            subjects += [(revocation.org_admin_key(claims.org, s), iat) for s, iat in own]
         if claims.impersonated_by:
             subjects.append((claims.impersonated_by, claims.issued_at))
         cutoffs = await revocation.cutoffs([*ids, *(s for s, _ in subjects)])

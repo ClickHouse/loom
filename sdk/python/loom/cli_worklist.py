@@ -18,9 +18,10 @@ role and the operation that settle it; why its rows wait; and the command to run
 That is the command that reads one row of the kind (for `duplicate`, the listing that
 holds the ids its settling operation takes), or `loom call <operation>` on its settling
 operation where no command reads one, to which `--help` adds the operation's fields.
-Nothing is listed. The kinds with nothing waiting follow on one line,
-`nothing waiting:` and their names; `-v` prints them as the others, and `--kind` prints
-the kind it names either way.
+Nothing is listed. One line counts the kinds with nothing waiting, `nothing waiting in
+the other N kinds`, or, when nothing waits at all, `nothing waiting in the N kinds read
+in <namespace>`; `-v` prints them as the others, each with its reason, and `--kind`
+prints the kind it names either way.
 
 In a printed command `REF` stands for the first cell of a row as `--kind` lists it,
 `KIND` and `AGENT` for the row's target kind and the agent in its brackets, `SEEDER` for
@@ -150,7 +151,10 @@ def add_parser(sub: Any) -> None:
     )
     p.add_argument("--namespace", help="the namespace to read (default: the token's first)")
     p.add_argument(
-        "-v", "--verbose", action="store_true", help="also print the kinds with nothing waiting"
+        "-v",
+        "--verbose",
+        action="store_true",
+        help="also print the kinds with nothing waiting, each with its reason",
     )
     p.add_argument("--kind", metavar="K", help="also list this kind's rows")
     p.add_argument(
@@ -478,14 +482,19 @@ def render(
     verbose: bool = False,
 ) -> str:
     """The worklist as lines: every kind that was read with something waiting, `kind`
-    and with `verbose` the others too, then the names of the rest, the kinds that were not
-    read, then the rows of `kind` when one was named. `program`, `namespace` and `session`
+    and with `verbose` the others too, then one line that counts the rest, the kinds that
+    were not read, then the rows of `kind` when one was named. `program`, `namespace` and `session`
     are the words the printed commands start with, name and end with."""
     kinds = _mappings(answer.get("kinds"))
     shown = [k for k in kinds if verbose or k.get("total") or (kind and k.get("kind") == kind)]
     lines = [line for k in shown for line in _kind_lines(k, program, namespace, session)]
-    if idle := [_line(k.get("kind")) for k in kinds if k not in shown]:
-        lines.append(f"nothing waiting: {', '.join(idle)} (-v prints each)")
+    if idle := [k for k in kinds if k not in shown]:
+        one = len(idle) == 1
+        if shown:
+            where = "the other kind" if one else f"the other {len(idle)} kinds"
+        else:
+            where = f"the {_plural(len(idle), 'kind')} read in {_line(namespace)}"
+        lines.append(f"nothing waiting in {where} (-v prints {'it' if one else 'each'})")
     not_listed = _mappings(answer.get("not_listed"))
     if not_listed:
         lines += ["not listed", *(_not_listed_line(k) for k in not_listed)]

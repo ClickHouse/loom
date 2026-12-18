@@ -972,7 +972,8 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
             call.raw_body = raw_body = await gates.with_single_user_identity(op, body, auth)
 
             call.raw_body = raw_body = await _resolve_branch_name(op, call, raw_body)
-            payload = _validate_payload(op, request_id, gates.with_resolved_org(op, raw_body, auth))
+            resolved = gates.with_resolved_org(op, raw_body, auth, fill_missing=True)
+            payload = _validate_payload(op, request_id, resolved)
             payload, raw_body = _resolve_personal(op, call, payload, raw_body, auth)
             call.raw_body = raw_body
 

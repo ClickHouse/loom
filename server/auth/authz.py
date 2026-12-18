@@ -278,6 +278,17 @@ def may_act_in_org(auth: AuthorizationClaims, org: str) -> bool:
     return auth.org == org or _spans_orgs(auth)
 
 
+def another_org(auth: AuthorizationClaims, org: str) -> str:
+    """Why `may_act_in_org` refuses `auth` in `org`, naming the org the caller may act in:
+    the token's, or on an org host the host's. Never `org`, which a plane may have filled
+    in (a code or tracker org the caller never sent), and the sentence is the same whether
+    `org` exists."""
+    host = org_host.current()
+    if host and org != host:
+        return f"token is for another org: this address serves org {quoted_name(host)}"
+    return f"token is for another org: the token's org is {quoted_name(auth.org)}"
+
+
 _ACTED_FOR_REVOKED = "the subject this request acts for is revoked or deprovisioned"
 _ACTED_FOR_NO_BOT = "an sa: subject is acted for only while it names an active bot or its agent"
 
@@ -303,7 +314,7 @@ async def _check_provisioning(auth: AuthorizationClaims | None, org: str | None)
     # subject) and a subject name is not unique across orgs (an org's admin mints any
     # subject), so one held in another org by the same name admits no other token.
     if not may_act_in_org(auth, scope_org):
-        raise _refusal("token is for another org", wielding_admits(auth), auth)
+        raise _refusal(another_org(auth, scope_org), wielding_admits(auth), auth)
     try:
         refused = await scim.refuses_auth(auth, org=scope_org)
     except login.SignInUnavailable as e:

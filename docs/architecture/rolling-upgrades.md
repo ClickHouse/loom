@@ -8254,8 +8254,9 @@ before.
 420. **A platform-admin route names no org that refuses its caller** (no migration):
      N's `workers.status` serves the text of a worker's pass (`last_error`, `namespace`
      and the strings of `last_outcome` and `detail`) where every org of the namespace
-     directory admits the caller, and with auth off, and each worker's state, failure
-     class, counts and outcome numbers to every caller. N's `revocations` leaves out the
+     directory, and on a cell every org the cell holds, admits the caller, and with auth
+     off, and each worker's state, failure class, counts and outcome numbers to every
+     caller. N's `revocations` leaves out the
      rows of a bot, and of its agents, registered in an org that refuses the caller, and
      the rows such a bot or agent revoked. N's `bots.disable`, `bots.provision_agent`,
      `sso.unlink`, `sso.password_link` and `sso.adopt` answer a row found by name in such
@@ -9279,7 +9280,26 @@ before.
      `tests/integration/test_knowledge_sources_pg.py` check the paths; the mixed-version
      gate does not check this rule.
 
-455. **A call names a namespace of at most 128 characters and an org of at most 2,048
+455. **An HTTP call that leaves out a required `org` runs in the org a `"-"` names** (no
+     migration, no stored form): N fills an `org` the body leaves out, on an op that
+     requires one, as it fills a blank or `"-"` one: the token's own org, a tracker op's
+     plane org, or an org host's. A body with another key holding `org` in any case
+     (`Org`, `organization`) is not filled. MCP fills a missing org from the caller's
+     defaults on both builds: for a tracker op called with a token that is the caller's
+     own org, where HTTP takes the tracker org, as both builds already do for `"-"`. N-1 answers such a
+     call 422 `VALIDATION_FAILED`
+     naming `org` and runs nothing. While both builds serve, a client that leaves out
+     `org` gets that refusal from an N-1 replica, so a client sends `org`, or `"-"`, which
+     both builds fill, until every replica runs N. The Python SDK, the generated SDKs, the
+     CLI and the dashboard send `org` on every call, so they are not affected. A token of
+     every org (`*`) names its org on both builds, except on an org host. N's refusal of a
+     token in another org names the token's org, or an org host's, after the words
+     `token is for another org`, which N-1's refusal holds alone; a client that
+     matches the refusal reads those words. Nothing is stored, so a rollback needs no step.
+     `tests/unit/test_absent_org_runs_under_target.py` checks N's side; the mixed-version
+     gate does not check this rule.
+
+456. **A call names a namespace of at most 128 characters and an org of at most 2,048
      bytes** (no migration, no stored form): while both builds serve, an N-1 server
      admits a call that names a longer one and stores rows under it. N refuses a longer
      namespace in `namespace`, `from_namespace`, `to_namespace` or `target_namespace` and

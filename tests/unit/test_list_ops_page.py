@@ -56,10 +56,13 @@ _PEOPLE = (
 
 
 async def _users(monkeypatch: pytest.MonkeyPatch, **kw: Any) -> Any:
+    from server.core import org_admins
     from server.identity.api.models_admin_users import AdminUsersInput
     from server.identity.app import admin_users
 
-    monkeypatch.setattr(admin_users, "get_client", lambda: LocalCH(*_PEOPLE))
+    client = LocalCH(*_PEOPLE, ddl("org_admins"))  # admin.users reads the org admin rows too
+    monkeypatch.setattr(admin_users, "get_client", lambda: client)
+    monkeypatch.setattr(org_admins, "get_client", lambda: client)
     return await admin_users.handle_admin_users(AdminUsersInput(org="o", limit=2, **kw))
 
 

@@ -769,7 +769,8 @@ def test_set_names_assist_and_points_at_the_curator_help(
 AUTO_NOTE = (
     "proposal_policy mode auto rejects a proposal once its failed graded runs reach "
     "reject_after_fails, and this policy's reject_after_fails is 0, so it rejects none. "
-    "No mode accepts a proposal: an admin of the namespace does."
+    "No mode accepts a proposal: a person who administers the namespace does, with "
+    "`loom proposals accept`."
 )
 
 

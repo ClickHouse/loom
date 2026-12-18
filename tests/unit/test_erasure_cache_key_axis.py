@@ -402,6 +402,9 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(mo
     async def _no_shared_copies(org, namespace, source):
         return []
 
+    async def _no_suggestions(org, namespace, key, memory_id, sha):
+        return 0
+
     monkeypatch.setattr(memory_repo, "profile_keys_built_from", _profiles)
     monkeypatch.setattr(memory_repo, "shared_copies", _no_shared_copies)
     monkeypatch.setattr(memory_repo, "redact_versions", _redact_versions)
@@ -421,6 +424,7 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(mo
     monkeypatch.setattr(memory_repo, "delete_llm_response_cache_by_key", _cache)
     monkeypatch.setattr(memory_repo, "delete_ask_precedents_by_key", _prec)
     monkeypatch.setattr(memory_repo, "delete_code_answers_by_key", _code)
+    monkeypatch.setattr("server.memory.app.link_suggestions.scrub_redacted", _no_suggestions)
     inp = SimpleNamespace(
         org="o",
         memory_id=_MEMORY,
