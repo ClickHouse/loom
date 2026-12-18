@@ -665,7 +665,8 @@ across cells.
 A cell in `enforced` with SCIM on admits a person only while its SCIM data
 qualifies that person's complete identity graph. `scim.refuses_subject` checks the
 primary subject, token creator, every parent and any acted-for subject together, in
-the concrete target org before grants or placement. A wildcard token supplies no
+the concrete target org before grants or placement. A token's names are names of the
+token's own org, whichever org is asked. A wildcard token supplies no
 guessed org; the concrete operation checks the complete graph again.
 
 A person's signed email and the verified email from their OIDC sign-in are positive
@@ -680,6 +681,17 @@ Only a missing own row may pass as a work address of an active primary row belon
 to this person's positive witnesses. An inactive or deleted own row always refuses.
 One person's verified email never qualifies a different root or service-account
 ancestor.
+
+In an org other than the token's own, a name of the token (a subject with no `@` and no
+`sa:` prefix) is the account the token's org holds under it. The org asked admits it
+only through one owner of its own active accounts that holds, verified, an address that
+account holds verified, under any name; no such owner refuses, and so do two. Every
+address of both owners is mandatory. The positive witnesses are the verified addresses
+of the owner in the org asked, and that owner itself where it is an address. An account
+of the org asked that only shares the name is another person's and admits no one. An
+address is decided alike in every org, and a personal service-account row is read in
+the token's org. A token of no one org (`*`), which only the host mints, names no
+account, so each org decides it by the name.
 
 Exemptions are closed: an active registered bot and its agents, including machine or
 workload exchanges backed by that registration, and a signed end user whose issuer
@@ -712,12 +724,15 @@ before rotating the provider's credential and puts the same token and family bac
 on an outage. Positive refusal and an unavailable read are different outcomes.
 
 Only a completed whole-graph result is memoized, in authorization's existing final
-memo. Its key includes deployment and cell identity, concrete org, exact primary
-subject, normalized verified email and canonical additional roots. No inner subject
+memo. Its key includes deployment and cell identity, concrete org, the token's org
+where it is another, exact primary subject, normalized verified email and canonical
+additional roots. No inner subject
 or ancestry cache supplies a security answer. `LOOM_GRANT_CACHE_TTL_SECONDS` is counted
 from the complete read's start, not its finish or a cache hit. Identity, account,
 link, machine and lineage writes invalidate through the existing forget hook before
 the attempt and in `finally`, so an overtaken read cannot install its stale result.
+A decision asked of one org for a token of another is dropped by an identity write of
+either.
 A check whose key is being read waits for that read, unless a forget came after it
 began, so checks side by side (the per-org checks of a platform-admin read that names
 no org) send one read (`authz._remembered`). Across processes, an already-running

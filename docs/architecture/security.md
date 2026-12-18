@@ -1621,7 +1621,10 @@ synchronous cryptographic verification. Bearer authentication, `whoami`, health'
 details, caller identity, dev service-account routes, the SCIM Groups JWT fallback, MCP
 POST/session DELETE and tenancy middleware use that boundary, directly or through the
 common bearer helper. Health remains public but omits denied or unavailable admin details.
-That boundary decides in the token's own org. A platform-admin read that names no org
+That boundary decides in the token's own org. Another org decides a name of the token
+as the account the token's org holds under it, and admits it only through an account of
+its own that holds, verified, an address that account holds verified
+([cells](cells.md#scim-and-sign-in-across-cells)). A platform-admin read that names no org
 (`/v1/admin/audit.summary`, `budget.violations`, `consumers`, `events.tail`, and
 `fleet.cost`, which takes none) reads the rows of every org, so it decides again in each
 org it would read, through `authz.check_acted_for`, and leaves out the rows of every org

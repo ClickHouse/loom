@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from server.auth import authz, oauth, pg_service_accounts, scim, service_accounts
+from server.auth import authz, oauth, pg_service_accounts, scim, scim_people, service_accounts
 from server.core import cell, ch, pg
 from server.settings import settings
 from tests.integration._resources import register_rows, unique_org
@@ -32,19 +32,21 @@ class People:
         self.emails.append(email)
         return email
 
-    async def account(self, owner: str, email: str, *, password: bool = False) -> str:
+    async def account(
+        self, owner: str, email: str, *, password: bool = False, org: str = "", active: bool = True
+    ) -> str:
         namespace = "account-" + uuid.uuid4().hex[:12]
         now = datetime.now(UTC)
         await register_rows(
             self.client,
             [
                 {
-                    "org": self.org,
+                    "org": org or self.org,
                     "namespace": namespace,
                     "owner_email": owner,
                     "contact_email": email,
                     "password_hash": "unit-hash" if password else "",
-                    "active": True,
+                    "active": active,
                     "created_at": now,
                     "updated_at": now,
                 }
@@ -200,6 +202,67 @@ async def test_owner_ambiguity_is_not_hidden_by_limit(people: People) -> None:
     await people.account("second-owner", contact)
     await people.provision(contact)
     assert await people.refused(contact)
+
+
+async def test_another_org_admits_through_the_one_owner_that_holds_the_address_verified(
+    people: People,
+) -> None:
+    """The owner another org holds for a person is read from that org's active accounts
+    that hold the person's address verified: one a sign-in made, in any letter case, and
+    a linked password account count; an unlinked password account, an inactive account
+    and an account of any other org do not. One owner admits the person, under any
+    name; no owner and two owners refuse."""
+    home, asked, third = people.org, unique_org("scim-asked"), unique_org("scim-third")
+    address, other = people.email("tie"), people.email("other")
+    await people.account("pat", address)
+    await people.provision(address)
+    await people.provision(other)
+
+    async def holder() -> str | None:
+        decision = scim_people._Decision(asked, "pat", "", scim_people._now() + 30.0, home=home)
+        with ch.own_write_reads(), ch.query_tag("auth.scim_people"):
+            return await decision.holder([address])
+
+    async def refused(org: str) -> bool:
+        authz.forget_ended("identity", "")
+        return await scim.refuses_subject("pat", org=org, home=home)
+
+    await people.account("unlinked", address, password=True, org=asked)
+    await people.account("inactive", address, org=asked, active=False)
+    await people.account("pat", address, org=third, active=False)
+    assert await holder() is None
+    assert await refused(asked)
+
+    linked = await people.account("Patricia", address, password=True, org=asked)
+    await people.client.insert(
+        "loom.sso_links",
+        [
+            {
+                "email": address,
+                "org": asked,
+                "namespace": linked,
+                "linked": 1,
+                "linked_by": "test",
+                "linked_at": datetime.now(UTC),
+                "version": time.time_ns(),
+            }
+        ],
+    )
+    assert await holder() == "patricia"
+    await people.account("patricia", address.upper(), org=asked)
+    assert await holder() == "patricia"
+    assert not await refused(asked)
+    tie = next(row for sql, _, row in reversed(people.results) if "addresses:Array" in sql)
+    assert tie == [{"owner": "patricia", "oversized": 0}]
+
+    # The same name with another person's address is no account of the person.
+    await people.account("pat", other, org=third)
+    assert await refused(third)
+
+    await people.account("second", address, org=asked)
+    with pytest.raises(scim_people._Refused):
+        await holder()
+    assert await refused(asked)
 
 
 @pytest.mark.parametrize("count,refused", [(1024, False), (1025, True)])
