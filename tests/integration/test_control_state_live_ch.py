@@ -421,7 +421,7 @@ async def test_a_forever_deferring_key_yields_to_later_keys_and_prefixes(
         return True
 
     monkeypatch.setattr(cs, "_DEAD", {})
-    monkeypatch.setattr(cs.settings, "control_state_sweep_max_deferrals", 3)
+    monkeypatch.setattr(cs, "SWEEP_DEAD_MAX_DEFERRALS", 3)
     monkeypatch.setattr(cs, "control_state", lambda _ch=None: store)
     cs.register_dead(p, p_dead)
     cs.register_dead(q, q_dead)
@@ -462,18 +462,93 @@ async def test_a_deferral_on_a_different_key_resets_the_consecutive_count(
         raise cs.SweepDeferred("budget spent")
 
     monkeypatch.setattr(cs, "_DEAD", {})
-    monkeypatch.setattr(cs.settings, "control_state_sweep_max_deferrals", 3)
+    monkeypatch.setattr(cs, "SWEEP_DEAD_MAX_DEFERRALS", 3)
     monkeypatch.setattr(cs, "control_state", lambda _ch=None: store)
     cs.register_dead(p, always_defers)
     cs.register_dead(q, always_defers)
     with caplog.at_level("WARNING"):
         await cs.sweep_dead(max_docs=10, budget_s=30.0, term=election_fence.UNFENCED)
-        assert cs._sweep_defer == (q_key, 1)
+        assert cs._sweep_defer == {0: (p_key, 1), 1: (q_key, 1)}
         await cs.sweep_dead(max_docs=10, budget_s=30.0, term=election_fence.UNFENCED)
     assert judged == [p_key, q_key, q_key, p_key]
-    assert cs._sweep_defer == (p_key, 1), "a deferral on another key did not reset the count"
+    assert cs._sweep_defer == {0: (p_key, 2), 1: (q_key, 2)}, (
+        "the deferral counts were not kept per prefix"
+    )
     assert not [r for r in caplog.records if "stepping past" in r.getMessage()]
     assert await store.read(p_key) is not None and await store.read(q_key) is not None
+
+
+async def test_two_prefixes_each_with_a_stuck_key_still_progress(
+    store: ControlStore, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from server.core import control_state as cs
+
+    base = f"sweep-two-stuck:{unique_org('cs')}:{os.urandom(4).hex()}:"
+    p, q = base + "p:", base + "q:"
+    p_keys = [p + f"k{i}" for i in range(4)]
+    q_keys = [q + f"k{i}" for i in range(4)]
+    for key in [*p_keys, *q_keys]:
+        assert await store.create(key, {"dead": True}) == 1
+    stuck = {p_keys[0], q_keys[0]}
+
+    async def is_dead(doc: Versioned) -> bool:
+        if doc.key in stuck:
+            raise cs.SweepDeferred("budget spent")
+        return True
+
+    monkeypatch.setattr(cs, "_DEAD", {})
+    monkeypatch.setattr(cs, "SWEEP_DEAD_MAX_DEFERRALS", 3)
+    monkeypatch.setattr(cs, "control_state", lambda _ch=None: store)
+    for m in (cs._sweep_retry, cs._sweep_defer):
+        m.clear()
+    cs.register_dead(p, is_dead)
+    cs.register_dead(q, is_dead)
+    with caplog.at_level("WARNING"):
+        for _ in range(12):
+            await cs.sweep_dead(max_docs=100, budget_s=30.0, term=election_fence.UNFENCED)
+    assert [await store.read(key) for key in [*p_keys[1:], *q_keys[1:]]] == [None] * 6
+    assert await store.read(p_keys[0]) is not None
+    assert await store.read(q_keys[0]) is not None
+    warnings = [r.getMessage() for r in caplog.records if "stepping past" in r.getMessage()]
+    assert len(warnings) == 2
+
+
+async def test_a_live_verdict_clears_the_deferral_count(
+    store: ControlStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.core import control_state as cs
+
+    prefix = f"sweep-live-clear:{unique_org('cs')}:{os.urandom(4).hex()}:"
+    keys = [prefix + f"k{i}" for i in range(3)]
+    for key in keys:
+        assert await store.create(key, {"dead": False}) == 1
+    script = iter(["defer", "defer", "live", "defer"])
+    mode = {"k0": "live"}
+
+    async def is_dead(doc: Versioned) -> bool:
+        if doc.key == keys[0]:
+            if mode["k0"] == "defer":
+                raise cs.SweepDeferred("budget spent")
+            return False
+        return False
+
+    monkeypatch.setattr(cs, "_DEAD", {})
+    monkeypatch.setattr(cs, "SWEEP_DEAD_MAX_DEFERRALS", 3)
+    monkeypatch.setattr(cs, "control_state", lambda _ch=None: store)
+    for m in (cs._sweep_retry, cs._sweep_defer):
+        m.clear()
+    cs.register_dead(prefix, is_dead)
+    states = []
+    for step in script:
+        mode["k0"] = step
+        cs._sweep_cursor = (0, None)
+        cs._sweep_retry.clear()
+        await cs.sweep_dead(max_docs=10, budget_s=30.0, term=election_fence.UNFENCED)
+        states.append(dict(cs._sweep_defer))
+    assert states == [{0: (keys[0], 1)}, {0: (keys[0], 2)}, {}, {0: (keys[0], 1)}], (
+        f"a deferral after a live verdict counted as consecutive: {states}"
+    )
+    assert all([await store.read(key) is not None for key in keys])
 
 
 async def test_a_key_stepped_past_on_the_last_key_of_a_page_resumes_on_the_next_page(
@@ -494,7 +569,7 @@ async def test_a_key_stepped_past_on_the_last_key_of_a_page_resumes_on_the_next_
         return True
 
     monkeypatch.setattr(cs, "_DEAD", {})
-    monkeypatch.setattr(cs.settings, "control_state_sweep_max_deferrals", 1)
+    monkeypatch.setattr(cs, "SWEEP_DEAD_MAX_DEFERRALS", 1)
     monkeypatch.setattr(cs, "control_state", lambda _ch=None: store)
     cs.register_dead(prefix, is_dead)
     assert await cs.sweep_dead(max_docs=2, budget_s=30.0, term=election_fence.UNFENCED) == 1
@@ -523,14 +598,14 @@ async def test_a_deferral_on_the_first_key_of_a_later_page_is_stepped_past_at_th
         return True
 
     monkeypatch.setattr(cs, "_DEAD", {})
-    monkeypatch.setattr(cs.settings, "control_state_sweep_max_deferrals", 2)
+    monkeypatch.setattr(cs, "SWEEP_DEAD_MAX_DEFERRALS", 2)
     monkeypatch.setattr(cs, "control_state", lambda _ch=None: store)
     cs.register_dead(prefix, is_dead)
     assert await cs.sweep_dead(max_docs=2, budget_s=30.0, term=election_fence.UNFENCED) == 2
     assert cs._sweep_cursor == (0, keys[1])
     assert await cs.sweep_dead(max_docs=2, budget_s=30.0, term=election_fence.UNFENCED) == 0
     assert cs._sweep_cursor == (0, keys[1]), "a deferred first key of a page was paged past"
-    assert cs._sweep_defer == (keys[2], 1)
+    assert cs._sweep_defer == {0: (keys[2], 1)}
     assert await cs.sweep_dead(max_docs=2, budget_s=30.0, term=election_fence.UNFENCED) == 1
     assert judged == [keys[0], keys[1], keys[2], keys[2], keys[3]]
     assert await store.read(keys[2]) is not None, "the stepped-past key was deleted"

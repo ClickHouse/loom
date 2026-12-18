@@ -67,7 +67,6 @@ from typing import Any, Literal, Protocol
 
 from server.core import background, election_fence, pg, write_deadline
 from server.core.errors import OverloadedError
-from server.settings import settings
 
 log = logging.getLogger(__name__)
 
@@ -125,6 +124,9 @@ SWEEP_DEAD_MAX_DELETES = 8  # not a setting: bounds abandoned deletes across pas
 # predicates one process may have in flight at once (a stalled predicate cannot grow the
 # set), and a key whose predicate is still outstanding is not examined again.
 SWEEP_DEAD_MAX_PREDICATES = 8  # not a setting: bounds abandoned predicates across passes
+# A key whose predicate keeps deferring is stepped past after this many consecutive
+# deferrals under its prefix so the keys behind it are judged; the key is kept.
+SWEEP_DEAD_MAX_DEFERRALS = 3  # not a setting: bounds consecutive deferrals per key
 # A shutdown's drain gives an abandoned delete this long to die after its cancel;
 # the drain itself runs inside control_state_sweep_drain_timeout_s's whole drain.
 SWEEP_DRAIN_DELETE_S = 2.0  # not a setting: bounded by that drain timeout
@@ -362,7 +364,8 @@ class KeeperControlState:
         decides again from the key it reads next, so `decide` must be idempotent given the
         key as read."""
         _reject_tombstone_body(body)
-        _validate_body(body)
+        if not isinstance(body, _CanonicalBody):
+            _validate_body(body)
         by = _nonce()
         gen = _nonce()
         params = {"key": key, "by": by, "gen": gen, "body": _body_json(body)}
@@ -384,7 +387,8 @@ class KeeperControlState:
     ) -> int | Literal[False]:
         from server.core.ch import checked_attempts
 
-        _validate_body(body)
+        if not isinstance(body, _CanonicalBody):
+            _validate_body(body)
         params = {
             "key": key,
             "rev": tombstone.rev,
@@ -420,7 +424,8 @@ class KeeperControlState:
         from server.core.ch import checked_attempts
 
         _reject_tombstone_body(body)
-        _validate_body(body)
+        if not isinstance(body, _CanonicalBody):
+            _validate_body(body)
         by = _nonce()
         params = {
             "key": key,
@@ -552,8 +557,15 @@ def _canonical_body(value: Any) -> Any:
     raise TypeError(f"not a JSON body value: {type(value).__name__}")
 
 
+class _CanonicalBody(dict):
+    """A body `mutate` already validated and canonicalized: a backend write entry skips
+    the second validation and canonicalization pass over it."""
+
+
 def _body_json(body: dict[str, Any]) -> str:
     """The JSON text a backend writes: canonical numbers and sorted keys."""
+    if isinstance(body, _CanonicalBody):
+        return json.dumps(body, sort_keys=True)
     return json.dumps(_canonical_body(body), sort_keys=True)
 
 
@@ -597,7 +609,9 @@ async def mutate[T](
     carries the revision read. Bodies compare and write in the canonical form both backends
     round-trip to: the number jsonb and KeeperMap both read back (`1e20` as the integer
     `100000000000000000000`, a floating zero `0.0` without sign, `1.0` still a float
-    distinct from `1`), while a boolean is never a number. `decide` runs between the read
+    distinct from `1`), while a boolean is never a number. Integral floats come back as
+    integers: from `1e16` up the read-back type is `int` (`1e15` stays a float).
+    `decide` runs between the read
     and the write and may wait on
     anything: what it saw is only used if the key is still at the `rev` and `gen` it was read
     at when the write lands. The body read is snapshotted before `decide`, so a decision may
@@ -612,7 +626,7 @@ async def mutate[T](
         if body is not None:
             _reject_tombstone_body(body)
             _validate_body(body)
-            body = _canonical_body(body)
+            body = _CanonicalBody(_canonical_body(body))
         if body is None or (cur is not None and _body_key(body) == original):
             return Done(change.result, cur.rev if cur is not None else 0)
         if before_write is not None:
@@ -634,9 +648,10 @@ async def mutate[T](
 class SweepDeferred(Exception):
     """A dead-document predicate could not judge this document now (its read budget is
     spent): the sweep stops this prefix's pass at the key before it so the next visit
-    resumes there. A key that defers `control_state_sweep_max_deferrals` sweeps in a row
-    is stepped past for that round (kept, logged once) and judged again when the cursor
-    wraps."""
+    resumes there. A key that defers `SWEEP_DEAD_MAX_DEFERRALS` sweeps in a row under
+    its prefix is stepped past for that round (kept, logged once per run of deferrals)
+    and judged again when the cursor wraps. The count lives in memory per prefix: a
+    leader change restarts it."""
 
 
 # Keys their feature lets die: per key prefix, whether a document is dead. Registered by the
@@ -655,11 +670,12 @@ _sweep_registry: dict[str, Callable[[Versioned], Awaitable[bool]]] | None = None
 # sweep registered, so the map is bounded by the registry.
 _sweep_retry: dict[int, str | None] = {}
 # The last key whose predicate raised `SweepDeferred` and how many consecutive sweeps it
-# has done so (in-memory like the cursor: a process restart resets it). A deferral on a
-# different key resets the count; at `control_state_sweep_max_deferrals` the sweep steps
-# past the key for that round (the key is kept and a warning logged once) and judges it
-# again when the cursor wraps.
-_sweep_defer: tuple[str, int] | None = None
+# has done so, per prefix index (in-memory like the cursor: a process or leader restart
+# resets it). A deferral on a different key resets the count; at
+# `SWEEP_DEAD_MAX_DEFERRALS` the sweep steps past the key for that round (the key is
+# kept and a warning logged once per run of deferrals) and judges it again when the
+# cursor wraps. One entry per prefix, so the map is bounded by the registry.
+_sweep_defer: dict[int, tuple[str, int]] = {}
 # Page fetches abandoned alive at a page bound, by prefix: a fetch that swallows the
 # cancel stays live after the pass abandons it, so a pass that wraps back onto the same
 # prefix finds its read outstanding and starts no second copy of it. One fetch per
@@ -679,10 +695,10 @@ _sweep_predicates: dict[str, asyncio.Task[bool]] = {}
 
 def register_dead(prefix: str, is_dead: Callable[[Versioned], Awaitable[bool]]) -> None:
     """The keys under `prefix` that `is_dead` names are deleted by `sweep_dead`."""
-    global _sweep_cursor, _sweep_defer
+    global _sweep_cursor
     _DEAD[prefix] = is_dead
     _sweep_cursor = (0, None)
-    _sweep_defer = None
+    _sweep_defer.clear()
 
 
 def dead_prefixes() -> bool:
@@ -829,10 +845,10 @@ async def drain_dead_deletes() -> None:
 def _adopt_registry() -> None:
     """The sweep starts over on a replaced registry: the cursor, the saved page positions
     and the abandoned work all belonged to the old registry's prefixes."""
-    global _sweep_registry, _sweep_cursor, _sweep_defer
+    global _sweep_registry, _sweep_cursor
     _sweep_registry = _DEAD
     _sweep_cursor = (0, None)
-    _sweep_defer = None
+    _sweep_defer.clear()
     _sweep_retry.clear()
     # the abandoned deletes, page reads and predicates belonged to the replaced registry:
     # no later pass will examine their keys or prefixes, so they are this sweep's to cancel.
@@ -922,19 +938,20 @@ async def _fetch_page(
         return "rotated"
 
 
-def _note_deferral(key: str, prefix: str) -> bool:
-    """Count a consecutive `SweepDeferred` at `key`; True when this sweep steps past it.
+def _note_deferral(i: int, key: str, prefix: str) -> bool:
+    """Count a consecutive `SweepDeferred` at `key` under prefix `i`; True when this
+    sweep steps past it.
 
-    A deferral on a different key starts the count at 1, and a key judged normally
-    clears its count (`_process_page`). At `control_state_sweep_max_deferrals` the sweep
-    logs one warning (with the key and prefix) and steps past the key for this round;
-    later deferrals of the same key step past without logging until the key is judged or
-    another key defers.
+    A deferral on a different key starts the count at 1, and a key judged normally —
+    live or dead — clears its prefix's count (`_process_page`). At
+    `SWEEP_DEAD_MAX_DEFERRALS` the sweep logs one warning (with the key and prefix) and
+    steps past the key for this round; later deferrals of the same key step past without
+    logging until the key is judged or another key defers.
     """
-    global _sweep_defer
-    limit = int(settings.control_state_sweep_max_deferrals)
-    count = _sweep_defer[1] + 1 if _sweep_defer is not None and _sweep_defer[0] == key else 1
-    _sweep_defer = (key, count)
+    limit = SWEEP_DEAD_MAX_DEFERRALS
+    entry = _sweep_defer.get(i)
+    count = entry[1] + 1 if entry is not None and entry[0] == key else 1
+    _sweep_defer[i] = (key, count)
     if count < limit:
         return False
     if count == limit:
@@ -973,11 +990,11 @@ async def _process_page(
     that the page budget left undeleted keeps the cursor at the previous key, so the
     next pass examines it again instead of paging past a known-dead key; a predicate that
     defers keeps the key and yields at the key before it unless it has deferred
-    `control_state_sweep_max_deferrals` times in a row, when it is stepped past (kept,
+    `SWEEP_DEAD_MAX_DEFERRALS` times in a row, when it is stepped past (kept,
     logged once); the pass stops with the cursor set when the document bound is spent or
     `max_docs` is reached.
     """
-    global _sweep_cursor, _sweep_defer
+    global _sweep_cursor
     deleted = 0
     last = page_after
     for doc in docs:
@@ -1008,16 +1025,18 @@ async def _process_page(
 
                 task.add_done_callback(_forget)
 
-            if not await _bounded(
+            dead = await _bounded(
                 is_dead(doc),
                 left,
                 f"is_dead({doc.key})",
                 cancel_late=True,
                 on_task=_track_predicate,
-            ):
+            )
+            # a judge verdict, live or dead, clears this prefix's consecutive count
+            if _sweep_defer.get(i, (None, 0))[0] == doc.key:
+                _sweep_defer.pop(i, None)
+            if not dead:
                 continue
-            if _sweep_defer is not None and _sweep_defer[0] == doc.key:
-                _sweep_defer = None
             left = deadline - time.monotonic()
             if left <= 0:
                 # The page ran out while this document was confirmed dead and not yet
@@ -1054,7 +1073,7 @@ async def _process_page(
             # prefix's cursor at the key before it so its next visit resumes here, and
             # yield the pass to the next prefix; a key that keeps deferring is stepped
             # past for this round.
-            if _note_deferral(doc.key, prefixes[i][0]):
+            if _note_deferral(i, doc.key, prefixes[i][0]):
                 continue
             _sweep_retry[i] = prev
             _sweep_cursor = (i, prev)
@@ -1103,10 +1122,11 @@ async def sweep_dead(
     defers (`SweepDeferred`) stops only its own prefix's pass at the key before it (that
     prefix's saved cursor in `_sweep_retry`) so its next visit resumes there and later
     registered prefixes are visited in this pass; a key whose predicate defers
-    `control_state_sweep_max_deferrals` times in a row is stepped past for that round —
-    kept, not deleted, one warning logged with the key and prefix — and judged again when
-    the cursor wraps; a deferral on a different key resets the count, and the cursor and
-    counts are in-memory, so a process restart resets them; a document `is_dead`
+    `SWEEP_DEAD_MAX_DEFERRALS` times in a row under its prefix is stepped past for that
+    round — kept, not deleted, one warning logged with the key and prefix — and judged
+    again when the cursor wraps; a deferral on a different key resets the count, and the
+    count lives in memory per prefix, so a process restart or a leader change restarts
+    it; a document `is_dead`
     confirmed dead that the page budget left undeleted keeps the cursor at the previous key,
     so the next pass examines it again instead of paging past a known-dead key. A timed-out
     prefix's saved position is popped only by the pass that visits that prefix, so an
@@ -1178,6 +1198,7 @@ async def sweep_dead(
 
 
 __all__ = [
+    "SWEEP_DEAD_MAX_DEFERRALS",
     "SWEEP_DEAD_MAX_DELETES",
     "SWEEP_DEAD_MAX_PREDICATES",
     "SWEEP_DRAIN_DELETE_S",

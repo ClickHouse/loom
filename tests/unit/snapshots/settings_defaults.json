@@ -512,7 +512,6 @@
  "consolidation_merge_concurrency": 4,
  "context_offload_max_bytes": 8000000,
  "control_state_sweep_drain_timeout_s": 5.0,
- "control_state_sweep_max_deferrals": 3,
  "conversation_search_excerpt_chars": 240,
  "conversation_search_max_candidates": 50000,
  "conversation_search_min_similarity": 0.3,
