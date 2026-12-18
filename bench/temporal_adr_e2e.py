@@ -375,12 +375,13 @@ def report(rows: list[dict[str, str]], out: Path) -> bool:
             f"{r['expected'][:14]:<14} {r['got'][:14]:<14} {r['verdict']}"
         )
     failed = [r for r in rows if r["verdict"] == FAIL]
-    print(f"\ntemporal_adr_e2e: {len(rows) - len(failed)}/{len(rows)} checks passed -> {out}")
+    print(f"\ntemporal_adr_e2e: {len(rows) - len(failed)}/{len(rows)} checks passed")
     out.parent.mkdir(parents=True, exist_ok=True)
     with out.open("w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=FIELDS)
         writer.writeheader()
         writer.writerows(rows)
+    print(f"wrote {out}")
     return not failed
 
 
