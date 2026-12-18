@@ -656,9 +656,12 @@ Ops the registry marks idempotent (`GET /v1/operations` says which) accept an
 - A `read` op and an op of kind `idempotent, no replay` in the
   [operations reference](./operations.md#reading-the-table) store no answer: a call
   repeated with one key runs again, and a reused key is never a conflict.
-- The cache is best-effort: two identical requests racing on different
-  replicas can both execute. That is why only ops that are already safe to
-  repeat take a key; the key removes duplicate work, it is not a lock.
+- A duplicate sent while the first request with the key still runs is
+  answered 503 `IDEMPOTENT_IN_PROGRESS` with `Retry-After: 1`, and its retry
+  gets the stored answer. Under the ClickHouse authority the cache fails open:
+  when the claim or the read of the stored answer fails, the duplicate runs,
+  which is why only ops that are already safe to repeat take a key. Under the
+  Postgres authority it fails closed with a 503.
 
 The TypeScript SDK sends a fresh key with every call of an idempotent op that is
 not read-only. The Python SDK sends one with every op call, except a call of a
