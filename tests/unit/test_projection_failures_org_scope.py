@@ -102,15 +102,23 @@ _HIDDEN = "7d1b0c52-0000-4000-8000-000000000002"
 async def test_resolve_reads_inside_the_scope_and_marks_by_id(
     monkeypatch: pytest.MonkeyPatch, org_admin_with_hidden: RecordingCH
 ) -> None:
-    """The scope narrows a read of the named failures; the mutation names the orgs and the
-    ids that read answered, and no term of the scope."""
+    """The scope narrows a read of the named failures, sent with sequential consistency:
+    a failure another replica recorded a moment ago is marked too. The mutation names the
+    orgs and the ids that read answered, and no term of the scope."""
+    from server.core.ch import sequential_reads_active
     from server.insights.api.models_ops import ProjectionFailureResolveInput
     from server.insights.app.ops import handle_projection_failures_resolve
+
+    sequential: list[bool] = []
+
+    def active(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        sequential.append(sequential_reads_active())
+        return [{"failure_id": _READABLE}]
 
     ch = (
         RecordingCH()
         .on("FROM loom.namespace_grants", [])
-        .on("FROM loom.memory_projection_failures", [{"failure_id": _READABLE}])
+        .on("FROM loom.memory_projection_failures", active)
         .install(monkeypatch, "server.memory.app.projection_failures")
     )
     out = await handle_projection_failures_resolve(
@@ -126,6 +134,7 @@ async def test_resolve_reads_inside_the_scope_and_marks_by_id(
     assert _excludes_restricted(read.sql, read.params)
     assert "status = 'active'" in read.sql
     assert (read.params["orgs"], read.params["failure_ids"]) == (["dev"], [_READABLE, _HIDDEN])
+    assert sequential == [True]
     assert out.resolved == 2  # the ids asked
 
 
@@ -166,8 +175,10 @@ async def test_resolve_under_a_scope_of_two_parameters_changes_only_the_readable
     monkeypatch: pytest.MonkeyPatch, org_admin_with_hidden: RecordingCH, tmp_path: Path
 ) -> None:
     """Fails when the read holds a row against one parameter of the scope only: the
-    failure of a namespace the first or the last parameter names would be resolved. The
-    mutation the table keeps names the ids, so it stays short under the long scope."""
+    failure of a namespace the first or the last parameter names would be resolved. Fails
+    too when the read answers a failure the request did not name: one of a readable
+    namespace would be resolved with the named ones. The mutation the table keeps names
+    the ids, so it stays short under the long scope."""
     import server.auth.context as ctx
     from server.insights.api.models_ops import ProjectionFailureResolveInput
     from server.insights.app.ops import handle_projection_failures_resolve
@@ -204,22 +215,25 @@ async def test_resolve_under_a_scope_of_two_parameters_changes_only_the_readable
         names[0]: "7d1b0c52-0000-4000-8000-000000000002",
         names[-1]: "7d1b0c52-0000-4000-8000-000000000003",
     }
+    # A failure of a readable namespace that the request does not name.
+    unnamed = {"notes": "7d1b0c52-0000-4000-8000-000000000004"}
     ch = _WaitsCH(
         tmp_path,
         ddl("memory_projection_failures"),
         "INSERT INTO loom.memory_projection_failures (failure_id, org, namespace, projection)"
         " VALUES "
-        + ", ".join(f"('{fid}', 'dev', '{ns}', 'memory_chunks')" for ns, fid in failures.items()),
+        + ", ".join(
+            f"('{fid}', 'dev', '{ns}', 'memory_chunks')"
+            for ns, fid in {**failures, **unnamed}.items()
+        ),
     )
     monkeypatch.setattr(ctx, "restricted_namespaces_hidden_from", hidden)
     monkeypatch.setattr("server.memory.app.projection_failures.get_client", lambda: ch)
 
-    await handle_projection_failures_resolve(
+    out = await handle_projection_failures_resolve(
         ProjectionFailureResolveInput(org="dev", failure_ids=list(failures.values()))
     )
-    (params,) = marked
-    assert set(params) == {"orgs", "failure_ids", "at"}
-    assert params["failure_ids"] == [failures["team"]]
+    assert out.resolved == len(failures)  # the ids sent
     (scoped,) = read
     assert scoped["ns_hidden"] + scoped["ns_hidden_1"] == names
     rows = await ch.query_all(
@@ -227,11 +241,16 @@ async def test_resolve_under_a_scope_of_two_parameters_changes_only_the_readable
     )
     assert {r["namespace"]: r["status"] for r in rows} == {
         "team": "resolved",
+        "notes": "active",
         names[0]: "active",
         names[-1]: "active",
     }
+    (params,) = marked
+    assert set(params) == {"orgs", "failure_ids", "at"}
+    assert params["failure_ids"] == [failures["team"]]
     resolved_at = {r["namespace"]: r["resolved_at"] for r in rows}
     assert resolved_at["team"] is not None, "the resolved row says when it was resolved"
+    assert resolved_at["notes"] is None
     assert resolved_at[names[0]] is None and resolved_at[names[-1]] is None
     (kept,) = await ch.query_all(
         "SELECT length(command) AS bytes FROM system.mutations"

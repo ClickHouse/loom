@@ -23,7 +23,7 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, cast
 
 from server.core import jobs, org_registry, pg, pg_lease
-from server.core.ch import get_client
+from server.core.ch import get_client, sequential_reads
 from server.core.ch_writes import async_insert_settings
 from server.core.datetimes import (
     as_aware_utc,
@@ -564,17 +564,19 @@ async def mark_projection_failures_resolved(
 async def _active_in_scope(
     orgs: list[str], ids: list[str], scope: OrgScopeFilter, *, ch: Any
 ) -> list[str]:
-    """Those of the failures `ids` of `orgs` that are active and inside `scope`."""
-    rows = await ch.query_all(
-        f"""
-        SELECT toString(failure_id) AS failure_id
-        FROM loom.memory_projection_failures
-        WHERE org IN {{orgs:Array(String)}}
-          AND toString(failure_id) IN {{failure_ids:Array(String)}}
-          AND status = 'active'{scope.where}
-        """,
-        params={**scope.params, "orgs": orgs, "failure_ids": ids},
-    )
+    """Those of the failures `ids` of `orgs` that are active and inside `scope`, read
+    sequentially: one another replica recorded a moment ago counts."""
+    with sequential_reads():
+        rows = await ch.query_all(
+            f"""
+            SELECT toString(failure_id) AS failure_id
+            FROM loom.memory_projection_failures
+            WHERE org IN {{orgs:Array(String)}}
+              AND toString(failure_id) IN {{failure_ids:Array(String)}}
+              AND status = 'active'{scope.where}
+            """,
+            params={**scope.params, "orgs": orgs, "failure_ids": ids},
+        )
     return [str(row["failure_id"]) for row in rows]
 
 
