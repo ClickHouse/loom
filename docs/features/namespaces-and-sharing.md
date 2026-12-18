@@ -1304,9 +1304,10 @@ after they were written or last confirmed. A memory rests on another through a
 upstream; a run's reflection links do not count. The upstream changed when one of its
 rows was revised, superseded, retired or expired after the resting row last stood behind
 it: when the link was written, when the row's current text was first written, or when the
-row was verified, whichever is latest. A requirement, hypothesis, experiment or decision
-upstream also changed when it was refuted or set aside, even before the link was first
-declared, unless the resting row's own writer declared it after that
+row was verified, whichever is latest. A hypothesis upstream also changed when it was
+refuted, and a requirement, hypothesis, experiment or decision upstream when it was set
+aside, even before the link was first declared, unless the resting row's own writer
+declared it after that
 ([upstream notes](../concepts/memory.md#when-what-a-fact-rests-on-changes)).
 
 Each note is an entry: one resting row on one link. Its `target_key` and `ref` are the
