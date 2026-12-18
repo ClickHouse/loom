@@ -466,27 +466,27 @@ document or a catalog row whose key text is over the bound within which a Postgr
 entry holds it uncompressed (`pg.KEY_MAX_BYTES`) may not fit: Postgres compresses an entry
 before it judges its size, so no test of the text says which row it refuses. When it refuses
 one, the pass refuses, naming the scope and up to five addresses with a text over that
-bound, each by its first 100 characters quoted as a Python string literal, with the longest
-such text of each index and its bytes, and counting the rest; a `knowledge.list` with the
-characters that literal holds as its `uri_prefix` lists the documents they can be. Such a
-row is not skipped, as the Postgres authority could not write its key again: every write of
-a document head's key fails, a delete included, so its writer could no longer remove it, and
-so does a catalog row's next version (an approval or an edit). To keep the document, it is
-added first at another address, with a key that fits. A user id is the writer's own, from
-its token, so where the user id is over the bound another user adds that copy, and each
-document the user writes later can refuse the pass again. A source that writes the document
-at the refused address is then changed or removed, as its next listing would write it back,
-and deleting the document under the ClickHouse authority clears the refusal. A legal hold
-that keeps the document refuses its delete and an exclusion of its address, and a retirement
-that a source's change or removal starts waits for the hold's release, so the pass refuses
-at its scope until then. The delete forgets the catalog rows of the version it retires, and
-the copy skips a deleted head whose text is over the bound and counts it. The Postgres
-authority serves such a document as ClickHouse serves it, an address with no head, deleted,
-and, as for a head a ledger request may cover, `loom reconcile` does not reassert its delete
-after a restore of a ClickHouse backup older than the delete. The memory copy has no such
-refusal yet: a memory head or revision whose index text is over the bound, such as one of
-that user, can stop the pass with Postgres's own error, which names no scope
-([Status](#status)).
+bound, each by its first 100 characters quoted as a Python string literal, with what each
+index's text over that bound holds (its address, its address and dataset, or its user id)
+and the longest one's bytes, and counting the rest; a `knowledge.list` with the characters
+that literal holds as its `uri_prefix` lists the documents they can be. Such a row is not
+skipped, as the Postgres authority could not write its key again: every write of a document
+head's key fails, a delete included, so its writer could no longer remove it, and so does a
+catalog row's next version (an approval or an edit). To keep the document, it is added first
+at another address, with a key that fits. A user id is the writer's own, from its token, so
+where the user id is over the bound another user adds that copy, and each document the user
+writes later can refuse the pass again. A source that writes the document at the refused
+address is then changed or removed, as its next listing would write it back, and deleting
+the document under the ClickHouse authority clears the refusal. A legal hold that keeps the
+document refuses its delete and an exclusion of its address, and a retirement that a
+source's change or removal starts waits for the hold's release, so the pass refuses at its
+scope until then. The delete forgets the catalog rows of the version it retires, and the
+copy skips a deleted head whose text is over the bound and counts it. The Postgres authority
+serves such a document as ClickHouse serves it, an address with no head, deleted, and, as
+for a head a ledger request may cover, `loom reconcile` does not reassert its delete after a
+restore of a ClickHouse backup older than the delete. The memory copy has no such refusal
+yet: a memory head or revision whose index text is over the bound, such as one of that user,
+can stop the pass with Postgres's own error, which names no scope ([Status](#status)).
 
 ### Refusals: an org unit, only added
 

@@ -1368,19 +1368,20 @@ def _over_bound(scope: Scope, row: Mapping[str, Any]) -> dict[str, tuple[int, st
 
 def overlong(scope: Scope, rows: list[dict[str, Any]]) -> list[str]:
     """The addresses of the document or catalog rows `rows` with an index text over the
-    bound (`_over_bound`), each named once, with the longest such text of each index. A row
-    Postgres refuses as too long for an index has one; a row that has one may fit, as
-    Postgres compresses an entry before it judges its size."""
+    bound (`_over_bound`), each named once, with what each index's text over it holds and
+    the longest one's bytes. A row Postgres refuses as too long for an index has one; a row
+    that has one may fit, as Postgres compresses an entry before it judges its size."""
     # By the whole address: two addresses alike in their first 100 characters are named
     # apart, and a document's datasets and their versions, which its delete clears, once.
     longest: dict[str, dict[str, tuple[int, str]]] = {}
     for r in rows:
-        for index, text in _over_bound(scope, r).items():
-            texts = longest.setdefault(r["source_uri"], {})
-            texts[index] = max(texts.get(index, text), text)
+        for index, (size, what) in _over_bound(scope, r).items():
+            by_index = longest.setdefault(r["source_uri"], {})
+            if size > by_index.get(index, (0, ""))[0]:
+                by_index[index] = (size, what)
     named = []
-    for uri, texts in longest.items():
-        said = [f"its {what}, {size:,} bytes of index text" for size, what in texts.values()]
+    for uri, by_index in longest.items():
+        said = [f"its {what}, {size:,} bytes of index text" for size, what in by_index.values()]
         named.append(f"{uri[:100]!r} ({'; '.join(said)})")
     return named
 

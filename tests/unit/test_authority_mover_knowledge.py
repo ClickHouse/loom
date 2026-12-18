@@ -1343,7 +1343,7 @@ async def test_a_catalog_row_too_long_for_an_index_refuses_naming_its_address() 
     ch = LocalCH("USE loom", ddl("datasets"), _insert("datasets", row))
     with pytest.raises(mover.Refused) as refused:
         await mover._copy_datasets(ch, _Conn(), ("o", "n"), 1, mover.ServerPin(), mover.Copied())
-    # The scope, the address and the dataset id `ds_sales`.
+    # The scope and the address; the bytes count the dataset id `ds_sales` too.
     named = f"{uri[:100]!r} (its address and dataset, 2,610 bytes of index text)"
     expected = f"scope o/n: {error}; {_DOCUMENT_KEY}; it is among {named}; {_ADVICE}"
     assert str(refused.value) == expected, str(refused.value)
