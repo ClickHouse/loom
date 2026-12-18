@@ -889,9 +889,9 @@ def test_under_postgres_the_memory_section_reads_the_authoritys_heads(monkeypatc
 def test_under_postgres_a_list_exports_the_conversations_and_thread_heads_of_each_name(
     monkeypatch,
 ) -> None:
-    """Under the Postgres authority a namespace list bounds the turns' tombstone join by its
-    names, as a namespace bounds it, and the thread heads bind the names as one array, less
-    a name Postgres cannot store."""
+    """Under the Postgres authority a namespace list bounds the turns' tombstone and saved
+    state joins by its names, as a namespace bounds them, and the thread heads bind the
+    names as one array, less a name Postgres cannot store."""
     import json
 
     from server.core import pg
@@ -920,7 +920,8 @@ def test_under_postgres_a_list_exports_the_conversations_and_thread_heads_of_eac
     [(sql, params)] = sent
     bound = "org = {org:String} AND namespace IN {scope_names:Array(String)}"
     assert f"FROM loom.conversation_states WHERE {bound}" in " ".join(sql.split())
-    assert sql.count("namespace IN {scope_names:Array(String)}") == 2  # the join and the turns
+    # the tombstone join, the saved state join and the turns
+    assert sql.count("namespace IN {scope_names:Array(String)}") == 3
     assert params["scope_names"] == [STD, PRIV, "bad\x00"]
 
     fetched: list[tuple[str, tuple[object, ...]]] = []

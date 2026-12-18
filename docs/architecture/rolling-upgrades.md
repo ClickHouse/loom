@@ -48,18 +48,19 @@ once Postgres holds them, so a step cut short reads only the keys not yet moved.
 signing keys are copied, their ClickHouse rows are deleted, so no key sealed under a root a
 later reseal retires stays where the reseal no longer reaches. The conversation threads are
 copied once too, by `loom migrate` or that boot, into Postgres heads that ClickHouse's table
-then projects (`server/knowledge/app/threads_boot.py`). Service-account tokens and bots are
-copied whole, revoked and disabled ones too, since a revocation still reaches what their
-tokens made. Namespace invitations are copied for as long as the ClickHouse TTL keeps them,
-a week past their expiry, so a user's erasure still finds the ones that user made. Every
-unexpired revocation is copied, its text stored escaped so none is skipped, and the boot
-stops if a page's revocations did not all land. OAuth clients registered within 90 days,
-unexpired refresh grants and owed revocations are copied, then ClickHouse's partition of
-refresh grants is dropped, so no identity provider token sealed under a root a later reseal
-retires stays in ClickHouse. SCIM users are copied whole, deactivated and deleted ones too,
-their text stored escaped, since a deactivated row is what keeps an email with no account
-out; the boot stops if a page's users did not all land. ClickHouse-only reads and writes
-those tables in ClickHouse as before.
+then projects (`server/knowledge/app/threads_boot.py`), and so is the messages' saved state
+(`server/knowledge/app/saved_boot.py`). Service-account tokens and bots are copied whole,
+revoked and disabled ones too, since a revocation still reaches what their tokens made.
+Namespace invitations are copied for as long as the ClickHouse TTL keeps them, a week past
+their expiry, so a user's erasure still finds the ones that user made. Every unexpired
+revocation is copied, its text stored escaped so none is skipped, and the boot stops if a
+page's revocations did not all land. OAuth clients registered within 90 days, unexpired
+refresh grants and owed revocations are copied, then ClickHouse's partition of refresh
+grants is dropped, so no identity provider token sealed under a root a later reseal retires
+stays in ClickHouse. SCIM users are copied whole, deactivated and deleted ones too, their
+text stored escaped, since a deactivated row is what keeps an email with no account out; the
+boot stops if a page's users did not all land. ClickHouse-only reads and writes those tables
+in ClickHouse as before.
 
 ## The rules
 
@@ -9760,7 +9761,22 @@ those tables in ClickHouse as before.
      `tests/integration/test_upstream_budget_stores.py` checks both stores; the
      mixed-version gate does not check this rule.
 
-476. **A document write stores no name a user erasure replaced** (`knowledge.add`,
+476. **A removed tracker source's row keeps no password** (migration
+     `270_tracker_source_removed_passwords.sql`): N's `tracker.source.remove` writes the
+     retired `loom.qa_sources` version with `password_enc` empty, and the migration writes
+     each row removed before it that still holds a password again without it, one version
+     above its own. Neither build reads a removed row: the source snapshot reads active rows
+     only (`refresh_db_sources`), and an add of the same name writes a new row with the
+     password it was given. A removal an N-1 replica serves after the migration ran still
+     copies the password into the retired row. When only `LOOM_JWT_SECRET_PREVIOUS` opens
+     such a password, N's `loom secrets reseal` writes it empty, one version above its row,
+     where it seals an active row's password again, so the rotation does not carry it to the
+     new root. N-1's reseal seals it again, as it seals every stored password. A rollback
+     needs no step: N-1 reads no removed row.
+     `tests/integration/test_tracker_source_removed_password.py` checks the removal, the
+     migration and the reseal; the mixed-version gate does not check this rule.
+
+477. **A document write stores no name a user erasure replaced** (`knowledge.add`,
      `knowledge.upsert`, `knowledge.bulk_add`, `knowledge.update_metadata`,
      `knowledge.move`, `knowledge.restore`, an ingest's publication and a write that
      replaces a document under another address; no migration, no stored form): N's write
@@ -9789,7 +9805,7 @@ those tables in ClickHouse as before.
      `tests/integration/test_erasure_legal_holds.py` check N's side; the mixed-version
      gate does not check this rule.
 
-477. **A user erasure rewrites the user's name on other writers' documents in a step of
+478. **A user erasure rewrites the user's name on other writers' documents in a step of
      its own** (`document_people.erase` in `steps_completed` and among the steps
      `erasure.request` answers; no migration, no stored form): N's user erasure runs the
      step after every other step and the external backends, and at every run of the

@@ -943,9 +943,10 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    the upgrade procedure until it lists no holder, then the new build's `loom migrate`: it
    also copies the document sources' sync states into Postgres and runs the first boot's
    one-time steps, which carry every ClickHouse table this release moves to Postgres, the
-   learnings queue and the conversation threads among them; a boot would do both under the
-   startup probe's budget, and refuses to copy more than 1,000,000 conversation thread rows,
-   naming `loom migrate`. No sync state is read before their copy ends (rules 322 and 370 of
+   learnings queue, the conversation threads and the messages' saved state among them; a
+   boot would do both under the startup probe's budget, and refuses to copy more than
+   1,000,000 conversation thread rows or saved messages, naming `loom migrate`. No sync
+   state is read before their copy ends (rules 322 and 370 of
    [rolling upgrades](../architecture/rolling-upgrades.md#the-rules) give the queries that
    size the sync states and the learnings queue). The copy of the working-memory blocks and
    the conflict allowlist pairs takes about five minutes for a million live rows, and that
@@ -957,12 +958,14 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    for a million rows, which `SELECT count() FROM loom.shared FINAL` counts. The thread copy
    prints a line per million rows, `SELECT count() FROM loom.conversation_threads` gives
    their number, and with both stores on one host it copied 1,000,000 rows in 34 seconds; a
-   network between them slows it, and its first lines give the rate. A boot runs a step
-   still open, as after a `--target` migrate, before it is ready, and resumes one stopped by
-   its startup probe or a timeout from the last page it recorded ([how a table
-   moves](../architecture/storage-layout.md#how-a-table-moves) says which steps record one).
-   If a step fails, `loom migrate`'s error names it. The step that copies the originals'
-   catalog rows and upload records ([rolling
+   network between them slows it, and its first lines give the rate. The copy of the saved
+   messages prints a line per million too, and
+   `SELECT count() FROM loom.conversations WHERE is_saved AND tombstoned_at IS NULL` gives
+   their number. A boot runs a step still open, as after a `--target` migrate, before it is
+   ready, and resumes one stopped by its startup probe or a timeout from the last page it
+   recorded ([how a table moves](../architecture/storage-layout.md#how-a-table-moves) says
+   which steps record one). If a step fails, `loom migrate`'s error names it. The step that
+   copies the originals' catalog rows and upload records ([rolling
    upgrades](../architecture/rolling-upgrades.md#the-rules), rule 417) writes one row per
    namespace and original and one per uploader of each, at about 25,000 rows a second. The
    steps that copy the document sources' registry, their push setups and the mirrors

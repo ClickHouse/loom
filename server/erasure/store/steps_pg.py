@@ -2884,6 +2884,10 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "how far the copy of the ClickHouse thread rows has gone: when it ended, or the "
         "walk in progress with the last (org, namespace, thread_id) it copied; no content."
     ),
+    "loom.saved_states_backfill": (
+        "how far the copy of ClickHouse's saved messages has gone: when it ended, or the "
+        "last (org, namespace, thread_id) it copied; no content."
+    ),
     "loom.content_deliveries": (
         "a random token and a lease end per (org, namespace) of a content send in flight; "
         "no content. Deleted by its sender once its send answered, or past its lease and "
