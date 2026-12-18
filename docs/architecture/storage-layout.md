@@ -908,11 +908,10 @@ a Postgres head that is not journaled (the mirrors, `agent_runs`, `operator_edge
 head's commit version, `conversation_threads` on the head's `updated_at`, and the record
 projections on each record version a commit wrote; the journal's projection (`memory`)
 keeps its key's own version and is reconciled after a restore by its anti-join against
-`memory_revisions`, `shared` follows
-`shared_current` (`shared_follow_heads`), and `documents` is reconciled from
-`knowledge_heads`, a document with no head kept as restored. `sql_access` grants, its
-wildcards (`namespace = '*'` for one org, `org = '*'` for every org) included, reach only
-the cell's ClickHouse, whose user a SQL user is.
+`memory_revisions`, `shared` follows `shared_current` (`shared_follow_heads`), and
+`documents` is reconciled from `knowledge_heads`, a document with no head kept as
+restored. `sql_access` grants, its wildcards (`namespace = '*'` for one org, `org = '*'`
+for every org) included, reach only the cell's ClickHouse, whose user a SQL user is.
 
 An erasure saga's steps that change identity tables (`grants.revoke`,
 `groups.remove_member`, `personal.retire`, and `collections.forget_owner`) commit in the
@@ -2189,8 +2188,8 @@ Tables move only in a Postgres-mode deployment. A deployment whose ClickHouse re
 the `clickhouse` authority moves to Postgres with the [authority
 migration](authority-migration.md) command, which a process configured for Postgres
 names on that record. The layout depends on the Postgres authority: `memory` is derived
-from `memory_current`, and the code-link worker reads the journal. A ClickHouse-only deployment moves no table, and every build keeps the
-ClickHouse-only path.
+from `memory_current`, and the code-link worker reads the journal. A ClickHouse-only
+deployment moves no table, and every build keeps the ClickHouse-only path.
 
 A move is one table, or a group that flips together: the tables one statement reads in
 one store, and the tables a cache reads with the counter that invalidates it
