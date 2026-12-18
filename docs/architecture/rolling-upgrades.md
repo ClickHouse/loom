@@ -9613,7 +9613,7 @@ before.
      fence and the step drains first. A rollback is the full stop's restore: N-1 drains
      again. `tests/unit/test_memory_refusals.py` checks that the step takes no fence under
      this authority and drains under ClickHouse alone,
-     `tests/unit/test_delivery_sends_unfenced.py` that a stripe raises there, and
+     `tests/unit/test_delivery_sends_unfenced.py` that taking a stripe raises there, and
      `tests/unit/test_refusal_fence_census.py` the places that still take stripes; the
      mixed-version gate does not check this rule.
 
