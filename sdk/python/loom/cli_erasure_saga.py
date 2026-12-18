@@ -10,9 +10,10 @@ user id, or one or more namespaces; `loom erasure speaker erase`, `loom erasure 
   loom erasure status ERASURE_ID
   loom erasure list --email ana@acme.com
 
-`request` prints what the scope erases and asks for the word before it sends anything; it
-prints what the erasure did and left, as `status` does, and exits 1 when it failed.
-`export` writes the server's answer to a file only you can read and prints its counts.
+`request` prints what the scope erases, in which org on which server, and asks for the
+word before it sends anything; it prints what the erasure did and left, as `status` does,
+and exits 1 when it failed. Under --json it prints the server's answer alone on stdout.
+`export` writes the server's answer to a new file only you can read and prints its counts.
 
 `erase` reads a file `loom erasure speaker preview --save` wrote and sends the request
 built from it (`loom.erasure.speaker_request_from_preview`). Before it asks, it prints the
@@ -31,26 +32,27 @@ import contextlib
 import json
 import os
 import sys
-from collections.abc import Mapping, Sequence
-from typing import Any, Final
+from collections.abc import AsyncIterator, Mapping, Sequence
+from typing import Any, Final, TextIO
 
 from loom import cli_output, cli_text
+from loom._address import server_shown
 from loom.cli_curator import _line, _session, _session_options
-from loom.cli_docs import _escaped
+from loom.cli_docs import _escaped, text_out
 from loom.errors import LoomError, NotAppliedError
 
 CONFIRM_WORD: Final = "erase"
 NAME_ONLY_LINES: Final = 50
 LIST_DEFAULT: Final = 20
 SECTION_LIMIT: Final = 10_000
-# The sections of an export, as its answer names them, and as a line reads them.
+# The sections of an export, as its answer names them.
 _SECTIONS: Final = (
-    ("memory", "memory"),
-    ("knowledge", "knowledge"),
-    ("conversations", "conversations"),
-    ("conversation_threads", "conversation threads"),
-    ("agent_events", "agent events"),
-    ("audit_log", "audit log"),
+    "memory",
+    "knowledge",
+    "conversations",
+    "conversation_threads",
+    "agent_events",
+    "audit_log",
 )
 _SEP: Final = "  "
 _DOT: Final = " · "
@@ -131,7 +133,7 @@ def add_saga_parsers(cmds: Any) -> None:
     )
     _scope_options(export)
     export.add_argument(
-        "--out", metavar="FILE", required=True, help="the file to write, readable by you only"
+        "--out", metavar="FILE", required=True, help="a new file to write, readable by you only"
     )
     export.add_argument(
         "--section-limit",
@@ -188,14 +190,19 @@ def person_text(identifiers: Mapping[str, Any]) -> str:
     return f"a person ({', '.join(parts)})" if parts else "a person"
 
 
-def _waits(row: Mapping[str, Any]) -> str:
+def _waits(row: Mapping[str, Any]) -> str | None:
+    """What a legal hold keeps, or that nothing is left once the erasure completed; None
+    while it runs, after it failed, or when the answer holds no hold fields (their read
+    failed, or the server predates them)."""
     # A user erasure's census covers only what is filed under the user id.
     nothing = (
         "nothing filed under this user id" if row.get("scope_type") == "user_id" else "nothing"
     )
-    waiting = row.get("waiting_on_holds") or []
+    waiting = row.get("waiting_on_holds")
+    readable = " in the namespaces whose holds you can read" if row.get("holds_partial") else ""
     if not waiting:
-        return f"Left behind: {nothing}"
+        done = waiting is not None and row.get("status") == "completed"
+        return f"Left behind: {nothing}{readable}" if done else None
     parts = []
     for w in waiting:
         hold = _line(w.get("hold_id")) if w.get("hold_id") else "a released hold"
@@ -204,7 +211,7 @@ def _waits(row: Mapping[str, Any]) -> str:
         parts.append(
             f"{what} on {hold}" + (f" ({_plural(turns, 'turn', 'turns')})" if turns else "")
         )
-    return f"Left behind: {nothing} outside legal holds{_DOT}{_DOT.join(parts)}"
+    return f"Left behind: {nothing} outside legal holds{readable}{_DOT}{_DOT.join(parts)}"
 
 
 def _written_left_lines(s: Mapping[str, Any]) -> list[str]:
@@ -279,7 +286,8 @@ def status_lines(s: Mapping[str, Any]) -> list[str]:
     if residue := s.get("residue") or {}:
         found = ", ".join(f"{_line(t)} {int(c):,}" for t, c in sorted(residue.items()))
         lines.append(f"Residue found: {found}")
-    lines.append(_waits(s))
+    if waits := _waits(s):
+        lines.append(waits)
     lines += _written_left_lines(s)
     return lines
 
@@ -379,17 +387,27 @@ def _requester(args: argparse.Namespace, base_url: str | None) -> str:
     return str(credentials.whoami(args.profile, base_url).get("subject") or "")
 
 
-def _confirmed(args: argparse.Namespace) -> bool | None:
+def _confirmed(args: argparse.Namespace, out: TextIO) -> bool | None:
     """True to erase, False when the person typed something else, None when nothing can
-    confirm (no --confirm off a terminal, or a --confirm other than the word)."""
+    confirm (no --confirm off a terminal, or a --confirm other than the word). The prompt
+    goes to `out`."""
     if args.confirm is not None:
         return True if args.confirm == CONFIRM_WORD else None
     if not sys.stdin.isatty():
         return None
+    print(f"Type {CONFIRM_WORD} to confirm: ", end="", file=out, flush=True)
     try:
-        return input(f"Type {CONFIRM_WORD} to confirm: ").strip() == CONFIRM_WORD
+        return input().strip() == CONFIRM_WORD
     except EOFError:
         return False
+
+
+@contextlib.asynccontextmanager
+async def _agent(args: argparse.Namespace, base_url: str | None) -> AsyncIterator[Any]:
+    """An agent on `--org`, else the token's org, with the stored session: an erasure call
+    names no namespace of its own."""
+    async with _session(argparse.Namespace(**{**vars(args), "namespace": ""}), base_url) as a:
+        yield a
 
 
 async def _erase(
@@ -397,8 +415,7 @@ async def _erase(
 ) -> Any:
     from loom.erasure import ErasureClient
 
-    session = argparse.Namespace(**{**vars(args), "namespace": ""})
-    async with _session(session, base_url) as agent:
+    async with _agent(args, base_url) as agent:
         return await ErasureClient(agent).request_speaker_from_preview(
             saved,
             requester=requester,
@@ -429,7 +446,7 @@ def run_erase(args: argparse.Namespace, base_url: str | None) -> int:
     session = cli_output.session_words(args)
     if warnings := warning_lines(saved, path, session=session):
         print("\n".join(warnings))
-    confirmed = _confirmed(args)
+    confirmed = _confirmed(args, sys.stdout)
     if confirmed is None:
         print(f"loom erasure: erase needs --confirm {CONFIRM_WORD}", file=sys.stderr)
         return 2
@@ -472,19 +489,21 @@ def scope_of(args: argparse.Namespace) -> tuple[str, str]:
     return ("namespace", names[0]) if len(names) == 1 else ("namespace_list", json.dumps(names))
 
 
-def erase_words(scope_type: str, scope_value: str) -> str:
-    """What an erasure of the scope deletes, printed before it is confirmed."""
+def erase_words(scope_type: str, scope_value: str, *, org: str, server: str) -> str:
+    """What an erasure of the scope deletes, and in which org on which server, printed
+    before it is confirmed."""
+    org_on = f"org {_line(org)} on {_line(server)}"
     if scope_type == "user_id":
         return (
             f"Erases every row filed under user id {_line(scope_value)} in every namespace of "
-            "the org. What a person wrote under their own account is filed under no user id "
-            "and stays. Nothing can be restored."
+            f"{org_on}. What the person wrote under their own account is filed under another "
+            'user id and stays: the "Not erased" line counts it. Nothing can be restored.'
         )
     names = json.loads(scope_value) if scope_type == "namespace_list" else [scope_value]
     where = (
-        f"namespace {_line(names[0])}"
+        f"namespace {_line(names[0])} of {org_on}"
         if len(names) == 1
-        else f"{len(names):,} namespaces: {', '.join(_line(n) for n in names)}"
+        else f"{len(names):,} namespaces of {org_on}: {', '.join(_line(n) for n in names)}"
     )
     return (
         f"Erases every memory, document, conversation and event in {where}. Nothing can be "
@@ -492,13 +511,18 @@ def erase_words(scope_type: str, scope_value: str) -> str:
     )
 
 
+async def _target(args: argparse.Namespace, base_url: str | None) -> tuple[str, str]:
+    """The org and server an erasure call goes to, read before anything is sent."""
+    async with _agent(args, base_url) as agent:
+        return str(agent.org), server_shown(agent.transport.base_url)
+
+
 async def _request(
     args: argparse.Namespace, base_url: str | None, scope: tuple[str, str], requester: str
 ) -> Any:
     from loom.erasure import ErasureClient
 
-    session = argparse.Namespace(**{**vars(args), "namespace": ""})
-    async with _session(session, base_url) as agent:
+    async with _agent(args, base_url) as agent:
         return await ErasureClient(agent).request(
             scope_type=scope[0], scope_value=scope[1], requester=requester, reference=args.reference
         )
@@ -507,20 +531,24 @@ async def _request(
 def run_request(args: argparse.Namespace, base_url: str | None) -> int:
     """Run `loom erasure request`."""
     scope = scope_of(args)
+    out = text_out(args)
     try:
         requester = _requester(args, base_url)
+        org, server = asyncio.run(_target(args, base_url))
     except LoomError as e:
         return _refused(e)
-    print(erase_words(*scope))
-    confirmed = _confirmed(args)
+    print(erase_words(*scope, org=org, server=server), file=out)
+    confirmed = _confirmed(args, out)
     if confirmed is None:
         print(f"loom erasure: request needs --confirm {CONFIRM_WORD}", file=sys.stderr)
         return 2
     if not confirmed:
-        print("Nothing was erased.")
+        print("Nothing was erased.", file=out)
         return 1
+    # The org the sentence named, whatever the token says by the time it is sent.
+    sent = argparse.Namespace(**{**vars(args), "org": org})
     try:
-        answer = asyncio.run(_request(args, base_url, scope, requester))
+        answer = asyncio.run(_request(sent, base_url, scope, requester))
     except LoomError as e:
         return _refused(e)
     if args.json:
@@ -548,8 +576,7 @@ async def _export(
 ) -> Any:
     from loom.erasure import ErasureClient
 
-    session = argparse.Namespace(**{**vars(args), "namespace": ""})
-    async with _session(session, base_url) as agent:
+    async with _agent(args, base_url) as agent:
         return await ErasureClient(agent).export(
             scope_type=scope[0],
             scope_value=scope[1],
@@ -561,9 +588,9 @@ async def _export(
 def export_lines(path: str, answer: Mapping[str, Any]) -> list[str]:
     """The counts of an export written to `path`, and the sections cut at the limit."""
     counts = answer.get("counts") or {}
-    found = ", ".join(f"{word} {int(counts.get(key) or 0):,}" for key, word in _SECTIONS)
+    found = ", ".join(f"{key.replace('_', ' ')} {int(counts.get(key) or 0):,}" for key in _SECTIONS)
     lines = [f"Exported to {_escaped(path)}: {found}"]
-    cut = [word for key, word in _SECTIONS if (answer.get(key) or {}).get("truncated")]
+    cut = [key.replace("_", " ") for key in _SECTIONS if (answer.get(key) or {}).get("truncated")]
     if cut:
         lines.append(
             f"Stopped at the limit in {', '.join(cut)}: raise --section-limit for the rest"
@@ -571,12 +598,21 @@ def export_lines(path: str, answer: Mapping[str, Any]) -> list[str]:
     return lines
 
 
+def _write_new(path: str, data: Any) -> None:
+    """Write `data` as JSON to a new file only its owner can read: an existing file or a
+    link at `path` is refused, never followed or overwritten."""
+    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
+    with os.fdopen(os.open(path, flags, 0o600), "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2, default=str)
+
+
 def run_export(args: argparse.Namespace, base_url: str | None) -> int:
     """Run `loom erasure export`."""
-    from loom.cli_erasure import write_private
-
     if not 1 <= args.section_limit <= 100_000:
         print("loom erasure: --section-limit takes 1 to 100000", file=sys.stderr)
+        return 2
+    if os.path.lexists(args.out):
+        print(f"loom erasure: {_escaped(args.out)} exists: name a new file", file=sys.stderr)
         return 2
     scope = scope_of(args)
     try:
@@ -585,7 +621,7 @@ def run_export(args: argparse.Namespace, base_url: str | None) -> int:
     except LoomError as e:
         return _refused(e)
     try:
-        write_private(args.out, answer)
+        _write_new(args.out, answer)
     except OSError as e:
         print(f"loom erasure: {_line(e)}", file=sys.stderr)
         return 1
@@ -602,16 +638,14 @@ BY_EMAIL_NOT_READY: Final = (
 async def _status(args: argparse.Namespace, base_url: str | None) -> Any:
     from loom.erasure import ErasureClient
 
-    session = argparse.Namespace(**{**vars(args), "namespace": ""})
-    async with _session(session, base_url) as agent:
+    async with _agent(args, base_url) as agent:
         return await ErasureClient(agent).status(args.erasure_id)
 
 
 async def _list(args: argparse.Namespace, base_url: str | None) -> Any:
     from loom.erasure import ErasureClient
 
-    session = argparse.Namespace(**{**vars(args), "namespace": ""})
-    async with _session(session, base_url) as agent:
+    async with _agent(args, base_url) as agent:
         return await ErasureClient(agent).list(
             limit=args.limit, status=args.status, person_email=args.email
         )

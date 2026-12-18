@@ -45732,7 +45732,7 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": "the file to write, readable by you only",
+           "help": "a new file to write, readable by you only",
            "metavar": "FILE"
           },
           {

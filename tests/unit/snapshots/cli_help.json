@@ -2340,7 +2340,7 @@
  ],
  "loom erasure export": [
   "usage: loom erasure export [-h] (--user-id USER_ID | --namespace NAMESPACE) [--requester REQUESTER] --out FILE [--section-limit SECTION_LIMIT] [--org ORG] [--server SERVER] [--profile PROFILE]",
-  "options: -h, --help show this help message and exit --user-id USER_ID what is filed under this user id, in every namespace (org admin) --namespace NAMESPACE a namespace (repeatable; admin on it, an org admin for several) --requester REQUESTER who asked for it (default: the signed-in subject) --out FILE the file to write, readable by you only --section-limit SECTION_LIMIT rows a section, 1 to 100000 (default 10000) --org ORG its org (default: the token's) --server SERVER server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json) --profile PROFILE credentials profile (default: LOOM_PROFILE or 'default')"
+  "options: -h, --help show this help message and exit --user-id USER_ID what is filed under this user id, in every namespace (org admin) --namespace NAMESPACE a namespace (repeatable; admin on it, an org admin for several) --requester REQUESTER who asked for it (default: the signed-in subject) --out FILE a new file to write, readable by you only --section-limit SECTION_LIMIT rows a section, 1 to 100000 (default 10000) --org ORG its org (default: the token's) --server SERVER server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json) --profile PROFILE credentials profile (default: LOOM_PROFILE or 'default')"
  ],
  "loom erasure status": [
   "usage: loom erasure status [-h] [--json] [--org ORG] [--server SERVER] [--profile PROFILE] ERASURE_ID",

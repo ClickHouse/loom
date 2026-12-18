@@ -1083,10 +1083,12 @@ async with Agent(org="acme", namespace="support", agent="privacy-desk") as admin
         print(out["failure_reason"], out["residue"])
 ```
 
-From a terminal, the SDK package's `loom erasure request` prints what the scope erases,
-asks for the word `erase` (or takes `--confirm erase`), then prints what the erasure did
-and left, as `loom erasure status` does, and exits 1 when it failed. `loom erasure export`
-writes the export to a file only you can read and prints its counts:
+From a terminal, the SDK package's `loom erasure request` prints what the scope erases
+and the org and server it goes to, asks for the word `erase` (or takes `--confirm erase`),
+then prints what the erasure did and left, as `loom erasure status` does, and exits 1 when
+it failed. Under `--json` it prints the server's answer alone on stdout and the rest on
+stderr. `loom erasure export` writes the export to a new file only you can read, refusing
+a path that exists, and prints its counts:
 
 ```bash
 loom erasure request --user-id u-42 --reference PRIV-4411 --confirm erase

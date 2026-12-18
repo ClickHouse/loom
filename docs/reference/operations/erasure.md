@@ -88,7 +88,7 @@ Erase the rows about a user or namespace (the audit trail is kept).
 | `residue` | `dict[str, int]` | Nonzero counts by substrate; `{}` for a withheld mirror receipt does not prove absence. |
 | `verified_at` | `datetime \| None` | Census completion time (UTC), or `None` when incomplete, never run or withheld; only status/list to a flat platform admin expose marked evidence. |
 | `census` | `dict[str, int] \| None` | Complete census counts including zeros, or `None` when unavailable or withheld. |
-| `held_skipped` | `int \| None` | Documents the erasure skipped because a legal hold covered them, as `erasure.status` answers them: a `completed` erasure with documents waiting on a hold erased all but those. |
+| `held_skipped` | `int \| None` | Documents the erasure skipped because a legal hold covered them, as `erasure.status` answers them; namespace admins of their namespaces and org admins, less the restricted namespaces and collections an org admin may not read. |
 | `waiting_on_holds` | `list[WaitingOnHold] \| None` | Those not erased yet, by the hold that keeps them; the same readers. |
 | `holds_partial` | `bool \| None` | True when the erasure's scope reaches namespaces whose legal holds you may not read, so the two fields above may leave some out; the same readers. |
 | `purge` | `bool` | Always true: every erasure deletes its scope's rows and never tombstones them. |

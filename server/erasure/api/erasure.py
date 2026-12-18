@@ -231,9 +231,8 @@ class ErasureRequestOutput(BaseModel):
     # Complete census counts including zeros, or `None` when unavailable or withheld.
     census: dict[str, int] | None = None
     # Documents the erasure skipped because a legal hold covered them, as `erasure.status`
-    # answers them: a `completed` erasure with documents waiting on a hold erased all but
-    # those. Namespace admins of their namespaces and org admins, less the restricted
-    # namespaces and collections an org admin may not read; absent for anyone else.
+    # answers them; namespace admins of their namespaces and org admins, less the
+    # restricted namespaces and collections an org admin may not read.
     held_skipped: int | None = None
     # Those not erased yet, by the hold that keeps them; the same readers.
     waiting_on_holds: list[WaitingOnHold] | None = None

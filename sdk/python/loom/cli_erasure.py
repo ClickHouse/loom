@@ -442,11 +442,6 @@ def save(
         "request": saved_request(body, answer),
         "answer": answer,
     }
-    write_private(path, data)
-
-
-def write_private(path: str, data: Any) -> None:
-    """Write `data` as JSON to a file only its owner can read."""
     fd = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         # os.open sets the mode only on a file it creates: an older file is narrowed
