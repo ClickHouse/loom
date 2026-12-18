@@ -21721,6 +21721,7 @@
             "help",
             "file",
             "point",
+            "backup_end",
             "other_deployment",
             "past_erasure_window",
             "checkpoints_after_point",
@@ -21783,6 +21784,21 @@
            "type": null,
            "required": true,
            "help": "the time the restored backup started, from the backup's own record (ISO 8601, UTC when no offset); an earlier time runs again an erasure that completed in between, and a later one is refused when the copy lacks an erasure it skips",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--backup-end"
+           ],
+           "dest": "backup_end",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the time the restored backup finished, from the same record: a session erasure whose census fell while the backup ran, from the clocks' skew before --point to that after this time, is not carried when the copy holds a row of its session, which may be a turn written since. Without it the backup counts as running until the export. A Lite copy of a stopped directory ends at --point",
            "metavar": null
           },
           {

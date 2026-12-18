@@ -855,7 +855,8 @@ async def test_a_session_run_after_the_backup_runs_again_over_an_earlier_complet
     point = datetime.now(UTC).replace(microsecond=0)
     await asyncio.sleep(1.1)  # the backup starts after the point's second
     backup = {t: _rows(ch_client, o.org, t) for t in _TABLES}
-    await asyncio.sleep(CLOCK_MARGIN_S)  # the run's census is past the skew of the point
+    ended = datetime.now(UTC)
+    await asyncio.sleep(CLOCK_MARGIN_S + 1.1)  # the run's census is past the backup's skew
     await run(started=False)
     assert turns() == []
     _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))
@@ -872,9 +873,12 @@ async def test_a_session_run_after_the_backup_runs_again_over_an_earlier_complet
             ch_client.insert(f"loom.{t}", rows.result_rows, column_names=rows.column_names)
     assert turns() == ["m-between"]
 
-    async def applied(at: datetime, rc: int = 0) -> str:
+    async def applied(at: datetime, rc: int = 0, end: datetime | None = ended) -> str:
         with pipeline_actor(cli_actor("restore-carry")):
-            assert await restore_carry.apply_record(record, at, apply=True, ch=store) == rc
+            carried = restore_carry.apply_record(
+                record, at, apply=True, ch=store, backup_end=max(at, end) if end else None
+            )
+            assert await carried == rc
         out = capsys.readouterr().out
         (line,) = [x for x in out.splitlines() if f" erasure {erasure_id} " in x]
         return line
@@ -883,6 +887,9 @@ async def test_a_session_run_after_the_backup_runs_again_over_an_earlier_complet
     # counts the turn, which no step deletes.
     near = census.replace(microsecond=0) - timedelta(seconds=2)
     assert ": not carried: its last census" in await applied(near, rc=3)
+    assert turns() == ["m-between"]
+    # Not told when the backup ended, the apply takes it as running until the export.
+    assert ": not carried: its last census" in await applied(point, rc=3, end=None)
     assert turns() == ["m-between"]
     assert ": issued, residue 0" in await applied(point)
     assert turns() == []

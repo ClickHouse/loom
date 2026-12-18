@@ -649,8 +649,17 @@ def _head(
     )
 
 
-def _run(path: Path, *, apply: bool, ch: RecordingCH, point: datetime = POINT) -> int:
-    return asyncio.run(restore_carry.apply_record(path, point, apply=apply, ch=ch))
+def _run(
+    path: Path,
+    *,
+    apply: bool,
+    ch: RecordingCH,
+    point: datetime = POINT,
+    backup_end: datetime | None = None,
+) -> int:
+    return asyncio.run(
+        restore_carry.apply_record(path, point, apply=apply, ch=ch, backup_end=backup_end)
+    )
 
 
 def test_every_kind_is_issued_in_order_with_its_audit_row(
@@ -1006,6 +1015,13 @@ def test_the_apply_refuses_a_file_that_is_not_a_record_and_a_bad_point(
     args = ["restore-carry", "apply", "--file", str(other), "--point", "yesterday"]
     assert app.main(args) == 2
     assert "is not an ISO 8601 time" in capsys.readouterr().err
+    args = [*args[:-1], _iso(POINT), "--backup-end", "later"]
+    assert app.main(args) == 2
+    assert "--backup-end 'later' is not an ISO 8601 time" in capsys.readouterr().err
+    record = _record(tmp_path)
+    early = POINT - timedelta(seconds=1)
+    assert _run(record, apply=False, ch=RecordingCH(), backup_end=early) == 2
+    assert "--backup-end is earlier than --point" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(
@@ -3081,12 +3097,12 @@ def test_a_session_completion_in_the_copy_stands_only_for_a_last_census_before_t
     before the point stands for the saga's last run only when that run's census is
     earlier than the point less the clocks' skew. Else every step runs. With no census
     time in the file (a receipt of it names none, or the audit log holds no receipt of a
-    saga the ledger holds), the erasure's time there stands for it. Within the skew of the
-    point, before or after it, the copy's rows of the session may be turns the run deleted
-    or turns written since: a copy that holds any is not carried, and no step runs, even
-    when its completed row names the last census; in one that holds none every step runs
-    and finds nothing to delete. The apply's own completed row stands for the run, so the
-    record applied again issues nothing."""
+    saga the ledger holds), the erasure's time there stands for it. While the backup ran,
+    from the skew before the point to the skew after its end, the copy's rows of the
+    session may be turns the run deleted or turns written since: a copy that holds any is
+    not carried, and no step runs, even when its completed row names the last census; in
+    one that holds none every step runs and finds nothing to delete. The apply's own
+    completed row stands for the run, so the record applied again issues nothing."""
 
     completed = [_ledger("completed", []) | {"saga_scope": "session"}]
 
@@ -3098,13 +3114,14 @@ def test_a_session_completion_in_the_copy_stands_only_for_a_last_census_before_t
         census: datetime | None = None,
         rows: int = 0,
         rc: int = 0,
+        end: datetime | None = POINT,
     ) -> list[str]:
         held = [row | {"verified_at": census} for row in completed]
         ch = RecordingCH().on("AND (last_checkpoint_at < {before:DateTime}", held)
         ch.on("SELECT 1 AS hit FROM loom.erasure_requests", [{"hit": 1}] if again else [])
         copy = _Copy(monkeypatch, _copy(ch))
         copy.sessions[_SESSION["scope_value"]] = rows
-        assert _run(_record(tmp_path, entry), apply=apply, ch=copy.ch) == rc
+        assert _run(_record(tmp_path, entry), apply=apply, ch=copy.ch, backup_end=end) == rc
         return copy.names()
 
     later = _erasure(AFTER) | _SESSION | {"verified_at": _iso(POINT + timedelta(minutes=5))}
@@ -3128,7 +3145,8 @@ def test_a_session_completion_in_the_copy_stands_only_for_a_last_census_before_t
         near = later | {"verified_at": _iso(last)}
         assert applied(near, apply=apply, census=exact, rows=2, rc=3) == []
         out, err = capsys.readouterr()
-        assert "skew of the point, and the copy holds 2 rows of the session" in out
+        assert "the backup may have run, from the clocks' skew before the point" in out
+        assert "and the copy holds 2 rows of the session" in out
         assert "1 erasures are not carried" in err
     # So at the window's lower edge, the skew before the point's second.
     edge = later | {"verified_at": _iso(POINT - timedelta(seconds=CLOCK_MARGIN_S))}
@@ -3145,6 +3163,20 @@ def test_a_session_completion_in_the_copy_stands_only_for_a_last_census_before_t
     assert applied(later | {"verified_at": _iso(after)}, rows=2, rc=3) == []
     past = later | {"verified_at": _iso(POINT + timedelta(seconds=CLOCK_MARGIN_S + 1))}
     assert applied(past, rows=2) == ["erasure"]
+    capsys.readouterr()
+    # The backup copied the ledger first and the session's turns 9 seconds in: a census
+    # 7 seconds in, with a turn written at 8, leaves the copy a turn the store kept and
+    # no later checkpoint. Within the skew of the backup's end the census is read as
+    # during it, and so is any before the export when the apply is not told the end.
+    during = later | {"verified_at": _iso(POINT + timedelta(seconds=7))}
+    assert applied(during, rows=1, end=None, rc=3) == []
+    out = capsys.readouterr().out
+    assert "after the backup's end (the export's time: no --backup-end)" in out
+    assert applied(later, rows=1, end=None, rc=3) == []
+    assert applied(during, rows=1, end=POINT + timedelta(seconds=2), rc=3) == []
+    assert "after the backup's end (--backup-end)" in capsys.readouterr().out
+    assert applied(during, rows=1, end=POINT + timedelta(seconds=1)) == ["erasure"]
+    assert applied(during, end=None) == ["erasure"]
     capsys.readouterr()
     # A copy that holds no row of the session holds no turn the run deleted: the steps
     # run, find nothing to delete, and the apply's receipt closes a start the copy holds.

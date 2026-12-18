@@ -578,6 +578,14 @@ def _add_restore_carry_parser(sub: Any) -> None:
         "in between, and a later one is refused when the copy lacks an erasure it skips",
     )
     a.add_argument(
+        "--backup-end",
+        help="the time the restored backup finished, from the same record: a session "
+        "erasure whose census fell while the backup ran, from the clocks' skew before "
+        "--point to that after this time, is not carried when the copy holds a row of its "
+        "session, which may be a turn written since. Without it the backup counts as "
+        "running until the export. A Lite copy of a stopped directory ends at --point",
+    )
+    a.add_argument(
         "--other-deployment",
         action="store_true",
         help="apply although the copy records another deployment id than the record, or "
@@ -652,6 +660,14 @@ def _cmd_apply(args: argparse.Namespace) -> int:
             f"loom restore-carry: --point {args.point!r} is not an ISO 8601 time", file=sys.stderr
         )
         return 2
+    try:
+        backup_end = _parse_point(args.backup_end) if args.backup_end else None
+    except ValueError:
+        print(
+            f"loom restore-carry: --backup-end {args.backup_end!r} is not an ISO 8601 time",
+            file=sys.stderr,
+        )
+        return 2
     if not args.dry_run and not _bucket_client_installed():
         return 2  # an erasure lists the document bucket
 
@@ -664,6 +680,7 @@ def _cmd_apply(args: argparse.Namespace) -> int:
             other_deployment=args.other_deployment,
             past_window=args.past_erasure_window,
             checkpoints_after_point=args.checkpoints_after_point,
+            backup_end=backup_end,
         )
 
     return run_connected(_go, org_free=_apply_org_free(args))
@@ -1512,8 +1529,10 @@ async def apply_record(
     other_deployment: bool = False,
     past_window: bool = False,
     checkpoints_after_point: bool = False,
+    backup_end: datetime | None = None,
 ) -> int:
-    """The apply's body; returns its exit code."""
+    """The apply's body; returns its exit code. `backup_end` is when the backup finished,
+    None for unknown."""
     from server.core.ch import sequential_reads
     from server.erasure.store.ledger import APPLY_ACTOR_PREFIX
 
@@ -1521,6 +1540,9 @@ async def apply_record(
         header = _checked(path)
     except (OSError, ValueError) as e:
         print(f"loom restore-carry: refused: {e}", file=sys.stderr)
+        return 2
+    if backup_end is not None and backup_end < point:
+        print("loom restore-carry: refused: --backup-end is earlier than --point", file=sys.stderr)
         return 2
     # Each read is of what the copy holds, and a second run must see the first's writes.
     with sequential_reads():
@@ -1541,6 +1563,7 @@ async def apply_record(
             sessions_from=_sessions_from(header, ""),
             receipts_from=_instant(header, "receipts_from", ""),
             newest=_newest_deletes(path),
+            backup_end=backup_end,
         )
         return await _apply_run(path, run, checkpoints_after_point)
 
@@ -1738,7 +1761,7 @@ def _since(point: datetime) -> datetime:
 def _runs_again(point: datetime, e: dict[str, Any]) -> bool:
     """Whether erasure `e` is run again for `point`: from `_since` on, and a session's from
     no later than the clocks' skew before the point's second, where its census may be one
-    the copy lacks the deletes of (`_census_near_point`)."""
+    the copy lacks the deletes of (`_census_in_backup`)."""
     from server.storage.retention_state import CLOCK_MARGIN_S
 
     since = _since(point)
@@ -1855,6 +1878,8 @@ class _Apply:
     # The session erasures this run named not carried, by id (`_erasure`): their removal
     # is the operator's to send again.
     not_carried: set[str] = field(default_factory=set)
+    # When the backup finished (`--backup-end`), None for unknown: until the export.
+    backup_end: datetime | None = None
 
 
 async def _status(carry: Awaitable[str]) -> str:
@@ -2421,9 +2446,10 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
     empty, holds its deletes and the turns written since, which it kept: no step runs,
     and its receipt and completed row are written (`saga.complete_session_carried`). A
     completed row of a session saga from before the point stands only for its last run
-    (`_last_run_in_copy`). Within the clocks' skew of the point, the copy's rows of the
-    session may be turns that run deleted or turns written since, and no clock tells
-    which: a copy that holds any is not carried, and no step runs (`_census_near_point`).
+    (`_last_run_in_copy`). While the backup ran, from the clocks' skew before the point to
+    that after its end, the copy's rows of the session may be turns that run deleted or
+    turns written since, and no clock tells which: a copy that holds any is not carried,
+    and no step runs (`_census_in_backup`).
     So too for a census before the point whose checkpoint of every step the copy's ledger
     lacks (`_ledger_unproven`). One that holds none runs every step, which finds nothing
     to delete, and writes the apply's receipt, which closes a start of the saga the backup
@@ -2440,7 +2466,7 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
         org, erasure_id, before=_trusted_before(run, e), actor=run.actor, ch=run.ch
     )
     completed = trusted is not None and trusted["status"] == "completed"
-    near = _census_near_point(run, e)
+    during = _census_in_backup(run, e)
     if completed and _last_run_in_copy(run, e):
         return "skipped: completed in the copy"
     # The live ledger leaves out a request older than its window, an apply's rows too.
@@ -2449,12 +2475,14 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
         return "skipped: completed in the copy by an earlier apply"
     census = _census_before_point(run, e)
     unproven = census is not None and _ledger_unproven(e, trusted)
-    if (near or unproven) and (rows := await _session_rows(run, e)):
+    if (during or unproven) and (rows := await _session_rows(run, e)):
         run.not_carried.add(erasure_id)
-        if near:
+        if during:
+            end = "--backup-end" if run.backup_end else "the export's time: no --backup-end"
             when = (
-                "its last census, or its time in the file when it names none, is within "
-                "the clocks' skew of the point,"
+                "its last census, or its time in the file when it names none, falls while "
+                "the backup may have run, from the clocks' skew before the point to that "
+                f"after the backup's end ({end}),"
             )
         else:
             when = (
@@ -2548,20 +2576,24 @@ def _last_run_in_copy(run: _Apply, e: dict[str, Any]) -> bool:
     return e["scope_type"] != "session" or _before_point(run, _last_census(e))
 
 
-def _census_near_point(run: _Apply, e: dict[str, Any]) -> bool:
-    """Whether the last census of session erasure `e` is within the clocks' skew of the
-    point, before or after it, the point read to the second, which the backup's start may
-    follow by up to a second: the backup may have copied the session's turns before or
-    after that run deleted them. A completed row that matches the census proves only that
-    it copied the ledger after the run; a turn written since may be in the copy and kept."""
+def _census_in_backup(run: _Apply, e: dict[str, Any]) -> bool:
+    """Whether the last census of session erasure `e` falls while the backup may have run:
+    from the clocks' skew before the point to that after the backup's end, each read to
+    the second, which the backup's own time may follow by up to a second, and until the
+    export when the end is unknown. The backup copies its tables one after another, so it
+    may have copied the session's turns before that run deleted them or after, with a
+    turn written since the census, and the ledger before or after the run. A completed row
+    that matches the census proves only that it copied the ledger after the run; a turn
+    written since may be in the copy, and the store kept it."""
     from server.storage.retention_state import CLOCK_MARGIN_S
 
-    at, point = _last_census(e), run.point.replace(microsecond=0)
-    return (
-        e["scope_type"] == "session"
-        and not _before_point(run, at)
-        and at < point + timedelta(seconds=CLOCK_MARGIN_S + 1)
-    )
+    at = _last_census(e)
+    if e["scope_type"] != "session" or _before_point(run, at):
+        return False
+    if run.backup_end is None:
+        return True
+    end = run.backup_end.replace(microsecond=0)
+    return at < end + timedelta(seconds=CLOCK_MARGIN_S + 1)
 
 
 def _last_census(e: dict[str, Any]) -> datetime:

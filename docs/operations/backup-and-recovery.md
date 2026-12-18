@@ -282,8 +282,8 @@ after the backup is absent from the copy too. After the cleanup, with every serv
 worker still stopped, issue the recorded removals again in the copy, a dry run first:
 
 ```bash
-loom restore-carry apply --file <file> --point <the time the backup started>
-loom restore-carry apply --file <file> --point <the time the backup started> --apply
+loom restore-carry apply --file <file> --point <the time the backup started> --backup-end <the time it finished>
+loom restore-carry apply --file <file> --point <the time the backup started> --backup-end <the time it finished> --apply
 ```
 
 No worker acts on a restored row before its removal is issued again. Start the deployment
@@ -1048,7 +1048,9 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   for a ClickHouse `BACKUP`, `system.backup_log` where that log is on (`system.backups`
   lists only the operations since the server last started).
   `SELECT formatDateTime(start_time, '%FT%TZ', 'UTC') FROM system.backup_log WHERE id = '<backup id>' AND status = 'BACKUP_CREATED'`
-  prints it in UTC: the column reads in the server's time zone, with no offset. The
+  prints it in UTC: the column reads in the server's time zone, with no offset.
+  `--backup-end` is the time the backup finished, from the same record (`end_time`):
+  without it, the apply takes the backup as running until the export. The
   apply and its dry run refuse a copy that holds a checkpoint of a carried erasure later
   than the point, and name each: a store that is not a restored copy, or a point earlier
   than the backup's start, shows one, and run again the erasure would delete what its
@@ -1078,10 +1080,11 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   no `verified_at` the erasure's time in the file, is as far before `--point`: the
   recovery worker can resume a saga it listed before a run completed it, and that later
   run deleted the turns written since. From those 5 seconds before `--point`'s whole
-  second to 6 seconds after it (the backup's start may follow `--point` by up to a
-  second), no clock tells whether the backup copied the session's turns before or after
-  the last run deleted them, and a completed row that names that census shows only that
-  the backup copied the ledger after it. When the copy holds a row of the session, a turn
+  second to 6 seconds after `--backup-end`'s (the backup's own times may follow them by
+  up to a second), or to the export without `--backup-end`, the backup ran: it copies
+  its tables one after another, so no clock tells whether it copied the session's turns
+  before or after the last run deleted them, with a turn written since, and a completed
+  row that names that census shows only that the backup copied the ledger after it. When the copy holds a row of the session, a turn
   that run deleted or one written since, the entry is not carried: the apply runs no step,
   writes nothing for it and exits 3. An `erasure.request` sent again for the session the
   record's line of that erasure names deletes every row of it the copy holds, a turn
@@ -1488,13 +1491,14 @@ removed since. The restore ends both before any client reaches it:
 
 4. With Lite still stopped, issue again on the directory the removals step 1 recorded, a
    dry run first, under the same settings. `--point` is the UTC time in the backup's name
-   ([backing up Lite](#backing-up-lite), step 3). When the settings set no
+   ([backing up Lite](#backing-up-lite), step 3), and so is `--backup-end`: the copy is
+   of a stopped directory, so it ends where it starts. When the settings set no
    `LOOM_JWT_SECRET`, pass
    `LOOM_JWT_SECRET="$(cat ~/.loom/lite/loom.key)"`, as for a key retire:
 
    ```bash
-   loom restore-carry apply --file ~/loom-lite-carry.jsonl --point <the time the backup started>
-   loom restore-carry apply --file ~/loom-lite-carry.jsonl --point <the time the backup started> --apply
+   loom restore-carry apply --file ~/loom-lite-carry.jsonl --point <the time the backup started> --backup-end <the same time>
+   loom restore-carry apply --file ~/loom-lite-carry.jsonl --point <the time the backup started> --backup-end <the same time> --apply
    ```
 
    It refuses just after a stop while a worker's last pass is within two lease terms (a
