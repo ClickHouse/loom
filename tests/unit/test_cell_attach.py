@@ -20,12 +20,13 @@ import httpx
 import pytest
 import pytest_asyncio
 
-from server.cli import cell_attach, cell_control, cell_scan
+from server.cli import cell_attach, cell_control, cell_participants, cell_scan
 from server.cli import cell_attach_beats as beats
 from server.cli import cell_attach_pg as apg
 from server.cli.cell_scan import Table
 from server.core import cell, instances
 from server.core.cell_ch import Refusal, Refused
+from server.insights.store import provider_participants
 from server.router.limits import ATTACH_BATCH, MAX_BODY_BYTES
 from server.settings import settings
 from tests.unit.cell_control_owner import owner as _owner
@@ -143,7 +144,8 @@ async def test_the_beats_read_the_cell_rows_from_postgres_on_the_pool(
 
     monkeypatch.setattr(instances, "read_recent", read_recent)
     monkeypatch.setattr(instances.pg, "fetch", fetch)
-    found = await beats.read_beats()
+    monkeypatch.setattr(provider_participants, "recent", _recent([]))
+    found = await beats.read_beats(object())
     assert [(b.instance_id, b.cell, b.mode, b.value) for b in found] == [
         ("a", "eu-1", "enforced", {}),
         ("b", None, "", None),
@@ -506,15 +508,15 @@ async def test_the_watch_refuses_every_unset_process_it_saw(
         [_beat("c", cell_name=None, live=False, stopped=True)],
     ]
 
-    at = datetime(2026, 1, 1, tzinfo=UTC)
+    at = cell_participants.Since(datetime(2026, 1, 1, tzinfo=UTC), "2026-01-01 00:00:00.000")
 
-    async def read_beats(*, since: datetime | None = None) -> list[beats.Beat]:
+    async def read_beats(_ch: Any, *, since: Any = None, **_kw: Any) -> list[beats.Beat]:
         assert since == at
         return rounds.pop(0)
 
     monkeypatch.setattr(beats, "read_beats", read_beats)
     clock = _Clock()
-    watch = beats.Watch(at, "first", clock)
+    watch = beats.Watch(None, at, "first", clock)
     await watch.read_once()
     await watch.read_once()
     assert [r.subject for r in watch.refusals()] == ["process a", "process d"]
@@ -537,11 +539,11 @@ async def test_the_watch_refuses_a_process_seen_without_a_cell_row_once_it_is_go
         [_beat("b", cell_name=None), _beat("c")],
     ]
 
-    async def read_beats(*, since: datetime | None = None) -> list[beats.Beat]:
+    async def read_beats(_ch: Any, **_kw: Any) -> list[beats.Beat]:
         return rounds.pop(0)
 
     monkeypatch.setattr(beats, "read_beats", read_beats)
-    watch = beats.Watch(datetime(2026, 1, 1, tzinfo=UTC), "first", _Clock())
+    watch = beats.Watch(None, None, "first", _Clock())
     await watch.read_once()
     assert watch.refusals() == []
     await watch.read_once()
@@ -552,17 +554,164 @@ async def test_the_watch_refuses_a_process_seen_without_a_cell_row_once_it_is_go
     ]
 
 
+_PID = "00000000-0000-0000-0000-0000000000aa"
+
+
+def _recent(rows: list[dict[str, Any]], seen: list[dict[str, Any]] | None = None) -> Any:
+    async def recent(_ch: Any, **kw: Any) -> list[dict[str, Any]]:
+        if seen is not None:
+            seen.append(kw)
+        return rows
+
+    return recent
+
+
+def _participant(i: str = _PID, *, live: bool = True, accounted: bool = False) -> beats.Beat:
+    p = cell_participants.Participant(i, "ops-box", "2026-01-01 00:00:00.000", live, accounted)
+    return beats.Beat(
+        instance_id=i, live=live, stopped=False, keys_fp="", last_beat=p.last_beat, participant=p
+    )
+
+
 @pytest.mark.asyncio
-async def test_the_watch_starts_from_a_time_on_postgres_clock(
+async def test_the_beats_add_the_participants_writing_clickhouse(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when step 4 takes the watch's start from ClickHouse: its text, in that
-    server's timezone, does not order against the heartbeats Postgres stamps."""
+    """The participants beating inside the widened window from the rescan's start on
+    ClickHouse's clock, each accounted when a cell row beating inside that window from the
+    start on Postgres's clock carries it."""
     at = datetime(2026, 1, 1, tzinfo=UTC)
+    other = "00000000-0000-0000-0000-0000000000bb"
+    rows = [
+        {"participant_id": i, "host_proof": "ops-box|b", "last_beat": "t", "live": 1}
+        for i in (_PID, other)
+    ]
+    seen: list[dict[str, Any]] = []
+    sent: list[tuple[Any, ...]] = []
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        if sql == instances._CELL_ROWS:
+            return []
+        sent.append((sql, *args))
+        return [{"fingerprint": json.dumps({"participant_id": other})}]
+
+    async def read_recent(**kw: Any) -> list[dict[str, Any]]:
+        assert kw["since"] == at
+        return []
+
+    monkeypatch.setattr(instances, "read_recent", read_recent)
+    monkeypatch.setattr(instances.pg, "fetch", fetch)
+    monkeypatch.setattr(provider_participants, "recent", _recent(rows, seen))
+    found = await beats.read_beats(object(), since=cell_participants.Since(at, "t0"))
+    assert [(b.instance_id, b.participant and b.participant.accounted) for b in found] == [
+        (_PID, False),
+        (other, True),
+    ]
+    assert seen[0]["since"] == "t0" and seen[0]["window_s"] == beats.widened_window_s()
+    carried_s = cell_participants._carried_window(beats.widened_window_s())
+    assert sent == [(instances._RECENT_FINGERPRINTS, carried_s, at)]
+
+
+@pytest.mark.asyncio
+async def test_attach_waits_for_an_unaccounted_participant_and_names_it_at_the_deadline() -> None:
+    """Held as a live instance with no cell row is: waited on within --wait, refused at the
+    deadline naming the participant and its host (fails while attach reads only the
+    heartbeats). One a cell row carries is its process's, judged by that process's beat."""
+
+    async def read() -> list[beats.Beat]:
+        return [_beat("a"), _participant(), _participant("acc", accounted=True)]
+
+    with pytest.raises(Refused) as refused:
+        await beats.settle(read, lambda found: _judge(found), apg.Wait(0))
+    assert [str(r) for r in refused.value.refusals] == [
+        f"participant {_PID} on ops-box: " + beats.UNACCOUNTED.format(until="--wait")
+    ]
+
+
+def test_a_stopped_unaccounted_participant_refuses_or_is_waited_out() -> None:
+    stopped = _participant(live=False)
+    refused = _judge([_beat("a"), stopped])
+    assert [r.subject for r in refused.refusals] == [f"participant {_PID} on ops-box"]
+    assert beats.UNACCOUNTED_STOPPED in str(refused.refusals[0])
+    assert "still booting" not in str(refused.refusals[0])
+    waited = _judge([_beat("a"), stopped], "wait")
+    assert (waited.refusals, waited.aging) == ([], {_PID: beats.UNACCOUNTED_STOPPED})
+    assert beats.waited_refusals(waited, "--wait")[0].subject == f"participant {_PID} on ops-box"
+
+
+@pytest.mark.asyncio
+async def test_the_watch_refuses_a_participant_seen_unaccounted_once_it_is_gone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Through the real beats read on faked stores. `gone` ran during the rescan and is
+    gone; `retired` registered and retired between two reads, so it is read only as a row
+    retired after the start: both are refused at the end, naming when each was last seen.
+    `still` writes on, left to the final checks. `booted` was seen before its first cell
+    beat, a later read found it retired with a cell row carrying it, and it stays the cell's
+    once the leader sweeps that row (fails while the watch forgets a read that found it
+    carried)."""
+    gone, still, retired, booted = (f"00000000-0000-0000-0000-00000000000{i}" for i in range(4))
+
+    def row(i: str, live: int = 1) -> dict[str, Any]:
+        return {"participant_id": i, "host_proof": "ops-box|b", "last_beat": "t", "live": live}
+
+    rounds = [
+        ([row(gone), row(still), row(booted)], []),
+        ([row(gone, 0), row(still), row(retired, 0), row(booted, 0)], [booted]),
+        ([row(gone, 0), row(still), row(retired, 0), row(booted, 0)], []),
+    ]
+    current: list[Any] = []
+
+    async def recent(_ch: Any, **_kw: Any) -> list[dict[str, Any]]:
+        current[:] = [rounds.pop(0)]
+        return current[0][0]
+
+    async def fetch(sql: str, *_args: Any) -> list[dict[str, Any]]:
+        if sql == instances._CELL_ROWS:
+            return []
+        return [{"fingerprint": json.dumps({"participant_id": i})} for i in current[0][1]]
+
+    async def read_recent(**_kw: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(instances, "read_recent", read_recent)
+    monkeypatch.setattr(instances.pg, "fetch", fetch)
+    monkeypatch.setattr(provider_participants, "recent", recent)
+    since = cell_participants.Since(datetime(2026, 1, 1, tzinfo=UTC), "t0")
+    watch = beats.Watch(object(), since, "first", _Clock())
+    await watch.read_once()
+    assert watch.refusals() == []
+    for _ in range(2):
+        await watch.read_once()
+        assert [r.subject for r in watch.refusals()] == [
+            f"participant {gone} on ops-box",
+            f"participant {retired} on ops-box",
+        ]
+    assert str(watch.refusals()[0]).endswith(
+        "wrote this ClickHouse during the rescan with no cell row in this cell's Postgres "
+        f"(last seen t; {cell_participants.STOPPED_CAUSES})"
+    )
+    assert watch.accounted == {booted}
+
+
+@pytest.mark.asyncio
+async def test_the_watch_starts_from_a_time_on_each_stores_clock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The heartbeats from a time on Postgres's clock, which stamps them (ClickHouse's text,
+    in that server's timezone, does not order against them), and the participants from
+    ClickHouse's text, since ClickHouse stamps them."""
+    at = datetime(2026, 1, 1, tzinfo=UTC)
+
+    class _CH:
+        async def query_one(self, sql: str, *_a: Any) -> dict[str, Any]:
+            assert sql == "SELECT toString(now64(3)) AS t"
+            return {"t": "2026-01-01 00:00:01.000"}
+
     started: list[Any] = []
 
     class _Watch:
-        def __init__(self, since: Any, _name: str) -> None:
+        def __init__(self, _ch: Any, since: Any, _name: str) -> None:
             started.append(since)
 
         async def run(self) -> None:
@@ -585,11 +734,11 @@ async def test_the_watch_starts_from_a_time_on_postgres_clock(
     monkeypatch.setattr(cell_attach.Run, "cheap_checks", nothing)
     monkeypatch.setattr(beats, "Watch", _Watch)
     monkeypatch.setattr(cell_scan, "list_tables", scanned)
-    run = cell_attach.Run(None, _args(), None, lambda _t: None)  # type: ignore[arg-type]
+    run = cell_attach.Run(_CH(), _args(), None, lambda _t: None)  # type: ignore[arg-type]
     run.lock_conn = FakeConn([("SELECT clock_timestamp()", at)])
     with pytest.raises(Refused, match="stopped here"):
         await run.step4(100, None, None)
-    assert started == [at]
+    assert started == [cell_participants.Since(at, "2026-01-01 00:00:01.000")]
 
 
 def test_the_watch_refuses_up_front_with_a_very_long_heartbeat(
@@ -994,7 +1143,7 @@ async def test_the_mode_commit_refuses_past_wait_and_skips_a_try_while_booting(
     run.owner = _owner(FakeConn())
     run.own_fp = (CURRENT, NEXT)
 
-    async def read() -> list[beats.Beat]:
+    async def read(_ch: Any) -> list[beats.Beat]:
         return [_beat("a", cell_name=None), _beat("b", mode="open", value=_value(router=None))]
 
     monkeypatch.setattr(beats, "read_beats", read)
@@ -1252,9 +1401,9 @@ async def test_a_root_secret_change_during_attach_refuses_at_the_end(
 
     monkeypatch.setattr(beats, "settle", settle)
     with pytest.raises(Refused, match="a root-secret rotation"):
-        await run.final_checks(beats.Watch(None, "first"))
+        await run.final_checks(beats.Watch(None, None, "first"))
     run.begun_keys_fp = "after"
-    await run.final_checks(beats.Watch(None, "first"))
+    await run.final_checks(beats.Watch(None, None, "first"))
 
 
 def _final_run() -> Any:
@@ -1282,7 +1431,7 @@ async def test_the_final_checks_wait_for_every_live_process_to_read_enforced(
     run = _final_run()
     run.scim_precondition = scim_precondition
     monkeypatch.setattr(beats, "read_beats", read)
-    await run.final_checks(beats.Watch(None, "first"))
+    await run.final_checks(beats.Watch(None, None, "first"))
     assert events == ["recording", "enforced", "scim"]
 
 
@@ -1310,7 +1459,7 @@ async def test_the_final_checks_outwait_a_long_mode_cache(
     monkeypatch: pytest.MonkeyPatch, clock: _Clock
 ) -> None:
     run = _long_cache_run(monkeypatch, clock, enforced_at=65)
-    await run.final_checks(beats.Watch(None, "first"))
+    await run.final_checks(beats.Watch(None, None, "first"))
     assert 65 <= clock.now <= 70
 
 
@@ -1320,7 +1469,7 @@ async def test_the_final_checks_refuse_a_process_still_on_recording_at_the_floor
 ) -> None:
     run = _long_cache_run(monkeypatch, clock, enforced_at=float("inf"))
     with pytest.raises(Refused) as e:
-        await run.final_checks(beats.Watch(None, "first"))
+        await run.final_checks(beats.Watch(None, None, "first"))
     assert [str(r) for r in e.value.refusals] == [
         f"process a: {beats.STALE_RECORDING.format(until='the final checks')}"
     ]

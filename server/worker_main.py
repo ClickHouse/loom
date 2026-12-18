@@ -5,10 +5,11 @@ process's: `python -m server.worker_main --lease-fd N --alive-fd M`, started by
 It runs the supervisor and only what the workers use: the ClickHouse client,
 the provider configuration (and the participant row a provider transition
 waits for), the event emitter, the tracker and repository registries, the
-provisioned source workers' directory and the similarity gates, and, with `LOOM_CELL`
-set, the cell's own rows (its passes verify tokens) and its cell heartbeat
-(`instances.start_cell_heartbeat`). No port, no instance row, no migrations, no token
-state.
+provisioned source workers' directory and the similarity gates, with `LOOM_CELL` set the
+cell's own rows (its passes verify tokens), and under the Postgres authority its cell
+heartbeat (`instances.start_cell_heartbeat`), whatever `LOOM_CELL` says: the row carries its
+provider participant id, by which the `loom cell` commands count it as writing from this
+Postgres. No port, no instance row, no migrations, no token state.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ import threading
 from typing import Any
 
 from server import boot
-from server.core import instances, retirement
+from server.core import instances, pg, retirement
 from server.knowledge.app.mcp_worker_runtime import source_worker_runtime
 from server.settings import settings
 from server.workers import child, leader
@@ -164,7 +165,10 @@ async def _serve(fd: int, alive_fd: int) -> None:
             # The passes verify tokens and judge the gate as the parent does: the child
             # reads the cell's rows itself.
             services += await boot.start_cell_state()
-            services.append(retirement.get_gate().track(await instances.start_cell_heartbeat()))
+        if pg.enabled():
+            # Outside a cell a failed first write is only logged, as later ones are.
+            heartbeat = await instances.start_cell_heartbeat(required=bool(settings.cell))
+            services.append(retirement.get_gate().track(heartbeat))
         services += await _start_services(ch)
         supervisor = get_supervisor()
         # The source sync's worker copies read through the provisioned source workers; their

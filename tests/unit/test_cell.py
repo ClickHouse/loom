@@ -649,7 +649,8 @@ def test_the_workers_child_reads_its_cell_rows_only_in_a_cell(
     monkeypatch: pytest.MonkeyPatch, in_a_cell: bool
 ) -> None:
     """With LOOM_CELL set the child reads its cell's rows first; with it unset (under
-    the Postgres authority too) it reads none: the parent's lease stops it."""
+    the Postgres authority too) it reads none: the parent's lease stops it. Under the
+    Postgres authority it writes its first cell row before any service starts either way."""
 
     order: list[str] = []
 
@@ -703,9 +704,10 @@ def test_the_workers_child_reads_its_cell_rows_only_in_a_cell(
     monkeypatch.setattr(ch_mod, "get_client", lambda: _Client())
     with pytest.raises(_Done):
         asyncio.run(worker_main._serve(0, 0))
-    # In a cell the first cell heartbeat is written before any service starts.
     expected = (
-        ["cell", "cell beat", "services", "start_all"] if in_a_cell else ["services", "start_all"]
+        ["cell", "cell beat", "services", "start_all"]
+        if in_a_cell
+        else ["cell beat", "services", "start_all"]
     )
     assert order == expected
 

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import errno
 import os
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -248,6 +249,21 @@ async def test_the_retired_row_carries_the_census(on_host: list[str]) -> None:
     assert row["state"] == "retired" and pp.has_certificate(row["host_proof"])
     assert row["exit_evidence"] == "pidns-census-v1|boot-1|4026532266|41"
     assert ch.insert.await_args.kwargs == {"required_columns": {"exit_evidence"}}
+
+
+@pytest.mark.asyncio
+async def test_a_death_retirement_keeps_the_participants_last_beat() -> None:
+    """Stamped at insert, the row of a participant dead for hours would read as one that
+    ran until its retirement (attach's watch counts the participants retired after its
+    rescan started)."""
+    from unittest.mock import AsyncMock
+
+    ch = AsyncMock()
+    beat = datetime(2026, 1, 1, tzinfo=UTC)
+    proof = retirement.RetirementProof(uuid4(), pp.certified(_proof()), 5)
+    await store.record_retirement(proof, ch=ch, last_beat=beat)
+    (row,) = ch.insert.await_args.args[1]
+    assert (row["state"], row["heartbeat_at"]) == ("retired", beat)
 
 
 @pytest.mark.asyncio

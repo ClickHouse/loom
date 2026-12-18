@@ -9,6 +9,7 @@ import json
 from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock
+from uuid import UUID
 
 import httpx
 import pytest
@@ -16,6 +17,7 @@ import pytest
 from server.cli import cell as cell_cli
 from server.cli import cell_control, cell_prepare
 from server.core import cell, deployment_config
+from server.insights.store import provider_participants
 from server.settings import settings
 
 SHA = "a" * 64
@@ -482,6 +484,7 @@ async def test_the_beats_pair_each_live_instance_with_its_postgres_cell_row(
 
     live = [{"instance_id": "a", "keys_fp": "k"}, {"instance_id": "b", "keys_fp": "k"}]
     monkeypatch.setattr(instances, "read_live", AsyncMock(return_value=live))
+    monkeypatch.setattr(provider_participants, "recent", AsyncMock(return_value=[]))
     row = {"instance_id": "a", "cell": "eu-1", "tenancy_mode": "", "fingerprint": '{"v": 1}'}
     conn = SimpleNamespace(fetch=AsyncMock(return_value=[row]))
     beats = await cell_prepare._read_beats(object(), conn)
@@ -490,3 +493,64 @@ async def test_the_beats_pair_each_live_instance_with_its_postgres_cell_row(
         ("b", "", None),
     ]
     assert conn.fetch.call_args.args == (instances._CELL_ROWS, ["a", "b"])
+
+
+_CHILD = "00000000-0000-0000-0000-00000000000c"
+_COMMAND = "00000000-0000-0000-0000-00000000000d"
+
+
+def _participant(identity: str, host: str) -> dict[str, Any]:
+    return {
+        "participant_id": UUID(identity),
+        "host_proof": f"{host}|boot||pidns|7|1",
+        "last_beat": "2026-01-01 00:00:00.000",
+        "live": 1,
+    }
+
+
+def _cell_rows(carrying: list[str]) -> Any:
+    """This cell's Postgres: the recent cell rows carry the participants `carrying`, and
+    no instance row has one."""
+    from types import SimpleNamespace
+
+    from server.core import instances
+
+    async def fetch(sql: str, *_args: Any) -> list[dict[str, Any]]:
+        if sql == instances._RECENT_FINGERPRINTS:
+            return [{"fingerprint": json.dumps({"participant_id": i})} for i in carrying]
+        return []
+
+    return SimpleNamespace(fetch=fetch)
+
+
+async def test_a_participant_no_cell_row_carries_refuses_prepare_naming_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A `loom provider` command, or a process beating into another Postgres, writes this
+    ClickHouse with no cell row here: prepare names it before it reads an instance row
+    (fails while prepare reads only the heartbeats)."""
+    from server.core import instances
+
+    rows = [_participant(_CHILD, "pod-a"), _participant(_COMMAND, "ops-box")]
+    monkeypatch.setattr(provider_participants, "recent", AsyncMock(return_value=rows))
+    monkeypatch.setattr(instances, "read_live", AsyncMock(side_effect=AssertionError))
+    with pytest.raises(cell_prepare.Refused) as refused:
+        await cell_prepare._read_beats(object(), _cell_rows([_CHILD]))
+    assert str(refused.value).startswith(
+        f"participant {_COMMAND} on ops-box write(s) this ClickHouse with no cell row"
+    )
+    assert _CHILD not in str(refused.value)
+
+
+async def test_a_workers_child_outside_a_cell_counts_by_its_cell_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The child's row, written with LOOM_CELL unset (cell ''), carries its participant id:
+    prepare passes before the LOOM_CELL rollout. Its row is no instance's, so no beat."""
+    from server.core import instances
+
+    monkeypatch.setattr(
+        provider_participants, "recent", AsyncMock(return_value=[_participant(_CHILD, "pod-a")])
+    )
+    monkeypatch.setattr(instances, "read_live", AsyncMock(return_value=[]))
+    assert await cell_prepare._read_beats(object(), _cell_rows([_CHILD])) == []

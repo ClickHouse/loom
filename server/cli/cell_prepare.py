@@ -134,9 +134,18 @@ async def _read_rows(conn: Any, *, count_tenancy: bool = True) -> _CellRows:
 
 async def _read_beats(ch: Any, conn: Any) -> list[_Beat]:
     """Every live process beating into this cell's Postgres, with its heartbeat row if it
-    wrote one (read on `conn`)."""
+    wrote one (read on `conn`); Refused while a process writes this ClickHouse with no cell
+    row in this Postgres (`cell_participants`)."""
+    from server.cli import cell_participants
     from server.core import instances
 
+    window_s = instances.live_window_s()
+    if found := await cell_participants.unaccounted(ch, conn, window_s=window_s):
+        raise Refused(
+            f"{cell_participants.names(found)} write(s) this ClickHouse with no cell row in "
+            f"this cell's Postgres ({cell_participants.CAUSES}): rerun once it is gone or "
+            "reports here"
+        )
     live = await instances.read_live(ch, all_deployments=True)
     reported = await instances.read_cell_rows([str(r["instance_id"]) for r in live], conn)
     beats = []
