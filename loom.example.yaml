@@ -711,10 +711,8 @@ settings:
   # bars the cascade from that tier. Unlisted = every tier eligible. [restart]
   # llm_policy_by_traffic_class: '{"bench": {"llm_cache": true}}'
 
-  # JSON {host: reason}: plain-HTTP or keyless model endpoints that may receive
-  # restricted content, each host (no scheme or port) with why, in 1 to 200 characters;
-  # at most 100 hosts. A loopback host needs no entry; '{}' = none beyond loopback.
-  # [live]
+  # JSON {host: reason}: the plain-HTTP or keyless model endpoints that may receive
+  # restricted content; '{}' allows none beyond loopback. [live]
   # model_endpoint_insecure_allowed: "{}"
 
   # Skip the rerank when the vector top hit's cosine is ≥ this (strong matches rank

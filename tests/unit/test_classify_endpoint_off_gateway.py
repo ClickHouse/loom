@@ -921,3 +921,25 @@ def test_the_unit_network_guard_refuses_a_lookup_at_the_systems_nameserver() -> 
     recorded = [a for a in conftest._network_attempts if a.startswith("resolve ")]
     assert recorded == ["resolve example.com", "resolve localhost"]
     conftest._network_attempts.clear()  # recorded on purpose: not this test's failure
+
+
+def test_a_restricted_namespaces_text_goes_to_its_keyless_classifier_only_when_allowed(
+    monkeypatch: pytest.MonkeyPatch, vetted: None, client: type[_Client]
+) -> None:
+    """The post off the gateway carries no key: a restricted namespace keeps its type and
+    sends nothing unless the host is allowed with a reason (`endpoint_posture`)."""
+    from server.auth import directory as directory_mod
+    from tests.unit.test_endpoint_posture import _Directory
+
+    kept = directory_mod._directory
+    directory_mod.use_directory(_Directory(frozenset({"ns"})))  # type: ignore[arg-type]
+    try:
+        degradations.begin()
+        assert _classify("https://classifier.example/c") == "" and client.seen == []
+        assert degradations.current() == ["classify: caller_type_kept (ModelEndpointInsecure)"]
+        monkeypatch.setattr(
+            settings, "model_endpoint_insecure_allowed", '{"classifier.example": "lab classifier"}'
+        )
+        assert _classify("https://classifier.example/c") == "note" and len(client.seen) == 1
+    finally:
+        directory_mod.use_directory(kept)

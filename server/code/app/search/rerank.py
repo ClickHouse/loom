@@ -16,7 +16,7 @@ from server.code.app.spans import code_span
 from server.code.domain.units import CodeUnit
 from server.core.errors import ModelCallRefused
 from server.core.llm_free import reads_llm_free
-from server.llm import customer
+from server.llm import customer, endpoint_posture
 from server.llm.traits import is_complete_stop
 from server.memory.domain.rerank_names import BUILTIN_PICK
 from server.observability import degradations
@@ -47,7 +47,11 @@ async def _rerank_stage(
     if budget is not None and left_ms is not None and left_ms < floor_ms:
         budget.drop("rerank skipped")
         return ranked, frozenset()
-    with code_span("search.rerank", results=min(len(ranked), top)):
+    # A search over several namespaces judges the call by each unit's (`u.namespace`).
+    with (
+        code_span("search.rerank", results=min(len(ranked), top)),
+        endpoint_posture.carrying(u.namespace for u in ranked[:top]),
+    ):
         try:
             async with asyncio.timeout(None if left_ms is None else left_ms / 1000.0):
                 if picker is not None:

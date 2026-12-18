@@ -82,15 +82,17 @@ def _used() -> frozenset[str]:
     )
 
 
-def split_by(a: Attribution) -> Attribution:
+def split_by(a: Attribution, *, apart: bool) -> Attribution:
     """`a` cut to what the identity headers read (the org always): a job batching
-    rows into one call groups them by it, since one call names one identity."""
+    rows into one call groups them by it, since one call names one identity. With
+    `apart` (`endpoint_posture.splits`) the namespace stays, so each call is judged by
+    its own."""
     used = _used()
     by_subject = bool(used & _BY_SUBJECT)
     return Attribution(
         org=a.org,
         # A call with no subject takes its namespace's agent.
-        namespace=a.namespace if by_subject or "namespace" in used else "",
+        namespace=a.namespace if apart or by_subject or "namespace" in used else "",
         subject=a.subject if by_subject else "",
         user_id=a.user_id if "user_id" in used else "",
     )

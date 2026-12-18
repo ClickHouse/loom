@@ -3230,14 +3230,32 @@ redirect hop it follows) asks `server/llm/endpoint_posture.py` whether the call 
 - **Posture.** An endpoint whose scheme is not `https` is plain HTTP: anyone on the path
   reads what is sent. An https call with no credential (no `Authorization` header that
   carries one, no provider key header) is keyless: the endpoint answers whoever reaches
-  it.
-- **Restricted scope.** A call is for a restricted scope when whom it is for
-  (`customer.attribution`) is a mirror, a namespace classified
-  [restricted](#restricted-namespaces), or, for a call that names its org and no
-  namespace (a job batching several namespaces' rows), an org that holds a restricted
-  namespace. A directory that cannot be read counts as restricted. A request is judged by
-  the namespace it names. A call that names no org is the deployment's own (the startup
-  probe, the recalibration pairs) and carries no tenant text.
+  it. A credential in the URL's query string is not a key: such an endpoint takes a
+  restricted call only with a header key or an allowance.
+- **Restricted scope.** A call is judged by the namespace it is for
+  (`customer.attribution`) and by the namespaces of the text it carries that was read
+  elsewhere (`endpoint_posture.carrying`): the reranks of memory, code and knowledge
+  search and of the tracker's duplicate check name each candidate's namespace, and a
+  knowledge rerank the namespace storing each hit, a mirror's included. The scope is
+  restricted when one of those is a mirror, a namespace classified
+  [restricted](#restricted-namespaces), or no single namespace: a call for the whole
+  org may carry any of its namespaces' text, a mirror's included. A directory that
+  cannot be read counts as restricted. A search's query embedding is the caller's own
+  text, judged by the request's namespace. A call that names no org is the deployment's
+  own (the startup probe, the recalibration pairs) and carries no tenant text.
+- **Answer steps.** An answer or synthesis step (`memory.ask`, a code answer, a
+  knowledge synthesis) is judged by the request's namespace alone, though a read with
+  `namespace_scope=all_mine`, or one that reaches a mirror through its namespace, hands
+  it text from the caller's other namespaces, mirrors included. Where callers read
+  restricted namespaces or mirrors that way, serve the answering model over https with a
+  key.
+- **Batched jobs.** A job batches rows into calls by whom a call is for
+  (`customer.groups`). While an endpoint may hold a call (a model endpoint setting that
+  names a plain-HTTP URL, or a host this process called plain HTTP or keyless, neither
+  loopback nor allowed), each namespace's rows go in calls of their own, so a restricted
+  namespace holds its own rows and the org's other namespaces' go on. With none, an
+  org's rows share calls. A keyless https endpoint shows only once called: the batches a
+  job formed before that first call are held whole.
 - **The rule.** A plain-HTTP or keyless call for a restricted scope goes only when its
   host is loopback (`localhost`, a `.localhost` name or a loopback address literal, never
   resolved) or `LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED` lists the host with a reason.
@@ -3245,15 +3263,18 @@ redirect hop it follows) asks `server/llm/endpoint_posture.py` whether the call 
   `configuration`, never retried) naming the endpoint's setting and the allowance, and
   the host only to a platform admin; a background job leaves the scope's rows for five
   minutes with no attempt spent, as for any held model call; a reranker keeps its input
-  order and a classifier the caller's type. A hold is logged once a minute per host and
-  scope, with the host, org and namespace, never the URL's path or the text.
+  order and a classifier the caller's type. A namespace's own classifier off the gateway
+  sends no key, so a restricted namespace's text reaches it only at a loopback or allowed
+  host. A hold is logged once a minute per host and scope, with the host, org and
+  namespace, never the URL's path or the text.
 - **Health.** The `model_endpoint_insecure` problem
   ([monitoring](../operations/monitoring.md#v1health)) names each configured endpoint
   that is plain HTTP and each host this process called plain or keyless: `warn` while
-  restricted text is held from it, `info` with its reason once allowed.
+  restricted text is held from it, `info` with its reason once allowed. The identity
+  token exchange (`LOOM_INFERENCE_TOKEN_URL`) carries no tenant text and is not checked.
 
 The allowance is a JSON object of host to reason, such as
-`{"models.internal": "the lab model server on the private network"}`: a bare host (no
+`{"models.example": "the lab model server on the private network"}`: a bare host (no
 scheme, port or wildcard), a reason of 1 to 200 characters, at most 100 hosts. The empty
 object, the default, allows nothing beyond loopback. It is a live setting: `loom settings
 set model_endpoint_insecure_allowed '<json>'` or Deployment settings in the dashboard

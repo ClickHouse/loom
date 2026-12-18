@@ -352,19 +352,26 @@ async def groups(rows: Iterable[Attribution]) -> dict[Attribution, list[int]]:
     order: one model call per group (`attributed`), since a call names a single
     org and identity. Each org is its own group even when no header reads it: the
     usage meter bills a call's spend to the org it names, and the switch refuses
-    one org's call while the others go on."""
+    one org's call while the others go on. While a model endpoint may hold a
+    restricted scope's call (`endpoint_posture.splits`) each namespace is its own
+    group too, judged by its own namespace."""
+    from server.llm import endpoint_posture  # it imports this module
+
     rows = list(rows)
+    apart = endpoint_posture.splits()
     # One group per rendered identity: rows of two namespaces one agent owns share a
-    # call. An identity that cannot be read is its own group, held where it is called.
-    keys: dict[Attribution, tuple[str, object]] = {}
-    out: dict[tuple[str, object], tuple[Attribution, list[int]]] = {}
+    # call, unless namespaces are kept apart. An identity that cannot be read is its own
+    # group, held where it is called.
+    keys: dict[Attribution, tuple[str, str, object]] = {}
+    out: dict[tuple[str, str, object], tuple[Attribution, list[int]]] = {}
     for i, r in enumerate(rows):
-        a = split_by(r)
+        a = split_by(r, apart=apart)
         if a not in keys:
+            ns = a.namespace if apart else ""
             try:
-                keys[a] = (a.org, await render_identity(a))
+                keys[a] = (a.org, ns, await render_identity(a))
             except IdentityUnread:
-                keys[a] = (a.org, a)
+                keys[a] = (a.org, ns, a)
         out.setdefault(keys[a], (a, []))[1].append(i)
     return dict(out.values())
 

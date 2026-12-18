@@ -2,19 +2,23 @@
 
 A plain-HTTP endpoint lets anyone on the path read what is sent, and a keyless one
 answers whoever reaches it. A call for a restricted scope goes to such an endpoint only
-when its host is loopback (`localhost`, a `.localhost` name, a loopback address, never
-resolved) or `model_endpoint_insecure_allowed` lists it with a reason; otherwise the
-model client refuses it before a byte leaves (`check_request`, run by
-`server.clients._http._on_request` on every request and every redirect hop).
+when its host is loopback (`server.auth.public_url.is_loopback_host`, never resolved) or
+`model_endpoint_insecure_allowed` lists it with a reason; otherwise the model client
+refuses it before a byte leaves (`check_request`, run by
+`server.clients._http._on_request` on every request and every redirect hop). A sender off
+the model client asks the same through `check`.
 
-The scope is the call's attribution (`customer.attribution`): a mirror namespace, or a
-namespace the directory restricts; for a call naming its org and no namespace, an org
-that holds any restricted namespace. A directory that cannot be read counts as
-restricted. A request is judged by its own namespace: a search across namespaces embeds
-the caller's query, which is the caller's text, not content of the namespaces it reads.
-A call naming no org (the deployment's own: the startup probe, the recalibration pairs)
-carries no tenant content; one made under `customer.system` inside a request for an org
-(a corpus calibration) is judged by that org, as `customer.require` judges the switch.
+The scope is the call's attribution (`customer.attribution`), and the namespaces of the
+text it carries that was read elsewhere (`carrying`: a rerank's candidates). It is
+restricted when one of them is a mirror, a namespace the directory may restrict (True
+when the directory cannot say), or no single namespace: a call for the whole org may
+carry any of its namespaces' text, a mirror's included. A job's batch therefore keeps each
+namespace's rows apart while some endpoint may hold a call (`splits`), so one restricted
+namespace holds only its own rows. A search embeds its query under the request's own
+namespace: the caller's text, not content of the namespaces it reads. A call naming no
+org (the deployment's own: the startup probe, the recalibration pairs) carries no tenant
+content; one made under `customer.system` inside a request for an org (a corpus
+calibration) is judged by that org, as `customer.require` judges the switch.
 
 A refused call raises `ModelEndpointInsecure`, a `ModelCallRefused`: a request answers
 503 MODEL_ENDPOINT_INSECURE, a background job leaves the scope's work for `HOLD_S` with
@@ -25,15 +29,16 @@ Health problem (`observed`).
 
 from __future__ import annotations
 
-import ipaddress
+import contextlib
 import logging
 import time
-from collections.abc import Mapping
+from collections.abc import Iterable, Iterator, Mapping
+from contextvars import ContextVar
 from typing import Literal
 
 import httpx
 
-from server.auth.directory import ClassificationUnavailable, directory
+from server.auth.public_url import is_loopback_host
 from server.clients._http import KEY_HEADERS
 from server.core import naming
 from server.core.errors import ModelEndpointInsecure
@@ -54,9 +59,14 @@ _LOGGED_MAX = 1024
 # not a setting: bounds the hosts the Health problem lists
 _SEEN_MAX = 64
 
+# A namespace naming none: the attribution of a call for the whole org.
+_WHOLE_ORG = ("", "-", "*")
+
 _logged_at: dict[tuple[str, str, str], float] = {}
-# Each host's posture as last called in this process, the most recent last.
+# Each host's posture as last called in this process, the most recently changed last.
 _seen: dict[str, Posture] = {}
+# The namespaces the text of the calls made inside `carrying` was read from.
+_carried: ContextVar[frozenset[str]] = ContextVar("loom_posture_carried", default=frozenset())
 
 # An Authorization header that names its scheme and no credential carries no key.
 _BARE_SCHEMES = frozenset({"basic", "bearer"})
@@ -65,27 +75,16 @@ _BARE_SCHEMES = frozenset({"basic", "bearer"})
 def posture(url: str | httpx.URL, *, keyed: bool) -> Posture:
     """How a call to `url` is sent. plain_http before keyless: an unencrypted send is the
     worse of the two."""
-    if httpx.URL(url).scheme != "https":
+    scheme = url.scheme if isinstance(url, httpx.URL) else httpx.URL(url.strip()).scheme
+    if scheme != "https":
         return "plain_http"
     return "ok" if keyed else "keyless"
 
 
-def is_loopback(host: str) -> bool:
-    """`localhost`, a `.localhost` name (RFC 6761), or a loopback address literal; never
-    resolved, so a name that resolves to loopback is not one."""
-    if host == "localhost" or host.endswith(".localhost"):
-        return True
-    try:
-        address = ipaddress.ip_address(host)
-    except ValueError:
-        return False
-    mapped = getattr(address, "ipv4_mapped", None)
-    return address.is_loopback or (mapped is not None and mapped.is_loopback)
-
-
 def carries_key(headers: httpx.Headers) -> bool:
     """Whether a request carries a credential: an Authorization header with more than its
-    scheme, or a provider's key header (`KEY_HEADERS`)."""
+    scheme, or a provider's key header (`KEY_HEADERS`). A credential in the URL's query
+    string is not one."""
     auth = headers.get("authorization", "").strip()
     if auth and auth.lower() not in _BARE_SCHEMES:
         return True
@@ -97,32 +96,55 @@ def allowed() -> Mapping[str, str]:
     return parse_insecure_allowed(settings.model_endpoint_insecure_allowed)
 
 
-async def _restricted_scope(org: str, namespace: str) -> bool:
-    """Whether a call for (org, namespace) may carry restricted content; True when the
-    directory cannot say."""
-    if naming.is_mirror_name(namespace):
-        return True
-    if namespace:
-        from server.auth import authz  # it imports the op modules
+@contextlib.contextmanager
+def carrying(namespaces: Iterable[str]) -> Iterator[None]:
+    """Model calls made inside this block also carry text read from `namespaces` (a
+    rerank's candidates from a search across namespaces or a mirror), so each is judged by
+    those as well as by the namespace it is for. A blank name is the call's own."""
+    token = _carried.set(_carried.get() | {ns for ns in namespaces if ns})
+    try:
+        yield
+    finally:
+        _carried.reset(token)
 
-        return await authz.may_be_restricted(org, namespace)
-    try:  # a call naming its org alone: restricted when the org holds a restricted namespace
-        names = directory()
-        return bool(await names.restricted_set(org) or names.restricted_code_namespaces(org))
-    except ClassificationUnavailable:
+
+async def _restricted_scope(org: str, namespaces: Iterable[str]) -> bool:
+    """Whether a call carrying text of `namespaces` of `org` may carry restricted content;
+    True when the directory cannot say."""
+    names = set(namespaces)
+    if any(ns in _WHOLE_ORG or naming.is_mirror_name(ns) for ns in names):
         return True
+    from server.auth import authz  # it imports the op modules
+
+    for ns in names:
+        if await authz.may_be_restricted(org, ns):
+            return True
+    return False
+
+
+async def _held(host: str, org: str, namespace: str) -> bool:
+    """Whether a plain-HTTP or keyless call to `host` for (org, namespace), with the text
+    `carrying` names, is held."""
+    if is_loopback_host(host) or host in allowed():
+        return False
+    if org in customer.NOT_AN_ORG:  # the deployment's own call carries no tenant content
+        return False
+    return await _restricted_scope(org, {namespace, *_carried.get()})
 
 
 async def may_send(url: str, *, keyed: bool, org: str, namespace: str) -> str:
     """'' when a call for (org, namespace) may go to `url`, else HOLD_REASON."""
     if posture(url, keyed=keyed) == "ok":
         return ""
-    host = url_host(url)
-    if is_loopback(host) or host in allowed():
-        return ""
-    if org in customer.NOT_AN_ORG:  # the deployment's own call carries no tenant content
-        return ""
-    return HOLD_REASON if await _restricted_scope(org, namespace) else ""
+    return HOLD_REASON if await _held(url_host(url), org, namespace) else ""
+
+
+async def check(url: str, *, keyed: bool, org: str, namespace: str) -> None:
+    """Raises ModelEndpointInsecure, logged, before a sender off the model client posts a
+    call for (org, namespace) that may not go to `url` (`may_send`)."""
+    seen = posture(url, keyed=keyed)
+    if seen != "ok":
+        await _refuse_if_held(url, url_host(url), seen, org, namespace)
 
 
 async def check_request(request: httpx.Request) -> None:
@@ -131,15 +153,44 @@ async def check_request(request: httpx.Request) -> None:
     `loom_posture=no_content` (the gateway's token exchange) carries none."""
     if request.extensions.get("loom_posture") == "no_content":
         return
-    url, has_key = str(request.url), carries_key(request.headers)
-    host, seen = url_host(url), posture(request.url, keyed=has_key)
+    url = request.url
+    seen = posture(url, keyed=carries_key(request.headers))
+    host = url.raw_host.decode("ascii").lower().rstrip(".")
     _observe(host, seen)
-    if seen == "ok":
-        return
-    who = customer.attribution()
-    if await may_send(url, keyed=has_key, org=who.org, namespace=who.namespace):
-        _log_held(host, who.org, who.namespace)
+    if seen != "ok":
+        who = customer.attribution()
+        await _refuse_if_held(str(url), host, seen, who.org, who.namespace)
+
+
+async def _refuse_if_held(url: str, host: str, seen: Posture, org: str, namespace: str) -> None:
+    if await _held(host, org, namespace):
+        _log_held(host, org, namespace)
         raise ModelEndpointInsecure(refusal_text(url, seen), hold_s=HOLD_S)
+
+
+def splits() -> bool:
+    """Whether a job's batch keeps each namespace's rows apart (`identity.split_by`), so
+    each call is judged by its own namespace: while some endpoint may hold a call (one of
+    `insecure_hosts` that is not allowed), a call for the whole org would hold every
+    namespace's rows. With none, an org's rows share calls."""
+    exempt = allowed()
+    return any(host not in exempt for host in insecure_hosts(settings.model_endpoints(), _seen))
+
+
+def insecure_hosts(
+    endpoints: Iterable[tuple[str, str]], seen: Mapping[str, str]
+) -> dict[str, tuple[str, str]]:
+    """Each host, not loopback, that an endpoint (setting, URL) names over plain HTTP, or
+    that `seen` records as last called plain HTTP or keyless: host → (posture, source),
+    the source `settings` or `runtime`."""
+    found: dict[str, tuple[str, str]] = {}
+    for _, url in endpoints:
+        if (host := url_host(url)) and posture(url, keyed=True) == "plain_http":
+            found[host] = ("plain_http", "settings")
+    for host, how in seen.items():
+        if how != "ok":
+            found.setdefault(host, (how, "runtime"))
+    return {host: how for host, how in found.items() if not is_loopback_host(host)}
 
 
 def refusal_text(url: str, seen: Posture) -> str:
@@ -184,6 +235,8 @@ def observed() -> dict[str, Posture]:
 
 
 def _observe(host: str, seen: Posture) -> None:
+    if _seen.get(host) == seen:
+        return
     _seen.pop(host, None)
     if len(_seen) >= _SEEN_MAX:
         _seen.pop(next(iter(_seen)), None)
@@ -200,8 +253,8 @@ def _log_held(host: str, org: str, namespace: str) -> None:
         _logged_at.clear()
     _logged_at[key] = now
     log.warning(
-        "model endpoint %s is plain HTTP or keyless: a call for restricted %s/%s was held "
-        "(model_endpoint_insecure_allowed lists no such host)",
+        "model endpoint %s is plain HTTP or keyless: a call for %s/%s that may carry "
+        "restricted content was held (model_endpoint_insecure_allowed lists no such host)",
         host,
         org,
         namespace or "*",

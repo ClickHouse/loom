@@ -6608,7 +6608,7 @@
         "model_endpoint_insecure_allowed": {
           "default": "{}",
           "type": "string",
-          "description": "JSON {host: reason}: plain-HTTP or keyless model endpoints that may receive restricted content, each host (no scheme or port) with why, in 1 to 200 characters; at most 100 hosts. A loopback host needs no entry; '{}' = none beyond loopback."
+          "description": "JSON {host: reason}: the plain-HTTP or keyless model endpoints that may receive restricted content; '{}' allows none beyond loopback."
         },
         "namespace_audit_index_row_scan_cap": {
           "default": 20000,

@@ -6327,7 +6327,8 @@ class ProviderSettings(ModelSettings):
     # `rerank_endpoint`, LOOM_CODE_SEARCH_RERANK_DEFAULT and
     # LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT may name. Names are
     # short identifiers, URLs http(s). Loom posts candidate text only to these. A
-    # secret: its URLs can carry a credential.
+    # secret: its URLs can carry a credential, though one in the query string is no key
+    # (model_endpoint_insecure_allowed).
     rerank_endpoints_json: Annotated[str, JsonObject] = "{}"
 
     def rerank_endpoint_map(self) -> dict[str, str]:
@@ -6337,19 +6338,16 @@ class ProviderSettings(ModelSettings):
             return {}
         return dict(json_map_items(raw, "rerank_endpoints_json"))
 
-    # JSON {host: reason}: plain-HTTP or keyless model endpoints that may receive
-    # restricted content, each host (no scheme or port) with why, in 1 to 200 characters;
-    # at most 100 hosts. A loopback host needs no entry; '{}' = none beyond loopback.
+    # JSON {host: reason}: the plain-HTTP or keyless model endpoints that may receive
+    # restricted content; '{}' allows none beyond loopback.
     model_endpoint_insecure_allowed: Annotated[str, JsonObject, InsecureAllowedMap, LIVE] = "{}"
 
     def model_endpoints(self) -> list[tuple[str, str]]:
-        """(setting, URL) of every model endpoint these settings configure: the API roots
-        (`_model_roots`), the token exchange, and each rerank endpoint as
-        `rerank_endpoints_json[<name>]`. Name an endpoint by its setting, never its URL,
-        which can carry a credential."""
+        """(setting, URL) of every model endpoint these settings configure that carries
+        tenant content: the API roots (`_model_roots`) and each rerank endpoint as
+        `rerank_endpoints_json[<name>]`; the token exchange carries none. Name an endpoint
+        by its setting, never its URL, which can carry a credential."""
         out = _model_roots(self.model_dump(include=set(_GATEWAY_CHECKED)))
-        if self.inference_token_url:
-            out.append(("inference_token_url", self.inference_token_url))
         for name, url in self.rerank_endpoint_map().items():
             out.append((f"rerank_endpoints_json[{name}]", url))
         return out

@@ -46,7 +46,7 @@ from server.core.repo_base import query_all_sliced
 from server.embedding import get_embedder
 from server.embedding.documents import fit_inputs
 from server.embedding.outage import Outage
-from server.llm import customer, identity
+from server.llm import customer, endpoint_posture, identity
 from server.memory.app.model_attribution import attribution_for, memory_writers
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.memory_types import is_searchable_type
@@ -402,7 +402,10 @@ async def _embed_part(
     """Sets `got[j]` to the `(vector, error)` of the row at `positions[j]`, all of writer
     `who`; a held row keeps its HELD. True when the call found the provider down."""
     group = [rows[i] for i in positions]
-    remaining = max(_HELD_WHO.left(identity.split_by(attribution_for(r, writers))) for r in group)
+    apart = endpoint_posture.splits()
+    remaining = max(
+        _HELD_WHO.left(identity.split_by(attribution_for(r, writers), apart=apart)) for r in group
+    )
     if remaining > 0:
         _hold(group, writers, remaining)
         return False
@@ -442,7 +445,10 @@ _HELD_WHO: Held[Any] = Held()
 def _hold(rows: list[dict[str, Any]], writers: dict[tuple[str, ...], str], seconds: float) -> None:
     """Persist a retry time without spending an embedding attempt, and leave the writers'
     other rows until then."""
-    _HELD_WHO.hold((identity.split_by(attribution_for(r, writers)) for r in rows), seconds)
+    apart = endpoint_posture.splits()
+    _HELD_WHO.hold(
+        (identity.split_by(attribution_for(r, writers), apart=apart) for r in rows), seconds
+    )
     _retry_at(rows, seconds)
 
 

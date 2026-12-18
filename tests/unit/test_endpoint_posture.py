@@ -1,7 +1,8 @@
 """A model call for a restricted scope goes to a plain-HTTP or keyless endpoint only when
 its host is loopback or allowed with a reason (`server.llm.endpoint_posture`): the
-posture of a URL, the loopback rule, and the scope rule with a directory that restricts,
-does not, or cannot be read."""
+posture of a URL, the loopback rule, the scope rule with a directory that restricts,
+does not, or cannot be read, the namespaces a call's text was read from, and when a job's
+batch keeps each namespace apart."""
 
 from __future__ import annotations
 
@@ -11,6 +12,8 @@ import pytest
 
 from server.auth import directory as directory_mod
 from server.auth.directory import ClassificationUnavailable
+from server.auth.public_url import is_loopback_host
+from server.core.errors import ModelEndpointInsecure
 from server.llm import endpoint_posture as ep
 from server.settings import settings
 
@@ -63,15 +66,15 @@ def test_plain_http_is_named_before_a_missing_key(url: str, keyed: bool, want: s
 
 
 @pytest.mark.parametrize(
-    "host", ["localhost", "a.localhost", "127.0.0.2", "::1", "::ffff:127.0.0.1"]
+    "host", ["localhost", "a.localhost", "127.0.0.2", "::1", "::ffff:127.0.0.1", "localhost."]
 )
 def test_loopback_hosts(host: str) -> None:
-    assert ep.is_loopback(host)
+    assert is_loopback_host(host)
 
 
 @pytest.mark.parametrize("host", ["localhost.example", "127.example", "0.0.0.0", "10.0.0.1", ""])
 def test_hosts_that_only_look_local_are_not_loopback(host: str) -> None:
-    assert not ep.is_loopback(host)
+    assert not is_loopback_host(host)
 
 
 async def test_a_restricted_namespace_is_held_from_an_insecure_endpoint(names) -> None:
@@ -90,17 +93,38 @@ async def test_a_mirror_is_restricted_whatever_the_directory_says(names) -> None
     assert await ep.may_send(INSECURE, keyed=False, org=ORG, namespace=MIRROR) == ep.HOLD_REASON
 
 
-async def test_an_org_wide_call_is_restricted_while_the_org_holds_a_restricted_namespace(
-    names,
+@pytest.mark.parametrize("namespace", ["", "-", "*"])
+async def test_a_call_for_the_whole_org_is_restricted_whatever_the_directory_says(
+    names, namespace: str
 ) -> None:
-    assert await ep.may_send(INSECURE, keyed=False, org=ORG, namespace="") == ep.HOLD_REASON
-    assert await ep.may_send(INSECURE, keyed=False, org="other", namespace="") == ""
-
-
-@pytest.mark.parametrize("namespace", ["open", ""])
-async def test_a_directory_that_cannot_be_read_holds_the_call(names, namespace: str) -> None:
-    names.broken = True
+    # An org whose only restricted content is a mirror: the directory restricts nothing,
+    # and a call for the whole org may carry the mirror's text.
+    names.restricted = frozenset()
     assert await ep.may_send(INSECURE, keyed=False, org=ORG, namespace=namespace) == ep.HOLD_REASON
+    assert await ep.may_send(INSECURE, keyed=False, org=ORG, namespace="open") == ""
+
+
+async def test_a_directory_that_cannot_be_read_holds_the_call(names) -> None:
+    names.broken = True
+    assert await ep.may_send(INSECURE, keyed=False, org=ORG, namespace="open") == ep.HOLD_REASON
+
+
+@pytest.mark.parametrize(("carried", "held"), [({"secret"}, True), ({MIRROR}, True), ({""}, False)])
+async def test_a_call_is_judged_by_the_namespaces_its_text_was_read_from(
+    names, carried: set[str], held: bool
+) -> None:
+    with ep.carrying(["open", *carried]):
+        got = await ep.may_send(INSECURE, keyed=False, org=ORG, namespace="open")
+    assert got == (ep.HOLD_REASON if held else "")
+    # Outside the block the call is judged by its own namespace again.
+    assert await ep.may_send(INSECURE, keyed=False, org=ORG, namespace="open") == ""
+
+
+async def test_check_raises_for_a_sender_off_the_model_client(names) -> None:
+    with pytest.raises(ModelEndpointInsecure, match="was called with no key"):
+        await ep.check("https://classify.example/v1", keyed=False, org=ORG, namespace="secret")
+    await ep.check("https://classify.example/v1", keyed=False, org=ORG, namespace="open")
+    await ep.check("https://classify.example/v1", keyed=True, org=ORG, namespace="secret")
 
 
 @pytest.mark.parametrize("org", ["", "-", "*"])
@@ -132,3 +156,45 @@ async def test_an_allowed_host_takes_a_restricted_call(
 )
 async def test_a_loopback_endpoint_takes_a_restricted_call(names, url: str) -> None:
     assert await ep.may_send(url, keyed=False, org=ORG, namespace="secret") == ""
+
+
+def test_a_batch_splits_by_namespace_only_while_an_endpoint_may_hold_a_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert not ep.splits()  # the defaults: https or loopback endpoints only
+    monkeypatch.setattr(settings, "embedding_base_url", "http://emb.internal:8080/v1")
+    assert ep.splits()
+    monkeypatch.setattr(
+        settings, "model_endpoint_insecure_allowed", '{"emb.internal": "lab model server"}'
+    )
+    assert not ep.splits()
+    monkeypatch.setattr(settings, "embedding_base_url", "http://localhost:8080/v1")
+    monkeypatch.setattr(settings, "model_endpoint_insecure_allowed", "{}")
+    assert not ep.splits()
+    ep._observe("rerank.example", "keyless")  # an https endpoint that took a call with no key
+    assert ep.splits()
+    ep._observe("rerank.example", "ok")
+    assert not ep.splits()
+
+
+def test_the_token_exchange_is_not_a_content_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "inference_token_url", "http://idp.example/token")
+    assert "inference_token_url" not in dict(settings.model_endpoints())
+    assert not ep.splits()
+
+
+async def test_a_batch_keeps_namespaces_apart_even_when_they_render_one_identity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.llm import customer
+
+    rows = [customer.Attribution(ORG, ns) for ns in ("secret", "open", "secret")]
+    # A header that renders the same for every namespace of the org.
+    monkeypatch.setattr(settings, "inference_identity_headers_json", '{"X-Org": "{org}"}')
+    assert list((await customer.groups(rows)).values()) == [[0, 1, 2]]
+    monkeypatch.setattr(settings, "embedding_base_url", "http://emb.internal:8080/v1")
+    groups = await customer.groups(rows)
+    assert [(who.namespace, at) for who, at in groups.items()] == [
+        ("secret", [0, 2]),
+        ("open", [1]),
+    ]

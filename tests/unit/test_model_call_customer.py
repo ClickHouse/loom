@@ -450,7 +450,7 @@ def test_an_operator_reranker_carries_the_customer_and_refuses_outside_its_fail_
             )
         )
 
-    with customer.for_org("acme"):
+    with customer.for_org("acme", namespace="ns"):
         call()
     assert sent[0]["X-Customer"] == "acme"
     with pytest.raises(customer.Unattributed):  # a missed path is an error, not "kept the order"

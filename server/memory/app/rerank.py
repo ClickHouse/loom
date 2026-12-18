@@ -216,7 +216,7 @@ async def rerank(
             resp.raise_for_status()
             payload = resp.json()
     except ModelEndpointInsecure as e:
-        _degradations.note("rerank", "input_order_kept", e)  # held unsent, logged where held
+        _degradations.partial("rerank", "input_order_kept", e)  # held unsent, logged where held
         return candidates
     except customer.HOLDS:
         raise  # the gateway refused or held the call's identity: never "kept the input order"

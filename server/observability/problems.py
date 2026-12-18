@@ -19,7 +19,6 @@ import sys
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
-from urllib.parse import urlsplit
 
 from server.core import pg
 from server.core.ch_errors import error_code
@@ -1388,27 +1387,21 @@ def _model_endpoint_problems(settings: Any, st: HealthState) -> list[Problem]:
     HTTP or with no key: `warn` while restricted content is held from it, `info` once
     model_endpoint_insecure_allowed lists it. An endpoint is named by its setting, never
     its URL, which can carry a credential; its host and the reason it is allowed only as
-    `endpoint_names` allows."""
-    from server.llm.endpoint_posture import is_loopback
+    `endpoint_names` allows (`endpoint_posture.insecure_hosts`, the rule a job's batch
+    splits by)."""
+    from server.llm.endpoint_posture import insecure_hosts
     from server.settings.catalog import parse_insecure_allowed, url_host
 
+    endpoints = settings.model_endpoints()
     labels: dict[str, list[str]] = {}
+    for label, url in endpoints:
+        labels.setdefault(url_host(url), []).append(label)
     # host -> (how it is sent, the surface that saw it)
-    found: dict[str, tuple[str, str]] = {}
-    for label, url in settings.model_endpoints():
-        host = url_host(url)
-        labels.setdefault(host, []).append(label)
-        if urlsplit(url.strip()).scheme.lower() != "https":
-            found[host] = ("plain_http", "settings")
-    for host, seen in st.model_endpoints_seen.items():
-        if seen != "ok":
-            found.setdefault(host, (seen, "runtime"))
+    found = insecure_hosts(endpoints, st.model_endpoints_seen)
     allowed = parse_insecure_allowed(settings.model_endpoint_insecure_allowed)
     hosts = st.endpoint_names == "hosts"
     out: list[Problem] = []
     for host, (seen, source) in sorted(found.items()):
-        if not host or is_loopback(host):
-            continue
         named = " and ".join(f"`{n}`" for n in labels.get(host, ())) or "A model endpoint"
         named += f" ({host})" if hosts else ""
         how = "is plain HTTP" if seen == "plain_http" else "was called with no key"

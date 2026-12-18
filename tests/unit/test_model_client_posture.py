@@ -160,3 +160,74 @@ async def test_a_hold_is_logged_once_a_minute_per_host_and_scope(sent, monkeypat
     assert len(lines) == 3
     assert all("emb.internal" in line and "/v1" not in line for line in lines)
     assert "restricted text" not in caplog.text
+
+
+@pytest.fixture
+def reranker(sent, monkeypatch: pytest.MonkeyPatch) -> list[httpx.Request]:
+    """A keyless operator reranker at a plain-HTTP host, on the model client."""
+    monkeypatch.setattr(_http, "get_model_client", lambda: _client(sent))
+    monkeypatch.setattr(settings, "rerank_endpoints_json", '{"lab": "http://rerank.example/v1"}')
+    return sent
+
+
+def _hit(namespace: str, *, stored_in: str = "") -> object:
+    from server.knowledge.api.models_knowledge import _SearchHit
+
+    hit = _SearchHit(
+        source_uri=f"doc://{namespace}",
+        chunk_idx=0,
+        content=f"text of {namespace}",
+        tags=[],
+        distance=0.2,
+        similarity=0.8,
+        namespace=namespace,
+    )
+    if stored_in:
+        hit._stored_at = (stored_in, hit.source_uri)
+    return hit
+
+
+async def test_a_knowledge_rerank_is_judged_by_the_namespace_storing_each_hit(reranker) -> None:
+    """The mirror leg's hits are served under the home namespace and stored in the
+    mirror: the call carries the mirror's text, so it is held and the fused order kept."""
+    from server.knowledge.app.knowledge_search import _rerank
+
+    mirrored = [_hit("open"), _hit("open", stored_in=ep.naming.new_mirror_name())]
+    with customer.for_org(ORG, namespace="open"):
+        assert await _rerank("lab", "q", mirrored, 2) == (mirrored, False)
+        assert reranker == []
+        await _rerank("lab", "q", [_hit("open"), _hit("open")], 2)
+    assert len(reranker) == 1  # only the request's own namespace's text went
+
+
+async def test_a_memory_rerank_over_another_namespaces_hits_is_held(reranker) -> None:
+    from server.memory.app.rerank import RerankCandidate, rerank
+
+    candidates = [
+        RerankCandidate(f"k{i}", ns, f"text of {ns}", "fact", 0.5)
+        for i, ns in enumerate(("open", "secret"))
+    ]
+    with customer.for_org(ORG, namespace="open"), ep.carrying(c.namespace for c in candidates):
+        assert await rerank(
+            endpoint="lab", prompt_template="", query="q", candidates=candidates
+        ) == (candidates)
+    assert reranker == []
+
+
+async def test_a_held_tracker_rerank_leaves_the_answer_as_it_was(sent) -> None:
+    """The duplicate check's rerank is judged by its candidates' namespaces, and a hold
+    keeps the answer without picks instead of failing the request."""
+    from server.tracker.app import dup_rerank
+
+    carried: list[frozenset[str]] = []
+
+    class _Held:
+        async def complete(self, *args: object, **kwargs: object) -> object:
+            carried.append(ep._carried.get())
+            raise ModelEndpointInsecure("held", hold_s=ep.HOLD_S)
+
+    candidates = [{"number": 1, "title": "t", "body": "b", "namespace": "secret"}]
+    with customer.for_org(ORG, namespace="open"):
+        out = await dup_rerank.rerank(_Held(), "draft", "body", candidates, body_chars=100)
+    assert (out.ran, out.picks, out.error != "") == (False, [], True)
+    assert carried == [frozenset({"secret"})]
