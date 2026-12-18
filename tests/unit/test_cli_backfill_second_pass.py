@@ -321,19 +321,39 @@ def test_a_pass_the_ingest_worker_took_on_still_cannot_be_declined(
     assert plan["edges"] == 1 and store.state["backfill_edges_owed:index"] == ""
 
 
-@pytest.mark.parametrize(("contained", "watermark"), [(True, ""), (False, ""), (True, "c" * 40)])
+_ALL = ["f0.py", "f113.py", "f226.py", "f339.py"]
+
+
+@pytest.mark.parametrize(
+    ("contained", "watermark", "cursor", "commit", "at", "batches"),
+    [
+        (True, "", "450", "", "a", []),  # resumed at the worker's commit
+        (False, "", "450", "", "f", _ALL),  # a force-push: over at the tip
+        (True, "c" * 40, "450", "", "f", []),  # a finished index left the pin
+        (True, "", "", "", "f", _ALL),  # a sample run left the pin, with no cursor
+        (True, "", "450", "f" * 40, "f", _ALL),  # `--commit` names another tree
+    ],
+)
 def test_a_run_resumes_the_worker_s_first_index_at_its_pinned_commit(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, contained: bool, watermark: str
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
+    contained: bool,
+    watermark: str,
+    cursor: str,
+    commit: str,
+    at: str,
+    batches: list[str],
 ) -> None:
     """The worker's cursor counts the files of the commit it pinned: a run with no
     `--commit` indexes that commit while the branch contains it, so the commit walk
-    later indexes what landed since. After a force-push the index starts over at the
-    tip, and a pin a finished index left beside its watermark is not read."""
+    later indexes what landed since. After a force-push, or on the commit a run was
+    given, the index starts over; a pin that counts no file, or that a finished index
+    left beside its watermark, is not read."""
     from server.code.app.index import gitrepo
 
     store, plan = _harness(monkeypatch, tmp_path, _PATHS)
     pinned, tip = "a" * 40, "f" * 40
-    store.state |= {"backfill_cursor:index": str(len(_PATHS)), "backfill_head:index": pinned}
+    store.state |= {"backfill_cursor:index": cursor, "backfill_head:index": pinned}
     if watermark:
         store.state["git_head"] = watermark
     seen: list[str] = []
@@ -348,12 +368,10 @@ def test_a_run_resumes_the_worker_s_first_index_at_its_pinned_commit(
 
     monkeypatch.setattr(code_backfill, "_backfill_paths", _paths)
     monkeypatch.setattr(gitrepo, "is_ancestor", _contains)
-    assert _backfill() == 0
-    at = pinned if contained and not watermark else tip
-    assert seen == [at] and store.state["git_head"] == at
+    assert _backfill(commit=commit) == 0
+    assert seen == [at * 40] and store.state["git_head"] == at * 40
     assert store.state["backfill_head:index"] == ""
-    # the cursor counted the pinned tree's files: kept with it, started over without it
-    assert plan["batches"] == ([] if contained else ["f0.py", "f113.py", "f226.py", "f339.py"])
+    assert plan["batches"] == batches
 
 
 def test_a_first_index_the_run_leaves_unfinished_is_pinned_at_its_commit(

@@ -456,7 +456,9 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   before the watermark either builder finishes what the other left: a run without
   `--commit` that resumes the worker's first index indexes the commit the worker pinned
   while the branch contains it, and the commit walk indexes what landed since; after a
-  force-push it starts the first index over at the tip. Once the watermark is
+  force-push it starts the first index over at the tip. A run with `--commit` starts it
+  over at that commit unless the worker pinned the same one. A run that starts a first
+  index pins its commit the same way, so the worker resumes its cursor there. Once the watermark is
   written the worker does not run an owed pass; `loom code backfill` does. The worker tries
   a file that fails in the pass once more, then reports it in the errors of the
   `code_ingest` pass.

@@ -451,7 +451,9 @@ def test_a_first_index_stays_at_its_commit_while_the_branch_contains_it(
 
     monkeypatch.setattr(gitrepo, "is_ancestor", is_ancestor)
     repo = _Repo()
-    repo.state[bs.CURSOR_KEY] = "3"  # an N-1 slice, at no pinned commit
+    repo.state[bs.HEAD_KEY] = "c" * 40  # a sample run's: it counts no file
+    assert asyncio.run(bs.first_index_head(_cfg(), repo, "a" * 40)) == "a" * 40
+    repo.state |= {bs.HEAD_KEY: "", bs.CURSOR_KEY: "3"}  # an N-1 slice, at no pinned commit
     assert asyncio.run(bs.first_index_head(_cfg(), repo, "a" * 40)) == "a" * 40
     assert repo.state[bs.CURSOR_KEY] == "3"
     owed = "first-index:7:5:0:0:"

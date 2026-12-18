@@ -179,7 +179,8 @@ class _Resolver:
         if again := self.failed:
             self.failed = []
             tried = await self._rounds(again)
-            self.errors += len(self.failed) + len(again) - tried
+            untried = len(again) - tried  # the budget ran out before them
+            self.errors += len(self.failed) + untried
             self.failed = []
         self.resolved += attempted
         return attempted

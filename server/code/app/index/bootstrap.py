@@ -603,11 +603,14 @@ async def first_index_head(cfg: Any, repo: Any, tip: str) -> str:
     that grew with the branch could restart the edge pass for ever. After a force-push
     dropped the commit, `tip` takes its place and the index starts over: the files the
     cursor passed are those of another tree. A first pin keeps the cursor, which only
-    a build without the pin (N-1, or `loom code backfill`) can have moved."""
+    a build without the pin (N-1, or `loom code backfill`) can have moved. A pin with no
+    cursor beside it counts no file and is replaced by the tip."""
     from server.code.app.index import gitrepo
 
     org, ns = cfg.org, cfg.namespace
     pinned = str(await repo.get_state(org, ns, HEAD_KEY) or "")
+    if not await repo.get_state(org, ns, CURSOR_KEY):
+        pinned = ""  # it counts no file: a sample run or a stopped one left it
     contained = await gitrepo.is_ancestor(cfg.git_dir, pinned, tip) if pinned else False
     if contained:
         return pinned

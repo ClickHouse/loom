@@ -10318,4 +10318,6 @@ behind does not check:
      full `loom code backfill` of either build runs the pass. An N-1 `loom code backfill`
      reads N's position as an owed pass and runs it whole. One that declines it with
      `--no-edges-second-pass` clears the row, also where N recorded `workers` with a
-     position.
+     position. An N-1 `loom code backfill` ignores the pinned commit: it resumes N's cursor
+     on the tip's files, so files before the cursor that changed or were added since the
+     pin keep their pinned content or stay out until content reconciliation re-ingests them.

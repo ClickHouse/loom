@@ -22,7 +22,7 @@ from server.cli._ch import connect_code_plane
 from server.cli._client import typed_command
 from server.cli.code_maintenance import _compact_after_bulk
 from server.cli.code_run import _identity, _local_entry, _note, _repo_cfg, code_command
-from server.code.app.index.edge_pass import EDGES_OWED_KEY, FIRST_INDEX, owed_reason
+from server.code.app.index.edge_pass import EDGES_OWED_KEY, FIRST_INDEX, edge_source, owed_reason
 from server.code.store.index.repair_evidence import capture_repair
 from server.core.background import gather_or_cancel
 from server.llm import customer
@@ -270,8 +270,6 @@ class _Run:
 
     async def edge_batch(self, paths: list[str]) -> str:
         """One batch of the edge pass: "" once written, else why it stops the run."""
-        from server.code.app.index.edge_pass import edge_source
-
         await _backfill_batch_rounds(
             self.repo,
             self.org,
@@ -452,8 +450,10 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     repair = _is_repair(args)
     suffix = str(getattr(args, "embedding_model_suffix", "") or "")
     head = await _backfill_head(git_dir, cfg, args)
-    if not (repair or suffix or getattr(args, "commit", "")):
-        head = await _first_index_commit(repo, cfg, org, ns, head)
+    if not (repair or suffix):
+        head = await _first_index_commit(
+            repo, cfg, org, ns, head, chosen=bool(getattr(args, "commit", ""))
+        )
     prefixes = cfg.path_prefixes
     paths, tree = await _backfill_paths(cfg, args, head)
     print(
@@ -1212,22 +1212,27 @@ async def _backfill_batch_rounds(
                 return
 
 
-async def _first_index_commit(repo: Any, cfg: Any, org: str, ns: str, tip: str) -> str:
-    """The commit a run builds a first index the worker began at: the worker's cursor
-    counts the files of the commit it pinned, kept while the branch contains it, and
-    after a force-push the index starts over at the tip (`bootstrap.first_index_head`).
-    A pin beside a watermark is one a finished index left: it is not read. A run that
-    starts the first index pins its own commit, so a worker resumes its cursor there."""
-    from server.code.app.index.bootstrap import HEAD_KEY, first_index_head
+async def _first_index_commit(
+    repo: Any, cfg: Any, org: str, ns: str, head: str, *, chosen: bool
+) -> str:
+    """The commit a run builds a first index at, pinned so that a worker resumes the
+    cursor on the tree it counted. A cursor beside another pin resumes at that commit
+    while the branch contains it, and the index starts over at the tip after a
+    force-push (`bootstrap.first_index_head`); a commit the run was given (`chosen`)
+    starts it over there. A pin with no cursor beside it counts no file, and one beside
+    a watermark is one a finished index left: neither is read."""
+    from server.code.app.index.bootstrap import CURSOR_KEY, HEAD_KEY, first_index_head
 
     if await repo.get_state(org, ns, "git_head"):
-        return tip
+        return head
     pinned = str(await repo.get_state(org, ns, HEAD_KEY) or "")
-    if not pinned:
-        await repo.set_state(org, ns, HEAD_KEY, tip)
-    if pinned in ("", tip):
-        return tip
-    return await first_index_head(cfg, repo, tip)
+    if pinned not in ("", head) and await repo.get_state(org, ns, CURSOR_KEY):
+        if not chosen:
+            return await first_index_head(cfg, repo, head)
+        await repo.set_state(org, ns, CURSOR_KEY, "")
+    if pinned != head:
+        await repo.set_state(org, ns, HEAD_KEY, head)
+    return head
 
 
 async def _backfill_head(git_dir: str, cfg: Any, args: argparse.Namespace) -> str:
