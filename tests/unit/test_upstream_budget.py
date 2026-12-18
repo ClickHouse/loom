@@ -31,6 +31,9 @@ from server.settings import settings
 from tests.unit.ch_fake import server_error
 from tests.unit.upstream_budget_fake import FakeBudgets, install
 
+# The module's own choice of store, under the fakes each test binds.
+pytestmark = pytest.mark.budget_store
+
 KEY = BudgetKey("acme", "cred-1", "docs", "search")
 NOW = 1_700_000_000.0
 # The KeeperMap errors as the HTTP driver raises them.

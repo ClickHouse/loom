@@ -160,6 +160,15 @@ describe("syncBadge", () => {
     );
   });
 
+  it("reads a turn that sent nothing while the budget store did not answer as waiting, never the code", () => {
+    const waiting = sync({ status: "upstream_budget_unavailable", error: "upstream_budget_unavailable" });
+    expect(syncBadge(waiting)).toEqual({
+      text: "Waiting to sync",
+      tone: "warn",
+      tip: "Loom could not check the upstream's rate limit, so it sent nothing; the next pass tries again.",
+    });
+  });
+
   it("no text of the error decides the badge", () => {
     for (const error of ["pass bound reached", "listing: incomplete search", "listing: an item listed nothing"]) {
       expect(syncBadge(sync({ status: "ok", error }))).toEqual({
@@ -182,6 +191,14 @@ describe("syncBadge", () => {
       tone: "warn",
       tip: "Stopped by the source's rate limit; continues at the next sync pass.",
     });
+    // Any kind's budget pause is the time the next request goes out while it is ahead.
+    const paused = sync({ status: "rate_limited", error: "rate_limited", paused_until: "2026-03-01T12:30:00+00:00" });
+    expect(syncBadge(paused, "shared", 0, "", Date.parse("2026-03-01T12:00:00Z")).tip).toBe(
+      "Stopped by the source's rate limit; continues at Mar 1, 2026, 12:30 UTC.",
+    );
+    expect(syncBadge(paused, "shared", 0, "", Date.parse("2026-03-01T13:00:00Z")).tip).toBe(
+      "Stopped by the source's rate limit; continues at the next sync pass.",
+    );
     const limited = sync({
       status: "failed",
       reason: "rate_limited",

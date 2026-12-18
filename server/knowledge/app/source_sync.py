@@ -116,7 +116,7 @@ from enum import Enum, StrEnum
 from typing import TYPE_CHECKING, Any, TypeGuard
 from uuid import UUID
 
-from server.clients import gdrive
+from server.clients import gdrive, upstream_draw
 from server.clients._checked_access import CheckedAccess, Credential
 from server.code.app.index import repo_registry
 from server.code.app.index.pass_budget import PassBudget, rotate_to
@@ -126,7 +126,7 @@ from server.code.domain.index.repos import (
     repo_members,
     require_registry_read,
 )
-from server.core import leases, org_quota, org_registry
+from server.core import leases, org_quota, org_registry, upstream_budget
 from server.core.ch import sequential_reads
 from server.core.errors import (
     ChecksRequiredError,
@@ -145,6 +145,7 @@ from server.knowledge.app import (
     extractors,
     legal_holds,
     private_sync,
+    source_draw,
     source_gate,
     source_retag,
     suite_checks,
@@ -165,6 +166,7 @@ from server.knowledge.domain.source_exclusions import UNREADABLE as EXCLUSIONS_U
 from server.knowledge.domain.source_exclusions import ExclusionsUnreadable
 from server.knowledge.domain.source_rules import RulesUnreadable
 from server.knowledge.domain.sources import (
+    BUDGET_UNAVAILABLE,
     CHECKS_HELD_RECORDED,
     CUT_DOCUMENTS,
     CUT_RATE_LIMITED,
@@ -422,6 +424,9 @@ class TurnResult:
     # tried: `_record_turn` merges them into the sync state's `blocked`.
     blocked: list[str] = field(default_factory=list)
     block_checked: tuple[str, ...] = ()
+    # A rate-limited turn: when the source's upstream budget lets the next request out,
+    # ISO UTC; '' on any other ending.
+    paused_until: str = ""
 
     def fail(self, status: str, error: str) -> None:
         """The turn ends `status` with `error`, as a pair: the first plain failure
@@ -964,32 +969,17 @@ async def _sync_turn(
             # A start that fails (a busy sources lease) ends the turn here: no turn
             # runs on the pass's older copy, and nothing is written.
             src, state = await _turn_start(src, prompt=prompt, wait_s=lease_wait_s)
-            gate: source_gate.Gate | None = None
-            try:
-                if src.credential_mode == "connected":
-                    from server.knowledge.app.source_sync_connected import ensure_current
-
-                    await ensure_current(src)
-                if served(src):  # retention and holds read first: unread, nothing is listed
-                    gate = await source_gate.open_gate(src, state)
-                with (
-                    source_gate.bound(gate),
-                    discussion_writes.pass_reads(run.suppressors, run.holds),
-                ):
-                    turn = await _turn_of(src)(src, await _read_held(src, state), run)
-                if src.credential_mode == "connected":
-                    await ensure_current(src)
-            except source_gate.Blocked as b:
-                turn = TurnResult()
-                turn.block(b)  # nothing listed, fetched, written or retired
-            except SourceGone:
-                log.info("knowledge_source_sync: %s was removed during its turn", _cursor_of(src))
-                return None
-            except Exception as e:  # noqa: BLE001 — recorded as the source's failed turn
-                if not _mirrored(src):
-                    log.warning("knowledge_source_sync: %s failed: %s", _cursor_of(src), e)
-                turn = TurnResult()
-                turn.fail("failed", type(e).__name__)
+            # Every upstream call of the turn draws from the source's budget, waiting out
+            # a refusal until the pass stops starting work.
+            with source_draw.sync_scope(src, deadline=run.budget.stop_after) as draws:
+                try:
+                    turn, gate = await _kind_turn(src, state, run)
+                except SourceGone:
+                    log.info(
+                        "knowledge_source_sync: %s was removed during its turn", _cursor_of(src)
+                    )
+                    return None
+            _budget_ending(src, turn, draws)
             await _close_gate(gate, turn)
             await _retag(src, state, turn)
             await _write_state(src, state, turn, wait_s=lease_wait_s)
@@ -1022,6 +1012,53 @@ async def _sync_turn(
         return turn
     _tally(src, turn, result)
     return turn
+
+
+async def _kind_turn(
+    src: KnowledgeSource, state: dict[str, str], run: Pass
+) -> tuple[TurnResult, source_gate.Gate | None]:
+    """The turn's own work in its draw scope, the connected credential checked around it:
+    how it ended, and the gate it opened. Raises SourceGone."""
+    gate: source_gate.Gate | None = None
+    try:
+        if src.credential_mode == "connected":
+            from server.knowledge.app.source_sync_connected import ensure_current
+
+            await ensure_current(src)
+        if served(src):  # retention and holds read first: unread, nothing is listed
+            gate = await source_gate.open_gate(src, state)
+        with source_gate.bound(gate), discussion_writes.pass_reads(run.suppressors, run.holds):
+            turn = await _turn_of(src)(src, await _read_held(src, state), run)
+        if src.credential_mode == "connected":
+            await ensure_current(src)
+    except upstream_budget.Unavailable:
+        turn = TurnResult()
+        turn.fail(BUDGET_UNAVAILABLE, BUDGET_UNAVAILABLE)
+    except source_gate.Blocked as b:
+        turn = TurnResult()
+        turn.block(b)  # nothing listed, fetched, written or retired
+    except SourceGone:
+        raise
+    except Exception as e:  # noqa: BLE001 — recorded as the source's failed turn
+        if not _mirrored(src):
+            log.warning("knowledge_source_sync: %s failed: %s", _cursor_of(src), e)
+        turn = TurnResult()
+        turn.fail("failed", type(e).__name__)
+    return turn, gate
+
+
+def _budget_ending(src: KnowledgeSource, turn: TurnResult, draws: upstream_draw.DrawScope) -> None:
+    """What the turn's draws say about its ending. Once the budget store did not answer,
+    the scope sent nothing more, whether a kind's own handler swallowed the error or the
+    turn ended on it: the turn ends `upstream_budget_unavailable`, a transient status
+    that charges nothing. A rate-limited turn records when the budget lets the next
+    request out."""
+    if draws.unavailable:
+        turn.fail(BUDGET_UNAVAILABLE, BUDGET_UNAVAILABLE)
+    if turn.status == BUDGET_UNAVAILABLE:
+        log.info("knowledge_source_sync: %s: upstream budget store unavailable", _cursor_of(src))
+    elif turn.status == "rate_limited" and draws.paused_until is not None:
+        turn.paused_until = draws.paused_until.replace(microsecond=0).isoformat()
 
 
 async def _close_gate(gate: source_gate.Gate | None, turn: TurnResult) -> None:
@@ -2544,6 +2581,7 @@ def _record_turn(detail: dict[str, Any], turn: TurnResult, now: str) -> None:
         unconverted_reasons=turn.reasons,
         skipped=turn.skipped,
         error=turn.error or turn.state_error,
+        paused_until=turn.paused_until,
     )
     detail.update(turn.kind_state)
     blocked = merge_blocked(detail.get("blocked"), checked=turn.block_checked, found=turn.blocked)

@@ -1248,6 +1248,7 @@ def _text(content: str) -> dict[str, Any]:
     return {"textElements": [{"textRun": {"content": content}}, {"paragraphMarker": {}}]}
 
 
+@pytest.mark.usefixtures("draw_scope")
 def test_the_listing_pages_through_and_refuses_a_stamp_it_did_not_issue(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1268,6 +1269,7 @@ def test_the_listing_pages_through_and_refuses_a_stamp_it_did_not_issue(
         asyncio.run(gdrive.list_all("tok", [FOLDER], [DOCS], modified_after="x' or '1"))
 
 
+@pytest.mark.usefixtures("draw_scope")
 def test_a_download_past_the_bound_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     client = httpx.AsyncClient(
         transport=httpx.MockTransport(lambda r: httpx.Response(200, content=b"x" * 5000))

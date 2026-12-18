@@ -168,6 +168,46 @@ hashing it. Every write of the key drops a principal idle for two leases, and a 
 writes again keeps its principals until the org's deletion. A removed source's budgets
 stay until the org is deleted; a credential used again reads them as its state.
 
+## Callers
+
+Every request of a knowledge-source client draws one call from its budget before it is
+sent and reports its answer after (`server/clients/upstream_draw.py`): `draw`, the send,
+`observed`, then the client's own reading of the answer. The entry point opens the scope
+the draws name (`server/knowledge/app/source_draw.py`): the org, the source's credential
+(its account connection's id, else the source's own id), the source's kind as the
+upstream, the principal and a deadline. Sources that hold one connection share its
+budgets.
+
+| Entry point                                                         | Scope                                                                       |
+| ------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| a sync turn, every kind's, a transcript backfill and a store check  | `sync`, principal `sync` (`backfill`, `store_check`), until the pass's stop |
+| `knowledge.source.add`, `update`, `check`, `rotate` and `set_rules` | `live`, the caller, 5 s; `add` draws on the id the new source gets          |
+| a live search and the revalidation of its hits                      | `live`, the caller, until the search's deadline                             |
+| `knowledge.source.push.configure` / a drive channel's renewal       | `live`, the caller / `sync`, principal `push`, 60 s                         |
+| `erasure.speaker_preview`'s chat lookups                            | `live`, the caller, on the source with the lowest id holding the token      |
+
+A draw outside a scope raises `RuntimeError`: an upstream call nobody accounts for fails
+closed. A refusal whose wait fits the scope's deadline, and for a sync turn 10 seconds,
+is waited out; a longer one raises `BudgetDenied`, which each client raises as its own
+rate-limit error, so a turn ends `rate_limited` and records the latest pause it met as
+`paused_until`. A store that does not answer raises `Unavailable`, and every later draw of
+the scope raises it too with no store call, so a flapping store lets nothing through
+unmetered; a turn that met it ends `upstream_budget_unavailable`, a status the failing
+sources read does not list. An unchanged header limit is reported at most once a minute
+per process. `tests/integration/test_upstream_draw_fleet.py` runs processes that take
+this path on each store: together they draw the declared rate and never pass it.
+
+A client passes its upstream's published rate as `documented`, used for a method class
+the source declares nothing for: the chat client draws each method as its own class, at
+50 a minute (`conversations.*`, `users.conversations`, `users.lookupByEmail`) or 100 a
+minute (`users.info`), one at a time, and `auth.test` at the unknown-limit rate; the page
+store draws at one request every 0.35 seconds. A chat answer that says `ratelimited` in a
+200 body, and a refusal that names a rate limit, report as a 429. The tracker and drive
+clients keep the sleeps between one walk's pages and draw at the unknown-limit rate on
+top of them. Not drawn: an identity provider's token endpoint, and the operator's
+tracker feed, which holds no source credential and paces its own pages
+(`linear.graphql_undrawn`).
+
 ## Settings
 
 | Setting                              | Default | What                                                                |
@@ -185,6 +225,9 @@ Each is live: a draw reads it, so a change applies at the next draw
 - `server/core/gcra.py`: `decide`, `reserve`, `release`, `observe`, `parse_headers`.
 - `server/core/upstream_budget.py`: `acquire`, `reserve`, `release`, `report`,
   `states_for`, `_PgBudgets`, `_KeeperBudgets`.
+- `server/clients/upstream_draw.py`: `scope`, `draw`, `observed`, `credential_ref`,
+  `denial`.
+- `server/knowledge/app/source_draw.py`: `key_parts`, `sync_scope`, `live_scope`.
 - `schemas/pg_migrations/106_upstream_budgets.sql`,
   `schemas/migrations/269_upstream_budgets_km.sql`.
 
@@ -194,3 +237,4 @@ Each is live: a draw reads it, so a change applies at the next draw
   changes the state write durably.
 - A decision uses the store's clock from its read.
 - A store that cannot answer refuses the draw.
+- No knowledge-source request is sent before its draw, and none outside a scope.

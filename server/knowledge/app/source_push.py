@@ -33,7 +33,7 @@ from server.knowledge.api.models_source_push import (
     PushStatusInput,
     PushStatusOutput,
 )
-from server.knowledge.app import sources
+from server.knowledge.app import source_draw, sources
 from server.knowledge.domain import source_push as domain
 from server.knowledge.domain.source_push import DeliveryRefused, PushRegistration
 from server.knowledge.domain.sources import KnowledgeSource, is_worker_source, json_object
@@ -45,6 +45,7 @@ from server.settings import settings
 
 log = logging.getLogger(__name__)
 PUSH_MIGRATION = 109
+RENEWAL_WAIT_S = 60.0  # not a setting: a renewal waits this long for the upstream budget at most
 
 
 def _require_enabled() -> None:
@@ -225,10 +226,12 @@ async def handle_configure(input: PushConfigureInput) -> PushStatusOutput:
     callback_url(reg)
     credential = sources.credential_of(src)
     async with asyncio.timeout(settings.knowledge_source_push_provider_timeout_s):
-        if src.kind == "notion":
-            reg = dataclasses.replace(reg, provider_id=await notion.workspace_id(credential))
-        elif src.kind == "linear":
-            reg = dataclasses.replace(reg, provider_id=await linear.organization_id(credential))
+        with source_draw.live_scope(src):
+            if src.kind == "notion":
+                reg = dataclasses.replace(reg, provider_id=await notion.workspace_id(credential))
+            elif src.kind == "linear":
+                provider_id = await linear.organization_id(credential)
+                reg = dataclasses.replace(reg, provider_id=provider_id)
     reg = dataclasses.replace(reg, secret_enc=_sealed({}))
     async with sources.sources_lease(src.org, src.namespace):
         with sequential_reads():
@@ -452,13 +455,19 @@ async def _stop_channels(token: str, channels: list[dict[str, Any]]) -> None:
 
 
 async def renew_drive(reg: PushRegistration, *, initial: bool = False) -> None:
+    """Watch the drive's changes again; its requests draw from the source's budget as the
+    `push` principal, waiting for it at most `RENEWAL_WAIT_S`."""
     _require_enabled()
     async with leases.holding(
         f"knowledge-push:{reg.org}:{reg.source_id}", ttl_s=120, wait_s=0
     ) as held:
         if not held:
             raise OverloadedError("source push renewal already running")
-        await _renew_drive(reg, initial=initial)
+        # A push source holds its own credential: it draws on the source's own budgets.
+        src = KnowledgeSource(reg.org, reg.namespace, reg.name, reg.provider, reg.source_id)
+        deadline = time.monotonic() + RENEWAL_WAIT_S
+        with source_draw.sync_scope(src, deadline=deadline, principal="push"):
+            await _renew_drive(reg, initial=initial)
 
 
 async def _renew_drive(reg: PushRegistration, *, initial: bool) -> None:

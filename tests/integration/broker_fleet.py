@@ -9,8 +9,10 @@ Each process is a `multiprocessing` spawn that sets the mode's environment befor
 imports the server's settings, so this module imports no server module at its top. A
 replica runs bot loops as principals `live:bot<i>` (draw, then `GET /call` on a grant and
 report the answer, sleeping the wait on a refusal) and, with `native_sync`, a loop as
-principal `sync`. Every process writes its grants, with `Grant.at` on the store's clock,
-to a JSON file the parent reads. `in_process` runs one of this module's operations in a
+principal `sync`. With `via="draw"` each loop takes the clients' own path instead: a scope,
+`upstream_draw.draw` before each call (a refusal waited out inside it) and the answer
+through `upstream_draw.observed`. Every process writes its grants, with `Grant.at` on the
+store's clock (a draw's on the process's), to a JSON file the parent reads. `in_process` runs one of this module's operations in a
 process of its own, for a test that needs a process to end before the next reads.
 """
 
@@ -53,6 +55,7 @@ class FleetPlan:
     bot_rps: float = 100.0
     native_sync: bool = True  # each replica also runs a loop as principal sync
     seconds: float = 600.0
+    via: Literal["acquire", "draw"] = "acquire"
 
 
 @dataclass
@@ -154,6 +157,52 @@ async def _loop(
                 await asyncio.sleep(min(max(got.retry_after_s, interval), end - time.time()))
 
 
+async def _draw_loop(
+    key: Key,
+    principal: str,
+    cls: Literal["live", "sync"],
+    declared: tuple[float, float | None] | None,
+    rps: float,
+    url: str,
+    end: float,
+    out: dict[str, Any],
+) -> None:
+    import time
+
+    import httpx
+
+    from server.clients import upstream_draw
+    from server.core.upstream_budget import Unavailable
+
+    org, credential, upstream, method_class = key
+    limit, interval = _declared(declared), 1.0 / rps
+    headers = {"X-Test-Principal": principal, "X-Test-Class": method_class}
+    async with httpx.AsyncClient(timeout=10) as http:
+        while time.time() < end:
+            with upstream_draw.scope(
+                org,
+                cls,
+                credential_id=credential,
+                upstream=upstream,
+                principal=principal,
+                declared={method_class: limit} if limit else None,
+                deadline=time.monotonic() + (end - time.time()),
+            ):
+                try:
+                    await upstream_draw.draw(method_class)
+                except Unavailable:
+                    out["unavailable"] += 1
+                except upstream_draw.BudgetDenied:
+                    pass  # the next grant comes after the run's end
+                else:
+                    out["grants"].append((principal, time.time()))
+                    answer = await http.get(f"{url}/call", headers=headers)
+                    await upstream_draw.observed(
+                        answer.status_code, dict(answer.headers), method_class
+                    )
+            await asyncio.sleep(interval)
+
+
 def _replica(
     env: Mapping[str, str],
     plan: dict[str, Any],
@@ -170,8 +219,9 @@ def _replica(
         out: dict[str, Any] = {"grants": [], "unavailable": 0}
         await asyncio.to_thread(start.wait, 120)
         end = time.time() + plan["seconds"]
+        loop = _draw_loop if plan["via"] == "draw" else _loop
         loops = [
-            _loop(
+            loop(
                 plan["key"],
                 f"live:bot{i}",
                 "live",
@@ -185,7 +235,7 @@ def _replica(
         ]
         if plan["native_sync"]:
             loops.append(
-                _loop(plan["key"], "sync", "sync", plan["declared"], plan["bot_rps"], url, end, out)
+                loop(plan["key"], "sync", "sync", plan["declared"], plan["bot_rps"], url, end, out)
             )
         await asyncio.gather(*loops)
         return out

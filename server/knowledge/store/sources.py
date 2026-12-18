@@ -71,6 +71,7 @@ from server.knowledge.domain.source_crawl import Options
 from server.knowledge.domain.source_exclusions import STATE_KEY_PREFIX as EXCLUSIONS_PREFIX
 from server.knowledge.domain.source_links import MAX_SLACK_TEAMS
 from server.knowledge.domain.sources import (
+    BUDGET_UNAVAILABLE,
     DOCUMENT_MAPS,
     MIRRORED_ACCESS,
     NAMESPACE_ACCESS,
@@ -1476,8 +1477,10 @@ async def sources_with_gap_above(
 
 
 # The statuses of a last turn that did not fail, in both modes: `provider_removed` ends
-# only a meet recording source's turn, which the sync does not count as failed.
-_PASSED_STATUSES = ("", "ok", "provider_removed")
+# only a meet recording source's turn, which the sync does not count as failed, and
+# `upstream_budget_unavailable` a turn that sent nothing while the budget store did not
+# answer, which the next pass tries again.
+_PASSED_STATUSES = ("", "ok", "provider_removed", BUDGET_UNAVAILABLE)
 
 
 # The org's sources shown to every reader of their namespace (`domain.served`) whose last

@@ -37,6 +37,9 @@ from tests.unit.test_knowledge_source_sync import (  # noqa: F401
     world,
 )
 
+# A kind's calls outside a whole sync turn run in the draw scope its turn opens.
+pytestmark = pytest.mark.usefixtures("draw_scope")
+
 MEET_KEY = json.dumps(
     {"type": "authorized_user", "client_id": "c", "client_secret": "s", "refresh_token": "r"}
 )

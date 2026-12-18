@@ -21097,6 +21097,7 @@ class KnowledgeSourceSync(TypedDict, total=False):
     verified_gap_seconds: NotRequired[int]
     outside_bound: NotRequired[str]
     next_due_at: NotRequired[str]
+    paused_until: NotRequired[str]
     slack_changes_reflected_at: NotRequired[str]
     slack_reply_edits_reflected_at: NotRequired[str]
     slack_old_reply_edits_reflected_at: NotRequired[str]

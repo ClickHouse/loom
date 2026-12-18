@@ -982,9 +982,9 @@ def _channel_lines(args: argparse.Namespace, name: str, source: dict[str, Any]) 
 
 
 def _slack_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
-    """For each listed Slack source: how far it follows Slack's deletions and edits, when
-    its requests continue after Slack limited them, and each channel it stopped reading.
-    An answer without the fields, an older server's, names none."""
+    """For each listed Slack source: how far it follows Slack's deletions and edits, and
+    each channel it stopped reading. An answer without the fields, an older server's,
+    names none."""
     now = datetime.now(UTC)
     lines = []
     for source in out.get("sources") or []:
@@ -995,13 +995,27 @@ def _slack_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
         sync: dict[str, Any] = found if isinstance(found, dict) else {}
         if follow := _follow_line(_one_line(name), sync, now):
             lines.append(follow)
-        due = _when(sync.get("next_due_at"))
-        if sync.get("status") == "rate_limited" and due is not None and due > now:
-            lines.append(
-                f"{_one_line(name)}: Slack limited the requests; continues at "
-                f"{sync.get('next_due_at')}."
-            )
         lines += _channel_lines(args, name, source)
+    return lines
+
+
+def _paused_lines(out: dict[str, Any]) -> list[str]:
+    """For each listed source whose last sync pass ended rate_limited: when its upstream
+    budget lets the next request out, while that is ahead. An answer without the field,
+    an older server's, names none."""
+    now = datetime.now(UTC)
+    lines = []
+    for source in out.get("sources") or []:
+        if not isinstance(source, dict):
+            continue
+        found = source.get("sync")
+        sync: dict[str, Any] = found if isinstance(found, dict) else {}
+        until = _when(sync.get("paused_until"))
+        if sync.get("status") == "rate_limited" and until is not None and until > now:
+            lines.append(
+                f"{_one_line(str(source.get('name') or ''))}: rate limited; continues at "
+                f"{sync.get('paused_until')}."
+            )
     return lines
 
 
@@ -1075,6 +1089,7 @@ def _cmd_list(args: argparse.Namespace) -> int:
             _held_lines(args, out)
             + _suite_held_lines(args, out)
             + _slack_lines(args, out)
+            + _paused_lines(out)
             + _governance_lines(args, out)
         )
 

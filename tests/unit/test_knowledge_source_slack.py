@@ -33,6 +33,7 @@ from server.knowledge.api.models_sources import (
 from server.knowledge.app import (
     slack_sources,
     source_controls,
+    source_draw,
     source_exclusions,
     source_gate,
     source_probes,
@@ -52,6 +53,7 @@ from server.knowledge.store import sources as store
 from tests.unit.slack_fake import OTHER_TOKEN, SCOPES, TEAM, TOKEN, FakeSlack, refused
 from tests.unit.test_knowledge_sources import NS, ORG, _Store
 from tests.unit.test_knowledge_sources import fake as fake  # the fixture
+from tests.unit.upstream_budget_fake import FakeBudgets
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
 DESIGN, LEADERSHIP, RANDOM = "C0123ABCD", "C0123ABCE", "C0123ABCF"
@@ -80,10 +82,12 @@ class _World(SimpleNamespace):
     gates: list[source_gate.Gate]
     # The thread purges each source's governance row owes, by source name.
     owed: dict[str, dict[str, int]]
+    # The upstream budgets the turns draw from.
+    budgets: FakeBudgets
 
     def advance(self, seconds: float) -> None:
         self.now[0] += timedelta(seconds=seconds)
-        self.slack.now += seconds
+        self.budgets.advance(seconds)
 
     def set_controls(
         self, src: KnowledgeSource, *, retention_days: int = 0, optout_reaction: str = ""
@@ -107,7 +111,7 @@ class _World(SimpleNamespace):
 
 
 @pytest.fixture
-def world(fake: _Store, monkeypatch: pytest.MonkeyPatch) -> _World:
+def world(fake: _Store, monkeypatch: pytest.MonkeyPatch, upstream_budgets: FakeBudgets) -> _World:
     api = FakeSlack().install(monkeypatch)
     api.channel(DESIGN, "design")
     api.channel(LEADERSHIP, "leadership")
@@ -158,6 +162,7 @@ def world(fake: _Store, monkeypatch: pytest.MonkeyPatch) -> _World:
         suppressor=None,
         gates=[],
         owed={},
+        budgets=upstream_budgets,
     )
     _governance_rows(w, monkeypatch)
     return w
@@ -957,8 +962,10 @@ def _turn(
         else suppression.Suppressor.of(src.org, []),
     )
     world.gates.append(gate)
-    with source_gate.bound(gate):
+    # The scope `_sync_turn` opens, and what it records of the draws.
+    with source_gate.bound(gate), source_draw.sync_scope(src, deadline=run.budget.stop_after) as d:
         result = asyncio.run(source_sync_slack.turn(src, state, run))
+    source_sync._budget_ending(src, result, d)
     # The turn's state as `_record_turn` keeps it: its own keys and the file waits.
     detail = json.loads(state.get("detail") or "{}") | result.kind_state
     detail["file_waits"] = result.waits
@@ -1011,28 +1018,45 @@ def test_a_scope_added_later_ends_the_turn_after_auth_test(
     assert result.status == "credential_invalid" and world.slack.methods() == ["auth.test"]
 
 
-def test_a_retry_after_ends_the_turn_and_holds_the_next_until_it_passes(
+def test_a_retry_after_ends_the_turn_and_pauses_the_method_until_it_passes(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     src = _added(world, links=[LINK, f"https://acme.slack.com/archives/{LEADERSHIP}"])
     world.slack.channel(LEADERSHIP, "leadership", member=False)
     world.slack.queue("conversations.info", httpx.Response(429, headers={"Retry-After": "120"}))
     result = _turn(world, src, monkeypatch)
-    due = world.now[0] + timedelta(seconds=120)
     assert result.status == "rate_limited"
-    assert result.kind_state["next_due_at"] == due.isoformat()
-    world.advance(119)
+    # The pause the answer named, to the second; no next_due_at is kept.
+    paused = datetime.fromisoformat(result.paused_until).timestamp()
+    assert paused == pytest.approx(time.time() + 120, abs=2)
+    assert result.kind_state["next_due_at"] == ""
+    world.advance(100)
     again = _turn(world, src, monkeypatch)
-    assert again.status == "rate_limited" and world.slack.requests == []
+    assert again.status == "rate_limited" and "conversations.info" not in world.slack.methods()
     assert again.kind_state["slack_config"] == {"team_id": TEAM, "backfill_days": 30}
-    world.advance(2)
+    world.advance(21)
     assert _turn(world, src, monkeypatch).status == "failed"  # not_in_channel, asked again
 
 
-def test_a_token_held_back_by_another_source_s_retry_after_sends_no_channel_list(
+def test_a_stored_next_due_at_no_longer_holds_a_turn_back(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     src = _added(world)
+    assert _turn(world, src, monkeypatch).status == "ok"
+    # A time an earlier build recorded: the budget decides now, and the turn clears it.
+    later = (world.now[0] + timedelta(hours=1)).isoformat()
+    detail = json.loads(world.store.states["eng-slack"]["detail"]) | {"next_due_at": later}
+    world.store.states["eng-slack"]["detail"] = json.dumps(detail)
+    result = _turn(world, src, monkeypatch)
+    assert result.status == "ok" and "auth.test" in world.slack.methods()
+    assert result.kind_state["next_due_at"] == ""
+
+
+def test_a_credential_paused_by_another_turn_s_retry_after_sends_no_channel_list(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = _added(world)
+    # Two registrations of one source id draw from one budget.
     world.slack.queue("users.conversations", httpx.Response(429, headers={"Retry-After": "30"}))
     assert _turn(world, src, monkeypatch).status == "rate_limited"
     other = dataclasses.replace(src, name="other-slack")

@@ -23,7 +23,9 @@ from server.workers import pass_context
 
 
 def _src(name: str, namespace: str = "team") -> Any:
-    return SimpleNamespace(org="org", namespace=namespace, name=name)
+    return SimpleNamespace(
+        org="org", namespace=namespace, name=name, kind="notion", source_id=name, connection_id=""
+    )
 
 
 def _states(names: list[str]) -> dict[str, dict[str, str]]:

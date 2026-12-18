@@ -39,7 +39,7 @@ from server.code.app.index.pass_budget import rotate_to
 from server.core import leases, org_registry
 from server.core.ch import sequential_reads
 from server.core.error_summary import error_summary
-from server.knowledge.app import legal_holds, mirrors, private_sync, suppression
+from server.knowledge.app import legal_holds, mirrors, private_sync, source_draw, suppression
 from server.knowledge.app import source_sync_recording as zoom
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.source_sync import SourceTally
@@ -201,12 +201,14 @@ async def run_backfill(*, deadline_s: float) -> BackfillResult:
             # A pass stopped inside this source resumes at the next one.
             pass_context.set_cursor(_cursor_of(order[(i + 1) % len(order)]))
             pass_context.check_stop()
-            if mirror_synced(src):
-                result.private_work = True
-                with private_sync.scope():
-                    await _mirrored_source(src, result)
-            else:
-                await _served_source(src, result)
+            # A transcript read again draws from the source's budget, as its turns do.
+            with source_draw.sync_scope(src, deadline=stop_at, principal="backfill"):
+                if mirror_synced(src):
+                    result.private_work = True
+                    with private_sync.scope():
+                        await _mirrored_source(src, result)
+                else:
+                    await _served_source(src, result)
         result.sources.note("backfill", {s.org for s in order})
     finally:
         pass_context.public_counts(**dataclasses.asdict(result.counted))

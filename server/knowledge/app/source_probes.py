@@ -360,7 +360,7 @@ async def _slack_status(token: str, channel: str) -> tuple[str, str]:
     from server.clients import slack
 
     try:
-        info = await slack.channel_info(token, channel, paced=False)
+        info = await slack.channel_info(token, channel)
     except slack.ChannelNotFound:
         return "", "channel_not_found"
     except slack.MissingScope as e:

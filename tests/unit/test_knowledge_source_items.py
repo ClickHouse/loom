@@ -30,6 +30,9 @@ from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import sources as store
 from tests.unit.ch_fake import RecordingCH
 
+# A kind's calls outside a whole sync turn run in the draw scope its turn opens.
+pytestmark = pytest.mark.usefixtures("draw_scope")
+
 FOLDER = "1AbCdEfGhIjKlMnOp"
 FILE = "1FiLeIdOfADocument_x"
 DRIVE = "0AbCdEfGhIjKlUk9PVA"

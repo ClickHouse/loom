@@ -584,7 +584,8 @@ def test_a_rate_limit_in_a_listing_ends_the_turn_and_records_when_to_ask_again(
     world.slack.queue("conversations.history", httpx.Response(429, headers={"Retry-After": "60"}))
     result = _turn(world, src, monkeypatch)
     assert result.status == "rate_limited"
-    assert result.kind_state["next_due_at"] == (world.now[0] + timedelta(seconds=60)).isoformat()
+    paused = datetime.fromisoformat(result.paused_until).timestamp()
+    assert paused == pytest.approx(time.time() + 60, abs=2)
 
 
 def test_a_thread_past_the_message_bound_is_given_up(
@@ -1193,11 +1194,13 @@ def test_a_rate_limit_in_the_reply_round_keeps_its_place_and_sends_nothing_befor
     world.slack.queue("conversations.replies", httpx.Response(429, headers={"Retry-After": "60"}))
     limited = _turn(world, src, monkeypatch)
     assert limited.status == "rate_limited"
-    assert limited.kind_state["next_due_at"] == (world.now[0] + timedelta(seconds=60)).isoformat()
+    paused = datetime.fromisoformat(limited.paused_until).timestamp()
+    assert paused == pytest.approx(time.time() + 60, abs=2)
     assert limited.kind_state[source_sync_slack.OLDER]["after"] == ""
     world.advance(30)
     waiting = _turn(world, src, monkeypatch)
-    assert waiting.status == "rate_limited" and world.slack.requests == []
+    assert waiting.status == "rate_limited"
+    assert not _requests_of(world, "conversations.replies")
     world.advance(31)
     _turn(world, src, monkeypatch)
     assert [r.url.params["ts"] for r in _requests_of(world, "conversations.replies")] == [ts]

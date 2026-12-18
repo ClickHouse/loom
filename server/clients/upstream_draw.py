@@ -1,0 +1,221 @@
+"""Every request of a knowledge-source client draws from its credential's upstream budget
+before it is sent, and reports its answer (docs/architecture/upstream-budgets.md).
+
+An entry point (a sync turn, an op's probe, a live search, a push renewal, a person
+erasure's lookup) opens a `scope` naming the org, the credential, the upstream and the
+principal; a client in it calls `draw` before each request and `observed` with each
+answer. A draw outside a scope raises RuntimeError: an upstream call nobody accounts for
+fails closed. A refusal is waited out while its wait fits the scope's deadline and longest
+wait, else `draw` raises `BudgetDenied`, which each client raises as its own rate-limit
+error. A store that cannot answer raises `upstream_budget.Unavailable`, and every later
+draw of the scope raises it too, with no store call, so nothing is sent unmetered while
+the store flaps.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+
+from server.auth.context import current_auth
+from server.core import gcra, upstream_budget
+from server.core.ttl_cache import TtlCache
+from server.core.upstream_budget import BudgetKey, Declared
+
+# not a setting: a wait that would leave less than this before the deadline is not waited
+SEND_MARGIN_S = 0.05
+LIMIT_MEMO_S = 60.0  # not a setting: an unchanged header limit is reported at most once a minute
+LIMIT_MEMO_MAX = 256  # not a setting: bounds the memo of reported limits
+
+
+class BudgetDenied(Exception):
+    """The budget refused this call and its wait does not fit the scope; each client
+    raises its own rate-limit error from it."""
+
+    def __init__(
+        self, retry_after_s: float, paused_until: datetime | None, reason: gcra.DenyReason
+    ) -> None:
+        super().__init__(f"upstream budget refused the call: {reason}")
+        self.retry_after_s = retry_after_s
+        self.paused_until = paused_until
+        self.reason = reason
+
+
+@dataclass
+class DrawScope:
+    """Whose budget an entry point's upstream calls draw from, and what they learned:
+    the latest pause a refusal or a throttle named, and whether the store failed."""
+
+    org: str
+    cls: gcra.PrincipalClass
+    credential_id: str
+    upstream: str
+    principal: str
+    declared: Mapping[str, Declared] = field(default_factory=dict)
+    deadline: float | None = None  # time.monotonic(); None: no deadline
+    max_wait_s: float | None = None  # the longest single wait; None: the deadline bounds it
+    paused_until: datetime | None = None
+    unavailable: bool = False  # sticky: after one Unavailable every draw raises at once
+
+    def paused(self, until: datetime | None) -> None:
+        if until is not None and (self.paused_until is None or until > self.paused_until):
+            self.paused_until = until
+
+
+_SCOPE: ContextVar[DrawScope | None] = ContextVar("upstream_draw_scope", default=None)
+_sleep = asyncio.sleep  # the wait between two draws; a test replaces it
+# Budget key -> the header limit this process last reported for it.
+_reported: TtlCache[BudgetKey, float] = TtlCache(
+    LIMIT_MEMO_S, name="upstream.reported_limits", maxsize=LIMIT_MEMO_MAX
+)
+
+
+@contextmanager
+def scope(
+    org: str,
+    cls: gcra.PrincipalClass,
+    *,
+    credential_id: str,
+    upstream: str,
+    principal: str | None = None,
+    declared: Mapping[str, Declared] | None = None,
+    deadline: float | None = None,
+    max_wait_s: float | None = None,
+) -> Iterator[DrawScope]:
+    """The scope every upstream call inside it draws in. `principal` defaults to `sync`
+    for a sync scope and to the token's subject for a live one, which must name one when
+    no token is bound. A nested scope replaces this one until it ends; tasks started
+    inside share it."""
+    if not principal:
+        principal = "sync" if cls == "sync" else _subject()
+    s = DrawScope(
+        org=org,
+        cls=cls,
+        credential_id=credential_id,
+        upstream=upstream,
+        principal=principal,
+        declared=dict(declared or {}),
+        deadline=deadline,
+        max_wait_s=max_wait_s,
+    )
+    token = _SCOPE.set(s)
+    try:
+        yield s
+    finally:
+        _SCOPE.reset(token)
+
+
+def _subject() -> str:
+    auth = current_auth()
+    if auth is None or not auth.subject:
+        raise ValueError("a live upstream scope names its principal when no token is bound")
+    return auth.subject
+
+
+def current() -> DrawScope | None:
+    return _SCOPE.get()
+
+
+async def draw(method_class: str = "default", *, documented: Declared | None = None) -> None:
+    """Take one call of `method_class` from the scope's budget, waiting out a refusal
+    that fits the scope. `documented` is the upstream's published rate, used when the
+    source declares none for the class. Raises BudgetDenied, upstream_budget.Unavailable,
+    or RuntimeError outside a scope."""
+    s = _SCOPE.get()
+    if s is None:
+        raise RuntimeError("an upstream call outside upstream_draw.scope")
+    if s.unavailable:
+        raise upstream_budget.Unavailable(
+            "the upstream budget store did not answer", operation="acquire"
+        )
+    key = BudgetKey(s.org, s.credential_id, s.upstream, method_class)
+    declared = s.declared.get(method_class) or documented
+    while True:
+        try:
+            # The store's own wait bounds its answer; the deadline bounds only the waits
+            # for the budget, so a draw past a sync turn's soft stop still gets one.
+            out = await upstream_budget.acquire(
+                key, 1, s.cls, principal=s.principal, declared=declared
+            )
+        except upstream_budget.Unavailable:
+            s.unavailable = True
+            raise
+        if isinstance(out, upstream_budget.Grant):
+            return
+        s.paused(out.paused_until)
+        left = None if s.deadline is None else s.deadline - time.monotonic()
+        if (
+            (left is not None and out.retry_after_s > left - SEND_MARGIN_S)
+            or (s.max_wait_s is not None and out.retry_after_s > s.max_wait_s)
+            or out.retry_after_s > gcra.MAX_PAUSE_S
+        ):
+            raise BudgetDenied(out.retry_after_s, out.paused_until, out.reason)
+        await _sleep(out.retry_after_s)
+
+
+async def observed(
+    status: int,
+    headers: Mapping[str, str],
+    method_class: str = "default",
+    *,
+    documented: Declared | None = None,
+) -> None:
+    """Teach the scope's budget what an upstream answer says about its limit. A refused
+    answer the upstream gives as a success (a rate limit in a 200 body) comes as 429.
+    Nothing outside a scope: an answer that arrived was drawn. An unchanged header limit
+    is reported at most once per `LIMIT_MEMO_S` by this process."""
+    s = _SCOPE.get()
+    if s is None:
+        return
+    now = time.time()
+    obs = gcra.parse_headers(status, headers, now=now)
+    if obs.empty:
+        return
+    key = BudgetKey(s.org, s.credential_id, s.upstream, method_class)
+    if _memoized(key, obs):
+        return
+    await upstream_budget.report(
+        key, status, headers, declared=s.declared.get(method_class) or documented
+    )
+    if obs.throttled and obs.retry_after_s is not None:
+        pause = min(obs.retry_after_s, gcra.MAX_PAUSE_S)
+        s.paused(datetime.fromtimestamp(now, tz=UTC) + timedelta(seconds=pause))
+
+
+def _memoized(key: BudgetKey, obs: gcra.Observation) -> bool:
+    """Whether `obs` holds only a header limit this process reported for `key` within
+    `LIMIT_MEMO_S`; records it otherwise."""
+    limit_only = not obs.throttled and not (obs.remaining == 0 and (obs.reset_s or 0.0) > 0)
+    if not limit_only or obs.limit_rps is None:
+        return False
+    if _reported.get(key) == obs.limit_rps:
+        return True
+    _reported.put(key, obs.limit_rps)
+    return False
+
+
+def credential_ref(*, connection_id: str, source_id: str, sealed_id: str = "") -> str:
+    """The id a budget names a credential by, never its secret: a sealed credential's
+    id, else its account connection's, else the source's own."""
+    if sealed_id:
+        return sealed_id
+    if connection_id:
+        return f"connection:{connection_id}"
+    return f"source:{source_id}"
+
+
+def denial(exc: BaseException) -> BudgetDenied | None:
+    """The budget refusal `exc` was raised from, if any."""
+    seen: set[int] = set()
+    cur: BaseException | None = exc
+    while cur is not None and id(cur) not in seen:
+        if isinstance(cur, BudgetDenied):
+            return cur
+        seen.add(id(cur))
+        cur = cur.__cause__
+    return None

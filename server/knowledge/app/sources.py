@@ -104,6 +104,7 @@ from server.knowledge.app import (
     document_state,
     legal_holds,
     source_access,
+    source_draw,
     source_probes,
     source_publication,
     source_titles,
@@ -1331,6 +1332,40 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
         from server.knowledge.app.connected_sources import add
 
         return await add(input, name=name, kind=kind, config=config, items=items, sent=sent)
+    # The source's id, drawn first: its probes draw from the budget it will sync on.
+    source_id = str(uuid.uuid4())
+    with source_draw.live_scope(KnowledgeSource(input.org, input.namespace, name, kind, source_id)):
+        return await _add_shared(
+            input,
+            name=name,
+            kind=kind,
+            source_id=source_id,
+            controls=controls,
+            rules=rules,
+            backfill=backfill,
+            sent=sent,
+            config=config,
+            items=items,
+        )
+
+
+async def _add_shared(
+    input: KnowledgeSourceAddInput,
+    *,
+    name: str,
+    kind: str,
+    source_id: str,
+    controls: tuple[controls_domain.Controls, str] | None,
+    rules: list[Rule],
+    backfill: int,
+    sent: list[str],
+    config: dict[str, Any],
+    items: list[dict[str, Any]],
+) -> KnowledgeSourceAddOutput:
+    """`knowledge.source.add` of a source holding its own credential, inside the scope
+    its probes draw in."""
+    from server.knowledge.app import slack_sources  # it imports this module
+
     await _require_source_admin(input.org, input.namespace)
     # Before any Slack request: the notice is what the person must post first.
     await slack_sources.require_attested(
@@ -1360,7 +1395,7 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
         namespace=input.namespace,
         name=name,
         kind=kind,
-        source_id=str(uuid.uuid4()),
+        source_id=source_id,
         config=config,
         items=items,
         mine_decisions=input.mine_decisions,
@@ -1693,6 +1728,13 @@ async def handle_knowledge_source_check(
     input: KnowledgeSourceCheckInput,
 ) -> KnowledgeSourceCheckOutput:
     src = await _source_or_404(input.org, input.namespace, input.name)
+    with source_draw.live_scope(src):
+        return await _check(src, input)
+
+
+async def _check(
+    src: KnowledgeSource, input: KnowledgeSourceCheckInput
+) -> KnowledgeSourceCheckOutput:
     _require_native(src)
     if src.credential_mode == "crawl":
         from server.knowledge.app.crawl_sources import check
@@ -1772,6 +1814,13 @@ async def handle_knowledge_source_rotate(
 ) -> KnowledgeSourceRotateOutput:
     _require_self_service()
     src = await _source_or_404(input.org, input.namespace, input.name)
+    with source_draw.live_scope(src):
+        return await _rotate(src, input)
+
+
+async def _rotate(
+    src: KnowledgeSource, input: KnowledgeSourceRotateInput
+) -> KnowledgeSourceRotateOutput:
     _require_native(src)
     if src.credential_mode == "crawl":
         from server.knowledge.app.crawl_sources import rotate
@@ -1821,6 +1870,13 @@ async def handle_knowledge_source_update(
     input: KnowledgeSourceUpdateInput,
 ) -> KnowledgeSourceUpdateOutput:
     src = await _source_to_update(input)
+    with source_draw.live_scope(src):
+        return await _update(src, input)
+
+
+async def _update(
+    src: KnowledgeSource, input: KnowledgeSourceUpdateInput
+) -> KnowledgeSourceUpdateOutput:
     if input.paused is not None:
         # Before the mining check: `paused` beside any other change of a worker source,
         # mining turned on included, is refused as one (SOURCE_WORKER_OWNED).

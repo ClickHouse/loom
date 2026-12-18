@@ -220,12 +220,12 @@ async def _drive(
 async def _notion_json(
     access: CheckedAccess, method: str, path: str, **kwargs: Any
 ) -> dict[str, Any]:
-    await notion._pace(access)
     return await _json(
         access,
         method,
         _NOTION_API + path,
         headers={"Notion-Version": notion.API_VERSION},
+        documented=notion.DOCUMENTED,
         **kwargs,
     )
 
