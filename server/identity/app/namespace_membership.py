@@ -425,6 +425,14 @@ async def _list_namespace_admins(ch: Any, org: str, namespace: str) -> list[str]
     """Return the subjects who can approve a pending grant on this
     (org, namespace). Used to tell the requester who they're waiting
     on. Excludes pending rows — only active admins can approve."""
+    if pg.enabled():
+        rows = await pg.fetch_rows(
+            "SELECT subject FROM loom.namespace_grants"
+            f" WHERE org = $1 AND namespace = $2 AND role = 'admin' AND {LIVE_GRANT}",
+            org,
+            namespace,
+        )
+        return [r["subject"] for r in rows]
     rows = await ch.query_all(
         """
         SELECT subject FROM loom.namespace_grants FINAL
@@ -750,6 +758,69 @@ _MEMBERSHIP_OWNED_SQL = f"""
 """
 
 
+# `_MEMBERSHIP_SQL`'s grants and directory rows on the Postgres heads; the visits that clear
+# `is_new` stay in ClickHouse and are matched in `_pg_membership_rows`.
+_PG_GRANT_ROWS = """
+    SELECT g.namespace, g.role, g.status, g.pending_role, g.pending_since,
+           g.granted_at AS joined_at, g.granted_by, g.subject,
+           coalesce(n.visibility, 'private') AS visibility, coalesce(n.kind, '') AS kind,
+           coalesce(n.title, '') AS title, coalesce(n.description, '') AS description,
+           coalesce(n.owner_email, '') AS owner_email, coalesce(n.tags, '{}') AS tags,
+           coalesce(n.classification, 'standard') AS classification, 0 AS owned
+    FROM loom.namespace_grants AS g
+    LEFT JOIN loom.namespaces AS n ON n.org = g.org AND n.namespace = g.namespace
+    WHERE g.org = $1 AND lower(g.subject) = ANY($2) AND g.revoked_at IS NULL
+      AND coalesce(n.active, true)
+"""
+_PG_MEMBERSHIP_SQL = f"{_PG_GRANT_ROWS} ORDER BY g.granted_at DESC"
+# `_MEMBERSHIP_OWNED_SQL` on the heads.
+_PG_MEMBERSHIP_OWNED_SQL = f"""
+    {_PG_GRANT_ROWS}
+    UNION ALL
+    (SELECT namespace, '' AS role, 'active' AS status, NULL AS pending_role,
+            NULL AS pending_since, NULL AS joined_at, NULL AS granted_by, NULL AS subject,
+            visibility, kind, title, description, owner_email, tags, classification,
+            1 AS owned
+     FROM loom.namespaces
+     WHERE org = $1 AND owner_email = $3 AND $4 = ANY(tags) AND active
+     LIMIT {_OWNED_CAP})
+    ORDER BY owned, joined_at DESC
+"""
+
+
+async def _pg_membership_rows(
+    ch: Any, org: str, subjects: list[str], *, owner: str = ""
+) -> list[dict[str, Any]]:
+    """`_membership_rows` under Postgres: the grant rows, and with `owner` its rows, from
+    the heads, then the newest visit to each namespace under any of `subjects` from
+    ClickHouse, as its statement reads them."""
+    from server.identity.app.namespace_autoregister import AUTO_REGISTER_TAG
+
+    if owner:
+        args = (org, lowered(subjects), owner, AUTO_REGISTER_TAG)
+        rows = await pg.fetch_rows(_PG_MEMBERSHIP_OWNED_SQL, *args)
+    else:
+        rows = await pg.fetch_rows(_PG_MEMBERSHIP_SQL, org, lowered(subjects))
+    if not rows:
+        return []
+    visits = await ch.query_all(
+        """
+        SELECT namespace, max(last_seen_at) AS last_seen_at
+        FROM loom.namespace_visits FINAL
+        WHERE org = {org:String} AND subject IN {visitors:Array(String)}
+        GROUP BY namespace
+        """,
+        params={"org": org, "visitors": list(dict.fromkeys(subjects))},
+    )
+    seen = {str(v["namespace"]): v["last_seen_at"] for v in visits}
+    for r in rows:
+        granted_by, subject = r.pop("granted_by"), r.pop("subject")
+        last = seen.get(str(r["namespace"]))
+        new = not r["owned"] and granted_by != subject
+        r["is_new"] = int(new and (last is None or last < r["joined_at"]))
+    return rows
+
+
 def _kind(configured: dict[str, str], namespace: str, kind: object) -> str:
     """A namespace's kind: its directory row's, else a configured repository's (`code`,
     from `configured_kinds`), else the one its name's reserved prefix gives (`collection`
@@ -769,6 +840,8 @@ async def _membership_rows(
     from server.identity.app.namespace_autoregister import AUTO_REGISTER_TAG
 
     subs = lowered(subjects)
+    if pg.enabled():
+        return await _pg_membership_rows(ch, org, subjects, owner=owner)
     params: dict[str, Any] = {"org": org, "subs": subs, "visitors": list(dict.fromkeys(subjects))}
     if owner:
         params |= {"owner": owner, "marker": AUTO_REGISTER_TAG}

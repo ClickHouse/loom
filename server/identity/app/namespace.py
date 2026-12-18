@@ -25,7 +25,7 @@ from server.auth.aliases import lowered, subject_aliases
 from server.auth.claim_codes import CLAIMED_TAG
 from server.auth.grant_claims import account_change, retention_clauses_change
 from server.auth.sharing import PERSONAL_ALIAS, is_collection, is_personal
-from server.core import grant_cache, pg, pg_mirrors, pg_registry, request_work
+from server.core import grant_cache, pg, pg_registry, request_work
 from server.core.ch import CHClient, get_client
 from server.core.ch_params import none_of
 from server.core.cursors import decode_bound_key, encode_bound_key
@@ -1577,15 +1577,24 @@ async def _my_standing(org: str, subject: str) -> dict[str, tuple[_Standing, str
     their spellings, the rows `namespace.join` counts as theirs (`holds_live_row`; under
     their own spelling alone when the directory cannot be read, `subject_aliases`):
     `member` with the highest role for an active grant, `pending` for a request alone."""
-    rows = await get_client().query_all(
-        """
+    subjects = lowered(await subject_aliases(org, subject))
+    if pg.enabled():
+        rows = await pg.fetch_rows(
+            "SELECT namespace, role, status FROM loom.namespace_grants"
+            " WHERE org = $1 AND lower(subject) = ANY($2) AND revoked_at IS NULL",
+            org,
+            subjects,
+        )
+    else:
+        rows = await get_client().query_all(
+            """
         SELECT namespace, role, ifNull(status, '') AS status
         FROM loom.namespace_grants FINAL
         WHERE org = {org:String} AND lower(subject) IN {subjects:Array(String)}
           AND revoked_at IS NULL
         """,
-        params={"org": org, "subjects": lowered(await subject_aliases(org, subject))},
-    )
+            params={"org": org, "subjects": subjects},
+        )
     out: dict[str, tuple[_Standing, str]] = {}
     for r in rows:
         ns, role = str(r["namespace"]), str(r.get("role") or "")
@@ -1646,6 +1655,167 @@ _APPROVAL_SQL = (
 )
 
 
+_PG_APPROVAL_SQL = (
+    "(n.join_policy = 'approval' OR (n.join_policy = 'inherit' "
+    "AND NOT (n.visibility = 'public' AND NOT n.requires_approval)))"
+)
+
+
+@dataclass(frozen=True)
+class _BrowseFilter:
+    """What a directory page of `handle_namespace_browse` lists, rendered for either store."""
+
+    org: str
+    limit: int
+    # The repositories their config restricts.
+    config_restricted: list[str]
+    # The closed rows the caller may see; None: every closed row.
+    closed_shown: list[str] | None
+    query: str
+    # The restricted names, whose guide summaries a query does not match; None: unread, and
+    # no summary matches.
+    hidden: list[str] | None
+    kinds: list[str]
+
+
+async def _clickhouse_browse(f: _BrowseFilter) -> list[dict[str, Any]]:
+    """The directory page in ClickHouse."""
+    where = [
+        "n.org = {org:String}",
+        "n.active = true",
+        "(toString(n.visibility) = 'public' OR (ifNull(n.kind, 'memory') = 'code'))",
+        # A restricted row stays out of the directory, as the join answers a stranger there,
+        # except a restricted *repository* whose rule resolves to approval
+        # (`join_policy.listed_when_restricted`), so a person can find it and ask; its
+        # contents stay behind the grant. Restricted by its directory row or, as the join
+        # reads it too, its repository config.
+        "((toString(n.classification) != 'restricted' "
+        "AND n.namespace NOT IN {config_restricted:Array(String)}) "
+        f"OR (ifNull(n.kind, 'memory') = 'code' AND {_APPROVAL_SQL}))",
+        # A collection is never joined (its grants open it), so it is not in the directory.
+        "NOT startsWith(n.namespace, {col_prefix:String})",
+    ]
+    params: dict[str, Any] = {
+        "org": f.org,
+        "lim": f.limit,
+        "col_prefix": COLLECTION_PREFIX,
+        "config_restricted": f.config_restricted,
+    }
+    if f.closed_shown is not None:
+        where.append(
+            "(toString(n.join_policy) != 'closed' OR n.namespace IN {closed_shown:Array(String)})"
+        )
+        params["closed_shown"] = f.closed_shown
+    if f.query:
+        match = [
+            "positionCaseInsensitive(n.namespace, {q:String}) > 0",
+            "positionCaseInsensitive(n.description, {q:String}) > 0",
+        ]
+        # A guide summary matches only where the row shows it, in SQL, before the LIMIT:
+        # whether a row (or a page's other rows) comes back must not spell out a summary the
+        # caller may not see. Unknown restrictions match none.
+        if f.hidden is not None:
+            not_hidden, bound = none_of("n.namespace", f.hidden, "hidden")
+            match.append(
+                "(toString(n.visibility) = 'public' "
+                f"AND {not_hidden} "
+                f"AND n.namespace IN ({namespace_guides.SUMMARY_MATCH_SQL}))"
+            )
+            params.update(bound)
+        where.append("(" + " OR ".join(match) + ")")
+        params["q"] = f.query
+    if f.kinds:
+        where.append("ifNull(n.kind, 'memory') IN {kinds:Array(String)}")
+        params["kinds"] = f.kinds
+    return await get_client().query_all(
+        f"""
+        SELECT
+            n.namespace AS namespace,
+            n.description AS description,
+            n.kind AS kind,
+            n.owner_email AS owner_email,
+            n.requires_approval AS requires_approval,
+            toString(n.visibility) AS visibility,
+            toString(n.join_policy) AS join_policy,
+            n.created_at AS created_at,
+            ifNull(g.member_count, 0) AS member_count
+        FROM (SELECT * FROM loom.namespaces FINAL) AS n
+        LEFT JOIN (
+            SELECT org, namespace, count(DISTINCT subject) AS member_count
+            FROM loom.namespace_grants FINAL
+            WHERE revoked_at IS NULL
+            GROUP BY org, namespace
+        ) AS g
+        ON g.org = n.org AND g.namespace = n.namespace
+        WHERE {" AND ".join(where)}
+        ORDER BY member_count DESC, namespace
+        LIMIT {{lim:UInt32}}
+        """,
+        params=params,
+    )
+
+
+async def _pg_browse(f: _BrowseFilter) -> list[dict[str, Any]]:
+    """The directory page on the Postgres heads, as `_clickhouse_browse` filters it. A guide
+    summary match is read from ClickHouse first and bound."""
+    args: list[Any] = []
+
+    def arg(value: Any) -> str:
+        args.append(value)
+        return f"${len(args)}"
+
+    org = arg(f.org)
+    where = [
+        f"n.org = {org}",
+        "n.active",
+        "(n.visibility = 'public' OR n.kind = 'code')",
+        f"((n.classification <> 'restricted' AND n.namespace <> ALL({arg(f.config_restricted)}))"
+        f" OR (n.kind = 'code' AND {_PG_APPROVAL_SQL}))",
+        f"NOT starts_with(n.namespace, {arg(COLLECTION_PREFIX)})",
+    ]
+    if f.closed_shown is not None:
+        shown = arg(f.closed_shown)
+        where.append(f"(n.join_policy <> 'closed' OR n.namespace = ANY({shown}))")
+    if f.query:
+        # positionCaseInsensitive folds ASCII letters alone, as lower() on "C" text does.
+        q = f'lower({arg(f.query)}::text COLLATE "C")'
+        match = [
+            f"strpos(lower(n.namespace), {q}) > 0",
+            f'strpos(lower(n.description COLLATE "C"), {q}) > 0',
+        ]
+        if f.hidden is not None:
+            guided = await get_client().query_all(
+                namespace_guides.SUMMARY_MATCH_SQL, params={"org": f.org, "q": f.query}
+            )
+            hidden = arg(f.hidden)
+            matched = arg([str(r["namespace"]) for r in guided])
+            match.append(
+                f"(n.visibility = 'public' AND n.namespace <> ALL({hidden})"
+                f" AND n.namespace = ANY({matched}))"
+            )
+        where.append("(" + " OR ".join(match) + ")")
+    if f.kinds:
+        where.append(f"n.kind = ANY({arg(f.kinds)})")
+    return await pg.fetch_rows(
+        f"""
+        SELECT n.namespace, n.description, n.kind, n.owner_email, n.requires_approval,
+               n.visibility, n.join_policy, n.created_at,
+               coalesce(g.member_count, 0) AS member_count
+        FROM loom.namespaces AS n
+        LEFT JOIN (
+            SELECT namespace, count(DISTINCT subject) AS member_count
+            FROM loom.namespace_grants
+            WHERE org = {org} AND revoked_at IS NULL
+            GROUP BY namespace
+        ) AS g ON g.namespace = n.namespace
+        WHERE {" AND ".join(where)}
+        ORDER BY member_count DESC, n.namespace
+        LIMIT {arg(f.limit)}
+        """,
+        *args,
+    )
+
+
 async def handle_namespace_browse(
     input: NamespaceBrowseInput,
 ) -> NamespaceBrowseOutput:
@@ -1666,27 +1836,6 @@ async def handle_namespace_browse(
     as `code.repos` reports them. Member counts come from a LEFT JOIN against
     `namespace_grants FINAL`, so an empty namespace shows `0` rather than omitting the row.
     """
-    where = [
-        "n.org = {org:String}",
-        "n.active = true",
-        "(toString(n.visibility) = 'public' OR (ifNull(n.kind, 'memory') = 'code'))",
-        # A restricted row stays out of the directory, as the join answers a stranger there,
-        # except a restricted *repository* whose rule resolves to approval
-        # (`join_policy.listed_when_restricted`), so a person can find it and ask; its
-        # contents stay behind the grant. Restricted by its directory row or, as the join
-        # reads it too, its repository config.
-        "((toString(n.classification) != 'restricted' "
-        "AND n.namespace NOT IN {config_restricted:Array(String)}) "
-        f"OR (ifNull(n.kind, 'memory') = 'code' AND {_APPROVAL_SQL}))",
-    ]
-
-    # A collection is never joined (its grants open it), so it is not in the directory.
-    where.append("NOT startsWith(n.namespace, {col_prefix:String})")
-    params: dict[str, Any] = {
-        "org": input.org,
-        "lim": input.limit,
-        "col_prefix": COLLECTION_PREFIX,
-    }
     from server.auth.context import current_auth
     from server.auth.directory import directory
     from server.code.domain.index.repos import RegistryUnread, derived_once, repo_for_namespace
@@ -1706,65 +1855,24 @@ async def handle_namespace_browse(
     # an absent name, so it is kept in SQL, before the LIMIT, as a restricted one is: a
     # page's length must not tell one is there either. A flat admin sees them all (adopt),
     # and so does a caller with auth off, as `code.repos` lists every entry to one.
+    closed_shown = None
     if not (input.include_closed and (auth is None or auth.has_role(Role.ADMIN))):
-        where.append(
-            "(toString(n.join_policy) != 'closed' OR n.namespace IN {closed_shown:Array(String)})"
-        )
-        params["closed_shown"] = (
+        closed_shown = (
             sorted(set(gate_standing) | set(own_standing)) if input.include_closed else []
         )
     # the restricted names, then each code row is asked for its entry
     with derived_once():
         hidden = await _restricted_names(input.org)
-        params["config_restricted"] = sorted(directory().restricted_code_namespaces(input.org))
-        if input.query:
-            match = [
-                "positionCaseInsensitive(n.namespace, {q:String}) > 0",
-                "positionCaseInsensitive(n.description, {q:String}) > 0",
-            ]
-            # A guide summary matches only where the row shows it, in SQL, before the
-            # LIMIT: whether a row (or a page's other rows) comes back must not spell out
-            # a summary the caller may not see. Unknown restrictions match none.
-            if hidden is not None:
-                not_hidden, bound = none_of("n.namespace", sorted(hidden), "hidden")
-                match.append(
-                    "(toString(n.visibility) = 'public' "
-                    f"AND {not_hidden} "
-                    f"AND n.namespace IN ({namespace_guides.SUMMARY_MATCH_SQL}))"
-                )
-                params.update(bound)
-            where.append("(" + " OR ".join(match) + ")")
-            params["q"] = input.query
-        if input.kinds:
-            where.append("ifNull(n.kind, 'memory') IN {kinds:Array(String)}")
-            params["kinds"] = list(input.kinds)
-        with pg_mirrors.reading(pg_mirrors.orgs([input.org])):
-            rows = await get_client().query_all(
-                f"""
-                SELECT
-                    n.namespace AS namespace,
-                    n.description AS description,
-                    n.kind AS kind,
-                    n.owner_email AS owner_email,
-                    n.requires_approval AS requires_approval,
-                    toString(n.visibility) AS visibility,
-                    toString(n.join_policy) AS join_policy,
-                    n.created_at AS created_at,
-                    ifNull(g.member_count, 0) AS member_count
-                FROM (SELECT * FROM loom.namespaces FINAL) AS n
-                LEFT JOIN (
-                    SELECT org, namespace, count(DISTINCT subject) AS member_count
-                    FROM loom.namespace_grants FINAL
-                    WHERE revoked_at IS NULL
-                    GROUP BY org, namespace
-                ) AS g
-                ON g.org = n.org AND g.namespace = n.namespace
-                WHERE {" AND ".join(where)}
-                ORDER BY member_count DESC, namespace
-                LIMIT {{lim:UInt32}}
-                """,
-                params=params,
-            )
+        browse = _BrowseFilter(
+            org=input.org,
+            limit=input.limit,
+            config_restricted=sorted(directory().restricted_code_namespaces(input.org)),
+            closed_shown=closed_shown,
+            query=input.query or "",
+            hidden=None if hidden is None else sorted(hidden),
+            kinds=list(input.kinds or []),
+        )
+        rows = await (_pg_browse(browse) if pg.enabled() else _clickhouse_browse(browse))
         guides = await namespace_guides.summaries(input.org, [str(r["namespace"]) for r in rows])
 
         out: list[_BrowseEntry] = []

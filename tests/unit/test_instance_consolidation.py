@@ -1699,6 +1699,11 @@ async def test_the_export_refuses_before_it_writes(
             if r["org"] in orgs:
                 yield r
 
+    async def no_grants(sql: str, *args: Any) -> list[dict[str, Any]]:
+        """Under Postgres the grants are read from their head, which holds none, as the
+        ClickHouse table here holds none."""
+        return []
+
     monkeypatch.setattr(exp, "stream_rows", stream_rows)
     out = tmp_path / "bundle"
     with pytest.raises(TransferRefused, match="erasures that have not completed") as refused:
@@ -1711,6 +1716,7 @@ async def test_the_export_refuses_before_it_writes(
         await exp.export(Local(), orgs=["acme"], namespaces=["team", "nope"], out=out)
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_registry, "walk", head)
+    monkeypatch.setattr(pg, "fetch_rows", no_grants)
     monkeypatch.setattr(pg_documents, "unpublished", unpublished)
     owed = r"document publications have not finished: acme/team \(2 owed, 1 parked\)"
     with pytest.raises(TransferRefused, match=owed):
