@@ -353,7 +353,9 @@ What a client gets with and without a plugin is in
 - **Identity defaults.** Tool calls usually carry only the action's arguments. The
   server fills `org` from the token (an org-wide or org-less token's is the sign-up org,
   `LOOM_SELF_SIGNUP_ORG`) and `namespace` and `agent` from the caller's default
-  workspace; explicit arguments win. On a connection that has identity defaults, a call
+  workspace; explicit arguments win. An argument key with a word starting `org` (`Org`,
+  `organization`) leaves `org` unfilled, so an op that requires it fails validation
+  naming it rather than acting in the default org. On a connection that has identity defaults, a call
   that names no `agent`, or names the connection's own, is recorded under the agent of
   its connection, which is the agent the session's client name gave it (the Session id
   item above), whatever the operation: its row in the trace, its budget row and its

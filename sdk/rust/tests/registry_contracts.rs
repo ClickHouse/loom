@@ -3471,6 +3471,21 @@ fn memory_provenance() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.provenance:links"
     );
+    assert_eq!(
+        encoded["copied_from_namespace"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.provenance:copied_from_namespace"
+    );
+    assert_eq!(
+        encoded["copied_from_memory_id"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.provenance:copied_from_memory_id"
+    );
+    assert_eq!(
+        encoded["copied_from_key"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.provenance:copied_from_key"
+    );
 }
 #[test]
 fn memory_evidence() {

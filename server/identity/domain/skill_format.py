@@ -475,8 +475,8 @@ def _value_fault(key: str, value: Any, node: yaml.Node) -> str:
     """Why the value of an allowed key is refused, '' when it is not."""
     if key in _STRING_KEYS:
         # A key written with nothing after it loads as None: it holds no value, which is
-        # no mistyped one. `license: ""` is a string, and only `description` takes no
-        # blank one.
+        # no mistyped one. `license: ""` is a string and is accepted; a blank `name` is
+        # refused by the name rule (`name_invalid`), a blank `description` here.
         if value is None:
             return "is empty"
         if not isinstance(value, str):

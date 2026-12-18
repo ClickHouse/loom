@@ -36,6 +36,7 @@ an answer nested deeper than the encoder writes is served cut and noted (`served
 from __future__ import annotations
 
 import difflib
+import re
 from collections.abc import Iterator
 from contextvars import ContextVar
 from typing import Any
@@ -189,6 +190,23 @@ def did_you_mean(model: type[BaseModel], keys: list[str]) -> dict[str, str]:
         if match:
             out[k] = match
     return out
+
+
+# A key's words: split at every character that is not a letter or digit and where a
+# lowercase letter or digit meets an uppercase one (`orgId`, `target-org-name`).
+_KEY_WORDS = re.compile(r"[^A-Za-z0-9]+|(?<=[a-z0-9])(?=[A-Z])")
+
+
+def names_an_org(model: type[BaseModel], args: dict[str, Any]) -> bool:
+    """Whether a key of `args` that `model` does not read names an org: one of its words
+    starts with "org" in any case (`Org`, `orgId`, `organization`, `tenant_org`). The call
+    meant that org, so no transport fills a missing `org` for it and validation names the
+    field. `forget_after` and `georgia` hold no such word."""
+    fields = model.model_fields
+    return any(
+        k not in fields and any(w.lower().startswith("org") for w in _KEY_WORDS.split(k))
+        for k in args
+    )
 
 
 def ignored_block(op: Any, args: Any) -> dict[str, Any]:

@@ -163,10 +163,8 @@ export function ReviewBar({
   const [served, setServed] = useState<Served | null>(null);
   const [membersOpen, setMembersOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  // The namespace's review rule, with the namespace it was read for; `ruleAsked` reads it
-  // again once the settings dialog closes.
+  // The namespace's review rule, with the namespace it was read for.
   const [ruleRead, setRuleRead] = useState<{ key: string; rule: Rule } | null>(null);
-  const [ruleAsked, setRuleAsked] = useState(0);
   const mounted = useMounted();
 
   const name = detail.name;
@@ -202,15 +200,17 @@ export function ReviewBar({
   const noOtherAdmin = detail.no_publisher === "no_other_admin" ? noPublisher : "";
   const notAPerson = personReason(whoami, detail.no_publisher === "sign_in_off" ? noPublisher : "");
   const adminPerson = notAPerson === null && roleReason === null;
-  // The rule is read only for an administrator, signed in as a person, who saved part of
-  // the revision: for anyone else it decides nothing here.
+  // The rule decides only for an administrator, signed in as a person, who saved part of
+  // the latest revision: the one a publish serves. It is read where the server did not
+  // already answer that they may publish it themselves.
   const part = singleUser(whoami) ? null : ownPart(whoami, detail);
   const ownsPart = part !== null;
-  const readsRule = ownsPart && adminPerson;
+  const readsRule = ownsPart && adminPerson && revision === latest;
+  const fetchesRule = readsRule && !detail.self_publish;
   const ruleKey = `${org}/${namespace}`;
   useAbortableEffect(
     async (signal, live) => {
-      if (!readsRule) return;
+      if (!fetchesRule) return;
       try {
         const info = await getNamespace({ org, namespace }, { signal });
         if (live()) setRuleRead({ key: ruleKey, rule: ruleOf(info) });
@@ -219,7 +219,7 @@ export function ReviewBar({
         if (live()) setRuleRead({ key: ruleKey, rule: null });
       }
     },
-    [org, namespace, readsRule, ruleAsked],
+    [org, namespace, fetchesRule],
   );
   const rule = ruleRead?.key === ruleKey ? ruleRead.rule : null;
 
@@ -228,15 +228,25 @@ export function ReviewBar({
   const contributed = contributorReason(part, detail, namespace, adminPerson, rule);
   // The review rule keeps this administrator from publishing their own revision: said in
   // view, with the settings that hold it, as a disabled button's reason holds no control.
+  // The reason names the rule; where it is Publish's description, the rule has a line of
+  // its own, and where it is a line, the settings stand beside it.
   const ruleOn = readsRule && !detail.self_publish && rule === "on";
+  const ruleLine = ruleOn && waiting;
+  const settings = ruleOn && (
+    <Button type="secondary" htmlType="button" onClick={() => setSettingsOpen(true)}>
+      Settings…
+    </Button>
+  );
   // An administrator who publishes a revision they saved part of, where the rule is off.
   const ownPublish = readsRule && (!!detail.self_publish || rule === "off");
   const servedNow = served?.key === servedKey ? served : null;
+  // A draft a newer revision replaced waits for nothing, whoever saved it: that comes
+  // before who may publish it.
   const publishReason =
     notAPerson ??
+    stale ??
     contributed ??
     roleReason ??
-    stale ??
     (compares && servedNow === null ? "Still reading the published revision." : null);
   // Only the draft that waits is sent back, and a service account may send it back.
   const sendBackReason = roleReason ?? stale;
@@ -330,15 +340,13 @@ export function ReviewBar({
           </Unavailable>
         </div>
       )}
-      {ruleOn && (
+      {ruleLine && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
           <p className="m-0 text-sm text-text-muted">
             {namespace} requires independent review: an administrator who saved no part of a revision publishes it.
             Independent review is in the namespace's settings.
           </p>
-          <Button type="secondary" htmlType="button" onClick={() => setSettingsOpen(true)}>
-            Settings…
-          </Button>
+          {settings}
         </div>
       )}
       {archived && (
@@ -351,24 +359,30 @@ export function ReviewBar({
         // An archived skill is served again by a review of its latest revision, never by a
         // control that restores it unread.
         revision === latest && contributed ? (
-          <p className="m-0 text-sm text-text-muted">{contributed}</p>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+            <p className="m-0 text-sm text-text-muted">{contributed}</p>
+            {settings}
+          </div>
         ) : (
           <Button type="secondary" htmlType="button" onClick={() => onReview(latest)}>
             Review revision {latest} to publish
           </Button>
         )
       ) : publishReason && (!waiting || sendBackReason) ? (
-        <p className="m-0 text-sm text-text-muted">
-          {publishReason}
-          {stale === publishReason && (
-            <>
-              {" "}
-              <Link component="button" type="button" onClick={() => onReview(latest)}>
-                Open revision {latest}
-              </Link>
-            </>
-          )}
-        </p>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+          <p className="m-0 text-sm text-text-muted">
+            {publishReason}
+            {stale === publishReason && (
+              <>
+                {" "}
+                <Link component="button" type="button" onClick={() => onReview(latest)}>
+                  Open revision {latest}
+                </Link>
+              </>
+            )}
+          </p>
+          {settings}
+        </div>
       ) : (
         <>
           <ReachPanel namespace={namespace} />
@@ -465,11 +479,9 @@ export function ReviewBar({
             open
             onOpenChange={(open) => {
               setSettingsOpen(open);
-              // A review rule changed there changes who publishes the draft.
-              if (!open) {
-                setRuleAsked((n) => n + 1);
-                onDialogClosed();
-              }
+              // A review rule changed there changes who publishes the draft. The page reads
+              // the skill again and draws a new bar, which reads the rule again.
+              if (!open) onDialogClosed();
             }}
             org={org}
             namespace={namespace}

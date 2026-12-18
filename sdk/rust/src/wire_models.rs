@@ -69117,6 +69117,12 @@ pub struct MemoryProvenanceOutput {
     pub source_resource_id: String,
     #[serde(default = "default_memory_provenance_output_links")]
     pub links: Vec<MemoryProvenanceLink>,
+    #[serde(default = "default_memory_provenance_output_copied_from_namespace")]
+    pub copied_from_namespace: String,
+    #[serde(default = "default_memory_provenance_output_copied_from_memory_id")]
+    pub copied_from_memory_id: String,
+    #[serde(default = "default_memory_provenance_output_copied_from_key")]
+    pub copied_from_key: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -112880,6 +112886,15 @@ fn default_memory_provenance_link_run_id() -> String {
 }
 fn default_memory_provenance_output_links() -> Vec<MemoryProvenanceLink> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_provenance_output_copied_from_namespace() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_provenance_output_copied_from_memory_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_provenance_output_copied_from_key() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_recall_turn_role() -> String {
     serde_json::from_str("\"\"").expect("schema default")

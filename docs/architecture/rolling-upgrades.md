@@ -8656,14 +8656,18 @@ before.
      caller cannot read. A user's request, export and export record, and the record of an
      export of `-`, always show; any other such row shows only to a caller from whom no
      namespace or repository is hidden, and while the hidden set cannot be read `audit.list`
-     of `-` and an export of `-` show no erasure row under `-`. N-1 shows them all. No fleet
-     gate. `tests/unit/test_org_admin_reach.py`, `tests/unit/test_org_scope_binding.py`,
-     `tests/unit/test_erasure_authz_matrix.py`, `tests/unit/test_erasure_list_authz.py`,
+     of `-` and an export of `-` show no erasure row under `-`. N-1 shows them all. N
+     refuses a source's stored approval once an org admin removal ends the token that
+     registered it (`revocation.org_admin_key`): the crawl stops and the indexed copy reads
+     as refused. Both builds refuse the token itself, but N-1 reads no such cutoff for an
+     approval. No fleet gate. `tests/unit/test_org_admin_reach.py`,
+     `tests/unit/test_org_scope_binding.py`, `tests/unit/test_erasure_authz_matrix.py`,
+     `tests/unit/test_erasure_list_authz.py`,
      `tests/unit/test_erasure_export_restricted.py`,
      `tests/unit/test_audit_namespace_authz.py`, `tests/unit/test_speaker_authz.py`,
      `tests/unit/test_speaker_preview.py`, `tests/unit/test_ops_incidents.py`,
      `tests/unit/test_legal_hold_ops.py`, `tests/unit/test_blacklist_authority.py`,
-     `tests/unit/test_crawl_registration.py`,
+     `tests/unit/test_crawl_registration.py`, `tests/unit/test_crawl_authority.py`,
      `tests/unit/test_extraction_policy_for_caller.py` and
      `tests/unit/test_org_owner_claims.py` check N's side, and the mixed-version gate does
      not check this rule.
@@ -9291,12 +9295,14 @@ before.
 455. **An HTTP call that leaves out a required `org` runs in the org a `"-"` names** (no
      migration, no stored form): N fills an `org` the body leaves out, on an op that
      requires one, as it fills a blank or `"-"` one: the token's own org, a tracker op's
-     plane org, or an org host's. A body with another key holding `org` in any case
-     (`Org`, `organization`) is not filled. MCP fills a missing org from the caller's
-     defaults on both builds: for a tracker op called with a token that is the caller's
-     own org, where HTTP takes the tracker org, as both builds already do for `"-"`. N-1 answers such a
-     call 422 `VALIDATION_FAILED`
-     naming `org` and runs nothing. While both builds serve, a client that leaves out
+     plane org, or an org host's. MCP fills a missing org from the caller's defaults on
+     both builds. For a tracker op called with a token that default is the caller's own
+     org, while HTTP takes the tracker org; both builds already treat `"-"` this way. N-1
+     answers a call that leaves out a required `org` 422 `VALIDATION_FAILED` naming `org`
+     and runs nothing. A body with another key that has a word starting `org` (`Org`,
+     `orgId`, `organization`) gets no org filled on N, over HTTP, on a single-user server
+     and over MCP, so an op that requires `org` answers 422 naming it; N-1 fills the
+     default org over MCP and on a single-user server, where such a call runs in that org. While both builds serve, a client that leaves out
      `org` gets that refusal from an N-1 replica, so a client sends `org`, or `"-"`, which
      both builds fill, until every replica runs N. The Python SDK, the generated SDKs, the
      CLI and the dashboard send `org` on every call, so they are not affected. A token of
@@ -9357,7 +9363,6 @@ before.
      `tests/unit/test_policy_row_namespace.py`,
      `tests/unit/test_ledger_row_admitted_tenant.py` and
      `tests/unit/test_mcp_assistant_toolset.py` check N's side; the mixed-version gate
-     does not check this rule.
 
 457. **`knowledge.get` is listed as `loom_fetch`** (no migration): N lists the op as
      `loom_fetch` on every toolset that carries it, where N-1 lists
@@ -9372,7 +9377,24 @@ before.
      A rollback leaves nothing behind. `tests/unit/test_tool_names_unique.py` checks N's
      side, and the mixed-version gate checks both builds (`fetch_tool_rename_across`).
 
-458. **A call names a namespace of at most 128 characters and an org of at most 2,048
+458. **A trace names a memory of another namespace, and `memory.provenance` names a
+     copy's source** (no migration, no column): N classifies a `source_trace` of the form
+     `memory:<namespace>/<key>` as the kind `memory`, of the class `imported`, and N's
+     dashboard writes one on a proposal made with **Propose to namespace…** from a
+     namespace that reads as `standard`. N-1 stores such a trace as written and classifies
+     it `other`, with no class of its own (the dashboard declares `imported`), so its
+     `memory.proposals` answers the source `other` with the state `none`, which N's
+     dashboard draws as "Another source. Nothing is kept to read.". N's
+     `memory.provenance` adds `copied_from_namespace`, `copied_from_memory_id` and
+     `copied_from_key`, read from the lineage columns every copy already stores and served
+     only to a reader of the source namespace; N-1 answers none of the three fields, which
+     N's dashboard reads as a key no copy wrote. A rollback leaves the traces, which N-1
+     serves as `other`. `tests/unit/test_provenance.py`,
+     `tests/unit/test_proposal_sources.py` and
+     `tests/unit/test_memory_provenance_thread.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+459. **A call names a namespace of at most 128 characters and an org of at most 2,048
      bytes** (no migration, no stored form): while both builds serve, an N-1 server
      admits a call that names a longer one and stores rows under it. N refuses a longer
      namespace in `namespace`, `from_namespace`, `to_namespace` or `target_namespace` and

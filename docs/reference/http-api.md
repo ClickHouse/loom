@@ -312,10 +312,14 @@ MCP `tools/call` runs the same sequence, but for the single-user fill, which is 
   except the `code.repo.*` writes, which must name their repository), any other
   op the token's own org (on a single-user server with no token, the install's
   org and, on the ops listed under Identity above, its namespace), and a
-  namespace with no org to pair it with is `400 IDENTITY_INCOMPLETE`. A `*` token's
-  call that leaves out `org`, where no plane or org host fills it, answers `422 VALIDATION_FAILED` naming
-  `org`, and so does a call whose body holds another key with `org` in its name
-  (`Org`, `organization`), which is taken as naming one. A blank or
+  namespace with no org to pair it with is `400 IDENTITY_INCOMPLETE`. Over HTTP, a
+  `*` token's call that leaves out `org`, where no plane or org host fills it, answers
+  `422 VALIDATION_FAILED` naming `org` (MCP fills the sign-up org). On HTTP, on a
+  single-user server and over MCP alike, a body with another key that has a word
+  starting `org` (`Org`, `orgId`, `organization`, `tenant_org`) is taken as naming an
+  org: no default fills `org`, so an op that requires it answers `422 VALIDATION_FAILED`
+  naming it, and a write op refuses a key close to `org` first with
+  `422 UNKNOWN_ARGUMENT`. A blank or
   `"-"` namespace that nothing fills is left out of the body before validation: an
   op that requires one answers `422 VALIDATION_FAILED` naming `namespace`; one where
   it is optional runs without it, except a `code.*` op, which takes the code

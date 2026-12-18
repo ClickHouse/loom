@@ -11,6 +11,7 @@ from typing import Any
 
 from server.core import pg
 from server.identity.app.request_scope import request_scope
+from server.identity.app.restricted_access import reads_named_namespace
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.knowledge.app import thread_heads
 from server.knowledge.app.conversations import readable_threads
@@ -48,13 +49,42 @@ _SOURCE_LABELS = {
 }
 
 
-def _source_label(kind: str, source_trace: str) -> str:
-    """The words for a source of `kind` stated by `source_trace`."""
+def _source_label(kind: str, source_trace: str, refs: tuple[str, ...]) -> str:
+    """The words for a source of `kind` stated by `source_trace`, which names `refs`. An
+    `app` trace and a `memory` one are labelled from the writer's text, which the answer
+    serves as written too."""
     trace = source_trace.strip()
     if kind == "app":
         scheme, _, rest = trace.partition("://")
         return f"{scheme} · {rest}" if rest else scheme
+    if kind == "memory":
+        namespace, _, key = (refs[0] if refs else "").partition("/")
+        return f"From {namespace} · {key}" if key else "From a memory of another namespace"
     return _SOURCE_LABELS.get(kind, trace)
+
+
+async def _copy_source(
+    org: str, namespace: str, memory_id: str, scope: ReadFilters
+) -> tuple[bool, str]:
+    """Whether the answer may name `namespace`, the one a copy came from, and the key of
+    its memory `memory_id` while that is live there. Only a reader of `namespace` is told
+    its name: a restricted namespace is answered to anyone else as a name that does not
+    exist. A failed read names nothing, and `degraded` says so."""
+    import server.memory.store as memory_repo
+
+    if not (namespace and memory_id):
+        return False, ""
+    try:
+        if not await reads_named_namespace(
+            org, namespace, op="memory.provenance", transport="provenance"
+        ):
+            return False, ""
+        source = await memory_repo.get_by_id(memory_id, scope=scope, org=org, namespace=namespace)
+    except Exception as e:  # noqa: BLE001 — a copy's source is a hint; the rest of the answer is served
+        log.warning("memory.provenance: copy source unread: %s: %s", type(e).__name__, e)
+        degradations.partial("memory.provenance", "copied_unread", e)
+        return False, ""
+    return True, source.memory_key if source is not None else ""
 
 
 _EVIDENCE_SCOPE_BY_SUPPORT = {
@@ -330,11 +360,15 @@ async def handle_memory_provenance(
     source_trace = trace_body(getattr(row, "source_trace", ""))
     source = classify_trace(source_trace)
     thread_id = source.refs[0] if source.kind == "conversation" and source.refs else ""
+    copied_from = getattr(row, "cross_promoted_from_namespace", "") or ""
+    copied_id = str(getattr(row, "cross_promoted_from_memory_id", "") or "")
 
-    # The thread check and the edge read are independent: read side by side.
+    # The thread check, the copy's source and the edge read are independent: read side
+    # by side.
     ch2 = _get_client()
-    (thread_exists, thread_title), edge_rows = await asyncio.gather(
+    (thread_exists, thread_title), copy, edge_rows = await asyncio.gather(
         _live_thread(input, thread_id, scope),
+        _copy_source(input.org, copied_from, copied_id, scope),
         # Authored derivation edges (memory.link → loom.operator_edges), both ways.
         ch2.query_all(
             "SELECT from_key, to_key, relation, label, explanation, evidence, "
@@ -346,6 +380,7 @@ async def handle_memory_provenance(
             {"o": input.org, "n": input.namespace, "k": input.memory_key},
         ),
     )
+    copy_named, copied_key = copy
     links = [
         MemoryProvenanceLink(
             direction="out" if r.get("from_key") == input.memory_key else "in",
@@ -373,7 +408,7 @@ async def handle_memory_provenance(
         links=links,
         source_trace=source_trace,
         source_kind=source.kind,
-        source_label=_source_label(source.kind, source_trace),
+        source_label=_source_label(source.kind, source_trace, source.refs),
         thread_id=thread_id,
         thread_exists=thread_exists,
         thread_title=thread_title,
@@ -383,4 +418,7 @@ async def handle_memory_provenance(
         written_at=str(getattr(row, "created_at", "") or ""),
         actor=getattr(row, "actor", "") or "",
         source_class=getattr(row, "source_class", "") or "",
+        copied_from_namespace=copied_from if copy_named else "",
+        copied_from_memory_id=copied_id if copy_named else "",
+        copied_from_key=copied_key,
     )

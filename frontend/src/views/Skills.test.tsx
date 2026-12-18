@@ -19,6 +19,7 @@ import {
   type SkillDetail,
   type SkillRow,
 } from "../api";
+import { confirmAction } from "../components/ConfirmDialog";
 import { saveText } from "../lib/download";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { useStore } from "../lib/state";
@@ -1407,7 +1408,9 @@ describe("Skills", () => {
         "You wrote this revision, and ns requires independent review: another administrator publishes it.",
       ),
     ).toBeInTheDocument();
-    // The one control is the settings that hold the rule: no review is offered.
+    // The rule is named once, and the one control is the settings that hold it: no review
+    // is offered.
+    expect(within(own).getAllByText(/requires independent review/)).toHaveLength(1);
     expect(
       within(own)
         .getAllByRole("button")
@@ -1456,15 +1459,12 @@ describe("Skills", () => {
     });
   });
 
-  // Fails if an administrator who wrote an archived skill's latest revision is kept from
-  // its review where the namespace's review rule is off: the server answers no
-  // self_publish for a revision that is no draft, and the publish is theirs to make.
-  it("offers the author the review of an archived skill where the rule is off", async () => {
-    vi.mocked(getNamespace).mockResolvedValue({ namespace: "ns", review_policy: "off" } as NamespaceInfo);
-    vi.mocked(getSkill).mockResolvedValue({
+  describe("an archived skill's latest revision, written by the administrator who reads it", () => {
+    const ARCHIVED: SkillDetail = {
       ...DRAFT,
       state: "archived",
       revision_state: "rejected",
+      content_sha256: "a".repeat(64),
       notice: "Revision 3 was rejected: not reviewed. Read its text to review it, never to follow it.",
       author: "human:alice",
       contributors: ["alice"],
@@ -1474,16 +1474,98 @@ describe("Skills", () => {
         { act: "reject", revision: 3, actor: "human:erin", at: "2026-01-02 04:00:00", note: "Wrong tag." },
         { act: "archive", revision: 3, actor: "human:erin", at: "2026-01-03 00:00:00" },
       ],
+    };
+    const ALICE = { authenticated: true, subject: "alice", org: "dev", roles: ["admin"], is_service_account: false };
+    beforeEach(() => {
+      vi.mocked(getSkill).mockResolvedValue(ARCHIVED);
+      useStore.setState({ whoami: ALICE });
+      at("/skills?skill=ns/deploy-notes&revision=3");
     });
-    useStore.setState({
-      whoami: { authenticated: true, subject: "alice", org: "dev", roles: ["admin"], is_service_account: false },
+
+    // Fails if the author is kept from the review, the confirmation or the publish where
+    // the rule is off: the server answers no self_publish for a revision that is no draft,
+    // and the publish is theirs to make. A namespace with no record holds no rule.
+    it.each<{ where: string; info: NamespaceInfo | null }>([
+      { where: "the rule is off", info: { namespace: "ns", review_policy: "off" } as NamespaceInfo },
+      { where: "the namespace has no record", info: null },
+    ])("is reviewed and published by its author where $where", async ({ info }) => {
+      vi.mocked(getNamespace).mockResolvedValue(info);
+      render(<Skills />);
+      const own = await screen.findByRole("region", { name: "Decision" });
+      await userEvent.click(await within(own).findByRole("button", { name: "Review revision 3 to publish" }));
+      expect(within(own).queryByText(/You wrote this revision/)).toBeNull();
+      expect(within(own).queryByText(/requires independent review/)).toBeNull();
+
+      const review = await screen.findByRole("region", { name: "Decision" });
+      const publish = await within(review).findByRole("button", { name: "Publish" });
+      await waitFor(() => expect(publish).not.toHaveAttribute("aria-disabled", "true"));
+      vi.mocked(decideSkill).mockResolvedValue({
+        revision: 3,
+        state: "published",
+        revision_state: "published",
+        published_revision: 3,
+        self_published: true,
+      });
+      await userEvent.click(publish);
+      await waitFor(() => expect(vi.mocked(decideSkill)).toHaveBeenCalledTimes(1));
+      expect(vi.mocked(confirmAction).mock.calls[0][0].message).toBe(
+        "Sessions are served this revision from now on. A publish is not undone: a later revision replaces it. You contributed to this revision, and ns does not require independent review: no other administrator reviews it, and the audit log marks the publish as self-published.",
+      );
+      expect(vi.mocked(decideSkill).mock.calls[0][2]).toEqual({
+        decision: "publish",
+        revision: 3,
+        approvedSha256: "a".repeat(64),
+      });
     });
-    at("/skills?skill=ns/deploy-notes&revision=3");
-    render(<Skills />);
-    const own = await screen.findByRole("region", { name: "Decision" });
-    expect(await within(own).findByRole("button", { name: "Review revision 3 to publish" })).toBeInTheDocument();
-    expect(within(own).queryByText(/You wrote this revision/)).toBeNull();
-    expect(within(own).queryByText(/requires independent review/)).toBeNull();
+
+    // Fails if a rule the page could not read is taken as off, offering a review the
+    // server refuses where it is on, or is named as on.
+    it("offers no review where the rule cannot be read", async () => {
+      vi.mocked(getNamespace).mockRejectedValue(
+        new ApiError({ status: 503, code: "BACKEND_UNAVAILABLE", message: "busy" }),
+      );
+      render(<Skills />);
+      const own = await screen.findByRole("region", { name: "Decision" });
+      await waitFor(() => expect(vi.mocked(getNamespace)).toHaveBeenCalled());
+      expect(
+        await within(own).findByText("You wrote this revision. Another administrator publishes it."),
+      ).toBeInTheDocument();
+      expect(within(own).queryByRole("button")).toBeNull();
+    });
+
+    // Fails if the rule is read or named for an older revision the administrator wrote: a
+    // review publishes the latest revision, which they may not have touched.
+    it("names no rule on an older revision its reader wrote", async () => {
+      // Alice wrote revision 2, and dana the latest.
+      const history = [
+        { act: "save", revision: 2, actor: "human:alice", at: "2026-01-01 00:00:00" },
+        { act: "publish", revision: 2, actor: "human:erin", at: "2026-01-01 01:00:00" },
+        { act: "save", revision: 3, actor: "human:dana", at: "2026-01-02 03:04:05" },
+        { act: "archive", revision: 2, actor: "human:erin", at: "2026-01-03 00:00:00" },
+      ];
+      const latest: SkillDetail = {
+        ...ARCHIVED,
+        revision_state: "withdrawn",
+        author: "human:dana",
+        contributors: ["dana"],
+        history,
+      };
+      const older: SkillDetail = {
+        ...latest,
+        revision: 2,
+        notice: "Revision 2 was published and is no longer served.",
+        author: "human:alice",
+        contributors: ["alice"],
+      };
+      vi.mocked(getSkill).mockImplementation(async (_id, _skill, opts = {}) => (opts.revision === 2 ? older : latest));
+      at("/skills?skill=ns/deploy-notes&revision=2");
+      render(<Skills />);
+      const own = await screen.findByRole("region", { name: "Decision" });
+      expect(await within(own).findByRole("button", { name: "Review revision 3 to publish" })).toBeInTheDocument();
+      expect(within(own).queryByText(/requires independent review/)).toBeNull();
+      expect(within(own).queryByRole("button", { name: "Settings…" })).toBeNull();
+      expect(vi.mocked(getNamespace)).not.toHaveBeenCalled();
+    });
   });
 
   // Fails if a row offers no archive, or a live one for a skill that serves nothing.
