@@ -4,6 +4,7 @@ no network, no clock."""
 from __future__ import annotations
 
 import httpx
+import pytest
 
 from bench import temporal_adr_e2e as e2e
 from bench import temporal_adr_scenario as sc
@@ -184,3 +185,29 @@ def test_source_memory_get_reads_each_key_once_and_names_a_missing_source() -> N
     assert [s["memory_key"] for s in seen] == keys
     # A decision memory.get does not serve is no part of the answer.
     assert e2e.source_memory_get(_reader([{"found": False}, {"found": False}], []), {}) == set()
+
+
+def test_a_read_refused_with_another_4xx_fails_its_check_and_a_5xx_stops_the_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    check = next(c for c in sc.CHECKS if c.surface == "memory.get" and not c.by_source)
+    req = httpx.Request("POST", "http://x/v1/memory.get")
+
+    def answering(status: int) -> None:
+        def read(r: e2e.Reader, times: object) -> set[str]:
+            raise httpx.HTTPStatusError(
+                '{"code": "KNOWN_AS_OF_IN_FUTURE"}',
+                request=req,
+                response=httpx.Response(status, request=req),
+            )
+
+        monkeypatch.setitem(e2e.READERS, "memory.get", read)
+
+    r = _reader([], [])
+    answering(422)
+    row = e2e.run_check(r, r, check)
+    assert (row["got"], row["verdict"]) == ("HTTP 422", e2e.FAIL)
+    for status in (500, 429):
+        answering(status)
+        with pytest.raises(httpx.HTTPStatusError):
+            e2e.run_check(r, r, check)

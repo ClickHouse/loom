@@ -34,7 +34,9 @@ Run (needs a live control plane + CH):
         --out /tmp/temporal_adr_e2e.csv
 
 Exit 0 when every check passes, 1 when one fails, 2 when the run cannot finish: the
-server is down or errs, or a past-time read is still `pending` at the settle timeout.
+server is down or answers 5xx or 429, the scenario is not fully written, or a past-time
+read is still `pending` at the settle timeout. A read refused with any other 4xx fails
+its check.
 """
 
 from __future__ import annotations
@@ -275,9 +277,13 @@ def run_check(memory: Reader, facts: Reader, check: sc.Check) -> dict[str, str]:
     try:
         got = reader(r, r.times(check))
     except httpx.HTTPStatusError as e:
-        if not is_refusal(e):
-            raise
-        refused = True
+        status = e.response.status_code
+        if is_refusal(e):
+            refused = True
+        elif status >= 500 or status == 429:
+            raise  # the server could not answer: the run does not finish
+        else:
+            got = {f"HTTP {status}"}  # any other refusal is a wrong answer from the read
     return {
         "axis": check.axis,
         "surface": check.surface,
@@ -429,8 +435,8 @@ def main() -> int:
         with erase_on_exit_sync(post, org=args.org, keep=args.keep_namespaces):
             try:
                 rows = run(post, args)
-            except httpx.HTTPError as e:
-                # A server that drops or errs mid-run is no failed check.
+            except (httpx.HTTPError, RuntimeError) as e:
+                # A server that drops or errs, or a scenario not fully written, is no failed check.
                 print(f"run did not finish: {e}", file=sys.stderr)
                 return 2
     if rows is None:
