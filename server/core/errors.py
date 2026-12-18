@@ -11,7 +11,7 @@ import json
 import logging
 import time
 from collections.abc import Iterable, Iterator, Sequence
-from typing import TYPE_CHECKING, Any, Literal, get_args
+from typing import TYPE_CHECKING, Any, Final, Literal, get_args
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -1304,7 +1304,8 @@ class BackendUnavailableError(LoomServerError):
     `reason: "identity_unavailable"` to a continuation by `entity` whose identity could
     not be read: resend the same cursor. The assistant answers it with `reason:
     "spend_unread"` when its spend in the namespace could not be read: an unread spend is
-    never under the cap.
+    never under the cap. Nothing ran yet, so that refusal is `retryable` on the op as on
+    the assistant's chat route.
 
     `session.brief_save` answers it with `outcome_unknown: true` once its insert was
     sent and the claim it holds ran out or the insert was not confirmed: the revision may
@@ -1332,13 +1333,17 @@ class BackendUnavailableError(LoomServerError):
         outcome_unknown: bool = False,
         retry_after_s: int = 1,
         reason: str = "",
+        retryable: bool | None = None,
     ) -> None:
+        # `retryable`: True for a refusal raised before the op ran, which a resend of an op
+        # that is not idempotent may follow too; None leaves it to the code's class.
         super().__init__(
             message,
             operation=operation,
             outcome_unknown=outcome_unknown,
             retry_after_s=retry_after_s,
             **({"reason": reason} if reason else {}),
+            **({"retryable": retryable} if retryable is not None else {}),
         )
 
 
@@ -1572,6 +1577,17 @@ UpstreamReason = Literal[
     # The model provider refused the request itself: only a configuration change ends it.
     "provider_refused",
 ]
+# The bounds an answer ran out of: the same question asked again meets them again.
+ANSWER_BOUNDS: Final[tuple[UpstreamReason, ...]] = (
+    "step_budget",
+    "tool_budget",
+    "cost_ceiling",
+    "token_budget",
+    "context_bound",
+    "output_bound",
+    "output_token_cap",
+    "result_bound",
+)
 
 
 class AssistantUpstreamError(LoomServerError):
@@ -1581,9 +1597,10 @@ class AssistantUpstreamError(LoomServerError):
     past its deadline (`deadline`), its sources or names could not be checked
     (`unverified_citation`, `unknown_name`), a tool call or the model failed
     (`tool_failed`, `model_failed`), or the model provider refused the request itself
-    (`provider_refused`). From the assistant, `retryable` follows the reason: false for a
-    bound and for a provider's refusal (category `configuration`), true otherwise. Each
-    answer spends model budget, so clients ask again explicitly rather than retrying it."""
+    (`provider_refused`). `retryable` follows the reason: false for a bound and for a
+    provider's refusal (category `configuration`), true otherwise, with `retry_after_s` 5.
+    Each answer spends model budget, so clients ask again explicitly rather than retrying
+    it."""
 
     code = "ASSISTANT_UPSTREAM_FAILED"
     status_code = 503
@@ -1591,6 +1608,8 @@ class AssistantUpstreamError(LoomServerError):
     def __init__(self, message: str = "", *, reason: UpstreamReason) -> None:
         if reason == "provider_refused":
             super().__init__(message, reason=reason, category="configuration", retryable=False)
+        elif reason in ANSWER_BOUNDS:
+            super().__init__(message, reason=reason)  # no wait ends a bound
         else:
             super().__init__(message, reason=reason, retry_after_s=5)
 

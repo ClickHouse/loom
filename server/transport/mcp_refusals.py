@@ -90,28 +90,16 @@ def classify_tool_errors(resp: dict[str, Any]) -> dict[str, Any]:
     A fault carries its code (`INTERNAL_ERROR` for one Loom does not name)."""
     from server.core.errors import classified
 
-    result = resp.get("result")
-    if isinstance(result, dict) and result.get("isError"):
-        body = result.get("structuredContent")
-        if isinstance(body, dict) and body.get("code"):
-            classed = classified(body, _status_of(body, 0))
-            # The text says it too, for a host that shows the model only the text.
-            said = "do not retry unchanged"
-            if classed["retryable"]:
-                wait = classed.get("retry_after_s")
-                said = "retry later" if wait is None else f"retry after {wait} s"
-            line = f"\n({classed['category']}: {said})"
-            content = [_with_line(c, line) for c in result.get("content") or []]
-            answer = {**result, "structuredContent": classed, "content": content}
-            return {**resp, "result": answer}
-        return resp
-    error = resp.get("error")
-    if not isinstance(error, dict):
-        return resp
-    data = error.get("data")
-    if isinstance(data, dict) and data.get("code"):
-        return {**resp, "error": {**error, "data": classified(data, _status_of(data, 500))}}
-    return resp
+    return _on_refusal(resp, classified, _class_line)
+
+
+def _class_line(body: dict[str, Any]) -> str:
+    # The text says it too, for a host that shows the model only the text.
+    said = "do not retry unchanged"
+    if body["retryable"]:
+        wait = body.get("retry_after_s")
+        said = "retry later" if wait is None else f"retry after {wait} s"
+    return f"\n({body['category']}: {said})"
 
 
 def with_error_detail(
@@ -120,20 +108,35 @@ def with_error_detail(
     """`resp` with the op's own fields (`Operation.error_detail`) on its coded refusal
     body, and its `next_step` as a line of each text block, or on its JSON-RPC error
     `data`, as HTTP's `detail` carries them."""
+    return _on_refusal(resp, annotate, _step_line)
+
+
+def _step_line(body: dict[str, Any]) -> str:
+    step = body.get("next_step")
+    return f"\n{step}" if isinstance(step, str) and step else ""
+
+
+def _on_refusal(
+    resp: dict[str, Any],
+    change: Callable[[dict[str, Any], int], dict[str, Any]],
+    line: Callable[[dict[str, Any]], str],
+) -> dict[str, Any]:
+    """`resp` with `change(body, status)` in place of its coded refusal body, and `line`
+    of the changed body added to each text block; or `change(data, status)` in place of
+    its coded JSON-RPC error `data`. Anything else is returned unchanged."""
     result = resp.get("result")
     if isinstance(result, dict) and result.get("isError"):
         body = result.get("structuredContent")
         if not isinstance(body, dict) or not body.get("code"):
             return resp
-        told = annotate(body, _status_of(body, 0))
-        step = told.get("next_step")
-        line = f"\n{step}" if isinstance(step, str) and step else ""
-        content = [_with_line(c, line) for c in result.get("content") or []]
-        return {**resp, "result": {**result, "structuredContent": told, "content": content}}
+        changed = change(body, _status_of(body, 0))
+        said = line(changed)
+        content = [_with_line(c, said) for c in result.get("content") or []]
+        return {**resp, "result": {**result, "structuredContent": changed, "content": content}}
     error = resp.get("error")
     data = error.get("data") if isinstance(error, dict) else None
     if isinstance(error, dict) and isinstance(data, dict) and data.get("code"):
-        return {**resp, "error": {**error, "data": annotate(data, _status_of(data, 500))}}
+        return {**resp, "error": {**error, "data": change(data, _status_of(data, 500))}}
     return resp
 
 

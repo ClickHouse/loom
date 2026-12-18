@@ -74,10 +74,12 @@ const isNoRead = (e: ApiError) => e.code === "AUTH_INSUFFICIENT" && e.detail.rea
 /** Loom's next step for an assistant failure (`detail.next_step`, one fixed sentence per
  *  reason, server/assistant/domain/outcomes.py), with the request id when the response
  *  carried one; null when it carries none (a server of the previous release, a lost
- *  connection, an error of another route). Loom keeps the one copy of those sentences: the
- *  dashboard shows them as sent and maps no code to words of its own. */
+ *  connection, an error of another route), and for a refused credential (a 401): that
+ *  is this tab's session, which `humanizeError` words, not a setup to blame. Loom keeps
+ *  the one copy of those sentences: the dashboard shows them as sent and maps no code to
+ *  words of its own. */
 export function nextStepWords(e: unknown): string | null {
-  if (!(e instanceof ApiError)) return null;
+  if (!(e instanceof ApiError) || e.status === 401) return null;
   const sent = typeof e.detail.next_step === "string" ? e.detail.next_step.trim() : "";
   const step = sent && isNoRead(e) ? NO_READ_WORDS : sent;
   if (!step) return null;

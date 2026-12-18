@@ -21,7 +21,9 @@ from server.assistant.app import outcomes as app_outcomes
 from server.assistant.app import routes, runtime, tools
 from server.assistant.domain import outcomes
 from server.auth.authz import ActedForRefused
+from server.auth.fail_closed import marks_unverified, note_unreadable
 from server.core.errors import (
+    ANSWER_BOUNDS,
     AssistantSelfCallError,
     AssistantUnavailableError,
     AssistantUpstreamError,
@@ -40,6 +42,7 @@ from server.llm.customer import ModelCallsDisabled
 from server.observability.consumer import ASSISTANT_CONSUMER
 from server.settings import settings
 from tests.unit._assistant_script import Turn, run_answer
+from tests.unit.clock_fake import ManualClock
 from tests.unit.test_assistant_authorization import HEADERS, QUESTION, ROUTE, _caller
 from tests.unit.test_assistant_authorization import client as client  # the fixture
 from tests.unit.test_assistant_authorization import world as world  # the fixture
@@ -151,13 +154,12 @@ def test_every_row_has_its_sentence(key: str) -> None:
 
 
 def test_a_wait_fills_its_sentence_and_nothing_else_does() -> None:
-    assert outcomes.next_step("RATE_LIMITED", retry_after_s=7) == (
-        "Too many questions right now; try again in 7 s."
-    )
-    assert outcomes.next_step("OVERLOADED", "answer_slots", retry_after_s=0.2) == (
-        "The assistant is busy; try again in 1 s."
-    )
-    assert outcomes.next_step("RATE_LIMITED", "daily_cap", retry_after_s=3600) == (
+    def step(code: str, reason: str, retry_after_s: Any) -> str:
+        return outcomes.next_step(outcomes.outcome_row(code, reason), retry_after_s)
+
+    assert step("RATE_LIMITED", "", 7) == "Too many questions right now; try again in 7 s."
+    assert step("OVERLOADED", "answer_slots", 0.2) == "The assistant is busy; try again in 1 s."
+    assert step("RATE_LIMITED", "daily_cap", 3600) == (
         "Today's answer budget is spent; try again later."
     )
     # A code or reason the table does not name reads as any other error.
@@ -220,13 +222,18 @@ _UPSTREAM: dict[str, dict[str, Any]] = {
         "tools_answer": _huge_result,
         "assistant_max_tool_result_chars": 1_000,
     },
-    "deadline": {"turns": [Turn(text="ok", stall=30)], "assistant_answer_ttl_s": 0.05},
+    # The stall and the deadline run on a manual clock: the answer never waits.
+    "deadline": {
+        "turns": [Turn(text="ok", stall=30)],
+        "assistant_answer_ttl_s": 0.05,
+        "clock": ManualClock(t=1000.0),
+    },
     "tool_failed": {"turns": ["ok"], "tools_answer": _refused_tool},
     "model_failed": {"turns": [Turn(raise_=httpx.ConnectError("/var/lib/loom/probe.db"))]},
     "provider_refused": {"turns": [Turn(raise_=_provider_refusal())]},
 }
 _UPSTREAM_ROW = {
-    **dict.fromkeys(outcomes.TOO_BROAD, "too_broad"),
+    **dict.fromkeys(ANSWER_BOUNDS, "too_broad"),
     "deadline": "deadline",
     "tool_failed": "failed",
     "model_failed": "failed",
@@ -253,6 +260,8 @@ def test_a_failed_answer_ends_its_stream_with_its_row(
         503,
     )
     _expect(error, _UPSTREAM_ROW[reason])
+    # A wait is named only where asking again can succeed.
+    assert ("retry_after_s" in error) is error["retryable"]
     assert not any(probe in json.dumps(events) for probe in _PROBES), events
 
 
@@ -292,6 +301,13 @@ def _patched(target: Any, name: str, value: Any) -> Any:
 
 async def _refused_subject(*_: Any) -> None:
     raise ActedForRefused("probe-exception-text")
+
+
+@marks_unverified
+async def _unread_grant(*_: Any) -> None:
+    """A role check whose grant read failed, refusing as it does then."""
+    note_unreadable()
+    raise PermissionError("probe-exception-text")
 
 
 _LONG = [{"role": "user", "content": "q" * 20_001}]
@@ -371,6 +387,15 @@ _REFUSALS: dict[str, tuple[Any, list[dict[str, str]], type[LoomServerError], str
         "no_read",
         "misconfigured",
         None,
+    ),
+    # The server's fault, never the caller's missing read: no reason, worth asking again.
+    "no_read_unverified": (
+        _patched(runtime, "check_authorized", _unread_grant),
+        QUESTION,
+        AuthInsufficientError,
+        "",
+        "unavailable",
+        True,
     ),
     "self_call": (
         _as(lambda: _caller(consumer=ASSISTANT_CONSUMER)),
@@ -504,6 +529,10 @@ def test_every_raise_names_a_known_reason() -> None:
     for path in assistant:
         for call in _calls_of(ast.parse(path.read_text()), "AuthInsufficientError"):
             reasons = _reasons_of(call)
+            if any(k.arg is None and _calls_of(k.value, "unverified_class") for k in call.keywords):
+                # A check that could not run (row 13) names no reason.
+                assert reasons == {None}, f"{path}:{call.lineno}"
+                continue
             assert reasons <= access, f"{path}:{call.lineno}"
             for reason in reasons:
                 row = outcomes.outcome_row("AUTH_INSUFFICIENT", reason)
@@ -710,3 +739,47 @@ def test_a_failed_answer_on_the_op_is_retryable_as_its_row_says(
     # A handler's fault is a JSON-RPC error over MCP, its fields in `data`.
     assert answered["error"]["data"]["reason"] == reason
     _expect(answered["error"]["data"], key)
+
+
+def test_an_unread_spend_is_retryable_on_every_surface(
+    client: Any, world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The spend is read before anything runs: asking again may succeed, on the chat route
+    and on the op, whose 5xx would otherwise read as not retryable."""
+    world.over_cap = None  # the spend read fails
+    route, _rows = client
+    details = [route.post(ROUTE, headers=HEADERS, json={"messages": QUESTION}).json()["detail"]]
+
+    async def affords(_inp: Any) -> Any:
+        await runtime._afford("acme", "n")
+
+    http, asked = _served(monkeypatch, affords)
+    body = {"org": "acme", "namespace": "n", "question": "q"}
+    r = http.post(f"/v1/{asked.name}", json=body, headers={"Authorization": "Bearer alice"})
+    details.append(r.json()["detail"])
+    call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call"}
+    answered = http.post(
+        "/mcp",
+        json={**call, "params": {"name": asked.mcp_tool_name, "arguments": body}},
+        headers={"Authorization": "Bearer alice", "Accept": "application/json, text/event-stream"},
+    ).json()
+    details.append(answered["error"]["data"])
+    for detail in details:
+        assert (detail["code"], detail["reason"]) == ("BACKEND_UNAVAILABLE", "spend_unread")
+        _expect(detail, "unavailable", retryable=True)
+
+
+@pytest.mark.parametrize(
+    ("envelope", "code"),
+    [({"stray": 1}, "UNKNOWN_ARGUMENT"), ({"arguments": "q"}, "VALIDATION_FAILED")],
+)
+def test_a_loom_op_envelope_refusal_carries_the_ops_fields(
+    monkeypatch: pytest.MonkeyPatch, envelope: dict[str, Any], code: str
+) -> None:
+    http, asked = _served(monkeypatch)
+    result = _over_mcp(http, "loom_op", {"op": asked.name, **envelope})
+    refusal = result["structuredContent"]
+    assert result["isError"] is True and refusal["code"] == code
+    _expect(refusal, "misconfigured")
+    # The text a model reads is the same body.
+    assert json.loads(result["content"][0]["text"]) == refusal

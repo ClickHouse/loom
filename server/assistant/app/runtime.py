@@ -49,6 +49,7 @@ from server.core.errors import (
     RateLimitedError,
     ValidationError,
     classified,
+    unverified_class,
 )
 from server.core.listed_names import quoted_name
 from server.identity.domain.read_scope import request_read_narrowed
@@ -228,10 +229,14 @@ async def authorize(auth: AuthInfo, org: str, namespace: str) -> None:
         if isinstance(e, LoomServerError):
             raise
         log.debug("assistant refused: %s", e)
-        raise AuthInsufficientError(
-            f"the caller cannot read {quoted_name(namespace)} in {quoted_name(org)}",
-            reason="no_read",
-        ) from e
+        message = f"the caller cannot read {quoted_name(namespace)} in {quoted_name(org)}"
+        if getattr(e, "unverified", False):
+            # A grant could not be read (`marks_unverified`): the caller may hold the read,
+            # so the refusal is the server's and worth asking again, never a missing grant.
+            raise AuthInsufficientError(
+                message, **unverified_class("AUTH_INSUFFICIENT", True)
+            ) from e
+        raise AuthInsufficientError(message, reason="no_read") from e
 
 
 async def asker_line(auth: AuthInfo, org: str, namespace: str) -> str:
@@ -320,10 +325,12 @@ async def _afford(org: str, namespace: str) -> None:
         over = await operation_over_share(org, namespace, operation=ASSISTANT_OP, share=share)
     except Exception as e:  # any failed read refuses: an unreadable spend is never under the cap
         log.warning("reading the assistant's spend in %s/%s failed: %s", org, namespace, e)
+        # Refused before anything is spent: asking again may succeed, on the op as well.
         raise BackendUnavailableError(
             f"the assistant's spend in {namespace!r} could not be read: ask again shortly",
             operation=ASSISTANT_OP,
             reason="spend_unread",
+            retryable=True,
         ) from e
     if over:
         raise RateLimitedError(

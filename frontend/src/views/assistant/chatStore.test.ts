@@ -92,6 +92,21 @@ describe("turnFailure", () => {
     expect(refusalReason(noRead)).toBeNull();
   });
 
+  it("says a refused credential ended the session, not that the setup is wrong", () => {
+    const expired = failed(
+      401,
+      {
+        code: "AUTH_INVALID",
+        message: "token expired",
+        next_step: "The assistant is misconfigured; the team has been told.",
+      },
+      "r-6",
+    );
+    expired.sessionEnded = true;
+    expect(nextStepWords(expired)).toBeNull();
+    expect(turnFailure(expired, true)).toBe("Your session ended — sign in again.");
+  });
+
   it("keeps the dashboard's words where Loom sent no next step", () => {
     const older = failed(503, { code: "ASSISTANT_UPSTREAM_FAILED", message: "the model failed" });
     expect(nextStepWords(older)).toBeNull();

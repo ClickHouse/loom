@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from typing import Any, Final, Literal
 
 from server.assistant.domain.limits import MAX_MESSAGE_CHARS
-from server.core.errors import ErrorCategory, default_code
+from server.core.errors import ANSWER_BOUNDS, ErrorCategory, default_code
 
 Outcome = Literal[
     "duplicate",
@@ -104,23 +104,13 @@ ROWS: Final[Mapping[str, OutcomeRow]] = {
     "other": OutcomeRow("error", _UNAVAILABLE, None, None),
 }
 
-# The bounds an answer ran out of: the question needs more than one answer may read.
-TOO_BROAD: Final = (
-    "step_budget",
-    "tool_budget",
-    "cost_ceiling",
-    "token_budget",
-    "context_bound",
-    "output_bound",
-    "output_token_cap",
-    "result_bound",
-)
 _BY_REASON: Final[Mapping[tuple[str, str], str]] = {
     ("ANSWER_ALREADY_STARTED", "running"): "duplicate",
     ("ANSWER_ALREADY_STARTED", "completed"): "duplicate",
     ("RATE_LIMITED", "daily_cap"): "daily",
     ("OVERLOADED", "answer_slots"): "slots",
-    **{("ASSISTANT_UPSTREAM_FAILED", r): "too_broad" for r in TOO_BROAD},
+    # A bound ran out: the question needs more than one answer may read.
+    **{("ASSISTANT_UPSTREAM_FAILED", r): "too_broad" for r in ANSWER_BOUNDS},
     ("ASSISTANT_UPSTREAM_FAILED", "deadline"): "deadline",
     ("ASSISTANT_UPSTREAM_FAILED", "unverified_citation"): "unchecked",
     ("ASSISTANT_UPSTREAM_FAILED", "unknown_name"): "unchecked",
@@ -175,12 +165,8 @@ def outcome_row(code: str, reason: str = "") -> OutcomeRow:
     return ROWS[key or "other"]
 
 
-def next_step(code: str, reason: str = "", *, retry_after_s: Any = None) -> str:
-    """The row's sentence with "{n}" filled from `retry_after_s` (at least 1 second)."""
-    return _filled(outcome_row(code, reason), retry_after_s)
-
-
-def _filled(row: OutcomeRow, retry_after_s: Any) -> str:
+def next_step(row: OutcomeRow, retry_after_s: Any = None) -> str:
+    """`row`'s sentence with "{n}" filled from `retry_after_s` (at least 1 second)."""
     try:
         wait = max(1, int(retry_after_s or 1))
     except (TypeError, ValueError):
@@ -193,15 +179,14 @@ def _listed(detail: Mapping[str, Any]) -> list[Any]:
     return errors if isinstance(errors, list) else []
 
 
-def _unverified(detail: Mapping[str, Any]) -> bool:
-    return str(detail.get("code") or "") in _ACCESS_CODES and detail.get("retryable") is True
+def _unverified(code: str, detail: Mapping[str, Any]) -> bool:
+    return code in _ACCESS_CODES and detail.get("retryable") is True
 
 
-def infer_reason(detail: Mapping[str, Any]) -> str:
-    """The reason a coded detail implies when its raiser set none, '' for none:
-    `question_too_long` for a validation refusal whose listed errors hold the question
-    over its length, `no_read` for an access refusal whose check ran."""
-    code = str(detail.get("code") or "")
+def infer_reason(code: str, detail: Mapping[str, Any]) -> str:
+    """The reason an error `code` with `detail` implies when its raiser set none, '' for
+    none: `question_too_long` for a validation refusal whose listed errors hold the
+    question over its length, `no_read` for an access refusal whose check ran."""
     if code == "VALIDATION_FAILED" and any(
         isinstance(e, Mapping)
         and list(e.get("loc") or ()) == ["question"]
@@ -209,7 +194,7 @@ def infer_reason(detail: Mapping[str, Any]) -> str:
         for e in _listed(detail)
     ):
         return "question_too_long"
-    if code in _ACCESS_CODES and not _unverified(detail):
+    if code in _ACCESS_CODES and not _unverified(code, detail):
         return "no_read"
     return ""
 
@@ -221,13 +206,15 @@ def annotated(detail: Mapping[str, Any], status: int) -> dict[str, Any]:
     changes nothing."""
     out = dict(detail)
     code = str(out.get("code") or default_code(status))
-    if not out.get("reason") and (inferred := infer_reason({**out, "code": code})):
+    if not out.get("reason") and (inferred := infer_reason(code, out)):
         out["reason"] = inferred
     # A check that could not run is the server's fault, not the caller's missing grant.
-    unverified = _unverified({**out, "code": code})
-    row = ROWS["unavailable"] if unverified else outcome_row(code, str(out.get("reason") or ""))
+    if _unverified(code, out):
+        row = ROWS["unavailable"]
+    else:
+        row = outcome_row(code, str(out.get("reason") or ""))
     out["outcome"] = row.outcome
-    out["next_step"] = _filled(row, out.get("retry_after_s"))
+    out["next_step"] = next_step(row, out.get("retry_after_s"))
     if row.retry_helps is not None:
         out["retryable"] = row.retry_helps
     if row.category is not None:

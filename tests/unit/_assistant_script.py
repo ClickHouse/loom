@@ -1,10 +1,11 @@
 """One assistant answer played offline: a model whose turns are listed (`ScriptedModel`),
-a receipt builder, and `run_answer`, which streams an answer through the runtime as the
-chat route does and returns the events its client reads."""
+and `run_answer`, which streams an answer through the runtime as the chat route does and
+returns the events its client reads."""
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -17,10 +18,10 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from server.assistant.app import runtime, tools
-from server.assistant.app.tools import Receipt
 from server.core.errors import LoomServerError
 from server.llm import agent as model
 from server.settings import settings
+from tests.unit.clock_fake import ManualClock, idle_time
 
 # What a tool call answers: its structured result, or the response the transport sends.
 ToolAnswer = Callable[[str, dict[str, Any]], "dict[str, Any] | Response"]
@@ -72,13 +73,6 @@ class ScriptedModel:
         yield step.text
 
 
-def receipt(
-    op: str, result: Mapping[str, Any], arguments: Mapping[str, Any] | None = None
-) -> Receipt:
-    """A model tool call's receipt of `op` that answered `result`."""
-    return Receipt(op, dict(arguments or {}), dict(result), "model_tool", 1)
-
-
 def _no_results(_name: str, _arguments: dict[str, Any]) -> dict[str, Any]:
     return {"results": []}
 
@@ -111,12 +105,15 @@ def run_answer(
     turns: Sequence[Turn | str],
     tools_answer: ToolAnswer = _no_results,
     live: bool = False,
+    clock: ManualClock | None = None,
     **overrides: Any,
 ) -> tuple[runtime.Answer, list[Any]]:
     """Stream one answer to `question` through the runtime: the model plays `turns`, each
     tool call is answered by `tools_answer` behind the MCP transport's own bounds, and
-    `overrides` are settings. The spend gate admits every call. Returns the answer and
-    the events a client reads, decoded, a failure ending them as the route's error event."""
+    `overrides` are settings. The spend gate admits every call. With `clock`, the answer's
+    loop runs on it (`idle_time`): a turn's stall and the answer's deadline move that
+    clock alone. Returns the answer and the events a client reads, decoded, a failure
+    ending them as the route's error event."""
     for name, value in {
         "assistant_enabled": True,
         "assistant_provider": "fake",
@@ -141,13 +138,15 @@ def run_answer(
         answered = runtime.Answer()
         ticket = runtime.Ticket("acme", "acme-handbook", "answer-token", 1, "viewer")
         events: list[Any] = []
-        try:
-            async for chunk in runtime.stream(
-                ticket, [{"role": "user", "content": question}], answered, live=live
-            ):
-                events.append(_event(chunk))
-        except LoomServerError as e:
-            events.append(_event(runtime.error_event(e)))
+        loop = asyncio.get_running_loop()
+        with idle_time(loop, clock) if clock else contextlib.nullcontext():
+            try:
+                async for chunk in runtime.stream(
+                    ticket, [{"role": "user", "content": question}], answered, live=live
+                ):
+                    events.append(_event(chunk))
+            except LoomServerError as e:
+                events.append(_event(runtime.error_event(e)))
         return answered, events
 
     return asyncio.run(answer())

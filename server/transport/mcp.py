@@ -889,7 +889,9 @@ def attach(app: FastAPI) -> None:
         ) -> dict[str, Any] | None:
             req, early = route_loom_op(req, auth=auth, **listing)
             if early is not None:
-                return early  # classified where its text is rendered (mcp_op._result)
+                # Classified, with its op's own fields, where its text is rendered
+                # (mcp_op.route).
+                return early
             screened = await _screened(req, auth, listing["toolset"])
             if screened is not None:
                 return screened

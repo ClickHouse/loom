@@ -166,14 +166,18 @@ text, statement or path reaches a client.
 | `ASSISTANT_SELF_CALL`, `AUTH_INVALID`, `VALIDATION_FAILED`, over MCP `ORG_MISMATCH` and `UNKNOWN_ARGUMENT` | any other                                                                                                                         | `misconfigured` | The assistant is misconfigured; the team has been told.                                                | no              |
 | any other                                                                                                  | any                                                                                                                               | `error`         | The assistant is unavailable right now; try again in a minute.                                         | the error's own |
 
-N is the error's `retry_after_s`, at least 1. An access refusal whose check ran and that
-names no reason reads as `no_read`, and a question over its length refused by the op's
-input model as `question_too_long`. An access check that could not run is the server's
-fault, not a missing grant: it keeps `retryable: true` and reads as unavailable. The
-misconfigured sentence fits a client whose configured token cannot read; Ask AI shows a
-person missing their own read "You can't read this namespace; ask one of its admins for
-access." instead, as a line of the turn. `loom.assistant.refusals` counts each error once
-by its reason ([telemetry](../features/observability/telemetry.md)).
+N is the error's `retry_after_s`, at least 1; an `ASSISTANT_UPSTREAM_FAILED` names a wait
+only where it is retryable. An access refusal whose check ran and that names no reason
+reads as `no_read`, and a question over its length refused by the op's input model as
+`question_too_long`. An access check that could not run is the server's fault, not a
+missing grant: it names no reason, keeps `retryable: true` and reads as unavailable. A
+spend that could not be read (`spend_unread`) is refused before anything runs, so it is
+retryable on the op as on the chat route. The misconfigured sentence fits a client whose
+configured token cannot read; Ask AI shows a person missing their own read "You can't
+read this namespace; ask one of its admins for access." instead, as a line of the turn,
+and a refused credential (a 401) as its own session that ended. `loom.assistant.refusals`
+counts each error once by its reason
+([telemetry](../features/observability/telemetry.md)).
 
 ## The agent definition
 
