@@ -769,6 +769,60 @@ def _stub_precopy_entry(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 
 @pytest.mark.asyncio
+async def test_a_finished_build_with_an_inherited_seed_refuses_the_move_as_the_class_says() -> None:
+    """Review 4975310274: the mover carries no control-state document (`TABLE_CLASSES`
+    says empty), yet a finished build's document can hold the chunk-id seed it inherited,
+    and a fresh process without it computes the namespace's chunk ids from its own name.
+    One truth: the document does not transfer, so a `done` document with an inherited seed
+    refuses the move like a pending one; a `done` document with no seed, or whose seed is
+    the namespace's own, is a watermark and is not carried."""
+    from server.core.control_state import Versioned
+
+    def doc(key: str, **body: Any) -> Versioned:
+        return Versioned(key, 1, "g1", "b", {"phase": "done", **body})
+
+    inherited = _SeedState([doc("seed/o:code-feat", chunk_id_seed="code-main", base="code-main")])
+    with pytest.raises(mover.Refused, match=r"inherited chunk-id seed.*seed/o:code-feat"):
+        await mover.check_pending_seeds(inherited)
+    with pytest.raises(mover.Refused, match="carries no control-state document"):
+        await mover.check_pending_seeds(inherited)
+    for body in ({}, {"chunk_id_seed": ""}, {"chunk_id_seed": "code-feat"}):
+        await mover.check_pending_seeds(_SeedState([doc("seed/o:code-feat", **body)]))
+    assert (
+        "refused while a seed document is pending or inherited"
+        in (authority_copy.TABLE_CLASSES["control_state"])
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_pre_copy_entry_refuses_a_finished_build_with_an_inherited_seed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The REAL move entry: a `done` document that holds an inherited seed stops `--precopy`
+    before it binds Postgres, marks or copies anything."""
+    import argparse
+
+    from server.core import control_state as cs_mod
+    from server.core.control_state import Versioned
+
+    args = argparse.Namespace(
+        loom_user="u", next_user="n", pg_capacity_gb=1.0, threads=1, fingerprint_timeout=60.0
+    )
+    docs = _SeedDocs(
+        [
+            Versioned(
+                "seed/o:code-feat", 1, "g1", "b", {"phase": "done", "chunk_id_seed": "code-main"}
+            )
+        ]
+    )
+    monkeypatch.setattr(cs_mod, "control_state", lambda ch=None: docs)
+    calls = _stub_precopy_entry(monkeypatch)
+    with pytest.raises(mover.Refused, match="inherited chunk-id seed"):
+        await authority_migrate._precopy(None, args)
+    assert "precopy" not in calls and "bind_postgres" not in calls and "mark" not in calls
+
+
+@pytest.mark.asyncio
 async def test_the_pre_copy_entry_refuses_while_a_base_build_is_mid_copy(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

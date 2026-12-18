@@ -38,13 +38,17 @@ TABLE_CLASSES: Mapping[str, str] = {
     "memory_deliveries": "empty by design",
     "memory_unconfirmed": "empty by design",
     "memory_journal": "empty by design",
-    # A finished build's document is a watermark: empty by design. A PENDING one names
-    # rows the copy already holds that no reader may see until the build publishes, and
-    # the Postgres authority starts without that document: its reconciliation reads a
-    # missing document as published, so the rows would stay in ClickHouse with nothing
-    # left to retire them. The move therefore refuses while one is live — in this
-    # build the pre-copy pass itself (`authority_mover.check_pending_seeds`).
-    "control_state": "empty by design",
+    # The mover copies no control-state document: the Postgres authority starts with
+    # this table empty, and no document lands in it. Two kinds of seed document hold
+    # something the move would then lose, so the move refuses while one exists
+    # (`authority_mover.check_pending_seeds`, the pre-copy pass in this build): a
+    # PENDING one names rows the copy already holds that no reader may see until the
+    # build publishes (its reconciliation reads a missing document as published, and the
+    # rows would stay in ClickHouse with nothing left to retire them), and a finished
+    # one that holds an INHERITED chunk-id seed is the only record of it (a fresh process
+    # would compute the namespace's chunk ids from its own name). A finished document
+    # with no inherited seed is a watermark and is simply not carried.
+    "control_state": "empty by design; refused while a seed document is pending or inherited",
     "memory_journal_floor": "derived at the switch",
     "memory_vector_stage": "empty by design",
     "memory_redactions": "empty by design",
@@ -163,6 +167,23 @@ def pending_seed_documents(docs: Sequence[Any]) -> list[Any]:
     """The `read_prefix(SEED_PREFIX)` documents whose phase is pending: the switch
     refuses the move while this is not empty (`authority_mover.check_pending_seeds`)."""
     return [d for d in docs if str(d.body.get("phase") or "") in PENDING_SEED_PHASES]
+
+
+def inherited_seed_documents(docs: Sequence[Any]) -> list[Any]:
+    """The `read_prefix(SEED_PREFIX)` documents of a finished build that still hold a
+    chunk-id seed other than their own namespace's: no table of the Postgres authority
+    carries that document, so a fresh process would compute the namespace's chunk ids
+    from its own name and the copied chunk rows would no longer match them. The move
+    refuses while this is not empty (`authority_mover.check_pending_seeds`)."""
+    out = []
+    for d in docs:
+        if str(d.body.get("phase") or "") in PENDING_SEED_PHASES:
+            continue
+        seed = str(d.body.get("chunk_id_seed") or "")
+        namespace = str(d.key).removeprefix(SEED_PREFIX).partition(":")[2]
+        if seed and seed != namespace:
+            out.append(d)
+    return out
 
 
 # A mover row an erasure or a redaction marked: its namespace is copied again by the next
