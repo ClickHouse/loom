@@ -755,8 +755,8 @@ action send the `host/owner/name` of the checkout's remote or of the value, or e
 value that holds none of `://`, `@`, `?` and `#` as given. A `--repo` with no identity
 that holds one of them exits 2 with nothing sent, and a checkout whose origin has no
 identity is read as one with no origin that names a repository: name the repository by
-its `repo:<id>` or `--namespace`, or by its `owner/name` when that holds none of the
-three. `loom pr decisions` sends the
+its `repo:<id>` or `--namespace`, or by its `owner/name` when that holds no `@`, `?` or
+`#`. `loom pr decisions` sends the
 `host/owner/name` of the value, of gh's default repository or of the checkout's remote,
 and exits 2 for a `--repo` with no identity. `loom ingest-sessions` and
 `loom import-native-memory` tag what they import from a checkout whose remote has no
