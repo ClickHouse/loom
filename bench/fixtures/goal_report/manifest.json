@@ -65,7 +65,6 @@
     "name": "cutover-week-2",
     "started_at": "2026-03-20T00:00:00Z"
   },
-  "version": 1,
   "worker_cost": {
     "basis": "measured",
     "questions": 1200,

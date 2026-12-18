@@ -17,10 +17,10 @@ import functools
 import hashlib
 import json
 import types
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from datetime import UTC, date, datetime
 from pathlib import Path
-from typing import Any, Final, Literal, Union, get_args, get_origin, get_type_hints
+from typing import Any, Final, Literal, Union, cast, get_args, get_origin, get_type_hints
 
 from bench._gate import JudgeCalibration, parse_calibration
 from bench.agent_arms import canonical_json
@@ -260,7 +260,7 @@ class CohortComponents:
 
 
 HeldBackArm = Literal["a0", "b"]
-HELD_BACK_ARMS: Final[Mapping[str, HeldBackArm]] = {"a0": "a0", "b": "b"}
+HELD_BACK_ARMS: Final = get_args(HeldBackArm)
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -319,6 +319,15 @@ class StaleHits:
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
+class ClassRecall:
+    """One query class's recall@10 in a replay: B against the baseline, in points."""
+
+    n: int  # queries
+    delta_pp: float
+    lb_pp: float
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
 class Manifest:
     """Every stored record one measured-goal report reads, each file checked against the
     sha256 the manifest names."""
@@ -336,7 +345,7 @@ class Manifest:
     exceptions: tuple[OwnerException, ...]
     cutovers: tuple[tuple[str, datetime], ...]
     worker_cost: WorkerCost | None
-    replay_classes: Mapping[str, Any] | None  # class -> {n, delta_pp, lb_pp, ub_pp} of recall@10
+    replay_classes: Mapping[str, ClassRecall] | None  # by query class
     rollup: Mapping[str, Any] | None  # a saved cost.summary answer by turn
     live_legs: LiveLegs | None
     stale_hits: StaleHits | None
@@ -527,10 +536,11 @@ def load_manifest(path: Path) -> Manifest:
             calibration = parse_calibration(str(run["calibration"]))
         except (KeyError, TypeError, ValueError) as e:
             raise ValueError(f"{RUN_FILES['calibration']}: not a calibration: {e}") from e
-    baseline, classes, rollup = (
+    baseline, rollup = (
         None if (p := optional(key)) is None else _read_json(p)
-        for key in ("baseline_report", "replay_classes", "rollup")
+        for key in ("baseline_report", "rollup")
     )
+    classes = optional("replay_classes")
     return Manifest(
         root=root,
         step=step,
@@ -567,7 +577,7 @@ def load_manifest(path: Path) -> Manifest:
             window_end=at.utc(w, "window_end", "worker_cost"),
             basis=at.get(w, "basis", "worker_cost"),
         ),
-        replay_classes=classes,
+        replay_classes=None if classes is None else _class_recall(classes),
         rollup=rollup,
         live_legs=None
         if (legs := raw.get("live_legs")) is None
@@ -619,7 +629,7 @@ def _run_files(run: Any, root: Path, at: _Keys) -> dict[str, Path]:
 def _held_back(
     cohort: str,
     entry: Mapping[str, Any],
-    named: Any,
+    named: Callable[[Any, str], Path],
     questions: dict[Path, list[QuestionRecord]],
     at: _Keys,
 ) -> HeldBack:
@@ -642,10 +652,26 @@ def _held_back(
                 f"{path.name}: no question of cohort {name}, the {arm} arm of {cohort}"
             )
         units += [
-            HeldBackUnit(r.question, HELD_BACK_ARMS[arm], _priced(r.cost_usd), r.wall_ms)
+            HeldBackUnit(r.question, cast(HeldBackArm, arm), _priced(r.cost_usd), r.wall_ms)
             for r in mine
         ]
     return HeldBack(tuple(units))
+
+
+def _class_recall(path: Path) -> dict[str, ClassRecall]:
+    """The per-class recall file: each query class's queries and its recall@10 change
+    with the lower bound, in points."""
+    classes, at = _read_json(path), _Keys(path.name)
+    if not isinstance(classes, dict):
+        raise ValueError(f"{at.file}: not an object of query classes")
+    return {
+        name: ClassRecall(
+            n=int(at.number(at.obj(classes, name), "n", name)),
+            delta_pp=at.number(classes[name], "delta_pp", name),
+            lb_pp=at.number(classes[name], "lb_pp", name),
+        )
+        for name in sorted(classes)
+    }
 
 
 def _priced(costs: Mapping[str, float | None]) -> float | None:
@@ -678,6 +704,12 @@ class _Keys:
         value = self.get(obj, key, where)
         if not isinstance(value, dict):
             raise ValueError(f"{self.file}: {f'{where}.' if where else ''}{key} is not an object")
+        return value
+
+    def number(self, obj: Mapping[str, Any], key: str, where: str = "") -> float:
+        value = self.get(obj, key, where)
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            raise ValueError(f"{self.file}: {f'{where}.' if where else ''}{key} is not a number")
         return value
 
     def utc(self, obj: Mapping[str, Any], key: str, where: str = "") -> datetime:

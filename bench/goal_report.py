@@ -36,13 +36,14 @@ import argparse
 import copy
 import dataclasses
 import difflib
+import functools
 import json
 import math
 import statistics
 import sys
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Final, Literal
 
@@ -50,13 +51,19 @@ from bench._gate import (
     DEFAULT_BAND_PP,
     FEW_CLUSTERS,
     JUDGE_J_FLOOR,
+    GateResult,
     WithheldResult,
     band_from_null,
     judged_set_size,
     majority_label,
     paired_gate,
 )
-from bench.bootstrap import bootstrap_statistic, paired_bootstrap, two_sample_ratio_bootstrap
+from bench.bootstrap import (
+    BootResult,
+    bootstrap_statistic,
+    paired_bootstrap,
+    two_sample_ratio_bootstrap,
+)
 from bench.goal_records import (
     BASES,
     PER_QUESTION,
@@ -231,7 +238,7 @@ def _pairs(
     return _Pairs(tuple(cases), tuple(va), tuple(vb), tuple(clusters), dropped)
 
 
-def _boot(values: Sequence[float], clusters: Sequence[str]) -> Any:
+def _boot(values: Sequence[float], clusters: Sequence[str]) -> BootResult:
     return paired_bootstrap(values, clusters, resamples=RULES.resamples, seed=RULES.seed)
 
 
@@ -254,9 +261,19 @@ def _counts(counter: Counter[str]) -> dict[str, int]:
     return {k: v for k, v in sorted(counter.items()) if v}
 
 
+def _positive(p: _Pairs, zero: str = "zero_value") -> _Pairs:
+    """The pairs above 0 on both sides: a log ratio is undefined at 0, so a question with
+    0 on a side leaves, counted under `zero`."""
+    return p.where(lambda x, y: x > 0 and y > 0, zero)
+
+
 def _log_ratio(p: _Pairs, zero: str = "zero_value") -> dict[str, Any]:
     """B/A as the mean paired log ratio; a question with 0 on a side leaves the pair."""
-    p = p.where(lambda x, y: x > 0 and y > 0, zero)
+    return _mean_log_ratio(_positive(p, zero))
+
+
+def _mean_log_ratio(p: _Pairs) -> dict[str, Any]:
+    """B/A as the mean paired log ratio of pairs above 0 on both sides."""
     if not p.a:
         return _not_measured("no paired question", dropped=_counts(p.dropped))
     boot = _boot([math.log(y) - math.log(x) for x, y in zip(p.a, p.b, strict=True)], p.clusters)
@@ -322,8 +339,8 @@ def _p95_ratio(p: _Pairs) -> dict[str, Any]:
 
 
 def _timing(a: _Arm, b: _Arm, of: Callable[[Row], float | None], missing: str) -> dict[str, Any]:
-    p = _pairs(a, b, of, missing).where(lambda x, y: x > 0 and y > 0, "zero_value")
-    cell = _log_ratio(p)
+    p = _positive(_pairs(a, b, of, missing))
+    cell = _mean_log_ratio(p)
     if "not_measured" in cell:
         return cell
     return {**cell, **_spread(p), "p95_ratio": _p95_ratio(p)}
@@ -353,7 +370,7 @@ def _labels(arm: _Arm) -> dict[str, list[str]]:
 
 def _gate(
     m: Manifest, a: _Arm, b: _Arm, *, band_pp: float, min_delta_pp: float
-) -> tuple[Any, dict[str, list[str]], dict[str, list[str]]]:
+) -> tuple[GateResult | WithheldResult, dict[str, list[str]], dict[str, list[str]]]:
     la, lb = _labels(a), _labels(b)
     judged = sorted(la.keys() | lb.keys())
     result = paired_gate(
@@ -379,24 +396,36 @@ def _usable(a: _Arm, b: _Arm) -> int:
     return sum(1 for c in la.keys() & lb.keys() if c not in a.broken and c not in b.broken)
 
 
-def _band(m: Manifest, b: _Arm, aa: _Arm | None, n: int) -> float:
-    """The A/A arm's null band, scaled from its n to the gate's: √(n_AA ÷ n)."""
-    if aa is None or not aa.ok or n == 0:
-        return DEFAULT_BAND_PP
+Null = Callable[[], tuple[float, int] | None]  # the A/A arm's null band and its n, read lazily
+
+
+def _aa_null(m: Manifest, b: _Arm, aa: _Arm | None) -> tuple[float, int] | None:
+    """The A/A arm's null band and its n: B against the A/A arm on the questions both
+    ran. One per cohort, whichever arm B is then gated against."""
+    if aa is None or not aa.ok:
+        return None
     on_aa = _Arm({c: b.ok[c] for c in aa.ok if c in b.ok}, b.clusters, b.broken)
     result, _, _ = _gate(m, on_aa, aa, band_pp=DEFAULT_BAND_PP, min_delta_pp=0.0)
     if isinstance(result, WithheldResult) or result.n == 0:
+        return None
+    return band_from_null(result), result.n
+
+
+def _band(null: tuple[float, int] | None, n: int) -> float:
+    """The A/A null band scaled from its n to the gate's: √(n_AA ÷ n)."""
+    if null is None or n == 0:
         return DEFAULT_BAND_PP
-    return round(band_from_null(result) * math.sqrt(result.n / n), 2)
+    band, n_aa = null
+    return round(band * math.sqrt(n_aa / n), 2)
 
 
-def _quality(m: Manifest, a: _Arm, b: _Arm, aa: _Arm | None, j: float | None) -> dict[str, Any]:
+def _quality(m: Manifest, a: _Arm, b: _Arm, null: Null, j: float | None) -> dict[str, Any]:
     """The answer-quality gate of B against A under the A/A arm's band. Under a judge
     below the floor no gate runs, the band's neither."""
     assert m.plan is not None
     if j is None or j < RULES.j_floor:
         return {"verdict": "withheld", "reason": "no gate runs under this judge"}
-    band_pp = _band(m, b, aa, _usable(a, b))
+    band_pp = _band(null(), _usable(a, b))
     result, la, lb = _gate(m, a, b, band_pp=band_pp, min_delta_pp=-m.plan.margin_pp)
     if isinstance(result, WithheldResult):
         return {"verdict": "withheld", "reason": result.reason, "excluded": result.excluded}
@@ -475,18 +504,14 @@ def _worker_share(m: Manifest) -> float:
 
 
 def _pair(
-    m: Manifest, base: str, a: _Arm, b: _Arm, *, aa: _Arm | None, j: float | None
+    m: Manifest, base: str, a: _Arm, b: _Arm, *, null: Null, j: float | None
 ) -> dict[str, Any]:
     """B against one per-system arm on every measure."""
     tokens_basis = _basis(
         r.tokens_basis for arm in (a, b) for rows in arm.ok.values() for r in rows
     )
     worker = _worker_share(m)
-    definitions = _pairs(
-        a,
-        b,
-        lambda r: r.tokens_by_part.get("definitions", 0) / r.model_calls if r.model_calls else None,
-    )
+    definitions = _pairs(a, b, _definitions_per_call)
     first = _timing(a, b, _first_evidence, "no_first_evidence")
     if "not_measured" not in first:
         first["basis"] = {
@@ -504,22 +529,7 @@ def _pair(
         a, b, lambda r: None if r.selection_error is None else float(r.selection_error)
     )
     return {
-        "tokens": {
-            **_log_ratio(
-                _pairs(
-                    a,
-                    b,
-                    lambda r: (
-                        r.tokens_uncached
-                        + r.tokens_cache_write
-                        + r.tokens_cache_read
-                        + r.tokens_output
-                    ),
-                ),
-                "zero_tokens",
-            ),
-            "basis": tokens_basis,
-        },
+        "tokens": {**_log_ratio(_pairs(a, b, _tokens), "zero_tokens"), "basis": tokens_basis},
         "definitions": {
             **_log_ratio(definitions),
             **(_spread(definitions) if definitions.a else {}),
@@ -542,7 +552,7 @@ def _pair(
         },
         "first_evidence_time": first,
         "answer_time": _timing(a, b, lambda r: r.answer_ms, "no_value"),
-        "quality": _quality(m, a, b, aa, j),
+        "quality": _quality(m, a, b, null, j),
         "cost_of_pass": _cost_of_pass(a, b),
         "upstream_calls": _difference(_pairs(a, b, lambda r: r.upstream_calls), 2),
         "selection_errors": {
@@ -561,13 +571,18 @@ def _pair(
             ),
             "basis": m.worker_cost.basis if worker and m.worker_cost else "measured",
         },
-        "cost_per_answer": {
-            side: round(statistics.fmean(_spend([r]) for rows in arm.ok.values() for r in rows), 6)
-            if arm.ok
-            else None
-            for side, arm in (("a", a), ("b", b))
-        },
+        "cost_per_answer": {"a": _cost_per_answer(a), "b": _cost_per_answer(b)},
     }
+
+
+def _definitions_per_call(row: Row) -> float | None:
+    return row.tokens_by_part.get("definitions", 0) / row.model_calls if row.model_calls else None
+
+
+def _cost_per_answer(arm: _Arm) -> float | None:
+    """The arm's mean spend per ok trial; None without one."""
+    spend = [_spend([r]) for rows in arm.ok.values() for r in rows]
+    return round(statistics.fmean(spend), 6) if spend else None
 
 
 def _share(values: Sequence[float], clusters: Sequence[str]) -> dict[str, Any]:
@@ -584,11 +599,12 @@ def _tokens(row: Row) -> float:
     return row.tokens_uncached + row.tokens_cache_write + row.tokens_cache_read + row.tokens_output
 
 
-def _main_cohorts(decomposition: Sequence[CohortComponents]) -> set[str]:
+def _main_cohorts(decomposition: Sequence[CohortComponents]) -> tuple[set[str], str]:
     """The fewest cohorts carrying at least `RULES.main_spend` of the decomposition's
-    spend; none while a cohort's spend is unknown."""
+    spend, and why a cohort outside them is not gated; none while a cohort's spend is
+    unknown."""
     if any(c.spend_share is None for c in decomposition):
-        return set()
+        return set(), "a cohort's spend share is unknown, so no cohort is main"
     main: set[str] = set()
     carried = 0.0
     for c in sorted(decomposition, key=lambda c: (-(c.spend_share or 0.0), c.cohort)):
@@ -596,7 +612,7 @@ def _main_cohorts(decomposition: Sequence[CohortComponents]) -> set[str]:
             break
         main.add(c.cohort)
         carried += c.spend_share or 0.0
-    return main
+    return main, "outside the main cohorts"
 
 
 def _unscored(
@@ -768,7 +784,7 @@ def _decomposition(comp: CohortComponents | None) -> dict[str, Any] | None:
 
 
 def _after_cutover(
-    m: Manifest, name: str, comp: CohortComponents | None, live: float | None
+    m: Manifest, name: str, comp: CohortComponents | None, live: Mapping[str, Any]
 ) -> dict[str, Any]:
     """The fallback rate per integration and week, upstream calls per question, and the
     decomposition before and after the cutover."""
@@ -848,15 +864,18 @@ def _cohort(
     name: str,
     plan: CohortPlan | None,
     comp: CohortComponents | None,
-    main: bool,
+    outside: str,
     rows: Mapping[tuple[str, str], Sequence[Row]],
     j: float | None,
-    live: float | None,
+    live: Mapping[str, Any],
 ) -> dict[str, Any]:
+    """One cohort's section. `outside` says why it is not a main cohort, '' when it is."""
     units = plan.units if plan else comp.units if comp else 0
     not_gated = ""
-    if not main:
-        not_gated = "outside the main cohorts"
+    if m.step.kind == "baseline":
+        not_gated = "a baseline gives no verdict"
+    elif outside:
+        not_gated = outside
     elif units < RULES.min_units:
         not_gated = f"{units} units, below {RULES.min_units}"
     c: dict[str, Any] = {
@@ -864,7 +883,7 @@ def _cohort(
         "guarded": plan is not None and plan.guarded,
         "answer_app": plan is not None and not plan.guarded,
         "can_split_traffic": plan is not None and plan.can_split_traffic,
-        "main": main,
+        "main": not outside,
         "units": units,
         "gated": not not_gated,
         "not_gated": not_gated,
@@ -879,6 +898,7 @@ def _cohort(
             k: round(comp.shares.get(k, 0.0), 4)
             for k in ("definitions", "tool_results", "history", "output", "tool_time")
         },
+        "arm_figures": {},
         "pairs": {},
         "attribution": {},
         "addressable_share": None,
@@ -894,12 +914,16 @@ def _cohort(
         for arm in present
         if (name, arm) in rows
     }
+    if m.step.kind == "baseline":  # A0's own figures: no B column, no verdict
+        c["arm_figures"][A0] = _unscored(m, name, A0, arms.get(A0)) or _arm_figures(arms[A0])
+        return c
     b = arms.get(B)
+    null = functools.cache(lambda: None if b is None else _aa_null(m, b, arms.get(AA)))
     for base in BASELINE_ARMS:
         c["pairs"][base] = (
             _unscored(m, name, B, b)
             or _unscored(m, name, base, arms.get(base))
-            or _pair(m, base, arms[base], arms[B], aa=arms.get(AA), j=j)
+            or _pair(m, base, arms[base], arms[B], null=null, j=j)
         )
     for arm in present:
         if arm in (A0, A5, B, AA):
@@ -915,7 +939,8 @@ def _cohort(
         else _addressable(comp, b, arms, c["attribution"])
     )
     if m.step.kind == "after_cutover":
-        c["held_back"] = held_back_comparison(m, name)
+        if plan.guarded and c["main"]:
+            c["held_back"] = held_back_comparison(m, name)
         c["after_cutover"] = _after_cutover(m, name, comp, live)
     if c["gated"]:
         verdicts: dict[str, Any] = {}
@@ -932,6 +957,38 @@ def _cohort(
             verdicts["cost"] = {"sentence": cost, "text": COST_SENTENCES[cost - 1]}
             verdicts["time"] = {"sentence": time, "text": TIME_SENTENCES[time - 1]}
     return c
+
+
+def _arm_figures(arm: _Arm) -> dict[str, Any]:
+    """One arm's own figures over its answered questions, for a report that compares
+    nothing: each measure's mean per question, and the times' p50 and p95."""
+    if not arm.ok:
+        return _not_measured("no ok trial")
+
+    def values(of: Callable[[Row], float | None]) -> list[float]:
+        return [v for rows in arm.ok.values() if (v := _value(rows, of)) is not None]
+
+    def mean(of: Callable[[Row], float | None]) -> float | None:
+        xs = values(of)
+        return round(statistics.fmean(xs), 2) if xs else None
+
+    def spread(of: Callable[[Row], float | None]) -> dict[str, float] | None:
+        xs = values(of)
+        return (
+            {f"p{round(q * 100)}": round(_quantile(xs, q), 1) for q in (0.5, 0.95)} if xs else None
+        )
+
+    return {
+        "n": len(arm.ok),
+        "tokens": mean(_tokens),
+        "definitions": mean(_definitions_per_call),
+        "model_calls": mean(lambda r: r.model_calls),
+        "tool_calls": mean(lambda r: r.tool_calls),
+        "first_evidence_time": spread(_first_evidence),
+        "answer_time": spread(lambda r: r.answer_ms),
+        "cost_per_answer": _cost_per_answer(arm),
+        "basis": _basis(r.tokens_basis for rows in arm.ok.values() for r in rows),
+    }
 
 
 def _judge_j(m: Manifest) -> tuple[float | None, str]:
@@ -960,7 +1017,12 @@ def _identity_skips(legs: LiveLegs | None) -> dict[str, Any]:
     if not total:
         return _not_measured("no live leg in the window")
     skipped = sum(legs.legs.get(k, 0) for k in IDENTITY_SKIPS)
-    return {"share": round(skipped / total, 4), "skipped": skipped, "legs": total}
+    return {
+        "share": round(skipped / total, 4),
+        "skipped": skipped,
+        "legs": total,
+        "window": _window(legs),
+    }
 
 
 def _stale_hit_rate(hits: StaleHits | None) -> dict[str, Any]:
@@ -972,14 +1034,19 @@ def _stale_hit_rate(hits: StaleHits | None) -> dict[str, Any]:
         "rate": round(hits.stale / hits.sampled, 4),
         "stale": hits.stale,
         "sampled": hits.sampled,
+        "window": _window(hits),
     }
 
 
 def _background_cost(worker: WorkerCost | None) -> dict[str, Any]:
     if worker is None or not worker.questions:
         return _not_measured("no worker cost in the manifest")
-    per_question = round(worker.usd / worker.questions, 6)
-    return {"per_question": per_question, "questions": worker.questions, "basis": worker.basis}
+    return {
+        "per_question": round(worker.usd / worker.questions, 6),
+        "questions": worker.questions,
+        "basis": worker.basis,
+        "window": _window(worker),
+    }
 
 
 def _trend(rows: Sequence[Mapping[str, Any]]) -> dict[str, float | None]:
@@ -1018,13 +1085,19 @@ def compute(m: Manifest) -> dict[str, Any]:
         rows[r.cohort, r.arm].append(r)
     plans = {c.cohort: c for c in m.plan.cohorts} if m.plan else {}
     comps = {c.cohort: c for c in m.decomposition}
-    main = _main_cohorts(m.decomposition)
-    live = None
-    if m.live_legs is not None and (units := sum(c.units for c in m.decomposition)):
-        ran = sum(n for key, n in m.live_legs.legs.items() if not key.startswith("skipped:"))
-        live = round(ran / units, 4)
+    main, outside = _main_cohorts(m.decomposition)
+    live = _live_legs(m.live_legs, m.decomposition)
     cohorts = [
-        _cohort(m, name, plans.get(name), comps.get(name), name in main, rows, j, live)
+        _cohort(
+            m,
+            name,
+            plans.get(name),
+            comps.get(name),
+            "" if name in main else outside,
+            rows,
+            j,
+            live,
+        )
         for name in sorted(plans.keys() | comps.keys())
     ]
     report: dict[str, Any] = {
@@ -1049,6 +1122,42 @@ def compute(m: Manifest) -> dict[str, Any]:
         for t in TRIGGERS
     ]
     return report
+
+
+def _live_legs(legs: LiveLegs | None, decomposition: Sequence[CohortComponents]) -> dict[str, Any]:
+    """The legs that ran per decomposition question, deployment-wide. A leg count over
+    other days than the decomposition's questions would scale the figure by the ratio of
+    the two windows, so it is measured only when both cover the same UTC days."""
+    if legs is None:
+        return _not_measured("no live_legs file in the manifest")
+    units = sum(c.units for c in decomposition)
+    if not units:
+        return _not_measured("the decomposition holds no question")
+    window = _days(legs.window_start, legs.window_end)
+    questions = _days(
+        min(c.window_start for c in decomposition), max(c.window_end for c in decomposition)
+    )
+    if window != questions:
+        return _not_measured(
+            f"the live_legs window covers {_days_text(window)}, the decomposition "
+            f"{_days_text(questions)}"
+        )
+    ran = sum(n for key, n in legs.legs.items() if not key.startswith("skipped:"))
+    return {"per_question": round(ran / units, 4), "window": _window(legs)}
+
+
+def _days(start: datetime, end: datetime) -> tuple[date, date]:
+    """The first and last UTC day a window covers; an end at midnight closes the day before."""
+    return start.date(), max(start, end - timedelta(microseconds=1)).date()
+
+
+def _days_text(days: tuple[date, date]) -> str:
+    return f"{days[0].isoformat()} to {days[1].isoformat()}"
+
+
+def _window(saved: LiveLegs | StaleHits | WorkerCost) -> list[str]:
+    """A saved count's window, printed beside its figure."""
+    return [_iso(saved.window_start), _iso(saved.window_end)]
 
 
 def _iso(when: datetime) -> str:
@@ -1080,12 +1189,15 @@ def _state(met: bool, figure: str) -> TriggerState:
     return TriggerState("met" if met else "not met", figure, "")
 
 
-def _proved_arm(m: Manifest, arm: str) -> _Arm | None:
-    """An arm's rows over every cohort whose proof of it and of B passed."""
+def _proved_arm(m: Manifest, arm: str, beside: str = B) -> _Arm | None:
+    """An arm's rows over every cohort whose proofs of it, of B and of `beside` passed:
+    a gate of two arms reads only the cohorts where both ran."""
+
+    def proved(cohort: str, of: str) -> bool:
+        return (p := m.proofs.get((cohort, of))) is not None and p.proved
+
     cohorts = {
-        c
-        for (c, a), p in m.proofs.items()
-        if a == arm and p.proved and (q := m.proofs.get((c, B))) and q.proved
+        c for c, a in m.proofs if a == arm and proved(c, arm) and proved(c, B) and proved(c, beside)
     }
     rows = [r for r in (*m.rows, *m.aa_rows) if r.arm == arm and r.cohort in cohorts]
     if not rows:
@@ -1175,23 +1287,22 @@ def _linked_failure(m: Manifest, r: Mapping[str, Any]) -> TriggerState:
 
 def _semantic_recall(m: Manifest, r: Mapping[str, Any]) -> TriggerState:
     classes = m.replay_classes
-    if classes is None or m.plan is None:
+    if classes is None:
         return _unmeasurable("no per-class recall results in the manifest")
-    semantic, identifier = classes.get("semantic") or {}, classes.get("identifier") or {}
-    sizes = {
-        name: int(c.get("n") or 0)
-        for name, c in (("semantic", semantic), ("identifier", identifier))
-    }
-    if min(sizes.values()) < CLASS_MIN:
+    if m.plan is None:
+        return _unmeasurable("no plan states the margin the identifier class must stay within")
+    semantic, identifier = classes.get("semantic"), classes.get("identifier")
+    if semantic is None or identifier is None or min(semantic.n, identifier.n) < CLASS_MIN:
+        sizes = [0 if c is None else c.n for c in (semantic, identifier)]
         return _unmeasurable(
-            f"{sizes['semantic']} semantic and {sizes['identifier']} identifier queries; the "
-            f"floor is {CLASS_MIN} per class"
+            f"{sizes[0]} semantic and {sizes[1]} identifier queries; the floor is {CLASS_MIN} "
+            "per class"
         )
-    gain, keeps = semantic["lb_pp"] >= SEMANTIC_GAIN_PP, identifier["lb_pp"] > -m.plan.margin_pp
+    gain, keeps = semantic.lb_pp >= SEMANTIC_GAIN_PP, identifier.lb_pp > -m.plan.margin_pp
     return _state(
         gain and keeps,
-        f"semantic {semantic['delta_pp']:+.1f} points (lower bound {semantic['lb_pp']:+.1f}); "
-        f"identifier {identifier['delta_pp']:+.1f} points (lower bound {identifier['lb_pp']:+.1f})",
+        f"semantic {semantic.delta_pp:+.1f} points (lower bound {semantic.lb_pp:+.1f}); "
+        f"identifier {identifier.delta_pp:+.1f} points (lower bound {identifier.lb_pp:+.1f})",
     )
 
 
@@ -1208,7 +1319,7 @@ def _batched_saving(m: Manifest, r: Mapping[str, Any]) -> TriggerState:
         if b is None or x is None:
             figures.append(f"{arm}: no proved rows beside B")
             continue
-        tokens = _pairs(b, x, _tokens).where(lambda u, v: u > 0 and v > 0, "zero_tokens")
+        tokens = _positive(_pairs(b, x, _tokens), "zero_tokens")
         logs = [math.log(v) - math.log(u) for u, v in zip(tokens.a, tokens.b, strict=True)]
         need = (
             math.ceil(RULES.time_z**2 * statistics.variance(logs) / math.log(BATCHED_CUT) ** 2)
@@ -1223,7 +1334,7 @@ def _batched_saving(m: Manifest, r: Mapping[str, Any]) -> TriggerState:
             continue
         measured = True
         cells = {
-            "tokens": _log_ratio(tokens),
+            "tokens": _mean_log_ratio(tokens),
             "calls": _log_ratio(_pairs(b, x, lambda row: row.tool_calls)),
             "turns": _log_ratio(_pairs(b, x, lambda row: row.model_calls)),
         }
@@ -1245,7 +1356,7 @@ def _table_quality(m: Manifest, r: Mapping[str, Any]) -> TriggerState:
         return _unmeasurable("no judge J at the floor, or no margin of the rule")
     if not all(p.proved for (_, a), p in m.proofs.items() if a == TABLE_ARM):
         return _state(False, f"the {TABLE_ARM} proof failed")
-    b, table = _proved_arm(m, B), _proved_arm(m, TABLE_ARM)
+    b, table = _proved_arm(m, B, beside=TABLE_ARM), _proved_arm(m, TABLE_ARM)
     if b is None or table is None:
         return _unmeasurable(f"no proved {TABLE_ARM} rows beside B")
     need = judged_set_size(j, m.plan.margin_pp)
@@ -1420,6 +1531,14 @@ def _cohort_findings(
                 arm=base,
             )
     before_after = (c.get("after_cutover") or {}).get("before_after") or {}
+    for side, basis in (before_after.get("basis") or {}).items():
+        if basis not in BASES:
+            error(
+                "basis_missing",
+                f"{NAMES['tokens']} {side} the cutover has no measured, estimated or modelled "
+                "basis",
+                "cost",
+            )
     if "estimated" in (before_after.get("basis") or {}).values():
         error(
             "tokens_estimated",
@@ -1497,7 +1616,7 @@ def _cohort_findings(
                     arm=base,
                 )
 
-    if plan is not None:
+    if plan is not None and m.step.kind != "baseline":  # a baseline reads no B row
         listing = plan.listing_sha256
         rows = sum(
             r.cohort == name and r.arm in (B, AA) and r.listing_sha256 != listing
@@ -1594,12 +1713,12 @@ def _cohort_findings(
             error("proof_failed", f"a score prints for {arm}, whose proof failed", arm=arm)
 
     if m.step.kind != "baseline" and verdicts and comp is not None:
-        age = m.step.started_at - comp.window_end
-        if age > RULES.decomposition_max_age:
+        if m.step.started_at - comp.window_end > RULES.decomposition_max_age:
             error(
                 "decomposition_stale",
-                f"the decomposition window ended {age.days} days before the step; the rule "
-                f"allows {RULES.decomposition_max_age.days}",
+                f"the decomposition window ended {_iso(comp.window_end)}, more than "
+                f"{RULES.decomposition_max_age.days} days before the step started "
+                f"{_iso(m.step.started_at)}",
             )
     held = c.get("held_back")
     if (
@@ -1664,11 +1783,13 @@ def _bases(value: Any, where: str = "") -> Iterable[tuple[str, Any]]:
 
 
 def _cells_of(c: Mapping[str, Any], arm: str) -> list[Any]:
-    """The report cells that score `arm`: B's are every comparison."""
+    """The report cells that score `arm`: B's are every comparison, another arm's are its
+    comparison with B and its own figures."""
     pairs, attribution = c.get("pairs") or {}, c.get("attribution") or {}
     if arm == B:
         return [*pairs.values(), *attribution.values()]
-    return [cell for cell in (pairs.get(arm), attribution.get(arm)) if cell is not None]
+    figures = (c.get("arm_figures") or {}).get(arm)
+    return [cell for cell in (pairs.get(arm), attribution.get(arm), figures) if cell is not None]
 
 
 def _scored(cell: Any) -> bool:
@@ -1895,6 +2016,10 @@ def _cohort_lines(c: Mapping[str, Any], kind: str) -> list[str]:
     status = "gated" if c["gated"] else f"reported, not gated ({c['not_gated']})"
     role = "guarded" if c["guarded"] else "answer app" if c["answer_app"] else "not in the plan"
     lines += [f"Status: {status}; {role}.", ""]
+    for arm, figures in c["arm_figures"].items():
+        lines += _arm_lines(arm, figures)
+    if kind == "after_cutover" and c["guarded"] and c["main"]:  # the cutover's headline
+        lines += _held_back_lines(c["held_back"])
     if not c["pairs"]:
         return lines
     if c["answer_app"]:
@@ -1904,8 +2029,6 @@ def _cohort_lines(c: Mapping[str, Any], kind: str) -> list[str]:
         a0, a5 = (_measure_rows(c["pairs"][arm]) for arm in BASELINE_ARMS)
         lines += _table(("Measure", "B vs A0", "B vs A5"), ((NAMES[k], a0[k], a5[k]) for k in a0))
     lines.append("")
-    if kind == "after_cutover":
-        lines += _held_back_lines(c["held_back"])
     if c["attribution"]:
         lines += ["### Attribution", ""]
         lines += _table(
@@ -1948,11 +2071,45 @@ def _answer_app_lines(pair: Mapping[str, Any]) -> list[str]:
         ("Measure", "Figure"),
         (
             (NAMES["quality"], _quality_text(pair["quality"])),
-            (NAMES["cost_per_answer"], f"A0 ${costs['a']:.4f}, B ${costs['b']:.4f}"),
+            (NAMES["cost_per_answer"], f"A0 {_usd(costs['a'])}, B {_usd(costs['b'])}"),
             (NAMES["answer_latency"], latency),
             (f"{NAMES['answer_time']}, B vs A0", _cell(answer)),
         ),
     )
+
+
+def _usd(value: float | None) -> str:
+    return "—" if value is None else f"${value:.4f}"
+
+
+def _arm_lines(arm: str, figures: Mapping[str, Any]) -> list[str]:
+    """One arm's own figures, with no comparison."""
+    lines = [f"### {arm.upper()}", ""]
+    if "n" not in figures:
+        return [*lines, f"{_cell(figures)}.", ""]
+
+    def spread(cell: Mapping[str, float] | None) -> str:
+        return "—" if cell is None else f"p50 {cell['p50']:,.0f} ms, p95 {cell['p95']:,.0f} ms"
+
+    rows = (
+        (NAMES["tokens"], _number(figures["tokens"])),
+        (f"{NAMES['definitions']} (tokens per call)", _number(figures["definitions"])),
+        (
+            NAMES["calls_turns"],
+            f"{_number(figures['model_calls'], 2)} model calls, "
+            f"{_number(figures['tool_calls'], 2)} tool calls",
+        ),
+        (NAMES["first_evidence_time"], spread(figures["first_evidence_time"])),
+        (NAMES["answer_time"], spread(figures["answer_time"])),
+        (NAMES["cost_per_answer"], _usd(figures["cost_per_answer"])),
+    )
+    return [
+        *lines,
+        *_table(("Measure", f"{arm.upper()}, {figures['n']} questions"), rows),
+        "",
+        f"Token basis: {figures['basis']}.",
+        "",
+    ]
 
 
 def _held_back_lines(held: Mapping[str, Any] | None) -> list[str]:
@@ -1987,9 +2144,10 @@ def _after_cutover_lines(after: Mapping[str, Any]) -> list[str]:
     if "per_system" in upstream:
         live = upstream["live_legs"]
         legs = (
-            "live legs not measured"
-            if live is None
-            else f"{live:.2f} live legs per question (deployment-wide)"
+            f"{live['per_question']:.2f} live legs per question (deployment-wide, "
+            f"{_window_text(live['window'])})"
+            if "per_question" in live
+            else f"live legs {_cell(live)}"
         )
         rows.append(
             (
@@ -2040,21 +2198,22 @@ def _deployment_lines(d: Mapping[str, Any]) -> list[str]:
     rows = [
         (
             NAMES["identity_skips"],
-            f"{_pct(identity['share'])} ({identity['skipped']} of {identity['legs']} live legs; "
-            "deployment-wide)"
+            f"{_pct(identity['share'])} ({identity['skipped']} of {identity['legs']} live legs, "
+            f"{_window_text(identity['window'])}; deployment-wide)"
             if "share" in identity
             else _cell(identity),
         ),
         (
             NAMES["stale_hit_rate"],
-            f"{_pct(stale['rate'])} ({stale['stale']} of {stale['sampled']} sampled hits)"
+            f"{_pct(stale['rate'])} ({stale['stale']} of {stale['sampled']} sampled hits, "
+            f"{_window_text(stale['window'])})"
             if "rate" in stale
             else _cell(stale),
         ),
         (
             NAMES["loom_cost"],
             f"${loom['per_question']:.6f} per question of background work over "
-            f"{loom['questions']} questions ({loom['basis']})"
+            f"{loom['questions']} questions, {_window_text(loom['window'])} ({loom['basis']})"
             if "per_question" in loom
             else _cell(loom),
         ),
@@ -2165,6 +2324,12 @@ def render_markdown(r: Mapping[str, Any]) -> str:
         else ["No findings."]
     )
     return "\n".join(lines) + "\n"
+
+
+def _window_text(window: Sequence[str]) -> str:
+    """A saved count's window as the UTC days it covers."""
+    start, end = (datetime.fromisoformat(w) for w in window)
+    return _days_text(_days(start, end))
 
 
 def _number(value: float | None, digits: int = 0, unit: str = "") -> str:

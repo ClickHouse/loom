@@ -72,11 +72,18 @@
           "Fallback rate is 2.5% for integration-a in the week of 2026-03-02: its cutover is reopened."
         ],
         "upstream_calls": {
-          "live_legs": 1.0,
+          "live_legs": {
+            "per_question": 1.0,
+            "window": [
+              "2026-03-02T00:00:00Z",
+              "2026-03-15T23:59:59Z"
+            ]
+          },
           "per_system": 0.3
         }
       },
       "answer_app": false,
+      "arm_figures": {},
       "attribution": {
         "b_fanout": {
           "not_interpretable": 0.06
@@ -571,11 +578,18 @@
         },
         "notices": [],
         "upstream_calls": {
-          "live_legs": 1.0,
+          "live_legs": {
+            "per_question": 1.0,
+            "window": [
+              "2026-03-02T00:00:00Z",
+              "2026-03-15T23:59:59Z"
+            ]
+          },
           "per_system": 0.3
         }
       },
       "answer_app": false,
+      "arm_figures": {},
       "attribution": {},
       "can_split_traffic": false,
       "cohort": "cohort-b",
@@ -1020,11 +1034,18 @@
         },
         "notices": [],
         "upstream_calls": {
-          "live_legs": 1.0,
+          "live_legs": {
+            "per_question": 1.0,
+            "window": [
+              "2026-03-02T00:00:00Z",
+              "2026-03-15T23:59:59Z"
+            ]
+          },
           "per_system": 0.3
         }
       },
       "answer_app": true,
+      "arm_figures": {},
       "attribution": {},
       "can_split_traffic": false,
       "cohort": "cohort-c",
@@ -1270,17 +1291,29 @@
     "identity_skips": {
       "legs": 200,
       "share": 0.05,
-      "skipped": 10
+      "skipped": 10,
+      "window": [
+        "2026-03-02T00:00:00Z",
+        "2026-03-15T23:59:59Z"
+      ]
     },
     "loom_cost": {
       "basis": "measured",
       "per_question": 0.001,
-      "questions": 1200
+      "questions": 1200,
+      "window": [
+        "2026-03-02T00:00:00Z",
+        "2026-03-15T23:59:59Z"
+      ]
     },
     "stale_hit_rate": {
       "rate": 0.05,
       "sampled": 60,
-      "stale": 3
+      "stale": 3,
+      "window": [
+        "2026-03-02T00:00:00Z",
+        "2026-03-15T23:59:59Z"
+      ]
     },
     "trend": {
       "first_evidence_ms": 1600.0,

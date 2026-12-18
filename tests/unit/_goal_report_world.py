@@ -568,7 +568,6 @@ def write(w: World, root: Path) -> Path:
         _json(run / RUN_FILES["calibration"], w.calibration)
         names.append("calibration")
     manifest: dict[str, Any] = {
-        "version": 1,
         "step": w.step,
         "components": _pinned(root, "components.json", w.components),
         "run": {

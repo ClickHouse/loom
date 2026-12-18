@@ -805,7 +805,9 @@ plan, the rows, the A/A rows, the proofs and the label judge's calibration). Aft
 cutover it adds the held-back window, owner exceptions, cutover dates, saved counts of
 live legs and of stale hits, Loom's background cost, the turn roll-up, a stored baseline
 report and per-class recall. A report is a `baseline`, `replay` or `after_cutover` step,
-dated by the step and never by a wall clock.
+dated by the step and never by a wall clock. A `baseline` prints the decomposition, the
+lever caps and, when it has a run folder, each cohort's A0 figures: means per question
+and the p50 and p95 of each time. It prints no B column, no verdict and no sentence.
 
 **Cohorts.** The plan says whether a cohort is guarded (a cohort the cutover guard
 holds) or an answer app. The main cohorts are the fewest that carry 80% of the
@@ -835,8 +837,9 @@ under "Modelled, not results" and never as a result. An arm whose proof failed p
 number, and an ablation whose guard refused more than 5% of its questions prints "not
 interpretable".
 
-**The held-back comparison.** After a cutover, a cohort that can split its traffic keeps
-a randomized share of its conversations or runs on A0. B against the held-back A0 arm is
+**The held-back comparison.** After a cutover, a guarded main cohort that can split its
+traffic keeps a randomized share of its conversations or runs on A0. The comparison heads
+the cohort's section, before the replay's measures. B against the held-back A0 arm is
 the ratio of the arms' unit means, on each unit's token cost (a cost-weighted mean of
 tokens per question) and on its time to answer. The two arms hold different units, so
 nothing pairs them: each resample draws each arm's units from that arm alone. Drawing
@@ -933,13 +936,19 @@ as well, so a hand edit is named by the rule it breaks.
 | batched-query saving           | An arm that batches its queries cuts calls, turns or tokens per question by at least 10% against B. | the paired questions a 10% cut at the arm's spread needs |
 | table-default quality          | B with the table format by default is non-inferior to B in answer quality, with a passing proof.    | the judged set and three trials of each question         |
 
+The table-default gate reads B only in the cohorts where the table arm ran and proved.
+
 **After the cutover.** The fallback rate per integration and week, where a nonzero week
 prints a line that reopens that integration's cutover; upstream calls per question, the
 per-system calls from the decomposition beside the live legs per question,
-deployment-wide; the share of live legs skipped for identity, deployment-wide; the
+deployment-wide; the share of live legs skipped for identity, deployment-wide, where a leg
+skipped as another person's source (`skipped:owner`) counts with `skipped:identity`; the
 stale-hit rate of a sample of cited hits read again fresh; Loom's background cost per
 question; the turn roll-up's estimates, for trend only; and the decomposition before and
-after the cutover against the stored baseline report.
+after the cutover against the stored baseline report. Each saved count prints the UTC days
+its window covers. Live legs per question divide the legs of one window by the
+decomposition's questions, so they print only when the two windows cover the same UTC
+days, and otherwise read not measured with both windows.
 
 ## When two numbers compare
 

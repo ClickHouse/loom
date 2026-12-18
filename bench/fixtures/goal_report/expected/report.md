@@ -32,6 +32,13 @@
 
 Status: gated; guarded.
 
+### Held-back comparison
+
+| Measure | B vs held-back A0 | Units (B, A0) |
+| --- | --- | --- |
+| tokens per question (cost-weighted) | -20.0% (ratio 0.800, 95% CI 0.751 to 0.852) | 30, 30 |
+| time to answer | -20.0% (ratio 0.800, 95% CI 0.750 to 0.854) | 30, 30 |
+
 | Measure | B vs A0 | B vs A5 |
 | --- | --- | --- |
 | tokens per question | -45.5% (ratio 0.545, 95% CI 0.540 to 0.549, n 28); left out: no_ok_trial 2 | -27.4% (ratio 0.726, 95% CI 0.719 to 0.732, n 28); left out: no_ok_trial 2 |
@@ -44,13 +51,6 @@ Status: gated; guarded.
 | upstream calls | -6.00 (A 6.00, B 0.00; 95% CI -6.00 to -6.00, n 28); left out: no_ok_trial 2 | -5.00 (A 5.00, B 0.00; 95% CI -5.00 to -5.00, n 28); left out: no_ok_trial 2 |
 | selection errors | A 14.3%; B 7.1%; B − A -0.07 (A 0.14, B 0.07; 95% CI -0.16 to +0.03, n 28); left out: no_ok_trial 2 | A 16.7%; B 7.1%; B − A -0.10 (A 0.17, B 0.07; 95% CI -0.22 to +0.04, n 28); left out: no_ok_trial 2 |
 | Loom-side cost | +0.001400 (A 0.000000, B 0.001400; 95% CI +0.001400 to +0.001400, n 28); left out: no_ok_trial 2 | +0.001400 (A 0.000000, B 0.001400; 95% CI +0.001400 to +0.001400, n 28); left out: no_ok_trial 2 |
-
-### Held-back comparison
-
-| Measure | B vs held-back A0 | Units (B, A0) |
-| --- | --- | --- |
-| tokens per question (cost-weighted) | -20.0% (ratio 0.800, 95% CI 0.751 to 0.852) | 30, 30 |
-| time to answer | -20.0% (ratio 0.800, 95% CI 0.750 to 0.854) | 30, 30 |
 
 ### Attribution
 
@@ -67,7 +67,7 @@ Addressable share: not measured: b_snippet: no score: proof failed.
 | --- | --- |
 | fallback rate, integration-a, week of 2026-03-02 | 2.5% (1 of 40; read-before-write lookups 0, counted apart) |
 | fallback rate, integration-a, week of 2026-03-09 | 0.0% (0 of 38; read-before-write lookups 2, counted apart) |
-| upstream calls | 0.30 per-system calls per question; 1.00 live legs per question (deployment-wide) |
+| upstream calls | 0.30 per-system calls per question; 1.00 live legs per question (deployment-wide, 2026-03-02 to 2026-03-15) |
 
 - Fallback rate is 2.5% for integration-a in the week of 2026-03-02: its cutover is reopened.
 
@@ -96,6 +96,10 @@ Token basis: before measured, after measured.
 
 Status: reported, not gated (6 units, below 30); guarded.
 
+### Held-back comparison
+
+No held-back window.
+
 | Measure | B vs A0 | B vs A5 |
 | --- | --- | --- |
 | tokens per question | -45.2% (ratio 0.548, 95% CI 0.546 to 0.551, n 6) | -25.2% (ratio 0.748, 95% CI 0.746 to 0.750, n 6) |
@@ -109,10 +113,6 @@ Status: reported, not gated (6 units, below 30); guarded.
 | selection errors | A 22.2%; B 5.6%; B − A -0.17 (A 0.22, B 0.06; 95% CI -0.33 to +0.00, n 6) | A 27.8%; B 5.6%; B − A -0.22 (A 0.28, B 0.06; 95% CI -0.33 to -0.11, n 6) |
 | Loom-side cost | +0.001400 (A 0.000000, B 0.001400; 95% CI +0.001400 to +0.001400, n 6) | +0.001400 (A 0.000000, B 0.001400; 95% CI +0.001400 to +0.001400, n 6) |
 
-### Held-back comparison
-
-No held-back window.
-
 Addressable share: not measured: b_snippet did not run.
 
 ### After the cutover
@@ -120,7 +120,7 @@ Addressable share: not measured: b_snippet did not run.
 | Measure | Figure |
 | --- | --- |
 | fallback rate | not measured: the integration map names no integration of the cohort |
-| upstream calls | 0.30 per-system calls per question; 1.00 live legs per question (deployment-wide) |
+| upstream calls | 0.30 per-system calls per question; 1.00 live legs per question (deployment-wide, 2026-03-02 to 2026-03-15) |
 
 ### Before and after the cutover
 
@@ -137,10 +137,6 @@ Status: reported, not gated (outside the main cohorts); answer app.
 | answer latency | A0 p50 9,924 ms, p95 10,970 ms; B p50 7,044 ms, p95 7,757 ms |
 | time to answer, B vs A0 | -30.6% (ratio 0.694, 95% CI 0.689 to 0.698, n 6) |
 
-### Held-back comparison
-
-No held-back window.
-
 Addressable share: not measured: b_snippet did not run.
 
 ### After the cutover
@@ -148,7 +144,7 @@ Addressable share: not measured: b_snippet did not run.
 | Measure | Figure |
 | --- | --- |
 | fallback rate | not measured: the decomposition ran without --integration-map |
-| upstream calls | 0.30 per-system calls per question; 1.00 live legs per question (deployment-wide) |
+| upstream calls | 0.30 per-system calls per question; 1.00 live legs per question (deployment-wide, 2026-03-02 to 2026-03-15) |
 
 ### Before and after the cutover
 
@@ -158,9 +154,9 @@ not measured: the baseline report has no decomposition of the cohort.
 
 | Measure | Figure |
 | --- | --- |
-| legs skipped for identity | 5.0% (10 of 200 live legs; deployment-wide) |
-| stale-hit rate | 5.0% (3 of 60 sampled hits) |
-| Loom-side cost | $0.001000 per question of background work over 1200 questions (measured) |
+| legs skipped for identity | 5.0% (10 of 200 live legs, 2026-03-02 to 2026-03-15; deployment-wide) |
+| stale-hit rate | 5.0% (3 of 60 sampled hits, 2026-03-02 to 2026-03-15) |
+| Loom-side cost | $0.001000 per question of background work over 1200 questions, 2026-03-02 to 2026-03-15 (measured) |
 | turn roll-up (estimated, for trend only) | response tokens per turn 1,000.0, time to first evidence (ms) 1,600.0 |
 
 ## Modelled, not results

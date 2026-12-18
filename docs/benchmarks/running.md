@@ -1344,7 +1344,10 @@ by name with both digests.
 The manifest holds `step` (`name`, `kind` as `baseline`, `replay` or `after_cutover`,
 and `started_at`, the report's date), `components` and `run`: the run folder and the
 sha256 of each of its files the report reads, by the names `RUN_FILES` gives. A `replay`
-or `after_cutover` step needs the plan, the rows and the proofs. The optional parts:
+or `after_cutover` step needs the plan, the rows and the proofs. A `baseline` step may
+leave out `run`: it prints the decomposition and the lever caps, plus each cohort's A0
+figures when the run folder is there, and never a B column or a verdict. The optional
+parts:
 
 - `held_back`: per cohort, `{"questions": {path, sha256}, "arms": {"a0": <cohort>, "b":
 <cohort>}}`, or `{"cannot_split": "<reason>"}`. The questions file is the
@@ -1354,15 +1357,18 @@ or `after_cutover` step needs the plan, the rows and the proofs. The optional pa
 - `live_legs`: `window_start`, `window_end` and `legs`, the count of live-search legs
   over the window by `"<state>:<reason>"` (for example `"skipped:identity"`), saved
   from the deployment's metrics as the window's increase summed by state and reason.
+  Legs skipped for identity count `skipped:identity` and `skipped:owner` (another
+  person's source). Save the count over the decomposition's window: live legs per
+  question print only when both windows cover the same UTC days.
 - `stale_hits`: `window_start`, `window_end`, `sampled` and `stale`, from a sample of
   cited hits read again with `fresh`.
 - `worker_cost`: Loom's background cost over a window, as `usd`, `questions`, the window
   and its `basis`.
 - `cutovers` (`cohort`, `at`) and `exceptions` (`cohort`, `owner`, `reason`, `figures`).
 - `baseline_report` (a stored `report.json` of an earlier step), `replay_classes`
-  (`{"semantic" | "identifier": {n, delta_pp, lb_pp, ub_pp}}` of recall@10) and `rollup`
-  (a saved turn roll-up, `{"rows": [{response_tokens, first_evidence_ms}]}`), each as
-  `{path, sha256}`.
+  (`{"semantic" | "identifier": {n, delta_pp, lb_pp}}` of recall@10, each class with all
+  three) and `rollup` (a saved turn roll-up,
+  `{"rows": [{response_tokens, first_evidence_ms}]}`), each as `{path, sha256}`.
 
 **Private inputs.** Record folders hold a deployment's spans, answers and ledger rows:
 keep them out of the repository and commit only synthetic fixtures. The fixture's inputs

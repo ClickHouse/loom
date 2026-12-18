@@ -18,7 +18,7 @@ import pytest
 from bench import _gate
 from bench import goal_report as gr
 from bench import trace_decompose as td
-from bench.goal_records import Manifest, Row, load_manifest
+from bench.goal_records import ClassRecall, Manifest, Row, load_manifest
 from tests.unit import _goal_report_world as gw
 
 FIXTURE = gw.FIXTURE
@@ -268,17 +268,86 @@ def test_an_answer_app_reads_quality_cost_and_latency_and_takes_no_time_verdict(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     r = run(tmp_path, gw.world(), capsys)
-    app = r.md.split("## cohort-c", 1)[1].split("###", 1)[0]
+    section = r.md.split("## cohort-c", 1)[1].split("\n## ", 1)[0]
+    app = section.split("###", 1)[0]
     assert f"| {gr.NAMES['quality']} | unresolved: " in app
     assert f"| {gr.NAMES['cost_per_answer']} | A0 $" in app
     assert f"| {gr.NAMES['answer_latency']} | A0 p50 " in app
     assert f"| {gr.NAMES['answer_time']}, B vs A0 | " in app
     assert "Cost:" not in app and r.cohort("cohort-c")["verdicts"] == {}
+    assert "Held-back comparison" not in section  # the headline of a guarded main cohort only
 
     r.edit(lambda s: cohort_of(s, "cohort-c")["verdicts"].update(time={"sentence": 1}))
     code, _, err = r.check(capsys)
     assert code == 1
     assert "stored report.json: error time_verdict_basis [cohort-c]" in err
+
+
+def test_a_gated_answer_app_takes_its_answer_quality_verdict_and_no_sentence(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    app = gw.Cohort("cohort-a", 309, shapes={"a0": gw.A0, "b": gw.B}, guarded=False)
+    r = run(tmp_path, gw.replay_world(app), capsys)
+    assert (r.code, r.err) == (0, "")
+    assert r.cohort("cohort-a")["gated"]
+    assert r.cohort("cohort-a")["verdicts"].keys() == {"quality:a0"}
+    assert f"- {gr.NAMES['quality']}, B vs A0: pass: " in r.md
+    assert "- Cost:" not in r.md and "- Time:" not in r.md
+
+
+def test_an_answer_app_whose_b_trials_all_broke_prints_no_cost_per_answer_for_b(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    w = gw.world()
+    w.change_rows(
+        lambda r: r.cohort == "cohort-c" and r.arm == "b",
+        status="broken",
+        broken_reason="loom_unreachable",
+        label="",
+    )
+    w.set_proof("cohort-c", "b", broken={f"c-{i:03d}": "loom_unreachable" for i in range(6)})
+    r = run(tmp_path, w, capsys)
+    assert r.cohort("cohort-c")["pairs"]["a0"]["cost_per_answer"]["b"] is None
+    assert f"| {gr.NAMES['cost_per_answer']} | A0 $0.0" in r.md
+    assert ", B — |" in r.md
+
+
+def test_an_unknown_spend_share_leaves_no_cohort_main_and_says_so(tmp_path: Path) -> None:
+    w = gw.world()
+    w.section("cohort-c")["spend_share"] = None
+    report = gr.compute(manifest_of(tmp_path, w))
+    assert {c["not_gated"] for c in report["cohorts"]} == {
+        "a cohort's spend share is unknown, so no cohort is main"
+    }
+
+
+def test_a_baseline_prints_a0_and_the_lever_caps_with_no_b_column_and_no_sentence(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    w = gw.replay_world(gw.Cohort("cohort-a", 30), kind="baseline")
+    replayed = run(tmp_path, w, capsys)
+    manifest = gw.write(w, tmp_path / "bare")
+    pinned = json.loads(manifest.read_text(encoding="utf-8"))
+    del pinned["run"]
+    manifest.write_text(json.dumps(pinned), encoding="utf-8")
+    out = tmp_path / "bare-report"
+    code = gr.main(["--from", str(manifest), "--out", str(out)])
+    bare = (out / "report.md").read_text(encoding="utf-8")
+    assert capsys.readouterr().err == ""
+
+    sentences = (*gr.COST_SENTENCES, *gr.TIME_SENTENCES)
+    for exit_code, md in ((replayed.code, replayed.md), (code, bare)):
+        assert exit_code == 0
+        assert "B vs" not in md and "### Verdicts" not in md
+        assert not any(sentence in md for sentence in sentences)
+        assert "| cohort-a | 38.6% | 25.0% | 30.0% | 5.0% | 30.0% |" in md  # the lever caps
+    assert replayed.err == ""
+    c = replayed.cohort("cohort-a")
+    assert (c["pairs"], c["attribution"], c["verdicts"]) == ({}, {}, {})
+    assert c["arm_figures"]["a0"]["n"] == 30
+    assert "Status: reported, not gated (a baseline gives no verdict); guarded." in replayed.md
+    assert "### A0\n\n| Measure | A0, 30 questions |" in replayed.md
+    assert "### A0" not in bare
 
 
 def test_a_guarded_cohort_under_30_units_is_reported_not_gated_with_a_notice(
@@ -331,6 +400,11 @@ def _held_back_b_as_slow_as_a0(w: gw.World) -> None:
     w.questions = gw.held_back_units("cohort-a", 30, seed=5, time=1.0)
 
 
+def _baseline_without_basis(w: gw.World) -> None:
+    assert w.baseline is not None
+    w.baseline["cohorts"][0]["decomposition"].pop("basis")
+
+
 def _owner_exception(w: gw.World) -> None:
     _held_back_b_as_slow_as_a0(w)
     figures = {"held_back_answer_time_ub": 1.06}
@@ -359,6 +433,16 @@ LINT_CASES: dict[str, tuple[Callable[[gw.World], None], str, str]] = {
     "window ended 15 days before": (
         _window_end("2026-03-05T00:00:00Z"),
         "decomposition_stale",
+        "cost",
+    ),
+    "window ended 14 days and an hour before": (
+        _window_end("2026-03-05T23:00:00Z"),
+        "decomposition_stale",
+        "cost",
+    ),
+    "a baseline decomposition without its basis": (
+        _baseline_without_basis,
+        "basis_missing",
         "cost",
     ),
     "split cohort without held-back units": (
@@ -603,9 +687,28 @@ def test_a_fallback_week_from_the_decomposition_reopens_its_cutover_once(
 def test_skipped_legs_and_stale_hits_read_their_saved_counts_or_say_not_measured(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    days = "2026-03-02 to 2026-03-15"
     r = run(tmp_path, gw.world(), capsys)
-    assert "| legs skipped for identity | 5.0% (10 of 200 live legs; deployment-wide) |" in r.md
-    assert "| stale-hit rate | 5.0% (3 of 60 sampled hits) |" in r.md
+    assert (
+        f"| legs skipped for identity | 5.0% (10 of 200 live legs, {days}; deployment-wide) |"
+        in r.md
+    )
+    assert f"| stale-hit rate | 5.0% (3 of 60 sampled hits, {days}) |" in r.md
+
+    w = gw.world()
+    assert w.live_legs is not None
+    # A leg skipped as another person's source is skipped for the caller's identity too.
+    w.live_legs["legs"] = {
+        "ran:ok": 180,
+        "skipped:identity": 6,
+        "skipped:owner": 4,
+        "skipped:limit": 10,
+    }
+    r = run(tmp_path, w, capsys, name="owner")
+    assert (
+        f"| legs skipped for identity | 5.0% (10 of 200 live legs, {days}; deployment-wide) |"
+        in r.md
+    )
 
     w = gw.world()
     w.live_legs = w.stale_hits = None
@@ -616,7 +719,32 @@ def test_skipped_legs_and_stale_hits_read_their_saved_counts_or_say_not_measured
     assert (
         "| fallback rate | not measured: the decomposition ran without --integration-map |"
     ) in r.md
-    assert "per-system calls per question; live legs not measured |" in r.md
+    assert (
+        "per-system calls per question; live legs not measured: no live_legs file in the manifest |"
+    ) in r.md
+
+
+@pytest.mark.parametrize(
+    "start, end, figure",
+    [
+        ("2026-03-02T00:00:00Z", "2026-03-16T00:00:00Z", "1.00 live legs per question"),
+        (
+            "2026-03-09T00:00:00Z",
+            "2026-03-16T00:00:00Z",
+            "live legs not measured: the live_legs window covers 2026-03-09 to 2026-03-15, the "
+            "decomposition 2026-03-02 to 2026-03-15",
+        ),
+    ],
+    ids=["the decomposition's days", "its last week"],
+)
+def test_live_legs_per_question_need_the_decomposition_window(
+    start: str, end: str, figure: str, tmp_path: Path
+) -> None:
+    w = gw.world()
+    assert w.live_legs is not None
+    w.live_legs |= {"window_start": start, "window_end": end}
+    report = gr.render_markdown(gr.compute(manifest_of(tmp_path, w)))
+    assert report.count(f"per-system calls per question; {figure}") == 3
 
 
 # ---------------------------------------------------------------- triggers
@@ -706,21 +834,40 @@ def test_linked_multi_hop_failure_counts_from_50_linked_and_200_single_hop(
 @pytest.mark.parametrize(
     "semantic, identifier, state",
     [
-        ({"n": 320, "lb_pp": 3.2}, {"n": 310, "lb_pp": -2.0}, "met"),
-        ({"n": 320, "lb_pp": 2.9}, {"n": 310, "lb_pp": -2.0}, "not met"),
-        ({"n": 320, "lb_pp": 3.2}, {"n": 310, "lb_pp": -7.0}, "not met"),
-        ({"n": 299, "lb_pp": 3.2}, {"n": 310, "lb_pp": -2.0}, "not measurable"),
+        ((320, 3.2), (310, -2.0), "met"),
+        ((320, 2.9), (310, -2.0), "not met"),
+        ((320, 3.2), (310, -7.0), "not met"),
+        ((299, 3.2), (310, -2.0), "not measurable"),
     ],
 )
 def test_semantic_recall_needs_a_gain_and_a_non_inferior_identifier_class(
-    fixture_manifest: Manifest, semantic: dict[str, Any], identifier: dict[str, Any], state: str
+    fixture_manifest: Manifest,
+    semantic: tuple[int, float],
+    identifier: tuple[int, float],
+    state: str,
 ) -> None:
     classes = {
-        "semantic": {"delta_pp": 4.0, "ub_pp": 6.0, **semantic},
-        "identifier": {"delta_pp": 0.0, "ub_pp": 1.0, **identifier},
+        "semantic": ClassRecall(semantic[0], 4.0, semantic[1]),
+        "identifier": ClassRecall(identifier[0], 0.0, identifier[1]),
     }
     m = dataclasses.replace(fixture_manifest, replay_classes=classes)
     assert trigger("semantic_recall", m).state == state
+    assert trigger("semantic_recall", dataclasses.replace(m, plan=None)) == gr.TriggerState(
+        "not measurable", "", "no plan states the margin the identifier class must stay within"
+    )
+
+
+def test_a_per_class_recall_file_without_a_lower_bound_is_refused_by_name(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    w = gw.world()
+    assert w.replay_classes is not None
+    del w.replay_classes["semantic"]["lb_pp"]
+    code = gr.main(["--from", str(gw.write(w, tmp_path)), "--out", str(tmp_path / "out")])
+    assert code == 2
+    assert (
+        capsys.readouterr().err == "goal_report: refused: replay_classes.json: no semantic.lb_pp\n"
+    )
 
 
 @pytest.mark.parametrize(
@@ -757,6 +904,12 @@ def test_the_table_default_needs_the_judged_set_and_a_passing_proof(
         m = dataclasses.replace(m, proofs=proofs)
     assert trigger("table_default_quality", m).state == state
     assert trigger("table_default_quality", fixture_manifest).state == "not measurable"
+
+
+def test_the_table_default_reads_b_only_where_the_table_arm_ran(fixture_manifest: Manifest) -> None:
+    rows = gw.rows("cohort-a", {"b": gw.B, "b_table": gw.B}, 309, seed=23)
+    rows += gw.rows("cohort-b", {"b": gw.B}, 30, seed=24)
+    assert trigger("table_default_quality", with_rows(fixture_manifest, rows)).state == "met"
 
 
 # ---------------------------------------------------------------- names
