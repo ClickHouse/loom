@@ -304,7 +304,7 @@ describe("The decision bar", () => {
       reason: /^This token is a service account's\. Publishing needs an administrator signed in as a person\.$/,
     },
     {
-      // An administrator: the server answered no self-publish, so the review rule is on.
+      // An administrator, where namespace.get answers the review rule on (the default here).
       who: "the revision's author",
       whoami: person("Bob"),
       reason: /^You wrote this revision, and ns requires independent review: another administrator publishes it\.$/,
@@ -371,6 +371,8 @@ describe("The decision bar", () => {
     await waitFor(() => expect(live(publishButton(decision))).toBe(true));
     expect(within(decision).queryByText(/You wrote this revision/)).toBeNull();
     expect(within(decision).queryByText(RULE_ON)).toBeNull();
+    // The server already answered that they may: the rule is not read.
+    expect(vi.mocked(getNamespace)).not.toHaveBeenCalled();
     await user.click(publishButton(decision) as HTMLElement);
     await waitFor(() =>
       expect(confirmAction).toHaveBeenCalledWith(
@@ -408,18 +410,46 @@ describe("The decision bar", () => {
     await user.click(within(decision).getByRole("button", { name: "Settings…" }));
     const settings = await screen.findByRole("dialog", { name: "Settings · ns" }, { timeout: 10_000 });
 
-    // The rule is turned off there: closing the settings reads the skill and the rule again.
+    // The rule is turned off there: closing the settings reads the skill again, whose
+    // answer for the draft now says the author may publish it.
     const skillReads = historyReads();
-    const ruleReads = vi.mocked(getNamespace).mock.calls.length;
     vi.mocked(getNamespace).mockResolvedValue(rule("off"));
     reads(() => ({ ...DRAFT, self_publish: true }));
     await user.keyboard("{Escape}");
     await waitFor(() => expect(settings).not.toBeInTheDocument());
     await waitFor(() => expect(historyReads()).toBe(skillReads + 1));
-    expect(vi.mocked(getNamespace).mock.calls.length).toBeGreaterThan(ruleReads);
     const after = await bar();
     await waitFor(() => expect(within(after).queryByText(RULE_ON)).toBeNull());
     await waitFor(() => expect(live(publishButton(after))).toBe(true));
+  }, 20_000);
+
+  // Fails if closing the settings leaves the rule as first read where the skill's answer
+  // cannot say it: an archived skill's latest revision carries no self_publish, so the
+  // page reads the rule again.
+  it("reads the rule again when the settings close over an archived skill", async () => {
+    const user = userEvent.setup();
+    useStore.setState({ whoami: person("bob") });
+    reads(() => ({ ...DRAFT, state: "archived", revision_state: "rejected", open_draft: null }));
+    render(<Skills />);
+    const decision = await bar();
+    expect(
+      await within(decision).findByText(
+        "You wrote this revision, and ns requires independent review: another administrator publishes it.",
+      ),
+    ).toBeVisible();
+    // Named once: beside the reason, with no line of its own.
+    expect(within(decision).getAllByText(/requires independent review/)).toHaveLength(1);
+    await user.click(within(decision).getByRole("button", { name: "Settings…" }));
+    const settings = await screen.findByRole("dialog", { name: "Settings · ns" }, { timeout: 10_000 });
+
+    const ruleReads = vi.mocked(getNamespace).mock.calls.length;
+    vi.mocked(getNamespace).mockResolvedValue(rule("off"));
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(settings).not.toBeInTheDocument());
+    await waitFor(() => expect(vi.mocked(getNamespace).mock.calls.length).toBeGreaterThan(ruleReads));
+    const after = await bar();
+    expect(await within(after).findByRole("button", { name: "Review revision 3 to publish" })).toBeVisible();
+    expect(within(after).queryByText(/requires independent review/)).toBeNull();
   }, 20_000);
 
   // Fails if a service account that administers the namespace and saved the draft is told

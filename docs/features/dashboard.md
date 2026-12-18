@@ -1365,7 +1365,9 @@ Under it, **Decision** holds the review of a draft:
   independent review, beside **Settings…**, which opens the namespace's settings, where
   **Independent review** is; closing them reads the skill and the rule again. The page
   reads the rule from the namespace's settings for an administrator who saved part of the
-  revision; when it cannot, the reason says only that another administrator publishes it.
+  skill's latest revision, unless the server already answered that they may publish it;
+  on an older revision it names no rule, as a review publishes the latest. When it cannot
+  read the rule, the reason says only that another administrator publishes it.
 - When the server says no other administrator of the namespace holds a grant, the section
   prints that sentence under its heading, as the **State** row does, with **Members…**,
   which opens the namespace's members to grant the admin role to a second person. Closing
