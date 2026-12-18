@@ -387,11 +387,12 @@ def user_scope(user_id: str) -> ReadFilters | None:
     )
 
 
-async def _held_by_another_user(identity: Any, memory_key: str) -> str:
-    """The user_id a live row of `memory_key` is held under, for a caller that named no
-    user and holds no row of the key; '' when it named one or no such row lies inside its
-    read scope. The read keeps the request's scope and, under the `*` agent, the caller's
-    session, so it names no row the caller could not read by naming that user."""
+async def _held_by_another_user(identity: Any, memory_key: str, *, strong: bool = False) -> str:
+    """The user_id a live, unexpired row of `memory_key` is held under, for a caller that
+    named no user and holds no live row of the key; '' when it named one or no such row lies
+    inside its read scope. The read keeps the request's scope and, under the `*` agent, the
+    caller's session, so it names no row the caller could not read by naming that user.
+    `strong`: read as the miss it explains did, so a replica's older version is not named."""
     import server.memory.store as memory_repo
     from server.observability.otel import traced
 
@@ -402,7 +403,12 @@ async def _held_by_another_user(identity: Any, memory_key: str) -> str:
     wide = identity.model_copy(update={"agent": "*", "session_id": session})
     with traced("ch.query.memory", op="held_by_another_user", memory_key=memory_key):
         row = await memory_repo.get_by_key(
-            wide, memory_key, fresh=True, include_expired=False, scope=request_scope()
+            wide,
+            memory_key,
+            fresh=True,
+            strong=strong,
+            include_expired=False,
+            scope=request_scope(),
         )
     held = str(getattr(row, "user_id", "") or "") if row is not None else ""
     return held if held and held != identity.user_id else ""
@@ -412,14 +418,16 @@ def _held_elsewhere(user_id: str, session: str | None = None) -> str:
     """The hint for a no-user miss; `session`: the one session the hint read, when any."""
     where, there = (f" in session_id {session!r}", " there") if session else ("", "")
     return (
-        f"No row of this key without a user_id{where}; it is live{there} under user_id {user_id!r}."
+        f"No live, unexpired row of this key without a user_id{where}; it is live{there} "
+        f"under user_id {user_id!r}."
     )
 
 
 async def _get_miss(identity: Any, memory_key: str) -> MemoryGetOutput:
-    """memory.get's answer for a key the caller's user holds no row of. A get under the
-    `*` agent that named no user already read the key across users, and one that named a
-    user is told of no other (`_held_by_another_user`), so nothing is asked again."""
+    """memory.get's answer for a key the caller's user holds no live, unexpired row of. A
+    get under the `*` agent that named no user already read the key across users, and one
+    that named a user is told of no other (`_held_by_another_user`), so nothing is asked
+    again."""
     held = "" if identity.agent == "*" else await _held_by_another_user(identity, memory_key)
     why = f"{_held_elsewhere(held)} Send that user_id to read it." if held else ""
     return MemoryGetOutput(found=False, next=why)
@@ -428,9 +436,9 @@ async def _get_miss(identity: Any, memory_key: str) -> MemoryGetOutput:
 def _nothing_deleted(
     user_id: str, held: str = "", session: str | None = None
 ) -> MemoryDeleteOutput:
-    """memory.delete's answer when it deleted nothing: no row of the key for `user_id`, or,
-    for a call that named no user, the user_id `held` the key is live under. `session`: the
-    one session a delete under the `*` agent read, when it named one."""
+    """memory.delete's answer when it deleted nothing: no live row of the key for `user_id`,
+    or, for a call that named no user, the user_id `held` the key is live under. `session`:
+    the one session a delete under the `*` agent read, when it named one."""
     whose = "without a user_id" if user_id == SENTINEL else f"for user_id {user_id!r}"
     where = f"in session_id {session!r}" if session else "or session"
     why = (
@@ -985,11 +993,11 @@ async def handle_memory_delete(
         if existing is not None and not same_user(existing, identity):
             existing = None  # '-' opens the wide form's user axis; another user's row is not ours
     if existing is None:
-        # Idempotent: deleting a non-existent row is a no-op — and says so.
+        # Idempotent: deleting a key with no live row is a no-op — and says so.
         held = (
             ""
             if expected_version is not None
-            else await _held_by_another_user(identity, input.memory_key)
+            else await _held_by_another_user(identity, input.memory_key, strong=True)
         )
         session = named(input.session_id, wildcard=True) if identity.agent == "*" else None
         return _nothing_deleted(input.user_id, held, session)

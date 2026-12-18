@@ -165,6 +165,32 @@ async def test_bulk_read_retries_once_when_some_keys_are_missing(
     assert len(ch.sqls) == 1
 
 
+@pytest.mark.asyncio
+async def test_a_miss_inside_a_sequential_scope_is_not_read_again() -> None:
+    """Inside `sequential_reads()` every statement already carries the setting, so the
+    point read, the bulk read and the read of an id's namespaces each take a miss after
+    one statement; outside the scope each reads it once more."""
+    from server.core.ch import sequential_reads
+    from server.memory.store import reads
+
+    row_b = {**_ROW, "memory_key": "b", "memory_id": "22222222-2222-2222-2222-222222222222"}
+    with sequential_reads():
+        ch = _CH([None, _ROW])
+        got = await memory_repo.get_by_key(_ident(), "k", ch=ch, fresh=True, scope=WHOLE_NAMESPACE)  # type: ignore[arg-type]
+        assert got is None and len(ch.sqls) == 1
+        many = _CHMany([[_ROW], [_ROW, row_b]])
+        rows = await memory_repo.get_many_by_keys(
+            _ident(), ["k", "b"], ch=many, scope=WHOLE_NAMESPACE
+        )  # type: ignore[arg-type]
+        assert [r.memory_key for r in rows] == ["k"] and len(many.sqls) == 1
+        many = _CHMany([[]])
+        assert await reads.namespaces_of_id("o", _ROW["memory_id"], strong=False, ch=many) == []  # type: ignore[arg-type]
+        assert len(many.sqls) == 1
+    many = _CHMany([[], []])
+    assert await reads.namespaces_of_id("o", _ROW["memory_id"], strong=False, ch=many) == []  # type: ignore[arg-type]
+    assert len(many.sqls) == 2 and "select_sequential_consistency = 1" in many.sqls[1]
+
+
 def test_every_point_lookup_outside_the_repository_asks_for_fresh_rows() -> None:
     """Every handler/worker call to get_by_key / get_by_id passes fresh=True.
     The one deliberate exception would be a lookup whose miss means 'new key'
@@ -250,20 +276,24 @@ async def test_memory_get_passes_strong_through_to_the_repo(
     from server.memory.api.models_crud import MemoryGetInput
     from server.memory.app import handlers as h
 
-    seen: dict[str, Any] = {}
+    strong: list[bool] = []
 
     async def _get_by_key(identity, key, **kw):
-        seen.update(kw)
+        strong.append(kw.get("strong", False))
         return None
 
     monkeypatch.setattr(memory_repo, "get_by_key", _get_by_key)
     inp = MemoryGetInput(org="o", namespace="ns", agent="a", memory_key="k")
     out = await h._handle_memory_get(inp)
-    assert out.found is False and seen.get("strong") is False
+    # The exact read, the any-agent read, then the read that names who holds the key.
+    assert out.found is False and strong == [False, False, False]
+    strong.clear()
     inp2 = MemoryGetInput(org="o", namespace="ns", agent="a", memory_key="k")
     inp2._strong_read = True
     await h._handle_memory_get(inp2)
-    assert seen.get("strong") is True
+    # Both point reads are strong. The holder read only words `next`, which no strong
+    # caller reads, and memory.get's own sequential scope already covers it.
+    assert strong == [True, True, False]
 
 
 @pytest.mark.asyncio

@@ -13,6 +13,7 @@ from typing import Any
 from uuid import UUID
 
 from server.core import pg, usage_counters
+from server.core.ch import sequential_reads_active
 from server.core.datetimes import as_aware_utc, naive_utc_now
 from server.core.hashing import hash_text, served_content_sha256
 from server.core.naming import named
@@ -82,11 +83,19 @@ _BULK_FETCH_WHOLE_SQL = (
 )
 
 
+def _reads_a_miss_again() -> bool:
+    """A miss is read again with sequential consistency, unless the read already had it:
+    inside a `sequential_reads()` scope every statement carries the setting, so the second
+    read would be the same statement."""
+    return read_your_writes_enabled() and not sequential_reads_active()
+
+
 async def _point_lookup(
     ch: _CHClient, sql: str, params: dict[str, Any], *, fresh: bool, strong: bool = False
 ) -> dict[str, Any] | None:
     """One point lookup; on a miss, one more with sequential consistency when
-    `fresh` says the row may have been written moments ago.
+    `fresh` says the row may have been written moments ago and the first read did
+    not already have it (`_reads_a_miss_again`).
 
     `strong` reads with sequential consistency FIRST. A miss is not the only
     way a lagging replica lies: a row that was just re-versioned can come
@@ -98,7 +107,7 @@ async def _point_lookup(
     if strong and read_your_writes_enabled():
         return await ch.query_one(sql.rstrip() + "\n        " + _SEQUENTIAL + "\n", params=params)
     row = await ch.query_one(sql, params=params)
-    if row is None and fresh and read_your_writes_enabled():
+    if row is None and fresh and _reads_a_miss_again():
         row = await ch.query_one(sql.rstrip() + "\n        " + _SEQUENTIAL + "\n", params=params)
     return row
 
@@ -444,7 +453,7 @@ async def namespaces_of_id(
     if pg.enabled():
         return await pg_memory.namespaces_of_id(org, memory_id)
     live = _live_namespaces(await live_heads(org, [memory_id], strong=strong, ch=ch))
-    if not live and not strong and read_your_writes_enabled():
+    if not live and not strong and _reads_a_miss_again():
         live = _live_namespaces(await live_heads(org, [memory_id], strong=True, ch=ch))
     return live
 
@@ -1486,7 +1495,7 @@ async def get_many_by_keys(
     # read once more with sequential consistency. Keys the caller never wrote
     # cost that one extra read; correctness of the ones it did wins.
     wanted = {k for k in memory_keys if k}
-    if len({r["memory_key"] for r in rows}) < len(wanted) and read_your_writes_enabled():
+    if len({r["memory_key"] for r in rows}) < len(wanted) and _reads_a_miss_again():
         again = await ch.query_all(sequential_sql, params=params)
         # A consistent read can only add rows; never let it shrink the answer.
         if len(again) >= len(rows):

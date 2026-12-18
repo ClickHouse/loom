@@ -81645,6 +81645,8 @@ pub struct WorklistKind {
     pub capped: bool,
     #[serde(default = "default_worklist_kind_groups_total")]
     pub groups_total: Option<Integer>,
+    #[serde(default = "default_worklist_kind_open_conflicts")]
+    pub open_conflicts: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -114363,6 +114365,9 @@ fn default_worklist_kind_capped() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_worklist_kind_groups_total() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_worklist_kind_open_conflicts() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_worklist_item_kind_state() -> Option<KindState> {

@@ -47,7 +47,7 @@ def _fake(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, paused_refusal: st
         override = Path(argv[argv.index("run") - 1])
         assert argv[argv.index("run") - 2] == "-f"
         assert json.loads(override.read_text()) == drill.RETIRE_OVERRIDE
-        paused = ("pause", "loom") in events and ("unpause", "loom") not in events
+        paused = ("pause", "loom") in events and ("kill", "loom") not in events
         events.append(("retire", argv[-1], "paused" if paused else "gone"))
         if paused:
             return SimpleNamespace(returncode=1, stdout="", stderr=paused_refusal)
@@ -75,7 +75,6 @@ def test_a_paused_run_blocks_and_a_replaced_one_is_retired_from_the_host(
         "orphans",
         ("retire", "w1", "paused"),
         ("gates", "w1"),
-        ("unpause", "loom"),
         ("kill", "loom"),
         ("up", "-d", "--force-recreate", "--wait", "--wait-timeout", "300", "loom"),
         "orphans",
