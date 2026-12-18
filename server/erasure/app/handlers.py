@@ -35,7 +35,7 @@ from server.core.errors import (
 )
 from server.core.hashing import valid_unicode
 from server.core.listed_names import quoted_name
-from server.core.naming import RESERVED_REFUSED, is_reserved_name
+from server.core.naming import RESERVED_REFUSED
 from server.core.principals import COLLECTION_PREFIX, personal_name
 from server.erasure.api.erasure import (
     ErasureExportInput,
@@ -502,12 +502,15 @@ async def _export_agent_events(
 async def _export_audit_log(
     org: str, scope_type: str, scope_value: str, *, limit: int, shown: erasure_exports.Shown
 ) -> tuple[list[dict[str, object]], int, bool]:
-    """Audit rows about this subject. namespace scope filters by tag; user_id
-    scope filters by substring over the JSON `subject` blob (no native user_id
-    column) — coarse but adequate for an export."""
-    if scope_type == "namespace":
-        rows = await erasure_exports.export_audit_namespace(
-            org, scope_value, limit=limit + 1, shown=shown
+    """Audit rows about this subject. A namespace scope filters by tag, each name of a
+    list's; user_id scope filters by substring over the JSON `subject` blob (no native
+    user_id column) — coarse but adequate for an export."""
+    if scope_type != "user_id":
+        rows = await erasure_exports.export_audit_namespaces(
+            org,
+            erasure_exports.scope_namespaces(scope_type, scope_value),
+            limit=limit + 1,
+            shown=shown,
         )
     else:
         rows = await erasure_exports.export_audit_by_subject_substring(
@@ -533,8 +536,7 @@ async def _export_audit_log(
 
 async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutput:
     now = datetime.now(UTC).replace(tzinfo=None)
-    # The export reads every scope but a user id as one namespace's name.
-    if input.scope_type != "user_id" and is_reserved_name(input.scope_value):
+    if names_reserved(input.scope_type, input.scope_value):
         raise AuthInsufficientError(f"{RESERVED_REFUSED}: no export names one")
 
     # The input carries no `namespace`, so the transport bound an org-only check. A

@@ -17,8 +17,8 @@ Export the rows about a user or namespace, each section capped at `section_limit
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
-| `scope_type` | `Literal['user_id', 'namespace', 'namespace_list']` | required | `user_id` exports one user's rows across the org (org admin only); `namespace` exports one namespace (admin on it). |
-| `scope_value` | `str` | required | The user id or namespace to export; never a mirror's or code store's name (`acl-` or `crs-` and 24 hex digits). |
+| `scope_type` | `Literal['user_id', 'namespace', 'namespace_list']` | required | `user_id` exports one user's rows across the org (org admin only); `namespace` exports one namespace (admin on it); `namespace_list` exports several (org admin only). |
+| `scope_value` | `str` | required | The user id, the namespace, or (for `namespace_list`) a JSON array of 1–500 names or {"namespaces": [...]}; never a mirror's or code store's name (`acl-` or `crs-` and 24 hex digits). |
 | `requester` | `str` | required | email or service account requesting the export |
 | `include_tombstoned` | `bool` | `True` | Include tombstoned memory and conversation rows. |
 | `section_limit` | `int` | `10000` | Per-section caps. |
@@ -28,11 +28,11 @@ Export the rows about a user or namespace, each section capped at `section_limit
 | `exported_at` | `datetime` | When the export was read (UTC). |
 | `org` | `str` | The tenant (first element of the identity tuple). |
 | `scope_type` | `Literal['user_id', 'namespace', 'namespace_list']` | Echo of the requested scope kind. |
-| `scope_value` | `str` | Echo of the requested user id or namespace. |
+| `scope_value` | `str` | Echo of the requested user id, namespace or namespace list. |
 | `requester` | `str` | Echo of who asked for the export. |
 | `counts` | `dict[str, int]` | Rows returned per section (`memory`, `knowledge`, `conversations`, `conversation_threads`, `agent_events`, `audit_log`): at most `section_limit`, and the section's `truncated` says more exist. |
 | `memory` | `ErasureExportSection` | `loom.memory` rows in scope (under the Postgres authority, its heads); tombstoned rows too when `include_tombstoned`. |
-| `knowledge` | `ErasureExportSection` | Knowledge chunk rows of the namespace, or every one the user wrote for a `user_id` scope. |
+| `knowledge` | `ErasureExportSection` | Knowledge chunk rows of the namespaces, or every one the user wrote for a `user_id` scope. |
 | `conversations` | `ErasureExportSection` | Turns and saved messages in scope with their `sensitivity`, up to `erasure_export_conversation_max_bytes` of text plus the turn that crosses it. |
 | `conversation_threads` | `ErasureExportSection` | Threads in scope with their title, metadata and `sensitivity`, capped by `section_limit` rows only (no byte budget). |
 | `agent_events` | `ErasureExportSection` | Per-request ledger rows in scope, newest first. |
