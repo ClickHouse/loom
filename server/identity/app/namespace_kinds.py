@@ -18,11 +18,12 @@ addresses one still reaches it (its admin reviews it before bringing it back), b
 fan-out sweeps it and no call that names no namespace lands in it, so a deleted
 namespace's memories stop reaching an agent's recall. Unreadable, nothing is deleted.
 
-Under the Postgres authority an org's snapshot is patched by name from the registry's
-notices and lives, under a verified listener, up to `jwt_revocation_max_stale_seconds`
-(`server.core.registry_snapshots`): a lost notice of a delete leaves other processes
-fanning out over the deleted namespace for up to that long, where `_TTL_S` bounds it
-otherwise. Such a call reaches only what it reached before the delete.
+Under the Postgres authority an org's snapshot is read from the registry's Postgres head,
+patched by name from its notices and lives, under a verified listener, up to
+`jwt_revocation_max_stale_seconds` (`server.core.registry_snapshots`): a lost notice of a
+delete leaves other processes fanning out over the deleted namespace for up to that long,
+where `_TTL_S` bounds it otherwise. Such a call reaches only what it reached before the
+delete.
 """
 
 from __future__ import annotations
@@ -30,9 +31,9 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Iterable
-from typing import Any, NamedTuple
+from typing import NamedTuple
 
-from server.core import pg, pg_mirrors
+from server.core import pg, pg_registry
 from server.core.errors import BackendUnavailableError
 from server.core.logging_config import log_value
 from server.core.registry_snapshots import OrgSnapshots, listened_lifetime
@@ -102,25 +103,20 @@ async def deleted(org: str) -> frozenset[str]:
     return (await _read(org)).deleted
 
 
-# Each org's rows from the mirror under Postgres: namespace -> (kind, active).
-_KINDS_SQL = "SELECT namespace, kind, active FROM loom.namespaces FINAL WHERE org = {org:String}"
-
-
-async def _mirror_kinds(org: str, names: list[str] | None = None) -> dict[str, tuple[str, bool]]:
-    from server.core.ch import get_client, own_write_reads
-
-    sql = _KINDS_SQL
-    params: dict[str, Any] = {"org": org}
-    if names is not None:
-        sql += " AND namespace IN {names:Array(String)}"
-        params["names"] = names
-    with own_write_reads(), pg_mirrors.reading(pg_mirrors.orgs([org])):
-        rows = await get_client().query_all(sql, params=params)
+async def _head_kinds(org: str, names: list[str] | None = None) -> dict[str, tuple[str, bool]]:
+    """Each row of `org` (of `names` alone when given) from the Postgres head: namespace ->
+    (kind, active)."""
+    if names is None:
+        rows = await pg_registry.select(("namespace", "kind", "active"), "org = $1", org)
+    else:
+        rows = await pg_registry.select(
+            ("namespace", "kind", "active"), "org = $1 AND namespace = ANY($2::text[])", org, names
+        )
     return {str(r["namespace"]): (str(r["kind"] or ""), bool(r["active"])) for r in rows}
 
 
 _listened: OrgSnapshots[tuple[str, bool]] = OrgSnapshots(
-    _mirror_kinds, _mirror_kinds, listened_lifetime
+    _head_kinds, _head_kinds, listened_lifetime
 )
 
 
@@ -132,12 +128,6 @@ def _directory(org: str, rows: dict[str, tuple[str, bool]]) -> Directory:
 
 
 async def _read_listened(org: str, fail_closed: bool) -> Directory:
-    from server.core.ch import get_client
-
-    if getattr(get_client(), "_client", "absent") is None:
-        if fail_closed:
-            raise _unreadable()
-        return Directory(configured_kinds(org))
     try:
         snapshot = await _listened.snapshot(org)
     except Exception as e:  # fail open (no kinds, no narrowing) unless the caller fails closed

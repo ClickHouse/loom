@@ -8,13 +8,14 @@ connection made."""
 from __future__ import annotations
 
 import contextlib
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from server.auth import grant_claims, jit, login, sso_links
-from server.core import grant_cache, pg, pg_mirrors
+from server.core import grant_cache, pg, pg_mirrors, pg_registry
 from server.settings import settings
 from tests.unit import org_connection_fake
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
@@ -63,6 +64,23 @@ SETUP = (
 )
 
 
+# The registry's head reads these tests reach (`jit.accounts_naming`, `sso_links.link_live`).
+_HEAD_COLUMNS = "org, namespace, owner_email, contact_email, password_hash, active, tags"
+_HEAD_READS: dict[str, Callable[..., bool]] = {
+    "org = $1 AND contact_email = $2": lambda r, org, email: (
+        r["org"] == org and r["contact_email"] == email
+    ),
+    "active AND contact_email = $1 "
+    "AND (org, namespace) IN (SELECT * FROM unnest($2::text[], $3::text[]))": (
+        lambda r, email, orgs, names: (
+            bool(r["active"])
+            and r["contact_email"] == email
+            and (r["org"], r["namespace"]) in zip(orgs, names, strict=True)
+        )
+    ),
+}
+
+
 @pytest.fixture
 def ch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> KeptCH:
     kept = KeptCH(tmp_path, *SETUP)
@@ -75,6 +93,13 @@ def ch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> KeptCH:
         return ""  # no org owes the registry's mirror a row: each statement reads it whole
 
     monkeypatch.setattr(pg_mirrors, "behind", nothing_owed)
+
+    async def head_select(columns: Any, where: str, *args: Any) -> list[dict[str, Any]]:
+        # With nothing owed, the head holds the mirror's rows.
+        rows = await kept.query_all(f"SELECT {_HEAD_COLUMNS} FROM loom.namespaces FINAL")
+        return [{c: r[c] for c in columns} for r in rows if _HEAD_READS[where](r, *args)]
+
+    monkeypatch.setattr(pg_registry, "select", head_select)
     monkeypatch.setattr(settings, "oidc_issuer", "https://idp.deployment.example")
     monkeypatch.setattr(settings, "platform_admins", "victim@b.example,sso@b.example")
 

@@ -43,6 +43,7 @@ from typing import Any
 import httpx
 import pytest
 
+from server.core import pg
 from server.erasure.api.models_speaker import ErasureSpeakerPreviewInput, SpeakerIdentifiersInput
 from server.identity.api.models import NamespaceSnapshotOutput
 from server.knowledge.api.models_reports import RemovalTarget
@@ -1166,10 +1167,18 @@ def _v_ledgers(ch: Any, seed: _Seed, tags: dict[str, str]) -> dict[str, list[tup
         "procedure_runs": f"SELECT session_id, ok, note FROM loom.procedure_runs "
         f"WHERE {where} AND memory_key = {{proc:String}} ORDER BY ts",
     }
-    return {
+    ledgers = {
         name: [tuple(r) for r in ch.query(sql, parameters=p).result_rows]
         for name, sql in statements.items()
     }
+    if pg.enabled():
+        # Under Postgres a thread is its Postgres head, which every write reads and changes;
+        # a lane this server does not run publishes its ClickHouse row.
+        from server.knowledge.store import pg_threads
+
+        head = _in_process.run(lambda: pg_threads.fetch_head(seed.org, seed.ns, tags["thread"]))
+        ledgers["thread"] = [] if head is None else [(head.user_id, head.title, head.metadata)]
+    return ledgers
 
 
 def test_writes_aimed_at_vs_runs_threads_records_and_blobs_leave_them_alone(
