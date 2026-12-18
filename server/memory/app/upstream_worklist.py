@@ -167,83 +167,68 @@ async def _walk(
     with statement_timeout(left()):
         gate = asyncio.ensure_future(upstream_reads.holds_state_rows(org, namespace, scope=scope))
     try:
-        return await _windows(
-            org, namespace, scope, mode, upstream_key, left, flagged, progress, gate
-        )
+        capped = False
+        after: str | None = ""
+        while after is not None:
+            if upstream_key is None:
+                with statement_timeout(left()):
+                    end = await operator_edges.window_end(
+                        org, namespace, after=after, rows=SCAN_ROWS
+                    )
+                with statement_timeout(left()):
+                    edges = await operator_edges.counted_edge_window(
+                        org, namespace, after=after, end=end
+                    )
+            else:
+                end = None
+                with statement_timeout(left()):
+                    edges = [
+                        e
+                        for e in await operator_edges.edges_into(org, namespace, [upstream_key])
+                        if counted(e)
+                    ]
+            into: dict[str, list[Edge]] = {}
+            for e in edges:
+                into.setdefault(e.to_key, []).append(e)
+            since = {key: min(e.written_at for e in es) for key, es in into.items()}
+            # The latest declaration no later write re-affirmed: an edge before which a state
+            # run began raises its note whatever its write time.
+            declared = {
+                key: max(times)
+                for key, es in into.items()
+                if (times := [d for e in es if (d := first_declared(e)) is not None])
+            }
+            with statement_timeout(left()):
+                changed = await upstream_reads.changed_upstreams(
+                    org,
+                    namespace,
+                    since,
+                    scope=scope,
+                    limit=SCAN_UPSTREAMS,
+                    states=bool(since) and await gate,
+                    declared=declared,
+                )
+            capped |= len(changed) >= SCAN_UPSTREAMS
+            keys = [key for key, _ in changed]
+            for start in range(0, len(keys), BATCH):
+                batch = [e for key in keys[start : start + BATCH] for e in into[key]]
+                with statement_timeout(left()):
+                    # A count prints no entry, so it does not count other writers' rows.
+                    found = await upstream.edge_notes(
+                        org, namespace, batch, scope, progress, with_others=mode == "list"
+                    )
+                flagged += [
+                    Flagged(ref, note, dict(notes.others))
+                    for ref, notes in found.items()
+                    for note in notes.notes
+                ]
+                if mode == "count" and len(flagged) >= COUNT_STOP:
+                    return True
+            after = end
+        return capped
     finally:
         gate.cancel()
         await asyncio.gather(gate, return_exceptions=True)
-
-
-async def _windows(
-    org: str,
-    namespace: str,
-    scope: ReadFilters,
-    mode: Mode,
-    upstream_key: str | None,
-    left: Callable[[], float],
-    flagged: list[Flagged],
-    progress: upstream.Progress,
-    gate: asyncio.Future[bool],
-) -> bool:
-    """`_walk`'s windows, `gate` answering whether to look for state changes."""
-    capped = False
-    after: str | None = ""
-    while after is not None:
-        if upstream_key is None:
-            with statement_timeout(left()):
-                end = await operator_edges.window_end(org, namespace, after=after, rows=SCAN_ROWS)
-            with statement_timeout(left()):
-                edges = await operator_edges.counted_edge_window(
-                    org, namespace, after=after, end=end
-                )
-        else:
-            end = None
-            with statement_timeout(left()):
-                edges = [
-                    e
-                    for e in await operator_edges.edges_into(org, namespace, [upstream_key])
-                    if counted(e)
-                ]
-        into: dict[str, list[Edge]] = {}
-        for e in edges:
-            into.setdefault(e.to_key, []).append(e)
-        since = {key: min(e.written_at for e in es) for key, es in into.items()}
-        # The latest declaration no later write re-affirmed: an edge before which a state run
-        # began raises its note whatever its write time.
-        declared = {
-            key: max(times)
-            for key, es in into.items()
-            if (times := [d for e in es if (d := first_declared(e)) is not None])
-        }
-        with statement_timeout(left()):
-            changed = await upstream_reads.changed_upstreams(
-                org,
-                namespace,
-                since,
-                scope=scope,
-                limit=SCAN_UPSTREAMS,
-                states=bool(since) and await gate,
-                declared=declared,
-            )
-        capped |= len(changed) >= SCAN_UPSTREAMS
-        keys = [key for key, _ in changed]
-        for start in range(0, len(keys), BATCH):
-            batch = [e for key in keys[start : start + BATCH] for e in into[key]]
-            with statement_timeout(left()):
-                # A count prints no entry, so it does not count other writers' rows.
-                found = await upstream.edge_notes(
-                    org, namespace, batch, scope, progress, with_others=mode == "list"
-                )
-            flagged += [
-                Flagged(ref, note, dict(notes.others))
-                for ref, notes in found.items()
-                for note in notes.notes
-            ]
-            if mode == "count" and len(flagged) >= COUNT_STOP:
-                return True
-        after = end
-    return capped
 
 
 def _newest(f: Flagged) -> Change:

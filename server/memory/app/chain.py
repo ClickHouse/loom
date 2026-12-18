@@ -365,7 +365,9 @@ def _row(org: str, h: KindHead, facts: _Facts) -> ChainRow:
         written_by=written.actor if written else "",
         written_at=written.at if written else None,
         state_by=since.actor if since else "",
-        state_at=since.at if since else None,
+        # The stamp, as an upstream note dates the state: a redaction of an older version
+        # moves every later event time.
+        state_at=since.stamped_at if since else None,
         assessments=facts.assessments.get(h.memory_id, []),
         kind_state=kind_state(h.memory_type, h.tags),
     )

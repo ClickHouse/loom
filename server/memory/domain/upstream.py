@@ -15,7 +15,8 @@ run of versions holding that state started after the dependent's state reference
 to a row refuted before it was declared raises the note; an edge the dependent's own writer
 declared does not, nor do a row's state changes before the dependent's claim, attestation
 or own state run began, each counted only from the edge's declaration on. Setting the
-dependent aside starts its own state run, which settles its notes of both kinds.
+dependent aside, or its refutation, starts its own state run, which settles its notes of
+both kinds.
 
 Every claim time is an event time (`event_times`): the running maximum, over a row's
 versions in version order, of the version stamp's time, `invalid_at`, `tombstoned_at` and

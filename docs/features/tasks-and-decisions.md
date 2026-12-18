@@ -977,7 +977,8 @@ hypothesis is refuted: `upstream_changes` lists a `refuted` change whose `cause`
 experiment's key, or `writer` for a status its writer stated. A row resting on a
 requirement, hypothesis, experiment or decision that was set aside lists a `set_aside`
 change with the reason and note. Setting the resting row aside settles its notes, unless it
-is already set aside or refuted, and its own dependents then hear of it, one link at a time
+is already set aside or refuted, and its own dependents then hear of it, one link at a time.
+A resting hypothesis's own refutation settles its notes too
 ([upstream notes](../concepts/memory.md#when-what-a-fact-rests-on-changes)).
 
 ### Extract decisions from a document

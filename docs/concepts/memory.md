@@ -1171,9 +1171,9 @@ A `refuted` or `set_aside` note follows the upstream row's state, not its text. 
 says why: `experiment` with the `experiment_key` of the experiment that refuted a
 hypothesis, `writer` for a status its writer stated, or `set_aside` with the `reason` and
 `note` given to `memory.set_aside`. The order of the edge and the state does not matter: an
-edge written to a row already refuted or set aside raises the note too, unless the resting
-row's own writer declared it, since that writer chose to rest on the row as it was. A decision
-counts as set aside only through `memory.set_aside`.
+edge first declared to a row already refuted or set aside raises the note too, unless the
+resting row's own writer declared it, since that writer chose to rest on the row as it was.
+A decision counts as set aside only through `memory.set_aside`.
 
 One hop counts: a change two links away raises nothing. An edge belongs to a key pair, so
 every writer's row at the resting key rests on it. A read that cannot check in time serves
@@ -1210,7 +1210,8 @@ A note is settled per edge or per row:
   in whitespace only settles nothing. Setting a requirement, hypothesis, experiment or
   decision aside (`memory.set_aside`) settles every note on it and lists them in its
   `notes_settled`; its own dependents then get a `set_aside` note, so the change moves one
-  hop each time a row is set aside. A row already set aside, or a refuted hypothesis, which
+  hop each time a row is set aside. A hypothesis's refutation settles its notes the same
+  way, from the refutation on. A row already set aside, or a refuted hypothesis, which
   stays refuted, settles nothing more that way and raises no new note. Restoring the row
   brings back the notes the set-aside settled.
 

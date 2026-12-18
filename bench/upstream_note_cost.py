@@ -36,10 +36,10 @@ rows, bytes, the rows of the statements that read the edges, ClickHouse time, th
 projections used, and the statements and bytes by the tables they read, each a call. For
 `notes` and `uncounted` it reports the p99 they add over `baseline`: in `uncounted` what
 a page without counted edges pays, in `notes` what a page of dependents pays. `--run`
-exits 1 when a read's p99 in `notes` passes its bound (memory.get 25 ms, memory.search
-200 ms, memory.health 400 ms, namespace.worklist 3,000 ms) or a read in `notes` answered
-without its notes. `--erase` erases the namespaces `--build` writes, given the same
-`--scenario`, `--edges` and `--other-edges`.
+exits 1 when a read's p99 in `notes` passes the op's catalog budget (memory.get 25 ms,
+memory.search 200 ms, memory.health 400 ms, namespace.worklist 3,000 ms) or a read in
+`notes` answered without its notes. `--erase` erases the namespaces `--build` writes,
+given the same `--scenario`, `--edges` and `--other-edges`.
 
 `--scenario chain` measures memory.chain in `notes` instead. `--build --scenario chain`
 adds to a built `notes` the memory `chain/seed`, which on its why side rests on one key
@@ -150,7 +150,7 @@ def noted_dependents(scenario: str, dependents: int) -> list[int]:
     hypothesis, else every one."""
     if scenario != KINDS:
         return list(range(dependents))
-    return [i for i in range(dependents) if i % HYPOTHESES < REFUTED] or [0]
+    return [i for i in range(dependents) if i % HYPOTHESES < REFUTED]
 
 
 @dataclass(frozen=True)
@@ -171,38 +171,45 @@ class Read:
 
 
 def reads(dependents: int, scenario: str = FACTS) -> list[Read]:
+    """memory.get, memory.search, memory.health and namespace.worklist, each held to its
+    catalog budget."""
+    from server.settings.catalog import OP_BUDGETS_P99_MS
+
+    def read(
+        op: str, body: Callable[[int], dict[str, Any]], noted: Callable[[dict[str, Any]], bool]
+    ) -> Read:
+        return Read(op, body, noted, OP_BUDGETS_P99_MS[op])
+
     noted = noted_dependents(scenario, dependents)
     found = [
-        Read(
+        read(
             "memory.get",
             lambda i: {"agent": AGENT, "memory_key": dependent(noted[i % len(noted)])},
             lambda out: bool(out.get("upstream_changes")),
-            25,
         ),
-        Read(
+        read(
             "memory.search",
             lambda i: {"query": QUERY},
             lambda out: any(h.get("upstream_changed") for h in out["results"]),
-            200,
         ),
         # A count cut at its slice may answer 0: that it ran is the namespace's edges,
         # and that it answered is a count.
-        Read(
+        read(
             "memory.health",
             lambda i: {},
             lambda out: (
                 out["staleness"]["upstream_edges"]
                 and out["staleness"]["upstream_flagged"] is not None
             ),
-            400,
         ),
-        Read(
+        read(
             "namespace.worklist",
             lambda i: {"kinds": ["upstream_changed"]},
             lambda out: any(e["kind"] == "upstream_changed" for e in out["entries"]),
-            3_000,
         ),
     ]
+    # memory.health counts notes with namespace.worklist's walk, cut at a time slice: under
+    # `kinds` the worklist times that walk whole.
     return [r for r in found if not (scenario == KINDS and r.op == "memory.health")]
 
 

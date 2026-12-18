@@ -211,6 +211,22 @@ def test_setting_the_dependent_aside_settles_its_claim_and_state_notes() -> None
     assert judge(edge(), [dep(-10), aside], upstream) == []
 
 
+def test_the_dependents_own_refutation_settles_its_notes_from_then_on() -> None:
+    def resting(minutes: float, state: str = "", cause: str = "") -> Version:
+        """A version of a hypothesis resting on the upstream, in `state`."""
+        return version(
+            DEP, "dep", minutes, "d1", memory_type="hypothesis", state=state, state_cause=cause
+        )
+
+    upstream = [hyp(-20), hyp(10, sha="h2")]
+    assert kinds(judge(edge(), [resting(-10)], upstream)) == [("revised", at(10))]
+    # An experiment refutes the resting hypothesis at 45, which starts its own state run.
+    own = [resting(-10), resting(45, "refuted", "exp:latency-run")]
+    assert judge(edge(), own, upstream) == []
+    # A change after the refutation is noted.
+    assert kinds(judge(edge(), own, [*upstream, hyp(60, sha="h3")])) == [("revised", at(60))]
+
+
 def test_restoring_the_dependent_brings_its_notes_back() -> None:
     upstream = [hyp(-20), refuted(30)]
     aside = dep(45, state="set_aside", cause="premise\nhyp:ledger-latency")

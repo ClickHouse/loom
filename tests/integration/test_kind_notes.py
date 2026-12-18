@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -42,27 +43,8 @@ DECISION = {
     "reasoning": "Row locks keep the first-minute latency low.",
     "outcome": "Ledger writes take a row lock first.",
 }
-# The fields an upstream change carries without a cause, as a server before refuted and
-# set-aside notes answered them.
-CHANGE_FIELDS = {
-    "key",
-    "memory_id",
-    "agent",
-    "user_id",
-    "session_id",
-    "relation",
-    "change",
-    "changed_at",
-    "changed_by",
-    "successor",
-    "since",
-    "version_then",
-    "version_then_at",
-    "version_then_by",
-    "version_now",
-    "also_settles_other_writers",
-    "keep_call",
-}
+# A decision as capture writes it, with `memory.set`.
+CAPTURED = {"memory_type": "decision", "tags": ["decision", "decision:proposed"]}
 
 
 def _person(org: str, ns: str, subject: str) -> str:
@@ -331,25 +313,81 @@ async def test_the_cascade_moves_one_hop_per_set_aside(client: httpx.AsyncClient
     assert await team.notes("req:downstream") == [(REQ, "set_aside")]
 
 
+def _at(version: str | int) -> str:
+    """The time a version was written, as the JSON answers it: the version is its write's
+    epoch nanoseconds."""
+    at = datetime(1970, 1, 1, tzinfo=UTC) + timedelta(microseconds=int(version) // 1000)
+    return at.isoformat().replace("+00:00", "Z")
+
+
 async def test_a_namespace_without_kinds_reads_identical_upstream_json(
     client: httpx.AsyncClient,
 ) -> None:
     team = _Team(client, "kind-notes-plain")
     await team.call("memory.set", memory_key=FACT, value="The ledger uses row locks.")
-    decision = await team.decision()
-    await team.link(ANA, decision, FACT)
+    await team.call(
+        "memory.set", memory_key="dec/ledger-reads", value="Reads go to the replica.", **CAPTURED
+    )
+    recorded = await team.decision()
     await team.call("memory.set", memory_key="facts/dep", value="It rests on the store.")
-    await team.link(ANA, "facts/dep", FACT)
+    keys = [recorded, "dec/ledger-reads", "facts/dep"]
+    for key in keys:
+        await team.link(ANA, key, FACT)
+    await _second()
+    # Each claim written again after its edge: the note's reference time is that write.
+    assert await team.decision(outcome="Ledger writes take a row lock, then batch.") == recorded
+    await team.call(
+        "memory.set", memory_key="dec/ledger-reads", value="Reads go to the primary.", **CAPTURED
+    )
+    await team.call("memory.set", memory_key="facts/dep", value="It rests on the store's locks.")
+    then = await team.get(FACT)
     await _second()
     await team.call("memory.set", memory_key=FACT, value="The ledger uses advisory locks.")
-    for key in (decision, "facts/dep"):
-        (change,) = (await team.get(key))["upstream_changes"]
-        assert set(change) == CHANGE_FIELDS and change["change"] == "revised", change
+    now = await team.get(FACT)
+
+    def revised(key: str, dependent: dict[str, Any]) -> dict[str, Any]:
+        """The change a server before refuted and set-aside notes answered on `key`."""
+        return {
+            "key": FACT,
+            "memory_id": now["memory_id"],
+            "agent": AGENT,
+            "user_id": "-",
+            "session_id": "-",
+            "relation": "depends_on",
+            "change": "revised",
+            "changed_at": _at(now["version"]),
+            "changed_by": now["actor"],
+            "successor": None,
+            "since": _at(dependent["version"]),
+            "version_then": then["version_text"],
+            "version_then_at": _at(then["version"]),
+            "version_then_by": then["actor"],
+            "version_now": now["version_text"],
+            "also_settles_other_writers": 0,
+            "keep_call": {
+                "op": "memory.link",
+                "arguments": {
+                    "namespace": team.ns,
+                    "from_key": key,
+                    "to_key": FACT,
+                    "relation": "depends_on",
+                    "reaffirm": True,
+                    "successor_key": None,
+                },
+            },
+        }
+
+    expected: dict[str, dict[str, Any]] = {}
+    for key in keys:
+        dependent = await team.get(key)
+        expected[key] = revised(key, dependent)
+        assert dependent["upstream_changes"] == [expected[key]], key
     entries = {e["target_key"]: e for e in await team.worklist()}
-    assert set(entries) == {decision, "facts/dep"}
-    for e in entries.values():
-        assert set(e["upstream"]) == CHANGE_FIELDS and "dependent_state" not in e
+    assert set(entries) == set(keys)
+    for key, e in entries.items():
+        assert e["upstream"] == expected[key], key
+        assert (e["upstream_changed_rows"], e["upstream_dependents_flagged"]) == (1, 3), key
+        assert "dependent_state" not in e, key
     # A decision is one of the kinds a row can be set aside as, so its entry names it; the
     # row of no kind reads the entry it read before.
-    assert entries[decision]["dependent_kind"] == "decision"
-    assert "dependent_kind" not in entries["facts/dep"]
+    assert [entries[k].get("dependent_kind") for k in keys] == ["decision", "decision", None]

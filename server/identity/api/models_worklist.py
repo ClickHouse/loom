@@ -174,7 +174,7 @@ class WorklistEntry(BaseModel):
     steward_problem: str | None = ""
     # Under `upstream_changed`, the rest of the row's writer identity: with `target_key`
     # and `agent` it addresses the row that rests on the change, whose id is `ref`. This
-    # field and the five after it are absent under every other kind.
+    # field and the six after it are absent under every other kind.
     user_id: str | None = None
     session_id: str | None = None
     # Under `upstream_changed`, the newest change on the edge the entry names: the

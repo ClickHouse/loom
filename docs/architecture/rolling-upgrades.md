@@ -6487,9 +6487,8 @@ before.
      (`set_aside` reads "set aside") with its Still holds settle, which the worklist
      prints as the `settle:` line, and the dashboard offers Compare only for a revision,
      a supersession or a retirement. A server sends `refuted` and `set_aside` from rule
-     431 on, and upstream notes first ship in a release with these readers, so no released
-     client reads a change kind as a closed enum. Nothing is stored, so a rollback changes
-     nothing. The mixed-version gate does not check this rule.
+     448 on. Nothing is stored, so a rollback changes nothing. The mixed-version gate does
+     not check this rule.
 
 332. **Decision review corrections, marks and reopen** (`decision.review` `correct` and
      `reject`; no migration): N accepts `correct` and `reject` and a `withdraw` that
@@ -9582,9 +9581,11 @@ before.
      dashboard tab words them with its fallback until it reloads. N-1 computes no state
      notes, so a read N-1 serves shows none until N-1 drains, and an entry N-1 lists
      carries no `dependent_kind`. N's `memory.set_aside` lists the notes it settles in
-     `notes_settled`, which N-1 answers empty. Nothing is stored, so a rollback leaves
-     nothing behind: N-1 serves the notes it served before. The mixed-version gate does
-     not check this rule.
+     `notes_settled`, which N-1 answers empty. N's `memory.chain` dates a row's state by
+     its first version's stamp, as the notes do, where N-1 takes its event time: the two
+     differ only after an older version was redacted. Nothing is stored, so a rollback
+     leaves nothing behind: N-1 serves the notes it served before. The mixed-version gate
+     does not check this rule.
 
 ## What checks them
 
