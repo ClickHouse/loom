@@ -307,13 +307,13 @@ export function Sidebar() {
   // known from a claim or an active grant on this namespace. `isNamespaceAdmin` is true
   // when list_mine failed ("unknown"), and a token-only principal on a jwt-only namespace
   // has no user row, so its list_mine is empty or fails; polling on "unknown" would fire
-  // conflicts.list + cost.budget_status every minute into AUTH_INSUFFICIENT. Unknown does
-  // not poll.
+  // namespace.worklist and cost.budget_status into AUTH_INSUFFICIENT. Unknown does not
+  // poll.
   const namespaceHere = identity?.namespace ?? "";
   const roleRead = useNamespaceRoleRead(namespaceHere);
   const roleHere = roleRead.role;
-  // The badges count conflicts, proposals, budget and agents of the memory plane; a code
-  // index or a tracker namespace has none, so no role is polled for them there.
+  // The badges count the Review queue, the budget and the agents of the memory plane; a
+  // code index or a tracker namespace has none, so no role is polled for them there.
   const review = reviewEntry(whoami, roleRead, namespaceHere, roleRead.rows);
   const pollsBadges = review === "counted";
   // The worklist, agents and health require the whole namespace.
@@ -326,15 +326,16 @@ export function Sidebar() {
   const rail = railGroups(review, badges, runsNeedYou);
   const policiesOn = useStore((s) => s.policiesOn);
   const visibleAdmin = adminItems(whoami, myNamespaces, namespaceHere, badges, policiesOn);
-  // Fetch the Review queue's count + budget + agents activity on identity change and refresh
-  // every 60s. All are fail-quiet — a missing backend op just leaves its badge hidden. Only
-  // for a known role on this namespace: a token-only principal would draw
-  // AUTH_INSUFFICIENT 403s on every page load. A writer reads the review count alone, and a
-  // viewer nothing; the other reads badge the drawer, which an admin alone
-  // sees. Each call also passes `canCall` so the rule lives in one place. The reads leave
-  // AFTER the page's first paint, on idle — a badge number is not what the person is
-  // waiting for — and the last answer is remembered for the session, so a full reload
-  // shows the badges at once from it and refreshes them behind.
+  // Read the badges on identity change and on a minute's tick: the Review queue's count on
+  // the fifth tick and after a decision, the budget every tick, the agents on the fifth.
+  // All are fail-quiet — a missing backend op just leaves its badge hidden. Only for a
+  // known role on this namespace: a token-only principal would draw AUTH_INSUFFICIENT 403s
+  // on every page load. A writer reads the review count alone, and a viewer nothing; the
+  // other reads badge the drawer, which an admin alone sees. Each call passes `canCall` so
+  // the rule lives in one place. The reads leave AFTER the page's first paint, on idle — a
+  // badge number is not what the person is waiting for — and the last answer is
+  // remembered for the session, so a full reload shows the badges at once from it and
+  // refreshes them behind.
   const badgeKey = identity ? `badges:${identity.org}/${identity.namespace}` : "";
   // A badge belongs to one namespace: on a switch, show the new namespace's remembered
   // answer or nothing — never the previous namespace's numbers — and make its first read
@@ -357,12 +358,13 @@ export function Sidebar() {
       // The Review queue's count: one worklist answer that counts every kind, which the
       // page's tabs read too. It costs a read of each kind, so it is asked on the fifth
       // tick, and at once after a decision made in the Review queue. A role that settles no
-      // kind (a viewer) counts none and asks nothing. A token narrowed below the namespace
-      // is refused the worklist and shows no count.
-      const settlesAny = roleHere === "writer" || roleHere === "admin";
+      // kind (a viewer) counts none and asks nothing: a writer settles the fewest kinds, such
+      // as its own session memories (`memory.proposal_decide`). A token narrowed below the
+      // namespace is refused the worklist and shows no count.
+      const settlesAny = canCall("memory.proposal_decide", roleHere, whoami);
       if (wholeNamespace && settlesAny && (fresh || agentsTick.current % AGENTS_EVERY_N_TICKS === 0)) {
         tasks.push(
-          sharedReviewWork({ org: identity.org, namespace: identity.namespace }, decisions)
+          sharedReviewWork({ org: identity.org, namespace: identity.namespace })
             .then((work) => {
               next.review = reviewBadge(work, roleHere);
               const conflict = work.counts.conflict;

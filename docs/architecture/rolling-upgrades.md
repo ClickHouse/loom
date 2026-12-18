@@ -9073,15 +9073,22 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 450. **The Review queue's badge and tab counts read one `namespace.worklist` answer** (no
      migration): N's dashboard counts the rail's badge and each Review queue tab from one
-     `count_only` `namespace.worklist` answer, where N-1's read a count per tab. While
-     both builds serve:
+     `count_only` `namespace.worklist` answer, where N-1's read a count per tab. N takes
+     a new input, `fresh`, which reads the count with sequential consistency; the page
+     sends it on the count it reads after a decision. While both builds serve:
      - N's dashboard, answered by N-1, shows the Duplicates, Meetings and chat and
        Learnings queues with no count and leaves them out of the badge, and counts
        conflicted rows where N counts open conflicts (`open_conflicts`).
+     - N-1 counts another writer's captured session memory outside the caller's own
+       namespace as a proposal (rule 443), so N's Proposals count and badge, answered by
+       N-1, can be higher than the Proposals tab lists.
+     - N-1 ignores `fresh` and names it in `ignored_args`: a count it answers right after
+       a decision can miss that decision until the next read.
      - A dashboard bundle of N-1 reads the counts it read before, which N still serves.
 
-     A rollback leaves nothing behind. `frontend/src/api/reviewWork.test.ts` checks N's
-     side. The mixed-version gate does not check this rule.
+     A rollback leaves nothing behind. `frontend/src/api/reviewWork.test.ts` and
+     `tests/unit/test_namespace_worklist.py` check N's side. The mixed-version gate does
+     not check this rule.
 
 ## What checks them
 

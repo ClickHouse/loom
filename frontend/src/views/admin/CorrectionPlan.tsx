@@ -319,6 +319,7 @@ export function CorrectionPlan({ org, namespace, correction, state, onChanged }:
             // What an accept sent before left here is about the plan as it was.
             setLine(null);
             setChanged(false);
+            reviewDecided();
             onChanged();
           }}
         />

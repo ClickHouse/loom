@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useId, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
 import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
@@ -35,6 +35,7 @@ import {
   listAuditLog,
   parseAuditSubject,
   type AuditEntry,
+  storedToken,
 } from "../../api";
 import { curatorStatus, type CuratorDraft } from "../../api/curator";
 import { settles, type KindCount, type ReviewWork } from "../../api/reviewWork";
@@ -72,6 +73,7 @@ import { useOpReason } from "../../lib/useOpReason";
 import { GatedIconButton } from "../../components/ui/GatedIconButton";
 import { canCall } from "../../lib/canCall";
 import { sharedReviewCount, sharedReviewWork } from "../../lib/sharedReads";
+import { memoryReadLimits } from "../../lib/readScope";
 import { useRowNav } from "../../lib/useRowNav";
 import {
   acceptAdds,
@@ -202,21 +204,27 @@ export const OTHER_KINDS = [
   "question",
 ];
 
-/** The To decide tabs in order, each with the worklist kinds it lists. */
-const DECIDE: readonly { tab: QueueTab; kinds: readonly string[]; icon: IconName }[] = [
+/** The To decide tabs in order, each with the worklist kinds it lists. `own`: a caller below
+ *  the settling role may still decide some of them (a writer its own session memories, a
+ *  participant a meeting's decisions, an opener its correction). */
+const DECIDE: readonly { tab: QueueTab; kinds: readonly string[]; icon: IconName; own?: true }[] = [
   { tab: "conflicts", kinds: ["conflict"], icon: "warning" },
-  { tab: "proposals", kinds: ["proposal"], icon: "question" },
+  { tab: "proposals", kinds: ["proposal"], icon: "question", own: true },
   { tab: "skills", kinds: ["skill_draft"], icon: "puzzle-piece" },
   { tab: "document_drafts", kinds: ["document_draft"], icon: "document" },
   { tab: "duplicates", kinds: ["duplicate"], icon: "copy" },
   { tab: "definitions", kinds: ["definition_dispute"], icon: "book" },
   { tab: "reports", kinds: ["report"], icon: "flag" },
-  { tab: "corrections", kinds: ["correction"], icon: "pencil" },
+  { tab: "corrections", kinds: ["correction"], icon: "pencil", own: true },
   { tab: "upstream", kinds: ["upstream_changed"], icon: "tree-structure" },
-  { tab: "meetings_chat", kinds: ["discussion_decision"], icon: "chat" },
+  { tab: "meetings_chat", kinds: ["discussion_decision"], icon: "chat", own: true },
   { tab: "learnings", kinds: ["learning", "curator_draft"], icon: "sparkle" },
   { tab: "other", kinds: OTHER_KINDS, icon: "list-bulleted" },
 ];
+/** The To decide tabs that hold more than what waits (the Duplicates tab's repairs and merges,
+ *  the Definitions list, the Reports history, the Corrections history, the decisions marked
+ *  wrong): with nothing waiting they are under Browse, with no count. */
+const ALSO_BROWSED: readonly QueueTab[] = ["duplicates", "definitions", "reports", "corrections", "meetings_chat"];
 /** The Browse tabs in order. */
 const BROWSE: readonly { tab: QueueTab; icon: IconName }[] = [
   { tab: "auto", icon: "flash" },
@@ -246,12 +254,25 @@ export function tabWork(work: Work, kinds: readonly string[]): "hidden" | "unkno
   return { n: counted.reduce((n, k) => n + k.n, 0), capped: counted.some((k) => k.capped), settleRole: "" };
 }
 
-/** Who decides a tab's kinds, for a role that reads them and settles none; null otherwise. */
-export function whoDecides(work: Work, kinds: readonly string[], role: NamespaceRole | null, namespace: string) {
+/** Whether something of a tab's kinds waits by `work`, or its count is not known. */
+function waits(work: Work, kinds: readonly string[]): boolean {
+  const w = tabWork(work, kinds);
+  return w === "unknown" || (w !== null && w !== "hidden" && w.n > 0);
+}
+
+/** Who decides a tab's kinds, for a role that reads them and settles none; null otherwise.
+ *  Where the role still decides some of them (`own`), it names who decides the rest. */
+export function whoDecides(
+  work: Work,
+  kinds: readonly string[],
+  role: NamespaceRole | null,
+  namespace: string,
+  own = false,
+) {
   if (work === null || work === "failed" || role === null) return null;
   const roles = kinds.flatMap((k) => (work.counts[k]?.settleRole ? [work.counts[k].settleRole] : []));
   if (roles.length === 0 || roles.some((r) => settles(role, r))) return null;
-  return `${roles.includes("writer") ? "A writer" : "An admin"} of ${namespace} decides these.`;
+  return `${roles.includes("writer") ? "A writer" : "An admin"} of ${namespace} decides ${own ? "the rest" : "these"}.`;
 }
 
 function isQueueTab(v: string | null): v is QueueTab {
@@ -277,14 +298,18 @@ export function ReviewQueue() {
   // The worklist's counts, read again after each decision a tab reports.
   const decisions = useStore((s) => s.reviewDecisions);
   const [read, setRead] = useState<{ scope: string; work: ReviewWork | "failed" } | null>(null);
-  const work: Work = read?.scope === scopeKey ? read.work : null;
+  // A token narrowed below the namespace is refused the worklist, as the sidebar's badge
+  // knows: it is not asked, and every tab shows with no count.
+  const wholeNamespace = !memoryReadLimits(storedToken(), whoami).readScope;
+  const work: Work = !wholeNamespace ? "failed" : read?.scope === scopeKey ? read.work : null;
   useAbortableEffect(
     (_signal, live) => {
-      sharedReviewWork({ org: identity.org, namespace: identity.namespace }, decisions)
+      if (!wholeNamespace) return;
+      sharedReviewWork({ org: identity.org, namespace: identity.namespace })
         .then((w) => live() && setRead({ scope: scopeKey, work: w }))
         .catch(() => live() && setRead({ scope: scopeKey, work: "failed" }));
     },
-    [identity.org, identity.namespace, decisions],
+    [identity.org, identity.namespace, decisions, wholeNamespace],
   );
   // The tab lists retirements and reads their Undo records (audit.list): shown to a role
   // known to reach both. A role known not to sees it only when the address asks for it.
@@ -323,6 +348,8 @@ export function ReviewQueue() {
       if (urlParam("tab") !== null && !isQueueTab(urlParam("tab"))) setViewParam("tab", null);
       const next = readTab();
       if (!next) return;
+      // An address that names a tab while the first count is read keeps it.
+      setChoose(false);
       // A tab opened for a `correction` alone is written, so it outlives that correction.
       if (next === "corrections" && urlParam("tab") === null) setViewParam("tab", next);
       setTab(next);
@@ -345,23 +372,39 @@ export function ReviewQueue() {
     for (const key of ["tab", "check_state", "upstream"]) setViewParam(key, null);
   }, [scopeKey]);
 
-  // A To decide tab shows while something of it waits, or its count is not known; the tab
-  // that is open stays, so the last decision in it does not take it away.
+  // A tab that holds more than what waits is under Browse while nothing of it waits, for a
+  // role that reads it.
+  const browsable: Partial<Record<QueueTab, boolean>> = {
+    duplicates: roleKnown && duplicatesReason === null,
+    definitions: roleKnown && definitionsReason === null,
+    reports: roleKnown && callReason("knowledge.reports.list", queueRole, whoami, identity.namespace) === null,
+    corrections: roleKnown && callReason("knowledge.corrections.list", queueRole, whoami, identity.namespace) === null,
+    meetings_chat: roleKnown && callReason("decision.review_queue", queueRole, whoami, identity.namespace) === null,
+  };
+  // A To decide tab shows while something of it waits, or its count is not known. The tab
+  // that is open stays, so the last decision in it does not take it away, unless Browse
+  // holds it then; while the counts are read it stays where it is.
   const decide = DECIDE.map((d) => ({ ...d, work: tabWork(work, d.kinds) })).filter(
-    (d) => d.tab === tab || d.work === "unknown" || (d.work !== null && d.work !== "hidden" && d.work.n > 0),
+    (d) => waits(work, d.kinds) || (d.tab === tab && (work === null || !browsable[d.tab])),
   );
-  const browse = BROWSE.filter(
-    (b) =>
-      b.tab === tab ||
-      (b.tab === "auto" ? autoReadable : b.tab === "curator" ? roleKnown && curatorReason === null : true),
-  );
-  const first = decide[0]?.tab ?? null;
+  const browse = [
+    ...BROWSE.filter(
+      (b) =>
+        b.tab === tab ||
+        (b.tab === "auto" ? autoReadable : b.tab === "curator" ? roleKnown && curatorReason === null : true),
+    ),
+    ...DECIDE.filter((d) => ALSO_BROWSED.includes(d.tab) && browsable[d.tab] && !decide.some((x) => x.tab === d.tab)),
+  ];
+  // The tab a page opens on: the first that holds something by the counts alone, so a
+  // namespace switch does not keep the previous namespace's tab.
+  const first = DECIDE.find((d) => waits(work, d.kinds))?.tab ?? null;
   useEffect(() => {
     if (!choose || work === null) return;
     setChoose(false);
     setTab(first);
   }, [choose, work, first]);
-  const group = tab !== null && BROWSE.some((b) => b.tab === tab) ? "browse" : "decide";
+  const group =
+    tab !== null && browse.some((b) => b.tab === tab) && !decide.some((d) => d.tab === tab) ? "browse" : "decide";
   useEffect(() => {
     if (tab === "auto") setAutoOpened(true);
   }, [tab]);
@@ -401,7 +444,10 @@ export function ReviewQueue() {
     if (t !== "upstream") setViewParam("upstream", null);
   };
   const decides = tab ? DECIDE.find((d) => d.tab === tab && d.tab !== "other") : undefined;
-  const decider = decides ? whoDecides(work, decides.kinds, role, identity.namespace) : null;
+  const decider = decides ? whoDecides(work, decides.kinds, role, identity.namespace, decides.own) : null;
+  // The line under the tabs describes the open panel.
+  const deciderId = useId();
+  const describedBy = decider ? deciderId : undefined;
 
   return (
     <PageContainer>
@@ -418,7 +464,7 @@ export function ReviewQueue() {
           options={GROUPS}
           selected={group}
           onClick={(v) => {
-            if (v !== group) pick(v === "browse" ? (browse[0]?.tab ?? "stewardship") : (decide[0]?.tab ?? null));
+            if (v !== group) pick(v === "browse" ? (browse[0]?.tab ?? "stewardship") : first);
           }}
         />
       </div>
@@ -453,17 +499,21 @@ export function ReviewQueue() {
                   ))}
             </Tabs.TriggersList>
           </div>
-          {decider && <p className="mt-0 mb-4 text-sm text-text-muted">{decider}</p>}
-          <Tabs.Content value="conflicts">
+          {decider && (
+            <p id={deciderId} className="mt-0 mb-4 text-sm text-text-muted">
+              {decider}
+            </p>
+          )}
+          <Tabs.Content value="conflicts" aria-describedby={describedBy}>
             <ConflictsPanel />
           </Tabs.Content>
-          <Tabs.Content value="meetings_chat">
+          <Tabs.Content value="meetings_chat" aria-describedby={describedBy}>
             {/* Keyed by namespace: another namespace's decisions are a new panel. */}
             <Suspense fallback={<TableSkeleton label="Loading decisions" />}>
               <DiscussionReviewTab key={scopeKey} onReviewed={reviewDecided} />
             </Suspense>
           </Tabs.Content>
-          <Tabs.Content value="learnings">
+          <Tabs.Content value="learnings" aria-describedby={describedBy}>
             <LearningsPanel resolves={resolves} onDecided={reviewDecided} />
           </Tabs.Content>
           {autoReason && (
@@ -482,7 +532,7 @@ export function ReviewQueue() {
           <Tabs.Content value="exceptions">
             <AllowlistPanel />
           </Tabs.Content>
-          <Tabs.Content value="proposals">
+          <Tabs.Content value="proposals" aria-describedby={describedBy}>
             {/* Keyed by namespace: another namespace's proposals are a new panel. */}
             {proposalsReason ? (
               <p className="m-0 text-sm text-text-muted">{proposalsReason}</p>
@@ -490,7 +540,7 @@ export function ReviewQueue() {
               <ProposalsPanel key={scopeKey} />
             )}
           </Tabs.Content>
-          <Tabs.Content value="skills">
+          <Tabs.Content value="skills" aria-describedby={describedBy}>
             {/* Keyed by namespace: another namespace's drafts are a new panel. The panel lists
                 for a role that decides on a draft, and tells any other what it needs. It
                 reads each time the tab opens. */}
@@ -498,7 +548,7 @@ export function ReviewQueue() {
               <SkillDraftsPanel key={scopeKey} />
             </Suspense>
           </Tabs.Content>
-          <Tabs.Content value="document_drafts">
+          <Tabs.Content value="document_drafts" aria-describedby={describedBy}>
             {/* Keyed by namespace: another namespace's drafts are a new panel. The panel reads
                 for a writer, and tells any other what it needs. It reads each time the tab
                 opens. */}
@@ -506,14 +556,14 @@ export function ReviewQueue() {
               <DocumentDraftsPanel key={scopeKey} />
             </Suspense>
           </Tabs.Content>
-          <Tabs.Content value="duplicates">
+          <Tabs.Content value="duplicates" aria-describedby={describedBy}>
             {duplicatesReason ? (
               <p className="m-0 text-sm text-text-muted">{duplicatesReason}</p>
             ) : (
               <DuplicatesPanel onDecided={reviewDecided} />
             )}
           </Tabs.Content>
-          <Tabs.Content value="definitions">
+          <Tabs.Content value="definitions" aria-describedby={describedBy}>
             {/* Keyed by namespace: another namespace's definitions are a new panel. Always
                 mounted while the tab is open: the panel shows the reason itself. */}
             <Suspense fallback={<TableSkeleton label="Loading definitions" />}>
@@ -543,7 +593,7 @@ export function ReviewQueue() {
               <SchemaChecksPanel key={scopeKey} />
             </Suspense>
           </Tabs.Content>
-          <Tabs.Content value="reports">
+          <Tabs.Content value="reports" aria-describedby={describedBy}>
             {/* Keyed by namespace: another namespace's reports are a new panel. The panel reads
                 for a role that reaches the list, and tells any other what it needs. */}
             <Suspense fallback={<TableSkeleton label="Loading reports" />}>
@@ -555,14 +605,14 @@ export function ReviewQueue() {
                 time the tab opens, and tells a role that cannot read the report what it needs. */}
             <CuratorPanel key={scopeKey} />
           </Tabs.Content>
-          <Tabs.Content value="corrections">
+          <Tabs.Content value="corrections" aria-describedby={describedBy}>
             {/* Keyed by namespace: another namespace's corrections are a new panel. The panel
                 reads for a role that reaches the list, and tells any other what it needs. */}
             <Suspense fallback={<TableSkeleton label="Loading corrections" />}>
               <CorrectionsPanel key={scopeKey} />
             </Suspense>
           </Tabs.Content>
-          <Tabs.Content value="upstream">
+          <Tabs.Content value="upstream" aria-describedby={describedBy}>
             {/* Keyed by namespace: another namespace's notes are a new panel. It reads each
                 time the tab opens. */}
             <Suspense fallback={<TableSkeleton label={UPSTREAM_LOADING} />}>

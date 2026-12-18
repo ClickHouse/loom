@@ -294,8 +294,6 @@ function seed(namespace: string, role?: MyNamespaceEntry["role"]) {
 }
 
 const page = (rows: AutoResolvedRow[], next_cursor: string | null = null) => ({ rows, next_cursor });
-/** The panel's own page reads, not the probe's one-record ask. */
-const panelReads = () => vi.mocked(listAutoResolved).mock.calls.filter(([, o]) => o?.limit !== 5);
 /** A worklist answer: every kind the queue counts, at `some`'s count or 0, settled by `settleRole`. */
 const counted = (some: Record<string, number>, settleRole = "admin"): ReviewWork => ({
   counts: Object.fromEntries(REVIEW_KINDS.map((k) => [k, { n: some[k] ?? 0, capped: false, settleRole }])),
@@ -802,6 +800,9 @@ describe("ReviewQueue", () => {
   });
 
   // Fails when a page where nothing waits shows an empty tab, says nothing, or loses Browse.
+  // Fails if a queue that holds more than what waits (Duplicates' repairs, the Definitions
+  // list, the Reports and Corrections history, the decisions marked wrong) is lost while
+  // nothing waits in it.
   it("says when nothing waits, and Browse still lists what a person reads", async () => {
     vi.mocked(readReviewWork).mockResolvedValue(counted({}));
     seed("ns-a", "admin");
@@ -809,9 +810,24 @@ describe("ReviewQueue", () => {
     expect(await screen.findByText("Nothing waits for a decision in ns-a.", {}, WAIT)).toBeVisible();
     expect(screen.queryByRole("tab")).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Browse" }));
-    expect(tabNames()).toEqual(["Auto-resolved", "Exceptions", "Stewardship", "Schema checks", "Curator"]);
+    expect(tabNames()).toEqual([
+      "Auto-resolved",
+      "Exceptions",
+      "Stewardship",
+      "Schema checks",
+      "Curator",
+      "Duplicates",
+      "Definitions",
+      "Reports",
+      "Corrections",
+      "Meetings and chat",
+    ]);
     selected(/Auto-resolved/);
     expect(address()).toBe(`${QUEUE}?tab=auto`);
+    await userEvent.click(screen.getByRole("tab", { name: "Reports" }));
+    selected(/Reports/);
+    expect(address()).toBe(`${QUEUE}?tab=reports`);
+    expect(screen.getByRole("button", { name: "Browse" })).toHaveAttribute("aria-pressed", "true");
   });
 
   // Fails when a link to a queue that holds nothing lands elsewhere, or leaves its tab out
@@ -846,9 +862,59 @@ describe("ReviewQueue", () => {
     seed("ns-a", "writer");
     render(<ReviewQueue />);
     await waitFor(() => expect(tabNames()).toEqual(["Conflicts2", "Definitions1"]), WAIT);
-    expect(screen.getByText("An admin of ns-a decides these.")).toBeVisible();
+    const line = screen.getByText("An admin of ns-a decides these.");
+    expect(line).toBeVisible();
+    expect(screen.getByRole("tabpanel")).toHaveAttribute("aria-describedby", line.id);
     await userEvent.click(screen.getByRole("tab", { name: /Definitions/ }));
     expect(screen.queryByText(/decides these/)).toBeNull();
+    expect(screen.getByRole("tabpanel")).not.toHaveAttribute("aria-describedby");
+  });
+
+  // Fails if a writer, who decides the proposals of its own captured sessions, is told an
+  // admin decides all of them.
+  it("names who decides the rest of a queue the role decides some of", async () => {
+    vi.mocked(listProposals).mockResolvedValue({ proposals: [], total: 0 });
+    vi.mocked(readReviewWork).mockResolvedValue(counted({ proposal: 2 }));
+    seed("ns-a", "writer");
+    render(<ReviewQueue />);
+    await waitFor(() => expect(tabNames()).toEqual(["Proposals2"]), WAIT);
+    expect(screen.getByText("An admin of ns-a decides the rest.")).toBeVisible();
+  });
+
+  // Fails if a namespace switch keeps the previous namespace's tab when nothing waits in it
+  // here, or opens a queue where nothing waits at all.
+  it("opens the first queue of the namespace switched to, or says nothing waits there", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(listProposals).mockResolvedValue({ proposals: [], total: 0 });
+    const waiting: Record<string, ReviewWork> = {
+      "ns-a": counted({ conflict: 1 }),
+      "ns-b": counted({ proposal: 2 }),
+    };
+    vi.mocked(readReviewWork).mockImplementation(async (id) => waiting[id.namespace]);
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await waitFor(() => selected(/Conflicts/), WAIT);
+    seed("ns-b", "admin");
+    await waitFor(() => expect(tabNames()).toEqual(["Proposals2"]), WAIT);
+    selected(/Proposals/);
+    // Back on ns-a, where the last decision was taken since.
+    waiting["ns-a"] = counted({});
+    invalidateShared();
+    seed("ns-a", "admin");
+    expect(await screen.findByText("Nothing waits for a decision in ns-a.", {}, WAIT)).toBeVisible();
+    expect(screen.queryByRole("tab")).toBeNull();
+  });
+
+  // Fails if a token narrowed below the namespace, which the worklist refuses, is asked for
+  // the counts, or loses a queue for it.
+  it("asks no count for a token narrowed below the namespace", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    seed("ns-a", "admin");
+    act(() => useStore.setState({ whoami: { ...person, read_scope: "own_user" } }));
+    render(<ReviewQueue />);
+    await waitFor(() => expect(tabNames()).toHaveLength(12), WAIT);
+    expect(tabNames().join()).not.toMatch(/\d/);
+    expect(readReviewWork).not.toHaveBeenCalled();
   });
 
   // Fails when a count that could not be read hides a queue, or draws a number for it: a
@@ -2587,14 +2653,13 @@ describe("ReviewQueue", () => {
     expect(within(table).getByRole("button", { name: "b/key" })).not.toHaveFocus();
   });
 
-  it("opens Learnings from the probe without a second read, and reads afresh when it opens again", async () => {
+  it("reads Learnings when its tab opens, and afresh when it opens again", async () => {
     vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
     vi.mocked(listLearnings).mockResolvedValue({ rows: [learning("a/learned")] });
     seed("ns-a");
     render(<ReviewQueue />);
     await userEvent.click(await screen.findByRole("tab", { name: /Learnings/ }, WAIT));
     await screen.findByText("a/learned", {}, WAIT);
-    // The probe's read seeded it.
     expect(listLearnings).toHaveBeenCalledTimes(1);
     await userEvent.click(screen.getByRole("tab", { name: /Conflicts/ }));
     await userEvent.click(screen.getByRole("tab", { name: /Learnings/ }));
@@ -2768,15 +2833,17 @@ describe("ReviewQueue", () => {
     selected(/Conflicts/);
   });
 
-  it("shows conflicts before the probes answer, and reads them once when a late probe reveals the Learnings tab", async () => {
+  // Fails if a link's tab waits for the counts, or the counts landing late read its rows again.
+  it("shows the conflicts a link names before the counts answer, and reads them once", async () => {
     vi.mocked(listConflicts).mockResolvedValue({ rows: [conflict("a/key")], next_before_version: null });
-    let reveal: (v: { rows: ReturnType<typeof learning>[] }) => void = () => {};
-    vi.mocked(listLearnings).mockReturnValue(new Promise((r) => (reveal = r)));
-    seed("ns-a");
+    let count: (w: ReviewWork) => void = () => {};
+    vi.mocked(readReviewWork).mockReturnValue(new Promise((r) => (count = r)));
+    window.history.replaceState(null, "", `${QUEUE}?tab=conflicts`);
+    seed("ns-a", "admin");
     render(<ReviewQueue />);
     await screen.findByText("value of a/key", {}, WAIT);
-    await act(async () => reveal({ rows: [learning("a/learned")] }));
-    await screen.findByRole("tab", { name: /Learnings/ }, WAIT);
+    await act(async () => count(counted({ conflict: 1, learning: 1 })));
+    await waitFor(() => expect(tabNames()).toEqual(["Conflicts1", "Learnings1"]), WAIT);
     expect(screen.getByRole("tabpanel", { name: /Conflicts/ })).toHaveTextContent("value of a/key");
     expect(vi.mocked(listConflicts)).toHaveBeenCalledTimes(1);
   });
@@ -2991,10 +3058,7 @@ describe("ReviewQueue", () => {
 
   it("says nothing was retired when the tab's read finds none", async () => {
     vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
-    // The probe saw a record (the tab shows); by the panel's own read it is gone.
-    vi.mocked(listAutoResolved).mockImplementation(async (_id, o) =>
-      o?.limit === 5 ? page([retired("user_city")]) : page([]),
-    );
+    vi.mocked(listAutoResolved).mockResolvedValue(page([]));
     seed("ns-a", "writer");
     render(<ReviewQueue />);
     await openBrowse(/Auto-resolved/);
@@ -3350,7 +3414,7 @@ describe("ReviewQueue", () => {
     await openDecide(/Conflicts/);
     await openBrowse(/Auto-resolved/);
     expect(screen.getByText("Changed since")).toBeTruthy();
-    expect(panelReads()).toHaveLength(1);
+    expect(listAutoResolved).toHaveBeenCalledTimes(1);
   });
 
   // The route budget: loading the page reads nothing for the tab; its rows are read when it
@@ -3364,7 +3428,7 @@ describe("ReviewQueue", () => {
     expect(listAutoResolved).not.toHaveBeenCalled();
     await openBrowse(/Auto-resolved/);
     expect(await screen.findByText("user_city", {}, WAIT)).toBeTruthy();
-    expect(panelReads()).toHaveLength(1);
+    expect(listAutoResolved).toHaveBeenCalledTimes(1);
   });
 
   it("does not read the audit log while the role is unknown", async () => {
@@ -3442,12 +3506,12 @@ describe("ReviewQueue", () => {
     expect(address()).toBe(`${QUEUE}?tab=exceptions`);
   });
 
-  // Fails when a failed probe reads as an empty tab: the panel reads for itself and says
-  // what failed.
+  // Fails when a failed read of the tab's list reads as an empty tab: the panel says what
+  // failed.
   it.each([
     ["exceptions", /Exceptions/, "Couldn't load allowed exceptions"],
     ["learnings", /Learnings/, "Couldn't load learnings"],
-  ] as const)("opens the %s tab a link asks for after its probe fails, with what failed", async (tab, name, words) => {
+  ] as const)("opens the %s tab a link asks for when its list fails, with what failed", async (tab, name, words) => {
     vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
     const list = tab === "exceptions" ? vi.mocked(listAllowlist) : vi.mocked(listLearnings);
     list.mockRejectedValue(new Error("refused"));
@@ -3503,8 +3567,8 @@ describe("ReviewQueue", () => {
   it("offers a retry, not an empty list, when the Auto-resolved tab's own read fails", async () => {
     vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
     let fail = true;
-    vi.mocked(listAutoResolved).mockImplementation(async (_id, o) => {
-      if (o?.limit !== 5 && fail) throw new Error("boom");
+    vi.mocked(listAutoResolved).mockImplementation(async () => {
+      if (fail) throw new Error("boom");
       return page([retired("user_city")]);
     });
     seed("ns-a", "writer");

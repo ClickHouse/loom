@@ -11,6 +11,7 @@ import {
   setSavedNamespace,
 } from "../api";
 import { sameIdentity } from "./boot";
+import { invalidateReviewWork } from "./sharedReads";
 import { NAMESPACE_NAME, canReadNamespace, isCollectionName, withReached } from "./namespace";
 import { hasPlatformAdminClaim } from "./role";
 import { HANDOFF_QUERY_KEYS, readSessionHandoff, type SessionHandoffRef } from "./sessionHandoff";
@@ -988,8 +989,9 @@ export const useStore = create<AppState>((set, get) => ({
 }));
 
 /** Says a Review queue decision was made: the sidebar's badge and the queue's counts read
- *  again now. */
+ *  again now, with sequential consistency. */
 export function reviewDecided(): void {
+  invalidateReviewWork();
   useStore.setState((s) => ({ reviewDecisions: s.reviewDecisions + 1 }));
 }
 

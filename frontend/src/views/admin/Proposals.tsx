@@ -730,7 +730,7 @@ export function ProposalsPanel() {
         else if (decision === "reject")
           toast(words.reject.done, "ok", {
             action: undoRejection(scope, read, words.reject.done, () => {
-              useStore.setState((s) => ({ reviewDecisions: s.reviewDecisions + 1 }));
+              reviewDecided();
               setReload((n) => n + 1);
             }),
           });

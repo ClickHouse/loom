@@ -2751,16 +2751,24 @@ decisions, and **Browse** what a person reads. The address carries the open tab
 (`?tab=proposals`), so a link, a reload and Back reopen it in its group.
 
 **To decide** shows a queue's tab while something waits in it, with how many, and the
-page opens on the first of them. A queue where nothing waits has no tab unless it is open
-or the address names it (`/admin/review_queue?tab=upstream`), and when nothing waits in
-any queue the page says "Nothing waits for a decision in team.". The counts come from one
-`namespace.worklist` read with `count_only`, the read the rail's badge sums, made again
-after each decision taken on the page. Conflicts are counted as a person decides them:
-two memories that are flagged against each other are one conflict, not two. A queue whose
-count could not be read, or whose kind a server a release behind does not know, shows
-with no count. A queue of kinds the caller's role is not shown has no tab, and where the
-role reads a queue it does not decide, a line under the tabs names who does ("An admin
-of team decides these."). The strip scrolls the open tab into view.
+page opens on the first of them. A queue where nothing waits has no tab unless it is
+open or the address names it (`/admin/review_queue?tab=upstream`), and when nothing
+waits in any queue the page says "Nothing waits for a decision in team.". Duplicates,
+Definitions, Reports, Corrections and Meetings and chat hold more than what waits (the
+repairs and merges, the definitions, the reports and corrections already settled, the
+decisions marked wrong): while nothing waits in one of them, its tab is under **Browse**
+with no count, for a role that reads it. A namespace switch opens the first queue of the
+new namespace where something waits. The counts come from one `namespace.worklist` read
+with `count_only`, the read the rail's badge sums, made again after each decision taken
+on the page with `fresh`, so the count holds that decision. Conflicts are counted as a
+person decides them: two memories that are flagged against each other are one conflict,
+not two. A queue whose count could not be read, or whose kind a server a release behind
+does not know, shows with no count. A queue of kinds the caller's role is not shown has
+no tab, and where the role reads a queue it does not decide, a line under the tabs names
+who does ("An admin of team decides these."), or who decides the rest where the role
+decides some of it: a writer its own captured sessions' proposals, an opener its
+correction, a participant a meeting's decisions ("An admin of team decides the rest.").
+The strip scrolls the open tab into view.
 
 The To decide tabs, in order:
 
@@ -2793,7 +2801,8 @@ The To decide tabs, in order:
   duplicates, each read by its id (`memory.get_by_id`) when it opens. A sensitive memory
   shows "Sensitive: read it by key in Memories" in place of its text, a memory the read
   does not find in the namespace shows "Its text cannot be read here.", and a failed read
-  says why with **Retry**.
+  says why with **Retry**. Its count is of duplicate memories: the clusters of duplicate
+  documents are listed on the tab and not counted.
 - **Definitions**: the namespace's definitions. For every role, it lists the names whose
   definitions differ, those that need review before those marked as alternatives or
   allowed. Each name shows its definitions side by side, each with the team, product or
@@ -2822,7 +2831,8 @@ The To decide tabs, in order:
   why its rows wait, each row opening where it is settled.
 
 The Browse tabs, each shown to a role that reads it; an address that names one the role
-cannot read opens it with what the role needs:
+cannot read opens it with what the role needs. After them come the To decide tabs above
+that hold more than what waits, while nothing waits in them.
 
 - **Auto-resolved**: memories Loom retired on its own, each with an Undo.
 - **Exceptions**: the pairs of memories, and of definitions, that an admin allowed to

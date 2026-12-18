@@ -108,17 +108,26 @@ export function sharedBudgetStatus(id: Pick<Identity, "org" | "namespace">): Pro
   );
 }
 
+// A decision was made since the counts were last read: the next read asks `fresh`.
+let reviewWorkFresh = false;
+
+/** Forgets the Review queue's counts after a decision (`reviewDecided`): the next asker
+ *  counts again, with sequential consistency, and the others share that answer. */
+export function invalidateReviewWork(): void {
+  invalidateShared("review_work:");
+  reviewWorkFresh = true;
+}
+
 /** What waits in the namespace's Review queue, by kind (`readReviewWork`), once per 25 s
  *  for every asker: the sidebar's badge and the Review queue's tabs read the same answer.
- *  `decisions` is the store's `reviewDecisions`: a decision starts a new answer, which the
- *  sidebar and the page then share. A static import: an on-demand chunk that 404s after a
- *  redeploy would reload the page from the sidebar's timer (staleChunk.ts), with nobody
- *  clicking. */
-export function sharedReviewWork(id: Pick<Identity, "org" | "namespace">, decisions: number): Promise<ReviewWork> {
-  // ponytail: an answer of an earlier decision stays in the map, one per decision made.
-  return shared(`review_work:${id.org}/${id.namespace}#${decisions}`, 25_000, () =>
-    readReviewWork({ org: id.org, namespace: id.namespace }),
-  );
+ *  A static import: an on-demand chunk that 404s after a redeploy would reload the page
+ *  from the sidebar's timer (staleChunk.ts), with nobody clicking. */
+export function sharedReviewWork(id: Pick<Identity, "org" | "namespace">): Promise<ReviewWork> {
+  return shared(`review_work:${id.org}/${id.namespace}`, 25_000, () => {
+    const fresh = reviewWorkFresh;
+    reviewWorkFresh = false;
+    return readReviewWork({ org: id.org, namespace: id.namespace }, { fresh });
+  });
 }
 
 /** The namespace's conflict counts (`countReview`), once per 25 s for every asker: the

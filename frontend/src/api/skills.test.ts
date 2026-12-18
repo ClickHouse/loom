@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { WAITING_DRAFTS } from "./skillDrafts";
 import {
   decideSkill,
   deleteSkill,
@@ -109,9 +108,14 @@ describe("the drafts that wait in a namespace", () => {
   it("lists the drafts of one namespace", async () => {
     const fetchMock = stubFetch({ skills: [], total: 4, next_cursor: "" });
     await listSkillDrafts({ org: "acme", namespace: "team" });
-    const question = { org: "acme", namespace: "team", ...WAITING_DRAFTS };
-    expect(question).toMatchObject({ namespace_scope: "this", state: "all", open_draft_only: true });
-    expect(sent(fetchMock, 0)).toMatchObject(question);
+    expect(sent(fetchMock, 0)).toMatchObject({
+      org: "acme",
+      namespace: "team",
+      namespace_scope: "this",
+      kind: "team",
+      state: "all",
+      open_draft_only: true,
+    });
     expect(sent(fetchMock, 0)).not.toHaveProperty("count_only");
     expect(sent(fetchMock, 0)).not.toHaveProperty("cursor");
   });

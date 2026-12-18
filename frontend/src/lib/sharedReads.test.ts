@@ -166,3 +166,30 @@ describe("sharedTagVocabulary", () => {
     }
   });
 });
+
+describe("sharedReviewWork", () => {
+  // Fails if the sidebar and the page each read the counts, if a decision leaves the cached
+  // answer in place, or if the read after it is not fresh, or every later one is.
+  it("shares one count, and reads it again fresh once after a decision", async () => {
+    const { invalidateReviewWork, sharedReviewWork } = await import("./sharedReads");
+    const bodies: Record<string, unknown>[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        bodies.push(JSON.parse(String(init?.body)));
+        return new Response(JSON.stringify({ kinds: [] }), { status: 200 });
+      }),
+    );
+    try {
+      const id = { org: "acme", namespace: "team" };
+      await Promise.all([sharedReviewWork(id), sharedReviewWork(id)]);
+      invalidateReviewWork();
+      await Promise.all([sharedReviewWork(id), sharedReviewWork(id)]);
+      invalidateShared("review_work:");
+      await sharedReviewWork(id);
+      expect(bodies.map((b) => b.fresh ?? false)).toEqual([false, true, false]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});

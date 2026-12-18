@@ -153,7 +153,7 @@ describe("Sidebar admin drawer", () => {
     seed({ ...viewer, roles: ["WRITER"] }, [row("team-a", "writer")]);
     render(<Sidebar />);
     await painted();
-    expect(readReviewWork).toHaveBeenCalledWith(team);
+    expect(readReviewWork).toHaveBeenCalledWith(team, { fresh: false });
     const entries = screen.getAllByRole("link", { name: /Review queue/ });
     expect(entries).toHaveLength(1);
     expect(entries[0]).toHaveTextContent("4");
@@ -461,7 +461,7 @@ describe("Sidebar admin drawer", () => {
     act(() => reviewDecided());
     await painted();
     expect(readReviewWork).toHaveBeenCalledTimes(3);
-    expect(readReviewWork).toHaveBeenLastCalledWith({ org: "dev", namespace: "team-b" });
+    expect(readReviewWork).toHaveBeenLastCalledWith({ org: "dev", namespace: "team-b" }, { fresh: true });
     expect(screen.getByRole("link", { name: /Review queue/ })).toHaveTextContent("2");
   });
 
@@ -661,7 +661,7 @@ describe("the admin list on every width", () => {
     act(() => useStore.setState({ identity: { org: "other", namespace: "team-a", agent: "loom-ui" } }));
     expect(screen.getByRole("link", { name: /Review queue/ })).not.toHaveTextContent("3");
     await painted();
-    expect(readReviewWork).toHaveBeenLastCalledWith({ org: "other", namespace: "team-a" });
+    expect(readReviewWork).toHaveBeenLastCalledWith({ org: "other", namespace: "team-a" }, { fresh: false });
     expect(screen.getByRole("link", { name: /Review queue/ })).not.toHaveTextContent("3");
   });
 

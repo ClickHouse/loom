@@ -64,12 +64,18 @@ interface Answer {
   unknown_kinds?: string[];
 }
 
-export async function readReviewWork(id: Pick<Identity, "org" | "namespace">): Promise<ReviewWork> {
+/** The counts; `fresh` reads them with sequential consistency, so a count asked right after
+ *  a decision holds it whichever replica answers. A server a release behind ignores it. */
+export async function readReviewWork(
+  id: Pick<Identity, "org" | "namespace">,
+  opts: { fresh?: boolean } = {},
+): Promise<ReviewWork> {
   const r = await post<Answer>("/v1/namespace.worklist", {
     org: id.org,
     namespace: id.namespace,
     kinds: REVIEW_KINDS,
     count_only: true,
+    ...(opts.fresh ? { fresh: true } : {}),
   });
   const counts: Record<string, KindCount> = {};
   for (const k of r.kinds ?? [])

@@ -3,7 +3,6 @@
 // skill: a save of a draft, a fork of another namespace's skill, a delete and a decision.
 import { post } from "../api";
 import type { Coverage, Identity, RequestOpts } from "../api";
-import { WAITING_DRAFTS } from "./skillDrafts";
 
 // ===== Skills =====
 
@@ -97,15 +96,24 @@ export async function listSkills(
   );
 }
 
-/** One page of the skills of `id.namespace` whose draft waits for review. `cursor` is the
- *  previous page's `next_cursor`. */
+/** One page of the skills of `id.namespace` whose draft waits for review: that namespace's
+ *  own skills, in every state, whose latest revision is a draft. `cursor` is the previous
+ *  page's `next_cursor`. */
 export async function listSkillDrafts(
   id: Pick<Identity, "org" | "namespace">,
   opts: { cursor?: string } & RequestOpts = {},
 ): Promise<SkillListResponse> {
   return post<SkillListResponse>(
     "/v1/skill.list",
-    { org: id.org, namespace: id.namespace, ...WAITING_DRAFTS, ...(opts.cursor ? { cursor: opts.cursor } : {}) },
+    {
+      org: id.org,
+      namespace: id.namespace,
+      namespace_scope: "this",
+      kind: "team",
+      state: "all",
+      open_draft_only: true,
+      ...(opts.cursor ? { cursor: opts.cursor } : {}),
+    },
     opts.signal,
   );
 }
