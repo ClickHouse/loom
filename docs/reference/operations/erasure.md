@@ -92,7 +92,7 @@ Erase the rows about a user or namespace (the audit trail is kept).
 | `failure_reason` | `str` | Failure reason, or `""` on success; withheld mirror receipts use `ERASURE_FAILED` for every cause. |
 | `steps_completed` | `list[str]` | Names of the steps finished so far, sorted; empty for a withheld mirror receipt. |
 | `ignored_args` | `list[str]` | Request fields the server did not apply: the removed `purge`. |
-| `memories_written_left` | `list[MemoriesWrittenLeft] \| None` | For a `user_id` erasure, the memories the user wrote under their own account (as a person, a service account whose subject is one of the user's spellings, or a general token the person made and has not revoked), deleted ones included, and… |
+| `memories_written_left` | `list[MemoriesWrittenLeft] \| None` | For a `user_id` erasure, the memories the user wrote under their own account (as a person, a service account whose subject is one of the user's spellings, or a token the person made, directly or below a token of theirs, revoked or expired… |
 | `memories_written_left_truncated` | `bool` | True when more namespaces hold such memories than the list names. |
 
 ## `erasure.speaker_preview`
@@ -150,7 +150,7 @@ Check the status of an in-flight erasure request (queued, running, completed, fa
 | `purge` | `bool` | Whether the saga deleted its scope's rows: true for every saga this build runs; false for one an older build may have tombstoned (`loom erasure-re-verify --purge`). |
 | `sources_without_reader` | `list[SourceWithoutReader] \| None` | For a `user_id` erasure, the org's active sources (at most 100) in collections no person, group, agent or everyone grant reads now; `[]` for none or another scope, `None` when it could not be read. |
 | `sources_without_reader_truncated` | `bool` | True when the list is not whole: the org's collections hold more than the 1000 sources examined, or more than 100 of those have no reader. |
-| `memories_written_left` | `list[MemoriesWrittenLeft] \| None` | For a `user_id` erasure, the memories the user wrote under their own account (as a person, a service account whose subject is one of the user's spellings, or a general token the person made and has not revoked), deleted ones included, and… |
+| `memories_written_left` | `list[MemoriesWrittenLeft] \| None` | For a `user_id` erasure, the memories the user wrote under their own account (as a person, a service account whose subject is one of the user's spellings, or a token the person made, directly or below a token of theirs, revoked or expired… |
 | `memories_written_left_truncated` | `bool` | True when more namespaces hold such memories than the list names. |
 | `held_skipped` | `int \| None` | Documents the erasure skipped because a legal hold covered them; namespace admins of their namespaces and org admins, less the restricted namespaces and collections an org admin may not read. |
 | `waiting_on_holds` | `list[WaitingOnHold] \| None` | Those not erased yet, by the hold that keeps them; the same readers. |

@@ -223,8 +223,9 @@ class ErasureRequestOutput(BaseModel):
     # Request fields the server did not apply: the removed `purge`.
     ignored_args: list[str] = Field(default_factory=list)
     # For a `user_id` erasure, the memories the user wrote under their own account (as a
-    # person, a service account whose subject is one of the user's spellings, or a general
-    # token the person made and has not revoked), deleted ones included, and filed under
+    # person, a service account whose subject is one of the user's spellings, or a token
+    # the person made, directly or below a token of theirs, revoked or expired ones
+    # included), deleted ones included, and filed under
     # another user id, usually '-', by namespace, at most 100: outside the scope, so the
     # erasure left them; a namespace erasure removes them. `[]` for none or another scope,
     # `None` when it could not be read. Read at the call, less the namespaces the caller
@@ -325,8 +326,9 @@ class ErasureStatusOutput(BaseModel):
     # examined, or more than 100 of those have no reader.
     sources_without_reader_truncated: bool = False
     # For a `user_id` erasure, the memories the user wrote under their own account (as a
-    # person, a service account whose subject is one of the user's spellings, or a general
-    # token the person made and has not revoked), deleted ones included, and filed under
+    # person, a service account whose subject is one of the user's spellings, or a token
+    # the person made, directly or below a token of theirs, revoked or expired ones
+    # included), deleted ones included, and filed under
     # another user id, usually '-', by namespace, at most 100: outside the scope, so the
     # erasure left them; a namespace erasure removes them. `[]` for none or another scope,
     # `None` when it could not be read. Read at the call, less the namespaces the caller

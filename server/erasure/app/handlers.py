@@ -15,14 +15,13 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any, cast
 
-from server.auth import authz, machines, sharing
+from server.auth import authz, machines, pg_service_accounts, sharing
 from server.auth import context as auth_context
 from server.auth.directory import ClassificationUnavailable, repositories_read_once
 from server.auth.fail_closed import note_answered_unverified
 from server.auth.jwt import AuthInfo
-from server.auth.service_accounts import inheriting_tokens_of
 from server.code.app.groups import listed_members
-from server.core import ch, pg
+from server.core import ch, mode_steps, pg
 from server.core.ch_params import has_one_of, one_of
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.errors import (
@@ -908,9 +907,10 @@ async def _written_left(
     """The memories the user wrote under their own account, deleted ones included, which a
     user erasure's scope (the rows filed under the user id) does not reach, in the
     namespaces an org-wide read shows the caller, and whether more namespaces hold one than
-    are listed. Their writers are the user's spellings and the general tokens the person
-    made, as the session-reach writer list reads them (`inheriting_tokens_of`).
-    `(None, False)` when a read failed: never a partial list or "none"."""
+    are listed. Their writers are the user's spellings and every token the person made,
+    directly or below a token of theirs, revoked or expired ones included
+    (`writes_left.memories_written_left`). `(None, False)` when a read failed: never a
+    partial list or "none"."""
     try:
         shown = erasure_exports.Shown()
         if auth_context.current_auth() is not None:
@@ -922,11 +922,10 @@ async def _written_left(
                 hidden=tuple(sorted(hidden)),
                 collections=None if collections is None else tuple(sorted(set(collections))),
             )
-        spellings = await folded_spellings(org, user_id)
-        tokens = await asyncio.gather(*(inheriting_tokens_of(org, s) for s in spellings))
-        writers = sorted({*spellings, *(t.lower() for made in tokens for t in made)})
+        if pg.enabled():
+            await mode_steps.ready(pg_service_accounts.STEP)  # the statement reads its tokens
         counts, truncated = await writes_left.memories_written_left(
-            org, user_id, writers, shown=shown
+            org, user_id, await folded_spellings(org, user_id), shown=shown
         )
     except Exception as e:  # noqa: BLE001 — the answer goes out without the counts
         log.warning(

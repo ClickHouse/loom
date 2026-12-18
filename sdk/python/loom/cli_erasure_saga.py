@@ -150,7 +150,7 @@ def _waits(row: Mapping[str, Any]) -> str:
     return f"Left behind: {nothing} outside legal holds{_DOT}{_DOT.join(parts)}"
 
 
-def written_left_lines(s: Mapping[str, Any]) -> list[str]:
+def _written_left_lines(s: Mapping[str, Any]) -> list[str]:
     """For a user erasure, the memories the person wrote under their own account, which
     its scope (the rows filed under the user id) does not reach; nothing when there are
     none, or from a server that does not count them."""
@@ -223,7 +223,7 @@ def status_lines(s: Mapping[str, Any]) -> list[str]:
         found = ", ".join(f"{_line(t)} {int(c):,}" for t, c in sorted(residue.items()))
         lines.append(f"Residue found: {found}")
     lines.append(_waits(s))
-    lines += written_left_lines(s)
+    lines += _written_left_lines(s)
     return lines
 
 
@@ -480,5 +480,4 @@ __all__ = [
     "scope_text",
     "status_lines",
     "warning_lines",
-    "written_left_lines",
 ]

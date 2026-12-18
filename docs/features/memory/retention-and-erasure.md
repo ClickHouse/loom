@@ -855,9 +855,10 @@ with their own token is filed under another user id, usually `-`, with the perso
 - `memories_written_left`: the `namespace` and the number of `memories` of each namespace
   that holds a memory filed under another user id whose `actor`, lower-cased, is one of
   the user id's spellings (`human:<spelling>`, or `process:<spelling>` for a
-  service-account token of that subject) or one of the general tokens a spelling made and
-  has not revoked (`process:sa:...`, the writers [session reach](../../architecture/security.md#session-reach)
-  counts as the person), in namespace order. A deleted memory counts: its row and its
+  service-account token of that subject) or a token a spelling made (`process:sa:...`),
+  directly or below a token of theirs, revoked or expired ones included, in namespace
+  order. A memory written through a revoked token whose name a later token took is not
+  counted: the token list keeps one row per name. A deleted memory counts: its row and its
   versions keep the text until an erasure deletes them. A namespace the caller is not
   shown elsewhere is left out. `[]` means none, and `null` means the count could not be
   read: read the status again.
