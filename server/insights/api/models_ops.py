@@ -11,6 +11,9 @@ from server.insights.domain.objectives import BurnState, ObjectiveName
 
 class OpsHealthInput(BaseModel):
     org: str
+    # The namespace counted (embedding stubs, op mix, procedure plane), where the gate
+    # admits the caller at viewer; with none, the whole org, counted only for a caller
+    # that reads it whole, else each check is `warn` with `data.read`.
     namespace: str | None = None
 
 
@@ -30,7 +33,8 @@ class OpsHealthOutput(BaseModel):
     # error's kind (`last_error_kind`), consecutive failures and total runs; empty before
     # any worker has run. The error's text is in `/v1/admin/workers.status`.
     worker_status: dict[str, dict[str, Any]] = {}
-    # `fail` when any check failed, else `warn` when any warned, else `ok`.
+    # `fail` when any check failed, else `warn` when any warned, else `ok`; a count left out
+    # for a caller that does not read the whole org (`data.read` `not_permitted`) is not one.
     overall: Literal["ok", "warn", "fail"]
 
 
@@ -310,7 +314,8 @@ class OpsIncidentsOutput(BaseModel):
     # `not_permitted` when the call names no single org or the caller does not read the
     # org whole (a member, a narrowed, pinned or delegated token, a restricted namespace
     # or a repository hidden from it); `unread` when the counts, the restricted set, a
-    # restricted namespace's grant or the repository registry could not be read.
+    # restricted namespace's grant or the repository registry could not be read, or a
+    # platform admin's tenancy check refused.
     requests: OrgRead
     # The org's document sources whose last sync failed, for its admin to fix; by
     # default none, unread (`{failing: 0, sample: [], read: "unread"}`).

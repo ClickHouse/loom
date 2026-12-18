@@ -60,7 +60,7 @@ function useRead<T>(read: (signal: AbortSignal) => Promise<T>, deps: unknown[]):
  * One namespace's own health: how much of what it stores is recalled within the window
  * picked above the report (memory.health), its weekly user-correction rate (from the same
  * read) and the caller's own corrections (memory.user_corrections.list), the similarity
- * gates its searches run under (calibration.get), and its newest extraction batches
+ * gates calibration gives it (calibration.get), and its newest extraction batches
  * (memory.extraction_status).
  */
 export function NamespaceHealthPanel() {

@@ -16,14 +16,15 @@ import time
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
 
 from server.auth import agents, aliases, identity_index, machines, revocation, sso_links
 from server.auth.sharing import is_collection
 from server.core import grant_cache
 from server.core.ch import CHClient, get_client
-from server.core.errors import BackendUnavailableError
+from server.core.errors import BackendUnavailableError, NamespaceNotFoundError
+from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
 from server.identity.app import account_admin, namespace_kinds
 from server.identity.app.namespace_classification import may_administer
@@ -63,12 +64,8 @@ async def claim_release(
     info = await require_org_admin(request)
     await admit_org(info, input.org, "release a claim in")
     actor_subject = info.subject if info is not None else "local"
-    not_found = HTTPException(
-        status_code=404,
-        detail={
-            "code": "NAMESPACE_NOT_FOUND",
-            "message": f"{input.namespace!r} is not claimed in org {input.org!r}",
-        },
+    not_found = NamespaceNotFoundError(
+        f"{quoted_name(input.namespace)} is not claimed in org {quoted_name(input.org)}"
     )
     # A collection is reached by its grants alone, never by an org role, and its
     # name may carry an end user's id: answered like a missing name, as adopt does.

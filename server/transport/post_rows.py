@@ -28,6 +28,13 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("server.transport.post_rows")
 
+# The most checks a stored answer records. A repeat asks each one again before it is
+# served, so the bound is the most gate checks a replay costs; a call past it stores no
+# answer and its repeat runs. Raised, a replay costs more checks; lowered, more repeats
+# run again.
+# not a setting: it bounds what a replay costs, and no deployment gains from another value
+MAX_HANDLER_CHECKS = 32
+
 
 async def gather_best_effort(
     named: list[tuple[str, Awaitable[Any]]],
@@ -69,10 +76,11 @@ def _audit_subject(op: Operation, input_obj: Any, response_body: Any) -> dict[st
 
 def _recorded_namespace(op: Operation, org: str) -> str | None:
     """What the stored answer of a served call to `op`, admitted in `org`, records for the
-    check a repeat of its key is served on (`gates.idempotency_check`). "" for an op that
-    is not addressed by a row's id (`row_scoped` false), whatever a handler it calls
-    noted: its stored answer is served as the role gate admitted the call, and where the
-    op names a namespace the gate checks, that check ran before the read. For an op
+    check of the row's namespace a repeat of its key is served on
+    (`gates.idempotency_check`). "" for an op that is not addressed by a row's id
+    (`row_scoped` false), whatever a handler it calls noted as the row's namespace: where
+    the op names a namespace the gate checks, that check ran before the read, and the
+    checks its handler made are recorded apart (`_recorded_checks`). For an op
     addressed by a row's id: the namespace its handler's check admitted the caller on as
     the one that holds the row (`request_work.row_namespace`), or "-" where it admitted
     the caller on none; "" outside a request, where no note can be read and "-" would be
@@ -87,6 +95,31 @@ def _recorded_namespace(op: Operation, org: str) -> str | None:
     if held[0] != org:
         return None
     return held[1] if present(held[1]) == held[1] else ""
+
+
+def _recorded_checks(op: Operation, org: str, row_namespace: str) -> dict[str, str] | None:
+    """What the stored answer of a served call to `op`, admitted in `org`, records of the
+    checks that admitted its handler on a namespace (`request_work.handler_checks`): each
+    namespace with the name of the highest role admitted, which a repeat of the key asks
+    again (`gates.idempotency_check`). Left out, because the repeat asks them anyway at
+    the op's role: the namespace the role gate checked (`request_work.admitted_scope`)
+    and `row_namespace`, the one the answer records as holding the row, each where the
+    handler was admitted there at the op's role or a lower one. {} where nothing is left
+    and outside a request. None, which stores no answer, for a check of another org (the
+    repeat asks in the org the call is admitted in) and for more than
+    `MAX_HANDLER_CHECKS`."""
+    gated = request_work.admitted_scope()
+    checks: dict[str, str] = {}
+    for (noted_org, namespace), (role, rank) in request_work.handler_checks().items():
+        asked_again = (noted_org, namespace) == gated or (
+            noted_org == org and namespace == row_namespace
+        )
+        if asked_again and rank <= op.required_role:
+            continue
+        if noted_org != org:
+            return None
+        checks[namespace] = role
+    return checks if len(checks) <= MAX_HANDLER_CHECKS else None
 
 
 async def post_handler_rows(
@@ -157,11 +190,13 @@ async def post_handler_rows(
         )
     idem_scope, idem_body_hash = idem
     recorded = _recorded_namespace(op, org)
+    checks = _recorded_checks(op, org, recorded) if recorded is not None else None
     if (
         op.idempotent
         and idem_scope is not None
         and idem_body_hash is not None
         and recorded is not None
+        and checks is not None
     ):
         from server.core import idempotency as _idempotency
 
@@ -178,6 +213,7 @@ async def post_handler_rows(
                     response_body=response_body,
                     response_headers=replay_headers,
                     row_namespace=recorded,
+                    handler_checks=checks,
                 ),
             )
         )

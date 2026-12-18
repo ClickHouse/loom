@@ -551,6 +551,7 @@ def test_a_memory_is_read_by_id_without_being_served(monkeypatch: pytest.MonkeyP
         session_id="-",
         status="active",
         requires_review=False,
+        source_trace="correction:c1:price",
         sensitivity="",
         expires_at=None,
     )
@@ -567,6 +568,8 @@ def test_a_memory_is_read_by_id_without_being_served(monkeypatch: pytest.MonkeyP
     found = asyncio.run(handlers.readable_by_id(ORG, NS, "live"))
     assert found is not None and (found.version, found.user_id) == (9, "carol")
     assert found.content_sha256 == served_content_sha256(live.value)
+    # The provenance pointer a correction plan's read matches its own write by.
+    assert found.source_trace == "correction:c1:price"
     # A tombstoned or absent row, and a `high` row past its retention, read as nothing.
     assert asyncio.run(handlers.readable_by_id(ORG, NS, "absent")) is None
     assert asyncio.run(handlers.readable_by_id(ORG, NS, "expired")) is None
