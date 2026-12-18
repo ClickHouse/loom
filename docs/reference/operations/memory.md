@@ -2023,7 +2023,7 @@ Accept, reject or reopen pending proposals by key, only with a decision the user
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `memory_keys` | `list[str]` | required | Keys of the proposals to decide, one pending row per key; a key that is not a proposal is left as is and reported. |
 | `decision` | `Literal['accept', 'reject', 'reopen']` | required | `accept` makes each proposal live (`active`, or `conflicted` when contradicted on trial); `reject` sets it `rejected`; `reopen` sets a rejected proposal waiting again. |
-| `approved_sha256` | `dict[str, str]` | *(computed)* | For each key, the `content_sha256` of the text the reviewer read; a key with no hash is left undecided (`hash_required`). |
+| `approved_sha256` | `dict[str, str]` | *(computed)* | Required to decide a key: its `content_sha256` for the text the reviewer read, as `memory.get_by_id` or `memory.proposals` served it; a key with no hash is left undecided (`hash_required`). |
 | `reason` | `str` | `''` | Why; stored as the rejection reason on `reject` ("proposal rejected" when empty). |
 
 | Output field | Type | Meaning |

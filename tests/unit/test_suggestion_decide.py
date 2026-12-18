@@ -3,14 +3,14 @@ any other check, so an id naming a row the caller cannot read answers `not_found
 its state. A reject records the refusal whatever the rows hold now; an accept takes the
 reviewer's hash and both rows at the revisions the suggestion was made from, then writes
 as the caller in a fixed number of writes: every kind, the structural links, the evidence
-links, then the status of each hypothesis they touch. A live edge is accepted as it
-stands, a planned experiment neither supports nor refutes, and a failed group leaves its
-own ids pending and the others decided. Every decided version blanks the reason and the
-quote."""
+links, then the status of each hypothesis they touch, plus one retirement per new decision
+that replaces another, before its links. A live edge is accepted as it stands, a planned
+experiment neither supports nor refutes, and a failed group leaves its own ids pending and
+the others decided. Every decided version blanks the reason and the quote."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -19,9 +19,19 @@ import pytest
 
 from server.core.ch import sequential_reads_active
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, row_in_read_scope
+from server.memory.api.models_decision import SupersedeSkipped
 from server.memory.api.models_graph import MemoryLinkInput
 from server.memory.api.models_suggestions import MemorySuggestionDecideInput, SuggestionDecided
-from server.memory.app import capture_review, kind_records, kind_status, link_suggestions, ops
+from server.memory.app import (
+    capture_review,
+    decision_supersede,
+    kind_records,
+    kind_status,
+    link_suggestions,
+    ops,
+)
+from server.memory.app.auto_resolution import Follow
+from server.memory.app.decision_supersede import SupersedeResult, Supersession
 from server.memory.app.kind_records import Adopted
 from server.memory.domain import link_suggestions as domain
 from server.memory.domain.memory_types import KIND_TYPES
@@ -136,6 +146,12 @@ class World:
     refusals: list[dict[str, Any]] = field(default_factory=list)
     fail: set[str] = field(default_factory=set)  # the steps that raise
     sequential: dict[str, bool] = field(default_factory=dict)
+    # The decision keys a supersede leaves live, with why; any other key named retires.
+    kept: dict[str, str] = field(default_factory=dict)
+    supersedes: list[tuple[Supersession, str, dict[str, Any], Collection[str] | None]] = field(
+        default_factory=list
+    )
+    followed: list[tuple[str, str, str]] = field(default_factory=list)
 
     def add(self, *rows: MemoryRow) -> None:
         self.heads |= {r.memory_id: r for r in rows}
@@ -238,6 +254,45 @@ class World:
             raise RuntimeError("recompute failed")
         return []
 
+    async def supersede_keys(
+        self,
+        input: Supersession,
+        *,
+        new_key: str,
+        new_row: dict[str, Any],
+        follows: list[Follow],
+        chosen: Collection[str] | None = None,
+    ) -> SupersedeResult:
+        """As `decision_supersede.supersede_keys` answers: the rows of each key named leave
+        `superseded` behind `new_row` unless `kept` names the key, and a key whose rows
+        already did answers as superseded; a new key in `fail` raises after its rows
+        retired."""
+        self.calls.append(("supersede_keys", [new_key, *input.supersedes]))
+        self.supersedes.append((input, new_key, new_row, chosen))
+        retired = [k for k in input.supersedes if k not in self.kept]
+        winner = str(new_row["memory_id"])
+        for mid, h in self.heads.items():
+            if h.memory_key in retired and h.status != "superseded":
+                self.heads[mid] = h.model_copy(
+                    update={"status": "superseded", "superseded_by": winner}
+                )
+                follows.append(Follow(loser=mid, winner=winner, intent=""))
+        if new_key in self.fail:
+            raise RuntimeError("no read confirmed the retirement")
+        return SupersedeResult(
+            retired,
+            [
+                SupersedeSkipped(key=k, reason=self.kept[k], message="")  # type: ignore[arg-type]
+                for k in input.supersedes
+                if k in self.kept
+            ],
+        )
+
+    def follow(
+        self, *, org: str, namespace: str, pairs: list[Follow], op: str, agent: str, user_id: str
+    ) -> None:
+        self.followed += [(op, p.winner, user_id) for p in pairs]
+
     async def put_suggestions(self, rows: Sequence[dict[str, Any]]) -> None:
         self.versions += rows
         # The next read sees the newest version of each suggestion.
@@ -248,7 +303,11 @@ class World:
         self.refusals += rows
 
     def writes(self) -> list[tuple[str, Any]]:
-        return [c for c in self.calls if c[0] in ("adopt_kinds", "link_edge", "recompute")]
+        return [
+            c
+            for c in self.calls
+            if c[0] in ("adopt_kinds", "link_edge", "recompute", "supersede_keys")
+        ]
 
 
 @pytest.fixture
@@ -266,6 +325,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(operator_edges, "live_between", w.live_between)
     monkeypatch.setattr(operator_edges, "edge_rows_out", w.edge_rows_out)
     monkeypatch.setattr(ops, "link_edge", w.link_edge)
+    monkeypatch.setattr(decision_supersede, "supersede_keys", w.supersede_keys)
+    monkeypatch.setattr(link_suggestions, "follow_beside_response", w.follow)
     monkeypatch.setattr(ops, "edge_author", lambda: AUTHOR)
     monkeypatch.setattr(link_suggestions, "deciding_actor", lambda: ANA)
     monkeypatch.setattr(link_suggestions, "writer_actor", lambda: WRITER)
@@ -964,3 +1025,187 @@ async def test_redaction_scrub_reads_states_sequentially(
     # Both statements name the redacted row, not only its key and hash.
     assert bound == [("auth/login", "m-1", a.content_sha256)] * 2
     assert [(v["state"], v["decision_code"]) for v in world.versions] == [("dropped", "redacted")]
+
+
+def decision(mid: str, key: str, **over: Any) -> MemoryRow:
+    """A decided team decision, as `decision.record` stores its row."""
+    return head(mid, key, **({"memory_type": "decision", "tags": ["decision"]} | over))
+
+
+def supersedes(new: MemoryRow, old: MemoryRow) -> dict[str, Any]:
+    return stored(new, old, relation="supersedes")
+
+
+async def test_supersedes_accept_retires_through_supersede_keys(world: World) -> None:
+    new = decision("m-1", "decision:1111111111111111", agent="codex", session_id="s-9")
+    old, older = decision("m-2", "decision:2222222222222222"), decision("m-3", "decision:3333")
+    other, its_old = decision("m-4", "decision:4444444444444444"), decision("m-5", "decision:5")
+    world.add(new, old, older, other, its_old)
+    rows = [supersedes(new, old), supersedes(new, older), supersedes(other, its_old)]
+    world.rows = rows
+    out = await decide(rows)
+    assert codes(out) == [(True, "accepted", "")] * 3
+    # One supersede per new decision, before the one insert of the links of those retired:
+    # an edge alone would leave the older decision served as current.
+    assert world.writes() == [
+        ("supersede_keys", [new.memory_key, old.memory_key, older.memory_key]),
+        ("supersede_keys", [other.memory_key, its_old.memory_key]),
+        ("link_edge", ["supersedes"]),
+    ]
+    (asked, new_key, new_row, chosen), _ = world.supersedes
+    # As the new decision's writer, in the caller's namespace.
+    assert asked == Supersession(
+        org=ORG,
+        namespace=NS,
+        agent="codex",
+        user_id="-",
+        session_id="s-9",
+        supersedes=[old.memory_key, older.memory_key],
+    )
+    assert (new_key, new_row["memory_id"], new_row["source_class"]) == (
+        new.memory_key,
+        "m-1",
+        new.source_class,
+    )
+    # The acceptor read both decisions and chose: only the older decisions the cards showed
+    # retire, and no row outranks that choice.
+    assert chosen == {"m-2", "m-3"}
+    assert world.followed == [
+        ("memory.suggestion_decide", "m-1", "-"),
+        ("memory.suggestion_decide", "m-1", "-"),
+        ("memory.suggestion_decide", "m-4", "-"),
+    ]
+    (linked,) = world.linked
+    assert {(e["from_key"], e["to_key"], e["relation"], e["author"]) for e in linked} == {
+        (new.memory_key, old.memory_key, "supersedes", AUTHOR),
+        (new.memory_key, older.memory_key, "supersedes", AUTHOR),
+        (other.memory_key, its_old.memory_key, "supersedes", AUTHOR),
+    }
+    assert out[0].edge is not None and out[0].edge.model_dump() == {
+        "from_key": new.memory_key,
+        "to_key": old.memory_key,
+        "relation": "supersedes",
+    }
+    assert [v["state"] for v in world.versions] == ["accepted"] * 3
+
+
+async def test_supersedes_not_permitted_maps(world: World) -> None:
+    new, old = decision("m-1", "decision:1111111111111111"), decision("m-2", "decision:2222")
+    world.add(new, old)
+    s = supersedes(new, old)
+    world.rows = [s]
+    # Another person's or session's, pinned or locked.
+    world.kept = {old.memory_key: "not_permitted"}
+    assert codes(await decide([s])) == [(False, "pending", "not_permitted")]
+    assert world.linked == [] and world.versions == []
+
+
+async def test_supersedes_unknown_is_not_found(world: World) -> None:
+    new, old = decision("m-1", "decision:1111111111111111"), decision("m-2", "decision:2222")
+    world.add(new, old)
+    s = supersedes(new, old)
+    world.rows = [s]
+    # No live decision the caller can read at the key: the answer never says one exists.
+    world.kept = {old.memory_key: "unknown"}
+    assert codes(await decide([s])) == [(False, "pending", "not_found")]
+    assert world.linked == [] and world.versions == []
+
+
+async def test_failed_supersede_writes_no_edge(world: World) -> None:
+    new, old = decision("m-1", "decision:1111111111111111"), decision("m-2", "decision:2222")
+    other, its_old = decision("m-3", "decision:3333333333333333"), decision("m-4", "decision:4")
+    world.add(new, old, other, its_old)
+    rows = [supersedes(new, old), supersedes(other, its_old)]
+    world.rows = rows
+    world.fail = {new.memory_key}
+    assert codes(await decide(rows)) == [
+        (False, "pending", "write_failed"),
+        (True, "accepted", ""),
+    ]
+    # The rows a failed supersede retired are followed all the same.
+    assert [winner for _, winner, _ in world.followed] == ["m-1", "m-3"]
+    (linked,) = world.linked
+    assert [(e["from_key"], e["to_key"]) for e in linked] == [
+        (other.memory_key, its_old.memory_key)
+    ]
+
+
+async def test_supersedes_from_an_undecided_decision_is_stale(world: World) -> None:
+    proposed = decision("m-1", "decision:1111111111111111", tags=["decision", "decision:proposed"])
+    retyped = head("m-2", "decision:2222222222222222")  # no longer a decision
+    new, old = decision("m-3", "decision:3333333333333333"), decision("m-4", "decision:4444")
+    world.add(proposed, retyped, new, old)
+    rows = [supersedes(proposed, old), supersedes(new, retyped)]
+    world.rows = rows
+    assert codes(await decide(rows)) == [(False, "stale", "row_changed")] * 2
+    assert world.writes() == []
+
+
+async def test_supersedes_over_a_live_edge_retires_and_writes_no_edge(world: World) -> None:
+    new, old = decision("m-1", "decision:1111111111111111"), decision("m-2", "decision:2222")
+    s = supersedes(new, old)
+    # What an accept that crashed before its versions were written leaves: the older
+    # decision behind the new one, and the edge.
+    world.add(new, old.model_copy(update={"status": "superseded", "superseded_by": "m-1"}))
+    world.live = {(new.memory_key, old.memory_key, "supersedes")}
+    world.rows = [s]
+    assert codes(await decide([s])) == [(True, "accepted", "")]
+    assert world.writes() == [("supersede_keys", [new.memory_key, old.memory_key])]
+
+
+@pytest.mark.parametrize("failed", ["supersede", "link"])
+async def test_a_supersedes_accept_that_failed_after_the_retirement_is_taken_again(
+    world: World, failed: str
+) -> None:
+    # The older decision left behind the new one, then the retirement's own close or the
+    # edge insert failed: the same accept sent again closes the record and writes the edge.
+    # Fails when the retired end reads as changed and the retry answers `row_changed`,
+    # leaving the record open and no edge.
+    new, old = decision("m-1", "decision:1111111111111111"), decision("m-2", "decision:2222")
+    world.add(new, old)
+    s = supersedes(new, old)
+    world.rows = [s]
+    world.fail = {new.memory_key if failed == "supersede" else "supersedes"}
+    assert codes(await decide([s])) == [(False, "pending", "write_failed")]
+    assert world.heads["m-2"].status == "superseded" and world.linked == []
+    world.fail, world.calls = set(), []
+    assert codes(await decide([s])) == [(True, "accepted", "")]
+    assert world.writes() == [
+        ("supersede_keys", [new.memory_key, old.memory_key]),
+        ("link_edge", ["supersedes"]),
+    ]
+
+
+async def test_a_decision_retired_behind_another_is_no_supersedes_end(world: World) -> None:
+    # Only the new decision the suggestion names may stand ahead of a retired older end.
+    new, old = decision("m-1", "decision:1111111111111111"), decision("m-2", "decision:2222")
+    s = supersedes(new, old)
+    world.add(new, old.model_copy(update={"status": "superseded", "superseded_by": "m-9"}))
+    world.rows = [s]
+    assert codes(await decide([s])) == [(False, "stale", "row_changed")]
+    assert world.writes() == []
+
+
+async def test_supersedes_past_the_call_cap_answer_write_failed(world: World) -> None:
+    # Each new decision costs one supersede_keys call, which the op's budget prices: the
+    # links of new decisions past the cap are left for the same ids sent again.
+    cap = link_suggestions.SUPERSEDE_CALLS
+    news = [decision(f"m-{n}", f"decision:{n:016d}") for n in range(cap + 1)]
+    olds = [decision(f"m-old-{n}", f"decision:{n + 100:016d}") for n in range(cap + 1)]
+    world.add(*news, *olds)
+    rows = [supersedes(new, old) for new, old in zip(news, olds, strict=True)]
+    world.rows = rows
+    assert codes(await decide(rows)) == [(True, "accepted", "")] * cap + [
+        (False, "pending", "write_failed")
+    ]
+    assert [c[1][0] for c in world.writes() if c[0] == "supersede_keys"] == [
+        new.memory_key for new in news[:cap]
+    ]
+    world.calls = []
+    assert codes(await decide(rows)) == [(False, "accepted", "not_pending")] * cap + [
+        (True, "accepted", "")
+    ]
+    assert world.writes() == [
+        ("supersede_keys", [news[cap].memory_key, olds[cap].memory_key]),
+        ("link_edge", ["supersedes"]),
+    ]

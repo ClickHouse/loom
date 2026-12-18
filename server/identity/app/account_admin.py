@@ -20,7 +20,7 @@ from server.auth.grant_claims import (
     to_its_end_within_claims,
     trusts_change,
 )
-from server.core import pg, pg_mirrors, pg_registry
+from server.core import pg, pg_grants, pg_mirrors, pg_registry
 from server.core.errors import AuthInsufficientError, GrantBusyError
 from server.core.logging_config import log_value
 from server.core.naming import SSO_NAMESPACE_PREFIX
@@ -207,7 +207,7 @@ async def link_plan(
     another account that names `email`: the refusal names that account where its org
     admits the caller, and the address alone where it refuses."""
     from server.auth.claim_codes import is_unclaimed
-    from server.core.ch import get_client, own_write_reads
+    from server.core.ch import own_write_reads
     from server.identity.store import namespaces
 
     if settings.oauth_login_provider != "oidc":
@@ -255,11 +255,7 @@ async def link_plan(
                 f"sign-in made it?): `loom claim-release {taken}` first; its memories stay "
                 "behind in it, and grants made to it must be made again"
             )
-        grants = await get_client().query_all(
-            "SELECT * FROM loom.namespace_grants FINAL WHERE org = {org:String} "
-            "AND lower(subject) = {was:String}",
-            params={"org": org, "was": was.lower()},  # grants match in any case, as at the gate
-        )
+        grants = await _grants_under(org, was)
     pending = [g for g in grants if g["revoked_at"] is None and g["status"] == "pending"]
     live = [g for g in grants if g["revoked_at"] is None]
     was_linked = elsewhere = False
@@ -300,16 +296,42 @@ async def link_plan(
     # every row is carried: each goes to the subject revoked, so the cap outlives the tie.
     revoked = [g for g in grants if elsewhere or g["revoked_at"] is not None] if was else []
     if revoked:
-        with own_write_reads():
-            own = await get_client().query_all(
-                "SELECT DISTINCT namespace FROM loom.namespace_grants FINAL "
-                "WHERE org = {org:String} AND lower(subject) = lower({owner:String})",
-                params={"org": org, "owner": str(row["owner_email"])},
-            )
+        mine = await _namespaces_granted(org, str(row["owner_email"]))
         # Where the subject has a row of its own it caps its tokens already.
-        mine = {r["namespace"] for r in own}
         revoked = [g for g in revoked if g["namespace"] not in mine]
     return {"row": row, "was": was, "revoked": revoked, "elsewhere": elsewhere}
+
+
+async def _grants_under(org: str, address: str) -> list[dict[str, Any]]:
+    """Every row stored under `address` in any case, as the gate matches a grant."""
+    from server.core.ch import get_client
+
+    if pg.enabled():
+        return await pg.fetch_rows(
+            "SELECT * FROM loom.namespace_grants WHERE org = $1 AND lower(subject) = $2",
+            org,
+            address.lower(),
+        )
+    return await get_client().query_all(
+        "SELECT * FROM loom.namespace_grants FINAL WHERE org = {org:String} "
+        "AND lower(subject) = {was:String}",
+        params={"org": org, "was": address.lower()},
+    )
+
+
+async def _namespaces_granted(org: str, subject: str) -> set[str]:
+    """The namespaces where `subject`, in any case, holds a row."""
+    from server.core.ch import get_client, own_write_reads
+
+    if pg.enabled():
+        return set(await pg_grants.granted_namespaces(org, [subject]))
+    with own_write_reads():
+        own = await get_client().query_all(
+            "SELECT DISTINCT namespace FROM loom.namespace_grants FINAL "
+            "WHERE org = {org:String} AND lower(subject) = lower({owner:String})",
+            params={"org": org, "owner": subject},
+        )
+    return {r["namespace"] for r in own}
 
 
 @pg_registry.landing()
@@ -399,12 +421,15 @@ async def _carry_revoked(revoked: list[dict[str, Any]], owner: str, by: str) -> 
     async with AsyncExitStack() as held:
         for ns in names:  # sorted, as grant claims nest
             await held.enter_async_context(grant_change(org, ns, owner))
-        rows = await get_client().query_all(
-            "SELECT namespace FROM loom.namespace_grants FINAL WHERE org = {org:String} "
-            "AND namespace IN {names:Array(String)} AND lower(subject) = lower({owner:String})",
-            params={"org": org, "names": names, "owner": owner},
-        )
-        has = {r["namespace"] for r in rows}
+        if pg.enabled():
+            has = set(await pg_grants.granted_namespaces(org, [owner])) & set(names)
+        else:
+            rows = await get_client().query_all(
+                "SELECT namespace FROM loom.namespace_grants FINAL WHERE org = {org:String} "
+                "AND namespace IN {names:Array(String)} AND lower(subject) = lower({owner:String})",
+                params={"org": org, "names": names, "owner": owner},
+            )
+            has = {r["namespace"] for r in rows}
         now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
         carried = {g["namespace"]: g for g in revoked if g["namespace"] not in has}
         await grants.insert_rows(

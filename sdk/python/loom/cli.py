@@ -8,8 +8,6 @@ with only the SDK installed; the server's `loom` command hands these commands to
 
 `loom call` reaches the whole API with the stored session (or LOOM_API_KEY):
 
-  loom call grants.pending_for_me
-  loom call grants.approve namespace=support subject=bob@example.com decision=approve
   loom call memory.search query="deploy window" top_k=5 --namespace support
   loom call /v1/me/service_accounts
   loom call /v1/me/service_accounts.create --data '{"name": "ci", "namespaces": ["support"]}'
@@ -58,7 +56,8 @@ references to it, and `loom reports take`, `release`, `ask-evidence`, `resolve`,
 `loom report`, without the `s`, prints a bug report about Loom itself.
 
 `loom worklist` prints what waits for a person's decision in a namespace, by kind, and
-with `--kind` one kind's rows (`loom worklist --help`).
+with `--kind` one kind's rows, then how many join requests wait for you
+(`loom worklist --help`).
 
 `loom erasure speaker preview` lists where one person's words are in a namespace's
 meetings and chats and what an erasure would change, and changes nothing; `loom erasure
@@ -72,7 +71,8 @@ merges of one agent's near-duplicate memories to a file with `--out`, and merges
 clusters named with `--apply <file> --only <hash>` (`loom memory --help`).
 
 `loom namespace list` prints the namespaces you reach and whether each is in your
-sessions (`loom namespace --help`).
+sessions, `loom namespace requests` the join requests that wait for you, and
+`loom namespace approve` and `loom namespace deny` decide one (`loom namespace --help`).
 
 `loom instructions sync` renders one instruction file into the files other coding agents
 read, and with `--check` names each copy that drifted (`loom instructions --help`).

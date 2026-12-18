@@ -6582,7 +6582,7 @@ in ClickHouse as before.
      process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
      ([how a table moves](storage-layout.md#how-a-table-moves)); `loom migrate` run before
-     the start runs them first. N names these thirty-seven steps:
+     the start runs them first. N names these thirty-eight steps:
      `queue_carried:delete_version_checks`, which carries the owed delete_version checks
      into Postgres jobs (rule 323), `run_claims_copied`, which copies the run id claims
      (rule 343), `tasks_copied`, which copies the live tasks and empties the lease KeeperMap
@@ -6619,9 +6619,10 @@ in ClickHouse as before.
      `queue_carried:code_coverage_watches`, which copies the live undelivered coverage
      watches (rule 435), `table_copied:namespace_calibration_result` and
      `table_copied:embedder_calibration`, which copy the similarity calibrations and keep
-     the ClickHouse tables (rule 446), `heads_copied:knowledge_sources`,
-     `heads_copied:knowledge_source_push` and `heads_copied:knowledge_mirrors`, the
-     document-source registry's copies (rule 454),
+     the ClickHouse tables (rule 446), `head_copied:namespace_grants`, which copies the
+     namespace grants into their Postgres head and leaves the ClickHouse rows frozen
+     (rule 496), `heads_copied:knowledge_sources`, `heads_copied:knowledge_source_push` and
+     `heads_copied:knowledge_mirrors`, the document-source registry's copies (rule 454),
      `heads_copied:knowledge_source_retirements` and
      `heads_copied:knowledge_source_exclusions`, the retirement queue's and the exclusion
      lists' copies (rule 460), `heads_copied:record_schemas`, the record schemas' copy (rule
@@ -9237,11 +9238,14 @@ in ClickHouse as before.
      `loom_op`, which a client reads as a server that predates the op. An accepted link
      is an ordinary `loom.operator_edges` row, written as `memory.link` writes one, and
      an accepted kind an ordinary version of its row (its `memory_type` and an
-     experiment's status tag), so N-1 serves both as it serves any edge or row. The
-     suggestion versions and rejection rows it writes use the columns of rule 347, which
-     N-1 reads. A kind is accepted only while the kinds gate of rule 346 is open; while
-     it is closed the kind answers `write_failed` and stays pending, and an evidence link
-     is written with the hypothesis's status left to the next write that reads the gate.
+     experiment's status tag), so N-1 serves both as it serves any edge or row. An
+     accepted `supersedes` link first retires the older decision through rule 368's
+     steps, then writes its edge; the superseded rows and closed record are rule 368's,
+     which N-1 reads as it reads any. The suggestion versions and rejection rows it
+     writes use the columns of rule 347, which N-1 reads. A kind is accepted only while
+     the kinds gate of rule 346 is open; while it is closed the kind answers
+     `write_failed` and stays pending, and an evidence link is written with the
+     hypothesis's status left to the next write that reads the gate.
      N's `memory.proposal_decide` drops the pending suggestions of a held row it rejects
      and clears `held` on those of one it keeps, and N's `memory.redact` drops the
      pending suggestions bound to the redacted version and deletes every stored version
@@ -10131,10 +10135,80 @@ in ClickHouse as before.
      writing there, or `namespace.snapshot` and then `namespace.restore` into the new name
      moves them. N-1's plugin hook writing for a new project whose folder name is not of
      that form is refused by N, and the hook drops the refusal as it drops any failed
-     write. `loom ingest-sessions` reads the off-the-record ledger under both the new and
+     write. `loom ingest-transcript` reads the off-the-record ledger under both the new and
      the old name, and `loom import-native-memory` writes by default where the plugin now
      writes. Nothing new is stored, so a rollback leaves nothing behind.
      `tests/unit/test_new_namespace_names.py` checks N's side; the mixed-version gate does
+     not check this rule.
+
+493. **N counts unpriced model calls** (no migration: `unpriced_calls` and the
+     `unpriced` element of `cost_by_model` come from rule 469): N fills both on a ledger
+     row for each model call with no price for the call's kind (`is_priced_for`), and
+     N's `cost.summary` answers `unpriced_ops` and `total_unpriced_ops`, and its
+     `cost.budget_status` answers `partial` and `unpriced_ops`. N-1 writes 0 in both, so
+     while both builds serve, and over every window that holds an N-1 row afterwards,
+     N's counts and `partial` cover only N's rows. N-1's answers lack the new fields;
+     N's dashboard reads a missing field as absent and shows the spend as before. A
+     rollback leaves the counts N wrote, which N-1 never reads.
+     `tests/unit/test_cost_summary_model_entries.py` and
+     `tests/unit/test_cost_budget_status.py` check N's side; the mixed-version gate
+     checks both builds' answers (`cost_by_model_across`).
+
+494. **The conflict backlog counts agents' and services' writes** (`agent_written` on
+     `conflicts.list`'s `backlog` and in `mentor.brief`'s `conflict_backlog`; no
+     migration, no stored form): N counts a conflicted row with a `process:` actor that no
+     plugin captured in `agent_written`, where N-1 counts it in `unknown`. While both
+     builds serve, the same namespace's split answers either way. N's dashboard leaves the
+     agent or service count out of a line an N-1 replica answered. N-1's dashboard and
+     SDKs ignore the field, so a tab on N-1's bundle shows those rows in no count, and
+     draws no backlog card when they are the namespace's only conflicted rows. Nothing is
+     stored, so a rollback leaves nothing behind. `tests/unit/test_conflicts_repo.py` and
+     `frontend/src/views/admin/ReviewQueue.test.tsx` check N's side; the mixed-version gate
+     does not check this rule.
+
+495. **A rejection its Undo reopened is no decision in `curator.status`** (no migration,
+     no stored form): N reads the `memory.proposal_reopen` audit rows beside the
+     acceptances and rejections, and counts in none of `rejected_7d`, `rejected_30d`,
+     `decided_7d` and `overridden_30d` a rejection whose next decision row on the same
+     proposal is a reopen. N-1 counts it. While both builds serve, the same namespace's
+     counts answer either way, and a dashboard tab shows whichever replica answered.
+     The fields and their types are unchanged, so no client reads anything new. Nothing
+     is stored, so a rollback leaves nothing behind. `tests/unit/test_curator_status.py`
+     checks N's side; the mixed-version gate does not check this rule.
+
+496. **Namespace grants in Postgres** (`loom.namespace_grants`, Postgres migration
+     `115_namespace_grants.sql`): under the Postgres authority N reads and writes every
+     grant row in the Postgres head, each write in the transaction that moves the org's
+     grants generation (rule 348). The first boot of N copies ClickHouse's rows into the
+     head once, revoked and pending ones too; a row whose subject Postgres cannot store is
+     left out and logged, which closes the access it gave. The ClickHouse rows stay, frozen:
+     no grant read or write reaches them but the copy and a user erasure; a statement over
+     every table with an `org` column (org deletion, the org name probe, the held-bytes
+     count) still sees them. A Postgres restored to a point before the copy ended has no
+     record of it, and `loom reconcile` (or the next boot) copies the frozen rows again, so
+     the grants come back as they were at the copy, less what an erasure deleted since; a
+     ClickHouse restore needs nothing more, since no grant read reaches them. A user erasure
+     erases the head and the registry's personal and collection rows (rule 445) in Postgres
+     steps of their own, `pg_grants.revoke`, `pg_personal.retire` and
+     `pg_collections.forget_owner`, each marking itself in `erasure_ledger.pg_steps`, and
+     takes the user off the frozen rows and the invitations in the ClickHouse step
+     `grants.revoke` and off the collection tree in `collections.forget_owner`;
+     `personal.retire` has no ClickHouse half under Postgres. `loom reconcile` runs only the
+     restored store's steps again. N-1 reads and writes the ClickHouse table; N is part of
+     the full stop after 1.4, so no N-1 process serves beside it. Under the ClickHouse
+     authority N reads and writes the table as N-1. A rollback is the full stop's restore of
+     both stores. The mixed-version gate does not check this rule.
+
+497. **A run counts its client's closes** (`closes` in a run's metadata; no migration):
+     from a client's second `run.complete` on a run, N writes how many times the client
+     closed it, keeps the count when it cuts a large metadata, and drops a `closes` key a
+     client sends to `run.begin` or `run.complete`. N-1 neither writes nor drops it: a run
+     closed again on an N-1 replica keeps the count N stored without adding to it, a client
+     may set the key through N-1, and N-1 drops it when it cuts a metadata. N's dashboard
+     says a run with a count of two or more was closed that many times; N-1's dashboard
+     shows the key only in the run's raw metadata. A rollback leaves the counts N wrote,
+     which N-1 shows the same way. `tests/unit/test_run_ledger.py` and
+     `frontend/src/views/Runs.detail.test.tsx` check N's side; the mixed-version gate does
      not check this rule.
 
 ## What checks them
@@ -10228,9 +10302,11 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   knows the fields keeps them (`decision_schema_across`, rule 287);
 - `cost.summary` grouped by `model` on this build books the ledger row of an op each
   build served, which called no model, under `''`, and splits a row stored with
-  `cost_by_model` into one row per model whose costs sum to the op's, counting the op
-  once in `total_ops`; the base build reads that row as one op of the same cost
-  (`cost_by_model_across`, rule 469);
+  `cost_by_model` into one row per model whose costs sum to the op's, counting the op,
+  which called an unpriced model, once in `total_ops` and once in `total_unpriced_ops`;
+  the base build reads that row as one op of the same cost. This build answers the
+  namespace's `cost.budget_status` as `partial`, and the base build answers it without
+  the field (`cost_by_model_across`, rules 469 and 493);
 - a build on a ledger newer than itself logs the WARNING;
 - every asset each dashboard page names loads from a replica of the other build
   (rule 9);

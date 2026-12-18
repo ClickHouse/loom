@@ -1,4 +1,5 @@
-"""The built-in record schema a decision is written under: its name and its fields."""
+"""The built-in record schema a decision is written under: its name and its fields, and
+whose decisions a new decision's writer may retire."""
 
 from __future__ import annotations
 
@@ -6,6 +7,7 @@ import re
 from collections.abc import Collection
 from typing import Any, Final, Literal
 
+from server.core.naming import named
 from server.memory.domain.record_identity import KEY_HEX
 
 SCHEMA_NAME = "decision"
@@ -36,6 +38,15 @@ DECISION_KEY: Final = re.compile(rf"{SCHEMA_NAME}:[0-9a-f]{{{KEY_HEX}}}")
 def is_decision_key(text: str) -> bool:
     """Whether `text` is a decision key exactly, lower-case hex."""
     return DECISION_KEY.fullmatch(text) is not None
+
+
+def may_retire(user_id: str, session_id: str, writer_user_id: str, writer_session_id: str) -> bool:
+    """Whether a new decision's writer may retire a decision row of (`user_id`,
+    `session_id`) at another key: a team row, or the writer's own, of its user in no
+    session or the writer's."""
+    user, session = named(user_id), named(session_id)
+    team = user is None and session is None
+    return team or (user == named(writer_user_id) and session in (None, named(writer_session_id)))
 
 
 def is_decision(memory_type: str, tags: Collection[str]) -> bool:

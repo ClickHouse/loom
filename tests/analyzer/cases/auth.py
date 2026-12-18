@@ -91,13 +91,11 @@ async def _postgres_mode(ch: RecordingCH, c: dict[str, Any]) -> None:
         adoption._REGISTERED_PAIRS_OF + adoption._PAIRS_SETTINGS, params={"owners": ["a@x.io"]}
     )
     await ch.query_all(otel_probes._AGENT_MARKS_SQL, params={"window": 600})
-    subs = {"org": ORG, "subs": ["alice@x.io"]}
-    await ch.query_all(me_service_accounts._ADMIN_NAMESPACES, params=subs)
     await ch.query_all(me_service_accounts._LAST_USED, params={"org": ORG, "subjects": ["sa:t1-1"]})
-    # The name-in-use read less its token leg, with and without the org admins' leg.
-    held = self_signup._HELD_ACCOUNTS + self_signup._HELD_TASKS
-    for admins in ("", self_signup._LIVE_ORG_ADMIN):
-        await ch.query_one(held + admins, params={"org": ORG, "name": "alice@x.io"})
+    # The name-in-use read's task legs, the rest read in Postgres. No org admins' leg: it
+    # joins only under ClickHouse-only.
+    held = self_signup._HELD_TASKS + self_signup._CH_TASK_EVENT_POSTED
+    await ch.query_one(held, params={"org": ORG, "name": "alice@x.io"})
 
 
 def _scim_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:

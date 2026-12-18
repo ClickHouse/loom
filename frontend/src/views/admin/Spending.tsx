@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { NumberField } from "@clickhouse/click-ui/NumberField";
@@ -119,6 +120,8 @@ function SpendTab() {
   // The server's count of the ops behind `rows`, each once: by model an op of two models
   // is in two rows.
   const [totalOps, setTotalOps] = useState(0);
+  // The server's count of those ops that called a model with no price, each once.
+  const [totalUnpriced, setTotalUnpriced] = useState(0);
   const [budget, setBudget] = useState<BudgetStatus | null>(null);
   const [orgBudget, setOrgBudget] = useState<BudgetStatus | null>(null);
   const [pickedBreakdown, setPickedBreakdown] = useState<Breakdown>("operation");
@@ -218,6 +221,7 @@ function SpendTab() {
           if (live()) {
             setRows(r.rows || []);
             setTotalOps(r.total_ops);
+            setTotalUnpriced(r.total_unpriced_ops ?? 0);
             setRowsBy(breakdown);
           }
         })
@@ -306,6 +310,14 @@ function SpendTab() {
   }
   const days = Array.from(byDay.entries()).sort();
   const maxCost = Math.max(0.0001, ...days.map(([, c]) => c));
+  // Ops that called a model with no price leave their cost out of every total here. The Model
+  // breakdown names those models, and this namespace's other breakdowns offer it. The org-wide
+  // one does not: its ops can lie in another namespace, whose models this one's breakdown omits.
+  const unpricedShown = rows !== null && rows.length > 0 && totalUnpriced > 0;
+  const unpricedModels =
+    rowsBy === "model"
+      ? [...new Set((rows || []).flatMap((r) => (r.model && (r.unpriced_ops ?? 0) > 0 ? [r.model] : [])))]
+      : [];
 
   const allOps = (
     <Checkbox
@@ -324,7 +336,8 @@ function SpendTab() {
 
   return (
     <>
-      {orgBudget && orgBudget.spent_24h_usd !== null && orgBudget.spent_24h_usd > 0 && (
+      {/* Spend that every unpriced call left at $0 still shows, as a lower bound. */}
+      {orgBudget && orgBudget.spent_24h_usd !== null && (orgBudget.spent_24h_usd > 0 || orgBudget.partial) && (
         <div className="mb-4 rounded-xl border border-border bg-surface p-4 flex items-baseline justify-between gap-3">
           <div>
             <div className="text-xs text-text-muted mb-1">Org-wide 24h spend</div>
@@ -334,6 +347,7 @@ function SpendTab() {
             across {orgBudget.namespaces_with_spend ?? 0} namespace
             {(orgBudget.namespaces_with_spend ?? 0) === 1 ? "" : "s"} in{" "}
             <span className="font-mono">{identity.org}</span>
+            {orgBudget.partial && <div>{lowerBound(orgBudget)}</div>}
           </div>
         </div>
       )}
@@ -358,6 +372,7 @@ function SpendTab() {
           </div>
           {/* Click UI's ProgressBar sets no role or value, so the meter's ARIA is passed in.
               Past the cap the bar stays full and the value text says by how much. */}
+          {budget.partial && <p className="mt-0 mb-2 text-xs text-text-muted">{lowerBound(budget)}</p>}
           {pct !== null && budget.spent_24h_usd !== null && (
             <ProgressBar
               type="small"
@@ -409,23 +424,57 @@ function SpendTab() {
           description={`No API calls against ${where} in the last 7 days. Activity (reads + LLM-touching writes) shows up here once your agent runs.`}
         />
       )}
-      {rows !== null && rows.length > 0 && totalCost === 0 && totalTokens === 0 && totalEmbedTokens === 0 && (
-        <Alert
-          className="mb-5"
-          state="neutral"
-          showIcon
-          text={
-            <>
-              <strong>$0 in this window.</strong> The {totalOps.toLocaleString()} operations counted are all read-only
-              API calls (memory listing, audit reads, etc.) that don't hit a paid provider. Cost shows up here once Loom
-              makes a model or embedding call for {where} (indexing memories, extracting entities, answering questions,
-              summarising code).
-            </>
-          }
-        />
+      {unpricedShown && (
+        <div className="mb-5">
+          <Alert
+            state="warning"
+            showIcon
+            text={
+              <>
+                <strong>
+                  {totalUnpriced.toLocaleString()} {totalUnpriced === 1 ? "operation" : "operations"} called a model
+                  with no price.
+                </strong>{" "}
+                Their cost is missing from these totals.{" "}
+                {unpricedModels.length > 0 && (
+                  <>
+                    Models with no price: <span className="font-mono">{unpricedModels.join(", ")}</span>.{" "}
+                  </>
+                )}
+                An assistant route alias (an inference profile, for example) is priced as the model set in{" "}
+                <code>assistant_price_model</code>. Any other model is priced by a Loom release that adds it.
+              </>
+            }
+          />
+          {rowsBy !== "model" && rowsBy !== "namespace" && (
+            <Button type="secondary" htmlType="button" className="mt-2" onClick={() => setPickedBreakdown("model")}>
+              Show by model
+            </Button>
+          )}
+        </div>
       )}
+      {!unpricedShown &&
+        rows !== null &&
+        rows.length > 0 &&
+        totalCost === 0 &&
+        totalTokens === 0 &&
+        totalEmbedTokens === 0 && (
+          <Alert
+            className="mb-5"
+            state="neutral"
+            showIcon
+            text={
+              <>
+                <strong>$0 in this window.</strong> The {totalOps.toLocaleString()} operations counted are all read-only
+                API calls (memory listing, audit reads, etc.) that don't hit a paid provider. Cost shows up here once
+                Loom makes a model or embedding call for {where} (indexing memories, extracting entities, answering
+                questions, summarising code).
+              </>
+            }
+          />
+        )}
 
-      {rows !== null && rows.length > 0 && totalEmbedTokens > 0 && totalCost === 0 && (
+      {!unpricedShown && rows !== null && rows.length > 0 && totalEmbedTokens > 0 && totalCost === 0 && (
         <Alert
           className="mb-5"
           state="warning"
@@ -554,12 +603,18 @@ function SpendTab() {
                   },
                   { label: <span className="tabular text-xs text-text-muted">{Math.round(r.latency_p95_ms)}</span> },
                   {
-                    label:
-                      r.cost_usd > 0 ? (
-                        <span className="tabular font-mono">${r.cost_usd.toFixed(4)}</span>
-                      ) : (
-                        <span className="text-text-muted">—</span>
-                      ),
+                    label: (
+                      <span className="inline-flex items-center gap-1.5">
+                        {r.cost_usd > 0 ? (
+                          <span className="tabular font-mono">${r.cost_usd.toFixed(4)}</span>
+                        ) : (
+                          <span className="text-text-muted">—</span>
+                        )}
+                        {breakdown === "model" && (r.unpriced_ops ?? 0) > 0 && (
+                          <Badge text="no price" state="warning" size="sm" />
+                        )}
+                      </span>
+                    ),
                   },
                 ],
               }))}
@@ -580,6 +635,13 @@ function agentCell(r: CostRow): ReactNode {
   ) : (
     displayAgent(r.agent)
   );
+}
+
+/** The budget line for a spend that leaves out the ops that called a model with no price. */
+function lowerBound(b: BudgetStatus): string {
+  const n = b.unpriced_ops;
+  if (n == null) return "Spend is a lower bound: some operations had no price";
+  return `Spend is a lower bound: ${n.toLocaleString()} ${n === 1 ? "operation" : "operations"} had no price`;
 }
 
 function fmt(n: number): string {

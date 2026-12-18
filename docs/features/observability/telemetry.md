@@ -242,8 +242,10 @@ after the request has returned. `bot` and `audience` name the bot a call ran as 
 principal its answer reached, `''` when unrecorded.
 `cost_by_model` books each model's share of `upstream_cost_usd`
 ([cost accounting](../../architecture/llm-architecture.md#cost-accounting)).
-`unpriced_calls`, and each entry's `unpriced`, are for the calls of a model the price
-table does not list; no writer counts them, so both read 0.
+`unpriced_calls`, and each entry's `unpriced`, count the calls whose model has no price
+for that kind of call (completion or embedding), even when the caller reported a dollar
+figure; a row written by a build that does not count them reads 0
+([unpriced models](./cost-and-usage.md#limits-and-failure-modes)).
 
 A string in a row that UTF-8 cannot encode is stored with `?` in place of what cannot be
 encoded. The same holds for `loom.events`, `loom.memory_usage_events`,

@@ -195,7 +195,10 @@ async def test_a_rejection_without_a_hash_is_not_applied(bench: _Bench) -> None:
             "hash_required",
             "",
         )
-        assert out.reason == "send the content hash of the text you read for this key"
+        assert out.reason == (
+            "send this key's content_sha256 in approved_sha256, as memory.get_by_id or "
+            "memory.proposals served it for the text you read"
+        )
     assert await bench.table() == before and before[("p1", _id(1))] == ("proposed", 1)
     assert len(bench.audits) == 1 and bench.mirrored == ["sentinel"]
 

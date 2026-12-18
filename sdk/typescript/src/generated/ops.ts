@@ -3572,6 +3572,7 @@ export interface ConflictBacklog {
 export interface ConflictSourceCounts {
   plugin_captured?: number;
   caller_written?: number;
+  agent_written?: number;
   unknown?: number;
 }
 
@@ -4388,6 +4389,8 @@ export interface CostBudgetStatusOutput {
   namespace_over_cap?: boolean | null;
   pct_of_cap?: number | null;
   namespaces_with_spend?: number;
+  partial?: boolean;
+  unpriced_ops?: number | null;
 }
 
 export interface TurnUsage {
@@ -4458,12 +4461,14 @@ export interface CostSummaryRow {
   cache_saved_usd?: number;
   response_tokens?: number | null;
   response_tokens_basis?: "estimated_bytes_by_class";
+  unpriced_ops?: number;
 }
 
 export interface CostSummaryOutput {
   rows: CostSummaryRow[];
   total_ops: number;
   total_errors: number;
+  total_unpriced_ops?: number;
   total_cost_usd: number;
   cache_hits?: number;
   cache_saved_usd?: number;

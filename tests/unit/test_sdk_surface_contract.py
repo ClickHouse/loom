@@ -10,6 +10,8 @@
   every marked line of `sdk_typing/negative.py` is rejected with the named
   code and nothing else errors; `sdk_typing/sync_clients.py` is the blocking
   client surface of `SyncAgent`.
+- An `agent.memory` method that returns an op's answer is typed with that op's
+  output `TypedDict` from `loom.ops`, never a plain dict.
 """
 
 from __future__ import annotations
@@ -20,13 +22,17 @@ import os
 import re
 import subprocess
 import sys
+import types
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args, get_origin, get_type_hints, is_typeddict
 
 import loom
 import pytest
-from loom import Agent, Datapack, SyncAgent
+from loom import Agent, Datapack, SyncAgent, ops
+from loom.memory import MemoryClient
 from loom.sync import _CLIENT_ATTRS
+
+from scripts.codegen.op_reach_census import _sdk_index
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -317,3 +323,27 @@ def test_typing_fixture_negative_is_rejected_where_marked(tmp_path: Path) -> Non
         )
     unexpected = sorted(ln for ln in by_line if ln not in expected)
     assert not unexpected, f"unmarked lines errored: {[(ln, by_line[ln]) for ln in unexpected]}"
+
+
+# ---- typed answers ----------------------------------------------------------
+
+
+def test_memory_methods_return_their_ops_typed_answer() -> None:
+    """Fails when an `agent.memory` method that posts an op is typed to return a plain
+    dict, or a TypedDict that lacks a key of the op's output: it returns the op's
+    `loom.ops` output TypedDict, or one adding the SDK's own keys to it (`set`)."""
+    posted = _sdk_index(ROOT)[0]["MemoryClient"]
+    assert posted["set"] == {"memory.set"}
+    for name, op_names in sorted(posted.items()):
+        returned = get_type_hints(getattr(MemoryClient, name))["return"]
+        members = get_args(returned) if isinstance(returned, types.UnionType) else (returned,)
+        for member in members:
+            assert member is not dict and get_origin(member) is not dict, (
+                f"MemoryClient.{name} returns {returned}: type it with the op's output TypedDict"
+            )
+            if not is_typeddict(member):
+                continue
+            for op in op_names:
+                output = getattr(ops, ops.OPS[op].output)
+                missing = output.__annotations__.keys() - member.__annotations__.keys()
+                assert not missing, f"MemoryClient.{name} returns {member.__name__}, no {missing}"

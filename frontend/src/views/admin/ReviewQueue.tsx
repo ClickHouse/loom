@@ -26,6 +26,7 @@ import {
   type AutoResolvedRow,
   type ConflictRow,
   type ConflictBacklog,
+  type ConflictSourceCounts,
   type AllowlistRow,
   type ResolveDecision,
   type LearningEntry,
@@ -36,6 +37,8 @@ import {
   parseAuditSubject,
   type AuditEntry,
   storedToken,
+  countReview,
+  type ReviewCounts,
 } from "../../api";
 import { curatorStatus, type CuratorDraft } from "../../api/curator";
 import { settles, type KindCount, type ReviewWork } from "../../api/reviewWork";
@@ -80,7 +83,7 @@ import { callReason, type GatedNamespaceOp } from "../../lib/callReason";
 import { useOpReason } from "../../lib/useOpReason";
 import { GatedIconButton } from "../../components/ui/GatedIconButton";
 import { canCall } from "../../lib/canCall";
-import { sharedReviewCount } from "../../lib/sharedReads";
+import { forgetShared, shared } from "../../lib/sharedReads";
 import { listReviewQueue } from "../../api/reviewQueue";
 import { memoryReadLimits } from "../../lib/readScope";
 import { useRowNav } from "../../lib/useRowNav";
@@ -100,6 +103,16 @@ import { learningSource } from "../../lib/learningWords";
 
 // The Meetings and chat tab's code loads when the tab first opens, with its rows' quotes and
 // review actions.
+/** The namespace's conflict counts (`countReview`), once per 25 s for every asker: the
+ *  Conflicts tab reads them, and reads them again after each decision. `fresh` counts
+ *  now instead of answering from the replica's cache, and drops the answer held; an asker
+ *  that does not ask fresh takes the newest answer held, fresh or not. */
+function sharedReviewCount(id: { org: string; namespace: string }, fresh = false): Promise<ReviewCounts> {
+  const key = `review_count:${id.org}/${id.namespace}`;
+  if (fresh) forgetShared(key);
+  return shared(key, 25_000, () => countReview({ org: id.org, namespace: id.namespace }, { fresh }));
+}
+
 const DiscussionReviewTab = lazy(() => import("./DiscussionReview").then((m) => ({ default: m.DiscussionReviewTab })));
 // The Stewardship tab's code loads when the tab first opens: in the page's chunk its words
 // and its client would be one more file the boot chunk names for every page load.
@@ -1643,6 +1656,17 @@ function ConflictsPanel() {
   );
 }
 
+/** One resolver state's memories by where they came from. A server one build behind sends no
+ *  `agent_written` and counts those memories as unknown, so the line leaves that part out. */
+function sourcesLine(c: ConflictSourceCounts): string {
+  return [
+    `${fmtInt(c.plugin_captured)} captured in coding sessions`,
+    `${fmtInt(c.caller_written)} written by a person`,
+    ...(c.agent_written === undefined ? [] : [`${fmtInt(c.agent_written)} written by an agent or service`]),
+    `${fmtInt(c.unknown)} from an unknown source`,
+  ].join(" · ");
+}
+
 /** The memories in conflict by where they stand with the resolver and where they came from;
  *  nothing while every count is zero. */
 function BacklogSummary({ backlog }: { backlog: ConflictBacklog | null }) {
@@ -1652,7 +1676,8 @@ function BacklogSummary({ backlog }: { backlog: ConflictBacklog | null }) {
     ["Judged by the resolver, still open", backlog.resolver_judged],
     ["Flagged by similarity alone", backlog.cosine_only],
   ] as const;
-  if (states.every(([, c]) => c.plugin_captured + c.caller_written + c.unknown === 0)) return null;
+  if (states.every(([, c]) => c.plugin_captured + c.caller_written + (c.agent_written ?? 0) + c.unknown === 0))
+    return null;
   return (
     <Panel className="mb-4">
       <h2 className="m-0 mb-2 text-base">Memories in conflict, by where they stand</h2>
@@ -1660,10 +1685,7 @@ function BacklogSummary({ backlog }: { backlog: ConflictBacklog | null }) {
         {states.map(([label, counts]) => (
           <section key={label} aria-label={label}>
             <h3 className="m-0 text-sm">{label}</h3>
-            <p className="m-0 text-sm text-text-muted tabular">
-              {fmtInt(counts.plugin_captured)} captured in coding sessions · {fmtInt(counts.caller_written)} written by
-              a person · {fmtInt(counts.unknown)} from an unknown source
-            </p>
+            <p className="m-0 text-sm text-text-muted tabular">{sourcesLine(counts)}</p>
           </section>
         ))}
       </div>
