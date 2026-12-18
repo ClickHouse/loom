@@ -335,7 +335,8 @@ const RESTORE_REFUSED: Record<Exclude<RestoreRefusal, "purged">, string> = {
   revision_mismatch: "it changed since it was deleted",
   not_restorable: "an erasure reached it, or no delete retired it",
   expired: "the delete is too old to undo",
-  moved: "a move took it to another place; restore it from that place's Recently deleted, or move it back",
+  moved:
+    "a move took it to another place; move it back from there, or, if it was deleted there, restore it from that place's Recently deleted",
 };
 
 /** The toast of a restore that left `label` deleted; `movedTo` names the place a move took
@@ -347,7 +348,7 @@ function restoreRefusedText(
 ): string {
   if (r.reason === "purged") return purgedText(label, r.purge_cause, r.purged_at);
   if (r.reason === "moved" && movedTo)
-    return `${label} was not restored: it was moved to ${movedTo}; restore it from ${movedTo}'s Recently deleted, or move it back`;
+    return `${label} was not restored: it was moved to ${movedTo}; move it back from there, or, if it was deleted there, restore it from ${movedTo}'s Recently deleted`;
   return `${label} was not restored: ${RESTORE_REFUSED[r.reason]}`;
 }
 
