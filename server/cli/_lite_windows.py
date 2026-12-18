@@ -96,7 +96,6 @@ class WindowsService:
         self.path = root / "windows.json"
         self.pid = root / "supervisor.pid"
         self.request = root / "stop"
-        self.process: subprocess.Popen[bytes] | None = None
 
     def definition(self, config: _Config) -> str:
         if config.data == self.path.parent:
@@ -135,8 +134,7 @@ class WindowsService:
                 self.request.unlink(missing_ok=True)
             finally:
                 os.close(lock)
-        failed = self.process is not None and self.process.poll() is not None
-        return _State(loaded, failed=failed)
+        return _State(loaded)
 
     @contextmanager
     def changing(self) -> Iterator[None]:
@@ -195,7 +193,14 @@ class WindowsService:
         if action == "restart":
             self.stop(state)
         if not state.pid or action == "restart":
-            self.process = _spawn(python)
+            process = _spawn(python)
+            # Keep the command lock until stop can see the supervisor. Popen can
+            # return before the interpreter has even imported this module.
+            deadline = time.monotonic() + _TIMEOUT
+            while not self.pid.is_file() and process.poll() is None:
+                if time.monotonic() >= deadline:
+                    raise ServiceError("Windows did not report a Loom Lite supervisor PID in time")
+                time.sleep(lite._HEALTH_POLL_S)
 
     def stop(self, state: _State) -> None:
         if not state.pid:

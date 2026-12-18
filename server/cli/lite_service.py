@@ -293,7 +293,8 @@ def _wait_ready(manager: _Manager, config: _Config) -> None:
         if config.health(state.pid) is not None and lite._readiness(config.url)[0]:
             print(f"Loom Lite is ready at {config.url}")
             return
-        if not state.loaded or state.failed:
+        # Windows start has already waited for the PID or the process to exit.
+        if not state.loaded or state.failed or (sys.platform == "win32" and not state.pid):
             break
         time.sleep(lite._HEALTH_POLL_S)
     raise ServiceError(f"Loom Lite did not become ready. Check {logs}")

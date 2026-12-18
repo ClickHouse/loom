@@ -183,6 +183,62 @@ def test_stale_pid_cannot_stop_foreground_lite(
     assert not manager.request.exists() and not (tmp_path / "lite.stop").exists()
 
 
+def test_start_holds_the_command_lock_until_a_delayed_child_publishes_its_pid(
+    manager: windows.WindowsService,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = service._Config(tmp_path / "store", lite._free_port())
+    write_private(manager.path, manager.definition(config))
+    locks: list[int] = []
+    attempts: list[int] = []
+
+    def delayed_child(seconds: float) -> None:
+        attempts.append(service.run(_args("stop", config.data, config.port)))
+        lock = lite._lock(manager.path.parent)
+        assert lock is not None
+        locks.append(lock)
+        write_private(manager.pid, "123")
+
+    def ready(current: windows.WindowsService, installed: service._Config) -> None:
+        with current.changing():
+            assert current.state().pid == 123
+
+    monkeypatch.setattr(windows, "_spawn", Mock(return_value=Mock(poll=lambda: None)))
+    monkeypatch.setattr(windows.time, "sleep", delayed_child)
+    monkeypatch.setattr(service, "_wait_ready", ready)
+    try:
+        assert service.run(_args("start", config.data, config.port)) == 0
+        assert attempts == [1]
+    finally:
+        for fd in locks:
+            os.close(fd)
+
+
+def test_joining_start_fails_promptly_if_sign_in_exits(
+    manager: windows.WindowsService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = service._Config(tmp_path / "store", lite._free_port())
+    write_private(manager.path, manager.definition(config))
+    write_private(manager.pid, "123")
+    lock = lite._lock(manager.path.parent)
+    assert lock is not None
+    locks = [lock]
+
+    def exit_during_start(seconds: float) -> None:
+        assert locks, "readiness waited again after the sign-in supervisor exited"
+        manager.pid.unlink()
+        os.close(locks.pop())
+
+    monkeypatch.setattr(windows.time, "sleep", exit_during_start)
+    try:
+        assert service.run(_args("start", config.data, config.port)) == 1
+        assert not locks
+    finally:
+        for fd in locks:
+            os.close(fd)
+
+
 def test_stop_during_sign_in_cannot_claim_success_before_the_pid_is_published(
     manager: windows.WindowsService, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
