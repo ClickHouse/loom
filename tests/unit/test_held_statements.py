@@ -298,3 +298,51 @@ def test_an_unpublished_head_in_a_held_repositorys_document_set_is_held(
     assert asyncio.run(steps_held._unpublished(ORG, [NS], [], owners={})) == [(NS, uri, "", "", "")]
     [(sql, args)] = sent
     assert "starts_with(h.source_uri, p)" in sql and args[2:5] == ([], [], [f"repo-doc:{rid}:"])
+
+
+@pytest.mark.legal_holds
+def test_a_users_census_reads_the_originals_the_held_heads_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A user scope's census is given the originals and artifacts the held heads name,
+    those of a head not published yet among them: the list a document step's held scope
+    holds. A namespace scope's count does not use them, and does not read them."""
+    from server.core import pg
+
+    held, fresh = "doc://held.md", "doc://fresh.md"
+    published, original, artifact = "c" * 64, "a" * 64, "b" * 64
+    originals = steps_held._originals_sql(held=True)
+
+    def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        if sql.startswith("SELECT DISTINCT namespace FROM loom.legal_holds"):
+            return [{"namespace": NS}]
+        if sql == originals:
+            return [{"namespace": NS, "sha": published}]
+        if sql.startswith("SELECT namespace, source_uri"):  # the held documents
+            return [{"namespace": NS, "source_uri": held, "k": 1, "stag": ""}]
+        if "cityHash64(p.1, p.2)" in sql:
+            return [{"k": 2}]
+        return []
+
+    async def unpublished(*_: Any, **__: Any) -> list[tuple[str, str, str, str, str]]:
+        return [(NS, fresh, "", original, artifact)]
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(steps_held, "_unpublished", unpublished)
+    named = [(NS, original), (NS, artifact), (NS, published)]
+
+    ch = _Recording(answer)
+    of_user = asyncio.run(
+        steps_held.held_addresses(ORG, "user_id", "ana", spellings=["ana"], ch=ch)  # type: ignore[arg-type]
+    )
+    assert of_user == ([NS], [(NS, fresh), (NS, held)], named)
+    assert [sql for sql, _ in ch.statements].count(originals) == 1
+    scope = asyncio.run(
+        steps_held.held_scope(ORG, "user_id", "ana", user_id="ana", spellings=["ana"], ch=ch)  # type: ignore[arg-type]
+    )
+    assert scope.blobs == tuple(named)
+
+    ch = _Recording(answer)
+    of_namespace = asyncio.run(steps_held.held_addresses(ORG, "namespace", NS, ch=ch))  # type: ignore[arg-type]
+    assert of_namespace == ([NS], [(NS, fresh), (NS, held)], [])
+    assert originals not in [sql for sql, _ in ch.statements]

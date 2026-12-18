@@ -62,6 +62,10 @@ class DocFilter:
     # filter carries its documents.
     docs: tuple[tuple[str, str], ...] = ()
     namespaces: tuple[str, ...] = ()  # exclude and outside: the held namespaces
+    # (namespace, sha) of the originals the held heads name, whole: Postgres alone, where a
+    # user's upload records of them stay. Every `exclude` and `outside` filter sets it: one
+    # built without it keeps no upload record.
+    held_blobs: tuple[tuple[str, str], ...] = ()
     # `blobs` as one set: a bucket listing asks `keeps_object` once per key.
     _blob_set: frozenset[tuple[str, str]] = field(init=False, repr=False, compare=False)
 
@@ -153,10 +157,11 @@ class HeldScope:
             blobs=blobs,
             docs=tuple((ns, uri) for ns, uri, _ in self.docs),
             namespaces=self.namespaces,
+            held_blobs=self.blobs,
         )
 
     def outside(self) -> DocFilter:
-        return DocFilter(mode="outside", namespaces=self.namespaces)
+        return DocFilter(mode="outside", namespaces=self.namespaces, held_blobs=self.blobs)
 
 
 def include(

@@ -10,8 +10,10 @@ tests/integration/test_document_catalog_pg.py."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from typing import Any
 
@@ -19,12 +21,13 @@ import pytest
 
 from server import boot
 from server.cli import restore as cli_restore
-from server.core import authority_copy, mode_steps, pg, pg_cursors
+from server.core import authority_copy, ch_params, mode_steps, pg, pg_cursors
 from server.core import object_store as objects
 from server.core.errors import ValidationError
 from server.erasure.app.saga_steps import NAMESPACE_STEPS, PG_ONLY_STEPS, USER_STEPS
+from server.erasure.domain.held_scope import HeldScope, include
 from server.erasure.domain.scopes import Unfinished
-from server.erasure.store import org_scope, steps_pg
+from server.erasure.store import mutations, org_scope, steps_pg
 from server.knowledge.app import blobs_boot, originals_restore
 from server.knowledge.domain import sweep_cursors
 from server.knowledge.store import blobs, pg_blobs
@@ -1005,6 +1008,133 @@ def test_the_hold_filter_keeps_a_held_namespace_s_originals_but_the_erasable_one
         [["held"]],
     )
     assert steps_pg._pg_blob_filter(None, 3) == ("", [])
+
+
+# The condition that leaves out the upload records of the originals a held head names.
+NOT_HELD_ORIGINALS = (
+    " AND NOT ((namespace, sha256) IN (SELECT * FROM unnest($3::text[], $4::text[])))"
+)
+# A scope with one held namespace whose held head names one original, and no original an
+# erasable head names: what a step reads once the erasable documents' rows are deleted.
+HELD = HeldScope(namespaces=("held",), blobs=(("held", SHA),))
+
+
+class _Session:
+    """A dedicated Postgres session that records each statement: a count answers 0, a
+    delete no row, and a read its scripted rows, matched by the start of its SQL."""
+
+    def __init__(self, rows: dict[str, list[Any]] | None = None) -> None:
+        self.rows = rows or {}
+        self.sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    @contextlib.asynccontextmanager
+    async def transaction(self) -> AsyncIterator[None]:
+        yield
+
+    async def fetch(self, sql: str, *args: Any, **_: Any) -> list[Any]:
+        self.sent.append((sql, args))
+        for start, rows in self.rows.items():
+            if sql.startswith(start):
+                return rows
+        raise AssertionError(f"unscripted read: {sql}")
+
+    async def fetchval(self, sql: str, *args: Any) -> int:
+        self.sent.append((sql, args))
+        return 0
+
+    async def execute(self, sql: str, *args: Any, **_: Any) -> str:
+        self.sent.append((sql, args))
+        return "DELETE 0"
+
+    def on(self, table: str, verb: str) -> list[tuple[str, tuple[Any, ...]]]:
+        return [(sql, args) for sql, args in self.sent if sql.startswith(f"{verb} {table} ")]
+
+
+def _route(monkeypatch: pytest.MonkeyPatch, session: _Session) -> None:
+    """Every dedicated session is `session`, and ClickHouse holds every report."""
+
+    @contextlib.asynccontextmanager
+    async def dedicated(**_: Any) -> AsyncIterator[_Session]:
+        yield session
+
+    async def held_reports(org: str, pairs: list[tuple[str, str]]) -> set[tuple[str, str]]:
+        return set(pairs)
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "dedicated", dedicated)
+    monkeypatch.setattr(steps_pg, "_held_reports", held_reports)
+
+
+def test_a_users_upload_records_go_beside_a_hold_but_those_of_the_held_originals() -> None:
+    """A user's upload records are filtered by the originals the held heads name, under
+    `exclude` and under `outside` alike and with no namespace list; a filter that keeps to
+    its documents takes the records of its originals, and no filter takes every record."""
+    exclude = HELD.exclusion(ch_params.chunks)
+    assert exclude is not None and exclude.blobs == ()
+    assert steps_pg._pg_upload_filter(exclude, 3) == (NOT_HELD_ORIGINALS, [["held"], [SHA]])
+    assert steps_pg._pg_upload_filter(HELD.outside(), 3) == (
+        NOT_HELD_ORIGINALS,
+        [["held"], [SHA]],
+    )
+    page = include(ch_params.chunks, [("held", "doc://a")], [1], [2], [("held", SHA)])
+    assert steps_pg._pg_upload_filter(page, 3) == steps_pg._pg_blob_filter(page, 3)
+    assert steps_pg._pg_upload_filter(page, 3)[1] == [["held"], [SHA]]
+    assert steps_pg._pg_upload_filter(None, 3) == ("", [])
+
+
+def test_the_users_catalog_step_keeps_no_upload_record_by_namespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Beside a hold the user's step sends one paged delete of their upload records, which
+    leaves out the originals the held heads name and names no namespace: a record of an
+    original the erasure erased goes in a held namespace too."""
+    session = _Session()
+    _route(monkeypatch, session)
+
+    with mutations.doc_filter_scope(HELD.exclusion(ch_params.chunks)):
+        assert asyncio.run(steps_pg.delete_pg_document_catalog_by_user("o", "u", [])) == 0
+
+    [(sql, args)] = session.on("loom.document_uploaders", "DELETE FROM")
+    assert "namespace = ANY(" not in sql
+    assert sql == (
+        "DELETE FROM loom.document_uploaders WHERE ctid = ANY(ARRAY(SELECT ctid FROM "
+        f"loom.document_uploaders WHERE org = $1 AND user_id = $2{NOT_HELD_ORIGINALS} LIMIT $5))"
+    )
+    assert args == ("o", "u", ["held"], [SHA], settings.pg_erasure_page_rows)
+
+
+def test_a_user_census_counts_a_held_namespaces_upload_records_but_the_held_originals(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A user scope's count of upload records carries the step's condition and no
+    namespace list, so it counts a record the step would delete in a held namespace too;
+    a namespace scope's count leaves the held namespaces out."""
+    by_namespace = " AND NOT (namespace = ANY($3::text[]))"
+    count = "SELECT count(*) FROM loom.document_uploaders WHERE org = $1 AND "
+
+    def counted(scope_type: str, scope: Any, **held: Any) -> list[tuple[str, tuple[Any, ...]]]:
+        session = _Session(
+            {
+                steps_pg._REPORT_DRAFTS: [],
+                steps_pg._PERSON_PAGE: [],
+                # A namespace's thread heads are counted under its thread lock.
+                "SELECT DISTINCT hashtextextended": [{"k": 1}],
+            }
+        )
+        _route(monkeypatch, session)
+        asyncio.run(steps_pg.pg_residue("o", scope_type, scope, held_namespaces=["held"], **held))
+        return session.on("loom.document_uploaders", "SELECT count(*) FROM")
+
+    # With no held original named, every record of the user's counts.
+    assert counted("user_id", "u") == [
+        (count + "user_id = $2" + NOT_HELD_ORIGINALS, ("o", "u", [], []))
+    ]
+    assert counted("user_id", "u", held_originals=[("held", SHA)]) == [
+        (count + "user_id = $2" + NOT_HELD_ORIGINALS, ("o", "u", ["held"], [SHA]))
+    ]
+    assert counted("namespace", ["held", "open"], held_originals=[("held", SHA)]) == [
+        (count + "namespace = ANY($2::text[])" + by_namespace, ("o", ["held", "open"], ["held"]))
+    ]
 
 
 def test_a_user_s_postgres_upload_records_are_read_beside_loom_blob_uploads(

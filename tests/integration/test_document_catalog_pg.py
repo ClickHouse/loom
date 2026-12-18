@@ -6,8 +6,9 @@ with their bytes and frees the bytes rows no catalog row holds; the first boot's
 each original's newest row and each upload record's newest time, in pages from a cursor,
 leaving what Postgres cannot store and every ClickHouse row in place; a user's erasure
 deletes the catalog row of each original it erases; the Postgres delete of the rows naming
-an object the user step deleted deletes only those; and the erasure's Postgres step deletes
-the rows but those another user's write needs or a hold keeps
+an object the user step deleted deletes only those; the erasure's Postgres step deletes
+the rows but those another user's write needs or a hold keeps; and beside a hold a user's
+step keeps the upload records of the originals the held documents name, and no other
 (server/knowledge/store/pg_blobs.py, server/knowledge/app/blobs_boot.py)."""
 
 from __future__ import annotations
@@ -367,6 +368,49 @@ async def test_the_erasure_step_deletes_the_rows_but_another_user_s_write_or_a_h
     await steps_pg.delete_pg_document_catalog_by_namespace(org, NS)
     assert await _catalog(org) == [] and await _uploaders(org) == []
     assert await pg_cursors.get_many(SWEEP_POSITIONS, [(org, NS, "", "")]) == []
+
+
+async def test_a_users_step_beside_a_hold_deletes_the_record_of_an_unheld_original(
+    ch: Any,
+) -> None:
+    """Of a user's two originals in a namespace, a held head names one: beside the hold the
+    user's step deletes the upload record of the other and keeps the held one's, with both
+    catalog rows; the user's census counts a record of the other original in the held
+    namespace, and none once the step ran."""
+    from server.core import ch_params
+    from server.erasure.app.saga_steps import USER_STEPS
+    from server.erasure.domain.held_scope import HeldScope
+    from server.erasure.store import mutations
+
+    org = unique_org("catalog-pg")
+    held = await blobs.put(org, NS, b"held", uploader="ana", ch=ch)
+    free = await blobs.put(org, NS, b"free", uploader="ana", ch=ch)
+    # What the step reads once the erasable documents' rows are deleted: the original the
+    # held head names, and none an erasable head names.
+    scope = HeldScope(namespaces=(NS,), blobs=((NS, held),))
+
+    async def step() -> None:
+        with mutations.doc_filter_scope(scope.exclusion(ch_params.chunks)):
+            await dict(USER_STEPS)["pg_document_catalog.delete"](org, "ana")
+
+    async def counted() -> int:
+        census = await steps_pg.pg_residue(
+            org, "user_id", "ana", held_namespaces=[NS], held_originals=[(NS, held)]
+        )
+        return census["pg:loom.document_uploaders"]
+
+    await step()
+    assert await _uploaders(org) == [("ana", NS, held, "")]
+    assert {sha for _, sha, _, _ in await _catalog(org)} == {held, free}
+    assert await counted() == 0
+
+    # A record of the other original counts in the held namespace, and the step run again
+    # deletes it.
+    await pg_blobs.record_upload(org, NS, free, "ana", "")
+    assert await counted() == 1
+    await step()
+    assert await _uploaders(org) == [("ana", NS, held, "")]
+    assert await counted() == 0
 
 
 async def test_the_postgres_delete_of_rows_naming_a_deleted_object_deletes_only_those(

@@ -125,3 +125,16 @@ def test_the_scope_keeps_every_original_of_a_held_namespace_but_the_erasable() -
     assert not SCOPE.keeps_object("legal", "sha-free")
     assert not SCOPE.keeps_object("other", "sha-held")
     assert HeldScope(namespaces=()).empty() and not SCOPE.empty()
+
+
+def test_exclude_and_outside_carry_the_held_heads_originals() -> None:
+    """A filter that leaves the held documents out names the originals their heads name,
+    whole, for the Postgres statement that keeps a user's upload records of them; a filter
+    that keeps to its documents names none."""
+    held = HeldScope(namespaces=("legal",), blobs=(("legal", "sha-held"), ("legal", "sha-also")))
+    exclude = held.exclusion(ch_params.chunks)
+    assert exclude is not None and exclude.blobs == ()
+    assert exclude.held_blobs == held.blobs
+    assert held.outside().held_blobs == held.blobs
+    page = include(ch_params.chunks, [("legal", "doc://a")], [11], [21], [("legal", "sha-free")])
+    assert page is not None and page.held_blobs == ()

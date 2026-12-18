@@ -1491,6 +1491,27 @@ def _pg_blob_filter(f: DocFilter | None, first: int) -> tuple[str, list[Any]]:
     )
 
 
+def _not_held_originals(first: int) -> str:
+    """Leaves out the rows of the originals a held head names, bound as their namespaces
+    and hashes at `first` and `first + 1`: one condition for the user's step and its
+    census, so the census counts no row the step keeps."""
+    return (
+        f" AND NOT ((namespace, sha256) IN (SELECT * FROM unnest(${first}::text[],"
+        f" ${first + 1}::text[])))"
+    )
+
+
+def _pg_upload_filter(f: DocFilter | None, first: int) -> tuple[str, list[Any]]:
+    """The legal-hold filter on a user's upload records, its arguments numbered from
+    `first`: under `exclude` and `outside` every record goes but those of an original a
+    held head names, in a held namespace too, and under `include` only the filter's
+    originals' are taken. The held documents' rows stay through the erasure, so the
+    condition reads the same before and after `documents.tombstone`."""
+    if f is None or f.mode == "include":
+        return _pg_blob_filter(f, first)
+    return _not_held_originals(first), _storable_pairs(f.held_blobs)
+
+
 async def _delete_pages(conn: Any, table: str, where: str, args: Sequence[Any]) -> int:
     """Delete `table`'s rows matching `where` a page of `pg_erasure_page_rows` at a time,
     each page its own transaction, so no lock is held across a large scope."""
@@ -1584,13 +1605,14 @@ async def delete_pg_document_catalog_by_user(
     """After `documents.tombstone` erased the user's own `originals` (namespace, sha):
     their catalog rows again (`delete_user_catalog_rows`), which the tombstone deleted
     unless a Postgres restore brought them back, its replay running this step alone; then
-    every upload record of the user's but those of an original a legal hold keeps."""
+    every upload record of the user's but those of an original a held document names
+    (`_pg_upload_filter`)."""
     if pg.unstorable((org, user_id)):
         return 0
     n, page = 0, settings.pg_erasure_page_rows
     for at in range(0, len(originals), page):
         n += await delete_user_catalog_rows(org, user_id, originals[at : at + page])
-    kept, held_args = _pg_blob_filter(current_doc_filter(), 3)
+    kept, held_args = _pg_upload_filter(current_doc_filter(), 3)
     async with pg.dedicated(session_class="long") as conn:
         n += await _delete_pages(
             conn, _UPLOADERS, "org = $1 AND user_id = $2" + kept, [org, user_id, *held_args]
@@ -3419,7 +3441,8 @@ _SHARED_WRITTEN_AFTER = {
 _PG_HELD_TABLES = frozenset({*_PG_DOCUMENT_TABLES, "loom.knowledge_datasets"})
 # The tables of originals, which a held namespace keeps but for those only erasable
 # documents name (`_pg_blob_filter`): their rows in a held namespace are not counted, and
-# its erasable originals are left to the step.
+# its erasable originals are left to the step. A user's upload records are counted there
+# too, but those of an original a held head names (`_held_namespace_originals`).
 _PG_HELD_BLOB_TABLES = frozenset({_CATALOG, _UPLOADERS})
 
 
@@ -3492,6 +3515,29 @@ async def _scope_record_fields(conn: Any, org: str, scope_type: str, pred: str, 
     return int(await conn.fetchval(sql, org, arg) or 0)
 
 
+async def _held_namespace_originals(
+    conn: Any,
+    table: str,
+    org: str,
+    scope_type: str,
+    pred: str,
+    arg: Any,
+    held_namespaces: Sequence[str],
+    held_originals: Sequence[tuple[str, str]],
+) -> int:
+    """The scope's rows of a table of originals (`_PG_HELD_BLOB_TABLES`) beside a hold: a
+    user's upload records but those of `held_originals`, as the user's step leaves them
+    (`_pg_upload_filter`); any other count, the rows outside `held_namespaces`."""
+    if table == _UPLOADERS and scope_type != "namespace":
+        where, held_args = _not_held_originals(3), _storable_pairs(held_originals)
+    else:
+        where, held_args = " AND NOT (namespace = ANY($3::text[]))", [list(held_namespaces)]
+    n = await conn.fetchval(
+        f"SELECT count(*) FROM {table} WHERE org = $1 AND {pred}" + where, org, arg, *held_args
+    )
+    return int(n or 0)
+
+
 async def _session_states(org: str, scope_value: str) -> int:
     """The session's message heads."""
     session = parse_session_scope(scope_value)
@@ -3515,6 +3561,7 @@ async def pg_residue(
     spellings: Sequence[str] = (),
     held_documents: Sequence[tuple[str, str]] = (),
     held_namespaces: Sequence[str] = (),
+    held_originals: Sequence[tuple[str, str]] = (),
 ) -> dict[str, int]:
     """Rows still in scope per Postgres substrate; no substrate without the Postgres
     authority. A user's document heads and owed rows include those of any writer that
@@ -3523,8 +3570,9 @@ async def pg_residue(
     brief names one of them and the questions addressed to one of them or posted by their
     token (the user id alone when there are none), as `pg_tasks.delete` matches them. The
     rows of `held_documents`, which a legal hold keeps, are not residue, nor are the
-    originals' rows of `held_namespaces`. A session scope counts its thread head, its
-    message heads and its extraction jobs (`PG_SESSION`)."""
+    originals' rows of `held_namespaces`; a user's upload records count there too, but
+    those of `held_originals`, the originals the held heads name. A session scope counts
+    its thread head, its message heads and its extraction jobs (`PG_SESSION`)."""
     if not pg.enabled():
         return {}
     if scope_type == "session":
@@ -3574,12 +3622,8 @@ async def pg_residue(
             kept = held_documents if table in _PG_HELD_TABLES else ()
             pairs: list[Any] = [[ns for ns, _ in kept], [uri for _, uri in kept]] if kept else []
             if table in _PG_HELD_BLOB_TABLES and held_namespaces:
-                in_scope = await conn.fetchval(
-                    f"SELECT count(*) FROM {table} WHERE org = $1 AND {pred}"
-                    " AND NOT (namespace = ANY($3::text[]))",
-                    org,
-                    arg,
-                    list(held_namespaces),
+                in_scope = await _held_namespace_originals(
+                    conn, table, org, scope_type, pred, arg, held_namespaces, held_originals
                 )
             elif scope_type != "namespace" and table in _BY_ACTOR:
                 in_scope = await conn.fetchval(

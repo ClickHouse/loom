@@ -368,6 +368,14 @@ Under `include` a table that holds no document of its own (rules, decision linea
 configuration) is left alone: a page erases its documents, never the namespace's other
 rows, which the `outside` run already erased.
 
+The record of who uploaded an original stays while a held document names that original,
+and the release leg deletes it with the original. Under the Postgres authority the
+records are rows of `loom.document_uploaders`: a user's erasure deletes every other
+upload record of the user's, in a held namespace too (`pg_document_catalog.delete`), and
+its census counts them there. The step and the census leave out the same originals, those
+the held documents name (`HeldScope.blobs`), so the census counts no record the step
+keeps.
+
 **Links.** A link row (`loom.document_links`, `loom.document_link_targets`) belongs to the
 page that declares it. A held page of the scope keeps its edges, and an edge of another
 writer's held page that names an erased user's document keeps the name until the release

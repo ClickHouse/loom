@@ -394,6 +394,16 @@ def held_exclusion(table: str, scope_type: str, held_ns: Sequence[str] | None) -
     return f" AND NOT ({held_rows_sql(kind, user=_user(scope_type))})"
 
 
+def _named_originals(
+    rows: Sequence[Mapping[str, Any]], unpublished: Sequence[tuple[str, str, str, str, str]]
+) -> set[tuple[str, str]]:
+    """The (namespace, sha) of the originals and artifacts the held heads name: the `rows`
+    of `_originals_sql(held=True)`, and those of the `_unpublished` heads. A document
+    step's held scope and a user's census both take the list from here."""
+    named = {(str(r["namespace"]), str(r["sha"])) for r in rows}
+    return named | {(ns, sha) for ns, _, _, b, a in unpublished for sha in (b, a) if sha}
+
+
 async def held_addresses(
     org: str,
     scope_type: str,
@@ -401,22 +411,26 @@ async def held_addresses(
     *,
     spellings: Sequence[str] = (),
     ch: _CHClient | None = None,
-) -> tuple[list[str], list[tuple[str, str]]]:
+) -> tuple[list[str], list[tuple[str, str]], list[tuple[str, str]]]:
     """The held namespaces of the scope and every document their holds cover, those a
-    Postgres head holds before its row is published too: what a census leaves out."""
+    Postgres head holds before its row is published too: what a census leaves out. For a
+    user scope, also the originals those heads name (`HeldScope.blobs`), whose upload
+    records the user's step keeps; a namespace's count does not use them, and they are
+    not read."""
     held_ns, owners = await scope_holders(org, scope_type, scope, ch=ch)
     if not held_ns:
-        return [], []
-    rows = await _read(
-        f"SELECT namespace, source_uri FROM ({HELD_DOCUMENTS_SQL})",
-        held_params(org, held_ns, owners=owners),
-        ch=ch,
-    )
+        return [], [], []
+    params = held_params(org, held_ns, owners=owners)
+    rows = await _read(f"SELECT namespace, source_uri FROM ({HELD_DOCUMENTS_SQL})", params, ch=ch)
     pairs = {(str(r["namespace"]), str(r["source_uri"])) for r in rows}
-    spelled = spellings if _user(scope_type) else ()
-    unpublished = await _unpublished(org, held_ns, spelled, owners=owners, ch=ch)
+    user = _user(scope_type)
+    unpublished = await _unpublished(org, held_ns, spellings if user else (), owners=owners, ch=ch)
     pairs |= {(ns, uri) for ns, uri, *_ in unpublished}
-    return held_ns, sorted(pairs)
+    originals: set[tuple[str, str]] = set()
+    if user:
+        named = await _read(_originals_sql(held=True), params, ch=ch)
+        originals = _named_originals(named, unpublished)
+    return held_ns, sorted(pairs), sorted(originals)
 
 
 async def held_scope(
@@ -469,13 +483,12 @@ async def held_scope(
     ]
     keys = [int(r["k"]) for r in docs]
     version_ids = [int(r["version_id"]) for r in versions]
-    kept = {(str(r["namespace"]), str(r["sha"])) for r in blobs}
     unpublished = await _unpublished(org, held_ns, spellings if user else (), owners=owners, ch=ch)
+    kept = _named_originals(blobs, unpublished)
     if unpublished:
         known = {(ns, uri) for ns, uri, _ in found}
         fresh = [u for u in unpublished if (u[0], u[1]) not in known]
         found += [(ns, uri, name) for ns, uri, name, _, _ in fresh]
-        kept |= {(ns, sha) for ns, _, _, b, a in unpublished for sha in (b, a) if sha}
         pairs = [(ns, uri) for ns, uri, *_ in fresh]
         if pairs:
             extra = await _read(
