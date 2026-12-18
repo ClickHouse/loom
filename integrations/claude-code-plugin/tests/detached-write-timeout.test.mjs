@@ -130,7 +130,8 @@ test("a caller's tighter bound does not cut a detached write", async () => {
 });
 
 test("a LOOM_HOOK_EXIT_MS that is not a positive number leaves detached writes their allowance", async () => {
-  // The default exit grace is 3 s; a write answered at 3.5 s survives only if it is not applied.
+  // An ignored value leaves an exit grace of at most 3 s; a write answered at 3.5 s
+  // survives only on the detached allowance.
   for (const exitMs of ["abc", "0"]) {
     const result = await exercise({ detached: true, exitMs, replyAfter: 3500 });
     assert.equal(result.code, 0);
