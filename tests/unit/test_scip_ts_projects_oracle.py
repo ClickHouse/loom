@@ -1996,3 +1996,51 @@ def test_an_unreferenced_config_does_not_steal_a_members_document(
     assert selected == ["b"]
     delta = _merged(tmp_path, selected, members, head_tree)
     assert delta["kept"] == full["kept"]
+
+
+def test_a_partial_merge_keeps_the_full_member_sets_shared_winner(
+    tmp_path: Path, compiler: str
+) -> None:
+    _repo(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps(
+                {"files": [], "references": [{"path": "a"}, {"path": "b"}]}
+            ),
+            "a/tsconfig.json": json.dumps({"include": ["src", "../shared"]}),
+            "a/src/a.ts": "export const a = 1;\n",
+            "b/tsconfig.json": json.dumps({"include": ["src", "../shared"]}),
+            "b/src/b.ts": "export const b = 1;\n",
+            "shared/s.ts": "export const s = 1;\n",
+        },
+    )
+    members = _MOD.discover_umbrella_projects(tmp_path)
+    full = _merged(tmp_path, members)
+    assert full["kept"]["shared/s.ts"] == "a"
+    base = _git(tmp_path, "rev-parse", "HEAD")
+    _write(tmp_path, "b/src/b.ts", "export const b = 2;\n")
+    _commit(tmp_path, "change b only")
+    _members, selected, _dropped, tree, _base_tree = _selection(tmp_path, base, ["b/src/b.ts"])
+    assert selected == ["b"]
+    partial = _merged(tmp_path, selected, members, tree)
+    assert "shared/s.ts" not in partial["kept"]
+    assert partial["kept"] == {"b/src/b.ts": "b"}
+
+
+def test_an_out_of_scope_umbrella_child_does_not_flip_coverage(
+    tmp_path: Path, compiler: str
+) -> None:
+    _repo(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps({"include": ["src", "packages"]}),
+            "src/root.ts": "export const r = 1;\n",
+            "packages/shared/s.ts": "export const s = 1;\n",
+            "packages/child/tsconfig.json": json.dumps({"include": ["../shared"]}),
+        },
+    )
+    tree = _MOD.load_tree(tmp_path)
+    assert _MOD.discover_umbrella_projects(tmp_path, tree=tree) == []
+    entry = tree.entry("tsconfig.json")
+    assert entry is not None
+    assert set(entry["fileNames"]) == {"src/root.ts", "packages/shared/s.ts"}

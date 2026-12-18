@@ -805,19 +805,7 @@ def _ownership_pool(
     return names
 
 
-def ownership_of(
-    tree: _Tree, checkout: Path | None = None, extra_projects: list[str] | tuple[str, ...] = ()
-) -> dict[str, str] | None:
-    """`owner(file)`: the emitting project chosen deterministically among the
-    candidate projects whose parsed fileNames hold the file, preferring the most
-    specific in-scope member. Candidates are exactly the member set plus its
-    transitive projectReferences closure (`_ownership_pool`). Files that
-    resolve to one physical path through symlinks form one ownership group; the
-    chosen owner is recorded under every spelling and the canonical path. None
-    when the oracle did not read the tree."""
-    if tree.fallback:
-        return None
-    names = _ownership_pool(tree, checkout, extra_projects)
+def _owners_for_pool(tree: _Tree, checkout: Path | None, names: dict[str, str]) -> dict[str, str]:
     cache_key = (str(checkout) if checkout is not None else "", tuple(sorted(names)))
     cached = tree._ownership_cache.get(cache_key)
     if cached is not None:
@@ -857,6 +845,21 @@ def ownership_of(
         owners.setdefault(key, chosen)
     tree._ownership_cache[cache_key] = owners
     return owners
+
+
+def ownership_of(
+    tree: _Tree, checkout: Path | None = None, extra_projects: list[str] | tuple[str, ...] = ()
+) -> dict[str, str] | None:
+    """`owner(file)`: the emitting project chosen deterministically among the
+    candidate projects whose parsed fileNames hold the file, preferring the most
+    specific in-scope member. Candidates are exactly the member set plus its
+    transitive projectReferences closure (`_ownership_pool`). Files that
+    resolve to one physical path through symlinks form one ownership group; the
+    chosen owner is recorded under every spelling and the canonical path. None
+    when the oracle did not read the tree."""
+    if tree.fallback:
+        return None
+    return _owners_for_pool(tree, checkout, _ownership_pool(tree, checkout, extra_projects))
 
 
 def _membership(
@@ -1184,9 +1187,11 @@ def _covered_umbrella(disc: _Discovery, entry: dict[str, Any], seen: set[str]) -
         )
         if member not in members:
             members.append(member)
-    owners = ownership_of(tree, checkout, members)
-    member_ids = {project_identity(member, checkout) for member in members}
     entry_id = _config_project_name(entry["path"])
+    names = _ownership_pool(tree, checkout, members)
+    names.setdefault(entry_id, entry["path"])
+    owners = _owners_for_pool(tree, checkout, names)
+    member_ids = {project_identity(member, checkout) for member in members}
     if owners is None or not any(
         owners.get(name) in member_ids and owners.get(name) != entry_id for name in entry_files
     ):
