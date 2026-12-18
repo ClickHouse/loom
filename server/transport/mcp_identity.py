@@ -32,6 +32,7 @@ from server.operations.base import Operation, Role
 from server.transport import access_refusal as ar
 from server.transport import gates
 from server.transport._common import row_takes
+from server.transport.arg_check import names_an_org
 from server.transport.assistant_call import assistant_call
 from server.transport.mcp_config import _DEFAULT_MCP_AGENT
 from server.transport.mcp_runs import CallerSession
@@ -159,9 +160,12 @@ _DEFAULT_NOTE: ContextVar[str] = ContextVar("loom_default_namespace_note", defau
 def fills_caller_org(op: Operation, auth: Any) -> bool:
     """Whether a call of `op` naming no org has one filled in (`filled_org`): every op that
     takes an org but code.* and a tracker op whose org is optional, which act in their
-    plane's org, as over HTTP. A tracker op is filled where its org is required (MCP hides
-    `org`, so the call cannot name one) and on a token's call where no tracker or code org
-    is set (`plane_org_for`), as an org-wide token has no org of its own for the gate."""
+    plane's org, as over HTTP. A tracker op is filled where its org is required and on a
+    token's call where no tracker or code org is set (`plane_org_for`), as an org-wide
+    token has no org of its own for the gate. Unlike HTTP, a `*` token's call is filled
+    too: the sign-up org is the one whose namespace and agent the connection already
+    fills and its instructions name, and a refusal would answer VALIDATION_FAILED for a
+    field the tool listing hides."""
     org = op.input_model.model_fields.get("org")
     if org is None or op.name.startswith("code."):
         return False
@@ -170,12 +174,13 @@ def fills_caller_org(op: Operation, auth: Any) -> bool:
     return org.is_required() or (auth is not None and not plane_org_for(op.name))
 
 
-def filled_org(op: Operation, auth: Any) -> str | None:
-    """The org the defaults fill into a call of `op` naming none, where `fills_caller_org`:
-    the caller's, or with no token the plane's where one is set (tracker sources live in the
-    tracker org). None leaves the org to the op gate, or, where it is required, to
-    validation, as over HTTP."""
-    if not fills_caller_org(op, auth):
+def filled_org(op: Operation, arguments: dict[str, Any], auth: Any) -> str | None:
+    """The org the defaults fill into a call of `op` naming none, where `fills_caller_org`
+    and no other key of `arguments` names an org (`arg_check.names_an_org`): the caller's,
+    or with no token the plane's where one is set (tracker sources live in the tracker
+    org). None leaves the org to the op gate, or, where it is required, to validation, as
+    over HTTP."""
+    if not fills_caller_org(op, auth) or names_an_org(op.input_model, arguments):
         return None
     return (auth is None and plane_org_for(op.name)) or caller_org(auth) or None
 
@@ -184,7 +189,7 @@ def acting_org(op: Operation, arguments: dict[str, Any], auth: Any) -> str | Non
     """The org a call acts in: the one it names, else the one the defaults fill in
     (`filled_org`), else the op gate's (a plane's own org, the token's own)."""
     named_org = present(arguments.get("org"))
-    return named_org or filled_org(op, auth) or gates.resolve_org(op, None, auth)
+    return named_org or filled_org(op, arguments, auth) or gates.resolve_org(op, None, auth)
 
 
 def note_default_namespace(filled: bool, namespace: str, auth: Any) -> None:
@@ -258,10 +263,14 @@ async def _caller_defaults(
 
 
 def other_orgs_note(defaults: dict[str, Any]) -> str:
-    """The default namespace's limit, for a caller that may act in other orgs."""
+    """The org a call naming none acts in, and the default namespace's limit, for a caller
+    that may act in other orgs."""
     if not defaults.get("crosses_orgs"):
         return ""
-    return f" A call naming an org other than `{defaults['org']}` gets no default namespace."
+    return (
+        f" Calls naming no org act in `{defaults['org']}`; one naming another org gets no "
+        "default namespace."
+    )
 
 
 def no_default_namespace_line(defaults: dict[str, Any]) -> str:

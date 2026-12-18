@@ -22,7 +22,7 @@ _SEEN: list[tuple[str, str, str]] = []
 
 
 async def _record(inp: Any) -> Any:
-    _SEEN.append((type(inp).__name__, inp.org, inp.namespace))
+    _SEEN.append((type(inp).__name__, inp.org, getattr(inp, "namespace", "")))
     raise RuntimeError("recorded; the handler's answer is not under test")
 
 
@@ -458,7 +458,11 @@ def _org_wide() -> str:
 
 def _missing(response: Any) -> set[str]:
     assert response.status_code == 422, response.text
-    return {e["loc"][-1] for e in response.json()["detail"]["errors"]}
+    return _named(response.json()["detail"])
+
+
+def _named(detail: dict[str, Any]) -> set[str]:
+    return {e["loc"][-1] for e in detail["errors"]}
 
 
 def test_an_org_wide_token_that_leaves_out_org_is_refused_for_it(
@@ -486,34 +490,80 @@ def test_on_an_org_host_a_call_naming_another_org_is_told_the_hosts_org(
     body = {"org": "beta", "namespace": "ns1", "agent": "a", "memory_key": "k"}
     response = _post("memory.get", body, token=tok, host="acme")
     assert response.status_code == 403, response.text
-    said = "token is for another org: this address serves org 'acme'"
+    said = "token is for another org: this host serves org 'acme'"
     assert response.json()["detail"]["message"] == said
     assert seen == []
 
 
-@pytest.mark.parametrize("key", ["orgg", "Org", "ORG", "orgId", "organization"])
-def test_a_key_that_names_an_org_is_not_filled(seen: list[tuple[str, str, str]], key: str) -> None:
+@pytest.mark.parametrize(
+    ("key", "close"),
+    [
+        ("orgg", True),
+        ("Org", False),
+        ("ORG", False),
+        ("orgId", False),
+        ("organization", False),
+        ("tenant_org", True),
+        ("target-org-name", False),
+    ],
+)
+def test_a_key_that_names_an_org_is_not_filled(
+    seen: list[tuple[str, str, str]], key: str, close: bool
+) -> None:
     """A key the op does not read that names an org means the call meant one:
     validation names `org` rather than the call running in the token's org, so a
-    platform admin's `organization` never acts in its home org."""
+    platform admin's `organization` never acts in its home org. A write refuses a key
+    close to one of its fields first (UNKNOWN_ARGUMENT)."""
     body = {key: "acme", "namespace": "ns1", "agent": "a", "memory_key": "k"}
     assert _missing(_post("memory.get", body)) == {"org"}
+    write = _post("memory.set", {**body, "value": "v"}, role="writer")
+    assert write.status_code == 422, write.text
+    detail = write.json()["detail"]
+    if close:
+        assert (detail["code"], detail["did_you_mean"]) == ("UNKNOWN_ARGUMENT", {key: "org"})
+    else:
+        assert (detail["code"], _named(detail)) == ("VALIDATION_FAILED", {"org"})
     assert seen == []
 
 
-def test_an_optional_org_left_out_keeps_its_default() -> None:
-    """Only a required org is filled before validation; an optional one keeps its
-    default, which the target fills after authorization (`with_target`)."""
-    from server.operations.registry import OPERATIONS_BY_NAME
-    from server.transport.gates import with_resolved_org
+@pytest.mark.parametrize("key", ["forget_after", "georgia", "reorg"])
+def test_a_key_that_only_holds_the_letters_org_is_filled(
+    seen: list[tuple[str, str, str]], key: str
+) -> None:
+    """Only a word of the key that starts with "org" names an org: these leave the
+    missing org to be filled, and the key is ignored as any unread one is."""
+    _post("memory.get", {key: "x", "namespace": "ns1", "agent": "a", "memory_key": "k"})
+    assert seen == [("MemoryGetInput", "globex", "ns1")]
 
-    auth = verify_token(
-        mint_token(subject="p", org="globex", namespaces=["*"], roles=["viewer"], ttl_seconds=300)
-    )
-    body = {"query": "q"}
-    assert (
-        with_resolved_org(OPERATIONS_BY_NAME["code.search"], body, auth, fill_missing=True) == body
-    )
+
+def test_a_write_whose_org_is_optional_keeps_its_default(
+    seen: list[tuple[str, str, str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a required org is filled before validation. A write whose org is optional
+    keeps its default, as `with_target` leaves a write's org, so its replay hash is the
+    one the previous build computes."""
+    monkeypatch.setattr(settings, "code_org", "")
+    monkeypatch.setattr(settings, "code_namespace", "ns1")
+    _post("code.outcome", {"action": "ignored", "trace_run_id": "r"}, role="writer")
+    assert seen == [("CodeOutcomeInput", "", "ns1")]
+
+
+def test_an_http_tracker_call_with_a_token_that_leaves_out_org_runs_where_a_dash_does(
+    seen: list[tuple[str, str, str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A tracker op whose org is required takes the tracker org, else the token's own, as
+    a "-" one does. A tracker org the token is not of refuses it, naming only the token's
+    org: the call never named the tracker's."""
+    monkeypatch.setattr(settings, "code_org", "")
+    monkeypatch.setattr(settings, "tracker_org", "")
+    _post("tracker.source.list", {}, role="admin")
+    assert seen == [("TrackerSourceListInput", "globex", "")]
+    monkeypatch.setattr(settings, "tracker_org", "trk")
+    refused = _post("tracker.source.list", {}, role="admin")
+    assert refused.status_code == 403, refused.text
+    said = "token is for another org: the token's org is 'globex'"
+    assert refused.json()["detail"]["message"] == said
+    assert seen == [("TrackerSourceListInput", "globex", "")]
 
 
 @pytest.mark.parametrize("org", [None, 0, []])

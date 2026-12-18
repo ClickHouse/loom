@@ -30,6 +30,7 @@ if str(ROOT) not in sys.path:  # run as a file
 
 from scripts.codegen.common import (  # noqa: E402
     GeneratedFile,
+    applied_fields,
     every_agent_ops,
     past_time_ops,
     session_content_ops,
@@ -439,6 +440,19 @@ def build_sources() -> tuple[str, str]:
         "\n// Operations whose answer carries the coverage block: the request fields that ask\n"
         "// for another time, and the answer field that holds the block.\n"
         "var pastTimeOperations = map[string]pastTimeOperation{\n" + asked + "\n}\n"
+    )
+    applied = "\n".join(
+        f"{json.dumps(name)}: {{"
+        + ", ".join(f"{{{json.dumps(f)}, {json.dumps(p)}}}" for f, p in fields.items())
+        + "},"
+        for name, fields in applied_fields().items()
+    )
+    client += (
+        "\n// Operations whose request fields a client checks were applied: per field, in the\n"
+        "// order the server lists them, the answer field only a server that applied it sends\n"
+        "// (empty when ignored_args alone tells). A field of each entries item is written\n"
+        "// entries[].<name>.\n"
+        "var appliedFieldOperations = map[string][]appliedField{\n" + applied + "\n}\n"
     )
     return "\n\n".join(parts) + "\n", client
 

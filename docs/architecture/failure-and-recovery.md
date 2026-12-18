@@ -650,7 +650,46 @@ raise it with `retry_after`. Health checks take nothing.
   image does not warn. The pools bound request bodies, not what a handler builds from them.
 - **Telemetry.** `loom.admission.in_use` (by pool) and `loom.admission.refused_total` (by
   reason: the pool, `tenant_reserve` when the pool had room and its [tenant
-  reserve](#tenant-reserve) refused the org, or `too_large` for a 413).
+  reserve](#tenant-reserve) refused the org, or `too_large` for a 413), and
+  `loom.admission.shed_total` (the request pool's refusals by
+  [criticality](#criticality)).
+
+#### Criticality
+
+Each op declares how its requests are shed as the request pool fills
+(`Operation.criticality`), so bulk work cannot take the room interactive calls need:
+
+| Class         | Refused once the request pool holds                  | Ops                                                                                                                                                                                               |
+| ------------- | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `batch`       | `LOOM_ADMISSION_SHARE_BATCH` (0.5) of its limit      | `knowledge.bulk_add`, `knowledge.bulk_delete`, `memory.bulk_set`, `memory.import`, `memory.import_curated`, `memory.import_evidence`, `memory.reindex`, `conversation.import`, `code.scip_ingest` |
+| `background`  | `LOOM_ADMISSION_SHARE_BACKGROUND` (0.8) of its limit | the source worker protocol (`knowledge.source.worker.claim`, `put`, `stored` and `commit`), `memory.set_from_messages`, `observe.record`                                                          |
+| `interactive` | its whole limit                                      | every other op, among them `knowledge.ingest` and `code.reindex`, whose work runs later in a worker, and every route that is not an op                                                            |
+
+- **The bounds hold on the pool's total, not per class.** With a limit of L, a batch
+  request is admitted only while fewer than 0.5 × L requests are in flight, a background
+  one while fewer than 0.8 × L, and an interactive one up to L. Each bound is rounded
+  down and is at least 1, so an idle process admits a request of any class. At least
+  0.2 × L of the pool stays free for interactive requests, and 0.5 × L for interactive
+  and background ones together. An admitted request is never cut, so once the pool is
+  full no batch or background request is admitted in place of an interactive one.
+- **The class is known before the body is read.** An HTTP request takes its op's class
+  from its path. On `POST /mcp` each entry takes the class of the op it names,
+  `loom_op`'s `op` included; any other entry (`initialize`, `tools/list`) is
+  interactive. Held calls and uploads have their own pools and are not shed by class.
+- **The refusal** is the same 429 `SERVER_BUSY` with `reason` `requests`, and
+  `criticality` names the request's class. When a batch or background request is refused
+  before the pool is full, its message says the server is shedding that class. Besides
+  the SDKs, the source worker waits such a refusal out once, and the dashboard,
+  `loom ingest-transcript` and `loom import-okf` send the call once more after
+  `retry_after_s`, so a bulk action or an import outlasts a short burst.
+- **The shares are live settings.** A background share below the batch share is refused.
+  A share of 0 admits a request of that class only while no other request is in flight.
+- **Telemetry.** `loom.admission.shed_total` counts each refused request slot by
+  `criticality`, an interactive request refused by a full pool included, and the process
+  logs one warning a minute while it sheds. `loom.admission.refused_total` keeps counting
+  every refusal of the request pool under `requests`.
+- **A background pass in a serving process** can ask `admission.admits(criticality)`
+  whether a request of its class would be admitted now, and wait while it would not.
 
 ### Tenant slots
 

@@ -1,7 +1,8 @@
 """How the CLI's HTTP clients of a running server find it and authenticate
-(the base URL, the token, the token's unverified claims), how they
-report a failed call, and the lines a command that words an answer prints on standard
-error for what the server did not apply and what the answer is missing (`print_notes`);
+(the base URL, the token, the token's unverified claims), how they report a failed call
+and when they send a refused one once more (`shed_wait_s`), and the lines a command that
+words an answer prints on standard error for what the server did not apply and what the
+answer is missing (`print_notes`);
 a command that sends many calls and prints counts ends with each distinct line and the
 number of calls that carried it (`run_notes`, `count_notes`); and a command line printed
 for the person to run next (`printed_command`, `session_words`, `sdk_words`,
@@ -570,6 +571,28 @@ def error_line(status: int, reason: str, raw: bytes) -> str:
     return detail_line(status, reason, detail)
 
 
+def shed_wait_s(status: int, raw: bytes) -> float | None:
+    """The seconds to wait before sending once more a call the server's request pool
+    refused before it ran: a 429 `SERVER_BUSY` that names the call's `criticality`, which
+    a batch or background op meets before the pool is full
+    (docs/architecture/failure-and-recovery.md#criticality). Its `retry_after_s` within
+    [1, 30], else 2; None for any other answer."""
+    if status != 429:
+        return None
+    try:
+        detail = json.loads(raw or b"{}").get("detail")
+    except (ValueError, AttributeError):
+        return None
+    if not isinstance(detail, dict) or detail.get("code") != "SERVER_BUSY":
+        return None
+    if not isinstance(detail.get("criticality"), str):
+        return None
+    s = detail.get("retry_after_s")
+    if isinstance(s, bool) or not isinstance(s, int | float) or s <= 0:
+        return 2.0
+    return float(min(max(s, 1), 30))
+
+
 # How a line that names one error of a refusal counts the others. The wording is
 # `loom.cli_docs`'s (`cli.refused_more`), written here because this package installs
 # without the SDK; a test holds the two equal.
@@ -873,7 +896,9 @@ def _stored_server() -> str | None:
 def _sdk_server(*, session: bool) -> str | None:
     """The server a command of the SDK given no server option resolves from what is
     stored alone: with `session` the server the default profile signed in to, for an
-    agent too, else the default. `loom login` reads no stored session. None where this
+    agent too, else the default. The client config file's `url`, which such a command
+    reads after a session, is left out, so a line of a run that reached it names it.
+    `loom login` reads no stored session and no config file. None where this
     run's environment holds a variable that command resolves its server from
     (`LOOM_BASE_URL` with any value, with `session` `LOOM_PROFILE`): the shell a printed
     command is run in need not hold it."""
@@ -909,8 +934,9 @@ def sdk_words(args: object, options: Sequence[tuple[str, str]] = SDK_OPTIONS) ->
     the name), beside the `--server-url` it was given. Any other run given no
     `--server-url` names the server `connect` resolved, unless that command, given no
     `--server`, resolves the same one from the default profile's stored session or the
-    default: it reads neither the config file nor the `.env` file, and its shell need
-    not hold the `LOOM_BASE_URL` or `LOOM_PROFILE` of this run."""
+    default. A server from the config file or the `.env` file is named: the shell the
+    line runs in need not read the same files, nor hold the `LOOM_BASE_URL` or
+    `LOOM_PROFILE` of this run."""
     if getattr(args, "profile", None):
         return session_words(args, options)
     profile = str(getattr(args, "profile_signed", None) or "")

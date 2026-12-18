@@ -2780,6 +2780,184 @@ pub(crate) const PAST_TIME_OPS: &[(&str, &[&str], &str)] = &[
     ("skill.get", &["known_as_of"], "coverage"),
 ];
 
+/// Each operation whose request fields a client checks were applied: per field, in
+/// the order the server lists them, the answer field only a server that applied it
+/// sends (empty when `ignored_args` alone tells). A field of each `entries` item is
+/// written `entries[].<name>`.
+pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
+    (
+        "audit.list",
+        &[
+            ("document", ""),
+            ("document_day", ""),
+            ("document_source", ""),
+        ],
+    ),
+    ("code.review_brief", &[("order", "")]),
+    (
+        "code.repo.set_documents",
+        &[
+            ("auto_anchor_exclude", ""),
+            ("auto_anchors", ""),
+            ("body_marks", ""),
+        ],
+    ),
+    ("code.repo.set_pr_decisions", &[("read_back", "read_back")]),
+    ("decision.precedents", &[("namespaces", "")]),
+    ("decision.record", &[("depends_on", ""), ("supersedes", "")]),
+    ("erasure.list", &[("person_email", "")]),
+    (
+        "namespace.register",
+        &[
+            ("document_auto_anchors", "document_rules"),
+            ("document_repo", "document_rules"),
+            ("document_review", "document_rules"),
+            ("link_suggestions", ""),
+            ("protected_prefixes", "document_rules"),
+        ],
+    ),
+    ("namespace.list_mine", &[("include_review_counts", "")]),
+    (
+        "knowledge.source.add",
+        &[
+            ("repo", ""),
+            ("members_notified", ""),
+            ("backfill_days", ""),
+            ("recording_links", ""),
+        ],
+    ),
+    (
+        "knowledge.source.update",
+        &[
+            ("repo", ""),
+            ("members_notified", ""),
+            ("read_again", ""),
+            ("recording_links", ""),
+            ("confirm", ""),
+            ("optout_reaction", ""),
+        ],
+    ),
+    (
+        "knowledge.add",
+        &[
+            ("change_note", ""),
+            ("decisions", ""),
+            ("derived_from", ""),
+            ("expected_draft_sha256", ""),
+            ("expected_revision", "outcome"),
+            ("replaces", ""),
+        ],
+    ),
+    (
+        "knowledge.bulk_add",
+        &[
+            ("entries[].derived_from", "sources_linked"),
+            ("entries[].expected_revision", "outcomes"),
+            ("entries[].replaces", "replaces_linked"),
+        ],
+    ),
+    ("knowledge.delete", &[("expected_revision", "outcome")]),
+    (
+        "knowledge.get",
+        &[
+            ("draft", ""),
+            ("draft_id", ""),
+            ("include_hidden", ""),
+            ("include_turns", ""),
+            ("lines", ""),
+            ("turns_cursor", ""),
+        ],
+    ),
+    ("knowledge.citations.check", &[("include_turns", "")]),
+    ("knowledge.grep", &[("include_hidden", "")]),
+    (
+        "knowledge.inspect",
+        &[
+            ("check_texts", ""),
+            ("decisions_of", ""),
+            ("document_budget_bytes", ""),
+            ("finding", ""),
+            ("sample_cursor", ""),
+            ("section_budget_bytes", ""),
+        ],
+    ),
+    (
+        "knowledge.list",
+        &[
+            ("cause", ""),
+            ("deleted_only", ""),
+            ("delimiter", ""),
+            ("exclude_replaced", ""),
+            ("has_open_draft", ""),
+            ("hidden_not_checked", ""),
+            ("holds_hidden_text", ""),
+            ("mine", ""),
+            ("my_drafts", ""),
+            ("property_equals", ""),
+            ("protected", ""),
+            ("repo", ""),
+            ("rests_on", ""),
+            ("stale", ""),
+        ],
+    ),
+    ("knowledge.ingest", &[("recheck_hidden", "")]),
+    ("knowledge.outline", &[("include_hidden", "")]),
+    (
+        "knowledge.search",
+        &[("include_hidden", ""), ("include_turns", "")],
+    ),
+    (
+        "knowledge.synthesize",
+        &[("include_hidden", ""), ("include_turns", "")],
+    ),
+    (
+        "knowledge.update_metadata",
+        &[
+            ("auto_anchors", ""),
+            ("check", ""),
+            ("confirm", "confirm_results"),
+            ("expected_revision", "outcome"),
+            ("hidden_visible", "hidden_visible"),
+            ("replaces", ""),
+            ("protected", "protected"),
+        ],
+    ),
+    (
+        "knowledge.upsert",
+        &[
+            ("change_note", ""),
+            ("decisions", ""),
+            ("derived_from", ""),
+            ("expected_draft_sha256", ""),
+            ("expected_revision", "outcome"),
+            ("replaces", ""),
+        ],
+    ),
+    ("memory.for_file", &[("include_documents", "")]),
+    ("memory.search", &[("since", ""), ("until", "")]),
+    ("memory.link", &[("reaffirm", ""), ("successor_key", "")]),
+    ("memory.set_from_messages", &[("source_class", "")]),
+    ("namespace.worklist", &[("upstream_key", "")]),
+    ("run.active", &[("my_repos", ""), ("pr_number", "")]),
+    (
+        "search.query",
+        &[("include_turns", ""), ("since", ""), ("until", "")],
+    ),
+    (
+        "session.brief_list",
+        &[
+            ("branch", ""),
+            ("key_prefixes", ""),
+            ("repo", ""),
+            ("saved_within_days", ""),
+            ("state", ""),
+        ],
+    ),
+    ("skill.decide", &[("dry_run", "dry_run")]),
+    ("task.counts", &[("question_namespaces", "")]),
+    ("task.list", &[("for_me", "")]),
+];
+
 /// The operations the registry marks session content: a client marked as sending
 /// on its own refuses each of them once its session protection store reads protected.
 pub(crate) const SESSION_CONTENT_OPS: &[&str] = &[
@@ -33106,6 +33284,13 @@ pub struct ErasureStepResult {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct MemoriesWrittenLeft {
+    pub namespace: String,
+    pub memories: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ErasureRequestOutput {
     pub erasure_id: String,
     pub status: ErasureRequestOutputStatus,
@@ -33129,6 +33314,10 @@ pub struct ErasureRequestOutput {
     pub steps_completed: Vec<String>,
     #[serde(default = "default_erasure_request_output_ignored_args")]
     pub ignored_args: Vec<String>,
+    #[serde(default = "default_erasure_request_output_memories_written_left")]
+    pub memories_written_left: Option<Vec<MemoriesWrittenLeft>>,
+    #[serde(default = "default_erasure_request_output_memories_written_left_truncated")]
+    pub memories_written_left_truncated: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -33622,6 +33811,10 @@ pub struct ErasureStatusOutput {
     pub sources_without_reader: Option<Vec<SourceWithoutReader>>,
     #[serde(default = "default_erasure_status_output_sources_without_reader_truncated")]
     pub sources_without_reader_truncated: bool,
+    #[serde(default = "default_erasure_status_output_memories_written_left")]
+    pub memories_written_left: Option<Vec<MemoriesWrittenLeft>>,
+    #[serde(default = "default_erasure_status_output_memories_written_left_truncated")]
+    pub memories_written_left_truncated: bool,
     #[serde(default = "default_erasure_status_output_held_skipped")]
     pub held_skipped: Option<Integer>,
     #[serde(default = "default_erasure_status_output_waiting_on_holds")]
@@ -69117,6 +69310,12 @@ pub struct MemoryProvenanceOutput {
     pub source_resource_id: String,
     #[serde(default = "default_memory_provenance_output_links")]
     pub links: Vec<MemoryProvenanceLink>,
+    #[serde(default = "default_memory_provenance_output_copied_from_namespace")]
+    pub copied_from_namespace: String,
+    #[serde(default = "default_memory_provenance_output_copied_from_memory_id")]
+    pub copied_from_memory_id: String,
+    #[serde(default = "default_memory_provenance_output_copied_from_key")]
+    pub copied_from_key: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -78752,9 +78951,9 @@ pub struct NamespaceRegisterInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_value"
+        deserialize_with = "present_nullable"
     )]
-    pub tags: Option<Vec<String>>,
+    pub tags: Option<Option<Vec<String>>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -79037,7 +79236,11 @@ impl NamespaceRegisterInput {
         self
     }
     pub fn tags(mut self, tags: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        self.tags = Some(tags.into_iter().map(Into::into).collect());
+        self.tags = Some(Some(tags.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn tags_null(mut self) -> Self {
+        self.tags = Some(None);
         self
     }
     pub fn traffic_class(mut self, traffic_class: NamespaceRegisterInputTrafficClass) -> Self {
@@ -106782,6 +106985,12 @@ fn default_erasure_request_output_steps_completed() -> Vec<String> {
 fn default_erasure_request_output_ignored_args() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_erasure_request_output_memories_written_left() -> Option<Vec<MemoriesWrittenLeft>> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_erasure_request_output_memories_written_left_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_speaker_preview_document_item_time() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -106876,6 +107085,12 @@ fn default_erasure_status_output_sources_without_reader() -> Option<Vec<SourceWi
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_erasure_status_output_sources_without_reader_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_erasure_status_output_memories_written_left() -> Option<Vec<MemoriesWrittenLeft>> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_erasure_status_output_memories_written_left_truncated() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_erasure_status_output_held_skipped() -> Option<Integer> {
@@ -112880,6 +113095,15 @@ fn default_memory_provenance_link_run_id() -> String {
 }
 fn default_memory_provenance_output_links() -> Vec<MemoryProvenanceLink> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_provenance_output_copied_from_namespace() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_provenance_output_copied_from_memory_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_provenance_output_copied_from_key() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_recall_turn_role() -> String {
     serde_json::from_str("\"\"").expect("schema default")

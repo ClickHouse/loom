@@ -413,7 +413,7 @@ Record a visit to a namespace, clearing its new mark.
 
 ## `namespace.register`
 
-Create a shared memory workspace within an org; caller (a delegated token: its creator) becomes admin.
+Create a shared memory workspace within an org; on a new name the caller (a delegated token: its creator) becomes admin.
 
 `POST /v1/namespace.register` · MCP `loom_namespace_register` · role `viewer` · idempotent · audited
 
@@ -424,7 +424,7 @@ Create a shared memory workspace within an org; caller (a delegated token: its c
 | `owner_email` | `str` | required | The namespace's owner; an account with a login (an email, or an agent's claim code) keeps its stored owner exactly, so send that value back to update settings. |
 | `description` | `str \| None` | `None` | Every setting left None (or omitted) keeps the stored value, and a fresh row takes the default named here, so a re-register that sends only what it changes resets nothing. |
 | `kind` | `Literal['memory', 'code', 'bench'] \| None` | `None` | None = keep the existing row's kind (a fresh row is classified by name: `bench` under a bench prefix, else `memory`), so a settings-only re-register never demotes a code namespace to memory. |
-| `tags` | `list[str]` | *(computed)* | Labels on the namespace; the list is replaced whole, so a register that omits it clears the stored tags. |
+| `tags` | `list[str] \| None` | `None` | Labels on the namespace: omitted or null keeps the stored ones, a list sent replaces them whole and `[]` clears them. |
 | `traffic_class` | `Literal['production', 'interactive', 'bench'] \| None` | `None` | The class requests into this namespace run as when the token carries no `traffic_class` claim. |
 | `active` | `bool \| None` | `None` | fresh: True; True reactivates a soft-deleted row |
 | `conversation_logging_enabled` | `bool \| None` | `None` | None = preserve the current value (a privacy toggle must not be silently re-enabled by a settings-form re-register that omits it), and False for a namespace that doesn't exist yet — transcript capture is opt-in. |

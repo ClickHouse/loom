@@ -680,6 +680,20 @@ def _knowledge_mirrors(ch: Any, unfinished: Unfinished) -> Step:
     return sources_boot.mirrors_step(ch, org_deletions.past_batches)
 
 
+def _knowledge_source_retirements(ch: Any, unfinished: Unfinished) -> Step:
+    from server.erasure.store import org_deletions
+    from server.knowledge.app import sources_boot
+
+    return sources_boot.retirements_step(ch, org_deletions.past_batches)
+
+
+def _knowledge_source_exclusions(ch: Any, unfinished: Unfinished) -> Step:
+    from server.erasure.store import org_deletions
+    from server.knowledge.app import sources_boot
+
+    return sources_boot.exclusions_step(ch, org_deletions.past_batches)
+
+
 def _shared_copy(ch: Any, unfinished: Unfinished) -> Step:
     from server.erasure.store import scope_reads
     from server.memory.app import shared_boot
@@ -754,10 +768,13 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     # Every namespace's and embedding space's calibration; the ClickHouse tables are kept.
     "table_copied:namespace_calibration_result": _namespace_calibrations,
     "table_copied:embedder_calibration": _embedder_calibrations,
-    # Each source name's, push setup's and mirror's newest row; the ClickHouse rows stay.
+    # Each source name's, push setup's, mirror's and exclusion list's newest row and each
+    # pending retirement; the ClickHouse rows stay.
     "heads_copied:knowledge_sources": _knowledge_sources,
     "heads_copied:knowledge_source_push": _knowledge_source_push,
     "heads_copied:knowledge_mirrors": _knowledge_mirrors,
+    "heads_copied:knowledge_source_retirements": _knowledge_source_retirements,
+    "heads_copied:knowledge_source_exclusions": _knowledge_source_exclusions,
     # The shared copies' heads from loom.shared, then loom.shared rebuilt unpartitioned.
     "shared_copy": _shared_copy,
     "shared_unpartition": _shared_unpartition,

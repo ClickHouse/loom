@@ -36,6 +36,7 @@ if str(ROOT) not in sys.path:  # run as a file
 from scripts.codegen.common import (  # noqa: E402
     GeneratedFile,
     OpFacts,
+    applied_fields,
     every_agent_ops,
     pascal,
     past_time_ops,
@@ -84,6 +85,8 @@ RESERVED_CONSTANTS = frozenset(
         "Error",
         "Generated",
         "Memory",
+        "NotApplied",
+        "NotAppliedError",
         "OpGroup",
         "OpSpec",
         "RetryAfter",
@@ -133,6 +136,12 @@ def split_op(name: str) -> tuple[str, str]:
 
 def _words(values: list[str]) -> str:
     return "%w[" + " ".join(values) + "].freeze" if values else "[].freeze"
+
+
+def _pairs(fields: dict[str, str]) -> str:
+    """A frozen Ruby Hash of string keys and values, in `fields`' order."""
+    pairs = ", ".join(f"{json.dumps(k)} => {json.dumps(v)}" for k, v in fields.items())
+    return "{ " + pairs + " }.freeze"
 
 
 def _summary(schema: dict[str, object]) -> str:
@@ -201,6 +210,17 @@ def build_ops() -> str:
         *[
             f"        {json.dumps(name)} => [{_words(list(fields))}, {json.dumps(block)}].freeze,"
             for name, (fields, block) in past_time_ops().items()
+        ],
+        "      }.freeze",
+        "",
+        "      # Each op whose request fields a client checks were applied: per field, in the",
+        "      # order the server lists them, the answer field only a server that applied it",
+        "      # sends (empty when ignored_args alone tells). A field of each entries item is",
+        "      # written entries[].<name>.",
+        "      APPLIED_FIELDS = {",
+        *[
+            f"        {json.dumps(name)} => {_pairs(fields)},"
+            for name, fields in applied_fields().items()
         ],
         "      }.freeze",
         "",

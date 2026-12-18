@@ -72,7 +72,11 @@ from server.transport._common import (
     validation_note,
 )
 from server.transport._common import validation_errors as _validation_errors
-from server.transport.arg_check import asks_namespace, named_argument_error, served_cut
+from server.transport.arg_check import (
+    asks_namespace,
+    named_argument_error,
+    served_cut,
+)
 from server.transport.arg_feedback import (
     feedback,
     filled_identity_keys,
@@ -1034,10 +1038,10 @@ def _fill_identity_defaults(
     auth: Any,
 ) -> None:
     """Fill the caller's defaults into the fields `op` takes that the call left unset (in
-    place): the org `filled_org` names; on every op but code.* the default namespace
-    where the call takes it, and the agent, user and session."""
+    place): the org `filled_org` names; on every op but code.* the default namespace where
+    the call takes it, and the agent, user and session."""
     # A blank or "-" org names none, as the gates read it.
-    if not present(arguments.get("org")) and (org := filled_org(op, auth)):
+    if not present(arguments.get("org")) and (org := filled_org(op, arguments, auth)):
         arguments["org"] = org
     if op.name.startswith("code."):
         return

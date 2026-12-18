@@ -620,10 +620,13 @@ the subject before it (`revocation.org_admin_key`, audited as a revocation): at 
 process that served it, and on the others at their next revocation refresh
 (`LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS`, 30 s), or, while their refreshes fail, until
 their snapshot is older than `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`, when they refuse
-every token. `org.admin.remove`
-refuses the org's last org admin with 409 `PRECONDITION_FAILED`, `reason: "last_org_admin"`,
-checked with the org's rows locked on Postgres and under the org's lease in ClickHouse, so two
-org admins removing each other cannot leave none; a platform admin's `remove_org_admin` can.
+every token. It also ends the stored approval of a source that one of those tokens
+registered: each crawl turn and each read of the source's indexed copy reads the cutoff from
+the store (`source_registration.Approval.validate`), so the crawl stops and the indexed copy
+reads as refused at once on every process. `org.admin.remove` refuses the org's last org
+admin with 409 `PRECONDITION_FAILED`, `reason: "last_org_admin"`, checked with the org's
+rows locked on Postgres and under the org's lease in ClickHouse, so two org admins removing
+each other cannot leave none; a platform admin's `remove_org_admin` can.
 
 ### The gate
 
@@ -1125,6 +1128,14 @@ exist:
   tracker namespace being restricted by its source's flag or by its directory row, and
   the checkout's code scope (the client's `X-Loom-Code-Scope` header) only when it is a
   namespace the refusal may suggest.
+- `memory.provenance` serves the namespace, id and key a copy was made from only to a
+  caller who reads that namespace at viewer, and `memory.proposals` (a stated memory's
+  source) and `knowledge.citations.check` answer a reference into a namespace the caller
+  does not read as one that does not exist. The three ask one check
+  (`restricted_access.reads_named_namespace`), and a restricted namespace that passes
+  writes its own `namespace.restricted_access` row. A row's `source_trace` is its
+  writer's own text and is served as written, so the dashboard's **Propose to
+  namespace…** states its source only when that namespace reads as `standard`.
 
 A token whose claim covers every name (`*`), or names the namespace, is admitted to a name
 that does not exist, so for it the refusal itself sets a restricted namespace apart, and

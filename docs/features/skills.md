@@ -783,7 +783,7 @@ skills/oncall  team/oncall revision 1  edited locally, current
 | `pulled from another server`  | The lock names another server than the one the command asks, and nothing is asked about the copy                              |
 | `not reviewed`                | The copy was pulled with `--unreviewed` and is not the published revision                                                     |
 
-The command sends one `skill.list` for each namespace the locks name, for that namespace's published skills alone. It reads no skill's text, so it leaves no read receipt. It asks one server: the one `--server` or `LOOM_BASE_URL` names, or else the one `loom login` signed in to, and never the address a lock holds. `--json` prints the same as a list, and `pull` of a row that is behind is the printed command, session options included.
+The command sends one `skill.list` for each namespace the locks name, for that namespace's published skills alone. It reads no skill's text, so it leaves no read receipt. It asks one server: the one `--server` or `LOOM_BASE_URL` names, or else the one `loom login` signed in to, else `url` in `~/.loom/config.json`, and never the address a lock holds. `--json` prints the same as a list, and `pull` of a row that is behind is the printed command, session options included.
 
 `loom skill status` exits 0 when every copy is current and unchanged, 1 when one is not, and 2 on an error: a folder or a lock that cannot be read, a request that failed, or a server that does not serve `skill.list`.
 

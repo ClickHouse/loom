@@ -15,7 +15,7 @@ from typing import Any
 
 import httpx
 import pytest
-from loom import Agent, cli, cli_output, ops
+from loom import Agent, cli, cli_output, credentials, ops
 from loom._address import SERVER_PLACEHOLDER
 from loom.cli_fields import ANY_OP_KEYS, FieldError, FieldForm, build_body, forms, with_flags
 from loom.errors import AuthInsufficient
@@ -1454,6 +1454,33 @@ def test_login_words_name_the_server_of_the_profiles_session(tmp_path, monkeypat
     monkeypatch.setenv("LOOM_BASE_URL", "https://other.loom.example")
     assert neither() == []
     assert words(profile="work", org="acme") == ["--server", staging, "--profile", "work"]
+
+
+def test_a_printed_login_names_the_server_the_config_file_gave(tmp_path, monkeypatch) -> None:
+    """Fails when a run that called the config file's `url`, for want of `LOOM_BASE_URL`
+    and a stored session, is told to run a `loom login` that signs in at localhost, whose
+    session then outranks that url; or when the url outranks a session, `LOOM_BASE_URL`,
+    or `--server`, or is printed for a run given `--profile`, which reads no config file."""
+    team = "https://team.loom.example"
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"url": f"{team}/", "token": "expired"}))
+    monkeypatch.setattr("loom.credentials.CONFIG_FILE", config)
+
+    with credentials.command_order():
+        assert credentials.call_server() == team
+    assert cli_output.login_words(_run()) == ["--server", team]
+    assert cli_output.sign_in(_run()) == f"run `loom login --server {team}`"
+    assert cli_output.login_words(_run(profile="new")) == ["--profile", "new"]
+    assert cli_output.login_words(_run(server="https://l.example")) == [
+        "--server",
+        "https://l.example",
+    ]
+    monkeypatch.setenv("LOOM_BASE_URL", "https://other.loom.example")
+    assert cli_output.login_words(_run()) == []
+    monkeypatch.delenv("LOOM_BASE_URL")
+    session = {"server": "https://first.loom.example", "access_token": "t"}
+    (tmp_path / "credentials").write_text(json.dumps({"profiles": {"default": session}}))
+    assert cli_output.login_words(_run()) == ["--server", "https://first.loom.example"]
 
 
 # Addresses that hold an `@` the URL parser does not read as the end of a

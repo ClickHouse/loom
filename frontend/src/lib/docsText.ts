@@ -329,7 +329,6 @@ export const DOCS_TEXT = {
   "ui.links.replaces_hint": "An address in this namespace, or knowledge:<namespace>/<address>.",
   "ui.links.replaces_add": "Add",
   "ui.links.replaces_remove": "Remove {name}",
-  "ui.links.replaces_max": "At most {n} documents.",
   "ui.links.replaces_unknown": "No document you can write is at this address.",
   "ui.links.replaces_saved": "Saved the documents this one replaces.",
   "ui.links.save": "Save",
