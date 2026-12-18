@@ -10780,6 +10780,7 @@ type KnowledgeSourceSync struct {
 	VerifiedGapSeconds            *int64                `json:"verified_gap_seconds,omitempty"`
 	OutsideBound                  *string               `json:"outside_bound,omitempty"`
 	NextDueAt                     *string               `json:"next_due_at,omitempty"`
+	PausedUntil                   *string               `json:"paused_until,omitempty"`
 	SlackChangesReflectedAt       *string               `json:"slack_changes_reflected_at,omitempty"`
 	SlackReplyEditsReflectedAt    *string               `json:"slack_reply_edits_reflected_at,omitempty"`
 	SlackOldReplyEditsReflectedAt *string               `json:"slack_old_reply_edits_reflected_at,omitempty"`

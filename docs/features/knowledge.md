@@ -1705,6 +1705,20 @@ rest from where the previous pass stopped. A source whose namespace is inactive 
 skipped. Each turn holds a lease of its own, so two copies of the worker never sync one
 source at once.
 
+Every request a turn sends to the upstream draws from the source's
+[upstream budget](../architecture/upstream-budgets.md) first (a connected source's is its
+account connection's), which every process of the deployment shares, and the probes of
+`add`, `update`, `check` and `rotate`, a live search and a person erasure's lookup draw
+from the same budget. A turn waits out a refusal of at most 10 seconds that fits its
+pass; a longer one, or a `Retry-After` the upstream answers, ends the turn `rate_limited`
+with `sync.paused_until`, the time the budget lets the next request out, and the next
+turn sends nothing before it (a [Slack source](#a-slack-source)'s pause holds back only
+the method it names). When the budget store does not answer, the turn sends nothing more,
+charges no file a pass, and ends `upstream_budget_unavailable`; the source is not listed
+as failing, and the next pass tries again.
+`loom knowledge source list` prints `<name>: rate limited; continues at <time>.` on
+standard error while that time is ahead.
+
 A request does not wait for that pass. `sync_now`, an `update` that asks for a full
 sync and a verified [change notification](#change-notifications) leave a marker beside
 the request, and the `knowledge_source_requests` worker,
@@ -1883,9 +1897,11 @@ Trouble with one file is that file's:
 A `notion` source's turn follows the same rules, with pages for files. Its listing is
 each listed page, the pages of each listed database, read through the database's data
 sources (on an incremental turn, only the pages edited after the stamp), and each known
-child page. Within each server process, the requests of one integration are paced to the
-store's average of three a second; two integrations do not wait on each other, and a
-rate limit (`429`) ends the turn, which the next pass retries. A page's revision is its
+child page. Each request draws from the source's
+[upstream budget](../architecture/upstream-budgets.md), which every process of the
+deployment shares, at the store's documented average of three a second. A rate limit
+(`429`) ends the turn `rate_limited` and pauses the budget until its `Retry-After`
+passes, for every process; no turn sends a request before then. A page's revision is its
 last edit time and its address the page URL the store reports, so a renamed page moves
 to its new address and the document at the old one is retired. A page whose stored copy
 has the listed revision is skipped only when that copy was read 90 seconds or more after
@@ -2159,7 +2175,7 @@ A source's `sync` in `list` and `inspect` shows what its last turn did:
 | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `requested_at`           | A `sync_now` request no turn has finished yet; empty again once a turn finished it.                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `last_synced_at`         | When the last turn ended.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `status`                 | `ok`, `rate_limited` (the next pass retries), `credential_invalid` (the stored key no longer opens or is refused: rotate it) or `failed`; a source assigned to a worker subject has [its own statuses](#a-source-assigned-to-a-worker-subject).                                                                                                                                                                                                                                                                                |
+| `status`                 | `ok`, `rate_limited` (the next pass retries), `credential_invalid` (the stored key no longer opens or is refused: rotate it), `upstream_budget_unavailable` (the [upstream budget](../architecture/upstream-budgets.md) store did not answer, so nothing was sent; the next pass retries) or `failed`; a source assigned to a worker subject has [its own statuses](#a-source-assigned-to-a-worker-subject).                                                                                                                   |
 | `documents_seen`         | Files (or a project's documents, pages, or recordings) the turn listed.                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `changed`, `removed`     | Documents it wrote and retired.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `unconverted`, `skipped` | Files it did not write: the store gave no https link, no extractor, refused or too large, a recording with no transcript yet, or given up after three passes on the same revision; another writer's document at the address.                                                                                                                                                                                                                                                                                                   |
@@ -2585,13 +2601,16 @@ from now, with the threads of the source's `backfill_days`; the call checks the 
 first and refuses one still private, shared, deleted, archived or without the app. A
 removed channel's documents are retired, restorable.
 
-**Rate limits and bounds.** A `Retry-After` ends the turn `rate_limited` and sets
-`next_due_at` to the time the next request may go out; the next turn sends nothing before
-it. A Slack turn's calls take at most a quarter of the pass's 450-second start window,
-and each source on one app token turns after the other, so a deployment past about 5
-sources per token, or 80 in all, falls behind ([sizing](../guides/slack-channels.md#sizing)).
-Documents are written as the sync worker (`user_id` `-`), so erasing one user's data does
-not reach them; speaker erasure does.
+**Rate limits and bounds.** Each method draws from the source's budget at Slack's
+published tier for it. A `Retry-After` ends the turn `rate_limited` and pauses the
+method's budget for every process; `paused_until` is the time that method's next request
+may go out. Until then a turn sends the other methods' requests and ends `rate_limited`
+again at the paused method's first, which it does not send. A Slack turn's calls take at most a
+quarter of the pass's 450-second start window, and each source on one app token turns
+after the other, so a deployment past about 5 sources per token, or 80 in all, falls
+behind ([sizing](../guides/slack-channels.md#sizing)). Documents are written as the sync
+worker (`user_id` `-`), so erasing one user's data does not reach them; speaker erasure
+does.
 
 ### Syncing a project's documents
 

@@ -10222,7 +10222,30 @@ in ClickHouse as before.
      `frontend/src/components/MemoryInspector.lifecycle.test.tsx` check N's side; the
      mixed-version gate does not check this rule.
 
-499. **`memory.search` takes `tags_every` and `exclude_tags`** (no migration; a parked
+499. **Every request of a knowledge-source client draws from its upstream budget** (no
+     migration): N draws each request of a sync turn, an op's probe, a live search, a push
+     renewal and a person erasure's lookup from the source credential's budget, and deletes
+     the per-process pacing of the chat client and of the page store, with the chat
+     source's `next_due_at` gate. A turn whose budget store does not answer sends nothing
+     and ends `upstream_budget_unavailable`, and a rate-limited turn records the budget's
+     pause as `paused_until` in the sync state. N clears `next_due_at` on each chat-source
+     turn. While both builds serve:
+     - N-1 draws nothing and keeps its own pacing and its `next_due_at` gate. Its calls
+       reach a budget only through the rate-limit headers and throttles that N's calls
+       meet, which count N-1's traffic too.
+     - N-1 reads `paused_until` as an unknown detail key and drops it from the sync block,
+       shows `upstream_budget_unavailable` as the raw status, and lists such a source among
+       the failing sources until a turn of either build replaces it.
+     - N shows no `next_due_at` that an N-1 turn recorded for a chat source; the next N
+       turn clears it.
+
+     A rollback leaves `paused_until` unread and N-1's gate starts from an empty
+     `next_due_at`. `tests/unit/test_upstream_draw.py`,
+     `tests/unit/test_client_draws.py`, `tests/unit/test_source_sync_budget.py` and
+     `tests/integration/test_upstream_draw_fleet.py` check N's side; the mixed-version
+     gate does not check this rule.
+
+500. **`memory.search` takes `tags_every` and `exclude_tags`** (no migration; a parked
      page's `tag_filter` key): N applies both on `memory.search` and
      `memory.search_trace`. N-1 answers as though neither were sent and names them in
      `ignored_args`, on which every SDK raises `NotAppliedError` (`APPLIED_FIELDS`). A page
@@ -10232,13 +10255,13 @@ in ClickHouse as before.
      `NotAppliedError` though the tail was filtered. A page N-1 parked carries no key and
      was kept by a hard `tags` as any one of them, which tags N cannot tell: N serves it to
      a call with any plain `tags`, as N-1 does, until the page expires, and refuses one that
-     sends `exclude_tags`, or `tags_every` over two tags or more. A plain hard `tags` search answers differently on the two builds: N serves no
-     entity summary or `derived_aggregate` under it and reads a current-state value or a
-     date difference only from rows carrying the tags, where N-1 serves both and reads
-     every row. Nothing is stored but the page, which expires, so a rollback leaves
-     nothing behind. `tests/unit/test_search_date_window.py` and
-     `tests/unit/test_applied_fields.py` check N's side; the mixed-version gate does not
-     check this rule.
+     sends `exclude_tags`, or `tags_every` over two tags or more. A plain hard `tags` search
+     answers differently on the two builds: N serves no entity summary or
+     `derived_aggregate` under it and reads a current-state value or a date difference only
+     from rows carrying the tags, where N-1 serves both and reads every row. Nothing is
+     stored but the page, which expires, so a rollback leaves nothing behind.
+     `tests/unit/test_search_date_window.py` and `tests/unit/test_applied_fields.py` check
+     N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

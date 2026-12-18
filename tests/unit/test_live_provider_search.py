@@ -17,6 +17,9 @@ from server.knowledge.app import live_provider_search as live
 from server.knowledge.domain.sources import KnowledgeSource
 from tests.unit.clock_fake import ManualClock
 
+# Each search runs in the draw scope `live_search` opens around it.
+pytestmark = pytest.mark.usefixtures("draw_scope")
+
 _PAGE = "12345678-1234-1234-1234-123456789abc"
 _DATABASE = "22345678-1234-1234-1234-123456789abc"
 _OTHER_DATABASE = "32345678-1234-1234-1234-123456789abc"
@@ -148,9 +151,6 @@ async def test_notion_search_filters_native_pages_and_rechecks_database_membersh
     access = _access("notion")
     calls: list[httpx.Request] = []
 
-    async def no_pacing(token: Any) -> None:
-        pass
-
     page = {
         "object": "page",
         "id": _PAGE,
@@ -181,7 +181,6 @@ async def test_notion_search_filters_native_pages_and_rechecks_database_membersh
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
         monkeypatch.setattr(live, "get_client", lambda: client)
-        monkeypatch.setattr(notion, "_pace", no_pacing)
         hits = await live.search(source, access, "title", top_k=2, deadline=access.deadline)
         assert len(hits) == 1 and hits[0].id == _PAGE and hits[0].title == "Private title"
         assert not await live.revalidate(source, access, hits[0], deadline=access.deadline)

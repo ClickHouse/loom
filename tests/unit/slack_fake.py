@@ -1,7 +1,7 @@
 """A Slack Web API held in process memory, for unit tests of `server.clients.slack` and
 the `slack` source: `FakeSlack.install(monkeypatch)` answers every request the client
-sends through an `httpx.MockTransport`, records each one, and runs the client's pacing
-and hold-back on a clock the test moves (`now`, `slept`).
+sends through an `httpx.MockTransport` and records each one. The client's draws go to the
+unit suite's in-memory upstream budgets, inside the scope the caller opens.
 
 A channel is public, unshared and holds the app unless `channel(...)` says otherwise; a
 private one answers `missing_scope` (`groups:read`), as Slack does for a token without a
@@ -47,21 +47,11 @@ class FakeSlack:
     users: dict[str, dict[str, Any]] = field(default_factory=dict)
     # conversations.history and conversations.replies: messages a page holds.
     page_size_history: int = 999
-    now: float = 1000.0
-    slept: list[float] = field(default_factory=list)
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> FakeSlack:
         client = httpx.AsyncClient(transport=httpx.MockTransport(self.answer))
         monkeypatch.setattr(slack, "get_client", lambda: client)
-        monkeypatch.setattr(slack, "_clock", lambda: self.now)
-        monkeypatch.setattr(slack, "_sleep", self._sleep)
-        monkeypatch.setattr(slack, "_NEXT_AT", {})
-        monkeypatch.setattr(slack, "_NOT_BEFORE", {})
         return self
-
-    async def _sleep(self, seconds: float) -> None:
-        self.slept.append(seconds)
-        self.now += seconds
 
     def channel(
         self,

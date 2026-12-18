@@ -44,6 +44,7 @@ from server.knowledge.domain import access_list, convert
 from server.knowledge.domain.extract.artifact import Artifact, Block, Coverage
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, held_set_of
 from server.knowledge.domain.sources import (
+    BUDGET_UNAVAILABLE,
     CUT_DOCUMENTS,
     CUT_REASONS,
     CUT_TIME,
@@ -56,6 +57,7 @@ from server.knowledge.domain.sources import (
     sync_of,
 )
 from server.knowledge.store import documents
+from server.knowledge.store import sources as source_store
 from server.memory.domain.corpus_synthesis import ground_citations
 from server.memory.domain.provenance import pipeline_actor_var
 from server.observability import audit
@@ -63,6 +65,7 @@ from server.settings import settings
 from server.workers import pass_context
 from tests.unit.clock_fake import ManualClock, idle_time
 from tests.unit.source_claims_fake import claims as claims  # the fixture
+from tests.unit.upstream_budget_fake import FakeBudgets
 
 ORG, NS = "acme", "code-acme-app"
 FOLDER = "1AbCdEfGhIjKlMnOp"
@@ -1248,6 +1251,7 @@ def _text(content: str) -> dict[str, Any]:
     return {"textElements": [{"textRun": {"content": content}}, {"paragraphMarker": {}}]}
 
 
+@pytest.mark.usefixtures("draw_scope")
 def test_the_listing_pages_through_and_refuses_a_stamp_it_did_not_issue(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1268,6 +1272,7 @@ def test_the_listing_pages_through_and_refuses_a_stamp_it_did_not_issue(
         asyncio.run(gdrive.list_all("tok", [FOLDER], [DOCS], modified_after="x' or '1"))
 
 
+@pytest.mark.usefixtures("draw_scope")
 def test_a_download_past_the_bound_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     client = httpx.AsyncClient(
         transport=httpx.MockTransport(lambda r: httpx.Response(200, content=b"x" * 5000))
@@ -3919,6 +3924,20 @@ def test_a_quiet_turn_sends_the_stated_number_of_requests(world: _World) -> None
     assert (result.changed, result.removed, world.upserts) == (0, 0, [])
     assert "modifiedTime >" in _listings(world)[-1]  # no full listing was due
     assert len(world.requests) == by_name("gdrive").requests
+
+
+def test_a_turn_whose_budget_store_is_down_sends_nothing(
+    world: _World, upstream_budgets: FakeBudgets
+) -> None:
+    """The store-down case of each kind's turn lives beside its fixture, as its quiet turn
+    does: the listing's draw raises, and the turn ends with that reason."""
+    world.files = [_file("doc1", DOCS, "2026-01-01T00:00:00.000Z")]
+    upstream_budgets.down = True
+    asyncio.run(source_sync.run_sync())
+    assert world.requests == [] and world.upserts == []
+    detail = _detail(world)
+    assert (detail["status"], detail["paused_until"]) == (BUDGET_UNAVAILABLE, "")
+    assert detail["status"] in source_store._PASSED_STATUSES  # the failing-sources read skips it
 
 
 # ---- files a required regression suite holds ------------------------------------
