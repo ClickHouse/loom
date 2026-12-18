@@ -914,7 +914,10 @@ cause and fix, is in the [errors reference](./errors.md).
   pinned end user). A stored answer is served once the caller holds each role the first
   call's handler was admitted at on a namespace, and that of a call addressed by a row's
   id once the caller also holds the op's role on the namespace that held the row;
-  otherwise the call runs and its result carries no `_meta.idempotentReplay`.
+  otherwise the call runs and its result carries no `_meta.idempotentReplay`. A
+  duplicate sent while the first call with the key still runs is a tool result with
+  `isError: true` whose `structuredContent` holds `code: "IDEMPOTENT_IN_PROGRESS"`,
+  `in_progress: true` and `retry_after_s: 1`.
 
 ## Exporting the action schema
 

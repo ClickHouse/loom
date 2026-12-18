@@ -26,8 +26,8 @@ loop. A key has no fencing token: a statement already sent still lands.
 
 `cluster_lease` holds a name for a block and cancels the block once the lease is
 lost, `cluster_leases` several names; `take` returns a `Lease` to release yourself.
-`holding` is a claim: a check-then-insert (a sign-up's "is the name free", an OAuth
-code's "not consumed yet") runs under it, so two replicas inside ClickHouse's
+`holding` is a claim: a check-then-insert (a sign-up's "is the name free", a personal
+namespace's "no row yet") runs under it, so two replicas inside ClickHouse's
 visibility lag cannot both pass the check. The boot migrator blocks, and uses
 `server.core.schema.migrate_lease`, which runs the same statements on a synchronous client
 and keeps its KeeperMap key in both modes; so does the workers supervisor's lease thread

@@ -982,14 +982,17 @@ The metrics are described in [monitoring](../operations/monitoring.md).
   namespace, an idempotency key in flight) runs under a deployment-wide claim, a strict
   KeeperMap key in `loom._migration_lock` (under the Postgres authority a `loom.leases`
   row, or the idempotency key's own `loom.idempotency` row), with the check read
-  sequentially. A second sign-up gets a 409 `SIGNUP_IN_PROGRESS`. A second request for a
-  personal namespace goes on without one, and the next request checks again. A duplicate
-  of an idempotency key while the first runs, or for up to 60 s after its process died,
-  gets a 503 `IDEMPOTENT_IN_PROGRESS`. A claim store that cannot answer is a 503 for a
-  sign-up; an idempotency key then runs as a plain miss, or gets a 503 under the Postgres
-  authority. An OAuth code or refresh token needs no claim: it is spent by a
-  compare-and-set of its own key (`loom.oauth_signin_state`, or Postgres under the
-  Postgres authority), and of two requests spending one exactly one wins.
+  sequentially. A second sign-up gets a 409 `SIGNUP_IN_PROGRESS`, for up to 60 s when the
+  first one's process died. A second request for a personal namespace goes on without
+  one, and the next request checks again. A duplicate of an idempotency key while the
+  first runs, or for up to 60 s after its process died, gets a 503
+  `IDEMPOTENT_IN_PROGRESS`. A claim store that cannot answer is a 503 for a sign-up; a
+  request for a personal namespace goes on without one; an idempotency key runs as a
+  plain miss, or gets a 503 under the Postgres authority. An OAuth code or refresh token
+  needs no claim: it is spent by a compare-and-set of one key of
+  `loom.oauth_signin_state` (a KeeperMap, or the Postgres table of that name under the
+  Postgres authority), the code's own or the session's, which names its current refresh
+  token, and of two requests spending one exactly one wins.
 - **Events-stream telemetry** (budget violations) is drained on `SIGTERM`; a `SIGKILL` or
   OOM loses at most one flush interval of it, never audit or memory rows.
 - **Namespace size drives read latency**, because vector reads scan the namespace's rows

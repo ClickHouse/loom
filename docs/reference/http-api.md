@@ -368,7 +368,7 @@ each gate and the handler do.
 | response  | `X-Schema-Version`                                    | The data-plane schema version.                                                                                                                                                                                                                                                                                                                                                                                       |
 | response  | `Server-Timing`                                       | The request's time from the outermost ASGI layer (`app`), the handler's part of it, with the restricted-access audit row written after the handler (`handler`), its waits on model providers, which its budget leaves out (`provider`), plus ClickHouse time, statement count and bytes read (`ch`), and pooled Postgres time and statement count ([`pg`](../architecture/storage-authority.md#pooled-connections)). |
 | response  | `X-RateLimit-Limit` / `-Remaining` / `-Reset`         | Token-bucket state for the call's op class: of the [tiers](#rate-limits) the call drew, the bucket with the smallest share of its limit left, or on a 429 the one that refused.                                                                                                                                                                                                                                      |
-| response  | `Retry-After`                                         | Seconds to wait, on `429 RATE_LIMITED`, `503 OVERLOADED` and `503 AUTH_UNAVAILABLE`.                                                                                                                                                                                                                                                                                                                                 |
+| response  | `Retry-After`                                         | Seconds to wait, on `429 RATE_LIMITED`, `503 OVERLOADED`, `503 AUTH_UNAVAILABLE` and `503 IDEMPOTENT_IN_PROGRESS`.                                                                                                                                                                                                                                                                                                   |
 | response  | `X-Loom-Traffic-Class`                                | The traffic class the call ran as and where it came from, `<class>;source=<source>`.                                                                                                                                                                                                                                                                                                                                 |
 | response  | `X-Idempotent-Replay: true`                           | The body is a stored replay, not a fresh execution.                                                                                                                                                                                                                                                                                                                                                                  |
 | response  | `X-Loom-Ignored-Args`                                 | Body keys the op did not apply: fields the op itself declined, then keys it does not read (see below).                                                                                                                                                                                                                                                                                                               |
@@ -659,9 +659,12 @@ Ops the registry marks idempotent (`GET /v1/operations` says which) accept an
 - A duplicate sent while the first request with the key still runs is
   answered 503 `IDEMPOTENT_IN_PROGRESS` with `Retry-After: 1`, and its retry
   gets the stored answer. Under the ClickHouse authority the cache fails open:
-  when the claim or the read of the stored answer fails, the duplicate runs,
-  which is why only ops that are already safe to repeat take a key. Under the
-  Postgres authority it fails closed with a 503.
+  a duplicate runs when the claim store cannot answer, and a retry sent after
+  the first request answered runs when the stored answer cannot be read or was
+  not stored, which is why only ops that are already safe to repeat take a
+  key. Under the
+  [Postgres authority](../architecture/storage-authority.md#idempotency) it
+  fails closed: Postgres down is a 503 `POSTGRES_UNAVAILABLE`.
 
 The TypeScript SDK sends a fresh key with every call of an idempotent op that is
 not read-only. The Python SDK sends one with every op call, except a call of a
