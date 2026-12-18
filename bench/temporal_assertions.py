@@ -99,7 +99,9 @@ def memory_version_as_of[V: MemoryVersion](
     date. The first version left answers, unless it has ended by `as_of`: a key
     whose answering version has ended is not answered by an older one. A
     `valid_at` of None is read as open from the start; the server starts such a
-    version at its anchor or first write, which this oracle does not model."""
+    version at its anchor or first write, which this oracle does not model. It covers
+    versions with no delete, expiry, status change or `amend:` correction, which the
+    server's `decide` also weighs."""
     at = _as_dt(as_of)
     assert at is not None, "as_of must be a concrete instant"
     counted = [v for v in versions if known_as_of is None or v.recorded_at <= known_as_of]

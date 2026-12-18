@@ -169,3 +169,18 @@ def test_a_source_key_that_does_not_resolve_is_named() -> None:
     served = {"found": True, "verdict": "value", "source_trace": "git:x@1:docs/adr/ADR-02.md"}
     assert e2e._trace(_reader([served], []), "adr-02", times) == {"git:x@1:docs/adr/ADR-02.md"}
     assert e2e._trace(_reader([{"found": False}], []), "adr-01", times) == {"unresolved:adr-01"}
+
+
+def test_source_memory_get_reads_each_key_once_and_names_a_missing_source() -> None:
+    seen: list[dict[str, object]] = []
+    served = {"found": True, "verdict": "value", "source_trace": "git:x@1:docs/adr/ADR-01.md"}
+    no_trace = {"found": True, "verdict": "value"}
+    r = _reader([served, no_trace], seen)
+    keys = [a.key for a in sc.ADRS]
+    assert e2e.source_memory_get(r, {"as_of": "2026-10-31T23:59:59Z"}) == {
+        "git:x@1:docs/adr/ADR-01.md",
+        f"unresolved:{keys[1]}",
+    }
+    assert [s["memory_key"] for s in seen] == keys
+    # A decision memory.get does not serve is no part of the answer.
+    assert e2e.source_memory_get(_reader([{"found": False}, {"found": False}], []), {}) == set()

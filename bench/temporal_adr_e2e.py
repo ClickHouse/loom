@@ -33,7 +33,8 @@ Run (needs a live control plane + CH):
         --base-url http://localhost:7777 --token "$LOOM_API_KEY" \
         --out /tmp/temporal_adr_e2e.csv
 
-Exit 0 when every check passes, 1 when one fails, 2 when the server is down.
+Exit 0 when every check passes, 1 when one fails, 2 when the run cannot finish: the
+server is down or errs, or a past-time read is still `pending` at the settle timeout.
 """
 
 from __future__ import annotations
@@ -232,9 +233,13 @@ def _trace(r: Reader, key: str, times: Mapping[str, str]) -> set[str]:
 
 
 def source_memory_get(r: Reader, times: Mapping[str, str]) -> set[str]:
-    # Only the decisions `memory.get` serves here are its answer.
+    """The source of each decision `memory.get` serves at `times`; a served one with no
+    `source_trace` is named, so it fails the comparison."""
+    answers = {a.key: r.get(a.key, times) for a in sc.ADRS}
     return {
-        t for a in sc.ADRS if serves_value(r.get(a.key, times)) for t in _trace(r, a.key, times)
+        ans.get("source_trace") or f"unresolved:{key}"
+        for key, ans in answers.items()
+        if serves_value(ans)
     }
 
 
@@ -422,7 +427,12 @@ def main() -> int:
             return out
 
         with erase_on_exit_sync(post, org=args.org, keep=args.keep_namespaces):
-            rows = run(post, args)
+            try:
+                rows = run(post, args)
+            except httpx.HTTPError as e:
+                # A server that drops or errs mid-run is no failed check.
+                print(f"run did not finish: {e}", file=sys.stderr)
+                return 2
     if rows is None:
         return 2
     return 0 if report(rows, Path(args.out)) else 1

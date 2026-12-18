@@ -773,7 +773,7 @@ PYTHONPATH=$PWD .venv/bin/python bench/temporal_adr_e2e.py \
 
 It needs a server with any embedder and a token that can write, read and erase in its
 org (`--org`, default `dev`). It writes two namespaces and erases both when it ends.
-It exits 0 when every check passes, 1 when one fails and 2 when the server is down or a
+It exits 0 when every check passes, 1 when one fails and 2 when the server is down or errs, or a
 `known_as_of` read is still `pending` after `--settle-timeout-s` (300 s). The run takes
 about the settle window (the ClickHouse read and write timeouts plus a margin, 150 s by
 default), because a `known_as_of` newer than that answers `pending`:
