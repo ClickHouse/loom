@@ -1742,9 +1742,10 @@ def test_a_lexical_search_pinned_to_one_user_finds_no_other_users_row(
     control_plane_url, mint_test_token, mode: str
 ) -> None:
     """memory.search in a mode that runs the lexical pool, by a token pinned to user
-    u-a, for words of user u-b's row: the pool's ranking over the excerpt's text
-    indexes, its read of the rows above its cut and its read of the rows at the cut
-    all scope by the token, so u-a gets no hit. Positive control: u-b's pinned token
+    u-a, for words only user u-b's row holds: the pool's ranking over the excerpt's text
+    indexes scopes by the token, so it ranks no row and u-a gets no hit. Only the ranking
+    runs under u-a's token here; that its two later reads carry the same scope is
+    `tests/unit/test_memory_lexical_pool.py`'s. Positive control: u-b's pinned token
     finds the row by the same query."""
     org, tag = unique_org("leak-lexical"), uuid.uuid4().hex[:6]
     ns = f"lexical-{tag}"

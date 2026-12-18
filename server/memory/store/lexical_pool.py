@@ -7,8 +7,9 @@ The word match reads the text indexes on the lowercase, stem and lemma excerpt c
 which yield candidates only: the caller's `where` (`search_sql._build_where`) decides
 each row. The ranking reads no vector. The rows above the cut's score are read at their
 keys, so their distances cost no more than the page; every row at the cut's score is
-ranked by distance, codes first where the codes apply. A word most rows hold puts every
-ranked row at the cut, and then that read ranks every row that holds it.
+ranked by distance, codes first where the codes apply, and rows at equal distances by
+key. A word most rows hold puts every ranked row at the cut, and then that read ranks
+every row that holds it.
 
 Under FINAL the skip indexes are read in exact mode, which keeps every granule that
 holds a newer version of a kept row, so an older version that held a word never shows
@@ -48,6 +49,9 @@ _KEY_IN = (
 )
 # The order of rows equal on score and distance.
 _KEY_ORDER = "e.memory_key ASC, e.agent, e.user_id, e.session_id"
+# Rows past its places a codes-first read of the cut takes: that read returns equal
+# distances in no order, so the rows at the last place are chosen by key from these.
+_CUT_SPARE = 10
 _ROW_COLUMNS = f"""
             e.memory_key       AS memory_key,
             e.memory_type      AS memory_type,
@@ -109,21 +113,34 @@ async def level_nearest(
     ch: _CHClient, where: list[str], params: dict[str, Any], *, level: float, places: int
 ) -> list[dict[str, Any]]:
     """The `places` nearest rows under `where` that hold exactly `level` of the query's
-    words: the rows at the page's cut. Codes first, the order is by distance alone, the
-    one order that read serves: exact when those rows are no more than its short list,
-    and in no order among equal distances. At full precision equal distances go by key."""
-    vector = vector_search_settings(limit=places, table="loom.memory_embeddings")
-    order, settings_head = (
-        ("distance ASC", f"{vector},") if vector else (f"distance ASC, {_KEY_ORDER}", "SETTINGS")
+    words, the rows at the page's cut, by distance and then by key. Codes first, that
+    order is exact while the rows at that score are no more than the read's short list;
+    the statement orders by distance alone, the one order that read serves, and reads
+    `_CUT_SPARE` rows more, which are sorted here."""
+    vector = vector_search_settings(limit=places + _CUT_SPARE, table="loom.memory_embeddings")
+    order, limit, settings_head = (
+        ("distance ASC", places + _CUT_SPARE, f"{vector},")
+        if vector
+        else (f"distance ASC, {_KEY_ORDER}", places, "SETTINGS")
     )
-    return await ch.query_all(
+    rows = await ch.query_all(
         f"""
         SELECT {_ROW_COLUMNS}
         FROM loom.memory_embeddings AS e FINAL
         WHERE {" AND ".join([*where, TOKEN_MATCH, f"{LEX_SCORE} = {{level:Float64}}"])}
         ORDER BY {order}
-        LIMIT {{places:UInt32}}
+        LIMIT {{limit:UInt32}}
         {settings_head} {POOL_SETTINGS}
         """,
-        params={**params, "level": float(level), "places": int(places)},
+        params={**params, "level": float(level), "limit": limit},
     )
+    rows.sort(
+        key=lambda r: (
+            float(r["distance"]),
+            r["memory_key"],
+            r["agent"],
+            r["user_id"],
+            r["session_id"],
+        )
+    )
+    return rows[:places]

@@ -186,7 +186,9 @@ async def test_a_writes_conflict_check_reads_one_candidate_page_and_those_rows(
     bound would be meaningful (250,000 vectors of 3,072 dimensions) writes about 3 GB
     and takes minutes to seed, more than the integration job's ClickHouse is given. On
     such a scope the candidate read costs a scan of every vector's codes in scope plus
-    one full-precision granule per row its short list rescores."""
+    one full-precision granule per row its short list rescores: the codes scan sets a
+    floor no candidate count lowers, and a read below it needs an index method for
+    memory vectors."""
     from server.core.ch import set_query_tag
     from server.memory.app import conflicts
 

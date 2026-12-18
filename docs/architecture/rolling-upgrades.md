@@ -10306,16 +10306,16 @@ in ClickHouse as before.
      read off, so it returns the rows it returned before. N's pool ranks through the
      indexes, reads the distances of its page's rows above the cut by key and ranks the
      rows at the cut's score by distance; a part written before the migration has no
-     index, and both builds read it whole until
-     `scripts/ops/materialize_partitions.py` builds them ([upgrades](../operations/upgrades.md#memory-searchs-text-indexes)).
-     N's conflict check reads at most the setting's nearest vectors and their rows, where
-     N-1 widens its candidate read and then scans the scope, so while both serve a write
-     whose nearest vectors are all of dead rows may weigh peers on N-1 and fewer on N;
-     a close pinned row refuses it on both. N-1 does not know the setting and ignores an override of it. Nothing is written by
-     either read, and a rollback leaves the indexes, which N-1 reads as above.
-     `tests/unit/test_memory_lexical_pool.py` runs N's statements on the table with and
-     without the indexes, `tests/unit/test_conflict_peer_two_stage.py` checks the bounded
-     read, and the mixed-version gate does not check this rule.
+     index, and both builds read it whole until `scripts/ops/materialize_partitions.py`
+     builds them ([upgrades](../operations/upgrades.md#memory-searchs-text-indexes)). N's
+     conflict check reads at most the setting's nearest vectors and their rows, where N-1
+     widens its candidate read and then scans the scope, so while both serve a write whose
+     nearest vectors are all of dead rows may weigh peers on N-1 and fewer on N; a close
+     pinned row refuses it on both. N-1 does not know the setting and ignores an override
+     of it. Nothing is written by either read, and a rollback leaves the indexes, which
+     N-1 reads as above. `tests/unit/test_memory_lexical_pool.py` runs N's statements on
+     the table with and without the indexes, `tests/unit/test_conflict_peer_two_stage.py`
+     checks the bounded read, and the mixed-version gate does not check this rule.
 
 ## What checks them
 

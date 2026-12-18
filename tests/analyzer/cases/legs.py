@@ -86,7 +86,7 @@ def _ranked_row(key: str, score: float) -> dict[str, Any]:
 
 
 _LEXICAL_ROWS = rows_by_substring(
-    {"LIMIT {limit:UInt32}": [_ranked_row("k1", 2.0), _ranked_row("k2", 1.0)]}
+    {"ORDER BY lex_score DESC": [_ranked_row("k1", 2.0), _ranked_row("k2", 1.0)]}
 )
 
 

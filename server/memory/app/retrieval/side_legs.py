@@ -152,9 +152,8 @@ async def _pool_page(
 ) -> list[dict[str, Any]]:
     """The pool's rows in the order `(lex_score DESC, distance, key)`. When the ranking
     fills `limit`, the score of its last row is the cut: the rows above it are read at
-    their keys, and the places left go to the rows at it nearest first (in no order among
-    equal distances on a codes-first read). Otherwise every ranked row is read at its
-    key."""
+    their keys, and the places left go to the rows at it nearest first. Otherwise every
+    ranked row is read at its key."""
     ranked = await _call_retrying_empty_block(
         lambda: lexical_pool.ranked(ch, where, params, limit=limit), leg="lexical"
     )

@@ -71,12 +71,13 @@ async def test_tied_lexical_rows_read_at_their_keys_come_back_in_row_order() -> 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("codes", [True, False])
 async def test_tied_lexical_rows_at_the_cut_come_back_in_row_order(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, codes: bool
 ) -> None:
-    # every row is at the cut, which a full-precision read takes in row order among equal
-    # distances (a codes-first read takes them in no order)
-    monkeypatch.setattr(settings, "vector_search_quantized_codes", False)
+    # every row is at the cut, which takes equal distances in row order: a full-precision
+    # read orders them by key, and a codes-first read reads spare rows sorted by key
+    monkeypatch.setattr(settings, "vector_search_quantized_codes", codes)
     ch = _local_ch(*(_row(s) for s in ("s4", "s2", "s3", "s1")))
     q = _q(query_vec=[0.1] * 3072, user_id="u", agent="bot", query_text="one value")
     hits = await _lexical_recall_fallback(ch, q, limit=3)

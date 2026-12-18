@@ -119,7 +119,42 @@ async def test_the_page_is_the_rows_above_the_cut_then_the_cut_nearest_first() -
     ((_, at_keys),) = ch.sent("{keys:")
     assert sorted(at_keys["keys"]) == [("bot", "-", "-", k) for k in "abc"]
     ((_, at_cut),) = ch.sent("{level:Float64}")
-    assert (at_cut["level"], at_cut["places"]) == (1.0, 2)
+    assert at_cut["level"] == 1.0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("codes", [True, False])
+async def test_the_cut_takes_its_places_by_distance_then_key(
+    monkeypatch: pytest.MonkeyPatch, codes: bool
+) -> None:
+    """Codes first, the read at the cut returns equal distances in no order, so it reads
+    spare rows past its places and they are sorted by distance, then key: two rows at
+    the last place's distance ("y", "z") give the place to the same one on every
+    search. At full precision the statement orders by key and reads its places alone."""
+    monkeypatch.setattr(settings, "vector_search_quantized_codes", codes)
+    ranked = [_ranked_row("a", 2.0), _ranked_row("b", 1.0), _ranked_row("c", 1.0)]
+    cut = [_full_row(k, 1.0, d) for k, d in (("z", 0.2), ("w", 0.3), ("y", 0.2), ("x", 0.1))]
+    ch = _PoolCH(ranked, [_full_row("a", 2.0, 0.5)], cut)
+    hits = await _pool(ch, limit=3)
+    assert [h.memory_key for h in hits] == ["a", "x", "y"]
+    ((_, at_cut),) = ch.sent("{level:Float64}")
+    assert at_cut["limit"] == 2 + (lexical_pool._CUT_SPARE if codes else 0)
+
+
+@pytest.mark.asyncio
+async def test_every_pool_statement_carries_the_callers_scope() -> None:
+    """A search pinned to one user: the ranking, the keyed read of the rows above the cut
+    and the read at the cut each carry every term of `_build_where`, so none of them
+    reads another user's row."""
+    q = _q(query_text="deploy window cache", user_id="u-a")
+    ranked = [_ranked_row("a", 2.0), _ranked_row("b", 1.0)]
+    ch = _PoolCH(ranked, [_full_row("a", 2.0, 0.1)], [_full_row("b", 1.0, 0.2)])
+    await _lexical_recall_fallback(ch, q, limit=2, max_distance=2.0)
+    where, _ = _build_where(q)
+    assert "e.user_id = {user_id:String}" in where
+    assert len(ch.calls) == 3
+    for sql, params in ch.calls:
+        assert all(term in sql for term in where) and params["user_id"] == "u-a"
 
 
 @pytest.mark.asyncio
@@ -148,8 +183,8 @@ async def test_every_pool_statement_carries_the_pool_settings(
         assert not any(name in sql for name in _INDEXES)
     ((cut, _),) = ch.sent("{level:Float64}")
     assert ("vector_search_use_quantized_codes = 1" in cut) is codes
-    # Codes first, the order is the bare distance that read serves; at full precision
-    # equal distances go by key.
+    # Codes first, the order is the bare distance that read serves, and the rows it
+    # returns are sorted by key; at full precision the statement orders by key.
     ties = "" if codes else ", e.memory_key ASC, e.agent, e.user_id, e.session_id"
     assert f"ORDER BY distance ASC{ties}\n" in cut
 
