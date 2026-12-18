@@ -951,8 +951,9 @@ boot, and the bucket name and prefix). Its Postgres and ClickHouse both carry th
 id (the pairing check a single deployment already runs). The bucket, when one is set, is
 identified by its name and prefix (a cell without a bucket takes part in no bucket check),
 which no two cells share on any endpoint: no cell's prefix in a bucket of the same name
-nests inside another's or holds it, each prefix counted with the compiler-tier parts root
-`<prefix>-scip` beside it, so an endpoint taken from the environment cannot land inside
+nests inside another's or holds it, each prefix counted together with the roots beside it
+that the cell writes under, the compiler-tier parts' `<prefix>-scip` and the context
+offloads' `<prefix>-offloads`, so an endpoint taken from the environment cannot land inside
 another cell's prefix. No store is identified by its address, so a standby replaced, a
 failover, an address taken from the environment or a restore to a new endpoint changes
 nothing the cell checks. The deployment id, the bucket name and the prefix never change
