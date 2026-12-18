@@ -1055,6 +1055,11 @@ module ClickHouse
       CODE = "RESTRICTED_NOT_OPEN"
     end
 
+    # `RETRY_BUDGET_EXHAUSTED`: HTTP 503. 503 — this server's retries to a model or embedding provider are past their share of its first attempts, so no retry was sent.
+    class RetryBudgetExhausted < Error
+      CODE = "RETRY_BUDGET_EXHAUSTED"
+    end
+
     # `ROLE_CEILING`: Server code
     class RoleCeiling < Error
       CODE = "ROLE_CEILING"
@@ -1577,6 +1582,7 @@ module ClickHouse
       "RESERVED_BLOB_KEY" => ReservedBlobKey,
       "RESOURCE_NOT_FOUND" => ResourceNotFound,
       "RESTRICTED_NOT_OPEN" => RestrictedNotOpen,
+      "RETRY_BUDGET_EXHAUSTED" => RetryBudgetExhausted,
       "ROLE_CEILING" => RoleCeiling,
       "RULE_UNCHECKABLE" => RuleUncheckable,
       "RUN_CHECKS_LIMIT" => RunChecksLimit,

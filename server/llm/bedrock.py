@@ -109,8 +109,8 @@ class BedrockLLMClient:
                     payload,
                     who,
                     request_timeout_s=settings.llm_request_timeout_s,
-                    attempts=settings.llm_retry_attempts,
-                    max_wait_s=settings.llm_retry_max_wait_s,
+                    total_s=settings.llm_retry_total_s,
+                    upstream=self.provider,
                     on_attempt=span.note_attempt,
                 )
                 async with asyncio.timeout(settings.llm_request_timeout_s):

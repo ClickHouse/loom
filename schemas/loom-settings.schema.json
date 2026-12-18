@@ -3214,17 +3214,12 @@
           "type": "string",
           "description": "\"\" = infer from `embedding_model` (fake-ngram-* → fake, text-embedding-* → openai, gemini* → gemini, local/local:* → local CPU embedder); or pin \"openai\", \"gemini\", \"bedrock\" (Cohere Embed v4), \"local\", \"fake\". Switching providers changes the embedding space: a full re-embed is required."
         },
-        "embedding_retry_attempts": {
-          "default": 3,
+        "embedding_retry_total_s": {
+          "default": 60.0,
+          "maximum": 3600,
           "minimum": 1,
-          "type": "integer",
-          "description": "Attempts an embedding call makes on a retryable failure."
-        },
-        "embedding_retry_max_wait_s": {
-          "default": 10.0,
-          "minimum": 0,
           "type": "number",
-          "description": "Longest backoff, in seconds, between two attempts of an embedding call."
+          "description": "Seconds an embedding call and its retries may take before it fails PROVIDER_UNAVAILABLE; an attempt in flight keeps llm_request_timeout_s."
         },
         "embedding_send_dimensions": {
           "default": false,
@@ -4549,7 +4544,7 @@
           "default": 300.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds an LLM call waits for its reply before the client retries. Generous for hosted models, where only a hung connection reaches it; a model server on a CPU can need longer (the local preset sets 900). Calls that must be fast set their own, shorter deadline (HyDE, search budgets)."
+          "description": "Seconds an LLM call waits for its reply. Generous for hosted models, where only a hung connection reaches it; a model server on a CPU can need longer (the local preset sets 900). It bounds each attempt, which llm_retry_total_s never cuts. Calls that must be fast set their own, shorter deadline (HyDE, search budgets)."
         },
         "llm_rerank_skip_above": {
           "default": 0.62,
@@ -4561,17 +4556,12 @@
           "type": "string",
           "description": "The table the LLM response cache reads and writes; an isolated server whose boot migrations are off points this at its own scratch mirror."
         },
-        "llm_retry_attempts": {
-          "default": 4,
+        "llm_retry_total_s": {
+          "default": 120.0,
+          "maximum": 3600,
           "minimum": 1,
-          "type": "integer",
-          "description": "Attempts an LLM call makes on a retryable failure (a 429, a 5xx, a dropped connection) before the fallback model takes over."
-        },
-        "llm_retry_max_wait_s": {
-          "default": 20.0,
-          "minimum": 0,
           "type": "number",
-          "description": "Longest backoff, in seconds, between two attempts of an LLM call."
+          "description": "Seconds an LLM call and its retries may take before it fails PROVIDER_UNAVAILABLE, the fallback model included; an attempt in flight keeps llm_request_timeout_s."
         },
         "local_embedding_batch_size": {
           "default": 16,
@@ -8819,6 +8809,13 @@
           "maximum": 10000,
           "type": "number",
           "description": "The rate of an upstream budget with no declared, header or learned limit, requests a second, shared by every process (docs/architecture/upstream-budgets.md)."
+        },
+        "upstream_retry_budget_ratio": {
+          "default": 0.1,
+          "maximum": 0.5,
+          "minimum": 0,
+          "type": "number",
+          "description": "Retries one process sends to one model or embedding provider, as a share of its first attempts to it over the last 60 s, never fewer than 3 a minute (0 turns retries off); past it a call fails RETRY_BUDGET_EXHAUSTED and no retry is sent."
         },
         "usage_cost_ch_insert_us": {
           "default": 2927.0,

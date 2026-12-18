@@ -4,6 +4,9 @@ ProviderUnavailableError, the outage the LLM fallback hands over on."""
 
 from __future__ import annotations
 
+import ast
+from pathlib import Path
+
 import httpx
 import pytest
 
@@ -62,12 +65,24 @@ def test_a_timeout_hands_over_without_being_a_retry_trigger() -> None:
 
 
 def test_the_providers_run_the_shared_policy() -> None:
-    from server.embedding import _provider
     from server.llm import _retry as llm_retry
-    from server.llm import anthropic, openai
+    from server.llm import anthropic, openai, vertex
 
     assert anthropic.retrying is llm_retry.retrying and openai.retrying is llm_retry.retrying
-    assert llm_retry.retrying().retry.predicate is _retry.is_retryable  # type: ignore[attr-defined]
-    assert _provider.retrying().retry.predicate is _retry.is_retryable  # type: ignore[attr-defined]
-    assert llm_retry.retrying().stop.max_attempt_number == 4  # type: ignore[attr-defined]
-    assert _provider.retrying().stop.max_attempt_number == 3  # type: ignore[attr-defined]
+    assert vertex.retrying is llm_retry.retrying
+
+
+def test_every_provider_call_site_names_its_upstream() -> None:
+    """Retries are shared out per provider, so each retry loop names the one it calls."""
+    root = Path(__file__).resolve().parents[2] / "server"
+    sites: list[str] = []
+    paths = (*root.glob("llm/*.py"), *root.glob("embedding/*.py"), root / "clients/bedrock.py")
+    for path in sorted(paths):
+        for node in ast.walk(ast.parse(path.read_text())):
+            if not isinstance(node, ast.Call):
+                continue
+            if (getattr(node.func, "id", None) or getattr(node.func, "attr", None)) == "retrying":
+                sites.append(f"{path.name}:{node.lineno}")
+                named = node.args or any(k.arg == "upstream" for k in node.keywords)
+                assert named, f"{path.name}:{node.lineno} retries without naming its upstream"
+    assert len(sites) >= 9, sites

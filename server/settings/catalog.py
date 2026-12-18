@@ -5837,10 +5837,9 @@ class ProviderSettings(ModelSettings):
     embedding_max_input_tokens: Annotated[int, AfterValidator(_embedding_input_limit)] = Field(
         default=0, ge=0
     )
-    # Attempts an embedding call makes on a retryable failure.
-    embedding_retry_attempts: Annotated[int, LIVE] = Field(default=3, ge=1)
-    # Longest backoff, in seconds, between two attempts of an embedding call.
-    embedding_retry_max_wait_s: Annotated[float, LIVE] = Field(default=10.0, ge=0)
+    # Seconds an embedding call and its retries may take before it fails
+    # PROVIDER_UNAVAILABLE; an attempt in flight keeps llm_request_timeout_s.
+    embedding_retry_total_s: Annotated[float, LIVE] = Field(default=60.0, ge=1, le=3600)
     # OpenAI's API root, for the Responses API (<root>/responses) and embeddings:
     # point it at an OpenAI-compatible inference gateway in front of OpenAI (its /v1 root).
     openai_base_url: str = "https://api.openai.com/v1"
@@ -6248,16 +6247,18 @@ class ProviderSettings(ModelSettings):
     # reasoning. The reserve per model is learned from the reasoning tokens its
     # replies report (twice the most it has spent) and capped here.
     llm_hidden_reasoning_reserve_max: int = Field(16384, ge=0)
-    # Seconds an LLM call waits for its reply before the client retries. Generous for
-    # hosted models, where only a hung connection reaches it; a model server on a CPU
-    # can need longer (the local preset sets 900). Calls that must be fast set their
-    # own, shorter deadline (HyDE, search budgets).
+    # Seconds an LLM call waits for its reply. Generous for hosted models, where only a
+    # hung connection reaches it; a model server on a CPU can need longer (the local
+    # preset sets 900). It bounds each attempt, which llm_retry_total_s never cuts. Calls
+    # that must be fast set their own, shorter deadline (HyDE, search budgets).
     llm_request_timeout_s: float = Field(300.0, gt=0)
-    # Attempts an LLM call makes on a retryable failure (a 429, a 5xx, a dropped
-    # connection) before the fallback model takes over.
-    llm_retry_attempts: Annotated[int, LIVE] = Field(default=4, ge=1)
-    # Longest backoff, in seconds, between two attempts of an LLM call.
-    llm_retry_max_wait_s: Annotated[float, LIVE] = Field(default=20.0, ge=0)
+    # Seconds an LLM call and its retries may take before it fails PROVIDER_UNAVAILABLE,
+    # the fallback model included; an attempt in flight keeps llm_request_timeout_s.
+    llm_retry_total_s: Annotated[float, LIVE] = Field(default=120.0, ge=1, le=3600)
+    # Retries one process sends to one model or embedding provider, as a share of its
+    # first attempts to it over the last 60 s, never fewer than 3 a minute (0 turns
+    # retries off); past it a call fails RETRY_BUDGET_EXHAUSTED and no retry is sent.
+    upstream_retry_budget_ratio: Annotated[float, LIVE] = Field(default=0.1, ge=0, le=0.5)
     # JSON {call: tokens} over LLM_MAX_TOKENS (in server/settings/catalog.py): the most
     # tokens one kind of LLM call may write, keyed by its `llm_stage`. A count below 1 is
     # refused; a call this build lacks is logged and ignored. '' = the table as declared.

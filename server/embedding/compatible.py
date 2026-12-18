@@ -109,7 +109,7 @@ class CompatibleEmbedder:
             )
             headers = {"Authorization": f"Bearer {key}"} if key else {}
             headers |= customer.headers(who)
-            async for attempt in retrying():
+            async for attempt in retrying("compatible"):
                 with attempt:
                     response = await get_model_client().post(
                         self._endpoint, json=payload, headers=headers, follow_redirects=False

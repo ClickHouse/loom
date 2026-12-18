@@ -174,7 +174,7 @@ OpenAI and Gemini share `server/embedding/_provider.py`:
 
 | Concern      | Behaviour                                                                                                                                                                                                                   |
 | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Retry        | Transport errors and 408, 409, 425, 429, 500, 502, 503, 504; `LOOM_EMBEDDING_RETRY_ATTEMPTS` (3) attempts, exponential backoff (0.5 s base, `LOOM_EMBEDDING_RETRY_MAX_WAIT_S` cap, 10 s).                                   |
+| Retry        | Transport errors and 408, 409, 425, 429, 500, 502, 503, 504, retried within `LOOM_EMBEDDING_RETRY_TOTAL_S` (60 s) and the retry share; the rules are those of [LLM retries](#retries-timeouts-fallback).                    |
 | Input guard  | Inputs are token-counted first against the embedder's limit ([input limits](#input-limits)); an oversize input raises instead of being truncated.                                                                           |
 | Output guard | An empty vector, a width mismatch or a non-finite value raises `MalformedEmbedding`.                                                                                                                                        |
 | Timeouts     | The shared HTTP client's `LOOM_HTTP_CLIENT_TIMEOUT_S` (20 s; `LOOM_HTTP_CLIENT_CONNECT_TIMEOUT_S`, 5 s, to connect). A search's embeds have their own bound: see [Search embeddings](failure-and-recovery.md#backpressure). |
@@ -524,20 +524,32 @@ them. `LOOM_LLM_ANTHROPIC_EFFORT` sends a thinking effort to Claude models.
 
 ### Retries, timeouts, fallback
 
-- **Retry** (`server/llm/_retry.py`): transport errors and 429, 500, 502, 503, 504, 529;
-  `LOOM_LLM_RETRY_ATTEMPTS` (4) attempts, exponential backoff (0.5 s base,
-  `LOOM_LLM_RETRY_MAX_WAIT_S` cap, 20 s). The request timeout,
-  `LOOM_LLM_REQUEST_TIMEOUT_S`, defaults to 300 s. OpenAI and Anthropic clients apply
-  HTTP request timeouts; Bedrock and Vertex AI also bound request and retry work with
-  an elapsed deadline. Slow inference or long outputs can hit these limits. Callers
-  that need less wrap the call (HyDE on `memory.search` waits
+- **Retry** (`server/clients/_retry.py`, through `server/llm/_retry.py`): transport
+  errors and 408, 409, 425, 429, 500, 502, 503, 504, 529. A call's retries must start
+  within `LOOM_LLM_RETRY_TOTAL_S` (120 s). The wait before a retry is the larger of an
+  exponential backoff (0.5 s, doubling, capped at a sixth of the budget) and the answer's
+  `Retry-After`; a wait that does not fit the budget ends the call at once with its last
+  failure. After a read timeout a call is resent once at most. Retries to one provider
+  also stay within its retry share (`LOOM_UPSTREAM_RETRY_BUDGET_RATIO`, see
+  [failure and recovery](failure-and-recovery.md#errors-retries-and-idempotency)); past
+  it the call fails `RETRY_BUDGET_EXHAUSTED` with no retry sent. Each retry decision
+  counts `loom.provider.retries{upstream, outcome}`.
+- **Timeouts.** The request timeout, `LOOM_LLM_REQUEST_TIMEOUT_S`, defaults to 300 s and
+  bounds each attempt; the retry budget never cuts an attempt in flight. OpenAI and
+  Anthropic clients apply HTTP request timeouts; Bedrock and Vertex AI also bound request
+  and retry work with an elapsed deadline. Slow inference or long outputs can hit these
+  limits. Callers that need less wrap the call (HyDE on `memory.search` waits
   `LOOM_MEMORY_SEARCH_HYDE_TIMEOUT_S`, 6 s).
 - **Fallback model.** `LOOM_LLM_FALLBACK_MODEL` wraps the client in `FallbackLLMClient`
   (`server/llm/fallback.py`). It hands the call to the second model on an outage the
-  client's retries could not clear (`PROVIDER_UNAVAILABLE`: a transport error, a retryable
-  status or a timeout on the last try) or a rejected request (400, 413, 422);
-  401, 403 and 404 propagate. Each hand-over is logged and counted (`loom.llm.fallback`),
-  and the result names the model that answered. Fallbacks do not chain.
+  client's retries could not clear (`PROVIDER_UNAVAILABLE` or `RETRY_BUDGET_EXHAUSTED`: a
+  transport error, a retryable status or a timeout on the last try) or a rejected request
+  (400, 413, 422); 401, 403 and 404 propagate. Both models share the one retry budget:
+  the primary's retries end at half of it (`PRIMARY_SHARE`), so the second model has time
+  left, and the second model is not asked once the whole budget is spent. A provider
+  that fails fast therefore ends within `LOOM_LLM_RETRY_TOTAL_S` plus one attempt. Each
+  hand-over is logged and counted (`loom.llm.fallback`), and the result names the model
+  that answered. Fallbacks do not chain.
 - **Missing API key.** An OpenAI or Anthropic client without its key uses the fake
   (`_build_llm_client`), logged at WARNING, unless configured workload-token
   authentication supplies credentials. Native Bedrock credential failures propagate instead.

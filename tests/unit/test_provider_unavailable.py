@@ -4,7 +4,8 @@ it and writes nothing, and so does memory.ask when its synthesis call fails. A r
 provider refuses (a 400) still raises the provider's own error. A provider that refuses
 the deployment's key (401, 403) or does not serve its model (404) raises its own error too,
 tagged with the call, and the transports answer it as PROVIDER_REFUSED, a 503 of category
-`configuration`."""
+`configuration`. Past the provider's retry share the call raises RETRY_BUDGET_EXHAUSTED,
+a PROVIDER_UNAVAILABLE that says when a retry fits again."""
 
 from __future__ import annotations
 
@@ -13,10 +14,10 @@ from typing import Any
 
 import httpx
 import pytest
-import tenacity
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from server.clients import _retry
 from server.clients._retry import unavailable_after_retries
 from server.core.errors import (
     ProviderRefusedError,
@@ -38,11 +39,17 @@ from server.settings import settings
 from server.transport import http as http_mod
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.checked_pack_fakes import install_pack_knowledge
+from tests.unit.clock_fake import ManualClock
 from tests.unit.memory_store import MemoryStore, wire_memory_store
 
 BODY = "the provider's own words"
 KEY = "sk-live-0123456789abcdef"
 REFUSALS = ("401", "403", "404")
+# A provider failing fast is tried until the next backoff (0.5 s doubling, capped at a sixth
+# of the budget) no longer fits the budget: 10 tries in 60 s, 11 in 120 s. A read timeout
+# is resent once.
+EMBED_TRIES = {"503": 10, "timeout": 2}
+LLM_TRIES = {"503": 11, "timeout": 2}
 
 
 def _failing(how: str, sent: list[str]) -> Callable[[httpx.Request], httpx.Response]:
@@ -60,8 +67,15 @@ def _failing(how: str, sent: list[str]) -> Callable[[httpx.Request], httpx.Respo
 
 
 @pytest.fixture(autouse=True)
-def _no_backoff(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("server.clients._retry.wait_exponential", lambda **_: tenacity.wait_none())
+def _budget_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Retries on a manual clock, ended by the time budget alone: the retry share is
+    out of the way unless a test puts it back."""
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(_retry, "_now", clock.monotonic)
+    monkeypatch.setattr(_retry, "_sleep", clock.async_sleep)
+    monkeypatch.setattr(_retry, "RETRY_FLOOR", 10**6)
+    monkeypatch.setattr(settings, "embedding_retry_total_s", 60.0)
+    monkeypatch.setattr(settings, "llm_retry_total_s", 120.0)
 
 
 @pytest.fixture
@@ -112,7 +126,7 @@ async def test_a_failing_embed_raises_provider_unavailable_after_the_retries(
             else:
                 await embedder.embed_many([f"one text {call}"])
         _check(raised.value, "compatible", "stub-trigram", how)
-        assert len(sent) == settings.embedding_retry_attempts, call
+        assert len(sent) == EMBED_TRIES[how], call
 
 
 @pytest.mark.asyncio
@@ -124,7 +138,7 @@ async def test_a_failing_completion_raises_provider_unavailable_after_the_retrie
     with pytest.raises(ProviderUnavailableError) as raised:
         await LocalLLMClient("stub").complete("s", "u", max_tokens=10)
     _check(raised.value, "local", "stub", how)
-    assert len(sent) == settings.llm_retry_attempts
+    assert len(sent) == LLM_TRIES[how]
 
 
 @pytest.mark.asyncio
@@ -203,7 +217,22 @@ def test_a_set_whose_embed_fails_answers_a_dependency_error_and_writes_nothing(
     store = _wire_set(monkeypatch)
     sent = provider(how)
     _dependency(_answer(monkeypatch, "memory.set", WRITE))
-    assert sent == ["http://embedder.example/v1/embeddings"] * settings.embedding_retry_attempts
+    assert sent == ["http://embedder.example/v1/embeddings"] * EMBED_TRIES[how]
+    assert store.versions == [] and store.embeddings == []
+
+
+def test_a_set_past_the_retry_share_answers_when_to_resend_and_writes_nothing(
+    monkeypatch: pytest.MonkeyPatch, provider: Callable[[str], list[str]]
+) -> None:
+    monkeypatch.setattr(_retry, "RETRY_FLOOR", 3)
+    store = _wire_set(monkeypatch)
+    sent = provider("503")
+    detail = _answer(monkeypatch, "memory.set", WRITE)
+    assert detail["code"] == "RETRY_BUDGET_EXHAUSTED" and detail["provider"] == "compatible"
+    assert (detail["category"], detail["retryable"]) == ("dependency", True)
+    # Refused 3.5 s in, after waits of 0.5, 1 and 2 s: the first retry leaves the window at 60.
+    assert detail["retry_after_s"] == 57 and BODY not in str(detail)
+    assert len(sent) == 1 + 3  # the first try and the three retries the floor allows
     assert store.versions == [] and store.embeddings == []
 
 
@@ -254,7 +283,7 @@ def test_an_ask_whose_synthesis_fails_answers_a_dependency_error(
     _wire_ask(monkeypatch)
     sent = provider("503")
     _dependency(_answer(monkeypatch, "memory.ask", ASK))
-    assert len(sent) == settings.llm_retry_attempts
+    assert len(sent) == LLM_TRIES["503"]
 
 
 def _configuration(detail: dict[str, Any], status: int, provider_name: str, model: str) -> None:
