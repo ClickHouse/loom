@@ -22597,25 +22597,34 @@ type UpgradeSeparated struct {
 	Restored        Optional[PersonDecisionRef] `json:"restored,omitempty"`
 }
 
+// UpstreamCause is a model used by Loom operations.
+type UpstreamCause struct {
+	Kind          string           `json:"kind"`
+	ExperimentKey *string          `json:"experiment_key,omitempty"`
+	Reason        Optional[string] `json:"reason,omitempty"`
+	Note          *string          `json:"note,omitempty"`
+}
+
 // UpstreamChange is a model used by Loom operations.
 type UpstreamChange struct {
-	Key                     string                 `json:"key"`
-	MemoryID                string                 `json:"memory_id"`
-	Agent                   string                 `json:"agent"`
-	UserID                  string                 `json:"user_id"`
-	SessionID               string                 `json:"session_id"`
-	Relation                string                 `json:"relation"`
-	Change                  string                 `json:"change"`
-	ChangedAt               string                 `json:"changed_at"`
-	ChangedBy               Optional[string]       `json:"changed_by,omitempty"`
-	Successor               Optional[SuccessorRef] `json:"successor,omitempty"`
-	Since                   string                 `json:"since"`
-	VersionThen             Optional[string]       `json:"version_then,omitempty"`
-	VersionThenAt           Optional[string]       `json:"version_then_at,omitempty"`
-	VersionThenBy           Optional[string]       `json:"version_then_by,omitempty"`
-	VersionNow              Optional[string]       `json:"version_now,omitempty"`
-	AlsoSettlesOtherWriters *int64                 `json:"also_settles_other_writers,omitempty"`
-	KeepCall                Optional[KeepCall]     `json:"keep_call,omitempty"`
+	Key                     string                  `json:"key"`
+	MemoryID                string                  `json:"memory_id"`
+	Agent                   string                  `json:"agent"`
+	UserID                  string                  `json:"user_id"`
+	SessionID               string                  `json:"session_id"`
+	Relation                string                  `json:"relation"`
+	Change                  string                  `json:"change"`
+	ChangedAt               string                  `json:"changed_at"`
+	ChangedBy               Optional[string]        `json:"changed_by,omitempty"`
+	Cause                   Optional[UpstreamCause] `json:"cause,omitempty"`
+	Successor               Optional[SuccessorRef]  `json:"successor,omitempty"`
+	Since                   string                  `json:"since"`
+	VersionThen             Optional[string]        `json:"version_then,omitempty"`
+	VersionThenAt           Optional[string]        `json:"version_then_at,omitempty"`
+	VersionThenBy           Optional[string]        `json:"version_then_by,omitempty"`
+	VersionNow              Optional[string]        `json:"version_now,omitempty"`
+	AlsoSettlesOtherWriters *int64                  `json:"also_settles_other_writers,omitempty"`
+	KeepCall                Optional[KeepCall]      `json:"keep_call,omitempty"`
 }
 
 // UpstreamFlag is a model used by Loom operations.
@@ -23554,6 +23563,8 @@ type WorklistEntry struct {
 	Upstream                  Optional[UpstreamChange] `json:"upstream,omitempty"`
 	UpstreamChangedRows       Optional[int64]          `json:"upstream_changed_rows,omitempty"`
 	UpstreamDependentsFlagged Optional[int64]          `json:"upstream_dependents_flagged,omitempty"`
+	DependentKind             Optional[string]         `json:"dependent_kind,omitempty"`
+	DependentState            Optional[string]         `json:"dependent_state,omitempty"`
 	OpenDrafts                Optional[[]OpenDraftOut] `json:"open_drafts,omitempty"`
 }
 

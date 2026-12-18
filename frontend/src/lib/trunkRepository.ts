@@ -5,7 +5,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { MyNamespaceEntry, WhoAmI } from "../api";
 import type { CodeRepoSummary } from "../api/code";
 import { kindOf } from "./namespace";
-import { useWriterReason } from "./namespaceRole";
+import { useWriterReason } from "./callReason";
 import { sharedCodeRepos } from "./sharedReads";
 
 /** A `code.repos` row's `repo` as `owner/name`: its last two `/`-separated parts, so a

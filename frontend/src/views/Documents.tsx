@@ -3301,6 +3301,12 @@ export function Documents() {
               {!repository && (!then || previewDoc?.found) && (
                 <ReportProblemButton
                   place={placeOf(previewEntry)}
+                  // A collection by its title in the role's reason; a namespace by its address.
+                  placeName={
+                    byName.has(placeOf(previewEntry).namespace)
+                      ? placeLabel(placeOf(previewEntry).namespace)
+                      : undefined
+                  }
                   target={{ kind: "document", uri: previewEntry.source_uri }}
                   name={previewEntry.title || previewEntry.original_filename || previewEntry.source_uri}
                   read={{

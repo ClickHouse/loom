@@ -5,12 +5,12 @@ import {
   canWrite,
   needsRole,
   roleOnNamespace,
-  canEditGuide,
   resetNamespaceRoleCache,
   useNamespaceRoleRead,
-  useWriterReason,
 } from "./namespaceRole";
 import { useStore } from "./state";
+import { useWriterReason } from "./callReason";
+import { canEditGuide } from "./namespaceUpdate";
 
 const LIMITS = "its own role, and any grant it acts within there, limit it.";
 

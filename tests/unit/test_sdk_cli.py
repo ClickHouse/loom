@@ -741,6 +741,24 @@ def test_an_unknown_field_is_refused_with_the_nearest_name_and_the_ways_out(wire
     err = _refused(wire, capsys, "memory.search", "query=a", "zzzzzz=5")
     assert "memory.search has no field 'zzzzzz'. " in err and "did you mean" not in err
     assert "--data" in err and "loom call /v1/memory.search" in err
+    # A field named without its prefix: the one field whose name holds the word.
+    err = _refused(wire, capsys, "memory.set", "key=k", "value=v")
+    assert "memory.set has no field 'key'; did you mean 'memory_key'?" in err
+    # The refusal is one line: no usage of every command above it.
+    assert err.count("\n") == 1 and "usage:" not in err
+
+
+def test_a_misspelled_operation_names_the_nearest_one(wire, capsys) -> None:
+    """Fails when a misspelled op is answered with its route, which serves nothing, in
+    place of the op it meant, or when a name close to no op loses the route."""
+    assert cli.main(["call", "memory.serch", "query=x"]) == 2
+    assert capsys.readouterr().err == (
+        "loom call: unknown operation 'memory.serch'; did you mean 'memory.search'? "
+        "`loom call --list` lists the server's operations\n"
+    )
+    assert cli.main(["call", "memory.nosuch"]) == 2
+    assert "`loom call /v1/memory.nosuch`" in capsys.readouterr().err
+    assert wire.seen == []
 
 
 def test_the_route_an_unknown_field_names_carries_the_server_options(wire, capsys) -> None:

@@ -606,9 +606,14 @@ read it through `POST /v1/admin/consumers`.
 
 The server does not gate on client versions: an SDK or plugin of any version calls what the
 server serves, and the catalogue above says what that is. A removed op is the exception: the
-server answers it as an unknown operation (404), whichever SDK sends it. `decision.chain` is
+server answers it as an unknown operation, whichever SDK sends it: a POST to `/v1/<name>`
+that names no operation answers `404 UNKNOWN_OP` with `did_you_mean`, the closest operation
+names, as `loom_op` answers over MCP. `decision.chain` is
 removed, so an SDK from an earlier release that calls it gets that answer; call
-`memory.chain` instead. The SDKs name themselves in
+`memory.chain` instead. One more exception: a Rust SDK client whose upstream change-kind
+enum has no `Unknown` variant fails to read an answer that carries an upstream change of
+kind `refuted` or `set_aside` ([rolling upgrades](../architecture/rolling-upgrades.md)), so
+upgrade Rust SDK clients together with the server. The SDKs name themselves in
 `User-Agent` and `X-Loom-SDK` (`loom-py/<version>`, `loom-ts/<version>`) for proxy logs; the
 server does not read them, so attribute calls with the [consumer tag](#the-consumer-tag).
 An op an SDK has no method for is still reachable by name (`call` in Python, `callRaw` in

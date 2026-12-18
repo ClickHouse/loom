@@ -5447,7 +5447,7 @@ OPS: dict[str, OpSpec] = {
         True,
         "writer",
         "experimental",
-        900,
+        1050,
         True,
         False,
     ),
@@ -14826,7 +14826,7 @@ class SettledNote(TypedDict, total=False):
 
     upstream_key: Required[str]
     relation: Required[Literal["depends_on", "derived_from"]]
-    change: Required[Literal["revised", "superseded", "retired", "expired"]]
+    change: Required[Literal["revised", "superseded", "retired", "expired", "refuted", "set_aside"]]
     changed_at: Required[str]  # date-time as ISO-8601 text
     rows: Required[list["SettledRow"]]
 
@@ -23751,7 +23751,7 @@ class UpstreamFlag(TypedDict, total=False):
     "The newest upstream change of a search hit."
 
     key: Required[str]
-    change: Required[Literal["revised", "superseded", "retired", "expired"]]
+    change: Required[Literal["revised", "superseded", "retired", "expired", "refuted", "set_aside"]]
     changed_at: Required[str]  # date-time as ISO-8601 text
     more: NotRequired[int]
 
@@ -24110,9 +24110,10 @@ class UpstreamChange(TypedDict, total=False):
     user_id: Required[str]
     session_id: Required[str]
     relation: Required[Literal["depends_on", "derived_from"]]
-    change: Required[Literal["revised", "superseded", "retired", "expired"]]
+    change: Required[Literal["revised", "superseded", "retired", "expired", "refuted", "set_aside"]]
     changed_at: Required[str]  # date-time as ISO-8601 text
     changed_by: NotRequired[Optional[str]]
+    cause: NotRequired[Optional["UpstreamCause"]]
     successor: NotRequired[Optional["SuccessorRef"]]
     since: Required[str]  # date-time as ISO-8601 text
     version_then: NotRequired[Optional[str]]
@@ -24121,6 +24122,15 @@ class UpstreamChange(TypedDict, total=False):
     version_now: NotRequired[Optional[str]]
     also_settles_other_writers: NotRequired[int]
     keep_call: NotRequired[Optional["KeepCall"]]
+
+
+class UpstreamCause(TypedDict, total=False):
+    "What made an upstream row refuted or set aside."
+
+    kind: Required[Literal["experiment", "writer", "set_aside"]]
+    experiment_key: NotRequired[str]
+    reason: NotRequired[Optional[Literal["priority", "constraint", "scope", "premise", "other"]]]
+    note: NotRequired[str]
 
 
 class SuccessorRef(TypedDict, total=False):
@@ -30980,6 +30990,10 @@ class WorklistEntry(TypedDict, total=False):
     upstream: NotRequired[Optional["UpstreamChange"]]
     upstream_changed_rows: NotRequired[Optional[int]]
     upstream_dependents_flagged: NotRequired[Optional[int]]
+    dependent_kind: NotRequired[
+        Optional[Literal["requirement", "hypothesis", "experiment", "decision"]]
+    ]
+    dependent_state: NotRequired[Optional[Literal["refuted", "set_aside"]]]
     open_drafts: NotRequired[Optional[list["OpenDraftOut"]]]
 
 
