@@ -221,8 +221,10 @@ curl -sX POST "$LOOM/v1/memory.set" \
   that write or address a memory by its identity, an empty `user_id` or `session_id` is
   the same as leaving it out. The token decides which of them the caller
   may address. `code.*` and `tracker.*` ops default `org` and `namespace` to the
-  deployment's code or tracker plane when the body omits them, and a token call's
-  blank or `"-"` org is the token's own. On a single-user server, a call with no token
+  deployment's code or tracker plane when the body omits them. A token call that leaves
+  out `org`, or sends a blank or `"-"` one, runs in the token's own org. A token of
+  every org (`*`) has no org of its own, so its call names one, except on an
+  [org host](../architecture/cells.md#org-hosts), whose org it takes. On a single-user server, a call with no token
   that names no `org`, or a blank or `"-"` one, runs in the install's org
   (`LOOM_SELF_SIGNUP_ORG`), the one MCP and the dashboard use; a code or tracker op
   keeps its plane org. A call with no token to `memory.set`, `memory.append_batch`,
@@ -290,7 +292,8 @@ MCP `tools/call` runs the same sequence, but for the single-user fill, which is 
 - A deployment that requires a token answers an anonymous request 401 whatever
   its body holds, and the anonymous check runs before the rate limiter, so an
   unauthenticated caller can never drain a tenant's bucket.
-- An empty, blank or `"-"` `org` or `namespace` is treated as absent: a code
+- An empty, blank or `"-"` `org` or `namespace` is treated as absent, as is an `org`
+  the body leaves out where the op requires one: a code
   or tracker op takes its plane's org (and a code op the code namespace,
   except the `code.repo.*` writes, which must name their repository), any other
   op the token's own org (on a single-user server with no token, the install's

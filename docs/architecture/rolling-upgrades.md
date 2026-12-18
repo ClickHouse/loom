@@ -9279,6 +9279,22 @@ before.
      `tests/integration/test_knowledge_sources_pg.py` check the paths; the mixed-version
      gate does not check this rule.
 
+455. **An HTTP call that leaves out a required `org` runs in the org a `"-"` names** (no
+     migration, no stored form): N fills an `org` the body leaves out, on an op that
+     requires one, as it fills a blank or `"-"` one: the token's own org, a tracker op's
+     plane org, or an org host's. MCP fills a missing org from the caller's defaults on
+     both builds. N-1 answers such a call 422 `VALIDATION_FAILED`
+     naming `org` and runs nothing. While both builds serve, a client that leaves out
+     `org` gets that refusal from an N-1 replica, so a client sends `org`, or `"-"`, which
+     both builds fill, until every replica runs N. The Python SDK, the generated SDKs, the
+     CLI and the dashboard send `org` on every call, so they are not affected. A token of
+     every org (`*`) names its org on both builds, except on an org host. N's refusal of a
+     token in another org names the token's org and the one the call names after the
+     words `token is for another org`, which N-1's refusal holds alone; a client that
+     matches the refusal reads those words. Nothing is stored, so a rollback needs no step.
+     `tests/unit/test_absent_org_runs_under_target.py` checks N's side; the mixed-version
+     gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

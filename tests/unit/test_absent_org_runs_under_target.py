@@ -429,6 +429,60 @@ def test_an_mcp_dash_org_takes_the_callers_default_org(monkeypatch: pytest.Monke
     assert calls == ["acme", "acme"]
 
 
+def test_an_http_call_that_leaves_out_org_runs_under_the_tokens_org(
+    seen: list[tuple[str, str, str]],
+) -> None:
+    """A body with no `org` key reads as one that sends "-": the token names its org."""
+    _post("memory.get", {"namespace": "ns1", "agent": "a", "memory_key": "k"})
+    body = {"namespace": "ns1", "agent": "a", "memory_key": "k", "value": "v"}
+    _post("memory.set", body, role="writer")
+    assert seen == [("MemoryGetInput", "globex", "ns1"), ("MemorySetInput", "globex", "ns1")]
+
+
+def test_an_org_wide_token_that_leaves_out_org_is_refused_for_it() -> None:
+    """A `*` token names no org of its own, so the call still names one: validation
+    names `org` rather than the call running anywhere."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport.gates import with_resolved_org
+
+    auth = verify_token(
+        mint_token(subject="ops", org="*", namespaces=["*"], roles=["admin"], ttl_seconds=300)
+    )
+    op = OPERATIONS_BY_NAME["memory.get"]
+    body = {"namespace": "ns1", "agent": "a", "memory_key": "k"}
+    assert with_resolved_org(op, body, auth, fill_missing=True) == body
+
+
+def test_a_misspelled_org_key_is_not_filled() -> None:
+    """A key that misspells `org` means the call named one: validation names it
+    rather than the call running in the token's org."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport.gates import with_resolved_org
+
+    auth = verify_token(
+        mint_token(subject="p", org="globex", namespaces=["ns1"], roles=["viewer"], ttl_seconds=300)
+    )
+    body = {"orgg": "acme", "namespace": "ns1", "agent": "a", "memory_key": "k"}
+    assert (
+        with_resolved_org(OPERATIONS_BY_NAME["memory.get"], body, auth, fill_missing=True) == body
+    )
+
+
+def test_an_optional_org_left_out_keeps_its_default() -> None:
+    """Only a required org is filled before validation; an optional one keeps its
+    default, which the target fills after authorization (`with_target`)."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport.gates import with_resolved_org
+
+    auth = verify_token(
+        mint_token(subject="p", org="globex", namespaces=["*"], roles=["viewer"], ttl_seconds=300)
+    )
+    body = {"query": "q"}
+    assert (
+        with_resolved_org(OPERATIONS_BY_NAME["code.search"], body, auth, fill_missing=True) == body
+    )
+
+
 @pytest.mark.parametrize("org", [None, 0, []])
 def test_a_null_or_non_string_org_is_still_refused(
     seen: list[tuple[str, str, str]], org: Any

@@ -321,10 +321,10 @@ async def _refuse_suspended(org: str, auth: AuthorizationClaims | None) -> None:
 
 
 def _refuse_another_org(org: str, auth: AuthorizationClaims | None) -> None:
-    from server.auth.authz import may_act_in_org
+    from server.auth.authz import another_org, may_act_in_org
 
     if auth is not None and not may_act_in_org(auth, org):
-        raise PermissionError("token is for another org")
+        raise PermissionError(another_org(auth, org))
 
 
 async def _require_admitted(org: str, found: org_registry.RegistryAnswer) -> None:
