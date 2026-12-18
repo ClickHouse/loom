@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from loom_extractor.stt import pipeline
 from server.knowledge.domain import media
 from server.knowledge.domain.discussion import Participant
 from server.knowledge.domain.extract import Artifact
@@ -176,6 +177,11 @@ def test_the_bound_in_force_and_the_call_deadline() -> None:
     assert media.effective_max_seconds(14_400, _caps(max_media_seconds=7_200)) == 7_200
     assert media.effective_max_seconds(3_600, _caps()) == 3_600
     assert media.call_deadline_s(7_200, 1.0) == 7_500.0
+
+
+def test_a_call_outlasts_the_transcribers_own_deadline() -> None:
+    """The server never gives up on a job the transcriber still runs within its deadline."""
+    assert media.CALL_SLACK_S > pipeline.DEADLINE_SLACK_S
 
 
 def _turn(speaker: str = "Speaker 1", start: float = 0.0, end: float = 2.0, **more: Any) -> dict:

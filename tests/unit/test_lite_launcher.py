@@ -159,6 +159,25 @@ def test_lite_keeps_the_secret_and_extractor_the_settings_name(
     assert "LOOM_DOCUMENT_EXTRACTOR_TOKEN" not in server.env
 
 
+@pytest.mark.parametrize(
+    ("routes", "bundled"),
+    [
+        # A transcriber's routes name no document extractor: documents still need one.
+        ({"audio": "http://stt.internal:8790", "video/mp4": "http://stt.internal:8790"}, True),
+        ({"pdf": "http://x.internal:8790"}, False),
+        ({"application/pdf": "http://x.internal:8790"}, False),
+    ],
+)
+def test_lite_starts_its_extractor_unless_a_route_serves_documents(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, routes: dict[str, str], bundled: bool
+) -> None:
+    env = {"LOOM_DOCUMENT_EXTRACTORS_JSON": json.dumps(routes)}
+    started, _, code = _lite(monkeypatch, tmp_path / "lite", health=[None, _UP], env=env)
+    server = started[-1]
+    assert code == 0 and len(started) == 1 + bundled
+    assert ("LOOM_DOCUMENT_EXTRACTOR_URL" in server.env) is bundled
+
+
 def test_an_existing_directory_is_made_owner_only(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

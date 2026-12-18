@@ -294,10 +294,20 @@ No server path sends media to a transcriber: an uploaded audio or video file is 
 extraction client (`server/knowledge/app/extractors.py`) and the media rules (`server/knowledge/domain/media.py`) hold
 what a caller of a transcriber uses.
 
-The server takes `audio` or `video` as declared only when the format's `media` block is whole: each field above within
-its bounds (`max_media_seconds` from 1 to 172,800, a `backend` of `local` or `openai_compatible`, at least one language)
-and `max_media_seconds` among its options, so a call can carry the bound in force. A transcriber whose formats carry no
-`media` block declares neither. `media_route` returns what the route of a format declares for it.
+The server takes `audio` or `video` as declared only when the format lists `max_media_seconds` among its options, so a
+call can carry the bound in force, and its `media` block holds every field above within these bounds:
+
+| Field                                       | Bound                                                                                                                                                                         |
+| ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `speakers`, `word_times`, `word_confidence` | `true` or `false`                                                                                                                                                             |
+| `languages`                                 | a list of at least one entry, each `*` (any language) or a tag of 2 or 3 lowercase letters and up to three subtags of 2 to 8 letters or digits, joined by `-` (`en`, `pt-BR`) |
+| `max_media_seconds`                         | an integer from 1 to 172,800                                                                                                                                                  |
+| `backend`                                   | `local` or `openai_compatible`                                                                                                                                                |
+| `model`                                     | 1 to 80 characters of letters, digits and `.` `_` `:` `/` `+` `-`                                                                                                             |
+| `profile`                                   | 1 to 40 characters of lowercase letters, digits and `_`                                                                                                                       |
+
+A format that breaks any of them, such as a `model` with a space or a language `en_US`, is not declared, nor is one
+whose entry carries no `media` block. `media_route` returns what the route of a format declares for it.
 
 `extract` sends a stream with its size as `Content-Length`. It raises `SourceSizeMismatch` when the stream gives more or
 fewer bytes, and `SourceReadFailed` when reading the stream raises, so a failed download is never read as the

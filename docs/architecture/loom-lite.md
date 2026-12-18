@@ -253,11 +253,12 @@ chdb-core release to install (`server.core.chdb.MIN_CHDB_CORE`).
 The server parses no original in its own process, on Lite as on a server. `loom lite`
 starts the reference extractor (`python -m loom_extractor`, in the server wheel) on a
 free loopback port with a token made for that start, and points the server at it, unless
-a setting names an extractor (`LOOM_DOCUMENT_EXTRACTOR_URL` or
-`LOOM_DOCUMENT_EXTRACTORS_JSON`). The extractor's environment holds its own
-`LOOM_EXTRACTOR_*` settings, from `loom.env` and the shell's over them, and nothing
-else, so a parser a hostile file takes over finds no provider key in it. Its log is
-`<data>/extractor.log`.
+a setting names a document extractor (`LOOM_DOCUMENT_EXTRACTOR_URL`, or a document
+format's route in `LOOM_DOCUMENT_EXTRACTORS_JSON`; a route for `audio` or `video` names
+a transcriber, which leaves the reference extractor in place). The extractor's
+environment holds its own `LOOM_EXTRACTOR_*` settings, from `loom.env` and the shell's
+over them, and nothing else, so a parser a hostile file takes over finds no provider key
+in it. Its log is `<data>/extractor.log`.
 
 The extractor runs as the user, with no container around it, so `loom lite` names the
 data directory in `LOOM_EXTRACTOR_PRIVATE_DIR`. Each extraction runs in a confined

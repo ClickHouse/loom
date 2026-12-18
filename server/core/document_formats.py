@@ -143,6 +143,12 @@ def format_of_media_type(media_type: str) -> str:
     return _MEDIA_TYPES.get(media_type_of(media_type), "")
 
 
+def serves_documents(key: str) -> bool:
+    """Whether a route keyed `key` (as `route_key` gives it) serves a document format:
+    false for a transcriber's (`audio`, `video` or a media type that names one)."""
+    return key in KNOWN_FORMATS or bool(format_of_media_type(key))
+
+
 def routed_format_of(media_type: str) -> str:
     """The format a route keyed by `media_type` serves: a document's, `audio` or
     `video`; '' when it names none."""

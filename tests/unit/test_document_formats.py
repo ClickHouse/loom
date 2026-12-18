@@ -105,6 +105,11 @@ def test_audio_and_video_are_route_keys_as_routing_reads_them() -> None:
     assert df.route_key("Audio") == ""
 
 
+def test_only_a_documents_route_serves_documents() -> None:
+    assert df.serves_documents("pdf") and df.serves_documents("application/pdf")
+    assert not any(map(df.serves_documents, ["audio", "video", "audio/mpeg", "video/mp4"]))
+
+
 def test_an_upload_of_audio_or_video_keeps_the_format_it_was_read_as() -> None:
     """The format an upload is read as is unchanged: audio and video are named apart."""
     assert df.format_of("talk.mp3") == "text"

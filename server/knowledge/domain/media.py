@@ -20,7 +20,6 @@ from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any, Literal, get_args
 
-from server.core import document_formats
 from server.knowledge.domain.discussion import Participant
 from server.knowledge.domain.extract.artifact import MEDIA_LOST, Artifact, Coverage, MediaLost
 from server.knowledge.domain.transcript_upload import (
@@ -37,9 +36,6 @@ from server.knowledge.domain.transcript_upload import (
 )
 from server.knowledge.domain.transcript_upload import artifact as transcript_artifact
 
-MEDIA_FORMATS = document_formats.MEDIA_FORMATS
-Lost = MediaLost
-LOST = MEDIA_LOST
 # What a route may declare a transcript holds, as named in its `media` block and in `lost`.
 CAPABILITIES = ("speakers", "word_times", "word_confidence")
 Backend = Literal["local", "openai_compatible"]
@@ -52,7 +48,7 @@ MEDIA_OPTIONS = ("language", "diarize", "vocabulary", "max_media_seconds", "dead
 MAX_VOCABULARY = 100  # not a setting: wire contract of the transcription options
 MAX_TERM_CHARS = 64  # not a setting: wire contract
 # Seconds a call may run past its media's length times the deadline factor: the upload and
-# the answer, beside the transcriber's own 240 s past the same product.
+# the answer, beside the transcriber's own slack past the same product.
 CALL_SLACK_S = 300.0  # not a setting: must stay above the transcriber's slack
 MAX_JOB_BYTES = 4_096  # not a setting: the most of a job's `media` JSON read back
 
@@ -133,7 +129,7 @@ class TranscribedBy:
     model: str
     profile: str
     capabilities: tuple[str, ...]  # the declared ones the call delivered
-    lost: tuple[Lost, ...]
+    lost: tuple[MediaLost, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -210,7 +206,7 @@ def _transcribed_by(d: object) -> TranscribedBy:
         or not isinstance(capabilities, list)
         or not all(c in CAPABILITIES for c in capabilities)
         or not isinstance(lost, list)
-        or not all(v in LOST for v in lost)
+        or not all(v in MEDIA_LOST for v in lost)
     ):
         raise ValueError("transcribed_by: an unknown backend, capability or lost name")
     return TranscribedBy(d["backend"], d["model"], d["profile"], tuple(capabilities), tuple(lost))
@@ -384,7 +380,7 @@ def checked_transcript(
     `visual` for a video, `speakers` when the call did not diarize or fewer than two
     speakers were labelled, `word_times` when a word is untimed or a turn has no words,
     `word_confidence` when no word is scored, and whatever the artifact names. `artifact`
-    is one `parse_artifact` read, whose `coverage.lost` holds only LOST names.
+    is one `parse_artifact` read, whose `coverage.lost` holds only MEDIA_LOST names.
     MediaArtifactInvalid names the first field refused, a turn by its index in the
     artifact's `turns`."""
     if artifact.transcript is None:
@@ -426,7 +422,7 @@ def checked_transcript(
         found.add("word_times")
     if all(w.confidence is None for w in words):
         found.add("word_confidence")
-    lost = tuple(name for name in LOST if name in found)
+    lost = tuple(name for name in MEDIA_LOST if name in found)
     delivered = tuple(name for name in CAPABILITIES if getattr(caps, name) and name not in found)
     return upload, TranscribedBy(caps.backend, caps.model, caps.profile, delivered, lost)
 
@@ -438,7 +434,7 @@ def media_turn_map(upload: TranscriptUpload, *, threshold: float) -> Converted:
     return upload_turn_map(upload, threshold=threshold, diarized=True)
 
 
-def coverage_of(seconds: float, lost: Sequence[Lost]) -> Coverage:
+def coverage_of(seconds: float, lost: Sequence[MediaLost]) -> Coverage:
     """A media document's coverage: the decoded seconds, rounded up, all extracted (silence
     is no shortfall), and what the transcript lost."""
     decoded = math.ceil(seconds)
