@@ -41,11 +41,6 @@ def parse_list(raw: str) -> tuple[str, ...]:
     return tuple(out) or ("",)
 
 
-def first(raw: str) -> str:
-    """The first group of a comma list: the group an operator entry takes when it names none."""
-    return parse_list(raw)[0]
-
-
 def label(group: str) -> str:
     """A group's name as an operator reads it."""
     return group or DEFAULT

@@ -120,7 +120,6 @@ def test_a_pods_groups_are_the_names_of_its_list_and_the_default_when_it_is_empt
 ) -> None:
     monkeypatch.setattr(settings, "code_shard_groups", raw)
     assert shards.groups() == groups
-    assert shard_group.first(raw) == groups[0]
 
 
 @pytest.mark.parametrize("raw", ["Heavy", "a/b", "-x", "x" * 33, "a b", "a,,b", ",a", "é"])
@@ -173,7 +172,7 @@ def _operator_list(
     return repos._configured_from_env(settings, errors), errors
 
 
-def test_an_operator_entry_without_a_group_takes_the_listing_pods_first(
+def test_an_operator_entry_without_a_group_is_the_default_groups_on_every_pod(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     listed = [
@@ -182,16 +181,46 @@ def test_an_operator_entry_without_a_group_takes_the_listing_pods_first(
         {"org": "o", "namespace": "code-c", "repo": "o/c", "shard_group": "default"},
         {"org": "o", "namespace": "code-d", "repo": "o/d", "shard_group": ""},
     ]
-    got, errors = _operator_list(monkeypatch, listed, "heavy,vllm")
-    assert errors == {}
-    assert {c.namespace: c.shard_group for c in got} == {
-        "code-a": "heavy",
-        "code-b": "vllm",
-        "code-c": "",
-        "code-d": "",
-    }
-    got, _ = _operator_list(monkeypatch, listed, "")
-    assert {c.namespace: c.shard_group for c in got}["code-a"] == ""
+    for pod_groups in ("heavy,vllm", "", "default,heavy"):
+        got, errors = _operator_list(monkeypatch, listed, pod_groups)
+        assert errors == {}
+        assert {c.namespace: c.shard_group for c in got} == {
+            "code-a": "",
+            "code-b": "vllm",
+            "code-c": "",
+            "code-d": "",
+        }, f"read by a pod serving {pod_groups!r}"
+
+
+@pytest.mark.asyncio
+async def test_an_unnamed_operator_entry_is_not_owned_by_a_named_group_pod(
+    monkeypatch: pytest.MonkeyPatch, table: FakeLeaseRows
+) -> None:
+    """One identical list on every pod: the unnamed entries stay the default group's."""
+    listed = [{"org": "o", "namespace": f"code-{n}", "repo": f"o/r{n}"} for n in range(12)]
+    got, _ = _operator_list(monkeypatch, listed, "heavy")
+    _on(monkeypatch, HEAVY_PODS[0], "heavy")
+    assert await shards.owned(got) == [] and await shards.kept(got) == []
+    placed = [
+        shards.owner(shards.mirror_key(c), DEFAULT_PODS) for c in got
+    ]
+    pod = DEFAULT_PODS[0]
+    _on(monkeypatch, pod)
+    assert await shards.owned(got) == [c for c, p in zip(got, placed, strict=True) if p == pod]
+
+
+def test_the_entries_of_one_repository_name_one_group(monkeypatch: pytest.MonkeyPatch) -> None:
+    same = {"org": "o", "repo": "o/a", "git_dir": "/repos/a.git"}
+    listed = [
+        {**same, "namespace": "code-a", "shard_group": "heavy"},
+        {**same, "namespace": "code-a-26-8", "git_branch": "26.8", "shard_group": "heavy"},
+        {**same, "namespace": "code-a-26-7", "git_branch": "26.7"},
+        {"org": "o", "namespace": "code-b", "repo": "o/b"},
+    ]
+    got, errors = _operator_list(monkeypatch, listed, "")
+    assert [c.namespace for c in got] == ["code-a", "code-a-26-8", "code-b"]
+    assert "one group" in errors["shard_group:code-a-26-7"]
+    assert "shard group 'heavy'" in errors["shard_group:code-a-26-7"]
 
 
 def test_an_operator_entry_naming_a_bad_group_is_skipped_with_the_reason(
@@ -206,14 +235,14 @@ def test_an_operator_entry_naming_a_bad_group_is_skipped_with_the_reason(
     assert "shard group 'Heavy Pods'" in errors["shard_group:code-a"]
 
 
-def test_the_scalar_entry_takes_the_first_group(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_scalar_entry_is_the_default_groups(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "code_repos_json", "")
     monkeypatch.setattr(settings, "code_repo", "o/a")
     monkeypatch.setattr(settings, "code_org", "o")
     monkeypatch.setattr(settings, "code_namespace", "code-a")
     monkeypatch.setattr(settings, "code_shard_groups", "heavy")
     (entry,) = repos._configured_from_env(settings, {})
-    assert entry.shard_group == "heavy"
+    assert entry.shard_group == ""
 
 
 def test_a_registry_row_carries_its_group_and_a_branch_inherits_it() -> None:
@@ -353,6 +382,47 @@ async def test_items_wrapping_an_entry_are_filtered_by_the_entrys_group(
     monkeypatch.setattr(leader, "runs_shards", lambda: False)
     _on(monkeypatch, HEAVY_PODS[0], "heavy")
     assert shards.of_group(trunks, lambda t: t[0]) == trunks, "outside a workers pod, all"
+
+
+@pytest.mark.asyncio
+async def test_the_backport_gap_worker_places_a_trunk_in_its_own_group(
+    monkeypatch: pytest.MonkeyPatch, table: FakeLeaseRows
+) -> None:
+    """The worker's call is `owned(trunks(), ...)` over `(trunk, siblings)` tuples: the
+    only pod of `heavy` owns its trunk, and a default pod owns none of the heavy ones."""
+    from server.code.app.index import bootstrap
+    from server.code.workers import backport_gaps
+
+    table.seed(_row("loom-workers-heavy-solo", "heavy"), "solo:1")
+    for pod in HEAVY_PODS:
+        table.rows.pop(_row(pod, "heavy"), None)
+    trunk = repo_config(
+        org="o", namespace="code-t", git_dir="/repos/t.git", git_branch="master", shard_group="heavy"
+    )
+    plain = repo_config(
+        org="o", namespace="code-p", git_dir="/repos/p.git", git_branch="master"
+    )
+    monkeypatch.setattr(backport_gaps, "trunks", lambda: [(trunk, []), (plain, [])])
+    reached: list[str] = []
+
+    async def first_index(cfg: Any, _repo: Any) -> bool:
+        reached.append(cfg.namespace)
+        return True
+
+    async def refused() -> set[str]:
+        return set()
+
+    monkeypatch.setattr(bootstrap, "awaits_first_index", first_index)
+    monkeypatch.setattr(backport_gaps.org_registry, "work_refused", refused)
+    run = backport_gaps.BackportGapsResult()
+    _on(monkeypatch, "loom-workers-heavy-solo", "heavy")
+    await backport_gaps._run(run, repo=object(), code_repo=object())
+    assert reached == ["code-t"]
+    reached.clear()
+    for pod in DEFAULT_PODS:  # the default group's pods own the plain trunk among them
+        _on(monkeypatch, pod)
+        await backport_gaps._run(run, repo=object(), code_repo=object())
+    assert reached == ["code-p"], "one default pod wins it; the heavy trunk is no default pod's"
 
 
 # ---------------------------------------------------------------------------

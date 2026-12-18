@@ -33,8 +33,9 @@ plus a live direct grant. `indexer: "external"` marks an entry another Loom inst
 indexes: this deployment starts no git for it (`externally_indexed`). Every worker
 iterates ``configured_repos()`` per pass; a failure on one repo never blocks the others
 (each is wrapped by the caller). `shard_group` names the group of workers pods that run
-the entry (`server.code.app.index.shards`); an entry that names none takes the first
-group of `LOOM_CODE_SHARD_GROUPS`, the default group when that is empty.
+the entry (`server.code.app.index.shards`); an entry that names none is in the default
+group on every pod, whatever `LOOM_CODE_SHARD_GROUPS` says. The entries of one repository
+(one mirror) name one group: one that names another is skipped with the reason.
 """
 
 from __future__ import annotations
@@ -156,8 +157,8 @@ class RepoConfig:
     # starts no git for the entry).
     indexer: str = "local"
     # The shard group whose workers pods run this entry (`shards`): "" is the default group.
-    # An operator entry that names none takes the first group of the listing pod's
-    # `code_shard_groups`; a registry entry's comes from its row.
+    # An operator entry that names none is the default group's on every pod; a registry
+    # entry's comes from its row. Every entry of one repository carries the same group.
     shard_group: str = ""
 
     @property
@@ -249,7 +250,6 @@ def _scalar_repo(config: Settings) -> RepoConfig:
         exclude=_prefixes(config.code_ingest_exclude),
         embed_exclude=_prefixes(config.code_embed_exclude),
         ignore_file=str(config.code_ingest_ignore_file),
-        shard_group=shard_group.first(config.code_shard_groups),
     )
 
 
@@ -661,6 +661,7 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
     # A fork and its upstream derive the same clone dir; in one clone each fetch would
     # move the other's branch refs.
     clone_holders: dict[str | tuple[int, int], tuple[str, str]] = {}
+    group_holders: dict[str, tuple[str, str]] = {}
     for i, e in enumerate(entries):
         if not isinstance(e, dict) or not e.get("namespace"):
             errors[f"entry:{i}"] = f"code repo entry missing 'namespace', skipped: {e!r}"
@@ -695,6 +696,8 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
         # read as branches of one repository (`trunk_entry`, the blame siblings): its
         # directory is checked as any entry's.
         if _clone_taken(clone_holders, git_dir, git_remote, ns, errors):
+            continue
+        if _group_split(group_holders, git_dir, group, ns, errors):
             continue
         repos.append(
             RepoConfig(
@@ -749,6 +752,24 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
     if not repos:
         repos = _scalar_entries(config, errors)
     return repos
+
+
+def _group_split(
+    holders: dict[str, tuple[str, str]], git_dir: str, group: str, ns: str, errors: dict[str, str]
+) -> bool:
+    """Whether an earlier entry of the same clone names another shard group; records the
+    entry's config error when one does. One repository has one mirror, and a mirror is
+    cloned by the pods of one group only."""
+    key = os.path.realpath(git_dir)
+    held_group, held_ns = holders.setdefault(key, (group, ns))
+    if held_group == group:
+        return False
+    errors[f"shard_group:{ns}"] = (
+        f"code repo {ns} skipped: it shares its clone {git_dir} with {held_ns}, which is in "
+        f"shard group {shard_group.label(held_group)!r}; the entries of one repository name "
+        "one group"
+    )
+    return True
 
 
 def _clone_keys(git_dir: str) -> list[str | tuple[int, int]]:
@@ -893,12 +914,13 @@ def _entry_indexer(e: dict[str, Any], ns: str, errors: dict[str, str]) -> str | 
 def _entry_shard_group(
     e: dict[str, Any], ns: str, base: RepoConfig, errors: dict[str, str]
 ) -> str | None:
-    """An entry's `shard_group` (the first of the pod's `code_shard_groups` when it names
-    none: `base`'s), or None with the reason in `errors` for a name outside the pattern:
-    the entry is skipped, since running it in a group the operator did not mean would
-    index it on pods that do not carry its toolchain."""
+    """An entry's `shard_group`: the default group when it names none, on every pod
+    whatever groups the pod serves (the chart stamps a group's `repos` entries with that
+    group at render time), or None with the reason in `errors` for a name outside the
+    pattern: the entry is skipped, since running it in a group the operator did not mean
+    would index it on pods that do not carry its toolchain."""
     if "shard_group" not in e:
-        return base.shard_group
+        return ""
     try:
         return shard_group.normalize(e["shard_group"])
     except ValueError as err:
