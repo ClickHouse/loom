@@ -4438,7 +4438,7 @@ export interface CostAgentSummaryInput {
   /** Inclusive upper bound */
   to_date: string; // date
   /** Dimensions to GROUP BY. Defaults to a per-model rollup. */
-  group_by?: Array<"namespace" | "agent" | "day" | "model" | "consumer" | "session_id">;
+  group_by?: Array<"namespace" | "agent" | "day" | "model" | "consumer" | "session_id" | "prompt_id">;
   agent?: string | null;
   consumer?: string | null;
 }
@@ -4450,12 +4450,14 @@ export interface CostAgentSummaryRow {
   model?: string | null;
   consumer?: string | null;
   session_id?: string | null;
+  prompt_id?: string | null;
   turns: number;
   sessions: number;
   input_tokens: number;
   cache_read_tokens: number;
   cache_write_tokens: number;
   output_tokens: number;
+  reasoning_tokens?: number;
   cost_usd: number;
   unpriced_turns: number;
 }
@@ -4497,6 +4499,8 @@ export interface TurnUsage {
   cache_creation_1h_tokens?: number;
   output_tokens?: number;
   turn_at?: string;
+  prompt_id?: string;
+  reasoning_tokens?: number;
 }
 
 export interface CostRecordTurnsInput {
@@ -4515,6 +4519,7 @@ export interface CostRecordTurnsOutput {
   unpriced_models?: string[];
   cost_usd?: number;
   turns_dated_ahead?: number;
+  reasoning_dropped?: number;
 }
 
 export interface CostSummaryInput {

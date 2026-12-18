@@ -127,6 +127,9 @@ Then it writes from each build and reads from the other, and checks:
   does not know the field serves the summary without it, names it in `ignored_args` and
   so makes the Python SDK raise `NotAppliedError`; grouped by `bot`, N answers and such a
   base build refuses the value with a 422 (a base build that knows both answers as N);
+- a client turn posted to N-1 with a prompt id is recorded and reads on N under the
+  undeclared prompt `''`; N groups the turns by `prompt_id` and N-1 refuses the value
+  with a 422 (where N-1 groups by it, the turn keeps its id);
 - a build that boots on a ledger with migrations it does not carry logs the
   WARNING naming them;
 - every asset a build's dashboard page names loads from a replica of the other
@@ -635,6 +638,7 @@ class Scenario:
         self.cost_by_model_across()
         self.cost_turns_across()
         self.cost_measures_across()
+        self.agent_turn_prompts_across()
         self.newer_ledger_warns()
         self.analysis_across()
         self.sign_in_across()
@@ -2788,6 +2792,47 @@ class Scenario:
             except NotAppliedError:
                 return True
         return False
+
+    def agent_turn_prompts_across(self) -> None:
+        """A client turn's prompt id is N's: N-1 records a turn that names one without the
+        id, so N reads it under the undeclared prompt; N-1 refuses the grouping with a 422.
+        A base build that groups by it keeps the id, and N reads it."""
+        today = datetime.now(UTC).date()
+        agent = "prompts_" + uuid.uuid4().hex
+        turn = {"message_id": "m-1", "model": "claude-opus-5-5", "output_tokens": 4}
+        posted = self.call(
+            "N-1",
+            "cost.record_turns",
+            {
+                **self.ident,
+                "agent": agent,
+                "session_id": "s-prompts",
+                "turns": [{**turn, "prompt_id": "p-gate", "reasoning_tokens": 2}],
+            },
+        )
+        self.check(posted["recorded"] == 1, f"N-1 records a turn naming its prompt ({posted})")
+        body = {
+            **self.ident,
+            "agent": agent,
+            "from_date": (today - timedelta(days=1)).isoformat(),
+            "to_date": today.isoformat(),
+            "group_by": ["prompt_id"],
+        }
+        status, _ = self.refusal("N-1", "cost.agent_summary", body)
+        kept = status == 200
+        if kept:
+            print("  skip  a prompt grouping refused by N-1: N-1 serves it")
+        else:
+            self.check(status == 422, f"N-1 refuses a prompt grouping with a 422 ({status})")
+        deadline = time.monotonic() + SETTLE_S
+        while True:
+            out = self.call("N", "cost.agent_summary", body)
+            if out["rows"] or time.monotonic() > deadline:
+                break
+            time.sleep(0.5)
+        groups = [(r["prompt_id"], r["turns"]) for r in out["rows"]]
+        want = [("p-gate" if kept else "", 1)]
+        self.check(groups == want, f"N reads the turn N-1 recorded by its prompt ({groups})")
 
     def newer_ledger_warns(self) -> None:
         sql(

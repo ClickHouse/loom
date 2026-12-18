@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import Final, Literal, get_args
+from typing import Any, Final, Literal, get_args
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+from server.core.naming import declared_id
 
 # `memory_key` and `user_id` live only on loom.agent_events, not the MV grain —
 # grouping or filtering by either switches cost.summary to a direct
@@ -308,6 +310,20 @@ class TurnUsage(BaseModel):
     # ISO-8601 time of the turn (the transcript's timestamp). Empty or not a
     # time: the time this message_id is recorded with, else now.
     turn_at: str = Field(default="", max_length=40)
+    # The prompt this turn answered, as the client's Loom calls of the same turn declare it
+    # (`x-loom-prompt-id`), so the turn joins `cost.summary` grouped by `prompt_id`. A
+    # malformed id is stored as '', never refused.
+    prompt_id: str = ""
+    # Reasoning tokens the provider reported, already counted in `output_tokens`. A count
+    # above `output_tokens` is stored as 0 and counted in `reasoning_dropped`.
+    reasoning_tokens: int = Field(default=0, ge=0, le=100_000_000)
+
+    @field_validator("prompt_id", mode="before")
+    @classmethod
+    def _drop_malformed(cls, value: Any) -> str:
+        # The rule a Loom call's own prompt id passes, so a turn and its calls keep or
+        # drop one id alike.
+        return declared_id(value)
 
 
 class CostRecordTurnsInput(BaseModel):
@@ -342,9 +358,13 @@ class CostRecordTurnsOutput(BaseModel):
     # ahead, so a run's cost window may place them late. They are stored as
     # sent. The plugins post fire-and-forget and do not read this.
     turns_dated_ahead: int = 0
+    # Turns that posted more `reasoning_tokens` than `output_tokens`, which hold them: each
+    # is stored with `reasoning_tokens` 0 and its other counters as sent.
+    reasoning_dropped: int = 0
 
 
-AgentGroupDim = Literal["namespace", "agent", "day", "model", "consumer", "session_id"]
+# `prompt_id` groups the turns by the prompt their client declared: '' is the undeclared group.
+AgentGroupDim = Literal["namespace", "agent", "day", "model", "consumer", "session_id", "prompt_id"]
 
 
 class CostAgentSummaryInput(BaseModel):
@@ -375,12 +395,17 @@ class CostAgentSummaryRow(BaseModel):
     model: str | None = None
     consumer: str | None = None
     session_id: str | None = None
+    # The prompt of a row grouped by `prompt_id`; '' is the undeclared group: turns posted
+    # with no id, or to a server that did not store one.
+    prompt_id: str | None = None
     turns: int
     sessions: int
     input_tokens: int
     cache_read_tokens: int
     cache_write_tokens: int
     output_tokens: int
+    # The reasoning tokens inside `output_tokens`; 0 where the client reported none.
+    reasoning_tokens: int = 0
     cost_usd: float
     # turns whose model the price table did not know: their cost is $0 here,
     # and the honest number is "unknown", not "free"

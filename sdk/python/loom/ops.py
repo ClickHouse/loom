@@ -14143,7 +14143,7 @@ class CostAgentSummaryInput(TypedDict, total=False):
     from_date: Required[str]  # date as ISO-8601 text
     to_date: Required[str]  # date as ISO-8601 text
     group_by: NotRequired[
-        list[Literal["namespace", "agent", "day", "model", "consumer", "session_id"]]
+        list[Literal["namespace", "agent", "day", "model", "consumer", "session_id", "prompt_id"]]
     ]
     agent: NotRequired[Optional[str]]
     consumer: NotRequired[Optional[str]]
@@ -14157,7 +14157,7 @@ class CostAgentSummaryBody(TypedDict, total=False):
     from_date: Required[str]  # date as ISO-8601 text
     to_date: Required[str]  # date as ISO-8601 text
     group_by: NotRequired[
-        list[Literal["namespace", "agent", "day", "model", "consumer", "session_id"]]
+        list[Literal["namespace", "agent", "day", "model", "consumer", "session_id", "prompt_id"]]
     ]
     agent: NotRequired[Optional[str]]
     consumer: NotRequired[Optional[str]]
@@ -14178,12 +14178,14 @@ class CostAgentSummaryRow(TypedDict, total=False):
     model: NotRequired[Optional[str]]
     consumer: NotRequired[Optional[str]]
     session_id: NotRequired[Optional[str]]
+    prompt_id: NotRequired[Optional[str]]
     turns: Required[int]
     sessions: Required[int]
     input_tokens: Required[int]
     cache_read_tokens: Required[int]
     cache_write_tokens: Required[int]
     output_tokens: Required[int]
+    reasoning_tokens: NotRequired[int]
     cost_usd: Required[float]
     unpriced_turns: Required[int]
 
@@ -14239,6 +14241,8 @@ class TurnUsage(TypedDict, total=False):
     cache_creation_1h_tokens: NotRequired[int]
     output_tokens: NotRequired[int]
     turn_at: NotRequired[str]
+    prompt_id: NotRequired[str]
+    reasoning_tokens: NotRequired[int]
 
 
 class CostRecordTurnsBody(TypedDict, total=False):
@@ -14259,6 +14263,7 @@ class CostRecordTurnsOutput(TypedDict, total=False):
     unpriced_models: NotRequired[list[str]]
     cost_usd: NotRequired[float]
     turns_dated_ahead: NotRequired[int]
+    reasoning_dropped: NotRequired[int]
 
 
 class CostSummaryInput(TypedDict, total=False):

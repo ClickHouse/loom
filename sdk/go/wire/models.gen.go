@@ -5517,12 +5517,14 @@ type CostAgentSummaryRow struct {
 	Model            Optional[string] `json:"model,omitempty"`
 	Consumer         Optional[string] `json:"consumer,omitempty"`
 	SessionID        Optional[string] `json:"session_id,omitempty"`
+	PromptID         Optional[string] `json:"prompt_id,omitempty"`
 	Turns            int64            `json:"turns"`
 	Sessions         int64            `json:"sessions"`
 	InputTokens      int64            `json:"input_tokens"`
 	CacheReadTokens  int64            `json:"cache_read_tokens"`
 	CacheWriteTokens int64            `json:"cache_write_tokens"`
 	OutputTokens     int64            `json:"output_tokens"`
+	ReasoningTokens  *int64           `json:"reasoning_tokens,omitempty"`
 	CostUsd          float64          `json:"cost_usd"`
 	UnpricedTurns    int64            `json:"unpriced_turns"`
 }
@@ -5546,15 +5548,16 @@ type CostRecordTurnsInput struct {
 
 // CostRecordTurnsOutput is the response from cost.record_turns.
 type CostRecordTurnsOutput struct {
-	IgnoredArgs     *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean      *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored        *bool              `json:"mirrored,omitempty"`
-	Degraded        *[]string          `json:"degraded,omitempty"`
-	Recorded        int64              `json:"recorded"`
-	Priced          int64              `json:"priced"`
-	UnpricedModels  *[]string          `json:"unpriced_models,omitempty"`
-	CostUsd         *float64           `json:"cost_usd,omitempty"`
-	TurnsDatedAhead *int64             `json:"turns_dated_ahead,omitempty"`
+	IgnoredArgs      *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean       *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored         *bool              `json:"mirrored,omitempty"`
+	Degraded         *[]string          `json:"degraded,omitempty"`
+	Recorded         int64              `json:"recorded"`
+	Priced           int64              `json:"priced"`
+	UnpricedModels   *[]string          `json:"unpriced_models,omitempty"`
+	CostUsd          *float64           `json:"cost_usd,omitempty"`
+	TurnsDatedAhead  *int64             `json:"turns_dated_ahead,omitempty"`
+	ReasoningDropped *int64             `json:"reasoning_dropped,omitempty"`
 }
 
 // CostSummaryInput is the request to cost.summary.
@@ -22672,6 +22675,8 @@ type TurnUsage struct {
 	CacheCreation1HTokens *int64  `json:"cache_creation_1h_tokens,omitempty"`
 	OutputTokens          *int64  `json:"output_tokens,omitempty"`
 	TurnAt                *string `json:"turn_at,omitempty"`
+	PromptID              *string `json:"prompt_id,omitempty"`
+	ReasoningTokens       *int64  `json:"reasoning_tokens,omitempty"`
 }
 
 // UIVitalsInput is the request to ui.vitals.

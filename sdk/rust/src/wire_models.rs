@@ -29840,12 +29840,16 @@ pub struct CostAgentSummaryRow {
     pub consumer: Option<String>,
     #[serde(default = "default_cost_agent_summary_row_session_id")]
     pub session_id: Option<String>,
+    #[serde(default = "default_cost_agent_summary_row_prompt_id")]
+    pub prompt_id: Option<String>,
     pub turns: Integer,
     pub sessions: Integer,
     pub input_tokens: Integer,
     pub cache_read_tokens: Integer,
     pub cache_write_tokens: Integer,
     pub output_tokens: Integer,
+    #[serde(default = "default_cost_agent_summary_row_reasoning_tokens")]
+    pub reasoning_tokens: Integer,
     pub cost_usd: f64,
     pub unpriced_turns: Integer,
 }
@@ -29875,6 +29879,8 @@ pub enum CostAgentSummaryInputGroupByItem {
     Consumer,
     #[serde(rename = "session_id")]
     SessionId,
+    #[serde(rename = "prompt_id")]
+    PromptId,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -30081,6 +30087,8 @@ pub struct CostRecordTurnsOutput {
     pub cost_usd: f64,
     #[serde(default = "default_cost_record_turns_output_turns_dated_ahead")]
     pub turns_dated_ahead: Integer,
+    #[serde(default = "default_cost_record_turns_output_reasoning_dropped")]
+    pub reasoning_dropped: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -30124,6 +30132,18 @@ pub struct TurnUsage {
         deserialize_with = "present_value"
     )]
     pub turn_at: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub prompt_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub reasoning_tokens: Option<Integer>,
 }
 impl TurnUsage {
     pub fn new(message_id: impl Into<String>, model: impl Into<String>) -> Self {
@@ -30136,6 +30156,8 @@ impl TurnUsage {
             cache_creation_1h_tokens: None,
             output_tokens: None,
             turn_at: None,
+            prompt_id: None,
+            reasoning_tokens: None,
         }
     }
     pub fn input_tokens(mut self, input_tokens: impl Into<Integer>) -> Self {
@@ -30166,6 +30188,14 @@ impl TurnUsage {
     }
     pub fn turn_at(mut self, turn_at: impl Into<String>) -> Self {
         self.turn_at = Some(turn_at.into());
+        self
+    }
+    pub fn prompt_id(mut self, prompt_id: impl Into<String>) -> Self {
+        self.prompt_id = Some(prompt_id.into());
+        self
+    }
+    pub fn reasoning_tokens(mut self, reasoning_tokens: impl Into<Integer>) -> Self {
+        self.reasoning_tokens = Some(reasoning_tokens.into());
         self
     }
 }
@@ -106792,6 +106822,12 @@ fn default_cost_agent_summary_row_consumer() -> Option<String> {
 fn default_cost_agent_summary_row_session_id() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_cost_agent_summary_row_prompt_id() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_cost_agent_summary_row_reasoning_tokens() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_budget_status_output_user_id() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -106817,6 +106853,9 @@ fn default_cost_record_turns_output_cost_usd() -> f64 {
     serde_json::from_str("0.0").expect("schema default")
 }
 fn default_cost_record_turns_output_turns_dated_ahead() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_cost_record_turns_output_reasoning_dropped() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_cost_summary_row_namespace() -> Option<String> {

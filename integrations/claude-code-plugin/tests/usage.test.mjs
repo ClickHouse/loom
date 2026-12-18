@@ -124,3 +124,69 @@ test("an incomplete record stays unposted until a later Stop reads the measured 
   assert.equal(second.turns.length, 1);
   assert.equal(second.turns[0].output_tokens, 2);
 });
+
+const PROMPT = (extra = {}) => ({ type: "user", message: { content: "fix the export job" }, ...extra });
+const TURN = (id, extra = {}) => ({ ...JSON.parse(LINE(id)), ...extra });
+const promptIds = (turns) => turns.map((t) => [t.message_id, t.prompt_id]);
+
+test("each turn takes the prompt id of the prompt row before it", () => {
+  const { turns } = extractTurns(
+    [PROMPT({ promptId: "p-1" }), TURN("m1"), TURN("m2"), PROMPT({ promptId: "p-2" }), TURN("m3")],
+    new Set(),
+    { promptId: "p-stop" },
+  );
+  assert.deepEqual(promptIds(turns), [
+    ["m1", "p-1"],
+    ["m2", "p-1"],
+    ["m3", "p-2"],
+  ]);
+});
+
+test("without ids on prompt rows, only turns after the last prompt row take the Stop payload's id", () => {
+  const { turns } = extractTurns([TURN("m0"), PROMPT(), TURN("m1"), PROMPT(), TURN("m2"), TURN("m3")], new Set(), {
+    promptId: "p-stop",
+  });
+  assert.deepEqual(promptIds(turns), [
+    ["m0", undefined],
+    ["m1", undefined],
+    ["m2", "p-stop"],
+    ["m3", "p-stop"],
+  ]);
+  assert.equal("prompt_id" in turns[0], false, "a turn with no known prompt sends no field");
+  // A tail with no prompt row is all the current prompt's.
+  assert.deepEqual(promptIds(extractTurns([TURN("m4")], new Set(), { promptId: "p-stop" }).turns), [["m4", "p-stop"]]);
+});
+
+test("a malformed prompt id is not sent", () => {
+  const { turns } = extractTurns([PROMPT({ promptId: "a b" }), TURN("m1"), TURN("m2", { promptId: 7 })], new Set(), {
+    promptId: "a b",
+  });
+  assert.deepEqual(promptIds(turns), [
+    ["m1", undefined],
+    ["m2", undefined],
+  ]);
+});
+
+test("sidechain, meta and tool result rows never set the current prompt", () => {
+  const { turns } = extractTurns(
+    [
+      PROMPT({ promptId: "p-1" }),
+      PROMPT({ promptId: "p-side", isSidechain: true }),
+      PROMPT({ promptId: "p-meta", isMeta: true }),
+      { type: "user", promptId: "p-tool", message: { content: [{ type: "tool_result", content: "ok" }] } },
+      TURN("m1"),
+    ],
+    new Set(),
+    { promptId: "p-stop" },
+  );
+  assert.deepEqual(promptIds(turns), [["m1", "p-1"]]);
+});
+
+test("a turn's own prompt id wins, and a turn already posted is still skipped", () => {
+  const { turns } = extractTurns(
+    [PROMPT({ promptId: "p-1" }), TURN("m1"), TURN("m2", { prompt_id: "p-own" })],
+    new Set(["m1"]),
+    { promptId: "p-stop" },
+  );
+  assert.deepEqual(promptIds(turns), [["m2", "p-own"]]);
+});

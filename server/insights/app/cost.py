@@ -594,7 +594,7 @@ async def handle_cost_record_turns(input: CostRecordTurnsInput) -> CostRecordTur
     priced_n = 0
     total = 0.0
     now = datetime.now(UTC)
-    ahead = 0
+    ahead = reasoning_dropped = 0
     parsed = [_parse_turn_at(t.turn_at) for t in input.turns]
     # A turn sent without a time keeps the one it is recorded with, so a
     # replay lands in the same run.
@@ -630,6 +630,11 @@ async def handle_cost_record_turns(input: CostRecordTurnsInput) -> CostRecordTur
             # Kept as sent, so a replay lands in the same run; a client clock
             # running ahead is reported instead.
             ahead += 1
+        # Reasoning is a share of the output: a larger count is dropped, never the turn.
+        reasoning = t.reasoning_tokens
+        if reasoning > t.output_tokens:
+            reasoning = 0
+            reasoning_dropped += 1
         rows.append(
             [
                 input.org,
@@ -648,6 +653,8 @@ async def handle_cost_record_turns(input: CostRecordTurnsInput) -> CostRecordTur
                 round(cost if priced else 0.0, 6),
                 priced,
                 turn_at,  # aware UTC: the driver reads a naive one as local
+                t.prompt_id,
+                reasoning,
             ]
         )
     try:
@@ -660,6 +667,7 @@ async def handle_cost_record_turns(input: CostRecordTurnsInput) -> CostRecordTur
         unpriced_models=unpriced,
         cost_usd=round(total, 6),
         turns_dated_ahead=ahead,
+        reasoning_dropped=reasoning_dropped,
     )
 
 
@@ -704,12 +712,14 @@ async def handle_cost_agent_summary(input: CostAgentSummaryInput) -> CostAgentSu
             model=r.get("model") if "model" in dims else None,
             consumer=r.get("consumer") if "consumer" in dims else None,
             session_id=r.get("session_id") if "session_id" in dims else None,
+            prompt_id=r.get("turn_prompt") if "prompt_id" in dims else None,
             turns=int(r.get("turns") or 0),
             sessions=int(r.get("sessions") or 0),
             input_tokens=int(r.get("input_tokens") or 0),
             cache_read_tokens=int(r.get("cache_read_tokens") or 0),
             cache_write_tokens=int(r.get("cache_write_tokens") or 0),
             output_tokens=int(r.get("output_tokens") or 0),
+            reasoning_tokens=int(r.get("reasoning_tokens") or 0),
             cost_usd=round(float(r.get("cost_usd") or 0.0), 6),
             unpriced_turns=int(r.get("unpriced_turns") or 0),
         )

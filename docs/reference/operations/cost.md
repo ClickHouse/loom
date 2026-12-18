@@ -20,7 +20,7 @@ The coding agent's own spend (loom.agent_turn_usage) over a date window — the 
 | `namespace` | `str \| None` | `None` | The namespace the op reads or writes. |
 | `from_date` | `date` | required | Inclusive lower bound of the window, compared against each turn's UTC day. |
 | `to_date` | `date` | required | Inclusive upper bound |
-| `group_by` | `list[Literal['namespace', 'agent', 'day', 'model', 'consumer', 'session_id']]` | `['model']` | Dimensions to GROUP BY. |
+| `group_by` | `list[Literal['namespace', 'agent', 'day', 'model', 'consumer', 'session_id', 'prompt_id']]` | `['model']` | Dimensions to GROUP BY. |
 | `agent` | `str \| None` | `None` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `consumer` | `str \| None` | `None` | The calling integration's tag, recorded on the ledger row. |
 
@@ -81,6 +81,7 @@ The coding agent's own spend for one session, a batch of turns per call.
 | `unpriced_models` | `list[str]` | Models the price table does not know: their rows carry cost_usd=0 and priced=false; add them to PRICE_PER_1K_TOKENS rather than trusting $0. |
 | `cost_usd` | `float` | Total price of the priced turns in this batch, in USD, rounded to 6 places. |
 | `turns_dated_ahead` | `int` | Turns dated over 5 s after the server's clock: the client's clock runs ahead, so a run's cost window may place them late. |
+| `reasoning_dropped` | `int` | Turns that posted more `reasoning_tokens` than `output_tokens`, which hold them: each is stored with `reasoning_tokens` 0 and its other counters as sent. |
 
 ## `cost.summary`
 
