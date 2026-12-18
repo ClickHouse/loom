@@ -41,7 +41,10 @@ MAX_ARCHIVE_PARTS: Final = 1024  # not a setting: the wire bound on an import's 
 # bytes (once decoded and once in its strings, at 4 bytes a character when one is past
 # U+FFFF) and each value up to about 110 bytes more: the two bound the reader's memory.
 MEMBER_MAX_BYTES: Final = 64 * 2**20  # not a setting: the reader's stated memory bound
-# About 0.2 GiB of parsed objects, or a users.json of about 20,000 people (100 values each).
+# 2,000,000 values take about 0.2 GiB once parsed. users.json holds about 100 values a
+# person and channels.json one for each channel member, so about 20,000 people or about
+# 2,000,000 channel memberships in all reach it. A member at both bounds holds about
+# 0.77 GiB while it is parsed: its 64 MiB, 0.5 GiB of text and 0.2 GiB of values.
 MEMBER_VALUES_MAX: Final = 2_000_000  # not a setting: the reader's stated memory bound
 BY_CHANNEL_MAX: Final = 500  # not a setting: the channels one answer lists
 

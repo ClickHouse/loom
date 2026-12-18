@@ -33,7 +33,7 @@ the CRC, so a member that inflates past its size ends as `bad_zip` with bounded 
 memory is the central directory while it is parsed, one entry per member, two parts of
 at most `PART_MAX_BYTES`, and one member with, in `read_json`, its parse tree: up to 8
 times its bytes for its text and about 110 bytes for each of its values, as measured
-beside `slack_archive.MEMBER_MAX_BYTES`.
+beside `slack_archive.MEMBER_MAX_BYTES`; about 0.77 GiB for one member at both bounds.
 
 Member names are keys only: nothing is written to disk, and no reason code, exception
 text or log line holds a member name, which can carry a channel's name.
@@ -108,6 +108,7 @@ _BAD_ZIP = (
 _STEPS: Final = ThreadPoolExecutor(max_workers=1, thread_name_prefix="loom-archive")
 
 Code = Literal["archive_unreadable", "archive_parts_missing"]
+Bound = Literal["bytes", "values"]  # the member bound `MemberTooLarge` names
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,13 +137,15 @@ class ArchiveUnreadable(Exception):
 
 
 class MemberTooLarge(Exception):
-    """A member past `MEMBER_MAX_BYTES` by its directory sizes, or one `read_json` finds
-    past `MEMBER_VALUES_MAX` JSON values; its text names no member."""
+    """A member past `MEMBER_MAX_BYTES` by its directory sizes (`bound` "bytes"), or one
+    `read_json` finds past `MEMBER_VALUES_MAX` JSON values (`bound` "values"); its text
+    names no member."""
 
-    def __init__(self, name: str, size: int) -> None:
-        super().__init__(f"a member of {size} bytes is past the member bound")
+    def __init__(self, name: str, size: int, bound: Bound) -> None:
+        super().__init__(f"a member of {size} bytes is past the member {bound} bound")
         self.name = name
         self.size = size
+        self.bound = bound
 
 
 class _StoreFault(Exception):
@@ -205,7 +208,7 @@ class ArchiveReader:
     def _pull_json(self, m: ArchiveMember) -> bytes:
         raw = self._pull(m)
         if json_values(raw) > slack_archive.MEMBER_VALUES_MAX:
-            raise MemberTooLarge(m.name, m.size)
+            raise MemberTooLarge(m.name, m.size, "values")
         return raw
 
     def _pull(self, m: ArchiveMember) -> bytes:
@@ -219,7 +222,7 @@ class ArchiveReader:
 def _check_size(m: ArchiveMember) -> None:
     bound = slack_archive.MEMBER_MAX_BYTES
     if m.compressed > bound or m.size > bound:
-        raise MemberTooLarge(m.name, max(m.compressed, m.size))
+        raise MemberTooLarge(m.name, max(m.compressed, m.size), "bytes")
 
 
 def _label(shas: Sequence[str]) -> str:

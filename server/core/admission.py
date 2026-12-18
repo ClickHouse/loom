@@ -399,7 +399,10 @@ def json_values(body: bytes) -> int:
 
 
 def json_reservation(body: bytes) -> int:
-    """The memory a JSON body holds once parsed and validated, at most."""
+    """The memory reserved for a JSON body once parsed and validated, which covers the
+    shapes `tests/unit/test_admission.py` measures. A body with a character past U+00FF can
+    hold more: `json.loads` decodes the whole body at 2 or 4 bytes a character, and a
+    string holding that character takes that width again."""
     return JSON_BYTE_FACTOR * len(body) + JSON_VALUE_BYTES * json_values(body)
 
 

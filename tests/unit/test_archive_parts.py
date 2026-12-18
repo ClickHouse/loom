@@ -577,9 +577,8 @@ async def test_a_member_past_its_bound_is_refused_before_any_read(
         await reader.read_json(member, parse_day)
 
     assert uploads.reads == before
-    assert e.value.name == name
-    assert e.value.size == member.size
-    assert SENTINEL not in str(e.value)
+    assert (e.value.name, e.value.size, e.value.bound) == (name, member.size, "bytes")
+    assert "bytes bound" in str(e.value) and SENTINEL not in str(e.value)
     assert await reader.read(reader.members[0]) == b"[]"
 
 
@@ -605,8 +604,8 @@ async def test_a_member_past_its_value_bound_is_refused_before_it_is_parsed(
         await reader.read_json(member, parse)
 
     assert len(parsed) == 1
-    assert (e.value.name, e.value.size) == (name, member.size)
-    assert SENTINEL not in str(e.value)
+    assert (e.value.name, e.value.size, e.value.bound) == (name, member.size, "values")
+    assert "values bound" in str(e.value) and SENTINEL not in str(e.value)
     assert await reader.read(member) == body  # the bound is the parse's
 
 
