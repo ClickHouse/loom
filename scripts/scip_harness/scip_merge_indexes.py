@@ -128,8 +128,9 @@ def rebuilt_by(
     none, no build compiles the path now, and the rows an older one wrote for it are the
     converter's to retire (`--rebuilt-files`). A path no member owns is in no member's
     index, so it counts too: its rows, if any, come from a member the umbrella no longer
-    names. A path a member that did not run owns, a sibling tsconfig sharing its scope
-    included, keeps its rows."""
+    names, or from one whose config is gone, which the harness leaves out of
+    `known_projects`. A path a member that did not run owns, a sibling tsconfig sharing
+    its scope included, keeps its rows."""
     ran = {_member_id(member) for member in rebuilt} - {_member_id(member) for member in failed}
     return [
         path

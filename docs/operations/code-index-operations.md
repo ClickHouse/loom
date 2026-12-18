@@ -898,12 +898,13 @@ memory the workers process has. The full index of such a tree takes about an hou
   rows, except in a rebuild of every member, which the worker applies as a full pass, as
   it does a rebuild of the whole tree with no member list: like a first run, it retires
   each live document the new index lacks but a failed member's files, which stay marked
-  stale. A rebuild, of every member or of fewer, counts a member it skipped because its
-  config is gone as one that ran and compiled nothing, so the delta lists the files only
-  such members own as deleted itself, and an upload retires their rows too. A member a
-  rebuild selects brings each member whose config shares its directory (`app/build.json`
-  and `app/test.json`): a file there may be either's, so a file one config stopped naming
-  is retired only once both ran. A window with no such change that
+  stale. A member whose config is gone owns nothing: a file it named belongs to a member
+  above it if one is, such as `app` for `app/worker/tsconfig.build.json`, whose rebuild
+  keeps the file's document while `app` compiles it, and else to no member, so a rebuild,
+  of every member or of fewer, lists it as deleted itself, and an upload retires its rows
+  too. A member a rebuild selects brings each member whose config shares its directory
+  (`app/build.json` and `app/test.json`): a file there may be either's, so a file one
+  config stopped naming is retired only once both ran. A window with no such change that
   runs the indexer indexes those projects whole too, and lists so each file it changed
   that the index lacks: a `.ts` file added beside a
   `.tsx` one of its name takes that one out of an `include`, and the old rows of an edited

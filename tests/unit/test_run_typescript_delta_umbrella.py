@@ -2234,6 +2234,51 @@ def test_a_window_that_selects_only_a_member_with_no_config_retires_its_changed_
     assert "full" not in delta.get("features", [])
 
 
+@pytest.mark.parametrize("name", ["tsconfig.build.json", "build.json"])
+@pytest.mark.parametrize("mode", ["worker", "upload"])
+def test_a_file_a_deleted_nested_config_named_keeps_its_document_from_the_member_above(
+    tmp_path: Path, mode: str, name: str
+) -> None:
+    """The root references `app`, whose tsconfig lists keep.ts and worker/w.ts,
+    `app/worker/tsconfig.build.json`, which lists w.ts, and `lib`. The window deletes the
+    nested config alone: tsc 5.9.3 `--showConfig` still lists both files for `app`. The
+    rebuild takes `app` and skips the nested member, which is not in the tree and owns
+    nothing then, so the merge keeps w.ts's document from `app`, and the delta lists no
+    file as deleted, in an upload as in the worker's delta. A nested config named
+    `build.json`, no tsconfig's name, selects no member but its own: `app`, which owns
+    w.ts then, does not run, and w.ts keeps its rows."""
+    nested = f"app/worker/{name}"
+    files = {
+        "tsconfig.json": json.dumps(
+            {
+                "files": [],
+                "references": [{"path": "app"}, {"path": nested}, {"path": "lib"}],
+            }
+        ),
+        "app/tsconfig.json": json.dumps({"files": ["keep.ts", "worker/w.ts"]}),
+        "app/keep.ts": "export function k() {}\n",
+        nested: json.dumps({"files": ["w.ts"]}),
+        "app/worker/w.ts": "export function w() {}\n",
+        "lib/tsconfig.json": json.dumps({"include": ["src"]}),
+        "lib/src/b.ts": "export const b = 1;\n",
+    }
+    repo, base = _layout(tmp_path, files)
+    (repo / nested).unlink()
+    head = _commit(repo, "delete the nested config")
+    if mode == "worker":
+        proc, out = _compiled_status(tmp_path, repo, base, head), tmp_path / "delta.json"
+    else:
+        proc, out = _uploaded_status(tmp_path, repo, base), tmp_path / "uploaded.json"
+    assert proc.returncode == 0, proc.stderr
+    assert f"project {nested} is not in the tree — skipped" in proc.stderr
+    delta = json.loads(out.read_text())
+    rebuilt = ["app/keep.ts", "app/worker/w.ts"] if name.startswith("tsconfig") else []
+    assert [f["path"] for f in delta["files"]] == rebuilt
+    assert delta["deleted_files"] == []
+    assert delta["skipped_files"] == []
+    assert "full" not in delta.get("features", [])
+
+
 @pytest.mark.parametrize("deleted", [False, True], ids=["edited", "deleted"])
 @pytest.mark.parametrize("mode", ["worker", "upload"])
 def test_a_member_config_change_rebuilds_the_configs_that_share_its_directory(
