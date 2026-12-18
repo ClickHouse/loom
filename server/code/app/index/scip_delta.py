@@ -29,6 +29,7 @@ from typing import Annotated, Any, Literal, Protocol
 from pydantic import BaseModel, Field
 
 from server.code.app.index.entry_lock import (
+    OrderUnread,
     check_held,
     claim_tier_rows,
     give_pass_apply_up,
@@ -558,21 +559,26 @@ async def _mirror_for(org: str, ns: str, commit: str) -> str | None:
     here, one without the commit, or one git cannot read; None when no configured entry
     holds the namespace, or one another Loom instance indexes (`externally_indexed`),
     so no host here mirrors it."""
-    from server.code.app.index import gitrepo
-    from server.code.domain.index.repos import externally_indexed, repo_for_namespace
-
     try:
-        cfg = repo_for_namespace(org, ns)
-        if cfg is None or externally_indexed(cfg) or not cfg.git_dir:
-            return None
-        held = await asyncio.to_thread(Path(cfg.git_dir).is_dir)
-        if held and await gitrepo.has_commit(cfg.git_dir, commit):
-            return cfg.git_dir
+        git_dir = await _mirror_here(org, ns, commit)
     except Exception as e:  # noqa: BLE001 — a check that cannot read the mirror marks
         logger.warning("compiler tier: %s: no mirror read for %s: %s", ns, commit[:12], e)
         return ""
-    logger.info("compiler tier: %s: no mirror here holds %s", ns, commit[:12])
-    return ""
+    if git_dir == "":
+        logger.info("compiler tier: %s: no mirror here holds %s", ns, commit[:12])
+    return git_dir
+
+
+async def _mirror_here(org: str, ns: str, commit: str) -> str | None:
+    """`_mirror_for`'s answer, unlogged, but a mirror git cannot read raises."""
+    from server.code.app.index import gitrepo
+    from server.code.domain.index.repos import externally_indexed, repo_for_namespace
+
+    cfg = repo_for_namespace(org, ns)
+    if cfg is None or externally_indexed(cfg) or not cfg.git_dir:
+        return None
+    held = await asyncio.to_thread(Path(cfg.git_dir).is_dir)
+    return cfg.git_dir if held and await gitrepo.has_commit(cfg.git_dir, commit) else ""
 
 
 async def _untied(
@@ -630,7 +636,9 @@ async def watermark_past(repo: CodeRepo, org: str, ns: str, tier: str, commit: s
     wrote others, as for a file whose bytes the two commits share and whose imports
     `commit`'s configuration resolved elsewhere, and its rows would replace that build's.
     '' when the watermark is unset, when neither commit follows `commit`, and when no
-    mirror here holds them."""
+    mirror here holds them. `OrderUnread` when the mirror holds `commit` and a read of it
+    or of the order fails: unordered, the batch would apply as an ordinary one, and its
+    rows would replace those a late batch of its commit left."""
     from server.code.app.index import gitrepo
     from server.code.domain.index.compiler_tiers import moved_detail_of
 
@@ -641,14 +649,21 @@ async def watermark_past(repo: CodeRepo, org: str, ns: str, tier: str, commit: s
     others = [c for c in (moved_detail_of(entry.get("detail"))[2], held) if c and c != commit]
     if not held or not commit or not others:
         return ""
-    if not (git_dir := await _mirror_for(org, ns, commit)):
+    try:
+        git_dir = await _mirror_here(org, ns, commit)
+    except Exception as e:
+        raise OrderUnread(f"no mirror read for {commit[:12]}: {caller_text(e)}") from e
+    if not git_dir:
+        if git_dir == "":
+            logger.info("compiler tier: %s: no mirror here holds %s", ns, commit[:12])
         return ""
     for other in dict.fromkeys(others):
         try:
             later = await gitrepo.is_ancestor(git_dir, commit, other)
-        except Exception as e:  # noqa: BLE001 — unread, the batch applies
-            logger.warning("compiler tier: %s: no ancestry read for %s: %s", ns, commit[:12], e)
-            return ""
+        except Exception as e:
+            raise OrderUnread(
+                f"no ancestry read for {commit[:12]} and {other[:12]}: {caller_text(e)}"
+            ) from e
         if later:
             return other
         if later is None:  # the mirror here lacks the later commit

@@ -201,9 +201,9 @@ async def ch(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_ClickHouse]:
         monkeypatch.setattr(scip_delta, "mark_uncovered", _no_marks)
         decode = scip_apply._decode
 
-        def _decode(parts: Any, producer: str) -> Any:
+        def _decode(parts: Any, producer: str, commit: str) -> Any:
             fake.decoded_in.append(threading.current_thread() is not threading.main_thread())
-            return decode(parts, producer)
+            return decode(parts, producer, commit)
 
         monkeypatch.setattr(scip_apply, "_decode", _decode)
 

@@ -2503,3 +2503,99 @@ async def test_a_late_batch_applies_the_files_no_later_build_wrote(
     assert names == {TS: {"app.a"}, other: {"b.b"}, added: {"new.a"}, skipped: set()}
     assert await repo.scip_stale_paths(org, ns, paths) == {skipped}
     assert await repo.scip_stale_marks(org, ns, "typescript") == {skipped}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("record", ["replaced", "kept"])
+async def test_parts_an_upload_replaced_after_the_poll_apply_no_file_under_the_polled_commit(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, record: str
+) -> None:
+    """The pass's poll names the batch at `C2`, and before it reads the parts an upload
+    sends a delta of `C1` under the same ID, as `code.scip_ingest` takes a part of a
+    pending batch again. The parts are bound to the polled commit: none of `C1`'s files
+    is written as `C2`'s and the watermark does not move. Where the upload's record of
+    `C1` has landed too, the batch stays pending, and the next pass applies `C1`'s delta at
+    `C1`; where the record still names `C2`, the batch is recorded failed."""
+    org, ns = unique_org("scip-ts-rebound"), "code-ts-rebound"
+    repo = await _repo()
+    _fast_tier_writes(ch_client, org, ns, [TS], _ago(180))
+    polled = ScipDelta(commit=C2, files=[_symbol_file(TS, "app.c2")])
+    batch = await _stage(repo, org, ns, polled, producer="scip-typescript")
+    replacement = ScipDelta(commit=C1, files=[_symbol_file(TS, "app.c1")])
+    await asyncio.sleep(1.1)  # a later second: `scip_parts` reads the newest part of a seq
+    read = CodeRepo.scip_parts
+
+    async def replaced(self: CodeRepo, *args: Any) -> Any:
+        if record == "replaced":
+            await _stage(repo, org, ns, replacement, producer="scip-typescript", batch=batch)
+        else:
+            payload = replacement.model_dump_json()
+            digest = hashlib.sha256(payload.encode()).hexdigest()
+            await repo.insert_scip_part(org, ns, batch, 0, payload, digest)
+        return await read(self, *args)
+
+    result = scip_apply.CodeScipApplyResult()
+    with own_scip_batches(monkeypatch, org), monkeypatch.context() as patch:
+        patch.setattr(CodeRepo, "scip_parts", replaced)
+        await scip_apply._run(result)
+    assert await _names(repo, org, ns, TS) == set()
+    assert await repo.get_state(org, ns, "scip_commit_ts") == ""
+    status = await repo.get_scip_batch(org, ns, batch) or {}
+    if record == "kept":
+        assert result.batches_failed == 1
+        assert status.get("status") == "failed"
+        assert C1[:12] in str(status.get("error")) and C2[:12] in str(status.get("error"))
+        return
+    assert (result.batches_held, result.batches_failed) == (1, 0)
+    assert status.get("status") == "pending"
+    await _apply_uploads(org, monkeypatch, None)
+    assert await repo.get_state(org, ns, "scip_commit_ts") == C1
+    assert await _names(repo, org, ns, TS) == {"app.c1"}
+
+
+@pytest.mark.asyncio
+async def test_a_late_batch_whose_ancestry_read_fails_waits_for_a_pass_that_reads_it(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The build of `b` wrote `web/app.ts` without the call, then a late batch of `a`, which
+    `b` follows, left the file, marked stale at `a`. Another batch of `a` then finds the
+    mirror holding both commits and its ancestry read timing out: it applies nothing and
+    stays pending, the file still `b`'s and marked, and the pass after it, whose read
+    works, applies it late and leaves the file too."""
+    from server.code.app.index import gitrepo
+
+    git_dir, c, blobs = _history(tmp_path, ["web/tsconfig.json", TS])
+    org, ns = unique_org("scip-ts-unordered"), "code-ts-unordered"
+    _entry(monkeypatch, org, ns, git_dir)
+    repo = await _repo()
+    _fast_tier_writes(ch_client, org, ns, [TS], _ago(180), c["b"], blobs["b"])
+    call = ScipEdge(from_qualified_name="app.f", to_qualified_name="lib.g", line=1)
+    caller = ScipFile(path=TS, symbols=_symbol_file(TS, "app.f").symbols, edges=[call])
+    built = ScipDelta(commit=c["b"], files=[_symbol_file(TS, "app.f")])
+    await _stage(repo, org, ns, built, producer="scip-typescript")
+    await _apply_uploads(org, monkeypatch, _ago(120))
+    await _stage(repo, org, ns, ScipDelta(commit=c["a"], files=[caller]), producer="scip-typescript")
+    await _apply_uploads(org, monkeypatch, _ago(90))
+    assert await repo.live_edges_for_path(org, ns, TS, "scip") == []
+    assert await repo.scip_stale_marks(org, ns, "typescript", value=c["a"]) == {TS}
+    again = await _stage(
+        repo, org, ns, ScipDelta(commit=c["a"], files=[caller]), producer="scip-typescript"
+    )
+
+    async def timed_out(*_args: Any, **_kw: Any) -> bool:
+        raise gitrepo.GitTimedOut("git merge-base --is-ancestor timed out")
+
+    result = scip_apply.CodeScipApplyResult()
+    with own_scip_batches(monkeypatch, org), monkeypatch.context() as patch:
+        patch.setattr(gitrepo, "is_ancestor", timed_out)
+        patch.setattr(store_base, "_now", lambda: _ago(60))
+        patch.setattr(scip_apply, "naive_utc_now_seconds", lambda: _ago(60))
+        await scip_apply._run(result)
+    assert (result.batches_held, result.batches_failed, result.batches_applied) == (1, 0, 0)
+    assert (await repo.get_scip_batch(org, ns, again) or {}).get("status") == "pending"
+    assert await repo.live_edges_for_path(org, ns, TS, "scip") == []
+    assert await repo.scip_stale_paths(org, ns, [TS]) == {TS}
+    await _apply_uploads(org, monkeypatch, _ago(30))
+    assert (await repo.get_scip_batch(org, ns, again) or {}).get("status") == "applied"
+    assert await repo.live_edges_for_path(org, ns, TS, "scip") == []
+    assert await repo.scip_stale_paths(org, ns, [TS]) == {TS}

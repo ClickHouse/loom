@@ -32,7 +32,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import pydantic
 
-from server.code.app.index.entry_lock import EntryLockLost, EntryLockUnavailable
+from server.code.app.index.entry_lock import EntryLockLost, EntryLockUnavailable, OrderUnread
 from server.code.domain.index.blame_range import sha_text
 from server.code.domain.index.compiler_tiers import (
     CLOCK_MARGIN,
@@ -80,9 +80,10 @@ _ATTEMPTS = 3  # not a setting: a bound on the runs of one upload
 # What a store answers when it is down, busy or past a statement's deadline: the batch is
 # not at fault.
 _PASSING = (*BACKEND_NOT_NOW, PostgresUnavailableError)
-# ... and on a job's run, a rows lease the lease store did not answer for or lost: counted
-# toward the cap, as a run that held for its tier's rows or its fence is not (`_apply_held`)
-_RUNS_AGAIN = (*_PASSING, EntryLockUnavailable, EntryLockLost)
+# ... and on a job's run, a rows lease the lease store did not answer for or lost, or a
+# read of the batch's order that failed: counted toward the cap, as a run that held for
+# its tier's rows or its fence is not (`_apply_held`)
+_RUNS_AGAIN = (*_PASSING, EntryLockUnavailable, EntryLockLost, OrderUnread)
 # A run hands its job back rather than start a write phase this close to the pass's
 # deadline: longer than one phase of `APPLY_ROUND_FILES` files and the hand-back take.
 _PASS_END_S = 30.0  # not a setting: a bound on one write phase
@@ -182,7 +183,16 @@ async def _run(result: CodeScipApplyResult) -> None:
         batch_id = str(batch["batch_id"])
         try:
             parts = await repo.scip_parts(org, ns, batch_id)
-            delta, digest = _decode(parts, producer), parts_digest(parts)
+            try:
+                delta = _decode(parts, producer, sha_text(batch.get("commit_sha")))
+            except PartsOfAnotherCommit:
+                if not await _record_moved_on(repo, batch):
+                    raise
+                # the upload's record followed its parts: the next poll reads the two
+                held.add(watermark)
+                result.batches_held += 1
+                continue
+            digest = parts_digest(parts)
             del parts  # freed before the apply
             stats = await _apply_held(
                 repo,
@@ -224,9 +234,31 @@ def parts_digest(parts: Sequence[ScipPart]) -> str:
     return hashlib.sha256(" ".join(hashes).encode()).hexdigest()
 
 
-def _decode(parts: Sequence[ScipPart], producer: str) -> ScipDelta:
+class PartsOfAnotherCommit(ValidationError):
+    """A batch whose parts are a delta of another commit than the one its record names:
+    an upload sent them under its ID after the record was read (`_decode`)."""
+
+
+async def _record_moved_on(repo: CodeRepo, batch: PendingScipBatch) -> bool:
+    """Whether the batch's record names another commit than the poll read, as the upload
+    that sent its parts again writes it after them: the batch stays pending, so the next
+    poll reads the record and the parts together. True when the record cannot be read."""
+    from server.core.ch import own_write_reads
+
+    org, ns = str(batch["org"]), str(batch["namespace"])
+    try:
+        with own_write_reads():
+            now = await repo.get_scip_batch(org, ns, str(batch["batch_id"]))
+    except Exception:  # noqa: BLE001 — unread, the record may have moved on: pending
+        return True
+    return now is not None and sha_text(now.get("commit_sha")) != sha_text(batch["commit_sha"])
+
+
+def _decode(parts: Sequence[ScipPart], producer: str, commit: str) -> ScipDelta:
     """The batch's delta from its parts, in seq order, each checked against its hash, and
-    against the tier its producer names, before the apply writes a row."""
+    against the tier its producer names and the commit its record names, before the
+    apply writes a row: the watermark moves to that commit, and its ancestry decides
+    whether the batch is late (`PartsOfAnotherCommit`)."""
     from server.code.app.index.scip_delta import UPLOAD_DELTA_VERSIONS, ScipDelta
 
     payload = "".join(str(p["payload"]) for p in parts)
@@ -243,6 +275,11 @@ def _decode(parts: Sequence[ScipPart], producer: str) -> ScipDelta:
         raise ValidationError(f"the batch is not a SCIP delta (at {where})") from e
     if delta.delta_version not in UPLOAD_DELTA_VERSIONS:
         raise ValidationError(f"unsupported delta_version {delta.delta_version}")
+    if delta.commit != commit:
+        raise PartsOfAnotherCommit(
+            f"the batch's parts are a delta of {delta.commit[:12]}, not of its commit"
+            f" {commit[:12]}: parts sent again under its ID name another commit"
+        )
     if watermark_key_for(producer) == "scip_commit_jvm" and not delta.indexed_at:
         # Dated at the apply, the JVM watermark would read a file the fast tier
         # rewrote while the build ran as current against the older commit's rows.
@@ -403,7 +440,7 @@ async def _apply_claimed(
                 "upload the batch again"
             )
         parts.append(named[seq])
-    delta = await asyncio.to_thread(_decode, parts, producer)
+    delta = await asyncio.to_thread(_decode, parts, producer, sha_text(batch.get("commit_sha")))
     digest = parts_digest(parts)
     del parts, named
 
@@ -575,7 +612,7 @@ async def _apply_held(
                 return stats
     except EntryLockHeld as e:
         logger.info("code_scip_apply: batch %s waits for its tier: %s", batch["batch_id"], e)
-    except (EntryLockUnavailable, EntryLockLost) as e:
+    except (EntryLockUnavailable, EntryLockLost, OrderUnread) as e:
         if pg.enabled():
             raise  # a job's run counts it toward the cap (`_apply_job`)
         logger.warning("code_scip_apply: batch %s waits for its tier: %s", batch["batch_id"], e)

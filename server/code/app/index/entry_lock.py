@@ -126,6 +126,14 @@ class EntryLockLost(Exception):
     the entry, or write the tier's rows, now, so the holder writes nothing further."""
 
 
+class OrderUnread(Exception):
+    """The mirror holds an uploaded batch's commit and a later one its tier's watermark
+    names, and the read of their order failed (a git call that timed out, a mirror git
+    could not read): the batch stays pending for a pass whose read works, as applied
+    unordered it could rewrite what a late batch of its commit left
+    (`scip_delta.watermark_past`)."""
+
+
 def current_holder() -> str:
     """The holder of the enclosing fenced block's lease ('' outside one)."""
     lease = _current.get()
