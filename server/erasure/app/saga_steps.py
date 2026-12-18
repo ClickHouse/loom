@@ -711,7 +711,7 @@ async def held_by_address(
     statement it runs, so each leaves out the same documents. None with no held
     namespace, and without the Postgres authority, where no such statement runs and no
     hold is read. The held documents are `held_scope`'s: those with a ClickHouse row of
-    the user, which after a completed erasure are the ones it skipped, and the held heads
+    the user (a document a completed erasure skipped keeps its rows), and the held heads
     a delivery still owes that name them. HoldsUnreadable when the holds cannot be read.
     `ch`: the client the hold reads go through."""
     if not pg.enabled():

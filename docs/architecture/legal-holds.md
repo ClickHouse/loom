@@ -369,10 +369,10 @@ Under `include` a table that holds no document of its own (rules, decision linea
 configuration) is left alone: a page erases its documents, never the namespace's other
 rows, which the `outside` run already erased.
 
-A Postgres statement of the replay after a Postgres restore and of
-`loom erasure-re-verify --completed-since` leaves the held documents out by address
-(`HeldScope.by_address`), however many they are: such an `exclude` filter carries no
-hashes and is for no ClickHouse statement.
+The Postgres statements of a user's name rewrite, in the replay after a Postgres restore
+and in `loom erasure-re-verify --completed-since`, leave the held documents out by
+address (`HeldScope.by_address`), however many they are: such an `exclude` filter
+carries no hashes and is for no ClickHouse statement.
 
 **Links.** A link row (`loom.document_links`, `loom.document_link_targets`) belongs to the
 page that declares it. A held page of the scope keeps its edges, and an edge of another

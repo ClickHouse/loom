@@ -10318,9 +10318,10 @@ in ClickHouse as before.
      name): N's replay of a completed user erasure runs the Postgres side of
      `document_people.scrub` after the erasure's Postgres steps, whatever the restored
      ledger row marks. `<erased>` stands in for a name set up to the second the erasure
-     completed in, in the restored heads and owed rows but those of a held document the
-     erasure skipped, which keeps the name until its release, and of a held head a
-     delivery still owes, and a name set after that second stays. N's
+     completed in, in the restored heads and owed rows but those of a held document with
+     a row of the user in ClickHouse (one the erasure skipped keeps the name until its
+     release) and of a held head a delivery still owes, and a name set after that second
+     stays. N's
      `loom erasure-re-verify --completed-since` counts, for a user erasure under the
      Postgres authority, the heads and owed rows that name the user with a name set
      before the erasure's census, beside ClickHouse's versions, and with `--resume`
@@ -10329,9 +10330,9 @@ in ClickHouse as before.
      `loom erasure-re-verify --completed-since <a time before the restore point> --resume`
      once it runs N, while the ledger keeps the erasure: the command counts those rows
      and rewrites them. It selects an erasure by the time of its census, which precedes
-     its completion, so pass a time well before the point: an earlier time only checks
-     more erasures. The reconcile runs on one build with every server stopped, both
-     builds store rows of one form, and a rollback needs no step.
+     its completion, so pass a time well before the point: an earlier time only
+     re-verifies more erasures, oldest first. The reconcile runs on one build with every
+     server stopped, both builds store rows of one form, and a rollback needs no step.
      `tests/unit/test_restore_reconcile.py`, `tests/unit/test_erasure_holds.py`,
      `tests/unit/test_held_scope.py`, `tests/unit/test_erasure_census_tail.py`,
      `tests/integration/test_restore_reconcile.py` and

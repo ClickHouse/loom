@@ -29,9 +29,9 @@ Postgres in `loom.erasure_ledger`, ClickHouse in `loom.erasure_requests`.
   side of that name rewrite runs after them, whatever the restored row marks
   (`_scrub_restored_names`), and the row is completed once it ran: `<erased>` stands in
   for a name set up to the second the erasure completed in, in the restored heads and
-  owed rows but those of a held document the erasure skipped, which keeps the name until
-  its release, and of a held head a delivery still owes, and a name set after that
-  second stays. The promoted node of a failover may
+  owed rows but those of a held document with a row of the user in ClickHouse (one the
+  erasure skipped keeps the name until its release) and of a held head a delivery still
+  owes, and a name set after that second stays. The promoted node of a failover may
   hold writes the deployment committed on it before it stopped: the reconcile refuses when
   one is in the scope of an erasure it would run again and was committed after that erasure
   completed, or when the journal dropped a memory write of that scope committed then, which
@@ -254,8 +254,8 @@ async def _scrub_restored_names(org: str, user_id: str, *, before: datetime) -> 
     restore: the filter by address of the user's held documents, read once, then ERASED
     in place of a name set before `before` in the heads and owed rows it does not leave
     out (`scrub_pg_document_people_beside_holds`). ClickHouse is sent no rewrite: its
-    versions were not restored. HoldsUnreadable, before any statement, when the holds
-    cannot be read. The values rewritten."""
+    versions were not restored. HoldsUnreadable, before any statement of the rewrite,
+    when the holds cannot be read. The values rewritten."""
     spellings = await folded_spellings(org, user_id)
     held = await held_by_address(org, user_id, spellings)
     return await scrub_pg_document_people_beside_holds(org, spellings, held, before=before)

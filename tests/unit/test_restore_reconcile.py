@@ -2115,6 +2115,9 @@ def _postgres_replay(
         return [user_id, "u@x"]
 
     async def held(org: str, user_id: str, spellings: Any, **_k: Any) -> DocFilter:
+        # Under the user id alone the read misses a held document that names the user
+        # under another spelling, and the rewrite takes its name.
+        assert list(spellings) == [user_id, "u@x"]
         order.append("holds")
         if fail == "holds":
             raise HoldsUnreadable("ValueError")
@@ -2171,28 +2174,26 @@ def test_a_postgres_replay_runs_the_postgres_steps_then_the_name_rewrite_then_co
     assert rewrites == [("o", ["u", "u@x"], datetime(2026, 1, 2, 0, 0, 1), saga, _HELD)]
 
 
-def _speaker_scope() -> str:
-    from tests.unit import speaker_world
-
-    return speaker_world.stored(speaker_world.request(), org="o")
-
-
 @pytest.mark.parametrize(
     "scope_type, scope_value, steps",
     [
-        ("namespace", lambda: "n", NAMESPACE_STEPS),
-        ("session", lambda: '{"namespace":"n","session_id":"s"}', None),
-        ("speaker", _speaker_scope, None),
+        ("namespace", "n", NAMESPACE_STEPS),
+        ("session", '{"namespace":"n","session_id":"s"}', None),
+        ("speaker", "", None),  # its stored scope is built below
     ],
 )
 def test_a_postgres_replay_of_no_user_runs_no_name_rewrite(
-    monkeypatch: pytest.MonkeyPatch, scope_type: str, scope_value: Any, steps: Any
+    monkeypatch: pytest.MonkeyPatch, scope_type: str, scope_value: str, steps: Any
 ) -> None:
     """A namespace's documents are erased whole, a session holds none and a speaker
     erasure rewrites a person's words, not a user's name: only a user erasure rewrites a
     name on other writers' documents, and only it reads the user's held documents."""
+    if scope_type == "speaker":
+        from tests.unit import speaker_world
+
+        scope_value = speaker_world.stored(speaker_world.request(), org="o")
     order, rewrites, status = _postgres_replay(
-        monkeypatch, scope_type=scope_type, scope_value=scope_value()
+        monkeypatch, scope_type=scope_type, scope_value=scope_value
     )
     assert status == "completed" and rewrites == []
     assert not {"holds", "names", "document_people.scrub"} & set(order)
@@ -2224,7 +2225,7 @@ def test_a_postgres_replay_whose_name_rewrite_fails_leaves_its_row_open_and_name
     """Fails when a name rewrite that failed (holds that cannot be read, a statement
     that did not run) lets the replay complete the Postgres ledger row: the reconcile
     would report an erasure completed whose restored rows still name the user. Holds
-    that cannot be read fail it before any statement."""
+    that cannot be read fail it before any statement of the rewrite."""
     order, rewrites, raised = _postgres_replay(monkeypatch, fail=fail)
     from server.erasure.app.saga_steps import ErasureStepError
 
