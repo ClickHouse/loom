@@ -402,8 +402,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Erase the rows about a user or namespace (the audit trail is kept). "
         "DESTRUCTIVE — only call on an explicit, unambiguous request to erase "
         "a user's or namespace's data. Deprecated for scope_type speaker: a later minor "
-        "release refuses it over MCP, and a person confirms that erasure on the dashboard's "
-        "Erasures tab or with `loom erasure speaker erase`."
+        "release refuses that scope over MCP (its other scopes stay), and a person confirms "
+        "that erasure on the dashboard's Erasures tab or with `loom erasure speaker erase`."
     ),
     "erasure.export": (
         "Export the rows about a user or namespace, each section capped at `section_limit`."

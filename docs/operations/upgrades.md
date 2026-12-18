@@ -325,8 +325,11 @@ Its other scopes stay as they are. In that release:
   `loom erasure speaker erase`; the `user_id`, `namespace`, `namespace_list` and `session`
   scopes stay callable over MCP.
 - A request carries the preview's `preview_id`, a `selection` holding only the documents left out
-  and the names deselected, and `added_left_out`; `preview_turns` is ignored and named in
-  `ignored_args`.
+  and the names deselected, `mirrors`, which includes or leaves each source line of mirrored items
+  the preview lists, and `added_left_out`; `preview_turns` is ignored and named in `ignored_args`.
+- A request is confirmed only from a preview Loom still holds. A preview taken before the upgrade
+  (one saved with `loom erasure speaker preview --save` too) or more than 90 days before the
+  request answers `preview_stale`: preview again.
 - A request also removes the person's words from the code-host, issue-tracker and wiki items and
   the code index rows the preview lists, which `selection` narrows as it narrows meeting and chat
   documents, and from the mirrored items of each source line that `mirrors` includes.
@@ -350,8 +353,9 @@ Two changes to the same flow in that release need no notice, and are listed here
   dashboard's Erasures tab or with `loom erasure speaker preview`.
 - `erasure.export` takes a `speaker` scope, which MCP refuses from its first release.
 
-A client that builds the `speaker` request itself moves to the new form in that release; the
-SDK's `speaker_request_from_preview`, the CLI and the dashboard of that release send it.
+A client that builds the `speaker` request itself, and the SDK and CLI of an earlier release, send
+the old form, which that release refuses; the SDK's `speaker_request_from_preview`, the CLI and the
+dashboard of that release send the new one.
 
 ## Upgrade procedure
 
