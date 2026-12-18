@@ -380,6 +380,60 @@ def test_the_oracle_parses_configs_with_diagnostics_as_advisory(
     assert set(merged["kept"]) == {"a/src/a.ts", "b/src/b.ts"}
 
 
+def test_an_unknown_root_option_does_not_block_reference_expansion(
+    tmp_path: Path, compiler: str
+) -> None:
+    _repo(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps(
+                {
+                    "files": [],
+                    "compilerOptions": {"bogusUnknownOption": True},
+                    "references": [{"path": "a"}, {"path": "b"}],
+                }
+            ),
+            "a/tsconfig.json": json.dumps({"include": ["src"]}),
+            "a/src/a.ts": "export const a = 1;\n",
+            "b/tsconfig.json": json.dumps({"include": ["src"]}),
+            "b/src/b.ts": "export const b = 1;\n",
+        },
+    )
+    assert _MOD.discover_umbrella_projects(tmp_path) == ["a", "b"]
+    merged = _merged(tmp_path, ["a", "b"])
+    assert set(merged["kept"]) == {"a/src/a.ts", "b/src/b.ts"}
+
+
+def test_a_config_change_selects_its_project_and_its_referrers(
+    tmp_path: Path, compiler: str
+) -> None:
+    _repo(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps(
+                {"files": [], "references": [{"path": "a"}, {"path": "b"}]}
+            ),
+            "a/tsconfig.json": json.dumps({"include": ["src"]}),
+            "a/src/a.ts": "export const a = 1;\n",
+            "b/tsconfig.json": json.dumps({"include": ["src"], "references": [{"path": "../a"}]}),
+            "b/src/b.ts": "export const b = 1;\n",
+        },
+    )
+    _MOD.discover_umbrella_projects(tmp_path)
+    base = _git(tmp_path, "rev-parse", "HEAD")
+    _write(
+        tmp_path,
+        "a/tsconfig.json",
+        json.dumps({"include": ["src"], "compilerOptions": {"strict": True}}),
+    )
+    _commit(tmp_path, "change a config")
+    _members, selected, _dropped, _tree, _base = _selection(tmp_path, base, ["a/tsconfig.json"])
+    assert selected == ["a", "b"]
+    tree_a = _MOD.load_tree(tmp_path)
+    assert tree_a.configs["a/tsconfig.json"]["parsed"]
+    assert tree_a.configs["b/tsconfig.json"]["projectReferences"] == ["a"]
+
+
 def test_the_oracle_records_extended_source_files(tmp_path: Path, compiler: str) -> None:
     _repo(
         tmp_path,
