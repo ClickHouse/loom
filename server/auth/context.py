@@ -236,7 +236,8 @@ async def resolve_my_namespaces(org: str, subject: str | None = None) -> list[st
         # ClickHouse-only keeps its grant read per request by design: a grant made or
         # revoked in another process shows at the next request, not at a cache drop.
         if resolved_subject:
-            grant_namespaces = await _read_grants(org, resolved_subject)
+            spellings = await _grant_spellings(org, resolved_subject)
+            grant_namespaces = await _granted_namespaces(org, spellings)
         shared = await sharing.readable(auth, org)
 
     candidates = jwt_namespaces | grant_namespaces
@@ -286,11 +287,10 @@ async def _mapped_grants(org: str, subject: str, gate: CachedGate | None) -> set
     return _granted_from(maps)
 
 
-async def _read_grants(org: str, subject: str) -> set[str]:
-    """Namespaces where `subject` holds a live grant, read from ClickHouse. Grants under the
-    person's other spelling count too, and a service account reads through its creator's
-    live grants when its row says it inherits (the gate's rule,
-    server/auth/service_accounts.py)."""
+async def _grant_spellings(org: str, subject: str) -> list[str]:
+    """The subjects whose grants count for `subject` in a ClickHouse-only read: the person's
+    other spellings too, and a service account's creator's when its row says it inherits
+    (the gate's rule, server/auth/service_accounts.py)."""
     from server.auth.aliases import subject_aliases
     from server.auth.service_accounts import inheriting_creator
 
@@ -298,7 +298,7 @@ async def _read_grants(org: str, subject: str) -> set[str]:
     creator = await inheriting_creator(org, subject)
     if creator is not None:
         subjects = [*subjects, *await subject_aliases(org, creator)]
-    return await _granted_namespaces(org, subjects)
+    return subjects
 
 
 def _granted_from(maps: Iterable[GrantMap]) -> set[str]:
@@ -307,14 +307,11 @@ def _granted_from(maps: Iterable[GrantMap]) -> set[str]:
 
 
 async def _granted_namespaces(org: str, subjects: list[str]) -> set[str]:
-    """Namespaces of `org` where any of `subjects`, in any case, holds a live grant."""
-    from server.core import pg, pg_grants
+    """Namespaces of `org` where any of `subjects`, in any case, holds a live grant, read
+    from ClickHouse: under Postgres the grants' head holds the rows, and its callers take
+    the grant maps instead."""
     from server.core.ch import get_client
     from server.core.grant_sql import LIVE_GRANT
-
-    if pg.enabled():
-        lowered = [s.lower() for s in subjects]
-        return set(await pg_grants.granted_namespaces(org, lowered, LIVE_GRANT))
 
     rows = await get_client().query_all(
         """

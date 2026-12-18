@@ -16,7 +16,7 @@ with what it is:
 - `pg`: a Postgres statement on the head; `copy`: the boot copy's read of its source, or a
   user erasure's change of the frozen source a copy left;
 - `ch_only`: run only under ClickHouse-only, the head's writer or reader standing in for it
-  under Postgres (`BRANCHED_BY` names the caller that branches when the function does not);
+  under Postgres (`BRANCHED_BY` names the callers that branch when the function does not);
 - `gauge`: the gauges' client, outside the guard; `builder`: a statement another listed
   function runs, after a `;` the tables it reads beside when that function reads the mirror;
   `mention`: a table list or a view's text, no read of the rows.
@@ -459,8 +459,13 @@ SKIP_SITES = {
     "server/memory/workers/profile_consolidation.py::run_pass",
 }
 
-# A `ch_only` function that does not branch itself, and the caller that does.
-BRANCHED_BY = {
+# A `ch_only` function that does not branch itself, and the caller that does (each of its
+# callers, when it has more than one).
+BRANCHED_BY: dict[str, str | tuple[str, ...]] = {
+    "server/auth/context.py::_granted_namespaces": (
+        "server/auth/context.py::resolve_my_namespaces",
+        "server/auth/context.py::_delegated_namespaces",
+    ),
     "server/auth/delegation.py::_clickhouse_account": "server/auth/delegation.py::_creator_account",
     "server/knowledge/store/connected_accounts.py::_clickhouse_standing": (
         "server/knowledge/store/connected_accounts.py::account_active"
@@ -771,6 +776,7 @@ def test_a_clickhouse_only_statement_runs_behind_a_mode_branch(sites: dict[str, 
         if not entry.startswith("ch_only:"):
             continue
         branching = BRANCHED_BY.get(site, site)
-        assert "pg.enabled()" in _source(branching), site
-        if branching != site:
-            assert site.split("::")[1] in _source(branching), site
+        for caller in (branching,) if isinstance(branching, str) else branching:
+            assert "pg.enabled()" in _source(caller), site
+            if caller != site:
+                assert site.split("::")[1] in _source(caller), site

@@ -20,7 +20,7 @@ import server.auth.fanout as fanout
 import server.auth.service_accounts as service_accounts
 import server.core.grant_cache as grant_cache
 import server.core.pg as pg
-import server.core.pg_registry as pg_registry
+import server.identity.app.namespace_classification as nc
 from server.auth.context import resolve_my_namespaces, set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core.errors import BackendUnavailableError
@@ -120,16 +120,18 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(pg, "enabled", lambda: False)
     yield w
     set_current_auth(None)
+    nc.reset()  # the classification the gate read, kept 30 s, is this test's alone
 
 
 @pytest.fixture
 def postgres(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def _no_rows(*_: Any, **__: Any) -> list[Any]:
-        return []
+    async def _none_restricted(org: str, namespace: str | None) -> frozenset[str]:
+        return frozenset()
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    # The registry head the gate reads under Postgres holds no row, as ClickHouse here.
-    monkeypatch.setattr(pg_registry, "select", _no_rows)
+    # The registry head the gate reads under Postgres lists no restricted namespace, as
+    # ClickHouse here.
+    monkeypatch.setattr(nc, "_restricted_in_head", _none_restricted)
 
 
 @pytest.fixture
