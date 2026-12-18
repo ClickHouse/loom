@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import hashlib
 import json
 import os
@@ -3619,13 +3620,14 @@ async def test_the_status_before_a_version_is_read_from_the_authoritys_journal(
     call: Any, pg_conn: Any, org: str
 ) -> None:
     """The status of the newest revision below the version, of this key and id, that is not
-    `superseded`: an Undo skips its retirement and brings back what the key held before it.
-    A revision under another org, key part, id or namespace does not count."""
+    the status skipped: an Undo skips its retirement and brings back what the key held
+    before it, and a restore of a by-id tombstone skips `tombstoned`. A revision under
+    another org, key part, id or namespace does not count."""
     from server.core import pg
     from server.memory.store import pg_memory
 
     ns, elsewhere = f"pg-{uuid.uuid4().hex[:8]}", f"pg-{uuid.uuid4().hex[:8]}"
-    for namespace, count in ((ns, 3 + 5), (elsewhere, 1)):
+    for namespace, count in ((ns, 4 + 5), (elsewhere, 1)):
         for n in range(count):
             body = _set(namespace, "k", f"v{n}", user_id="u", session_id="s")
             written = await call("memory.set", body)
@@ -3636,7 +3638,7 @@ async def test_the_status_before_a_version_is_read_from_the_authoritys_journal(
     )
     own = await pg_conn.fetch(revisions_sql, org, ns)
     [elsewhere_revision] = await pg_conn.fetch(revisions_sql, org, elsewhere)
-    reviewed, active, retired, *off_key = own
+    reviewed, active, retired, stamped, *off_key = own
     mid = str(reviewed["memory_id"])
     assert {str(r["memory_id"]) for r in own} == {mid}
     typed = ("agent", "session_id", "memory_key", "user_id")
@@ -3663,6 +3665,7 @@ async def test_the_status_before_a_version_is_read_from_the_authoritys_journal(
     # so a leak would be the answer. The other namespace's revision takes this id.
     await rewrite(reviewed, status="conflicted")
     await rewrite(retired, status="superseded")
+    await rewrite(stamped, status="tombstoned")
     other_agent, other_session, other_key, other_user, other_id = off_key
     await rewrite(other_agent, agent="b", status="under another agent")
     await rewrite(other_session, session_id="s2", status="under another session_id")
@@ -3689,17 +3692,28 @@ async def test_the_status_before_a_version_is_read_from_the_authoritys_journal(
     )
     key = (org, ns, "a", "u", "s", "k")
     above = newest + 1
+    retirement = functools.partial(pg_memory.status_before, skipping=("superseded",))
     try:
-        assert await pg_memory.status_before(key, mid, above) == (
+        # Each skip passes over its own status alone.
+        assert await retirement(key, mid, above) == (int(stamped["version"]), "tombstoned", True)
+        below_stamped = await retirement(key, mid, int(stamped["version"]))
+        assert below_stamped == (int(active["version"]), "active", True)
+        before_active = await retirement(key, mid, int(active["version"]))
+        assert before_active == (int(reviewed["version"]), "conflicted", True)
+        assert await retirement(key, mid, int(reviewed["version"])) is None
+        elsewhere_key = (org, elsewhere, *key[2:])
+        assert (await retirement(elsewhere_key, mid, above) or ())[1] == "duplicate"
+        assert await pg_memory.status_before(key, mid, above, skipping=("tombstoned",)) == (
+            int(retired["version"]),
+            "superseded",
+            True,
+        )
+        both = ("superseded", "tombstoned")
+        assert await pg_memory.status_before(key, mid, above, skipping=both) == (
             int(active["version"]),
             "active",
             True,
         )
-        before_active = await pg_memory.status_before(key, mid, int(active["version"]))
-        assert before_active == (int(reviewed["version"]), "conflicted", True)
-        assert await pg_memory.status_before(key, mid, int(reviewed["version"])) is None
-        elsewhere_key = (org, elsewhere, *key[2:])
-        assert (await pg_memory.status_before(elsewhere_key, mid, above) or ())[1] == "duplicate"
     finally:
         await pg.close_pool()
 
@@ -8106,6 +8120,96 @@ async def test_a_stored_answer_by_id_records_the_namespace_that_holds_the_row(
     again = await call("memory.update_by_id", unheld, **other)
     assert again.headers.get("X-Idempotent-Replay") == "true", again.text
     assert again.json() == missing.json()
+
+
+async def test_a_stored_answer_records_the_namespaces_its_handler_checked(
+    call: Any, pg_conn: Any, org: str
+) -> None:
+    """Fails when the `done` row of a keyed `blacklist.sweep` with another namespace's
+    pattern does not record that namespace with the role its handler asked, or a repeat
+    of the key is not answered from it; when a `done` row whose `handler_checks` is null,
+    which records none, is not served; or when one that records a role the server does
+    not know is served: its repeat runs the handler and carries no replay marker."""
+    held, named = f"pg-{uuid.uuid4().hex[:8]}", f"pg-{uuid.uuid4().hex[:8]}"
+    added = await call("blacklist.add", {"namespace": held, "pattern": f"never-{uuid.uuid4().hex}"})
+    assert added.status_code == 200, added.text
+    body = {"namespace": named, "pattern_id": added.json()["pattern_id"]}
+    keyed = {"Idempotency-Key": uuid.uuid4().hex}
+    first = await call("blacklist.sweep", body, **keyed)
+    assert first.status_code == 200, first.text
+    assert "X-Idempotent-Replay" not in first.headers
+    stored = await pg_conn.fetchrow(
+        "SELECT state, handler_checks FROM loom.idempotency "
+        "WHERE org = $1 AND operation = 'blacklist.sweep'",
+        org,
+    )
+    assert (stored["state"], stored["handler_checks"]) == ("done", {held: "WRITER"})
+    served = await call("blacklist.sweep", body, **keyed)
+    assert served.headers.get("X-Idempotent-Replay") == "true", served.text
+    assert served.json() == first.json()
+
+    for recorded, replayed in ((None, True), ({held: "NO_SUCH_ROLE"}, False)):
+        changed = await pg_conn.execute(
+            "UPDATE loom.idempotency SET handler_checks = $2 "
+            "WHERE org = $1 AND operation = 'blacklist.sweep'",
+            org,
+            recorded,
+        )
+        assert changed == "UPDATE 1"
+        repeat = await call("blacklist.sweep", body, **keyed)
+        assert repeat.status_code == 200, repeat.text
+        assert (repeat.headers.get("X-Idempotent-Replay") == "true") is replayed, recorded
+        assert repeat.json() == first.json()
+
+
+async def test_a_stored_answer_is_filed_under_the_org_its_call_acted_in(
+    call: Any, pg_conn: Any, org: str, control_plane_url: str, mint_test_token: Any
+) -> None:
+    """Fails when the `done` row of a keyed `memory.set` a platform admin of another org
+    made in `org` is filed under another org than `org`, or its repeat is not answered
+    from that row; when the same key sent by that caller in a second org is refused as
+    a conflict or answered from the first org's row, where it runs and stores a row of
+    its own; or when an erasure in `org` leaves the row filed under `org` or removes the
+    second org's."""
+    second = unique_org("pgauth-second")
+    subject = f"operator-{uuid.uuid4().hex[:8]}"
+    token = mint_test_token(
+        org=unique_org("pgauth-home"), roles=["platform_admin"], subject=subject
+    )
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    headers = {"Authorization": f"Bearer {token}", "Idempotency-Key": uuid.uuid4().hex}
+
+    async def _set_in(acted_in: str) -> httpx.Response:
+        body = {"org": acted_in, **_set(ns, "k", "a fact an operator wrote")}
+        async with httpx.AsyncClient(base_url=control_plane_url, timeout=120) as c:
+            return await c.post("/v1/memory.set", json=body, headers=headers)
+
+    async def _filed() -> list[tuple[str, str]]:
+        rows = await pg_conn.fetch(
+            "SELECT org, state FROM loom.idempotency WHERE subject = $1 ORDER BY created_at",
+            subject,
+        )
+        return [(r["org"], r["state"]) for r in rows]
+
+    first = await _set_in(org)
+    assert first.status_code == 200, first.text
+    assert "X-Idempotent-Replay" not in first.headers
+    assert await _filed() == [(org, "done")]
+    served = await _set_in(org)
+    assert served.headers.get("X-Idempotent-Replay") == "true", served.text
+    assert served.json() == first.json()
+
+    elsewhere = await _set_in(second)
+    assert elsewhere.status_code == 200, elsewhere.text
+    assert "X-Idempotent-Replay" not in elsewhere.headers
+    assert elsewhere.json()["memory_id"] != first.json()["memory_id"]
+    assert await _filed() == [(org, "done"), (second, "done")]
+
+    erased = await call(
+        "erasure.request", {"scope_type": "namespace", "scope_value": ns, "requester": "t"}
+    )
+    assert erased.status_code == 200 and erased.json()["status"] == "completed", erased.text
+    assert await _filed() == [(second, "done")]
 
 
 async def test_a_retry_that_took_over_a_fenced_claim_stores_no_residue(

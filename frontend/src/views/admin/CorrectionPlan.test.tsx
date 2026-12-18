@@ -105,7 +105,8 @@ async function open(held: object, ...then: (Response | Promise<Response>)[]) {
 const planItem = (name = NAME) => screen.getByText(name).closest("li") as HTMLElement;
 /** The cell under the head's "Rejection reason", or null when the head has no such row. */
 const rejectionReason = () => screen.queryByText("Rejection reason", { selector: "dt" })?.nextElementSibling ?? null;
-const accept = () => screen.getByRole("button", { name: "Accept and publish" });
+/** The accept's button: "Accept" where the accept would publish nothing new. */
+const accept = () => screen.getByRole("button", { name: /^Accept( and publish)?$/ });
 /** The lines of what the accept did, as each reads. */
 const acceptLines = () =>
   [...(screen.getByText("What the accept did").nextElementSibling?.querySelectorAll("li") ?? [])].map(
@@ -330,6 +331,65 @@ describe("A correction's plan", () => {
     );
     expect(ops()).toEqual(["get"]);
     expect(accept()).not.toHaveAttribute("aria-disabled");
+  });
+
+  // Fails if the confirm of a plan an accept marks stale promises a publish or names its
+  // button so, counts an item an earlier accept published, says a procedure revision is not
+  // served, or, with every item published, promises a publish instead of the open reports
+  // or counts none of them. The page's button reads as its confirm's.
+  it("words the accept's confirm by what it would do", async () => {
+    const asked = async (held: Correction) => {
+      cleanup();
+      vi.mocked(confirmAction).mockClear();
+      vi.mocked(confirmAction).mockResolvedValueOnce(false);
+      await open(held);
+      const button = accept().textContent;
+      await userEvent.click(accept());
+      await waitFor(() => expect(confirmAction).toHaveBeenCalledTimes(1));
+      const { title, message, confirmLabel } = vi.mocked(confirmAction).mock.calls[0][0];
+      expect(button).toBe(confirmLabel);
+      return [title, message, confirmLabel];
+    };
+    expect(await asked(planned({ plan: [item({ target_changed: true })] }))).toEqual([
+      "Accept this plan?",
+      `${PLAN_STALE_WARNING} An accept is not undone.`,
+      "Accept",
+    ]);
+    const four = [
+      item({ item: "a" }),
+      item({ item: "b" }),
+      item({ item: "c", action: "procedure" }),
+      item({ item: "d", action: "procedure" }),
+    ];
+    const open2 = (["rep-1", "rep-2"] as const).map((id) => ({
+      report_id: id,
+      state: "open",
+      reason: "resolve_failed",
+    }));
+    const partly = planned({
+      plan_state: "partly_applied",
+      plan_items: 4,
+      applied_items: 1,
+      plan: four,
+      outcomes: [{ item: "b", state: "applied" }],
+      reports: open2,
+    });
+    expect(await asked(partly)).toEqual([
+      "Accept and publish this plan?",
+      "1 item is published as shown, and readers are served it from now on. 2 procedure revisions are published and served at once, and each stays under test until its procedure's evaluation keeps it or restores the graph before it. An accept is not undone: a later correction replaces what it published.",
+      "Accept and publish",
+    ]);
+    const settled = four.map((one) => ({ item: one.item, state: "applied" }));
+    expect(await asked({ ...partly, applied_items: 4, outcomes: settled })).toEqual([
+      "Accept this plan?",
+      "Every item is published. The accept resolves what it can of the 2 reports still open.",
+      "Accept",
+    ]);
+    expect(await asked({ ...partly, applied_items: 4, outcomes: settled, reports: [] })).toEqual([
+      "Accept this plan?",
+      "Every item is published. The accept resolves what it can of the reports still open.",
+      "Accept",
+    ]);
   });
 
   // Fails if a rejection is sent with no reason, the page keeps the decision buttons on

@@ -3,7 +3,8 @@ import { getMemoryById, type MemoryById } from "../api";
 import { useAbortableEffect } from "./hooks";
 
 export interface MemoryByIdRead {
-  /** Undefined while the read is out or no id is given, null when the id reads nothing. */
+  /** Undefined while the read is out or no id is given; null when the id reads nothing, and
+   *  after a failed read (`error` says which). */
   row: MemoryById | null | undefined;
   /** The failure of the last read, until `retry` reads again. */
   error: unknown;

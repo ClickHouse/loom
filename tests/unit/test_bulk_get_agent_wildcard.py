@@ -50,11 +50,10 @@ async def test_concrete_agent_keeps_the_agent_predicate() -> None:
 
 
 # ------------------------------------------------------------ wildcard agent axes
-# memory.get under agent="*" is the namespace-wide lookup: it drops agent,
-# user_id AND session_id. bulk_get must drop the same axes, or a row written
-# under a real user_id or session_id is found by get and "missing" from
-# bulk_get for the same identity. The sentinel axes open with the wildcard
-# agent; a pinned axis still filters.
+# memory.get and bulk_get under agent="*" read the same axes: the agent axis and
+# the unset ("-") user and session axes open, so a row written under a real
+# user_id or session_id is found by both for the same identity, and a pinned
+# axis still filters in both.
 
 
 @pytest.mark.asyncio

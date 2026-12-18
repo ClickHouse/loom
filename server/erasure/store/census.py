@@ -558,11 +558,13 @@ _CENSUS: tuple[Substrate, ...] = (
     Substrate("loom.knowledge_source_listings", None, "knowledge_source_listings.delete", None),
     # Source-scoped ACL evidence, under the mirror: retain none after its erasure.
     Substrate("loom.knowledge_group_members", None, "knowledge_group_members.delete", None),
-    # A replayed response body quotes whatever the op returned. The rows name
-    # the caller's org and subject and no end user, and a namespace only where
-    # the call was addressed by a row's id (`row_namespace`, the namespace that
-    # held the row), so both scopes clear and count the org's rows (a cache — the
-    # cost is one miss per retried key); see delete_idempotency_by_user.
+    # A replayed response body quotes whatever the op returned. The rows name the
+    # org the call acted in, the caller's subject and no end user, and a namespace
+    # only in what the answer records for its replay (`row_namespace`, the namespace
+    # that held the row of a call addressed by a row's id, and `handler_checks`, the
+    # namespaces the call's handler checked), so both scopes clear and count the
+    # org's rows (a cache — the cost is one miss per retried key); see
+    # delete_idempotency_by_user.
     Substrate(
         "loom.idempotency",
         "1",

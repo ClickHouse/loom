@@ -1353,10 +1353,37 @@ def test_a_worker_poll_spends_no_knowledge_add_bucket() -> None:
     assert sum(limiter.check(HOME, "knowledge.add").allowed for _ in range(12)) == 10
 
 
+def test_calls_that_name_a_namespace_spend_no_workers_poll_slot(world: _World) -> None:
+    """Fails when the poll slot of a worker subject that has no namespace of its own
+    shares a bucket with a namespace: the class's other op names a namespace, and
+    draws that namespace's bucket, whatever the name."""
+    name = f"source-worker:{SERVICE}"
+    stored = "knowledge.source.worker.stored"
+    assert all(world.limiter.check(name, stored, org=ORG).allowed for _ in range(20))
+    assert not world.limiter.check(name, stored, org=ORG).allowed
+    assert _claim(_service()).status == "none"
+
+
+def test_a_poll_slot_has_no_actor_share(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the slot of a subject with no namespace of its own is cut to the actor
+    share: a slot is one caller's, so its poll draws the class's whole limit and no
+    actor bucket, while an agent's poll on its home namespace keeps its actor bucket."""
+    monkeypatch.setattr(settings, "ratelimit_actor_fraction", 0.5)
+    limiter = world.limiter
+    assert _claim(_service()).status == "none"
+    assert limiter._actor_buckets == {}
+    (slot,) = limiter._slot_buckets.values()
+    assert (slot.capacity, slot.tokens) == (20, 19)
+    assert _claim().status == "none"  # the sentinel: an agent's poll, on its home
+    (actor,) = limiter._actor_buckets.values()
+    assert actor.capacity == 10
+
+
 def _tokens(limiter: Limiter) -> dict[tuple[str, ...], float]:
     """The tokens every bucket of `limiter` holds, by its tier and key."""
     tiers = {
         "namespace": limiter._ns_buckets,
+        "slot": limiter._slot_buckets,
         "org": limiter._org_buckets,
         "actor": limiter._actor_buckets,
     }
@@ -1421,13 +1448,11 @@ def test_a_poll_past_the_burst_is_refused(world: _World, monkeypatch: pytest.Mon
     person = principal("writer", subject="wes", namespaces=(HOME,), service_account=False)
     assert _claim(person).status == "none"
     assert len(world.reads) == 20 and _tokens(limiter) == held
-    # A subject with no namespace of its own draws a slot of its own, which no namespace
-    # is named, and the org's bucket: the agent's empty bucket does not refuse it.
+    # A subject with no namespace of its own draws a slot of its own, which names no
+    # namespace, and the org's bucket: the agent's empty bucket does not refuse it.
     assert _claim(_service()).status == "none"
     drawn = {key: tokens for key, tokens in _tokens(limiter).items() if key not in held}
-    assert [
-        (key[0], f"source-worker:{SERVICE}" in key, tokens) for key, tokens in drawn.items()
-    ] == [("namespace", True, 19.0)]
+    assert drawn == {("slot", ORG, "source-worker-poll", ORG, SERVICE, "source.worker.poll"): 19.0}
     assert world.reads[20:] == [(ORG, "", SERVICE)]
     # The bucket refills at two polls a second.
     world.tick(1)

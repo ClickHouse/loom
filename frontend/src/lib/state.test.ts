@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readPlace } from "./place";
 import { closeEntryThread } from "../views/conversationsEntry";
 import {
+  loadHref,
+  loadPath,
   navigationHref,
   pathnameView,
   pathToView,
@@ -222,6 +224,15 @@ describe("view ↔ path", () => {
     }
     setLocation("/library/x");
     expect(pathnameView()).toBeNull();
+  });
+
+  // Fails when a link the browser may load names /documents, which the earlier build's
+  // router answers with a 404, or names another page by anything but its path.
+  it("a link the browser may load gives Documents as /library, and every other page its path", () => {
+    expect(loadPath("knowledge")).toBe("/library");
+    expect(loadPath("sessions")).toBe("/conversations");
+    expect(loadHref("knowledge", { doc: "a.md" }, "team")).toBe("/library?namespace=team&doc=a.md");
+    expect(loadHref("memories", { memory: "k" }, "team")).toBe("/memories?namespace=team&memory=k");
   });
 
   it("maps browse to /spaces and admin views to a slash", () => {

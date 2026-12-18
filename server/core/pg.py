@@ -425,6 +425,18 @@ def restore_text(val: Any) -> Any:
     return val
 
 
+# Postgres refuses a btree entry over 2,704 bytes; a key whose text columns stay within this
+# bound leaves room for the entry's headers.
+KEY_MAX_BYTES = 2560  # not a setting: Postgres's btree entry limit fixes it
+
+
+def unstorable_key(parts: Sequence[str]) -> bool:
+    """Whether Postgres cannot store or index a key of these text columns: a NUL or a lone
+    surrogate in one of them, or more than `KEY_MAX_BYTES` in all. No row holds such a
+    key."""
+    return unstorable(parts) or sum(len(p.encode()) for p in parts) > KEY_MAX_BYTES
+
+
 async def init_connection(conn: Any) -> None:
     for typ in ("json", "jsonb"):
         await conn.set_type_codec(typ, encoder=json.dumps, decoder=json.loads, schema="pg_catalog")
@@ -1649,6 +1661,30 @@ async def fetchrow(sql: str, *args: Any) -> Any:
 async def fetchval(sql: str, *args: Any) -> Any:
     row = await fetchrow(sql, *args)
     return row[0] if row else None
+
+
+# The skip scan: one probe of an index led by `org` per distinct org, each the next org past
+# the last, so it reads a row per org however many rows each holds.
+_SKIP_SCAN = """
+WITH RECURSIVE o(org) AS (
+    (SELECT org FROM {table} WHERE org IS NOT NULL ORDER BY org LIMIT 1)
+    UNION ALL
+    SELECT n.org FROM o, LATERAL (
+        SELECT t.org FROM {table} t WHERE t.org > o.org ORDER BY t.org LIMIT 1
+    ) n
+)
+SELECT org FROM o
+"""
+
+
+def skip_scan_sql(table: str) -> str:
+    """The statement reading every distinct org of `table` (`schema.name`), in order."""
+    schema, _, name = table.partition(".")
+    return _SKIP_SCAN.format(table=f"{_quote(schema)}.{_quote(name)}")
+
+
+def _quote(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
 
 
 async def table_stats(tables: Sequence[str]) -> list[Any]:

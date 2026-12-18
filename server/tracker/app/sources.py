@@ -22,6 +22,7 @@ from server.auth import authz
 from server.auth.context import current_auth, current_caller
 from server.auth.grant_claims import accounts_change, to_its_end_within_claims
 from server.auth.single_user import acting_subject
+from server.core import pg_mirrors
 from server.core.datetimes import utc_now
 from server.core.errors import (
     AuthInsufficientError,
@@ -87,16 +88,18 @@ async def _directory_rows(org: str, names: list[str]) -> dict[str, dict[str, Any
         return {}
     from server.core.ch import get_client
 
-    rows = await get_client().query_all(
-        """
-        SELECT namespace, toString(visibility) AS visibility, toString(join_policy) AS join_policy,
-               requires_approval, toString(classification) AS classification,
-               toString(kind) AS kind, active
-        FROM loom.namespaces FINAL
-        WHERE org = {org:String} AND namespace IN {names:Array(String)}
-        """,
-        params={"org": org, "names": names},
-    )
+    with pg_mirrors.reading(pg_mirrors.orgs([org])):
+        rows = await get_client().query_all(
+            """
+            SELECT namespace, toString(visibility) AS visibility,
+                   toString(join_policy) AS join_policy,
+                   requires_approval, toString(classification) AS classification,
+                   toString(kind) AS kind, active
+            FROM loom.namespaces FINAL
+            WHERE org = {org:String} AND namespace IN {names:Array(String)}
+            """,
+            params={"org": org, "names": names},
+        )
     return {str(r.get("namespace") or ""): dict(r) for r in rows}
 
 
@@ -1117,7 +1120,12 @@ async def _admits(auth: AuthInfo, org: str, namespace: str, *, flagged: bool) ->
         return False
     if not restricted:
         return await authz.row_in_scope(org, namespace, Role.ADMIN, hides_answer=False)
-    return await _administers_restricted(auth, org, namespace)
+    administers = await _administers_restricted(auth, org, namespace)
+    if administers:
+        # Decided here and not by the gate, which notes what it admits: a stored answer
+        # of the call records this check too.
+        authz.note_admitted(auth, org, namespace, Role.ADMIN)
+    return administers
 
 
 async def _administers_restricted(auth: AuthInfo, org: str, namespace: str) -> bool:

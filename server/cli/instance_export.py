@@ -21,6 +21,7 @@ from typing import Any
 from server.auth import pg_machines, pg_service_accounts
 from server.auth.revocation import SCIM_PREFIX
 from server.cli.instance_bundle import BundleWriter, TransferRefused
+from server.core import pg, pg_registry
 from server.core.ch import sequential_reads
 from server.core.ch_stream import stream_rows
 from server.core.grant_sql import LIVE_GRANT
@@ -207,10 +208,20 @@ async def revocations(ch: Any, keys: list[str]) -> list[dict[str, Any]]:
 
     emails = [k for k in keys if is_email(k)]
     naming: dict[str, list[tuple[bool, set[str]]]] = {}
-    for part in chunks(emails):
-        for r in await ch.query_all(_NAMING, params={"emails": part}):
-            subjects = {str(r["namespace"]).lower(), str(r["owner_email"]).lower()} - {""}
-            naming.setdefault(str(r["email"]), []).append((bool(r["active"]), subjects))
+    found: list[Mapping[str, Any]] = []
+    if pg.enabled():
+        # Folded here: Postgres' lower() under the "C" collation folds ASCII letters only.
+        wanted_emails = set(emails)
+        named = pg_registry.walk(("contact_email", "owner_email", "active"), "contact_email <> ''")
+        async for head in named:
+            if (email := str(head["contact_email"]).lower()) in wanted_emails:
+                found.append({**head, "email": email})
+    else:
+        for part in chunks(emails):
+            found += await ch.query_all(_NAMING, params={"emails": part})
+    for r in found:
+        subjects = {str(r["namespace"]).lower(), str(r["owner_email"]).lower()} - {""}
+        naming.setdefault(str(r["email"]), []).append((bool(r["active"]), subjects))
     reached = set().union(*(s for rows in naming.values() for _, s in rows))
     revoked = await revoked_among(ch, sorted(set(keys) | reached))
     gone = {str(r["subject"]) for r in revoked}
@@ -607,6 +618,14 @@ _LEFT_BEHIND = (
     ("dataset_approvals", "loom.datasets FINAL", "approved_at IS NOT NULL"),
 )
 
+# The kinds of `_LEFT_BEHIND` whose live rows are Postgres's under the Postgres authority,
+# each with its Postgres table, which holds no tombstone.
+_PG_LEFT_BEHIND = {
+    "working_memory": "loom.working_memory",
+    "tasks": "loom.tasks",
+    "conflict_allowlist": "loom.conflict_allowlist",
+}
+
 
 async def _left_behind(
     ch: Any, orgs: list[str], only: dict[str, list[str]] | None
@@ -630,12 +649,9 @@ async def _left_behind(
         params=p,
     )
     from server.core import pg
-    from server.memory.store import pg_working_memory
-    from server.tasks.store import pg_tasks
 
-    # Under the Postgres authority the working-memory blocks and the tasks are Postgres
-    # rows, counted there.
-    moved = {"working_memory", "tasks"} if pg.enabled() else set()
+    # Under the Postgres authority these kinds are counted in Postgres.
+    moved = _PG_LEFT_BEHIND if pg.enabled() else {}
     legs = " UNION ALL ".join(
         f"SELECT '{kind}' AS kind, org, namespace, count() AS n FROM {table} "
         f"WHERE {scope} AND {live.replace(_SCOPE, scope)} GROUP BY org, namespace"
@@ -643,14 +659,29 @@ async def _left_behind(
         if kind not in moved
     )
     rows = await ch.query_all(f"SELECT * FROM ({legs}) ORDER BY kind, org, namespace", params=p)
+    for kind, table in moved.items():
+        counted = await _pg_counts(table, orgs, None if only is None else keys)
+        rows += [{"kind": kind, **r} for r in counted]
     if moved:
-        named = None if only is None else keys
-        blocks = await pg_working_memory.counts(orgs, named)
-        rows += [{"kind": "working_memory", **r} for r in blocks]
-        counted = await pg_tasks.namespace_counts(orgs, named)
-        rows += [{"kind": "tasks", **r} for r in counted]
         rows.sort(key=lambda r: (r["kind"], r["org"], r["namespace"]))
     return {"code_repos": repos, "knowledge_sources": to_register, "rows": rows}
+
+
+async def _pg_counts(table: str, orgs: list[str], keys: list[str] | None) -> list[dict[str, Any]]:
+    """The rows of the Postgres `table` per (org, namespace) of `orgs`, of the
+    `org/namespace` pairs `keys` only when given."""
+    from server.core import pg
+
+    args: list[Any] = [[o for o in orgs if not pg.unstorable(o)]]
+    where = "org = ANY($1::text[])"
+    if keys is not None:
+        args.append([k for k in keys if not pg.unstorable(k)])
+        where += " AND org || '/' || namespace = ANY($2::text[])"
+    rows = await pg.fetch(
+        f"SELECT org, namespace, count(*) AS n FROM {table} WHERE {where} GROUP BY org, namespace",
+        *args,
+    )
+    return [dict(r) for r in rows]
 
 
 async def export(
@@ -674,7 +705,12 @@ async def _export(
     source = await _deployment_id(ch)
     p = {"orgs": orgs}
     in_orgs = "WHERE org IN {orgs:Array(String)}"
-    rows = [r async for r in stream_rows(ch, f"SELECT * FROM loom.namespaces FINAL {in_orgs}", p)]
+    if pg.enabled():
+        rows = [r async for r in pg_registry.walk(pg_registry.NAMES, "org = ANY($1::text[])", orgs)]
+    else:
+        rows = [
+            r async for r in stream_rows(ch, f"SELECT * FROM loom.namespaces FINAL {in_orgs}", p)
+        ]
     grants = [
         r
         async for r in stream_rows(

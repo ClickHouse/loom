@@ -210,7 +210,7 @@ def _target(
         if row["target_kind"] == "document":
             return reports_app._Target(*state, doc_id=DOC_ID)
         identity = (row["agent"], row["user_id"], row["session_id"])
-        head = ReadableRow(*state, *identity, status, requires_review)
+        head = ReadableRow(*state, *identity, status, requires_review, "")
         return reports_app._Target(*state, identity, row=head)
 
     monkeypatch.setattr(reports_app, "_target_now", now)
@@ -218,7 +218,9 @@ def _target(
 
 def _stored_row(**columns: Any) -> SimpleNamespace:
     """A memory row as the point lookup returns it: served, awaiting no review."""
-    return SimpleNamespace(**{"status": "active", "requires_review": False, **columns})
+    return SimpleNamespace(
+        **{"status": "active", "requires_review": False, "source_trace": "", **columns}
+    )
 
 
 def _submit(**kw: Any) -> Any:
@@ -1977,6 +1979,7 @@ def test_the_memory_check_serves_nothing_and_skips_chunk_keys(
         value = {"text": "x"}
         agent, user_id, session_id = "mcp", "-", "-"
         status, requires_review = "proposed", True
+        source_trace = ""
 
     seen: list[str] = []
 
@@ -2248,7 +2251,7 @@ def readers(monkeypatch: pytest.MonkeyPatch) -> _Readers:
 
 def _head(version: int, agent: str = "docs-bot", user_id: str = "-", **kw: Any) -> ReadableRow:
     """A memory head as `readable_version` answers it: served, awaiting no review."""
-    row = {"status": "active", "requires_review": False, **kw}
+    row = {"status": "active", "requires_review": False, "source_trace": "", **kw}
     return ReadableRow(version, served_content_sha256(CORRECTED), agent, user_id, "-", **row)
 
 

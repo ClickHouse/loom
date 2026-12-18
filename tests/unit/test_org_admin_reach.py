@@ -206,6 +206,199 @@ async def test_who_administers_the_org_changes_only_by_its_admin_signed_in_itsel
             await op.handler(body)
 
 
+@pytest.mark.parametrize("authority", ["scoped", "third-party session"])
+async def test_an_erasure_of_a_user_refuses_an_org_admin_not_signed_in_itself_saying_so(
+    monkeypatch, authority
+):
+    from server.core.errors import AuthInsufficientError
+    from server.erasure.api.erasure import ErasureRequestInput
+    from server.erasure.app.handlers import handle_erasure_request
+    from tests.unit.principals import acting_as
+
+    body = ErasureRequestInput(
+        org=ORG, scope_type="user_id", scope_value="u-1", requester="human:admin"
+    )
+    with acting_as(_not_own(_org_admin(), authority, monkeypatch)):
+        with pytest.raises(AuthInsufficientError, match="an org admin signed in itself"):
+            await handle_erasure_request(body)
+
+
+class _Admitted(Exception):
+    """Raised past erasure.request's authorization, so no saga runs."""
+
+
+@pytest.fixture
+def erase(org, monkeypatch):
+    """erasure.request of a scope in ORG, which raises `_Admitted` once it is authorized,
+    so a refusal is answered before any saga."""
+    import json
+
+    from server.erasure.api.erasure import ErasureRequestInput
+    from server.erasure.app import handlers, hold_waits
+    from tests.unit.ch_fake import RecordingCH
+
+    async def admitted(*args, **kwargs):
+        raise _Admitted
+
+    monkeypatch.setattr(hold_waits, "require_holds_rollout", admitted)
+    monkeypatch.setattr(handlers, "require_session_rollout", admitted)
+    monkeypatch.setattr(sharing, "readable", AsyncMock(return_value=[]))
+    RecordingCH(strict=False).install(monkeypatch)
+
+    def call(scope_type, named):
+        value = named
+        if scope_type == "session":
+            value = json.dumps({"namespace": named, "session_id": "s-1"})
+        elif scope_type == "namespace_list":
+            value = json.dumps(named)
+        body = ErasureRequestInput(
+            org=ORG, scope_type=scope_type, scope_value=value, requester="human:admin"
+        )
+        return handlers.handle_erasure_request(body)
+
+    return call
+
+
+async def test_an_org_admin_erases_no_namespace_an_org_wide_read_hides_from_it(erase):
+    """A namespace, session or namespace-list erasure naming a restricted namespace or a
+    repository its reach does not cover answers as an unknown namespace, before any saga,
+    so none is left that it cannot read and the refusal says nothing of why; a standard
+    namespace and a collection are erased, and a platform admin erases the restricted
+    namespace."""
+    from server.core.errors import NamespaceNotFoundError
+    from tests.unit.principals import acting_as
+
+    with acting_as(_org_admin()):
+        refusals = [(t, ns) for t in ("namespace", "session") for ns in (SECRET, REPO)]
+        refusals += [("namespace_list", [STANDARD, SECRET]), ("namespace_list", [REPO])]
+        for scope_type, named in refusals:
+            with pytest.raises(NamespaceNotFoundError) as refused:
+                await erase(scope_type, named)
+            hidden = named if isinstance(named, str) else named[-1]
+            assert str(refused.value) == f"{hidden!r} is not a namespace of org {ORG!r}"
+        for scope_type, named in [("namespace", STANDARD), ("namespace", "col-team")]:
+            with pytest.raises(_Admitted):
+                await erase(scope_type, named)
+        with pytest.raises(_Admitted):
+            await erase("namespace_list", [STANDARD, "col-team"])
+    with acting_as(principal(Role.PLATFORM_ADMIN, org="ops", service_account=False)):
+        for scope_type, named in [("namespace", SECRET), ("namespace_list", [SECRET, REPO])]:
+            with pytest.raises(_Admitted):
+                await erase(scope_type, named)
+
+
+async def test_an_unread_restricted_set_refuses_an_org_admin_erasure_as_retryable(
+    erase, monkeypatch
+):
+    """An unread restricted set is a 403 the caller may resend, as the gate answers an
+    unread classification; a platform admin reads none of it."""
+    from server.auth.directory import ClassificationUnavailable
+    from server.core.errors import AuthInsufficientError
+    from tests.unit.principals import acting_as
+
+    restricted = AsyncMock(side_effect=ClassificationUnavailable("down"))
+    monkeypatch.setattr(classification, "restricted_set", restricted)
+    with acting_as(_org_admin()):
+        for scope_type, named in [("namespace", SECRET), ("namespace_list", [STANDARD])]:
+            with pytest.raises(AuthInsufficientError, match="could not tell") as refused:
+                await erase(scope_type, named)
+            assert refused.value.extra == {"category": "dependency", "retryable": True}
+    restricted.reset_mock()
+    with acting_as(principal(Role.PLATFORM_ADMIN, org="ops", service_account=False)):
+        with pytest.raises(_Admitted):
+            await erase("namespace_list", [SECRET, STANDARD])
+    restricted.assert_not_awaited()
+
+
+async def test_an_unread_grant_elsewhere_leaves_a_sure_refusal_a_404(erase, monkeypatch):
+    """Only the names sent are read, and a name refused for sure (a restricted one, or a
+    repository hidden by reach) is a 404 whatever else could not be read, before it or
+    after it. An unread grant alone is the retryable 403 an unread restricted set gives,
+    which names no classification."""
+    from server.core.errors import AuthInsufficientError, NamespaceNotFoundError
+    from tests.unit.principals import acting_as
+
+    restricted = AsyncMock(return_value=frozenset({SECRET, "vault"}))
+    monkeypatch.setattr(classification, "restricted_set", restricted)
+
+    async def verdict(auth, role, org, namespace, **_):
+        return None if namespace == "vault" else False
+
+    monkeypatch.setattr(authz, "restricted_verdict", verdict)
+    with acting_as(_org_admin()):
+        for named in ([SECRET, "vault"], ["vault", SECRET], [REPO, "vault"], ["vault", REPO]):
+            with pytest.raises(NamespaceNotFoundError):
+                await erase("namespace_list", named)
+        with pytest.raises(AuthInsufficientError, match="could not tell") as unread:
+            await erase("namespace_list", ["vault", STANDARD])
+        assert unread.value.extra == {"category": "dependency", "retryable": True}
+        assert "restricted" not in str(unread.value)
+
+
+async def test_a_refused_session_erasure_names_its_namespace(erase):
+    """A session erasure refused for want of admin names the namespace, quoted, not the
+    scope's JSON."""
+    from server.core.errors import AuthInsufficientError
+    from tests.unit.principals import acting_as
+
+    member = principal(Role.WRITER, org=ORG, namespaces=("personal",), service_account=False)
+    with acting_as(member), pytest.raises(AuthInsufficientError) as refused:
+        await erase("session", STANDARD)
+    assert f"admin on the target {STANDARD!r}, " in str(refused.value)
+
+
+async def test_an_unread_registry_refuses_an_org_admin_erasure_with_a_503(erase, monkeypatch):
+    """An unread repository registry is a 503 for every scope: the namespace scope's admin
+    check meets it in the gate, a namespace list's in the names it reads."""
+    from server.code.app.index import repo_registry
+    from server.core.errors import BackendUnavailableError
+    from tests.unit.principals import acting_as
+
+    unread = AsyncMock(side_effect=OSError("down"))
+    monkeypatch.setattr(repo_registry, "registered", unread)
+    monkeypatch.setattr(repo_registry, "registered_namespaces", unread)
+    with acting_as(_org_admin()):
+        for scope_type, named in [
+            ("namespace", STANDARD),
+            ("namespace_list", [STANDARD]),
+            ("namespace_list", [STANDARD, "other"]),
+        ]:
+            with pytest.raises(BackendUnavailableError, match="registry"):
+                await erase(scope_type, named)
+
+
+async def test_an_export_that_cannot_tell_what_to_leave_out_is_refused_as_retryable(
+    org, monkeypatch
+):
+    """An unread restricted set or registry refuses an org admin's export of a user with a
+    403 the caller may resend, as the gate answers an unread classification."""
+    from server.core.errors import AuthInsufficientError
+    from server.erasure.api.erasure import ErasureExportInput
+    from server.erasure.app import handlers
+    from tests.unit.principals import acting_as
+
+    monkeypatch.setattr(context, "org_wide_read_hidden", AsyncMock(return_value=["*"]))
+    body = ErasureExportInput(org=ORG, scope_type="user_id", scope_value="u1", requester="ops")
+    with acting_as(_org_admin()), pytest.raises(AuthInsufficientError) as refused:
+        await handlers.handle_erasure_export(body)
+    assert refused.value.extra == {"category": "dependency", "retryable": True}
+
+
+async def test_an_admin_of_a_restricted_namespace_erases_it(erase, monkeypatch):
+    """An org admin that holds the restricted namespace's grant and names it in its claim
+    is that namespace's admin, and erases it."""
+    from tests.unit.principals import acting_as
+
+    async def granted(org, namespace, subject):
+        return Role.ADMIN if namespace == SECRET else None
+
+    monkeypatch.setattr(authz, "grant_role_for", granted)
+    monkeypatch.setattr(authz, "_lookup_grant", granted)
+    with acting_as(_org_admin(namespaces=("personal", SECRET))):
+        with pytest.raises(_Admitted):
+            await erase("namespace", SECRET)
+
+
 def test_an_org_admin_signed_in_itself_or_a_platform_admin_has_the_authority():
     from server.core.errors import AuthInsufficientError
     from server.identity.app.org_admin import own_authority
@@ -242,3 +435,42 @@ async def test_ops_health_reads_a_namespace_only_where_the_gate_admits_the_calle
     # Its own reach admits the standard namespace: the checks go on to read.
     with acting_as(_org_admin()), pytest.raises(AssertionError, match="checks read"):
         await ops.handle_ops_health(OpsHealthInput(org=ORG, namespace=STANDARD))
+
+
+async def test_ops_health_counts_the_org_only_for_a_caller_that_reads_it_whole(org, monkeypatch):
+    """With no namespace the counts are the org's, and a caller that reads part of it could
+    subtract the namespaces it reads to get a hidden one's. An org admin a restricted
+    namespace and a repository are hidden from, and its third-party client's session, get
+    each count as not counted and send no count read; a caller that reads the org whole
+    gets the counts."""
+    from server.insights.api.models_ops import OpsHealthInput
+    from server.insights.app import op_mix, ops
+    from server.insights.store import ops as ops_store
+    from server.memory.app import procedure_plane_health
+    from tests.unit.ch_fake import RecordingCH
+    from tests.unit.principals import acting_as
+
+    names = ["embedding_stubs", "op_mix", "procedure_plane"]
+    counted: list[str] = []
+
+    def count(name):
+        async def read(*args, **kwargs):
+            counted.append(name)
+            raise OSError("no count here")
+
+        return read
+
+    monkeypatch.setattr(ops_store, "embedding_stub_count", count("embedding_stubs"))
+    monkeypatch.setattr(op_mix, "op_mix", count("op_mix"))
+    monkeypatch.setattr(procedure_plane_health, "procedure_plane", count("procedure_plane"))
+    RecordingCH(strict=False).install(monkeypatch)
+    for auth in (_org_admin(), _org_admin(session_id="client-session")):
+        with acting_as(auth):
+            out = await ops.handle_ops_health(OpsHealthInput(org=ORG))
+        shown = {c.name: (c.status, c.data) for c in out.checks if c.name in names}
+        assert shown == {name: ("warn", {"read": "not_permitted"}) for name in names}
+    assert counted == []
+    monkeypatch.setattr(classification, "restricted_set", AsyncMock(return_value=frozenset()))
+    with acting_as(principal(Role.PLATFORM_ADMIN, org="ops", service_account=False)):
+        await ops.handle_ops_health(OpsHealthInput(org=ORG))
+    assert counted == names

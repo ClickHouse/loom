@@ -578,13 +578,13 @@ def test_namespace_adopt_answers_a_restricted_namespace_as_a_missing_one(
     admin of it: adopting it would install one past the restricted gate. It gets
     the very answer a name with no directory row gets, before any write, so the
     answer tells neither apart."""
-    from fastapi import HTTPException
+    from server.core.errors import NamespaceNotFoundError
 
     answers = []
     for namespace in ("repo-secret", "never-registered", "col-u-alice", "just-restricted"):
-        with pytest.raises(HTTPException) as err:
+        with pytest.raises(NamespaceNotFoundError) as err:
             _adopt(monkeypatch, namespace)
-        detail = dict(err.value.detail)  # type: ignore[call-overload]
+        detail = err.value.to_detail()
         detail["message"] = detail["message"].replace(namespace, "<ns>")
         answers.append((err.value.status_code, detail))
     assert answers[0] == answers[1] == answers[2] == answers[3]
@@ -595,12 +595,11 @@ def test_namespace_adopt_with_an_unreadable_classification_answers_not_found(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Counted as restricted: no answer during an outage tells the names apart."""
-    from fastapi import HTTPException
+    from server.core.errors import NamespaceNotFoundError
 
-    with pytest.raises(HTTPException) as err:
+    with pytest.raises(NamespaceNotFoundError) as err:
         _adopt(monkeypatch, "ops", directory="unreadable")
-    assert err.value.status_code == 404
-    assert err.value.detail["code"] == "NAMESPACE_NOT_FOUND"  # type: ignore[index]
+    assert (err.value.status_code, err.value.code) == (404, "NAMESPACE_NOT_FOUND")
 
 
 def test_a_restricted_namespace_is_never_adopted(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -610,12 +609,13 @@ def test_a_restricted_namespace_is_never_adopted(monkeypatch: pytest.MonkeyPatch
     same grant behind a `*` token gets the 404."""
     from fastapi import HTTPException
 
+    from server.core.errors import NamespaceNotFoundError
+
     with pytest.raises(HTTPException) as err:
         _adopt(monkeypatch, "repo-secret", granted=True, claim=("ops", "repo-secret"))
     assert err.value.status_code == 409
-    with pytest.raises(HTTPException) as err:
+    with pytest.raises(NamespaceNotFoundError):
         _adopt(monkeypatch, "repo-secret", granted=True)
-    assert err.value.status_code == 404
 
 
 def test_an_admitted_adoption_of_a_restricted_namespace_writes_the_access_audit_row(
@@ -623,6 +623,7 @@ def test_an_admitted_adoption_of_a_restricted_namespace_writes_the_access_audit_
 ) -> None:
     from fastapi import HTTPException
 
+    from server.core.errors import NamespaceNotFoundError
     from server.identity.app import namespace_classification as nc
     from server.settings import settings
 
@@ -635,7 +636,7 @@ def test_an_admitted_adoption_of_a_restricted_namespace_writes_the_access_audit_
     monkeypatch.setattr("server.observability.audit.emit", emit)
     monkeypatch.setattr(settings, "restricted_audit_inline", True)
     monkeypatch.setattr(nc, "is_restricted_cached", lambda org, ns: ns == "repo-secret")
-    with pytest.raises(HTTPException):  # refused: nothing was reached
+    with pytest.raises(NamespaceNotFoundError):  # refused: nothing was reached
         _adopt(monkeypatch, "repo-secret", granted=True)
     assert rows == []
     with pytest.raises(HTTPException):  # admitted; the caller's own grant answers 409

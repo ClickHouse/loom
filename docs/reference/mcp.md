@@ -19,7 +19,7 @@ and others) with `loom install` or by hand is in
 
 | Request                          | Does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `POST /mcp`                      | One JSON-RPC request or a batch of 1 to 64. The answer is a JSON body, not an event stream. A message with no `id` is a notification whatever its method: it runs nothing and answers `202` with no body, or has no entry in a batch's answer. A `notifications/initialized` or `notifications/cancelled` message that is not refused is answered that way with an `id` too. An `initialize` sent with a verified token is rate-limited in the `default` class, per subject within the org's budget: past the cap it is answered a JSON-RPC error whose `data` holds `code: "RATE_LIMITED"`, `retry_after_s` and `status: 429`, and it is assigned no session id. An `initialize` sent with no verified token draws no limit. |
+| `POST /mcp`                      | One JSON-RPC request or a batch of 1 to 64. The answer is a JSON body, not an event stream. A message with no `id` is a notification whatever its method: it runs nothing and answers `202` with no body, or has no entry in a batch's answer. A `notifications/initialized` or `notifications/cancelled` message that is not refused is answered that way with an `id` too. An `initialize` sent with a verified token is rate-limited in the `default` class, per caller, within the org's budget: past the cap it is answered a JSON-RPC error whose `data` holds `code: "RATE_LIMITED"`, `retry_after_s` and `status: 429`, and it is assigned no session id. An `initialize` sent with no verified token draws no limit. |
 | `DELETE /mcp` + `Mcp-Session-Id` | Ends the session and closes its implicit run. Rate-limited as `run.complete`, per caller within the org's budget: past the cap it answers `429` with `Retry-After`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `GET /mcp/server-card`           | The [MCP Server Card](https://modelcontextprotocol.io/seps/2127-mcp-server-cards), for discovery before a client connects. No token.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 
@@ -861,7 +861,7 @@ cause and fix, is in the [errors reference](./errors.md).
   (default 2 s) sleeps that long once and checks the same buckets again; a
   longer hint or a second refusal answers `RATE_LIMITED` with `retry_after_s`
   (`LOOM_MCP_RATELIMIT_RETRY_MAX_WAIT_S=0` never waits). An `initialize` sent with a
-  verified token draws a slot of its subject's own and its org's bucket in the `default`
+  verified token draws a slot of the caller's own and its org's bucket in the `default`
   class ([rate limits](./http-api.md#rate-limits)), once for each `initialize` entry of
   a batch, before a session id is assigned, an agent kept or the caller's profile read.
   Past the limit it is refused at once, with no wait: a JSON-RPC error whose `data`
@@ -874,9 +874,10 @@ cause and fix, is in the [errors reference](./errors.md).
   `_idempotency_key` (or `idempotency_key`) in its arguments. It is removed
   before validation and replays exactly as the HTTP `Idempotency-Key` does: only
   after authorization, and only to the caller that stored it (its org, subject and
-  pinned end user). The stored answer of a call addressed by a row's id is served once
-  the caller holds the op's role on the namespace that held the row; otherwise the call
-  runs and its result carries no `_meta.idempotentReplay`.
+  pinned end user). A stored answer is served once the caller holds each role the first
+  call's handler was admitted at on a namespace, and that of a call addressed by a row's
+  id once the caller also holds the op's role on the namespace that held the row;
+  otherwise the call runs and its result carries no `_meta.idempotentReplay`.
 
 ## Exporting the action schema
 

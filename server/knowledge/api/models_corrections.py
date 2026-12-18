@@ -383,7 +383,8 @@ class CorrectionPlanItemServed(BaseModel):
         default=None,
         description="revise: whether the row is no longer at the item's version and hash."
         " add: whether the key now holds a row. procedure: whether it serves another"
-        " graph than the item's graph_digest. null when you cannot tell.",
+        " graph than the item's graph_digest. false when the target holds this plan's own"
+        " write; null when you cannot tell.",
     )
     citations: list[CorrectionPlanCitation] = Field(default_factory=list)
     verdict_counts: dict[str, int] = Field(
