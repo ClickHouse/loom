@@ -7,8 +7,7 @@ those the read finds.
   read the search fan-out sends on each request; the gate decides on the map.
 - Postgres authority (with LOOM_PG_DSN, the grants written to their head): the map's ties
   from ClickHouse and its ranks from the head, which the search fan-out takes its grants
-  from, against the head read over the aliases it sent before
-  (`pg_grants.granted_namespaces`).
+  from, against a read of the head's live grants over the aliases (`_read_in_postgres`).
 
 A defect these fail on: a map that admits a spelling the aliases leave out (an
 unverified or deactivated account's email, a released alias), or leaves out one they
@@ -151,8 +150,15 @@ async def _same_live_grants(
 
 
 async def _read_in_postgres(org: str, subjects: list[str]) -> set[str]:
-    lowered = [s.lower() for s in subjects]
-    return set(await pg_grants.granted_namespaces(org, lowered, LIVE_GRANT))
+    """The namespaces where one of `subjects`, in any case, holds a live grant in the head."""
+    found = await pg.fetch_rows(
+        "SELECT DISTINCT namespace FROM loom.namespace_grants WHERE org = $1"
+        ' AND lower(subject) = ANY(SELECT lower(s COLLATE "C") FROM unnest($2::text[]) AS s)'
+        f" AND {LIVE_GRANT}",
+        org,
+        [s.lower() for s in subjects],
+    )
+    return {str(r["namespace"]) for r in found}
 
 
 def test_the_map_and_the_alias_read_list_the_same_live_grants(ch_client: Any) -> None:

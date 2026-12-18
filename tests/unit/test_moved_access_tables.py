@@ -461,37 +461,39 @@ SKIP_SITES = {
 
 # A `ch_only` function that does not branch itself, and the caller that does (each of its
 # callers, when it has more than one).
-BRANCHED_BY: dict[str, str | tuple[str, ...]] = {
+BRANCHED_BY: dict[str, tuple[str, ...]] = {
     "server/auth/context.py::_granted_namespaces": (
         "server/auth/context.py::resolve_my_namespaces",
         "server/auth/context.py::_delegated_namespaces",
     ),
-    "server/auth/delegation.py::_clickhouse_account": "server/auth/delegation.py::_creator_account",
-    "server/knowledge/store/connected_accounts.py::_clickhouse_standing": (
-        "server/knowledge/store/connected_accounts.py::account_active"
+    "server/auth/delegation.py::_clickhouse_account": (
+        "server/auth/delegation.py::_creator_account",
     ),
-    "server/cli/cell_scim.py::_page_sql": "server/cli/cell_scim.py::_page",
+    "server/knowledge/store/connected_accounts.py::_clickhouse_standing": (
+        "server/knowledge/store/connected_accounts.py::account_active",
+    ),
+    "server/cli/cell_scim.py::_page_sql": ("server/cli/cell_scim.py::_page",),
     "server/identity/app/me_service_accounts.py::_listed_clickhouse": (
-        "server/identity/app/me_service_accounts.py::me_service_accounts_list"
+        "server/identity/app/me_service_accounts.py::me_service_accounts_list",
     ),
     "server/identity/app/namespace.py::_clickhouse_browse": (
-        "server/identity/app/namespace.py::handle_namespace_browse"
+        "server/identity/app/namespace.py::handle_namespace_browse",
     ),
     "server/identity/app/namespace.py::_listed_in_clickhouse": (
-        "server/identity/app/namespace.py::handle_namespace_list"
+        "server/identity/app/namespace.py::handle_namespace_list",
     ),
     "server/identity/store/namespaces.py::unclaimed_rows": (
-        "server/identity/app/agent_claim.py::_proven"
+        "server/identity/app/agent_claim.py::_proven",
     ),
     "server/knowledge/store/sources.py::_failing_sources_sql": (
-        "server/knowledge/store/sources.py::failing_sources"
+        "server/knowledge/store/sources.py::failing_sources",
     ),
-    "server/observability/budget.py::spend_sql": "server/observability/budget.py::_read",
+    "server/observability/budget.py::spend_sql": ("server/observability/budget.py::_read",),
     "server/erasure/store/steps_principals.py::retire_personal_collection_by_user": (
-        "server/erasure/app/saga_steps.py::_step_retire_personal_collection_by_user"
+        "server/erasure/app/saga_steps.py::_step_retire_personal_collection_by_user",
     ),
     "server/identity/store/namespace_census.py::in_use": (
-        "server/erasure/app/ledger_reads.py::pg_answered_tables"
+        "server/erasure/app/ledger_reads.py::pg_answered_tables",
     ),
     "server/erasure/store/steps_principals.py::groups_of_user": (
         "server/erasure/app/saga_steps.py::_step_remove_from_groups_by_user"
@@ -775,8 +777,7 @@ def test_a_clickhouse_only_statement_runs_behind_a_mode_branch(sites: dict[str, 
     for site, entry in sites.items():
         if not entry.startswith("ch_only:"):
             continue
-        branching = BRANCHED_BY.get(site, site)
-        for caller in (branching,) if isinstance(branching, str) else branching:
+        for caller in BRANCHED_BY.get(site, (site,)):
             assert "pg.enabled()" in _source(caller), site
             if caller != site:
                 assert site.split("::")[1] in _source(caller), site
