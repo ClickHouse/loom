@@ -136,6 +136,7 @@ SITES = {
     "server/identity/app/namespace.py::_write_registered": "ch_only: the head's writer or reader under Postgres",
     "server/identity/app/namespace_autoregister.py::ensure_registered": "ch_only: the head's writer or reader under Postgres",
     "server/identity/app/namespace_classification.py::restricted_set": "pg: the head, by name (_restricted_in_head)",
+    "server/identity/app/namespace_classification.py::restricted_sets": "pg: each org's head, by name (_restricted_in_head)",
     "server/identity/app/namespace_kinds.py::_read": "ch_only: _read_listened under Postgres",
     "server/identity/app/namespace_membership.py::_join": "ch_only: the head's writer or reader under Postgres",
     "server/identity/app/namespace_membership.py::_membership_rows": "orgs: 503",

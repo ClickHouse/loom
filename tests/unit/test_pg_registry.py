@@ -715,3 +715,27 @@ async def test_a_failed_read_after_a_move_does_not_stand_in(head: dict[str, Any]
     grant_cache._marks[("acme", grant_cache.NAMESPACES)] = 7
     with pytest.raises(ClassificationUnavailable):
         await namespace_classification.is_restricted("acme", "secret")
+
+
+async def test_the_restricted_sets_of_several_orgs_are_the_head_of_each(
+    head: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    restricted = {"acme": ["secret"], "globex": [], "initech": ["plans"]}
+
+    async def select(columns: Any, where: str, org: str, *names: Any) -> list[dict[str, Any]]:
+        if head["fail"]:
+            raise ConnectionError("postgres is down")
+        return [
+            {"namespace": ns, "classification": "restricted", "join_policy": "open"}
+            for ns in restricted[org]
+        ]
+
+    monkeypatch.setattr(namespace_classification.pg_registry, "select", select)
+    assert await namespace_classification.restricted_sets(["acme", "globex", "acme"]) == {
+        "acme": frozenset({"secret"}),
+        "globex": frozenset(),
+    }
+    # An org with no snapshot and an unreadable head refuses the read of them all.
+    head["fail"] = True
+    with pytest.raises(ClassificationUnavailable):
+        await namespace_classification.restricted_sets(["acme", "initech"])

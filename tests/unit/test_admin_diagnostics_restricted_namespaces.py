@@ -8,7 +8,10 @@ statements: before a group, a sum or a limit. The rows are matched as `(org, nam
 so a standard namespace of the same name in another org stays. `fleet.cost` grouped by
 org and `audit.summary` naming no namespace count every row; `audit.summary` naming such
 a namespace counts none of it. A caller the gate admits reads the rows. A restricted set
-that cannot be read in one org answers 503. With auth off nothing is left out."""
+that cannot be read in one org answers 503. With auth off nothing is left out.
+
+A diagnostic reads the restricted rows of the orgs it spans in one statement, and binds an
+org list longer than one parameter carries in as many parameters as it needs."""
 
 from __future__ import annotations
 
