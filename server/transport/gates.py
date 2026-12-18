@@ -59,6 +59,9 @@ detail, an `isError` tool result); the decisions in between are made here, once:
   the gate for that namespace (`policy_gate.gate_row`).
 - `read_scope`: the read scope (token ceiling and pin, narrowed by the
   request), resolved once and bound for the handler's store reads.
+- `scope_completes`: whether the request's read scope would pass `read_scope` on
+  another op, which the transports hand the mentor so that a narrowed call is pointed
+  only at an op it is served. It binds nothing.
 - `traffic_class` and `rate_limit`: availability controls. Both FAIL OPEN on
   their own errors — an unclassifiable call is `interactive`, a limiter that
   raises admits the call — and each failure is counted and logged once per
@@ -74,10 +77,12 @@ detail, an `isError` tool result); the decisions in between are made here, once:
 
 from __future__ import annotations
 
+import contextvars
 import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Final
 
 from server.auth import agents, org_host, tenancy
@@ -784,6 +789,37 @@ def _would_act_as_nobody(op: Operation) -> bool:
     return carries_identity and (not op.read_only or op.name == "cost.summary")
 
 
+def scope_completes(op_name: str) -> bool:
+    """Whether a call of `op_name` by the current caller would pass `read_scope`: one that
+    names the user and session of the request's own read scope in each of the two fields
+    the op's input has. False for a name no op has and for a request whose scope does not
+    resolve. An op the gate admits under a scope that does not resolve on it answers
+    True: the question is whether the read scope step admits the call. `read_scope` binds
+    what it resolves, so it runs in a copy of the context and the request keeps its
+    scope. Reads no store."""
+    from server.auth.context import current_auth
+    from server.core.errors import AuthInsufficientError
+    from server.identity.domain.read_scope import request_read_filters
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    op = OPERATIONS_BY_NAME.get(op_name)
+    if op is None:
+        return False
+    auth = current_auth()
+    try:
+        scope = request_read_filters(auth)
+        fields = op.input_model.model_fields
+        named = SimpleNamespace(
+            read_scope=None,
+            user_id=scope.user_id if "user_id" in fields else None,
+            session_id=scope.session_id if "session_id" in fields else None,
+        )
+        contextvars.copy_context().run(read_scope, op, auth, named)
+    except (AuthInsufficientError, IdentityIncompleteError):
+        return False
+    return True
+
+
 async def traffic_class(
     op: Operation, auth: AuthInfo | None, target: Target, args: Any
 ) -> tuple[str, str]:
@@ -887,15 +923,15 @@ def rate_limit(
 
 def session_end_rate_limit(auth: AuthInfo | None, org: str) -> CheckResult | None:
     """The limiter's answer for a `DELETE /mcp`, which names no namespace: it
-    draws run.complete's buckets from a slot of its own per subject, so one
-    token's DELETEs cannot use up another's slot; every DELETE still counts
-    against the org's shared bucket. FAILS OPEN, as `rate_limit` does."""
-    from server.core.ratelimit import get_limiter
+    draws run.complete's buckets from a slot of the caller's own (its token's org and
+    subject; one slot for the callers with no token), so no other caller's calls and
+    no namespace's name can use it up; every DELETE still counts against the org's
+    shared bucket. FAILS OPEN, as `rate_limit` does."""
+    from server.core.ratelimit import caller_slot, get_limiter
 
-    subject = auth.subject if auth is not None and auth.subject else ""
     try:
         return get_limiter().check(
-            f"mcp-session-end:{subject}",
+            caller_slot("mcp-session-end", auth),
             "run.complete",
             org=org or None,
         )
@@ -907,20 +943,21 @@ def session_end_rate_limit(auth: AuthInfo | None, org: str) -> CheckResult | Non
 def initialize_rate_limit(auth: AuthInfo | None, org: str) -> CheckResult | None:
     """The limiter's answer for an MCP `initialize` sent with a verified token, which
     names no namespace: it draws context.pack's buckets (the `default` class) from a slot
-    of its own per subject and the org it acts in (`org`), so one token's handshakes
-    cannot use up another's slot; every such handshake still counts against that org's
-    shared bucket. Both are the buckets of the token's traffic class, as `charge_call`
-    reads it, so a bench token's handshakes draw the bench buckets. None with no verified
-    token, the limiter not asked: that handshake reads no profile and files no row, and
-    the callers with no token share no slot. FAILS OPEN, as `rate_limit` does."""
+    of the caller's own (its token's org and subject) in the org it acts in (`org`), so
+    no other caller's calls and no namespace's name can use it up; every such handshake
+    still counts against that org's shared bucket. Both are the buckets of the token's
+    traffic class, as `charge_call` reads it, so a bench token's handshakes draw the
+    bench buckets. None with no verified token, the limiter not asked: that handshake
+    reads no profile and files no row, and the callers with no token share no slot.
+    FAILS OPEN, as `rate_limit` does."""
     if auth is None:
         return None
-    from server.core.ratelimit import get_limiter
+    from server.core.ratelimit import caller_slot, get_limiter
     from server.identity.app.traffic_class_registry import classify_cached
 
     try:
         return get_limiter().check(
-            f"mcp-initialize:{auth.subject}",
+            caller_slot("mcp-initialize", auth),
             "context.pack",
             org=org or None,
             traffic_class=classify_cached(auth, org, None, None)[0],
@@ -934,15 +971,16 @@ def code_names_rate_limit(auth: AuthInfo | None, org: str) -> bool:
     """Whether the caller's readable code namespaces may be read for a refusal in `org`
     (`_readable_code_namespaces`). The refused call names no namespace, so it drew no
     bucket, and the lookup makes code.repos' reads: it draws that op's buckets from a
-    slot of its own per subject (one slot for the callers with no subject), so one
-    caller's refused calls cannot use up another's slot, and each lookup still counts
-    against the org's shared bucket. A limiter that fails is noted as `rate_limit`'s
-    other failures are and leaves the names unread: the refusal needs none."""
-    from server.core.ratelimit import get_limiter
+    slot of the caller's own (its token's org and subject; one slot for the callers
+    with no token), so no other caller's calls and no namespace's name can use it up,
+    and each lookup still counts against the org's shared bucket. A limiter that fails
+    is noted as `rate_limit`'s other failures are and leaves the names unread: the
+    refusal needs none."""
+    from server.core.ratelimit import caller_slot, get_limiter
 
-    subject = auth.subject if auth is not None and auth.subject else ""
     try:
-        return get_limiter().check(f"code-namespace-hint:{subject}", "code.repos", org=org).allowed
+        slot = caller_slot("code-namespace-hint", auth)
+        return get_limiter().check(slot, "code.repos", org=org).allowed
     except Exception as e:  # noqa: BLE001 — a limiter error leaves the names unread
         fail_open.note("rate_limit", "code.repos", e)
         return False

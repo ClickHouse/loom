@@ -15,7 +15,7 @@ import pytest
 from server.auth.jwt import AuthInfo
 from server.core import ratelimit
 from server.core.errors import RateLimitedError
-from server.core.ratelimit import DEFAULT_ORG_LIMITS, Limit, Limiter
+from server.core.ratelimit import DEFAULT_ORG_LIMITS, Limit, Limiter, Slot
 from server.core.ratelimit_shared import MAX_MEMO, SharedBucketStore
 from server.operations.base import Role
 
@@ -202,10 +202,13 @@ def test_the_in_process_maps_evict_the_least_recently_used(
 ) -> None:
     settings_override(ratelimit_actor_fraction=0.5)  # below 1.0 the actor tier has buckets
     monkeypatch.setattr(ratelimit, "MAX_BUCKETS", 3)
+    hot_slot = Slot("kind", "o1", "sa:hot")
     limiter.check("hot", "task.list", org="o1", actor="a")
+    limiter.check(hot_slot, "task.list", org="o1")
     limiter.check_caller("o1", "sa:hot", "task.list")
     hot = [
         (limiter._ns_buckets, ("o1", "hot", "default")),
+        (limiter._slot_buckets, ("o1", "kind", "o1", "sa:hot", "default")),
         (limiter._org_buckets, ("o1", "default")),
         (limiter._actor_buckets, ("o1", "hot", "a", "default")),
         (limiter._subject_buckets, ("o1", "sa:hot", "default")),
@@ -213,14 +216,18 @@ def test_the_in_process_maps_evict_the_least_recently_used(
     before = [buckets[key] for buckets, key in hot]
     for i in range(10):
         limiter.check(f"churn-{i}", "task.list", org=f"o-{i}", actor="a")
+        limiter.check(Slot("kind", f"o-{i}", f"sa:{i}"), "task.list", org=f"o-{i}")
         limiter.check_caller(f"o-{i}", f"sa:{i}", "task.list")
         limiter.check("hot", "task.list", org="o1", actor="a")
+        limiter.check(hot_slot, "task.list", org="o1")
         limiter.check_caller("o1", "sa:hot", "task.list")
     # Used on every call, each hot bucket is the one it was, never evicted and made again
     # full, as first-in-first-out eviction would.
     assert [buckets.get(key) for buckets, key in hot] == before
     assert len(limiter._ns_buckets) == 3
     assert ("o-0", "churn-0", "default") not in limiter._ns_buckets  # least recently used
+    assert len(limiter._slot_buckets) == 3
+    assert ("o-0", "kind", "o-0", "sa:0", "default") not in limiter._slot_buckets
 
 
 def test_a_large_shared_table_keeps_a_bounded_memo(tmp_path: Path) -> None:
@@ -263,3 +270,18 @@ def test_an_org_override_resizes_the_subject_buckets(limiter: Limiter) -> None:
     limiter.clear_org_limit("acme", "default")
     bucket = limiter._subject_buckets[("acme", "sa:a", "default")]
     assert bucket.capacity == DEFAULT_ORG_LIMITS["default"].capacity
+
+
+def test_churn_of_namespace_names_evicts_no_slot(
+    limiter: Limiter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the slots share the map of the namespace buckets: that map evicting
+    its least recently used bucket evicts no slot, which keeps its fill."""
+    monkeypatch.setattr(ratelimit, "MAX_BUCKETS", 3)
+    limiter.check(Slot("kind", "o1", "sa:idle"), "task.list", org="o1")
+    slots = dict(limiter._slot_buckets)
+    for i in range(10):
+        limiter.check(f"churn-{i}", "task.list", org="o1")
+    assert len(limiter._ns_buckets) == 3  # the sentinel: the namespace map evicted
+    assert limiter._slot_buckets == slots
+    assert slots[("o1", "kind", "o1", "sa:idle", "default")].tokens == 49

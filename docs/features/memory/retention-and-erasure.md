@@ -536,7 +536,7 @@ checkpoint naming every step that `loom restore-carry apply` writes in a restore
 with the census time it carries: a run from it, while it is the saga's latest ledger row,
 writes the receipt and the completed row only and keeps the turns, and one that reads a
 completed row of the apply writes nothing. A build from migration
-`205_session_erasure.sql` to 265 wrote both after the ledger's rows and passed a failed
+`205_session_erasure.sql` to 266 wrote both after the ledger's rows and passed a failed
 write: [`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
 holds session erasures from the last time such a build ran, or an older build ran after
 migration 205: a later build writes the start row of a session saga such a build
@@ -685,10 +685,13 @@ flowchart TD
   A profile holds counts, hint codes and names from the server's configuration, never a
   memory key or a value, so no step clears it, and its counts stay until it is read again.
   `mentor.brief` names a key or a key prefix only from the request ledger, read at each
-  brief; a user erasure scrubs the user's rows there to `<erased>`, and the mentor names no
-  scrubbed key and does not count scrubbed keys as one key.
-  Each process also keeps a session's hint state, filed under the org, namespace, user id
-  and session id of its calls and used for six hours from the first of them: the hint
+  brief, and only while a live row holds it; a user erasure scrubs the user's rows there
+  to `<erased>`, and the mentor names no scrubbed key and does not count scrubbed keys as
+  one key.
+  Each process also keeps a session's hint state, filed under the org, namespace, the
+  subject the call acts as (a call sent with the `X-Loom-On-Behalf-Of` header counts under
+  the subject it acts for), user id and session id of its calls and used for six hours
+  from the first of them: the hint
   codes told, how many, and how often each of at most 256 keys was set, counted under a
   digest of the key that only that process can compute. It holds no memory key and no
   value, so no step clears it, and it leaves with its process at the latest.

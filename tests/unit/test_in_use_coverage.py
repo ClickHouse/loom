@@ -103,6 +103,9 @@ EXEMPT: dict[str, str] = {
     "loom.memory_event_refs": _DERIVED,
     "loom.blob_uploads": "records who uploaded which original; no content",
     "loom.document_anchors": "beside its document's loom.documents row, which the check reads, and erased with it",
+    "loom.conversation_states": (
+        "a message's saved state, beside its loom.conversations rows, which the check reads"
+    ),
     "loom.document_mark_events": (
         "the transitions of a document's marks, beside its loom.documents row, which the "
         "check reads; no text"
@@ -190,6 +193,7 @@ PG_EXEMPT: dict[str, str] = {
         "by the namespace erasure"
     ),
     "loom.memory_refusals": "hash-only refusal policy intentionally survives namespace reuse; no content or outside target",
+    "loom.namespaces": "the registry's head, which every path reads before the check",
     "loom.memory_deliveries": "which targets a revision still owes; beside its journal row",
     "loom.memory_unconfirmed": "rows not yet seen on every replica; keys and versions",
     "loom.memory_journal_floor": (
@@ -217,6 +221,10 @@ PG_EXEMPT: dict[str, str] = {
         "name's own chunks"
     ),
     "loom.threads_backfill": "the thread copy's one row: the last thread its walk copied",
+    # A namespace whose messages are gone has nothing left these rows describe.
+    "loom.conversation_states": "a message's saved state and saver; holds no content",
+    "loom.erased_messages": "the message keys an erasure took; holds no content",
+    "loom.conversation_marks": "a namespace's last state publication; no content",
     "loom.erasure_ledger": "the erasures requested of an org; holds no content",
     "loom.speaker_erasure_items": (
         "a speaker erasure's write-ahead lists: addresses, revisions and decision keys, no "
@@ -236,6 +244,7 @@ PG_EXEMPT: dict[str, str] = {
         "namespace's erasure deletes it (`pg_cell_jobs.delete`)"
     ),
     "loom.namespace_invites": "made only on an active name, whose registry row keeps it",
+    "loom.namespace_calibration": _DERIVED,
 }
 
 

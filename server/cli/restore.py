@@ -42,11 +42,13 @@ from server.cli._ch import OrgFree, reads, run_connected, writes
 if TYPE_CHECKING:
     from server.erasure.app.replay import Restored
 
-# Under the Postgres authority, the one step `--allow-live` leaves out, and so fails.
+# Under the Postgres authority, the step `--allow-live` leaves out, and so fails.
 THREADS_NOT_REBUILT_LIVE = (
     "loom reconcile: the conversation thread projection was not rebuilt under "
     "--allow-live; run again with every server and worker stopped"
 )
+# The conversation state step runs only once every step before it completed.
+STATES_SKIPPED = "  conversation states: not reconciled, since a step before them failed"
 
 
 def _add_reconcile_parser(sub: Any) -> None:
@@ -451,6 +453,7 @@ async def _reconcile(
     if not await repo_registry.read_registry(ch):
         print(f"loom reconcile: refused: {repo_registry.REGISTRY_UNREAD_MESSAGE}", file=sys.stderr)
         return 2
+    await _rebuild_namespaces_mirror(ch, steps)
     if store == "clickhouse":
         # No rows: a head held both from `after` and as a head behind counts twice.
         with _timed(steps, "hold"):
@@ -496,27 +499,44 @@ async def _reconcile(
             state = await _run_entry(restore_reconcile.replay_redaction(entry, store))
             print(f"  redaction {entry['memory_id']} v{entry['version']}: {state}")
             failed += state == "failed"
-    from server.settings import settings
-
-    if store == "clickhouse" and settings.cell:
-        from server.erasure.store import org_deletions
-
-        # A deleted org's rows the restore brought back: its deletion runs its ClickHouse
-        # delete again at the next org_delete pass.
-        with _timed(steps, "org_deletions") as step:
-            reopened = await org_deletions.reopen_completed_since(point)
-            step.rows = len(reopened)
-            for org in reopened:
-                print(f"  org deletion reopened: {org}")
+    if store == "clickhouse":
+        await _reopen_org_deletions(point, steps)
     if failed:
         print(
             f"loom reconcile: {failed} of the erasures, redactions and the index reset did "
             "not complete; run again",
             file=sys.stderr,
         )
-        return 1
-    # Once every erasure ran again: the rebuild would copy a head a failed one left.
-    return await _thread_projection(ch, live=live, steps=steps)
+    return await _conversations(ch, store, after, failed=failed, live=live, steps=steps)
+
+
+async def _reopen_org_deletions(point: datetime, steps: list[StepTime]) -> None:
+    """A deleted org's rows the restore brought back: in a cell, its deletion runs its
+    ClickHouse delete again at the next org_delete pass."""
+    from server.settings import settings
+
+    if not settings.cell:
+        return
+    from server.erasure.store import org_deletions
+
+    with _timed(steps, "org_deletions") as step:
+        reopened = await org_deletions.reopen_completed_since(point)
+        step.rows = len(reopened)
+        for org in reopened:
+            print(f"  org deletion reopened: {org}")
+
+
+async def _rebuild_namespaces_mirror(ch: Any, steps: list[StepTime]) -> None:
+    """The registry's head is the authority whichever store went back: its mirror is
+    rebuilt from it, and the deliveries it owed are met. A Postgres restored to before the
+    head's copy copies it first."""
+    from server.boot import COPY_NAMESPACES
+    from server.core import mode_steps, pg_registry
+
+    with _timed(steps, "namespaces_mirror") as step:
+        await mode_steps.run_once(COPY_NAMESPACES, pg_registry.copy_step(ch))
+        step.rows = await pg_registry.rebuild_mirror(ch)
+    print(f"  namespaces mirror: rebuilt from the Postgres head ({step.rows} rows)")
 
 
 async def _erasures(
@@ -581,6 +601,44 @@ async def _thread_projection(ch: Any, *, live: bool, steps: list[StepTime]) -> i
             return 1
         step.rows = rebuilt.rows or 0
         print(f"  {rebuilt.line}")
+    return 0
+
+
+async def _conversations(
+    ch: Any, store: Restored, since: datetime, *, failed: int, live: bool, steps: list[StepTime]
+) -> int:
+    """Last, once every step before them completed: the conversation thread projection
+    rebuilt, then the message states brought together. 1 when a step failed, before them
+    or here."""
+    from server.core import pg
+
+    # The rebuild would copy a head a failed erasure left.
+    if failed or await _thread_projection(ch, live=live, steps=steps):
+        if pg.enabled():
+            print(STATES_SKIPPED)
+        return 1
+    return await _conversation_states(ch, store, since, steps=steps)
+
+
+async def _conversation_states(
+    ch: Any, store: Restored, since: datetime, *, steps: list[StepTime]
+) -> int:
+    """Under the Postgres authority, the conversation message heads and their projection
+    brought together once the erasures ran again (`state_restore`): 0, or 1 with its
+    failure on one line."""
+    from server.core import pg
+    from server.knowledge.app import state_restore
+
+    if not pg.enabled():
+        return 0
+    with _timed(steps, "conversation_states") as step:
+        try:
+            done = await state_restore.reconcile(ch, store, since)
+        except Exception as e:  # noqa: BLE001 — a failure is reported on one line, not a traceback
+            print(f"loom reconcile: conversation state reconcile failed: {e}", file=sys.stderr)
+            return 1
+        step.rows = done.rows
+        print(f"  {done.line()}")
     return 0
 
 

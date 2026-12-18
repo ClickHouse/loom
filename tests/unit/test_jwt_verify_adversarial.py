@@ -26,6 +26,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from server.auth import keyring, revocation
 from server.auth.jwt import RevocationUnavailable, TokenError, mint_token, verify_token
 from server.core import principals
+from server.core.naming import MINT_NAMESPACES_MAX
 from server.settings import settings
 
 _SECRET = "s" * 40
@@ -392,6 +393,18 @@ def test_one_rule_reads_a_subject_at_the_mint_and_at_verification(
     assert reason is not None
     assert str(unsigned.value) == f"{reason}: {subject!r}"
     assert unverified == f"claim 'sub': {reason}"
+
+
+def test_a_claim_past_a_mint_maximum_or_with_an_entry_that_names_no_namespace_verifies() -> None:
+    """Fails when verification refuses, cuts or rewrites a signed claim that a mint
+    route refuses to sign: more names than a mint takes, more `roles` entries than there
+    are grant roles, and entries that name no namespace."""
+    named = [f"team-{index:03d}" for index in range(MINT_NAMESPACES_MAX + 1)]
+    named += ["", "-", " padded "]
+    roles = ["viewer", "writer", "admin", "viewer"]
+    verified = verify_token(_hs(_claims(namespaces=named, roles=roles)))
+    assert list(verified.namespaces) == named
+    assert [role.name.lower() for role in verified.roles] == roles
 
 
 def test_mint_signs_no_role_map_without_an_entry() -> None:
