@@ -2630,7 +2630,9 @@ async def _grant_heads(run: _Apply, entries: list[dict[str, Any]]) -> list[Any]:
 async def _grant_revoke(run: _Apply, e: dict[str, Any], head: Any) -> str:
     """`grants.revoke` of a grant the copy holds live from before the revocation. A
     namespace whose only admin it is refuses it: a grant made after the backup is not in
-    the copy."""
+    the copy. A revoke takes every live grant under the account's spellings, so one that
+    takes no row is read again: an earlier entry of the same account, its handle and its
+    address in one batch, may have taken it."""
     from server.core.errors import PreconditionFailedError
     from server.identity.api.models_grants import GrantsRevokeInput
     from server.identity.app.grants import revoke_grant
@@ -2652,6 +2654,9 @@ async def _grant_revoke(run: _Apply, e: dict[str, Any], head: Any) -> str:
             "(grants.create role=admin), then run again"
         )
     if not revoked:
+        (now,) = await _grant_heads(run, [e])
+        if now is None or now["revoked_at"] is not None:
+            return "skipped: revoked with an earlier entry's grant of its account"
         return "failed: grants.revoke took no row of the grant the copy holds live"
     await _audit("grants.revoke", who["org"], who["namespace"], input_obj)
     return ISSUED

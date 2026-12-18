@@ -3656,6 +3656,43 @@ def test_a_revoke_that_leaves_the_copys_live_grant_fails(
     assert copy.audits == []
 
 
+def test_a_grant_an_earlier_entry_s_revoke_took_with_its_account_is_skipped(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """One revoke takes every live grant under the account's spellings: a later entry of
+    the same account, its address after its handle, finds its grant gone, which the copy
+    read again shows, and is skipped, not failed."""
+    from server.identity.app import grants
+
+    granted = BEFORE.replace(tzinfo=None)
+    revoked: set[str] = set()
+
+    def heads(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [
+            {"org": o, "namespace": n, "subject": s, "granted_at": granted}
+            | {"revoked_at": NOW.replace(tzinfo=None) if s in revoked else None}
+            for o, n, s in params["keys"]
+        ]
+
+    copy = _Copy(monkeypatch, _copy(RecordingCH().on("FROM loom.namespace_grants FINAL", heads)))
+
+    async def revoke(input_obj: Any) -> Any:
+        took = input_obj.subject not in revoked
+        revoked.update({"carol", "carol@example.com"})
+        return SimpleNamespace(revoked=took)
+
+    monkeypatch.setattr(grants, "revoke_grant", revoke)
+    address = _revoke(AFTER) | {"subject": "carol@example.com"}
+    assert _run(_record(tmp_path, _revoke(AFTER), address), apply=True, ch=copy.ch) == 0
+    out = capsys.readouterr().out
+    assert f"o/n carol at {_iso(AFTER)}: issued\n" in out
+    assert (
+        f"o/n carol@example.com at {_iso(AFTER)}: "
+        "skipped: revoked with an earlier entry's grant of its account\n"
+    ) in out
+    assert [op for op, _ in copy.audits] == ["grants.revoke"]
+
+
 def test_a_second_apply_leaves_the_redactions_an_apply_ended_in_every_org(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
