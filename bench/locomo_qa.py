@@ -129,7 +129,10 @@ CATEGORY_NAMES: dict[int, str] = {
 COMPARABLE_CATEGORIES: frozenset[int] = frozenset({1, 2, 3, 4})
 
 _DEFAULT_READER_MODEL = os.environ.get("BENCH_READER_MODEL", "gpt-4.1-mini")
-_DEFAULT_JUDGE_MODEL = os.environ.get("BENCH_JUDGE_MODEL", "gpt-4.1")
+# The judge's fingerprint (bench/judge_configs.py) pins this literal, never the
+# environment's override.
+_PINNED_JUDGE_MODEL = "gpt-4.1"
+_DEFAULT_JUDGE_MODEL = os.environ.get("BENCH_JUDGE_MODEL") or _PINNED_JUDGE_MODEL
 _OPENAI_CHAT_URL = os.environ.get(
     "BENCH_OPENAI_CHAT_URL", "https://api.openai.com/v1/chat/completions"
 )

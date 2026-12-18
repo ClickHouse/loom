@@ -56,6 +56,18 @@
           "type": "boolean",
           "description": "True lets a non-loopback bind start with auth off, MCP open mode, open self-signup outside trust-network, the dev signing secret or a weak root, gateway or end-user key. Only for a port others cannot reach."
         },
+        "answer_judge_max_input_tokens": {
+          "default": 32000,
+          "maximum": 200000,
+          "minimum": 1000,
+          "type": "integer",
+          "description": "The most input tokens one online answer judge call sends: its prompt, the criterion's rubric, the question, the answer and the cited excerpts. A longer input is not judged, never cut. Part of the judge's fingerprint."
+        },
+        "answer_judge_model": {
+          "default": "",
+          "type": "string",
+          "description": "The online answer judge, which grades a finished assistant answer one criterion at a time. \"\" = no judge. Use another model family than the one answering: a same-family judge measures agreement, not quality. Part of the judge's fingerprint."
+        },
         "anthropic_base_url": {
           "default": "https://api.anthropic.com",
           "type": "string",

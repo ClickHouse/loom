@@ -76,7 +76,10 @@ except ModuleNotFoundError:  # `python bench/x.py` puts bench/ itself on sys.pat
 ROWS_URL = "https://datasets-server.huggingface.co/rows"
 DATASET = "deepmind/narrativeqa"
 _DEFAULT_READER_MODEL = os.environ.get("BENCH_READER_MODEL", "gpt-4.1-mini")
-_DEFAULT_JUDGE_MODEL = os.environ.get("BENCH_JUDGE_MODEL", "gpt-4.1")
+# The judge's fingerprint (bench/judge_configs.py) pins this literal, never the
+# environment's override.
+_PINNED_JUDGE_MODEL = "gpt-4.1"
+_DEFAULT_JUDGE_MODEL = os.environ.get("BENCH_JUDGE_MODEL") or _PINNED_JUDGE_MODEL
 
 _READER_PROMPT = (
     "You are answering a question about a story from retrieved passages of it.\n"

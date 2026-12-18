@@ -1,0 +1,81 @@
+{
+  "judges": {
+    "agent_work_judge": {
+      "fingerprint": "jf1:a3c08bfd0abe11e2c5f2cacb89b05242",
+      "models": []
+    },
+    "beam": {
+      "fingerprint": "jf1:352ff03e20a4a4b6b819a1f922d4a3a0",
+      "models": [
+        "gpt-4o-2024-08-06"
+      ]
+    },
+    "code_intel_qa": {
+      "fingerprint": "jf1:b4b63747751e8bbc08757af843d76011",
+      "models": [
+        "gpt-4o-2024-08-06"
+      ]
+    },
+    "coding_agent_qa": {
+      "fingerprint": "jf1:09bd0a7d40217f28ffe8f9c5756ed9f6",
+      "models": [
+        "gpt-4o-2024-08-06"
+      ]
+    },
+    "dialogue_consistency": {
+      "fingerprint": "jf1:b69bec2cc185dcc2e1424ba96f3269a4",
+      "models": [
+        "gpt-4o-mini"
+      ]
+    },
+    "locomo_qa": {
+      "fingerprint": "jf1:47fae5094fb333df2b11907f325c0730",
+      "models": [
+        "gpt-4.1"
+      ]
+    },
+    "longmemeval": {
+      "fingerprint": "jf1:d9d84a299049165a962d4b00d78407b9",
+      "models": [
+        "gpt-4o-2024-08-06"
+      ]
+    },
+    "memory_integrity": {
+      "fingerprint": "jf1:cb3f433900da6c502924dd45d7fc8ca3",
+      "models": []
+    },
+    "msc_dmr": {
+      "fingerprint": "jf1:59c2fa2a355376e2fa2159ee0015afbf",
+      "models": []
+    },
+    "narrativeqa": {
+      "fingerprint": "jf1:822aaa0fb7baace80f9340cdcf2fa797",
+      "models": [
+        "gpt-4.1"
+      ]
+    },
+    "online_answer_judge": {
+      "fingerprint": "jf1:8c71afbd3275c79851f7ace87bf96b8a",
+      "models": [
+        "-"
+      ]
+    },
+    "perltqa": {
+      "fingerprint": "jf1:607bd17e43c97297746e670ea2d85214",
+      "models": []
+    },
+    "route_replay": {
+      "fingerprint": "jf1:e23677f798a1b8d9ce22ad180083e37b",
+      "models": [
+        "gpt-4o-2024-08-06"
+      ]
+    },
+    "supersession_audit": {
+      "fingerprint": "jf1:026d369cac15a6e97880e845bccb96f9",
+      "models": [
+        "gpt-4o-mini"
+      ]
+    }
+  },
+  "version": 1
+}
