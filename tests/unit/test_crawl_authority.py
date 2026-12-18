@@ -36,6 +36,9 @@ from tests.unit.test_google_workspace import account as account
 pytestmark = [pytest.mark.asyncio, pytest.mark.claim_cap]
 _BOUNDS = crawl_expansion.Limits(16384, 10, 10)
 _NATIVE_SCIM_READ = scim.any_deactivated
+# An org admin's own token administers every standard namespace of its org whatever its
+# grant there (`authz.org_reach`); a third-party client's sign-in session is held to it.
+_HELD_TO_GRANT = {"sid": "client-session"}
 
 
 class _World(_AuthorityWorld):
@@ -91,9 +94,9 @@ class _World(_AuthorityWorld):
             return {"x": 1} if ids.intersection(params["ids"]) else None
         return await super().query_one(query, params, **kwargs)
 
-    async def setup(self) -> None:
+    async def setup(self, **token: Any) -> None:
         assert self.source is not None
-        auth = verify_token(_token())
+        auth = verify_token(_token(**token))
         with acting_as(auth):
             registrant, approval = await registration.capture(
                 auth, crawl_authority.scope(self.source)
@@ -253,6 +256,8 @@ async def test_provider_address_rebind_during_grant_stops_before_native_drive(
 async def test_native_response_never_returns_after_current_authority_loss(
     crawl_world: _World, loss: str
 ) -> None:
+    if loss == "grant":
+        await crawl_world.setup(**_HELD_TO_GRANT)
     authority, person = await _ready(crawl_world)
 
     def changed() -> None:
@@ -272,6 +277,7 @@ async def test_native_response_never_returns_after_current_authority_loss(
 
 
 async def test_non_provider_wait_is_checked_before_result_delivery(crawl_world: _World) -> None:
+    await crawl_world.setup(**_HELD_TO_GRANT)
     authority, person = await _ready(crawl_world)
     entered = []
 
