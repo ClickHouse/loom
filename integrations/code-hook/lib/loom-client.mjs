@@ -1370,20 +1370,24 @@ const TOKEN_SHAPES_RE =
 // `password=…`, `"api_key": "…"`, `AWS_SECRET_ACCESS_KEY=…`: the name stays, the value goes.
 const SECRET_ASSIGNMENT_RE =
   /\b([\w.-]{0,64}?(?:password|passwd|secret|secret[_-]?key|token|api[_-]?key|access[_-]?key|private[_-]?key)\b["']?\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s"'\\,;}]+)/gi;
-// A database client's password on its command line (`mysql -p…`, `redis-cli -a …`) or in
-// its environment (`PGPASSWORD=…`): the flag or name stays, the value goes.
+// A database client's password on its command line (`mysql -p…`, `mongosh -p …`,
+// `redis-cli -a …`) or in its environment (`PGPASSWORD=…`): the flag or name and a quote
+// stay, the value goes.
 const PASSWORD_ARGUMENT_RE =
-  /(\b(?:mysql|mysqldump|mysqladmin|mariadb|psql|pg_dump|pg_restore|redis-cli|clickhouse-client|mongosh)\b[^\n]{0,256}?[ \t](?:-p|--password[= ]|--pass[= ])|\bredis-cli\b[^\n]{0,256}?[ \t]-a[ \t]{1,8}|\b[A-Z][A-Z0-9_]{0,63}(?:PASSWORD|PASSWD|_PWD)=["']?)(?![$<{%-])[^\s"']{6,128}/g;
+  /((?:\b(?:mysql|mysqldump|mysqladmin|mariadb)\b[^\n]{0,256}?[ \t](?:-p|--pass(?:word)?=)|\b(?:clickhouse-client|mongosh)\b[^\n]{0,256}?[ \t]--password(?:=|[ \t]{1,8})|\bmongosh\b[^\n]{0,256}?[ \t]-p[ \t]{0,8}|\bredis-cli\b[^\n]{0,256}?[ \t](?:-a|--pass)[ \t]{1,8}|\b[A-Z][A-Z0-9_]{0,63}(?:PASSWORD|PASSWD|_PWD)=)["']?)(?![$<{%\[-])[^\s"']{6,128}/g;
 // A link's signature (`&sig=…`, `?X-…-Signature=…`) or the token that grants access by
-// itself (`?token=…`, `&key=…`): the parameter stays, the value goes.
-const SIGNED_LINK_RE = /([?&](?:(?:[a-z0-9]{1,16}-){0,3}signature|sig)=)[A-Za-z0-9%/+=_.-]{16,512}/gi;
-const CAPABILITY_URL_RE =
-  /([?&](?:access_token|private_token|token|api_key|apikey|key|auth)=)[A-Za-z0-9%_.~-]{20,256}/gi;
+// itself (`?token=…`, `&key=…`), to its end: the parameter stays, the value goes.
+const SIGNED_LINK_RE = /([?&](?:(?:[a-z0-9]{1,16}-){0,3}signature|sig)=)[A-Za-z0-9%/+=_.-]{16,}/gi;
+const CAPABILITY_URL_RE = /([?&](?:access_token|private_token|token|api_key|apikey|key|auth)=)[A-Za-z0-9%_.~-]{20,}/gi;
 // A webhook URL (a `hooks.` or `webhook(s).` host, or a `/hooks/` or `/webhook(s)/` path) up
 // to a last segment of 16 or more characters with a digit and a letter: the scheme and
 // host stay, the path goes.
-const WEBHOOK_URL_RE =
-  /(https:\/\/(?:[A-Za-z0-9-]{1,63}\.){0,3}(?:hooks|webhooks?)\.[A-Za-z0-9.-]{1,200}\/)(?:[\w.~@-]{1,64}\/){0,4}(?=[\w-]{0,127}\d)(?=[\w-]{0,127}[A-Za-z])[\w-]{16,128}|(https:\/\/[A-Za-z0-9.-]{1,253}\/)(?:[\w.~-]{1,64}\/){0,4}(?:webhooks?|hooks)\/(?:[\w.~@-]{1,64}\/){0,4}(?=[\w-]{0,127}\d)(?=[\w-]{0,127}[A-Za-z])[\w-]{16,128}/gi;
+const WEBHOOK_TOKEN = String.raw`(?=[\w-]{0,127}\d)(?=[\w-]{0,127}[A-Za-z])[\w-]{16,128}`;
+const WEBHOOK_URL_RE = new RegExp(
+  String.raw`(https://(?:[A-Za-z0-9-]{1,63}\.){0,3}(?:hooks|webhooks?)\.[A-Za-z0-9.-]{1,200}/)(?:[\w.~@-]{1,64}/){0,4}${WEBHOOK_TOKEN}` +
+    String.raw`|(https://[A-Za-z0-9.-]{1,253}/)(?:[\w.~-]{1,64}/){0,4}(?:webhooks?|hooks)/(?:[\w.~@-]{1,64}/){0,4}${WEBHOOK_TOKEN}`,
+  "gi",
+);
 // A JWT's header and payload limits, shared by the pattern and redactJwts.
 const JWT_HEADER_MAX = 512;
 const JWT_PAYLOAD_MAX = 8192;
@@ -1452,12 +1456,13 @@ export function redactSecrets(text, token = foundToken().token) {
   s = s
     .replace(PRIVATE_KEY_RE, "[redacted private key]")
     .replace(TOKEN_SHAPES_RE, "[redacted]")
-    .replace(SECRET_ASSIGNMENT_RE, (_, name, value) => name + quoted(value, "[redacted]"))
+    .replace(SECRET_ASSIGNMENT_RE, (_, name, value) => name + quoted(value, "[redacted]"));
+  // JWTs go before the link rules, so a JWT in a link's query goes whole.
+  return redactJwts(s)
     .replace(PASSWORD_ARGUMENT_RE, "$1[redacted]")
     .replace(SIGNED_LINK_RE, "$1[redacted]")
     .replace(CAPABILITY_URL_RE, "$1[redacted]")
-    .replace(WEBHOOK_URL_RE, (_, host, other) => (host ?? other) + "[redacted]");
-  return redactJwts(s)
+    .replace(WEBHOOK_URL_RE, (_, host, other) => (host ?? other) + "[redacted]")
     .replace(BEARER_RE, "$1 [redacted]")
     .replace(BASIC_AUTH_RE, "$1 [redacted]")
     .replace(URL_CREDENTIALS_RE, "$1[redacted]@");

@@ -12,10 +12,10 @@ interface Case {
 }
 
 // A missing file fails the suite: every consumer is held to this one file.
-const { cases, password_clients: clients }: { cases: Case[]; password_clients: string[] } = JSON.parse(
-  readFileSync(new URL("../../testdata/secret_vectors.json", import.meta.url), "utf8"),
-);
-// A password a client's `-p` carries; joined with its flag only while a test runs.
+// `password_clients`: each client and the flag a test puts its password after.
+const { cases, password_clients: clients }: { cases: Case[]; password_clients: Record<string, string> } =
+  JSON.parse(readFileSync(new URL("../../testdata/secret_vectors.json", import.meta.url), "utf8"));
+// A password a client's flag carries; joined with it only while a test runs.
 const CLIENT_PASSWORD = "Hq4mT8vW2zRk";
 
 it("reads every case", () => {
@@ -29,7 +29,7 @@ it.each(cases.map((c) => [c.id, c] as const))("%s", (_id, c) => {
   expect(c.keep.filter((k) => !out.includes(k))).toEqual([]);
 });
 
-it.each(clients)("removes the password %s carries after -p", (client) => {
-  const out = redactSecrets(`${client} -h db.internal -p${CLIENT_PASSWORD} app`);
-  expect(out).toBe(`${client} -h db.internal -p[redacted] app`);
+it.each(Object.entries(clients))("removes the password %s carries after %s", (client, flag) => {
+  const out = redactSecrets(`${client} -h db.internal ${flag}${CLIENT_PASSWORD} app`);
+  expect(out).toBe(`${client} -h db.internal ${flag}[redacted] app`);
 });

@@ -11,7 +11,6 @@ the joined texts exist only while a test runs.
 from __future__ import annotations
 
 import json
-import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, get_args
@@ -22,14 +21,16 @@ from loom.pointers import redact_secrets as sdk_redact
 from scripts.gates import check_no_secrets as gate
 from server.cli._transcript_exports import redact_secrets as cli_redact
 from server.memory.domain import sensitivity
+from tests.unit.code_fixtures import grows_linearly
 
 ROOT = Path(__file__).resolve().parents[2]
 VECTORS: dict[str, Any] = json.loads(
     (ROOT / "sdk/testdata/secret_vectors.json").read_text(encoding="utf-8")
 )
 CASES: list[dict[str, Any]] = VECTORS["cases"]
-PASSWORD_CLIENTS: list[str] = VECTORS["password_clients"]
-# A password a client's `-p` carries; joined with its flag only while a test runs.
+# Each client and the flag a test puts its password after.
+PASSWORD_CLIENTS: dict[str, str] = VECTORS["password_clients"]
+# A password a client's flag carries; joined with it only while a test runs.
 _CLIENT_PASSWORD = "Hq4mT8vW2zRk"
 HIGH_KINDS = set(get_args(sensitivity.HighKind))
 # The kinds of the URL, command-line and link shapes, and the chat token's prefixes.
@@ -66,11 +67,12 @@ def test_the_server_detector_names_each_kind_and_masks_each_secret(case: dict[st
     text = _text(case)
     spans = sensitivity.high_kind_spans(text)
     assert {kind for _, _, kind in spans} == set(case["kinds"])
-    assert [(start, end) for start, end, _ in spans] == sensitivity.high_spans(text)
     assert sensitivity.reads_high(text) == bool(case["kinds"])
     masked = sensitivity.mask_high(text)
     assert not [s for s in case["secret"] if s in masked], masked
     assert [k for k in case["keep"] if k not in masked] == [], masked
+    # a masked text, as a client redactor's output, reads as no credential again
+    assert not sensitivity.reads_high(masked), masked
 
 
 @pytest.mark.parametrize("redact", REDACTORS, ids=REDACTOR_IDS)
@@ -81,6 +83,8 @@ def test_a_client_redactor_removes_each_secret_and_keeps_the_rest(
     out = redact(_text(case))
     assert not [s for s in case["secret"] if s in out], out
     assert [k for k in case["keep"] if k not in out] == [], out
+    # the server reads none of these shapes again in what a client sends
+    assert not {kind for _, _, kind in sensitivity.high_kind_spans(out)} & LINK_AND_COMMAND_KINDS
 
 
 @pytest.mark.parametrize("case", CASES, ids=_id)
@@ -96,14 +100,17 @@ def test_the_gate_catches_and_passes_as_the_case_says(
     assert gate._scan("v.txt") == found
 
 
-@pytest.mark.parametrize("client", PASSWORD_CLIENTS)
+@pytest.mark.parametrize(("client", "flag"), PASSWORD_CLIENTS.items())
 def test_every_reader_removes_each_database_clients_password(
-    client: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    client: str, flag: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    text = f"{client} -h db.internal -p{_CLIENT_PASSWORD} app"
-    assert {kind for _, _, kind in sensitivity.high_kind_spans(text)} == {"password_argument"}
-    for out in (sensitivity.mask_high(text), cli_redact(text), sdk_redact(text)):
-        assert _CLIENT_PASSWORD not in out and out.startswith(f"{client} -h db.internal -p")
+    text = f"{client} -h db.internal {flag}{_CLIENT_PASSWORD} app"
+    assert "password_argument" in {kind for _, _, kind in sensitivity.high_kind_spans(text)}
+    # the mask also takes a flag that reads as an assignment (`--password=`)
+    masked = sensitivity.mask_high(text)
+    assert _CLIENT_PASSWORD not in masked and masked.startswith(f"{client} -h db.internal ")
+    redacted = f"{client} -h db.internal {flag}[redacted] app"
+    assert [redact(text) for redact in REDACTORS] == [redacted] * len(REDACTORS)
     assert [f.label for f in _gate_findings(tmp_path, monkeypatch, text)] == [
         "client password argument"
     ]
@@ -152,24 +159,13 @@ _LONG_RUNS: dict[str, Callable[[int], str]] = {
 }
 
 
-def _fastest_seconds(read: Callable[[str], object], text: str) -> float:
-    """The fastest of three reads in CPU time: another process holding the CPU does not count."""
-    times = []
-    for _ in range(3):
-        started = time.process_time()
-        read(text)
-        times.append(time.process_time() - started)
-    return min(times)
-
-
 @pytest.mark.parametrize("redact", REDACTORS, ids=REDACTOR_IDS)
 @pytest.mark.parametrize("shape", sorted(_LONG_RUNS))
 def test_a_client_redactor_reads_each_long_run_in_linear_time(
     redact: Callable[[str], str], shape: str
 ) -> None:
-    # From n to 4n, a linear read takes about 4 times as long and a quadratic one 16 times.
     make = _LONG_RUNS[shape]
-    assert _fastest_seconds(redact, make(80_000)) < 8 * _fastest_seconds(redact, make(20_000))
+    grows_linearly(lambda n: redact(make(n)), 20_000, 80_000)
 
 
 def test_the_gate_and_the_cases_name_the_detectors_database_clients() -> None:

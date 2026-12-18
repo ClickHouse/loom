@@ -42,6 +42,11 @@ from tests.unit.clickhouse_local import CLICKHOUSE, run
 # (`credential,email`) selects a high row through it.
 _HIGH_SHAPE_RE = coarse_shape_re({"credential"})
 
+# The shared secret cases; each case's text is its parts joined.
+_SECRET_VECTORS = json.loads(
+    (Path(__file__).parents[2] / "sdk/testdata/secret_vectors.json").read_text(encoding="utf-8")
+)
+
 # Credential SHAPES are assembled at runtime so no tracked file carries a
 # string the repo's secret guard (tests/unit/test_no_secrets_guard.py) would
 # flag; the detector only ever sees the joined value.
@@ -66,6 +71,11 @@ _FAKE_CREDENTIALS = [
     "https://chat.example/api/webhooks/123456/" + "Ab3dEf" * 8,
     "https://webhook.ci.example/t/" + "Mn4Bv8Cx2Zl6Kj9Hg3Fd",
     "https://files.example/d/1?token=" + "Rk4Wn8Qz2Lm6Tv9Xb3Pc7Ys5",
+    # each database client with a flag it reads a password after
+    *(
+        f"{client} -h db.internal {flag}" + "W7xq2Lr9Tz"
+        for client, flag in _SECRET_VECTORS["password_clients"].items()
+    ),
 ]
 
 
@@ -865,8 +875,8 @@ def test_the_sweeps_coarse_filter_needs_a_value_after_a_pin_label() -> None:
 @pytest.mark.parametrize(
     "text",
     [
-        "psql against the my-project database",
-        "psql -h db.example.com\n-p" + "Zq8wV3nT5kLm",  # a flag on the next line
+        "mysql against the my-project database",
+        "mysql -h db.example.com\n-p" + "Zq8wV3nT5kLm",  # a flag on the next line
         "see https://example.com:8443/users/@acme",
     ],
 )
@@ -1013,15 +1023,13 @@ _PREFILTER_TEXTS = [
     # mentioned alone is selected, as every key prefix is)
     *(
         "".join(case["parts"])
-        for case in json.loads(
-            (Path(__file__).parents[2] / "sdk/testdata/secret_vectors.json").read_text()
-        )["cases"]
+        for case in _SECRET_VECTORS["cases"]
         if case["id"] != "prefix_mention"
     ),
     # a password flag on the line after its client, a hyphenated word after a client and a
     # port before an `@` in a path, each left
-    "psql -h db.example.com\n-p" + "Zq8wV3nT5kLm",
-    "psql against the my-project database",
+    "mysql -h db.example.com\n-p" + "Zq8wV3nT5kLm",
+    "mysql against the my-project database",
     "see https://example.com:8443/users/@acme",
 ]
 
@@ -1037,7 +1045,7 @@ _HTML_ESCAPED_VALUES = [
     _html_escaped({"link": "https://files.example/d/1?a=1&token=" + "Rk4Wn8Qz2Lm6Tv9Xb3Pc7Ys5"}),
     _html_escaped({"link": "https://store.example/c/b?sp=r&sig=" + "Qm9+Lp2Xr8Tz4Vw6Yb3Nc5Df7"}),
     _html_escaped({"env": "PGPASS" + "WORD=" + "Vn3Kq8Lz5Wt2"}),
-    _html_escaped({"cmd": "clickhouse-client --pass=" + "Hq4mT8vW2zRk"}),
+    _html_escaped({"cmd": "mysqldump --pass=" + "Hq4mT8vW2zRk"}),
     _html_escaped({"note": "db password=" + "Tr0ub4dor9xyzQ"}),
 ]
 

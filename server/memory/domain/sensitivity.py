@@ -114,35 +114,40 @@ def _token(char: str, low: int, high: int) -> str:
 # template marker (`{`, `$`, a bare `%`) ends it, so `postgres://app:{password}@db`,
 # `https://u:${TOKEN}@h` and `mysql://u:%s@h` hold no value.
 _URL_SECRET_CHAR = r"(?:[^\s/?#@\"'<>\[\]{}$%]|%(?=[0-9A-Fa-f]{2}))"
-# The user may be empty: `redis://:<password>@host` holds only a password.
+# The user may be empty: `redis://:<password>@host` holds only a password. The host may be
+# a template (`@${DB_HOST}`): the password before it is still one.
 _CREDENTIALED_URL = re.compile(
     r"\b[a-z][a-z0-9+.-]{0,31}://[^\s/?#@:\"'<>]{0,128}:"
-    rf"(?P<secret>{_token(_URL_SECRET_CHAR, 8, 256)})@(?=[A-Za-z0-9\[])",
+    rf"(?P<secret>{_token(_URL_SECRET_CHAR, 8, 256)})@",
     re.I | re.A,
 )
-# The database clients whose `-p<value>`, `--password <value>` or `--pass=<value>` after a
-# space or a tab on the client's line is a password; `redis-cli` also reads one after `-a`.
-PASSWORD_CLIENTS: tuple[str, ...] = (
-    "mysql",
-    "mysqldump",
-    "mysqladmin",
-    "mariadb",
-    "psql",
-    "pg_dump",
-    "pg_restore",
-    "redis-cli",
-    "clickhouse-client",
-    "mongosh",
-)
+# The database clients that take a password on their command line, by how they take it.
+# The mysql family reads one only attached to `-p` or `--password=`: after a space the flag
+# prompts, and the next word is a database. The others also read one after a space:
+# `clickhouse-client` and `mongosh` after `--password`, `mongosh` after `-p`, and
+# `redis-cli` after `-a` or `--pass`. `psql`, `pg_dump` and `pg_restore` take one only from
+# the environment (`PGPASSWORD=`).
+_MYSQL_CLIENTS = ("mysql", "mysqldump", "mysqladmin", "mariadb")
+SPACED_PASSWORD_CLIENTS = ("clickhouse-client", "mongosh", "redis-cli")
+PASSWORD_CLIENTS: tuple[str, ...] = (*_MYSQL_CLIENTS, *SPACED_PASSWORD_CLIENTS)
+
+
+def _up_to_flag(*clients: str) -> str:
+    """One of `clients`, then on its line a space or a tab before a flag."""
+    return rf"\b(?:{'|'.join(map(re.escape, clients))})\b[^\n]{{0,256}}?[ \t]"
+
+
 _PASSWORD_ARGUMENT = re.compile(
-    rf"(?:\b(?:{'|'.join(map(re.escape, PASSWORD_CLIENTS))})\b[^\n]{{0,256}}?"
-    r"[ \t](?:-p|--password[= ]|--pass[= ])"
-    r"|\bredis-cli\b[^\n]{0,256}?[ \t]-a[ \t]{1,8}"
+    rf"(?:{_up_to_flag(*_MYSQL_CLIENTS)}(?:-p|--pass(?:word)?=)"
+    rf"|{_up_to_flag('clickhouse-client', 'mongosh')}--password(?:=|[ \t]{{1,8}})"
+    rf"|{_up_to_flag('mongosh')}-p[ \t]{{0,8}}"
+    rf"|{_up_to_flag('redis-cli')}(?:-a|--pass)[ \t]{{1,8}}"
     # `DB_PASSWORD=…`, `PGPASSWORD=…`, `MYSQL_PWD=…`: an environment name that ends in
     # one of these, which the assignment shape's `\b` misses inside a longer name
-    r"|\b[A-Z][A-Z0-9_]{0,63}(?:PASSWORD|PASSWD|_PWD)=[\"']?)"
-    # a value that starts with a template marker or another flag is not a password
-    r"(?![$<{%-])(?P<secret>[^\s\"']{6,128})",
+    r"|\b[A-Z][A-Z0-9_]{0,63}(?:PASSWORD|PASSWD|_PWD)=)"
+    # a value, quoted or not, that starts with a template marker, a mask (`[redacted]`)
+    # or another flag is not a password
+    r"[\"']?(?![$<{%\[-])(?P<secret>[^\s\"']{6,128})",
     re.A,
 )
 # A signature in a link's query: `signature=`, `sig=`, or a name that ends in

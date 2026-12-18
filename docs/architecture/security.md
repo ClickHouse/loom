@@ -2661,14 +2661,18 @@ The `high` shapes:
   - a URL whose user info holds an 8+ character password with a letter and a digit
     (`scheme://user:password@host`, or `scheme://:password@host` with no user; a
     percent-encoded byte such as `%40` is part of the password, while a template such as
-    `{password}`, `${TOKEN}` or `%s` holds none);
-  - a database client's password on its command line: `-p<value>`, `--password` or
-    `--pass` after a space or a tab on the same line as `mysql`, `mysqldump`,
-    `mysqladmin`, `mariadb`, `psql`, `pg_dump`, `pg_restore`, `redis-cli`,
-    `clickhouse-client` or `mongosh`, `-a` after `redis-cli`, or an environment name
-    ending in `PASSWORD`, `PASSWD` or `_PWD` (`PGPASSWORD=`), each with a value of 6+
-    characters that does not start with `$`, `<`, `{`, `%` or `-` (a prompt flag such as
-    `-p --host` holds none);
+    `{password}`, `${TOKEN}` or `%s` holds none; the host may be a template, as in
+    `@${DB_HOST}`);
+  - a database client's password on its command line, after a flag that follows a space
+    or a tab on the client's line, as each client reads one: attached to `-p` or after
+    `--password=` or `--pass=` for `mysql`, `mysqldump`, `mysqladmin` and `mariadb` (after
+    a space their flag prompts, and the next word is a database); after `--password` and
+    `=` or a space for `clickhouse-client` and `mongosh`, and after `-p` for `mongosh`;
+    after `-a` or `--pass` and a space for `redis-cli`. Or an environment name ending in
+    `PASSWORD`, `PASSWD` or `_PWD` (`PGPASSWORD=`, the only way `psql`, `pg_dump` and
+    `pg_restore` take one). Each value, quoted or not, is 6+ characters that do not start
+    with `$`, `<`, `{`, `%`, `[` or `-`, so a prompt flag such as `-p --host` and a masked
+    `-p[redacted]` hold none;
   - a link whose `signature=`, `sig=` or `<name>-signature=` query value is 16+
     characters with a letter and a digit;
   - a webhook URL: an `https://` link on a `hooks.`, `webhook.` or `webhooks.` host, or
@@ -2679,6 +2683,7 @@ The `high` shapes:
 
   A mask of a URL or command-line shape covers only the value, so the command or link
   around it stays readable; a webhook URL is masked whole, since its path is the secret.
+  A client redactor removes a link's query value to its end, and a JWT in one whole.
   The committed-secret gate and the client redactors are tested with the detector on one
   set of cases, `sdk/testdata/secret_vectors.json` ([Secrets](#secrets)).
 

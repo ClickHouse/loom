@@ -70,6 +70,7 @@ from server.memory.domain.sensitivity import (
     PIN_CODE_LABEL,
     PIN_LABEL,
     POSTCODE_LIKE_PIN_LABEL,
+    SPACED_PASSWORD_CLIENTS,
     SSN_KEYS,
     detect_sensitivity,
     detector_text,
@@ -155,19 +156,26 @@ _COARSE_ASSIGNMENT = (
     r"""(?:\\?"|')?[^\s"',;]{8})"""
 )
 
+# A space or a tab, as stored: a tab may be escaped (`\t`).
+_BLANK = r"(?:[ \t]|\\t)"
+_CLIENTS = "|".join(map(re.escape, PASSWORD_CLIENTS))
+_SPACED_CLIENTS = "|".join(map(re.escape, SPACED_PASSWORD_CLIENTS))
+
 # The detector's URL, command-line and link credentials, each by what starts it and the
 # first characters of its value. A `/` may be stored escaped (`\/`).
 _COARSE_LINKS = (
     # a credentialed URL: `://user:` (the user may be empty), then a value with a digit
     # before an `@`, neither holding a `/`, so a port and an `@` later in the path are not one
     r":\\?/\\?/[^\s/@]*:[^\s/@]*[0-9][^\s/@]*@"
-    # a password argument: a client name, then on its line a password flag after a space
-    # or a tab and 6 characters of a value that starts with no template marker or flag
-    rf"|{_JSON_BOUNDARY}(?:{'|'.join(map(re.escape, PASSWORD_CLIENTS))})[^\n]*(?:[ \t]|\\t)"
-    rf"(?:-p|--pass(?:word)?(?: |{_JSON_EQ})|-a(?:[ \t]|\\t){{1,8}})"
-    r"""[^\s"'$<{%-][^\s"']{5}"""
+    # a password argument: a client name, then on its line a password flag after a space or
+    # a tab, its value attached or, for a client that reads one there, after spaces, and 6
+    # characters of the value, quoted or not, that starts with no template marker, mask or
+    # flag (the mysql family's `--password <word>` prompts, then names a database)
+    rf"|(?:{_JSON_BOUNDARY}(?:{_CLIENTS})[^\n]*{_BLANK}(?:-p|--pass(?:word)?{_JSON_EQ})"
+    rf"|{_JSON_BOUNDARY}(?:{_SPACED_CLIENTS})[^\n]*{_BLANK}(?:-p|-a|--pass(?:word)?){_BLANK}{{1,8}})"
+    r"""(?:\\?"|')?[^\s"'$<{%\[-][^\s"']{5}"""
     # or an environment name that ends in a password word, then such a value
-    rf"""|(?:PASSWORD|PASSWD|_PWD){_JSON_EQ}(?:\\?"|')?[^\s"'$<{{%-][^\s"']{{5}}"""
+    rf"""|(?:PASSWORD|PASSWD|_PWD){_JSON_EQ}(?:\\?"|')?[^\s"'$<{{%\[-][^\s"']{{5}}"""
     # a signed link and a capability URL: the query parameter, then its value, whose `+`
     # and `=` may be stored escaped
     rf"|(?i:(?:\?|{_JSON_AMP})(?:(?:[a-z0-9]{{1,16}}-){{0,3}}signature|sig){_JSON_EQ}"

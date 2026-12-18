@@ -317,21 +317,21 @@ _SECRET_ASSIGNMENT = _js(
     r"(\"[^\"]*\"|'[^']*'|[^\s\"'\\,;}]+)",
     re.I,
 )
-# A database client's password on its command line (`mysql -p…`, `redis-cli -a …`) or in
-# its environment (`PGPASSWORD=…`): the flag or name stays, the value goes.
+# A database client's password on its command line (`mysql -p…`, `mongosh -p …`,
+# `redis-cli -a …`) or in its environment (`PGPASSWORD=…`): the flag or name and a quote
+# stay, the value goes.
 _PASSWORD_ARGUMENT = _js(
-    r"(\b(?:mysql|mysqldump|mysqladmin|mariadb|psql|pg_dump|pg_restore|redis-cli"
-    r"|clickhouse-client|mongosh)\b[^\n]{0,256}?[ \t](?:-p|--password[= ]|--pass[= ])"
-    r"|\bredis-cli\b[^\n]{0,256}?[ \t]-a[ \t]{1,8}"
-    r"|\b[A-Z][A-Z0-9_]{0,63}(?:PASSWORD|PASSWD|_PWD)=[\"']?)(?![$<{%-])[^\s\"']{6,128}"
+    r"((?:\b(?:mysql|mysqldump|mysqladmin|mariadb)\b[^\n]{0,256}?[ \t](?:-p|--pass(?:word)?=)"
+    r"|\b(?:clickhouse-client|mongosh)\b[^\n]{0,256}?[ \t]--password(?:=|[ \t]{1,8})"
+    r"|\bmongosh\b[^\n]{0,256}?[ \t]-p[ \t]{0,8}"
+    r"|\bredis-cli\b[^\n]{0,256}?[ \t](?:-a|--pass)[ \t]{1,8}"
+    r"|\b[A-Z][A-Z0-9_]{0,63}(?:PASSWORD|PASSWD|_PWD)=)[\"']?)(?![$<{%\[-])[^\s\"']{6,128}"
 )
 # A link's signature (`&sig=…`, `?X-…-Signature=…`) or the token that grants access by
-# itself (`?token=…`, `&key=…`): the parameter stays, the value goes.
-_SIGNED_LINK = _js(
-    r"([?&](?:(?:[a-z0-9]{1,16}-){0,3}signature|sig)=)[A-Za-z0-9%/+=_.-]{16,512}", re.I
-)
+# itself (`?token=…`, `&key=…`), to its end: the parameter stays, the value goes.
+_SIGNED_LINK = _js(r"([?&](?:(?:[a-z0-9]{1,16}-){0,3}signature|sig)=)[A-Za-z0-9%/+=_.-]{16,}", re.I)
 _CAPABILITY_URL = _js(
-    r"([?&](?:access_token|private_token|token|api_key|apikey|key|auth)=)[A-Za-z0-9%_.~-]{20,256}",
+    r"([?&](?:access_token|private_token|token|api_key|apikey|key|auth)=)[A-Za-z0-9%_.~-]{20,}",
     re.I,
 )
 # A webhook URL (a `hooks.` or `webhook(s).` host, or a `/hooks/` or `/webhook(s)/` path) up
@@ -372,11 +372,12 @@ def redact_secrets(text: str) -> str:
     text = _PRIVATE_KEY.sub("[redacted private key]", text)
     text = _TOKEN_SHAPES.sub("[redacted]", text)
     text = _SECRET_ASSIGNMENT.sub(_quoted, text)
+    # before the link rules, so a JWT in a link's query goes whole
+    text = _JWT.sub("[redacted]", text)
     text = _PASSWORD_ARGUMENT.sub(r"\1[redacted]", text)
     text = _SIGNED_LINK.sub(r"\1[redacted]", text)
     text = _CAPABILITY_URL.sub(r"\1[redacted]", text)
     text = _WEBHOOK_URL.sub(lambda m: f"{m[1] or m[2]}[redacted]", text)
-    text = _JWT.sub("[redacted]", text)
     text = _BEARER.sub(lambda m: f"{m[1]} [redacted]", text)
     text = _BASIC_AUTH.sub(lambda m: f"{m[1]} [redacted]", text)
     return _URL_CREDENTIALS.sub(lambda m: f"{m[1]}[redacted]@", text)

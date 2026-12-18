@@ -111,23 +111,17 @@ PROVIDER_KEY_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("Linear API key", re.compile(r"\b(lin_api_[A-Za-z0-9]{40})\b")),
     ("private key block", re.compile(r"(-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----)")),
 ]
-# The database clients whose password a command line can carry, as the server
-# detector lists them (`PASSWORD_CLIENTS`).
-PASSWORD_CLIENTS = (
-    "mysql",
-    "mysqldump",
-    "mysqladmin",
-    "mariadb",
-    "psql",
-    "pg_dump",
-    "pg_restore",
-    "redis-cli",
-    "clickhouse-client",
-    "mongosh",
-)
-_CLIENTS = "|".join(map(re.escape, PASSWORD_CLIENTS))
-# A value that starts with a template marker or another flag is not a password.
-_PASSWORD = r"(?![$<{%-])([^\s\"']{6,128})"
+# The database clients whose password a command line can carry, and the flags each
+# reads it after, as the server detector lists them (`PASSWORD_CLIENTS`).
+_MYSQL_CLIENTS = ("mysql", "mysqldump", "mysqladmin", "mariadb")
+PASSWORD_CLIENTS = (*_MYSQL_CLIENTS, "clickhouse-client", "mongosh", "redis-cli")
+
+
+def _up_to_flag(*clients: str) -> str:
+    """One of `clients`, then on its line a space or a tab before a flag."""
+    return rf"\b(?:{'|'.join(map(re.escape, clients))})\b[^\n]{{0,256}}?[ \t]"
+
+
 _WEBHOOK_TOKEN = r"([A-Za-z0-9_-]{16,128})"
 # The credentials a URL or a command line carries. Each value must also have the shape
 # of a password (`_looks_like_a_password`). Each pattern is ASCII (`re.A`), as the
@@ -144,9 +138,14 @@ CREDENTIAL_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     (
         "client password argument",
         re.compile(
-            rf"\b(?:{_CLIENTS})\b[^\n]{{0,256}}?[ \t](?:-p|--password[= ]|--pass[= ]){_PASSWORD}"
-            rf"|\bredis-cli\b[^\n]{{0,256}}?[ \t]-a[ \t]{{1,8}}{_PASSWORD}"
-            rf"|\b[A-Z][A-Z0-9_]{{0,63}}(?:PASSWORD|PASSWD|_PWD)=[\"']?{_PASSWORD}",
+            rf"(?:{_up_to_flag(*_MYSQL_CLIENTS)}(?:-p|--pass(?:word)?=)"
+            rf"|{_up_to_flag('clickhouse-client', 'mongosh')}--password(?:=|[ \t]{{1,8}})"
+            rf"|{_up_to_flag('mongosh')}-p[ \t]{{0,8}}"
+            rf"|{_up_to_flag('redis-cli')}(?:-a|--pass)[ \t]{{1,8}}"
+            r"|\b[A-Z][A-Z0-9_]{0,63}(?:PASSWORD|PASSWD|_PWD)=)"
+            # a value, quoted or not, that starts with a template marker, a mask or
+            # another flag is not a password
+            r"[\"']?(?![$<{%\[-])([^\s\"']{6,128})",
             re.A,
         ),
     ),
