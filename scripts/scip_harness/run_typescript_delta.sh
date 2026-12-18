@@ -447,7 +447,7 @@ if [[ "$BASE" != "--full" ]]; then
       CHANGED_LIST="$WORK/changed.txt"
     fi
   fi
-  if [[ ! -s "$WORK/changed.txt" && ! -s "$WORK/deleted.txt" && "$CONFIG_ONLY_REBUILD" != "1" ]]; then
+  if [[ ! -s "${CHANGED_LIST:-$WORK/changed.txt}" && ! -s "${DELETED_LIST:-$WORK/deleted.txt}" && "$CONFIG_ONLY_REBUILD" != "1" ]]; then
     echo ">> no TypeScript changes in $BASE..$HEAD_SHA"
     if [[ -n "${DELTA_OUT:-}" ]]; then exit 0; fi # the worker advances the watermark itself
     echo ">> advancing watermark via empty delta"

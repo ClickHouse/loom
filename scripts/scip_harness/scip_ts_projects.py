@@ -701,13 +701,14 @@ def project_owns(project: str, relpath: str) -> bool:
 
 def _is_generated_member(project: str, checkout: Path | None) -> bool:
     """A directory member the harness indexes through a generated
-    `dir/tsconfig.scip.json`: no tracked `tsconfig.json` exists at HEAD."""
+    `dir/tsconfig.scip.json`: no tracked `tsconfig.json` exists at HEAD.
+    The checkout root ('.') is handled like any other explicit directory."""
     if checkout is None:
         return False
     path = posix_path(project).rstrip("/")
-    if path in ("", ".") or path.endswith(".json"):
+    if not path or path.endswith(".json"):
         return False
-    directory = checkout / path
+    directory = checkout if path == "." else checkout / path
     return directory.is_dir() and not (directory / "tsconfig.json").is_file()
 
 
@@ -1680,6 +1681,14 @@ def _reachable_files(
     return files
 
 
+def _base_reach_members(base_tree: _Tree, projects: list[str] | None) -> list[str] | None:
+    """BASE reachability uses the discovered BASE members, or the caller's
+    explicit project set when BASE discovery found no umbrella root."""
+    if base_tree.members:
+        return base_tree.members
+    return projects
+
+
 def _dropped_project_files(
     base_tree: _Tree,
     head_tree: _Tree,
@@ -1690,7 +1699,9 @@ def _dropped_project_files(
     parses: a removed config, a removed projectReference, or a shrink."""
     if base_tree.fallback:
         return []
-    base_reachable = _reachable_files(base_tree, checkout, base_tree.members)
+    base_reachable = _reachable_files(
+        base_tree, checkout, _base_reach_members(base_tree, head_members)
+    )
     head_reachable = _reachable_files(head_tree, checkout, head_members)
     dropped: set[str] = set()
     if base_reachable is not None and head_reachable is not None:
@@ -1752,7 +1763,7 @@ def select_projects_for_delta(
         base_tree is not None
         and not base_tree.fallback
         and base_tree.members is not None
-        and {project_identity(p, checkout) for p in base_tree.members}
+        and {project_identity(p, checkout) for p in _base_reach_members(base_tree, projects) or []}
         != {project_identity(p, checkout) for p in projects}
     ):
         # discovery's member set moved between BASE and HEAD: only the full
@@ -1771,7 +1782,10 @@ def select_projects_for_delta(
         if is_deleted and checkout is not None and base_tree is not None and not base_tree.fallback:
             target_canon = _canonical_rel(checkout, path)
             prefix = path.rstrip("/") + "/"
-            base_reach = _reachable_files(base_tree, checkout, base_tree.members) or set()
+            base_reach = (
+                _reachable_files(base_tree, checkout, _base_reach_members(base_tree, projects))
+                or set()
+            )
             head_reach = _reachable_files(tree, checkout, projects) or set()
             for spelling in sorted(base_reach):
                 if spelling in head_reach and os.path.exists(os.path.join(str(checkout), spelling)):
@@ -1819,7 +1833,10 @@ def select_projects_for_delta(
                                 narrow.append(project)
                     elif is_typescript_path(dropped) and dropped not in dropped_deleted:
                         dropped_deleted.append(dropped)
-                base_reach = _reachable_files(base_tree, checkout, base_tree.members) or set()
+                base_reach = (
+                    _reachable_files(base_tree, checkout, _base_reach_members(base_tree, projects))
+                    or set()
+                )
                 head_reach = _reachable_files(tree, checkout, projects) or set()
                 for changed_file in sorted(base_reach | head_reach):
                     if base_owners.get(changed_file) == head_owners.get(changed_file):
@@ -1878,12 +1895,12 @@ def select_projects_for_delta(
         and path not in base_owners
         and not any(project_owns(project, path) for project in generated_members)
     ]
-    if unowned_ts and (selected or saw_config):
-        return list(projects)
     if dropped_files is not None:
         for path in sorted(set(dropped_deleted)):
             if is_typescript_path(path) and path not in dropped_files:
                 dropped_files.append(path)
+    if unowned_ts and (selected or saw_config):
+        return list(projects)
     return [project for project in projects if project in selected]
 
 

@@ -3232,3 +3232,132 @@ def test_a_resolution_manifest_edit_selects_a_nested_member_that_uses_it(
     full = _merged(tmp_path, members, tree=tree)
     delta = _merged(tmp_path, selected, members, tree)
     assert delta["kept"] == full["kept"]
+
+
+def test_unowned_ts_widening_keeps_the_collected_alias_deletions(
+    tmp_path: Path, compiler: str
+) -> None:
+    _repo(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps(
+                {"files": [], "references": [{"path": "a"}, {"path": "b"}]}
+            ),
+            "a/tsconfig.json": json.dumps({"include": ["../link/src"]}),
+            "real/src/x.ts": "export const x = 1;\n",
+            "b/tsconfig.json": json.dumps({"include": ["src"]}),
+            "b/src/b.ts": "export const b = 1;\n",
+            "extra/ignored.ts": "export const i = 1;\n",
+        },
+    )
+    os.symlink("real", tmp_path / "link")
+    base = _commit(tmp_path, "base symlink and extra")
+    (tmp_path / "real" / "src" / "x.ts").unlink()
+    _write(tmp_path, "extra/ignored.ts", "export const i = 2;\n")
+    _commit(tmp_path, "delete target and edit unowned ts")
+    tree = _MOD.load_tree(tmp_path)
+    base_tree = _MOD.build_base_tree(tmp_path, base)
+    members = _MOD.discover_umbrella_projects(tmp_path, tree=tree)
+    expanded = _MOD.expanded_config_paths(tmp_path, tree=tree)
+    dropped: list[str] = []
+    aliased: list[str] = []
+    selected = _MOD.select_projects_for_delta(
+        members,
+        ["real/src/x.ts", "extra/ignored.ts"],
+        None,
+        expanded,
+        None,
+        tree,
+        tmp_path,
+        base_tree,
+        dropped,
+        aliased,
+        ["real/src/x.ts"],
+    )
+    assert set(selected) == set(members)
+    assert "link/src/x.ts" in dropped
+
+
+def test_an_explicit_project_without_a_root_config_gets_base_reachability(
+    tmp_path: Path, compiler: str
+) -> None:
+    _repo(
+        tmp_path,
+        {
+            "a/tsconfig.json": json.dumps({"include": ["../link/src"]}),
+            "real/src/x.ts": "export const x = 1;\n",
+        },
+    )
+    os.symlink("real", tmp_path / "link")
+    base = _commit(tmp_path, "base explicit project")
+    (tmp_path / "real" / "src" / "x.ts").unlink()
+    _commit(tmp_path, "delete real target")
+    work = tmp_path.parent / f"{tmp_path.name}-explicit"
+    work.mkdir()
+    changed = work / "changed.txt"
+    changed.write_bytes(b"")
+    deleted = work / "deleted.txt"
+    deleted.write_bytes(b"real/src/x.ts\0")
+    dropped = work / "dropped.txt"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(_SCRIPT),
+            "filter",
+            "--changed-file-list",
+            str(changed),
+            "--deleted-file-list",
+            str(deleted),
+            "--base-rev",
+            base,
+            "--checkout",
+            str(tmp_path),
+            "--dropped-file-list",
+            str(dropped),
+            "--",
+            "a",
+        ],
+        capture_output=True,
+        check=True,
+    )
+    assert [name for name in proc.stdout.split(b"\0") if name] == [b"a"]
+    assert b"link/src/x.ts\0" in dropped.read_bytes()
+
+
+def test_an_explicit_root_project_without_tsconfig_selects_its_source_edit(
+    tmp_path: Path, compiler: str
+) -> None:
+    _repo(tmp_path, {"a.js": "module.exports = 1;\n"})
+    base = _git(tmp_path, "rev-parse", "HEAD")
+    _write(tmp_path, "a.js", "module.exports = 2;\n")
+    _commit(tmp_path, "edit js in root")
+    work = tmp_path.parent / f"{tmp_path.name}-root-js"
+    work.mkdir()
+    changed = work / "changed.txt"
+    changed.write_bytes(b"a.js\0")
+    deleted = work / "deleted.txt"
+    deleted.write_bytes(b"")
+    dropped = work / "dropped.txt"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(_SCRIPT),
+            "filter",
+            "--changed-file-list",
+            str(changed),
+            "--deleted-file-list",
+            str(deleted),
+            "--base-rev",
+            base,
+            "--checkout",
+            str(tmp_path),
+            "--dropped-file-list",
+            str(dropped),
+            "--",
+            ".",
+        ],
+        capture_output=True,
+        check=True,
+    )
+    assert [name for name in proc.stdout.split(b"\0") if name] == [b"."]
+    assert dropped.read_bytes() == b""

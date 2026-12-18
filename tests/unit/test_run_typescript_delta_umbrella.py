@@ -1729,3 +1729,30 @@ def test_delta_config_dropping_a_shared_file_indexes_the_competing_member(
     log = _run(tmp_path, repo, base, head)
     assert _targets(_runs(log)) == ["a", "b"]
     assert (tmp_path / "delta.json").is_file()
+
+
+def test_deleting_only_a_symlink_alias_runs_a_deletion_delta(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    files = {
+        "tsconfig.json": json.dumps({"files": [], "references": [{"path": "a"}]}),
+        "a/tsconfig.json": json.dumps({"include": ["../link/src"]}),
+        "real/src/x.ts": "export const x = 1;\n",
+    }
+    for rel, text in files.items():
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    os.symlink("real", repo / "link")
+    _git(tmp_path, "init", "-q", str(repo))
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    base = _git(repo, "rev-parse", "HEAD")
+    (repo / "link").unlink()
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "delete link")
+    head = _git(repo, "rev-parse", "HEAD")
+    proc, log = _run_status(tmp_path, repo, base, head, {"REAL_CONVERT": "1"})
+    assert proc.returncode == 0, proc.stderr
+    assert "no TypeScript changes" not in proc.stdout
+    delta = json.loads((tmp_path / "delta.json").read_text())
+    assert "link/src/x.ts" in delta["deleted_files"]
