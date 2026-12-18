@@ -404,6 +404,9 @@ _INSTEAD: dict[str, str] = {
         "in the dashboard, a source's Privacy and retention… → Exclusion rules",
         "`loom sources rules` (the SDK CLI)",
     ),
+    "cost.summary": operator_read(
+        "on the dashboard's Usage page", "the CLI's `loom call` with this operation"
+    ),
     "erasure.suppressions_remove": (
         "a namespace admin removes a words-kept-out entry on the Erasures tab of Holds and "
         "erasures, under Words kept out after erasures, or with `loom erasure suppressions "
@@ -438,9 +441,6 @@ _INSTEAD: dict[str, str] = {
         "an org admin sets the org's sign-in secret through the API or an SDK"
     ),
     "memory.search": "call loom_search (memory, profile, knowledge and conversations in one call)",
-    "cost.summary": operator_read(
-        "on the dashboard's Usage page", "the CLI's `loom call` with this operation"
-    ),
     "memory.recall": "call conversation.search with phrase or thread_id, or loom_search",
     "namespace.list": "call namespace.list_mine",
     "run.list": "call run.get with a run id",

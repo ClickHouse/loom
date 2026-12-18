@@ -21,19 +21,20 @@ COMMANDS: list[dict[str, Any]] = json.loads(
     (ROOT / "tests/unit/dedicated_commands.json").read_text()
 )
 HEADING = re.compile(r"^(#{1,6}) (.+?)\s*$")
-FENCE = re.compile(r"^\s*(`{3,}|~{3,})")
+FENCE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
 
 
 def headings(lines: list[str]) -> dict[int, tuple[int, str]]:
     """Line index → (level, title) of each heading outside a fenced code block, where a
-    `# comment` is text."""
+    `# comment` is text. A fence closes on a line of its character, at least as long, with
+    nothing after it: a fence line with an info string inside the block is its text."""
     out: dict[int, tuple[int, str]] = {}
     fence = ""
     for i, line in enumerate(lines):
         if m := FENCE.match(line):
             if not fence:
                 fence = m[1]
-            elif m[1][0] == fence[0] and len(m[1]) >= len(fence):
+            elif m[1][0] == fence[0] and len(m[1]) >= len(fence) and not m[2].strip():
                 fence = ""
         elif not fence and (m := HEADING.match(line)):
             out[i] = len(m[1]), m[2]
@@ -115,5 +116,13 @@ def test_a_heading_inside_a_code_fence_is_text() -> None:
     page = (
         "# Probe\n\n## Where to use it\n\n```bash\n# a shell comment\n## Where to use it\n```\n\n"
         "- `a.op`: after the fence\n\n## Next\n\n- `b.op`\n"
+    )
+    assert bullets(section(page) or []) == ["`a.op`: after the fence"]
+
+
+def test_a_fence_line_with_an_info_string_does_not_close_the_block() -> None:
+    page = (
+        "# Probe\n\n## Where to use it\n\n```bash\n```python\n## Where to use it\n```\n\n"
+        "- `a.op`: after the fence\n"
     )
     assert bullets(section(page) or []) == ["`a.op`: after the fence"]

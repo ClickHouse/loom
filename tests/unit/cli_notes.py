@@ -154,14 +154,12 @@ def sdk_answers(monkeypatch: pytest.MonkeyPatch, answer: Answer) -> list[tuple[s
         status, body = answer(called, sent)
         return httpx.Response(status, json=body)
 
-    # The class itself, also when an earlier call in the test already replaced it.
-    real = getattr(httpx.AsyncClient, "__wrapped__", httpx.AsyncClient)
+    real = httpx.AsyncClient
 
     def client(*args: Any, **kw: Any) -> httpx.AsyncClient:
         kw["transport"] = httpx.MockTransport(respond)
         return real(*args, **kw)
 
-    client.__wrapped__ = real  # type: ignore[attr-defined]
     monkeypatch.setattr(httpx, "AsyncClient", client)
     return seen
 

@@ -1,6 +1,6 @@
-"""Request bodies built from an op's input model, for the integration walks that send
-every op: the cross-principal leakage suite, the walk of read ops that must answer below
-500 and the role census (`test_new_op_roles.py`)."""
+"""Request bodies built from an op's input model, and the answer without what was sent,
+for the integration walks that send every op: the cross-principal leakage suite, the walk
+of read ops that must answer below 500 and the role census (`test_new_op_roles.py`)."""
 
 from __future__ import annotations
 
@@ -142,6 +142,12 @@ class _Seed:
 def _post(base: str, token: str, op: str, payload: dict[str, Any]) -> httpx.Response:
     with httpx.Client(base_url=base, timeout=30.0) as c:
         return c.post(f"/v1/{op}", json=payload, headers={"Authorization": f"Bearer {token}"})
+
+
+def unsent(r: httpx.Response, sent: dict[str, Any]) -> dict[str, Any]:
+    """The answer without the fields the caller sent, which it may echo: comparing the
+    answers for a real id and a random one on the rest shows a field that names the row."""
+    return {k: v for k, v in r.json().items() if k not in sent}
 
 
 def _synth_payload(model: type, *, seed: _Seed, namespace: str) -> dict[str, Any] | None:
