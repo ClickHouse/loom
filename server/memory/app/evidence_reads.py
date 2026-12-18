@@ -28,6 +28,7 @@ from server.memory.app.decision_trust import apply_page_trust
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.provenance import classify_trace
+from server.memory.store.reads import WILDCARD_KEY_ORDER
 from server.observability import audit as _audit
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
@@ -153,7 +154,8 @@ async def _key_head(
     """The live row of the key under a concrete agent with a `*` user or session, as
     memory.list accepts: every axis but a `*` one, '-' matched as written. Extracted
     memories carry the extraction's session_id, which a caller auditing a namespace does
-    not know. Still inside the read scope."""
+    not know. Still inside the read scope. Several identities may hold the key: the row a
+    key read with an open axis serves answers (`WILDCARD_KEY_ORDER`)."""
     params: dict[str, Any] = {"o": input.org, "n": input.namespace, "k": input.memory_key}
     axes = ""
     for column, value in (
@@ -171,7 +173,7 @@ async def _key_head(
         "AND tombstoned_at IS NULL"
         + axes
         + scope_and(scope, params)
-        + " ORDER BY status = 'active' DESC, version DESC LIMIT 1",
+        + f" ORDER BY {WILDCARD_KEY_ORDER} LIMIT 1",
         params,
     )
     if not hit:

@@ -7,8 +7,8 @@ import { TextField } from "@clickhouse/click-ui/TextField";
 import { createGrant, revokeGrant, approveGrant, type GrantEntry, type GrantRole, isAuthDisabled } from "../api";
 import { withdrawRequest } from "../lib/membership";
 import { useStore } from "../lib/state";
-import { holdsAdminGrant } from "../lib/role";
-import { needsRole } from "../lib/namespaceRole";
+import { holdsAdminGrant } from "../lib/namespaceUpdate";
+import { needsRole, useNamespaceRoleRead } from "../lib/namespaceRole";
 import { manageLine } from "../lib/callReason";
 import { invalidateShared } from "../lib/sharedReads";
 import { toast, toastError, toastErrorLine } from "../components/Toast";
@@ -217,6 +217,8 @@ export function MembersDialog({
   startAdding = false,
 }: Props) {
   const whoami = useStore((s) => s.whoami);
+  // A scoped or delegated token's own role here, which the grant list does not carry.
+  const held = useNamespaceRoleRead(namespace).role;
   const isCode = kind === "code";
   // A collection is also shared with a group, an agent or everyone (`grants.create`).
   const isCollection = isCollectionName(namespace);
@@ -303,6 +305,7 @@ export function MembersDialog({
     holdsAdminGrant(
       whoami,
       rows?.find((r) => namesMe(r, me)),
+      held,
     );
   // What a change of members does to the documents imported here, read at each open for
   // whoever can make one.
@@ -321,6 +324,7 @@ export function MembersDialog({
             rows.some((r) => namesMe(r, me)),
             isCode,
             name,
+            held,
           );
 
   const onAdd = async () => {

@@ -259,11 +259,17 @@ MEMBERSHIP_DESCRIPTION_CHARS = 80
 _CODE_DESC_RE = re.compile(r"^Code index of (.+?)\s*\(read-only reference data\)\s*$")
 
 
-def lean_memberships(payload: Any) -> Any:
+def lean_memberships(
+    payload: Any, asked: Callable[[dict[str, Any]], bool] = lambda _row: False
+) -> Any:
     """namespace.list_mine rows without default-valued fields, descriptions
-    clipped; the namespace and role always stay."""
+    clipped; the namespace and role always stay. Where the answer read the token's roles
+    (`token_roles_read`), a row whose `token_role` was `asked` (`token_role_asked`) and is
+    null says `none`: the token holds no role there, which a dropped null would leave a
+    model to read as a row nobody asked about."""
     if not isinstance(payload, dict) or not isinstance(payload.get("rows"), list):
         return payload
+    read = payload.get("token_roles_read") is True
     rows = []
     for r in payload["rows"]:
         if not isinstance(r, dict):
@@ -274,6 +280,8 @@ def lean_memberships(payload: Any) -> Any:
             for k, v in r.items()
             if k not in _MEMBERSHIP_DEFAULTS or v != _MEMBERSHIP_DEFAULTS[k]
         }
+        if read and r.get("token_role") is None and asked(r):
+            row["token_role"] = "none"
         desc = row.get("description")
         if isinstance(desc, str):
             # the generated code-namespace text ("Code index of R @ B (read-only
@@ -287,6 +295,18 @@ def lean_memberships(payload: Any) -> Any:
             row["joined_at"] = row["joined_at"][:10]  # the day is what "new here" needs
         rows.append(row)
     return {**payload, "rows": rows}
+
+
+def token_role_asked(row: dict[str, Any]) -> bool:
+    """Whether this request's namespace.list_mine asks the token's own role on `row`
+    (`asks_token_role`)."""
+    from server.auth import context as auth_context
+    from server.identity.app.namespace_membership import asks_token_role
+
+    auth = auth_context.current_auth()
+    if auth is None:
+        return False
+    return asks_token_role(auth, str(row.get("role", "")), str(row.get("status", "active")))
 
 
 def _with_ignored_args(op_name: str, out: Any, arguments: dict[str, Any] | None) -> Any:
@@ -347,7 +367,7 @@ def mcp_op_result(
     if op_name == "memory.for_file" and isinstance(out, dict):
         out = {k: v for k, v in out.items() if k not in _FOR_FILE_NOT_IN_MCP}
     if op_name == "namespace.list_mine":
-        out = lean_memberships(out)
+        out = lean_memberships(out, token_role_asked)
     if op_name == "tracker.duplicate_check" and not _explained(arguments):
         out = lean_dupcheck(out)
     if op_name.startswith("code.") and not _explained(arguments):

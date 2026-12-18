@@ -14,8 +14,9 @@ document's text through `chunk_document`, an ingested one's stored artifact thro
 `chunk_artifact`. Nothing is written and no text leaves this module. A draft is made by
 one of two rules (version 1), judged on the sample:
 
-- over the limit: a chunk's embedding input is over the embedder's input limit, which
-  that provider refuses: the largest smaller size that brings every input under it;
+- over the limit: a chunk's embedding input is over the embedder's input limit, past
+  which it is embedded cut short: the largest smaller size that brings every input under
+  it;
 - sections cut: the size cuts more than a quarter of the sampled sections into more
   chunks than their structure alone makes, over at least `MIN_SAMPLE_DOCUMENTS`
   documents, and the embedder's limit is known: the smallest larger size, up to four
@@ -45,7 +46,7 @@ from typing import Any
 
 from server.core import pg
 from server.core.document_formats import format_of, format_of_media_type
-from server.embedding import count_tokens, get_embedder, input_token_limit
+from server.embedding import Embedder, get_embedder, input_token_limit
 from server.identity.api.models_namespace_tune import (
     ChunkingPreview,
     ChunkingSample,
@@ -168,8 +169,11 @@ class _Measure:
     over: list[str]
 
 
-def _measure(docs: list[_Doc], size: int, stride: int, limit: int | None) -> _Measure:
-    """The sample cut at `size` and `stride`, a stride the caller has clamped to the size."""
+def _measure(
+    docs: list[_Doc], size: int, stride: int, limit: int | None, count: Callable[[str], int]
+) -> _Measure:
+    """The sample cut at `size` and `stride`, a stride the caller has clamped to the size,
+    each embedding input counted by `count`, the embedder's own count its `limit` is in."""
     lengths: list[int] = []
     sections = cut_sections = over = max_tokens = 0
     cut_docs: list[str] = []
@@ -187,9 +191,7 @@ def _measure(docs: list[_Doc], size: int, stride: int, limit: int | None) -> _Me
         over_here = 0
         for _, text, crumb in chunks:
             lengths.append(len(text))
-            tokens = count_tokens(
-                embedding_text(chunk_context(d.title, d.description, crumb), text)
-            )
+            tokens = count(embedding_text(chunk_context(d.title, d.description, crumb), text))
             max_tokens = max(max_tokens, tokens)
             if limit is not None and tokens > limit:
                 over_here += 1
@@ -309,7 +311,7 @@ async def _chunking(
     embedder = await guarded("chunking.embedder", _embedder, None)
     if embedder is None:
         return None, None
-    model, limit = embedder
+    model, limit = embedder.model_name, input_token_limit(embedder)
     docs, unread = await _load(org, ns, rows)
     if not docs:
         skipped.append(f"chunking: none of the {len(rows)} sampled documents could be read")
@@ -317,7 +319,7 @@ async def _chunking(
     # Read once: the values in force for the whole draft, and the guard it carries.
     size, set_stride = settings.knowledge_chunk_size, settings.knowledge_chunk_stride
     stride = min(set_stride, size)
-    before = await asyncio.to_thread(_measure, docs, size, stride, limit)
+    before = await asyncio.to_thread(_measure, docs, size, stride, limit, embedder.count_tokens)
     sample = ChunkingSample(
         cap=cap,
         population=population,
@@ -352,7 +354,7 @@ async def _chunking(
         why = (
             f"{cur.over_input_limit} of {cur.chunks} sampled chunks have an embedding input "
             f"over {model}'s {limit}-token limit (the largest is {cur.max_input_tokens}), "
-            "which the provider refuses, so a write cut like them fails"
+            "past which a chunk is embedded cut short, so its vector misses its end"
         )
         fits = "every input under the limit"
     elif cur.sections and cur.sections_cut > CUT_SHARE * cur.sections:
@@ -392,7 +394,9 @@ async def _chunking(
         return sample, None
     after = None
     for new in sizes:
-        m = await asyncio.to_thread(_measure, docs, new, _stride_for(new, size, stride), limit)
+        m = await asyncio.to_thread(
+            _measure, docs, new, _stride_for(new, size, stride), limit, embedder.count_tokens
+        )
         if m.stats.over_input_limit == 0 and (
             shrink or m.stats.sections_cut <= CUT_SHARE * m.stats.sections
         ):
@@ -468,9 +472,8 @@ def _chunking_proposal(
     )
 
 
-async def _embedder() -> tuple[str, int | None]:
-    e = get_embedder()
-    return str(e.model_name), input_token_limit(e)
+async def _embedder() -> Embedder:
+    return get_embedder()
 
 
 def _failing_formats(rows: list[dict[str, Any]]) -> dict[str, dict[str, list[str]]]:

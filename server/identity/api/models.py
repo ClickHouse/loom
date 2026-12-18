@@ -351,6 +351,9 @@ class _NamespaceEntry(BaseModel):
     user_corrections: bool | None = None
     # False when link and kind suggestions are off here; None when never set.
     link_suggestions: bool | None = None
+    # `standard` or `restricted` (loom.namespaces.classification). An org admin's reach
+    # covers no restricted namespace: a listed one is read through a grant.
+    classification: Literal["standard", "restricted"] = "standard"
     created_at: datetime
     updated_at: datetime
 
@@ -689,6 +692,11 @@ class NamespaceListMineOutput(BaseModel):
     # The caller's grant rows (newest first), then namespaces named only by the token
     # (role `jwt`), then those a client token reads through its creator.
     rows: list[_MineEntry]
+    # True when the gate answered `token_role` on each row it is asked on (a `jwt` row, and
+    # every row but a pending one of a token scoped per namespace or delegated): a null
+    # there is no role. False with auth off and when the roles could not be read (`degraded`
+    # names `token_roles_unread`).
+    token_roles_read: bool = False
 
 
 class NamespaceMarkSeenInput(BaseModel):

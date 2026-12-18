@@ -57,12 +57,12 @@ def test_grants_are_the_allowlist_and_the_canary() -> None:
     assert _grants() == expected
 
 
-def test_the_digest_is_pinned_at_version_8() -> None:
+def test_the_digest_is_pinned_at_version_9() -> None:
     # A change to a grant, policy, or view needs a new version and digest.
     assert (
         boundary.ENTITY_VERSION,
         boundary.structure_digest(MASKED_EVENT_COLUMNS),
-    ) == (8, "e040a2fb4c2be8c7c5d5eeac71b058dc")
+    ) == (9, "a9492c3ad078c4ed03463dc0930ab01d")
 
 
 def test_documents_grants_name_no_text_column() -> None:

@@ -337,6 +337,31 @@ export async function getNamespace(
   return r.found ? r : null;
 }
 
+/** One row of `namespace.list`: a namespace of the org, as an org admin reads it. */
+export interface OrgNamespace {
+  namespace: string;
+  kind: string;
+  owner_email: string;
+  description: string;
+  tags: string[];
+  visibility: "private" | "public";
+  /** Absent from a server a release behind, which is read as standard. */
+  classification?: "standard" | "restricted";
+}
+
+/** The rows of `namespace.list` one page holds at most. */
+export const ORG_NAMESPACES_LIMIT = 2000;
+
+/** POST /v1/namespace.list: the org's live namespaces, in name order, for an org admin (the
+ *  server leaves out the collections and restricted namespaces it cannot read). One page:
+ *  `truncated` says more namespaces follow it. */
+export async function listOrgNamespaces(
+  org: string,
+  opts: RequestOpts = {},
+): Promise<{ rows: OrgNamespace[]; truncated: boolean }> {
+  return post("/v1/namespace.list", { org, limit: ORG_NAMESPACES_LIMIT }, opts.signal);
+}
+
 /** Toggle whether this namespace records conversation transcripts.
  *  When disabled, conversation.append accepts calls but stores nothing. */
 export async function setConversationLogging(
@@ -709,7 +734,8 @@ export async function listErasures(
   return out;
 }
 
-/** What an erasure or an export covers: one namespace, or one user across the org. */
+/** What an erasure or an export covers: one namespace, or the rows filed under one user id
+ *  across the org. */
 export interface ErasureScope {
   scope_type: "namespace" | "user_id";
   scope_value: string;
@@ -725,12 +751,29 @@ export interface ErasureStepResult {
 export type ErasureStatusValue = "in_progress" | "completed" | "failed";
 
 /** Mirrors `server/erasure/api/erasure.py::ErasureRequestOutput` (the parts shown). */
-export interface ErasureRequestResult {
+export interface ErasureRequestResult extends MemoriesWrittenLeftFields {
   erasure_id: string;
   status: ErasureStatusValue;
   steps: ErasureStepResult[];
   residue_count: number;
   failure_reason: string;
+}
+
+/** Mirrors `server/erasure/api/erasure.py::MemoriesWrittenLeft`. */
+export interface MemoriesWrittenLeft {
+  namespace: string;
+  memories: number;
+}
+
+/** For a user erasure: the memories the person wrote under their own account, deleted ones
+ *  included, filed under another user id (usually '-'), so outside its scope
+ *  (`server/erasure/api/erasure.py`). */
+export interface MemoriesWrittenLeftFields {
+  /** By namespace, at most 100; `[]` none; `null` could not be read; absent from a server
+   *  a release behind. */
+  memories_written_left?: MemoriesWrittenLeft[] | null;
+  /** More namespaces hold such memories than the list names. */
+  memories_written_left_truncated?: boolean;
 }
 
 /** POST /v1/erasure.request: runs the delete saga, which deletes every row of the scope
@@ -746,7 +789,7 @@ export async function requestErasure(
 }
 
 /** Mirrors `server/erasure/api/erasure.py::ErasureStatusOutput` (the parts shown). */
-export interface ErasureStatus extends ErasureHoldFields {
+export interface ErasureStatus extends ErasureHoldFields, MemoriesWrittenLeftFields {
   found: boolean;
   erasure_id: string;
   scope_type: string | null;
@@ -1157,13 +1200,15 @@ export async function listPolicyDecisions(
 // Shape backed by /v1/cost.summary — field names mirror the backend
 // (loom.agent_cost_rollup MV). Do NOT rename here; the server controls
 // these.
-export type CostGroupDim = "namespace" | "agent" | "day" | "operation" | "memory_key" | "user_id";
+export type CostGroupDim = "namespace" | "agent" | "day" | "operation" | "memory_key" | "user_id" | "model";
 
 export interface CostRow {
   day: string | null;
   agent: string | null;
   namespace: string | null;
   user_id: string | null;
+  // Grouped by model: the model whose own cost the row books ('' = no model call).
+  model: string | null;
   operation: string;
   ops: number;
   errors: number;
@@ -1178,7 +1223,7 @@ export interface CostRow {
 export async function listCostRollup(
   id: Pick<Identity, "org" | "namespace">,
   opts: { days?: number; groupBy?: CostGroupDim[]; orgWide?: boolean; includeCache?: boolean } & RequestOpts = {},
-): Promise<{ rows: CostRow[] }> {
+): Promise<{ rows: CostRow[]; total_ops: number }> {
   const body: Record<string, unknown> = {
     org: id.org,
     ...lastDays(opts.days ?? 7),

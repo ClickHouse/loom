@@ -595,6 +595,12 @@ def _copy_oauth_state(ch: Any, unfinished: Unfinished) -> Step:
     return oauth_store.copy_step(ch)
 
 
+def _copy_scim_users(ch: Any, unfinished: Unfinished) -> Step:
+    from server.auth import scim
+
+    return scim.copy_step(ch)
+
+
 def _document_catalog(ch: Any, unfinished: Unfinished) -> Step:
     from server.knowledge.app import blobs_boot
 
@@ -756,6 +762,8 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     # The live clients, refresh grants and owed revocations, then ClickHouse's partition of
     # refresh grants dropped.
     "table_copied:oauth_state": _copy_oauth_state,
+    # Every SCIM user, deactivated and deleted ones too.
+    "table_copied:scim_users": _copy_scim_users,
     "heads_copied:document_catalog": _document_catalog,
     "heads_copied:document_uploaders": _document_uploaders,
     # The active and abandoned projection failures, then the ClickHouse rows deleted but for

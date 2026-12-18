@@ -1,7 +1,17 @@
+import { useCallback } from "react";
 import type { MyNamespaceEntry, WhoAmI } from "../api";
 import { OP_MIN_ROLE, RANK, type GatedOp, type MinRole } from "./canCall";
 import { adminEverywhere, rolePerRow, wieldedRoles } from "./role";
-import { needsRole, serverDecides, type NamespaceRole, type NamespaceRoleRead } from "./namespaceRole";
+import {
+  canWrite,
+  needsRole,
+  roleOnNamespace,
+  serverDecides,
+  useNamespaceRoleRead,
+  type NamespaceRole,
+  type NamespaceRoleRead,
+} from "./namespaceRole";
+import { useStore } from "./state";
 
 // Apart from canCall.ts and namespaceRole.ts, which the boot chunk holds: in-page controls,
 // the assistant's cards and the namespace picker's lazy panel read it, so it stays out of
@@ -384,7 +394,7 @@ export function needsMaintainer(repository: string, whoami: WhoAmI | null = null
  * decides: a `*` claim whose flat role reaches it over a lower grant row (a grant row never
  * caps a `*` claim), or a token scoped per namespace with no direct grant row there.
  * `repository`, a repository's label, names it in the lines, whose "Needs" and join approver
- * are then its maintainer.
+ * are then its maintainer. `name` names any other place by its title (a collection's).
  */
 export function callReason(
   op: GatedNamespaceOp,
@@ -392,8 +402,9 @@ export function callReason(
   whoami: WhoAmI | null,
   namespace: string,
   repository?: string,
+  name?: string,
 ): string | null {
-  return roleReason(minOf(op), read, whoami, namespace, repository);
+  return roleReason(minOf(op), read, whoami, namespace, repository, name);
 }
 
 /**
@@ -407,12 +418,12 @@ export function roleReason(
   whoami: WhoAmI | null,
   namespace: string,
   repository?: string,
+  name: string = repository ?? namespace,
 ): string | null {
   if (allows(min, read.role, whoami)) return null;
-  const name = repository ?? namespace;
   const gap = roleGap(read, whoami, namespace, name, repository ? "a maintainer" : undefined);
   if (gap) return gap;
-  return needsRoleLine(min, read, whoami, namespace, repository) ?? serverDecides(name);
+  return needsRoleLine(min, read, whoami, namespace, repository, name) ?? serverDecides(name);
 }
 
 /**
@@ -435,11 +446,12 @@ function needsRoleLine(
   whoami: WhoAmI | null,
   namespace: string,
   repository?: string,
+  name: string = repository ?? namespace,
 ): string | null {
   if (allows(min, read.role, whoami) || roleGap(read, whoami, namespace)) return null;
   if (whoami && !rolePerRow(whoami) && starReaches(whoami, namespace, min)) return null;
   if (scopedUnseen(whoami, holdsDirectRow(read.rows, namespace))) return null;
-  return needsRole(min, repository ?? namespace, whoami, read.role, !!repository);
+  return needsRole(min, name, whoami, read.role, !!repository);
 }
 
 /** A member of a repository's namespace (a live grant on a `code` row): the server admits its
@@ -449,5 +461,21 @@ export function codeMember(read: NamespaceRoleRead, namespace: string): boolean 
   // A claim-only row (`jwt`) is no grant: the member rule wants a live one.
   return !!read.rows?.some(
     (m) => m.namespace === namespace && m.kind === "code" && m.status !== "pending" && m.role !== "jwt",
+  );
+}
+
+/** Why the caller cannot write each namespace, for controls that send a write to documents
+ *  of several (a group confirm): `needsRole("writer", …)` for a known viewer, else null, so
+ *  an unknown role never locks a control. `name` and `isCode` name a repository's trunk by
+ *  its label, in its words. */
+export function useWriterReason(): (namespace: string, name?: string, isCode?: boolean) => string | null {
+  const whoami = useStore((s) => s.whoami);
+  const { rows } = useNamespaceRoleRead(undefined);
+  return useCallback(
+    (namespace: string, name = namespace, isCode = false) => {
+      const role = roleOnNamespace(whoami, rows, namespace);
+      return canWrite(role) ? null : needsRole("writer", name, whoami, role, isCode);
+    },
+    [whoami, rows],
   );
 }

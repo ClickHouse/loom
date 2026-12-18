@@ -7243,8 +7243,54 @@ pub enum UpstreamChangeChange {
     Retired,
     #[serde(rename = "expired")]
     Expired,
+    #[serde(rename = "refuted")]
+    Refuted,
+    #[serde(rename = "set_aside")]
+    SetAside,
     #[serde(other)]
     Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum UpstreamCauseKind {
+    #[serde(rename = "experiment")]
+    Experiment,
+    #[serde(rename = "writer")]
+    Writer,
+    #[serde(rename = "set_aside")]
+    SetAside,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum UpstreamCauseReason {
+    #[serde(rename = "priority")]
+    Priority,
+    #[serde(rename = "constraint")]
+    Constraint,
+    #[serde(rename = "scope")]
+    Scope,
+    #[serde(rename = "premise")]
+    Premise,
+    #[serde(rename = "other")]
+    Other,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct UpstreamCause {
+    pub kind: UpstreamCauseKind,
+    #[serde(default = "default_upstream_cause_experiment_key")]
+    pub experiment_key: String,
+    #[serde(default = "default_upstream_cause_reason")]
+    pub reason: Option<UpstreamCauseReason>,
+    #[serde(default = "default_upstream_cause_note")]
+    pub note: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -7326,6 +7372,8 @@ pub struct UpstreamChange {
     pub changed_at: String,
     #[serde(default = "default_upstream_change_changed_by")]
     pub changed_by: Option<String>,
+    #[serde(default = "default_upstream_change_cause")]
+    pub cause: Option<UpstreamCause>,
     #[serde(default = "default_upstream_change_successor")]
     pub successor: Option<SuccessorRef>,
     pub since: String,
@@ -8274,6 +8322,10 @@ pub enum UpstreamFlagChange {
     Retired,
     #[serde(rename = "expired")]
     Expired,
+    #[serde(rename = "refuted")]
+    Refuted,
+    #[serde(rename = "set_aside")]
+    SetAside,
     #[serde(other)]
     Unknown,
 }
@@ -31375,6 +31427,10 @@ pub enum SettledNoteChange {
     Retired,
     #[serde(rename = "expired")]
     Expired,
+    #[serde(rename = "refuted")]
+    Refuted,
+    #[serde(rename = "set_aside")]
+    SetAside,
     #[serde(other)]
     Unknown,
 }
@@ -33284,6 +33340,13 @@ pub struct ErasureStepResult {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct MemoriesWrittenLeft {
+    pub namespace: String,
+    pub memories: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ErasureRequestOutput {
     pub erasure_id: String,
     pub status: ErasureRequestOutputStatus,
@@ -33299,6 +33362,12 @@ pub struct ErasureRequestOutput {
     pub verified_at: Option<String>,
     #[serde(default = "default_erasure_request_output_census")]
     pub census: Option<std::collections::HashMap<String, Integer>>,
+    #[serde(default = "default_erasure_request_output_held_skipped")]
+    pub held_skipped: Option<Integer>,
+    #[serde(default = "default_erasure_request_output_waiting_on_holds")]
+    pub waiting_on_holds: Option<Vec<WaitingOnHold>>,
+    #[serde(default = "default_erasure_request_output_holds_partial")]
+    pub holds_partial: Option<bool>,
     #[serde(default = "default_erasure_request_output_purge")]
     pub purge: bool,
     #[serde(default = "default_erasure_request_output_failure_reason")]
@@ -33307,6 +33376,10 @@ pub struct ErasureRequestOutput {
     pub steps_completed: Vec<String>,
     #[serde(default = "default_erasure_request_output_ignored_args")]
     pub ignored_args: Vec<String>,
+    #[serde(default = "default_erasure_request_output_memories_written_left")]
+    pub memories_written_left: Option<Vec<MemoriesWrittenLeft>>,
+    #[serde(default = "default_erasure_request_output_memories_written_left_truncated")]
+    pub memories_written_left_truncated: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -33800,6 +33873,10 @@ pub struct ErasureStatusOutput {
     pub sources_without_reader: Option<Vec<SourceWithoutReader>>,
     #[serde(default = "default_erasure_status_output_sources_without_reader_truncated")]
     pub sources_without_reader_truncated: bool,
+    #[serde(default = "default_erasure_status_output_memories_written_left")]
+    pub memories_written_left: Option<Vec<MemoriesWrittenLeft>>,
+    #[serde(default = "default_erasure_status_output_memories_written_left_truncated")]
+    pub memories_written_left_truncated: bool,
     #[serde(default = "default_erasure_status_output_held_skipped")]
     pub held_skipped: Option<Integer>,
     #[serde(default = "default_erasure_status_output_waiting_on_holds")]
@@ -77923,6 +78000,15 @@ pub enum NamespaceEntryVisibility {
     Public,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum NamespaceEntryClassification {
+    #[serde(rename = "standard")]
+    Standard,
+    #[serde(rename = "restricted")]
+    Restricted,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct NamespaceEntry {
@@ -77959,6 +78045,8 @@ pub struct NamespaceEntry {
     pub user_corrections: Option<bool>,
     #[serde(default = "default_namespace_entry_link_suggestions")]
     pub link_suggestions: Option<bool>,
+    #[serde(default = "default_namespace_entry_classification")]
+    pub classification: NamespaceEntryClassification,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -78167,6 +78255,8 @@ pub struct MineEntry {
 #[non_exhaustive]
 pub struct NamespaceListMineOutput {
     pub rows: Vec<MineEntry>,
+    #[serde(default = "default_namespace_list_mine_output_token_roles_read")]
+    pub token_roles_read: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -81938,6 +82028,32 @@ pub struct WorklistItem {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum WorklistEntryDependentKind {
+    #[serde(rename = "requirement")]
+    Requirement,
+    #[serde(rename = "hypothesis")]
+    Hypothesis,
+    #[serde(rename = "experiment")]
+    Experiment,
+    #[serde(rename = "decision")]
+    Decision,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum WorklistEntryDependentState {
+    #[serde(rename = "refuted")]
+    Refuted,
+    #[serde(rename = "set_aside")]
+    SetAside,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum NamespaceWorklistOutputOpenDraftOutAuthorKind {
     #[serde(rename = "person")]
     Person,
@@ -82003,6 +82119,10 @@ pub struct WorklistEntry {
     pub upstream_changed_rows: Option<Integer>,
     #[serde(default = "default_worklist_entry_upstream_dependents_flagged")]
     pub upstream_dependents_flagged: Option<Integer>,
+    #[serde(default = "default_worklist_entry_dependent_kind")]
+    pub dependent_kind: Option<WorklistEntryDependentKind>,
+    #[serde(default = "default_worklist_entry_dependent_state")]
+    pub dependent_state: Option<WorklistEntryDependentState>,
     #[serde(default = "default_worklist_entry_open_drafts")]
     pub open_drafts: Option<Vec<NamespaceWorklistOutputOpenDraftOut>>,
 }
@@ -101981,6 +102101,18 @@ fn default_instruction_ref_rewrite_declined() -> bool {
 fn default_upstream_change_changed_by() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_upstream_cause_experiment_key() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_upstream_cause_reason() -> Option<UpstreamCauseReason> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_upstream_cause_note() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_upstream_change_cause() -> Option<UpstreamCause> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_upstream_change_successor() -> Option<SuccessorRef> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -106958,6 +107090,15 @@ fn default_erasure_request_output_verified_at() -> Option<String> {
 fn default_erasure_request_output_census() -> Option<std::collections::HashMap<String, Integer>> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_erasure_request_output_held_skipped() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_request_output_waiting_on_holds() -> Option<Vec<WaitingOnHold>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_request_output_holds_partial() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_erasure_request_output_purge() -> bool {
     serde_json::from_str("true").expect("schema default")
 }
@@ -106969,6 +107110,12 @@ fn default_erasure_request_output_steps_completed() -> Vec<String> {
 }
 fn default_erasure_request_output_ignored_args() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_erasure_request_output_memories_written_left() -> Option<Vec<MemoriesWrittenLeft>> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_erasure_request_output_memories_written_left_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_speaker_preview_document_item_time() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
@@ -107064,6 +107211,12 @@ fn default_erasure_status_output_sources_without_reader() -> Option<Vec<SourceWi
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_erasure_status_output_sources_without_reader_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_erasure_status_output_memories_written_left() -> Option<Vec<MemoriesWrittenLeft>> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_erasure_status_output_memories_written_left_truncated() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_erasure_status_output_held_skipped() -> Option<Integer> {
@@ -114214,6 +114367,9 @@ fn default_namespace_entry_user_corrections() -> Option<bool> {
 fn default_namespace_entry_link_suggestions() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_namespace_entry_classification() -> NamespaceEntryClassification {
+    serde_json::from_str("\"standard\"").expect("schema default")
+}
 fn default_namespace_list_output_next_cursor() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -114264,6 +114420,9 @@ fn default_mine_entry_open_document_drafts() -> Option<Integer> {
 }
 fn default_mine_entry_open_marks() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_list_mine_output_token_roles_read() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_ontology_entry_cardinality() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -114687,6 +114846,12 @@ fn default_worklist_entry_upstream_changed_rows() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_worklist_entry_upstream_dependents_flagged() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_worklist_entry_dependent_kind() -> Option<WorklistEntryDependentKind> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_worklist_entry_dependent_state() -> Option<WorklistEntryDependentState> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_namespace_worklist_output_open_draft_out_clears_marks() -> Vec<String> {

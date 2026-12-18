@@ -496,17 +496,33 @@ def test_on_an_org_host_a_call_naming_another_org_is_told_the_hosts_org(
 
 
 @pytest.mark.parametrize(
-    "key", ["orgg", "Org", "ORG", "orgId", "organization", "tenant_org", "target-org-name"]
+    ("key", "close"),
+    [
+        ("orgg", True),
+        ("Org", False),
+        ("ORG", False),
+        ("orgId", False),
+        ("organization", False),
+        ("tenant_org", True),
+        ("target-org-name", False),
+    ],
 )
-def test_a_key_that_names_an_org_is_not_filled(seen: list[tuple[str, str, str]], key: str) -> None:
+def test_a_key_that_names_an_org_is_not_filled(
+    seen: list[tuple[str, str, str]], key: str, close: bool
+) -> None:
     """A key the op does not read that names an org means the call meant one:
     validation names `org` rather than the call running in the token's org, so a
-    platform admin's `organization` never acts in its home org."""
+    platform admin's `organization` never acts in its home org. A write refuses a key
+    close to one of its fields first (UNKNOWN_ARGUMENT)."""
     body = {key: "acme", "namespace": "ns1", "agent": "a", "memory_key": "k"}
     assert _missing(_post("memory.get", body)) == {"org"}
-    # A write refuses a key close to one of its fields first (UNKNOWN_ARGUMENT).
-    write = _post("memory.set", {**body, "value": "v"}, role="writer").json()["detail"]
-    assert write.get("did_you_mean") == {key: "org"} or _named(write) == {"org"}
+    write = _post("memory.set", {**body, "value": "v"}, role="writer")
+    assert write.status_code == 422, write.text
+    detail = write.json()["detail"]
+    if close:
+        assert (detail["code"], detail["did_you_mean"]) == ("UNKNOWN_ARGUMENT", {key: "org"})
+    else:
+        assert (detail["code"], _named(detail)) == ("VALIDATION_FAILED", {"org"})
     assert seen == []
 
 

@@ -49,7 +49,7 @@ import { isModifiedClick } from "../lib/graphLink";
 import { useAbortableEffect } from "../lib/hooks";
 import { useNamespaceRoleRead } from "../lib/namespaceRole";
 import { oneOf } from "../lib/oneOf";
-import { hasAdminClaim } from "../lib/role";
+import { adminEverywhere } from "../lib/role";
 import { navigationHref, useIdentity, useStore } from "../lib/state";
 
 // Its chunk loads on the first open, as on the Memories page.
@@ -146,8 +146,9 @@ export function CopyRulePreviewDialog({
   const whoami = useStore((s) => s.whoami);
   const roleRead = useNamespaceRoleRead(identity.namespace);
   // An administrator, who decides the copies a run proposes, is shown the way to the queue
-  // after a run; a writer decides only the session memories it wrote.
-  const decides = hasAdminClaim(whoami) || roleRead.role === "admin";
+  // after a run; a writer decides only the session memories it wrote. A delegated token's
+  // admin claim counts only where it acts as admin (`adminEverywhere`, `roleOnNamespace`).
+  const decides = adminEverywhere(whoami) || roleRead.role === "admin";
   const [attempt, setAttempt] = useState(0);
   const [read, setRead] = useState<PreviewRead | null>(null);
   // The answer of a run that wrote: it takes the preview's place.

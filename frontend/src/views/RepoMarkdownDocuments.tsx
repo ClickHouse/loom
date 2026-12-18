@@ -30,6 +30,7 @@ import { enableEffects, turnOnDocuments } from "../components/docs/turnOnDocumen
 import { toast } from "../components/Toast";
 import { Alert, fieldError } from "../components/ui";
 import { needsMaintainer } from "../lib/callReason";
+import { useStore } from "../lib/state";
 import { humanizeError } from "../lib/errorWords";
 import { fmtInt } from "../lib/format";
 import { isOpAbsent } from "../lib/opAbsent";
@@ -134,6 +135,7 @@ export function RepoMarkdownDocuments({
   /** The option was stored: the op's answer. */
   onSaved: (stored: StoredOption) => void;
 }) {
+  const whoami = useStore((s) => s.whoami);
   // The stored option. The repositories listing serves it from a cached status, so after a
   // save the form keeps the op's answer instead of the row, and the card hands the answer
   // back in `entry` while the row says an option a save here replaced.
@@ -254,7 +256,7 @@ export function RepoMarkdownDocuments({
       />
       {!editable && (
         <p id={`${id}-why`} className="text-xs text-text-muted">
-          {needsMaintainer(repo)}
+          {needsMaintainer(repo, whoami)}
         </p>
       )}
       {editable && draft.enabled && (

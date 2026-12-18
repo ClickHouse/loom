@@ -2906,6 +2906,9 @@ type MarkTrendDay = wire.MarkTrendDay
 // MarkedWrong is a model used by Loom operations.
 type MarkedWrong = wire.MarkedWrong
 
+// MemoriesWrittenLeft is a model used by Loom operations.
+type MemoriesWrittenLeft = wire.MemoriesWrittenLeft
+
 // MemoryAgentsListInput is the request to memory.agents_list.
 type MemoryAgentsListInput = wire.MemoryAgentsListInput
 
@@ -5566,6 +5569,9 @@ type UIVitalsOutput = wire.UIVitalsOutput
 
 // UpgradeSeparated is a model used by Loom operations.
 type UpgradeSeparated = wire.UpgradeSeparated
+
+// UpstreamCause is a model used by Loom operations.
+type UpstreamCause = wire.UpstreamCause
 
 // UpstreamChange is a model used by Loom operations.
 type UpstreamChange = wire.UpstreamChange

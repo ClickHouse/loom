@@ -169,6 +169,10 @@ class Operation:
     # run), and MCP's refusal of an op it keeps off names it too. "": the refusal says only
     # what the gate says.
     refused_instead: str = ""
+    # A function of (detail, status) applied to every coded error detail this op answers,
+    # on both transports, before `category` and `retryable` are filled in. None: the
+    # detail as raised.
+    error_detail: Callable[[dict[str, Any], int], dict[str, Any]] | None = None
     # The op's arguments and answer stay out of every diagnostic, even when the caller
     # opts into capture; its ledger row keeps only a closed outcome status
     # (`server.core.operation_privacy.PRIVATE_STATUSES`). Its answer is fenced per

@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import Callable, Iterator
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -681,6 +682,21 @@ def test_capabilities_of_a_contract_version_that_is_not_the_integer_1_are_refuse
     body = {"contract_version": version, "extractor": {"name": "x"}, "max_bytes": 1, "formats": []}
     with pytest.raises(ValueError, match="contract_version"):
         extractors._capabilities(json.dumps(body).encode())
+
+
+async def test_a_transcriber_declares_no_format_this_server_routes(tmp_path: Path) -> None:
+    """A transcriber's capabilities read as a document extractor's: its `audio` and
+    `video` are formats this server does not route, so it declares none."""
+    from loom_extractor.stt.config import SttConfig
+    from loom_extractor.stt.profiles import declared_by_profile
+
+    stt = SttConfig(models_dir=tmp_path, work_dir=tmp_path)
+    app = service.create_app(service.Config(token=TOKEN, stt=stt), declared_by_profile(stt))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://x") as c:
+        r = await c.get("/v1/capabilities", headers={"Authorization": f"Bearer {TOKEN}"})
+    assert {f["format"] for f in r.json()["formats"]} == {"audio", "video"}
+    caps = extractors._capabilities(r.content)
+    assert (caps.name, caps.formats) == ("loom-transcriber", frozenset())
 
 
 async def test_a_listing_logs_no_credential_of_a_service_it_cannot_read(

@@ -58,7 +58,7 @@ type RefreshMs = (typeof REFRESH_CHOICES)[number]["ms"];
 const ANY = "*";
 const ME = "me";
 
-export const PICK_REPOSITORY = "Pick a repository first";
+export const PICK_REPOSITORY = "Pick a repository to filter by PR number";
 export const COMPARE_CAP = `You can compare up to ${COMPARE_MAX} runs`;
 export const SELECT_TO_COMPARE = `Select 2 to ${COMPARE_MAX} runs`;
 export const PR_NEEDS_NEWER = "Finding runs by PR needs a newer server.";
@@ -538,26 +538,19 @@ export function ActiveBoard(p: {
               </Select.Item>
             ))}
           </Select>
-          <div className="flex shrink-0 items-center gap-2">
-            <div className="w-28">
-              <TextField
-                aria-label="Pull request"
-                placeholder="PR number"
-                inputMode="numeric"
-                value={prDraft}
-                onChange={(v) => {
-                  if (!prBlocked) typePr(v);
-                }}
-                readOnly={prBlocked}
-                aria-disabled={prBlocked || undefined}
-                aria-describedby={prBlocked ? prHintId : undefined}
-              />
-            </div>
-            {prBlocked && (
-              <span id={prHintId} className="whitespace-nowrap text-xs text-text-muted">
-                {PICK_REPOSITORY}
-              </span>
-            )}
+          <div className="w-28 shrink-0">
+            <TextField
+              aria-label="Pull request"
+              placeholder="PR number"
+              inputMode="numeric"
+              value={prDraft}
+              onChange={(v) => {
+                if (!prBlocked) typePr(v);
+              }}
+              readOnly={prBlocked}
+              aria-disabled={prBlocked || undefined}
+              aria-describedby={prBlocked ? prHintId : undefined}
+            />
           </div>
           {allNamespaces && (
             <Select
@@ -588,6 +581,13 @@ export function ActiveBoard(p: {
           </Select>
         </div>
       </ListToolbar>
+      {/* Under the bar, not in it: in the row it pushed the last filter past the row's edge
+          at desktop widths. */}
+      {prBlocked && (
+        <p id={prHintId} className="-mt-2 mb-2 text-xs text-text-muted">
+          {PICK_REPOSITORY}
+        </p>
+      )}
       {/* Mounted with the toolbar, so the cap is said when it is reached. */}
       <p role="status" className={full ? "mb-2 text-xs text-text-muted" : "sr-only"}>
         {full ? COMPARE_CAP : ""}

@@ -202,11 +202,13 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import difflib
 import json
 import math
 import sys
+import typing
 from collections.abc import Sequence
-from typing import Any, NamedTuple, Protocol
+from typing import Any, NamedTuple, NoReturn, Protocol
 from urllib.parse import parse_qsl, urlsplit
 
 from loom import (
@@ -247,8 +249,10 @@ from loom import (
     cli_why,
     cli_worklist,
     credentials,
+    ops,
 )
 from loom.cli_declaration import agent_options, answer_hint, scope
+from loom.cli_default_namespace import take_identity
 from loom.cli_docs import _escaped
 from loom.errors import BackendUnavailable
 from loom.ops import OPS
@@ -379,11 +383,16 @@ def _take_tokens(
     except cli_fields.UnknownField as e:
         # The route sends the body as given, with no org: the server options alone.
         route = ["loom", "call", f"/v1/{e.op}"]
-        parser.error(f"{e}: {cli_output.printed_command(route, cli_output.server_words(args))}")
+        _refuse(parser, f"{e}: {cli_output.printed_command(route, cli_output.server_words(args))}")
     except (cli_fields.FieldError, argparse.ArgumentTypeError) as e:
-        parser.error(str(e))
+        _refuse(parser, str(e))
     except (ValueError, OSError) as e:
-        parser.error(f"--data: {e}")
+        _refuse(parser, f"--data: {e}")
+
+
+def _refuse(parser: argparse.ArgumentParser, message: str) -> NoReturn:
+    """A refused field, as argparse words an error, without the usage of every command."""
+    parser.exit(2, f"{parser.prog}: error: {message}\n")
 
 
 def _server(args: argparse.Namespace) -> str | None:
@@ -394,6 +403,27 @@ def _server(args: argparse.Namespace) -> str | None:
     if args.profile:
         return str(args.server) if args.server else None
     return str(args.server or credentials.call_server()).rstrip("/")
+
+
+def _takes_default_namespace(op: str) -> bool:
+    """Whether the token's default namespace fills `op`'s, as MCP fills it: an op that
+    takes a namespace, but no code op, whose namespace comes from the code plane, and no
+    tracker op, which names a tracker index."""
+    if op.startswith(("code.", "tracker.")):
+        return False
+    return "namespace" in typing.get_type_hints(getattr(ops, OPS[op].input))
+
+
+def _in_plane_org(op: str) -> bool:
+    """Whether `op` acts in its plane's org when the call names none: a code op, and a
+    tracker op whose org is optional. MCP leaves the same ops unfilled
+    (`mcp_identity.fills_caller_org`), but on a server that sets neither LOOM_TRACKER_ORG
+    nor LOOM_CODE_ORG it fills a token's tracker op with the token's org, which this side
+    cannot see: there such a call from a `*` token names no org and is refused, and
+    --org names one."""
+    if op.startswith("code."):
+        return True
+    return op.startswith("tracker.") and "org" not in getattr(ops, OPS[op].input).__required_keys__
 
 
 async def _call(args: argparse.Namespace) -> tuple[Any, str]:
@@ -412,15 +442,21 @@ async def _call(args: argparse.Namespace) -> tuple[Any, str]:
     )
     try:
         if not args.target.startswith("/"):
-            # The identity an op needs, from the token unless given.
-            claims = agent.transport.token_claims()
-            agent.org = args.org or (claims.org if claims else None) or "dev"
-            agent.namespace = args.namespace or (
-                claims.namespaces[0] if claims and claims.namespaces else "local"
+            # The identity an op needs, from the token unless given; the body's merges
+            # over it.
+            named = body or {}
+            await take_identity(
+                agent,
+                "loom call",
+                org=args.org or str(named.get("org") or ""),
+                namespace=args.namespace or "",
+                defaults="namespace" not in named and _takes_default_namespace(args.target),
+                plane=_in_plane_org(args.target),
             )
             # A person's act only from a person's terminal: an agent's shell may hold
             # this session.
-            body = await _person_only.checked(agent, args.target, body, tokenless=claims is None)
+            tokenless = agent.transport.token_claims() is None
+            body = await _person_only.checked(agent, args.target, body, tokenless=tokenless)
             label = run_header(args.run_id)
             if label:
                 # The transport's hook is what labels a call the SDK makes inside a run.
@@ -533,28 +569,16 @@ shapes replaced by [redacted]; the server keeps that text in its search trace.
 
 
 async def _pointers(args: argparse.Namespace) -> str:
-    """`loom pointers`: the block for the prompt on standard input, or ""."""
-    from loom.agent import Agent
+    """`loom pointers`: the block for the prompt on standard input, or "", in the code
+    plane's org (`cli_default_namespace.code_agent`)."""
+    from loom.cli_default_namespace import code_agent
 
     prompt = sys.stdin.read()
-    agent = Agent(
-        args.org or "",
-        args.namespace,
-        "loom-cli",
-        base_url=_server(args),
-        profile=args.profile,
-        **agent_options(),
-    )
-    try:
-        if not args.org:
-            # The org, from the token unless given, as `loom call` reads it.
-            claims = agent.transport.token_claims()
-            agent.org = (claims.org if claims else None) or "dev"
-        return await agent.code.pointer_block(
+    async with code_agent(args, _server(args)) as agent:
+        block: str = await agent.code.pointer_block(
             prompt, namespace=args.namespace, top_k=args.top_k, checkout_prefix=args.checkout_prefix
         )
-    finally:
-        await agent.close()
+        return block
 
 
 def _pointers_parser(sub: Any) -> None:
@@ -565,7 +589,11 @@ def _pointers_parser(sub: Any) -> None:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     p.add_argument("--namespace", required=True, help="the code namespace to search")
-    p.add_argument("--org", help="its org (default: the token's)")
+    p.add_argument(
+        "--org",
+        help="its org (default: the token's; for a * token, the server's code org; "
+        "with no token, dev)",
+    )
     p.add_argument("--top-k", type=int, default=3, choices=range(1, 6), help="most pointers listed")
     p.add_argument(
         "--checkout-prefix",
@@ -737,7 +765,9 @@ def _call_parser(sub: Any) -> None:
     )
     p.add_argument("--data", help="a JSON body, @file, or - for stdin")
     p.add_argument("--org", help="org for an op (default: the token's)")
-    p.add_argument("--namespace", help="namespace for an op (default: the token's first)")
+    p.add_argument(
+        "--namespace", help="namespace for an op (default: your token's default namespace)"
+    )
     p.add_argument("--method", choices=("GET", "POST"), help="for a /path")
     p.add_argument(
         "--run-id",
@@ -884,6 +914,15 @@ def _unknown_operation(name: str, session: Sequence[str]) -> str:
     server's operations and the route that calls the name. `session` is the run's
     `--server` and `--profile`: neither command sends an org."""
     listing = cli_output.printed_command(["loom", "call", "--list"], session)
+    # A misspelled op: its route serves nothing, so the refusal names the op it meant.
+    # 0.9 takes a name one character off; two ops of one family score up to 0.89
+    # (`memory.create`, `memory.related`).
+    near = difflib.get_close_matches(name, OPS, n=1, cutoff=0.9)
+    if near:
+        return (
+            f"loom call: unknown operation {name!r}; did you mean {near[0]!r}? "
+            f"`{listing}` lists the server's operations"
+        )
     route = cli_output.printed_command(["loom", "call", f"/v1/{name}"], session)
     return (
         f"loom call: unknown operation {name!r}: `{listing}` lists the server's "
@@ -914,12 +953,15 @@ def _op_help(args: argparse.Namespace) -> int:
             # `help.get` is an op call: it sends the org.
             read_on = cli_output.printed_command(words, cli_output.session_words(args))
             print(
-                f"loom call: the reference for {name} is longer than five reads; the rest "
-                f"starts at offset {reference.rest} ({read_on})",
+                f"loom {_typed(args)}: the reference for {name} is longer than five reads; "
+                f"the rest starts at offset {reference.rest} ({read_on})",
                 file=sys.stderr,
             )
         return 0
-    unread = f"loom call: the server's reference for {name} could not be read ({reference.why})"
+    unread = (
+        f"loom {_typed(args)}: the server's reference for {name} could not be read "
+        f"({reference.why})"
+    )
     if op in OPS:
         print(_offline_help(op))
         sys.stdout.flush()
@@ -1057,9 +1099,14 @@ def _run(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
         else:
-            cli_output.report(args.cmd, e)
+            cli_output.report(_typed(args), e)
         return 1
     return 0
+
+
+def _typed(args: argparse.Namespace) -> str:
+    """The command as its errors name it: `memory set` for the `call` it runs as."""
+    return str(getattr(args, "typed", None) or args.cmd)
 
 
 def _run_call(args: argparse.Namespace) -> int:
@@ -1106,10 +1153,21 @@ def _check(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
         parser.error("--run-id labels an op call, not a /path")
 
 
+def parse(parser: argparse.ArgumentParser, words: list[str]) -> argparse.Namespace:
+    """The arguments a run given `words` reads, field tokens taken. A line the parser
+    refuses exits. `loom memory get|set|search` is `loom call memory.get|set|search`,
+    help included."""
+    called = cli_memory.as_call(words)
+    args, extra = parser.parse_known_args(called or words)
+    if called:
+        args.typed = " ".join(words[:2])  # what its errors name
+    _take_tokens(parser, args, extra)
+    return args
+
+
 def main(argv: list[str] | None = None, prog: str = "python -m loom") -> int:
     parser = build_parser(prog)
-    args, extra = parser.parse_known_args(argv)
-    _take_tokens(parser, args, extra)
+    args = parse(parser, list(sys.argv[1:] if argv is None else argv))
     text = getattr(args, "help", None)
     target = getattr(args, "target", None) or ""
     if text is not None and (not target or target.startswith("/") or args.list):
