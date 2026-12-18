@@ -79,9 +79,11 @@ from server.core import (
     content_deliveries,
     jobs,
     lease_writes,
+    mode_steps,
     object_store,
     org_quota,
     pg,
+    pg_code_repos,
     pg_cursors,
     usage_counts,
 )
@@ -2574,6 +2576,12 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "collection steps clear its personal columns (`personal.retire`, "
         "`collections.forget_owner`), and it is deleted with the org."
     ),
+    "loom.code_repos": (
+        "the repository registry's head: a repository entry a person added (GitHub "
+        "owner/name, branch, join rule, a sealed fetch token), deployment configuration "
+        "keyed by (org, namespace) holding no memory or source content; retired by "
+        "active = false with no token, as its ClickHouse table, and deleted with the org."
+    ),
     "loom.graph_inflight": (
         "a random token and a start time per graph projection in flight; no content; "
         "deleted at the projection's end, or by the namespace's next begin once stale."
@@ -2779,25 +2787,42 @@ def _label_actors(spellings: Sequence[str]) -> list[str]:
     return [a for a in label_actors(spellings) if not pg.unstorable(a)]
 
 
+# The Postgres heads the in-use check reads in place of their ClickHouse mirrors'
+# `namespace_census.STATE_TABLES` legs (a mirror's read would wait on the org's deliveries
+# of it), each with the condition of a row a later owner of the name would inherit and the
+# first boot's one-time step that fills the head.
+PG_IN_USE_LIVE: dict[str, tuple[str, str]] = {
+    "loom.code_repos": ("active", pg_code_repos.STEP),
+}
+
+
 async def pg_holds_namespace(org: str, namespace: str) -> bool:
     """Whether the Postgres authority holds a memory head, revision or staged vectors, a
     knowledge document head or delivery, an ingestion job, an upload, a dataset catalog row,
     a source worker enrollment challenge, approval, account or reader row, a schema-check
     definition, an original's catalog row or upload record, a job, a learning candidate or
-    supporter, a task, a conversation thread head, a working-memory block or a conflict
-    allowlist pair of (org, namespace): one committed but not yet delivered to ClickHouse
-    is in no census table there, and a block or a pair is in none."""
+    supporter, a task, a conversation thread head, a working-memory block, a conflict
+    allowlist pair or a live repository entry of (org, namespace): one committed but not yet
+    delivered to ClickHouse is in no census table there, and a block or a pair is in none.
+
+    Raises `mode_steps.StepOpen` until the step that fills each head of `PG_IN_USE_LIVE` has
+    passed: the head reads empty before."""
     if not pg.enabled() or pg.unstorable(org) or pg.unstorable(namespace):
         return False
-    branches = [f"SELECT 1 FROM {t} WHERE org = $1 AND namespace = $2" for t in PG_IN_USE_TABLES]
+    for _, step in PG_IN_USE_LIVE.values():
+        await mode_steps.ready(step)
+    at = "WHERE org = $1 AND namespace = $2"
+    branches = [f"SELECT 1 FROM {t} {at}" for t in PG_IN_USE_TABLES]
+    branches += [f"SELECT 1 FROM {t} {at} AND {live}" for t, (live, _) in PG_IN_USE_LIVE.items()]
     row = await pg.fetchrow(" UNION ALL ".join(branches) + " LIMIT 1", org, namespace)
     return row is not None
 
 
 async def pg_holds_org(org: str) -> bool:
-    """Whether the Postgres authority holds a registry row of `org` or a row of a table
-    `pg_holds_namespace` reads: one committed but not yet delivered to ClickHouse makes
-    the org taken there too."""
+    """Whether the Postgres authority holds a registry row of `org` or a row of a table of
+    `PG_IN_USE_TABLES`: one committed but not yet delivered to ClickHouse makes the org
+    taken there too. A head of `PG_IN_USE_LIVE` is left out: `org_in_use` reads its mirror
+    in ClickHouse, which waits for the org's undelivered entries."""
     if not pg.enabled() or pg.unstorable(org):
         return False
     tables = ("loom.namespaces", *PG_IN_USE_TABLES)

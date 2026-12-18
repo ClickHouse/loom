@@ -327,6 +327,8 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
         (("namespace", "text"), ("thread_id", "text"), ("agent", "text"), ("msg_id", "text")),
     ),
     Batch("loom.conversation_marks", (("namespace", "text"),)),
+    # A mirrored head, after `loom.mirror_deliveries` as the others.
+    Batch("loom.code_repos", (("namespace", "text"),)),
 )
 
 # The org-keyed Postgres tables whose rows stay, and why.

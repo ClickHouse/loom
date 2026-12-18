@@ -4,7 +4,8 @@ A registry write's notice names its namespace (`grant_cache.on_namespace`): the 
 that org marks the name pending, and its next use reads that row alone and patches it. A
 read under way when a name arrives, whole or of pending names, keeps the name pending in its
 result. A move that names nothing (a missed notice, a reconnect's read) drops the org's
-snapshot whole. Order does not matter: a patch reads the current row.
+snapshot whole. Order does not matter: a patch reads the current row. A cache of single
+rows (`NamedEntries`) drops the entry a notice names instead.
 docs/architecture/storage-layout.md#cache-generations.
 """
 
@@ -15,8 +16,10 @@ import random
 import time
 from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass, field
+from typing import Any, overload
 
 from server.core import grant_cache, pg_listen
+from server.core.ttl_cache import TtlCache
 from server.settings import settings
 
 # The lifetime of a snapshot nothing dropped while no verified listener hears notices.
@@ -140,3 +143,58 @@ class OrgSnapshots[V]:
         if not heard.dropped:  # else a move since it began voids it for the next caller
             self._kept[org] = out
         return out
+
+
+class NamedEntries[V]:
+    """A cache of registry values keyed (org, namespace) that notices keep current: a
+    notice drops the entry it names, and a move that names nothing every entry of the
+    org. An entry holds the count of its org's whole drops when it was put, and the cache
+    treats it as expired once that count moved (`TtlCache.is_voided`), so a whole drop
+    visits no entry and the entries it voided leave like expired ones, not counted as
+    evictions.
+    `put` keeps nothing read while a notice of its org arrived: the read may have begun
+    before that change committed. Under ClickHouse-only no notice arrives and the entries
+    live their TTL."""
+
+    def __init__(self, cache: TtlCache[tuple[str, str], tuple[int, V]]) -> None:
+        self._cache = cache
+        self._heard: dict[str, int] = {}
+        self._dropped: dict[str, int] = {}
+        cache.is_voided = self._is_voided
+        grant_cache.on_namespace(self._drop)
+
+    def heard(self, org: str) -> int:
+        """How many notices of `org` arrived: taken before a read and handed to `put`."""
+        return self._heard.get(org, 0)
+
+    @overload
+    def get(self, key: tuple[str, str]) -> V | None: ...
+    @overload
+    def get[D](self, key: tuple[str, str], default: D) -> V | D: ...
+    def get(self, key: tuple[str, str], default: Any = None) -> Any:
+        hit = self._cache.get(key)
+        return default if hit is None else hit[1]
+
+    def put(
+        self, key: tuple[str, str], value: V, heard: int, *, started: float | None = None
+    ) -> None:
+        """Keep `value` unless a notice of its org arrived since `heard` was taken."""
+        org = key[0]
+        if self.heard(org) == heard:
+            self._cache.put(key, (self._dropped.get(org, 0), value), started=started)
+
+    def pop(self, key: tuple[str, str]) -> None:
+        self._cache.pop(key)
+
+    def clear(self) -> None:
+        self._cache.clear()
+
+    def _is_voided(self, key: tuple[str, str], hit: tuple[int, V]) -> bool:
+        return hit[0] != self._dropped.get(key[0], 0)
+
+    def _drop(self, org: str, namespace: str | None) -> None:
+        self._heard[org] = self.heard(org) + 1
+        if namespace is None:
+            self._dropped[org] = self._dropped.get(org, 0) + 1
+        else:
+            self._cache.pop((org, namespace))

@@ -21,7 +21,7 @@ _WAITING = re.compile(
 _CONFLICTS = re.compile(r"\bconflicts?\b", re.I)
 # The line the dashboard sends before a question: the page it is asked from, then the item
 # "Ask about this" named, if any (frontend/src/views/assistant/pageContext.ts).
-_PAGE_LINE = re.compile(r"Context: [^\n]*? page(?:, (?P<item>[^\n]*))?\n\n")
+_PAGE_PREFIX = "Context: "
 
 Plan = list[tuple[str, dict[str, object]]]
 
@@ -29,10 +29,16 @@ Plan = list[tuple[str, dict[str, object]]]
 def asked(message: str) -> tuple[str, str]:
     """A question's words and the item the dashboard's line names ('' for none), without
     the page it was asked from, which says where it was asked, not what about."""
-    line = _PAGE_LINE.match(message)
-    if line is None:
+    if not message.startswith(_PAGE_PREFIX):
         return message, ""
-    return message[line.end() :], line["item"] or ""
+    end = message.find("\n")
+    if end == -1 or not message.startswith("\n\n", end):
+        return message, ""
+    # Only the first separator belongs to the page. The item can contain the same words.
+    page, separator, item = message[len(_PAGE_PREFIX) : end].partition(" page, ")
+    if not separator and not page.endswith(" page"):
+        return message, ""
+    return message[end + 2 :], item
 
 
 def initial(questions: list[str]) -> Plan:
