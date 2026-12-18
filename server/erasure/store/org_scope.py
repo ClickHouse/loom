@@ -351,6 +351,8 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     Batch("loom.knowledge_source_retirements", (("namespace", "text"), ("source_id", "text"))),
     Batch("loom.knowledge_source_exclusions", (("namespace", "text"), ("name", "text"))),
     Batch("loom.context_offloads", (("namespace", "text"), ("blob_key", "text"))),
+    # The record schemas, with no ClickHouse mirror.
+    Batch("loom.record_schemas", (("namespace", "text"), ("name", "text"))),
 )
 
 # The org-keyed Postgres tables whose rows stay, and why.

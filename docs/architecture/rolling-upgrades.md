@@ -6582,7 +6582,7 @@ in ClickHouse as before.
      process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
      ([how a table moves](storage-layout.md#how-a-table-moves)); `loom migrate` run before
-     the start runs them first. N names these thirty-six steps:
+     the start runs them first. N names these thirty-seven steps:
      `queue_carried:delete_version_checks`, which carries the owed delete_version checks
      into Postgres jobs (rule 323), `run_claims_copied`, which copies the run id claims
      (rule 343), `tasks_copied`, which copies the live tasks and empties the lease KeeperMap
@@ -6624,13 +6624,14 @@ in ClickHouse as before.
      document-source registry's copies (rule 454),
      `heads_copied:knowledge_source_retirements` and
      `heads_copied:knowledge_source_exclusions`, the retirement queue's and the exclusion
-     lists' copies (rule 460), and `shared_copy` and `shared_unpartition`, which copy each
-     shared copy's newest `loom.shared` row into its Postgres head, then rebuild
-     `loom.shared` without its partition key. A step may be added only by a release whose
-     upgrade is a full stop: a process of the build before it would run sagas while the step
-     copies. N is the first release after 1.4, whose upgrade is a full stop, so no N-1
-     process runs beside N's first boot. Under the ClickHouse authority N runs no step and
-     reads no record. A rollback is the full stop's restore; N-1 ignores the table.
+     lists' copies (rule 460), `heads_copied:record_schemas`, the record schemas' copy (rule
+     487), and `shared_copy` and `shared_unpartition`, which copy each shared copy's newest
+     `loom.shared` row into its Postgres head, then rebuild `loom.shared` without its
+     partition key. A step may be added only by a release whose upgrade is a full stop: a
+     process of the build before it would run sagas while the step copies. N is the first
+     release after 1.4, whose upgrade is a full stop, so no N-1 process runs beside N's
+     first boot. Under the ClickHouse authority N runs no step and reads no record. A
+     rollback is the full stop's restore; N-1 ignores the table.
      `tests/unit/test_mode_steps.py` and `tests/integration/test_mode_steps_pg.py` check the
      steps and the gate; the mixed-version gate does not check this rule.
 
@@ -10011,6 +10012,27 @@ in ClickHouse as before.
      leaves nothing behind. `tests/unit/test_wildcard_namespace_writes.py` and
      `tests/unit/test_mcp_default_namespace.py` check N's side; the mixed-version gate does
      not check this rule.
+
+487. **Record schemas live in Postgres under the Postgres authority**
+     (`loom.record_schemas`, Postgres migration `110_record_schemas.sql`): N keeps one
+     Postgres row per record schema name, holding its current schema id and that schema's
+     fields, and reads and writes `loom.memory_schemas` and `loom.memory_schema_fields` no
+     more. A `memory_schema.register` replaces the row with a new schema id, a record write
+     reads the schema with its fields in one read of the row, a `memory_schema.propose` is
+     one upsert that changes nothing while an active schema holds the name, and an added
+     field is appended under the row's lock while it holds the schema id it was read with.
+     The instance export counts the record schemas it leaves behind in Postgres. N's first
+     boot runs the step `heads_copied:record_schemas`, which copies each name's newest
+     ClickHouse row with the field rows of its schema id, leaves out the rows of an org
+     whose deletion has passed its Postgres batches, and leaves the ClickHouse rows in
+     place, read by no request. N-1 writes record schemas to ClickHouse alone, where N does
+     not read them: N is the first release after 1.4, whose upgrade is a full stop, so no
+     N-1 process runs beside N. Under the ClickHouse authority N sends the statements N-1
+     sends. A rollback is the full stop's restore: N-1 ignores the Postgres table, so a
+     schema registered on N is not seen by N-1. `tests/unit/test_record_schemas_pg.py`,
+     `tests/unit/test_record_schemas_ch_path.py` and
+     `tests/integration/test_record_schemas_pg.py` check the paths; the mixed-version gate
+     does not check this rule.
 
 ## What checks them
 

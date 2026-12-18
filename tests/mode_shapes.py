@@ -124,11 +124,14 @@ _DOCUMENT_READERS = (
     "knowledge.restore",
 )
 _USER_ERASURE = "erasure.request.user_id"
+# A decision writes its statement as a memory row, then its record.
+_DECISION = "decision.record"
 
 # The changes that take statements off the path, with the release each lands in.
 _SETTINGS = ("namespace settings and identity rows read from Postgres", "N+1")
 _GRANTS = ("grants read from Postgres", "N+1")
 _HEADS = ("document heads in Postgres", "N+2")
+_RECORD_HEADS = ("record heads in Postgres", "N")
 
 # Why the property keeps a statement.
 _SCAN = "a scan of a projection or of rows only ClickHouse holds"
@@ -141,10 +144,19 @@ _ERASE = "an erasure's ClickHouse steps: the user's rows ClickHouse holds in bot
 _IDENTITY = "the alias map's resolver: identity is graph state ClickHouse holds in both modes"
 
 P_ALLOWED: tuple[Allowed, ...] = (
-    *_allowed((*_SET, _PROPOSED, *_UPDATE, "memory.promote"), ["final:namespace_types"], _SETTINGS),
+    *_allowed(
+        (*_SET, _PROPOSED, *_UPDATE, "memory.promote", _DECISION),
+        ["final:namespace_types"],
+        _SETTINGS,
+    ),
     # bulk_set's type settings read.
     *_allowed(
         ("memory.bulk_set",), _seq("memory.app.bulk_set._bulk_phases", "namespace_types"), _SETTINGS
+    ),
+    # A record write's read of the key's active record, and a decision's of its own.
+    *_allowed(("memory.record.write", _DECISION), ["final:memory_records"], _RECORD_HEADS),
+    *_allowed(
+        (_DECISION,), _seq("memory.app.decision._write_decision", "memory_records"), _RECORD_HEADS
     ),
     # The document reads of a search, a get, the writers and the heads a proposal cites:
     # read without sequential consistency, since the heads answer for an own write.
@@ -203,7 +215,7 @@ P_KEPT: tuple[Kept, ...] = (
     # candidates, and the namespace's identity key, which says whether to read the
     # candidates' decisions sequentially.
     *_kept(
-        (*_SET, _PROPOSED, *_UPDATE),
+        (*_SET, _PROPOSED, *_UPDATE, _DECISION),
         ["final:entity_canonical_map", "final:entity_decisions", "keeper:namespace_write_keys"],
         _IDENTITY,
     ),
@@ -257,7 +269,7 @@ P_KEPT: tuple[Kept, ...] = (
     # The verdict's peers, the triples a revision links, a batch's keepers, and the
     # chunks, datasets and supersessions of a document.
     *_kept(
-        (*_SET, _PROPOSED),
+        (*_SET, _PROPOSED, _DECISION),
         _seq("memory.app.set_commit._pg_peer_rows", "memory_embeddings"),
         _VECTORS,
     ),
@@ -466,8 +478,9 @@ P_KEPT: tuple[Kept, ...] = (
         ["final:document_open_marks", "final:document_parses", "final:document_links"],
         _CH_FINAL,
     ),
-    # The operator edges of the rows a read serves, read for their upstream notes.
-    *_kept(("memory.get", "memory.search"), ["final:operator_edges"], _CH_FINAL),
+    # The operator edges of the rows a read serves, read for their upstream notes, and the
+    # watched edges out of a decision's key (`upstream_settle.check_depends_on`).
+    *_kept(("memory.get", "memory.search", _DECISION), ["final:operator_edges"], _CH_FINAL),
     # A thread's turns, the projection's tombstones that leave its compacted turns out,
     # their embeddings and the evidence its window reads; its head comes from Postgres.
     *_kept(

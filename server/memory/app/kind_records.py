@@ -47,6 +47,7 @@ from typing import Any, Final, NamedTuple
 
 from fastapi import HTTPException
 
+from server.core import pg
 from server.core.ch import get_client, own_write_reads, sequential_reads
 from server.core.datetimes import utc_now
 from server.core.errors import AuthInsufficientError, OverloadedError, ValidationError
@@ -179,7 +180,7 @@ async def ensure_kind_schema(org: str, namespace: str, spec: KindSpec) -> None:
         sid = str(existing["schema_id"])
         if _COMPLETE.get((org, namespace, sid)):
             return
-        stored = {str(f["field_name"]) for f in await _schema_fields(org, namespace, sid)}
+        stored = {str(f["field_name"]) for f in await _schema_fields(org, namespace, existing)}
         # Optional fields only: a schema that lacks a required one was registered by hand
         # under the name, and the record write refuses its records as it always has.
         missing = [
@@ -188,7 +189,7 @@ async def ensure_kind_schema(org: str, namespace: str, spec: KindSpec) -> None:
             if f["name"] not in stored and not (f.get("required") or f.get("identity"))
         ]
         if missing:
-            await add_schema_fields(org, namespace, sid, missing)
+            await add_schema_fields(org, namespace, existing, missing)
         _COMPLETE.put((org, namespace, sid), True)
         return
     registered = await handle_memory_schema_register(
@@ -234,10 +235,13 @@ async def checked_text(
     blacklist over `blacklist_text`, the level of `labels` and the statement unless
     `declared` names one, and the attribute labels of each of `labels` beside `tags`.
     Returns (sensitivity, attribute labels to add). A blacklisted record raises."""
-    from server.memory.app.blacklist_guard import enforce_on_insert
+    from server.memory.app.blacklist_guard import capture_policy, enforce_on_insert
 
     try:
-        await enforce_on_insert(org=org, namespace=namespace, value=blacklist_text)
+        # Under Postgres the policy generations, not the timed watermark read, say whether
+        # the patterns moved, as for memory.set's own check.
+        policy = await capture_policy(org) if pg.enabled() else None
+        await enforce_on_insert(org=org, namespace=namespace, value=blacklist_text, policy=policy)
     except HTTPException:
         count_write("blacklisted")
         raise
