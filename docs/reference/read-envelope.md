@@ -164,9 +164,9 @@ options: 3 held back by a leading answer. An empty result is not evidence of abs
 ```
 
 A block in which no selected leg was searched or partly searched opens with "Searched
-nothing.", and one whose selected legs were all partly searched opens with its "Partly
-searched" clause. A clause of sources lists at most five names per state, then "and N
-more". The last sentence ends every answer that is empty or not complete.
+nothing.", and one in which some were partly searched and none whole opens with its
+"Partly searched" clause. A clause of sources lists at most five names per state, then
+"and N more". The last sentence ends every answer that is empty or not complete.
 
 ## Summary view
 
