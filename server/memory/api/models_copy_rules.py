@@ -26,7 +26,8 @@ class CopyRuleSchedule(BaseModel):
 class CopyRuleLastRun(BaseModel):
     # The rule's revision the run evaluated.
     revision: int
-    # What started the run: `schedule`, or `request` for one run asked for.
+    # What started the run: `schedule`, `request` for one run asked for, or `manual`
+    # for the owner's own.
     trigger: str
     # When the run started and ended (UTC).
     started_at: datetime
@@ -51,7 +52,8 @@ class CopyRuleLastRun(BaseModel):
 class CopyRule(BaseModel):
     # The rule's id within its namespace.
     rule_id: str
-    # The namespace of the same org the rule reads; fixed for the rule's life.
+    # The namespace of the same org the rule reads; fixed for the rule's life. "" for a
+    # source the caller does not read.
     from_namespace: str
     # The stored conditions, every one of which a copied memory meets.
     conditions: dict[str, Any]
@@ -73,7 +75,7 @@ class CopyRule(BaseModel):
     # The `source_trace` every proposal of the rule at this revision carries:
     # `copy_rule:<rule_id>@<revision>`.
     executed_as: str = ""
-    # The rule's newest unattended run; null when it never ran. `memory.copy_rule.list`
+    # The rule's newest run of any kind; null when it never ran. `memory.copy_rule.list`
     # answers it, and the answer of `memory.copy_rule.set` leaves it null.
     last_run: CopyRuleLastRun | None = None
     # When the rule is next due to run unattended (UTC), a time in the past meaning it
@@ -221,7 +223,8 @@ class MemoryCopyRuleRunOutput(BaseModel):
     rule_id: str
     # The revision of the rule's conditions that was evaluated.
     revision: int
-    # The namespace the rule reads.
+    # The namespace the rule reads; "" in a service account's run when the account does
+    # not read it.
     from_namespace: str
     # The sha256 of the stored conditions that were evaluated.
     conditions_sha256: str

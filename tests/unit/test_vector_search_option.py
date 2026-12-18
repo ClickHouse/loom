@@ -7,8 +7,10 @@ without one; a refused, repeated or dry-run call that writes a row; a refusal wi
 another sentence, or one that an unreadable fact lets through; `brute_force` refused; a
 failed build that setting `hnsw` again does not start; a status whose `serving`
 disagrees with what a search does; a method outside the closed set accepted; an index
-that is served, or offered, while the deployment has it turned off; and a process that
-keeps the state it held of an org after it changed a method there.
+that is served, or offered, while the deployment has it turned off; a process that
+keeps the state it held of an org after it changed a method there; a status that drops a
+vector class's default or the tables it reads exactly; and a `brute_force` set that
+leaves a method a newer build stored in place.
 """
 
 from __future__ import annotations
@@ -24,6 +26,8 @@ import pytest
 from server.core import naming
 from server.core.errors import PreconditionFailedError
 from server.core.schema import preflight
+from server.core.schema.vector_codec_ddl import CODED_TABLES
+from server.core.vectors import codes_state
 from server.core.vectors.index import build as index_build
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
@@ -148,7 +152,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(index_state, "declared_width", declared_width)
     monkeypatch.setattr(repo, "live_chunks", lambda *a, **k: value(w.chunks))
     monkeypatch.setattr(repo, "parts", lambda *a, **k: value(w.parts))
-    monkeypatch.setattr(repo, "oldest_clickhouse_version", lambda: value(w.version))
+    monkeypatch.setattr(preflight, "oldest_replica_version", lambda ch: value(w.version))
     monkeypatch.setattr(index_state, "other_graph_bytes", lambda *a: value(w.other_graphs))
     monkeypatch.setattr(index_build, "index_cache_bytes", lambda: value(w.cache))
     monkeypatch.setattr(index_state, "state_rows", state_rows)
@@ -225,14 +229,18 @@ async def test_a_live_process_below_the_migration_refuses_hnsw(world: _World) ->
     await _refused(world, "Every server must run this release before an index can be built.")
 
 
-async def test_a_clickhouse_replica_older_than_looms_floor_refuses_hnsw(world: _World) -> None:
-    """The floor is the one a server refuses to start below: a replica below it joined
-    after the start."""
-    assert rules.CLICKHOUSE_FLOOR == preflight.MIN_VERSION
-    world.version = "26.3.9.8"
+@pytest.mark.parametrize("version", ["26.8.12.3", "26.4.3.1"])
+async def test_a_clickhouse_replica_below_looms_floor_refuses_hnsw(
+    world: _World, version: str
+) -> None:
+    """The floor is the one a server refuses to start below, in the sentence every
+    refusal of it uses: a replica below it joined after the start. A patch below its
+    line's floor is refused as a line below the floor is."""
+    world.version = version
     await _refused(
         world,
-        "ClickHouse 26.3.9.8 is older than 26.4, the oldest release Loom runs on.",
+        f"ClickHouse {version} is older than 26.8.66.20, the oldest release Loom runs on: "
+        "upgrade ClickHouse",
     )
 
 
@@ -686,3 +694,47 @@ async def test_the_status_of_an_index_holds_what_the_build_and_the_parts_say(
     assert answer.checked_recall == 0.99
     assert answer.built_at == datetime(2031, 3, 4, 5, 6, 7, 89000, tzinfo=UTC)
     assert answer.verified_at == datetime(2031, 3, 4, 6, 0, 0, tzinfo=UTC)
+
+
+async def test_status_reports_every_class_default(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every class with its default, in the class order; a `codes_first` class lists the
+    tables whose column the last probe found without a codec."""
+    codes_state.set_coded(
+        {f"loom.{t}.{c}" for t, (cols, _) in CODED_TABLES.items() for c in cols}
+        - {"loom.categories.embedding"}
+    )
+    try:
+        answer = await _status()
+    finally:
+        codes_state.reset()
+    assert [(d.vector_class, d.method, d.exact_tables) for d in answer.class_defaults] == [
+        ("documents", "hnsw", []),
+        ("memory", "codes_first", []),
+        ("code", "codes_first", ["code_chunks_prefix"]),
+        ("conversations", "codes_first", []),
+        ("entities", "codes_first", []),
+        ("tracker", "codes_first", []),
+        ("other", "codes_first", ["categories", "events", "query_nodes"]),
+    ]
+    # A platform admin's change of a default is read at the next status.
+    monkeypatch.setattr(settings, "vector_method_default_documents", "exact")
+    monkeypatch.setattr(settings, "vector_method_default_code", "exact")
+    changed = {d.vector_class: (d.method, d.exact_tables) for d in (await _status()).class_defaults}
+    assert changed["documents"] == ("exact", []) and changed["code"] == ("exact", [])
+
+
+async def test_brute_force_on_a_stored_ivf_writes_a_row(world: _World) -> None:
+    """A method a newer build stored is no `brute_force`: the set writes the row, which
+    the newer build reads as the admin's choice."""
+    world.row["method"] = "ivf"
+    answer = await _set(vi.BRUTE_FORCE)
+    assert world.written == [(NS, vi.METHOD, vi.BRUTE_FORCE, "user:ada")]
+    assert (answer.changed, answer.method) == (True, "brute_force")
+
+
+async def test_brute_force_on_brute_force_writes_nothing(world: _World) -> None:
+    world.row["method"] = vi.BRUTE_FORCE
+    assert (await _set(vi.BRUTE_FORCE)).changed is False
+    assert world.written == []

@@ -1163,11 +1163,12 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "memory.copy_rule.list": (
         "List the namespace's copy rules: saved criteria for copying memories "
         "into it from another namespace of the org. Each carries its source "
-        "(`from_namespace`), `conditions`, `owner`, `revision` and whether it "
+        '(`from_namespace`, "" for a caller who does not read it), '
+        "`conditions`, `owner`, `revision` and whether it "
         "is `enabled`; `readable: false` marks conditions this server cannot "
         "evaluate. `schedule` is the interval its owner consented to (null: "
         "none; `live` false: not in force) and `executed_as` the `source_trace` "
-        "of its proposals. `last_run` is its newest unattended run (null: never "
+        "of its proposals. `last_run` is its newest run of any kind (null: never "
         "ran) with an `outcome`, counts and a `reason`, which is null unless "
         "the caller owns the rule or reads its source; `next_due` is when it "
         "is next due to run (null: no live schedule). `rule_id` reads one. "
@@ -1197,8 +1198,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "live and due without `revision`: the run is recorded and answers "
         "its `outcome` (`ran`, `waiting`, `refused`, `failed`) and `reason`. "
         "`source_counts: withheld` = the account does not read the source: "
-        "the counts over it and `reason` are null and `rows` lists the "
-        "proposals written alone."
+        '`from_namespace` is "", the counts over it and `reason` are null '
+        "and `rows` lists the proposals written alone."
     ),
     "memory.proposal_decide": (
         "Accept, reject or reopen pending proposals by key, only with a decision the "

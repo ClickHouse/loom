@@ -279,6 +279,9 @@ export interface NamespaceInfo {
   /** Whether the namespace is the caller's own, where a writer sets its Record
    *  conversations switch. A server that does not answer it sends no field. */
   own?: boolean;
+  /** The caller may change the settings as the owner a first write named, until someone
+   *  else joins. Absent from a server a release behind. */
+  completes_registration?: boolean;
   /** null/undefined = inherit the server default; false = this namespace declined
    *  to have its prompt/completion text captured. */
   capture_generation_io?: boolean | null;
@@ -1200,13 +1203,15 @@ export async function listPolicyDecisions(
 // Shape backed by /v1/cost.summary — field names mirror the backend
 // (loom.agent_cost_rollup MV). Do NOT rename here; the server controls
 // these.
-export type CostGroupDim = "namespace" | "agent" | "day" | "operation" | "memory_key" | "user_id";
+export type CostGroupDim = "namespace" | "agent" | "day" | "operation" | "memory_key" | "user_id" | "model";
 
 export interface CostRow {
   day: string | null;
   agent: string | null;
   namespace: string | null;
   user_id: string | null;
+  // Grouped by model: the model whose own cost the row books ('' = no model call).
+  model: string | null;
   operation: string;
   ops: number;
   errors: number;
@@ -1221,7 +1226,7 @@ export interface CostRow {
 export async function listCostRollup(
   id: Pick<Identity, "org" | "namespace">,
   opts: { days?: number; groupBy?: CostGroupDim[]; orgWide?: boolean; includeCache?: boolean } & RequestOpts = {},
-): Promise<{ rows: CostRow[] }> {
+): Promise<{ rows: CostRow[]; total_ops: number }> {
   const body: Record<string, unknown> = {
     org: id.org,
     ...lastDays(opts.days ?? 7),
@@ -1373,10 +1378,26 @@ export interface SettingChange {
   cleared: boolean;
 }
 
+/** Mirrors `ClickHouseFloor`: the oldest ClickHouse replica's version against Loom's floor. */
+export interface ClickHouseFloor {
+  // Null when the version could not be read.
+  version: string | null;
+  // The oldest release Loom runs on: the version's line's patch where the floor names
+  // the line, else the floor line's patch, e.g. "26.8.66.20".
+  floor: string;
+  // Null when the version is unread.
+  admitted: boolean | null;
+}
+
+/** Mirrors `SettingsListOutput`. `clickhouse` is absent from a server that does not report it. */
+export interface SettingsList {
+  settings: SettingRow[];
+  clickhouse?: ClickHouseFloor | null;
+}
+
 /** POST /v1/admin/settings.list — every setting's value in force on the replica that answers. */
-export async function adminSettingsList(opts: RequestOpts = {}): Promise<SettingRow[]> {
-  const out = await post<{ settings: SettingRow[] }>("/v1/admin/settings.list", {}, opts.signal);
-  return out.settings;
+export async function adminSettingsList(opts: RequestOpts = {}): Promise<SettingsList> {
+  return post<SettingsList>("/v1/admin/settings.list", {}, opts.signal);
 }
 
 /** Mirrors `SettingWarningSource`: a source a warning names. */

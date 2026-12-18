@@ -333,6 +333,13 @@ restores one and rolls back.
 | `namespace.restore`  | `VIEWER` on a fresh target, `ADMIN` on an existing one | writes a snapshot payload into `target_namespace` (optionally `rebind_agent`); idempotent by `snapshot_id`. Rows keep `version`, `content_sha256` and the attestation columns, so `verified_by` stays; a payload value its column cannot hold (a memory id that is not a UUID) is refused with 422, and so is a memory value nested more than 100 arrays and objects deep, which `memory.set` refuses too: that 422 names the memory. A collection is refused: its snapshot restores into a plain namespace |
 | `namespace.rollback` | `ADMIN`                                                | returns every memory head (or `memory_keys`) to the version it had at `as_of`: reinstates the older version as the new head, tombstones keys created after it. Dry run by default (`dry_run=false` applies); at most `max_keys` per call (`truncated` says when to call again)                                                                                                                                                                                                                              |
 
+A snapshot row keeps the namespace and id a copy was made from only when the caller
+reads that namespace, and its audit tail names a copy's source to the same callers; for
+any other caller the row carries no lineage, and a restore stores it as an uncopied row.
+A restore writes each row as a new version, so restoring such a snapshot over a namespace
+that still holds the copies replaces each one with a row without lineage, which a copy
+rule's runs and `memory.provenance` no longer read as a copy.
+
 Under the Postgres authority a restore leaves out a memory an erasure removed from the
 target while its [deletion evidence](../architecture/storage-authority.md) is kept, and
 counts it in `counts.erased_skipped`. The evidence covers only the namespaces the
@@ -1051,7 +1058,7 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   `sessions_from` is at or after the export: the apply refuses every point unless
   `--past-erasure-window` is passed. A deleted org's are left out: its deletion erased the
   sessions, and an org a restore brings back is deleted again (the table above). A build
-  from migration `205_session_erasure.sql` to 266 wrote both audit rows after the ledger's
+  from migration `205_session_erasure.sql` to 271 wrote both audit rows after the ledger's
   and passed a failed write, so a session it erased may have neither once the ledger drops
   the saga: the file holds session erasures from the last beat of such a build's process
   in `loom.instances`, which keeps it for good, plus the time it may have run on after it

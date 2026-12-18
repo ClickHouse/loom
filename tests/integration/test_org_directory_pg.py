@@ -25,6 +25,7 @@ import httpx
 import pytest
 
 from server.core import cell, org_admins, org_registry, pg
+from server.core.ch import query_tag
 from server.core.errors import (
     CellFullError,
     NotFoundError,
@@ -1476,7 +1477,9 @@ async def test_the_job_publishes_the_orgs_outbox_and_erases_it_from_both_stores(
         monkeypatch.setattr(settings, "jwt_revocation_max_stale_seconds", 0)
         steps = []
         for _ in range(6):
-            await org_delete.run(300)
+            # Tagged as the supervisor tags the job's pass (`workers.status`).
+            with query_tag(f"worker.{org_delete.WORKER}"):
+                await org_delete.run(300)
             steps.append(
                 await pg.fetchval("SELECT step FROM loom.org_deletions WHERE org = $1", org)
             )

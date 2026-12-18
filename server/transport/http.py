@@ -32,7 +32,7 @@ from pydantic import ValidationError
 from starlette.requests import ClientDisconnect
 
 from server.auth.authz import ActedForRefused
-from server.auth.bearer import missing_bearer, verify_bearer_header
+from server.auth.bearer import missing_bearer, refused_acting_for, verify_bearer_header
 from server.auth.fail_closed import answered_unverified
 from server.auth.jwt import AuthInfo
 from server.clients._http_errors import ConfigurationRefused, provider_refusal
@@ -51,6 +51,7 @@ from server.core.errors import (
 )
 from server.core.listed_names import quoted_name, shown_name
 from server.core.naming import present
+from server.core.request_ids import bind_request, request_id_from
 from server.identity.app.me_callers import route_operation
 from server.memory.domain.request_repo import (
     set_request_branch,
@@ -84,20 +85,18 @@ from server.settings import settings
 from server.transport import access_refusal as ar
 from server.transport import gates
 from server.transport._common import (
-    bind_request,
     errors_more,
     ledger_arguments,
     ledger_identity,
     ledger_keeps_error_message,
     ledger_keeps_result_names,
     op_audit_actor,
-    request_id_from,
     sli_columns,
     validation_errors,
     validation_note,
 )
 from server.transport.arg_check import header_value as arg_header_value
-from server.transport.arg_check import named_argument_error, unencodable_identity
+from server.transport.arg_check import ignored_block, named_argument_error, unencodable_identity
 from server.transport.arg_check import response_body as arg_response_body
 from server.transport.mcp_op import UNKNOWN_OP
 from server.transport.post_rows import post_handler_rows
@@ -176,15 +175,7 @@ async def _extract_auth(request: Request) -> AuthInfo | None:
     try:
         return effective_auth(auth, request.headers.get("X-Loom-On-Behalf-Of") or "")
     except PermissionError as e:
-        raise _refused_assertion(e) from e
-
-
-def _refused_assertion(e: PermissionError) -> HTTPException:
-    """403 for an `X-Loom-On-Behalf-Of` the bearer may not send, counted as an auth refusal."""
-    from server.observability.metrics import record_auth_refusal
-
-    record_auth_refusal(e, transport="http", surface="op")
-    return HTTPException(status_code=403, detail={"code": "AUTH_INSUFFICIENT", "message": str(e)})
+        raise refused_acting_for(e, surface="op") from e
 
 
 def _resolve_personal(
@@ -439,13 +430,19 @@ def _validate_payload(op: Operation, request_id: str, raw_body: Any) -> Any:
             ledger_identity(op.name, body, failed=True),
         )
         left_out = errors_more(e, errors)
+        # The field an unknown key meant, as a served read names it: `key` for `memory_key`.
+        unread = ignored_block(op, body)
+        guesses = unread.get("did_you_mean") or {}
+        meant = ", ".join(f"{v!r} for {k!r}" for k, v in sorted(guesses.items()))
         raise HTTPException(
             status_code=422,
             detail={
                 "code": "VALIDATION_FAILED",
-                "message": "Input validation failed",
+                "message": "Input validation failed"
+                + (f"; did you mean {meant}?" if meant else ""),
                 "errors": errors,
                 **({"errors_more": left_out} if left_out else {}),
+                **unread,
             },
         ) from e
     return payload

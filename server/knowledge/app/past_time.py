@@ -29,7 +29,6 @@ from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import AsOfAmbiguousError, PastTimeUnsupportedError, ValidationError
 from server.core.past_time import (
     KIND_LEVELS,
-    Coverage,
     Gap,
     GapReason,
     Instants,
@@ -41,6 +40,7 @@ from server.core.past_time import (
     resolve_instants,
     settled_at,
 )
+from server.core.read_envelope import Coverage
 from server.core.repo_base import _default_client
 from server.embedding import get_embedder
 from server.embedding.bound import bounded_embed
@@ -615,7 +615,7 @@ def _query_at(
         formats=list(input.formats),
         block_types=list(input.block_types),
         every_token=words if input.match == "all" else [],
-        contains=input.contains or "",
+        docset=live.docset_of(input),
         tokens=words if input.search_mode != "semantic" else [],
         keys=query_keys(input.query) if input.search_mode == "hybrid" else [],
         record_ns=asked.k,

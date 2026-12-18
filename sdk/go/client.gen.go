@@ -926,6 +926,9 @@ type CommitIn = wire.CommitIn
 // CompareBlock is a model used by Loom operations.
 type CompareBlock = wire.CompareBlock
 
+// CompletableEntry is a model used by Loom operations.
+type CompletableEntry = wire.CompletableEntry
+
 // ConfirmIn is a model used by Loom operations.
 type ConfirmIn = wire.ConfirmIn
 
@@ -1843,6 +1846,9 @@ type GuidanceLifecycle = wire.GuidanceLifecycle
 
 // GuideRevision is a model used by Loom operations.
 type GuideRevision = wire.GuideRevision
+
+// HeldBack is a model used by Loom operations.
+type HeldBack = wire.HeldBack
 
 // HeldDocument is a model used by Loom operations.
 type HeldDocument = wire.HeldDocument
@@ -2848,6 +2854,9 @@ type LearningsReviewInput = wire.LearningsReviewInput
 
 // LearningsReviewOutput is the response from learnings.review.
 type LearningsReviewOutput = wire.LearningsReviewOutput
+
+// LegCoverage is a model used by Loom operations.
+type LegCoverage = wire.LegCoverage
 
 // LineRange is a model used by Loom operations.
 type LineRange = wire.LineRange
@@ -4616,6 +4625,9 @@ type RequirementRecordOutput = wire.RequirementRecordOutput
 // RequirementView is a model used by Loom operations.
 type RequirementView = wire.RequirementView
 
+// RerankLeg is a model used by Loom operations.
+type RerankLeg = wire.RerankLeg
+
 // ResolutionActionWire is a model used by Loom operations.
 type ResolutionActionWire = wire.ResolutionActionWire
 
@@ -5080,6 +5092,9 @@ type SnapshotMemoryRow = wire.SnapshotMemoryRow
 
 // SnapshotTypeRow is a model used by Loom operations.
 type SnapshotTypeRow = wire.SnapshotTypeRow
+
+// SourceCoverage is a model used by Loom operations.
+type SourceCoverage = wire.SourceCoverage
 
 // SourceDecisions is a model used by Loom operations.
 type SourceDecisions = wire.SourceDecisions
@@ -5654,8 +5669,14 @@ type UserSummary = wire.UserSummary
 // ValidBasis is a model used by Loom operations.
 type ValidBasis = wire.ValidBasis
 
+// VectorClassDefault is a model used by Loom operations.
+type VectorClassDefault = wire.VectorClassDefault
+
 // VectorIndexSkip is a model used by Loom operations.
 type VectorIndexSkip = wire.VectorIndexSkip
+
+// VectorLeg is a model used by Loom operations.
+type VectorLeg = wire.VectorLeg
 
 // VectorSearchEstimate is a model used by Loom operations.
 type VectorSearchEstimate = wire.VectorSearchEstimate
@@ -14193,7 +14214,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"knowledge.list":             {{"cause", ""}, {"deleted_only", ""}, {"delimiter", ""}, {"exclude_replaced", ""}, {"has_open_draft", ""}, {"hidden_not_checked", ""}, {"holds_hidden_text", ""}, {"mine", ""}, {"my_drafts", ""}, {"property_equals", ""}, {"protected", ""}, {"repo", ""}, {"rests_on", ""}, {"stale", ""}},
 	"knowledge.ingest":           {{"recheck_hidden", ""}},
 	"knowledge.outline":          {{"include_hidden", ""}},
-	"knowledge.search":           {{"include_hidden", ""}, {"include_turns", ""}},
+	"knowledge.search":           {{"contains_whole", ""}, {"include_hidden", ""}, {"include_turns", ""}},
 	"knowledge.synthesize":       {{"include_hidden", ""}, {"include_turns", ""}},
 	"knowledge.update_metadata":  {{"auto_anchors", ""}, {"check", ""}, {"confirm", "confirm_results"}, {"expected_revision", "outcome"}, {"hidden_visible", "hidden_visible"}, {"replaces", ""}, {"protected", "protected"}},
 	"knowledge.upsert":           {{"change_note", ""}, {"decisions", ""}, {"derived_from", ""}, {"expected_draft_sha256", ""}, {"expected_revision", "outcome"}, {"replaces", ""}},

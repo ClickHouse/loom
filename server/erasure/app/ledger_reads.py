@@ -4,8 +4,9 @@ org, which the knowledge plane's move of originals to the bucket is fenced by; t
 that may reach one namespace's rows, which a document restore checks; the namespace
 erasures that will still run, which a document source's add waits for; the
 unfinished namespace erasures that source worker setup writes (an approval, an account
-enrollment) are fenced by; and the session sagas that will still run, which a session
-delete reuses and caps by.
+enrollment) are fenced by; the session sagas that will still run, which a session
+delete reuses and caps by; and the erasures not completed, which the boot copy of the
+conversation messages' saved state leaves out.
 
 Under the Postgres authority the fences (`unfinished_since`, `unfinished_reaching`,
 `open_namespace_erasures`) read Postgres's ledger, which records every saga before its
@@ -17,7 +18,7 @@ from __future__ import annotations
 from typing import Any
 
 from server.core import pg
-from server.erasure.domain.scopes import may_cover
+from server.erasure.domain.scopes import Unfinished, may_cover, unfinished
 from server.erasure.store import census, ledger, pg_ledger, steps_pg
 
 LEDGER_CLOCK_MARGIN_S = 60  # not a setting: a bound on clock skew, answered conservatively
@@ -73,6 +74,12 @@ async def open_namespace_erasures(org: str, *, ch: Any = None) -> list[dict[str,
     if pg.enabled():
         return await pg_ledger.open_namespace_erasures(org)
     return await ledger.open_namespace_erasures(org, ch=ch)
+
+
+async def uncompleted() -> Unfinished:
+    """The scopes of the erasures Postgres's ledger holds not completed, abandoned ones
+    included (`pg_ledger.uncompleted_scopes`)."""
+    return unfinished(await pg_ledger.uncompleted_scopes())
 
 
 async def open_session_sagas(

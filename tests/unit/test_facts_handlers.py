@@ -100,7 +100,7 @@ async def test_facts_traverse_defaults_edges_to_current_validity(
     )
 
     sql, params = ch.query_all_calls[0]
-    assert "valid_to IS NULL OR valid_to >= now()" in sql
+    assert "valid_to IS NULL OR valid_to > now()" in sql
     assert "as_of" not in params
 
 
@@ -191,7 +191,7 @@ async def test_facts_traverse_aggregation_preserves_as_of_window(
     assert params["as_of"] == as_of
     inner = sql.split("GROUP BY src, dst")[0]
     assert inner.count("valid_from IS NULL OR valid_from <= {as_of:DateTime}") == 2
-    assert inner.count("valid_to IS NULL OR valid_to >= {as_of:DateTime}") == 2
+    assert inner.count("valid_to IS NULL OR valid_to > {as_of:DateTime}") == 2
 
 
 @pytest.mark.asyncio

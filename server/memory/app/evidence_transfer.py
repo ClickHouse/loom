@@ -70,7 +70,7 @@ def _text(v: Any) -> str:
 
 async def _embed_all(embedder: Any, texts: list[str]) -> list[list[float]]:
     """One validated document vector for each imported text."""
-    return await document_vectors(embedder, texts)
+    return await document_vectors(embedder, texts, path="memory")
 
 
 def _iso(v: Any) -> str:

@@ -412,6 +412,57 @@ def test_a_platform_admin_mint_for_another_deployment_is_refused_as_such(
         access._cmd_mint_token(args)
 
 
+@pytest.mark.parametrize(
+    ("subject", "hint"),
+    [
+        ("agent:coder", "    an agent's token is a service account's: --subject sa:coder\n"),
+        ("Agent:coder", "    an agent's token is a service account's: --subject sa:coder\n"),
+        ("agent:", ""),
+        ("group:eng", ""),
+    ],
+)
+def test_a_mint_for_an_agent_principal_names_the_service_account_subject(
+    capsys: pytest.CaptureFixture[str], subject: str, hint: str
+) -> None:
+    """Fails when `--subject agent:<name>` is refused without the `sa:<name>` an agent's
+    token carries, or when a subject with no such spelling is given one."""
+    from server.cli import access
+    from server.core.principals import RESERVED_SUBJECT
+
+    parser = argparse.ArgumentParser()
+    access._add_mint_token_parser(parser.add_subparsers())
+    args = parser.parse_args(["mint-token", "--subject", subject, "--org", "o"])
+    assert access._cmd_mint_token(args) == 2
+    assert capsys.readouterr().err == f"  ✗ {RESERVED_SUBJECT}: {subject!r}\n{hint}"
+
+
+def test_an_operator_command_with_no_clickhouse_says_so_in_one_line(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `loom settings list` with no ClickHouse at the configured address
+    prints the driver's traceback in place of one line that names the address and the
+    settings that set it."""
+    from server.core import ch
+
+    class _Unreachable:
+        connected = False
+
+        async def connect(self) -> None:
+            raise OSError("Connect call failed ('127.0.0.1', 8123)")
+
+    monkeypatch.setattr(ch, "get_client", _Unreachable)
+    monkeypatch.setattr(settings, "ch_host", "127.0.0.1")
+    monkeypatch.setattr(settings, "ch_port", 8123)
+    with pytest.raises(SystemExit) as refused:
+        cli.main(["settings", "list"])
+    # The interpreter prints a text exit code on standard error and exits 1.
+    assert refused.value.code == (
+        "  ✗ could not connect to ClickHouse at 127.0.0.1:8123 (Connect call failed "
+        "('127.0.0.1', 8123)): run this where the deployment's LOOM_CH_* settings are set"
+    )
+    assert capsys.readouterr().err == ""
+
+
 def test_a_revocation_for_another_deployment_is_refused_as_such(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

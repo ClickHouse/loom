@@ -206,6 +206,7 @@ import difflib
 import json
 import math
 import sys
+import typing
 from collections.abc import Sequence
 from typing import Any, NamedTuple, NoReturn, Protocol
 from urllib.parse import parse_qsl, urlsplit
@@ -248,8 +249,10 @@ from loom import (
     cli_why,
     cli_worklist,
     credentials,
+    ops,
 )
 from loom.cli_declaration import agent_options, answer_hint, scope
+from loom.cli_default_namespace import take_identity
 from loom.cli_docs import _escaped
 from loom.errors import BackendUnavailable
 from loom.ops import OPS
@@ -402,6 +405,27 @@ def _server(args: argparse.Namespace) -> str | None:
     return str(args.server or credentials.call_server()).rstrip("/")
 
 
+def _takes_default_namespace(op: str) -> bool:
+    """Whether the token's default namespace fills `op`'s, as MCP fills it: an op that
+    takes a namespace, but no code op, whose namespace comes from the code plane, and no
+    tracker op, which names a tracker index."""
+    if op.startswith(("code.", "tracker.")):
+        return False
+    return "namespace" in typing.get_type_hints(getattr(ops, OPS[op].input))
+
+
+def _in_plane_org(op: str) -> bool:
+    """Whether `op` acts in its plane's org when the call names none: a code op, and a
+    tracker op whose org is optional. MCP leaves the same ops unfilled
+    (`mcp_identity.fills_caller_org`), but on a server that sets neither LOOM_TRACKER_ORG
+    nor LOOM_CODE_ORG it fills a token's tracker op with the token's org, which this side
+    cannot see: there such a call from a `*` token names no org and is refused, and
+    --org names one."""
+    if op.startswith("code."):
+        return True
+    return op.startswith("tracker.") and "org" not in getattr(ops, OPS[op].input).__required_keys__
+
+
 async def _call(args: argparse.Namespace) -> tuple[Any, str]:
     """The answer to print and the call's request id, '' when none is known: asked for
     only with --show-request-id for an op, the response's `X-Request-Id` for a /path."""
@@ -418,15 +442,21 @@ async def _call(args: argparse.Namespace) -> tuple[Any, str]:
     )
     try:
         if not args.target.startswith("/"):
-            # The identity an op needs, from the token unless given.
-            claims = agent.transport.token_claims()
-            agent.org = args.org or (claims.org if claims else None) or "dev"
-            agent.namespace = args.namespace or (
-                claims.namespaces[0] if claims and claims.namespaces else "local"
+            # The identity an op needs, from the token unless given; the body's merges
+            # over it.
+            named = body or {}
+            await take_identity(
+                agent,
+                "loom call",
+                org=args.org or str(named.get("org") or ""),
+                namespace=args.namespace or "",
+                defaults="namespace" not in named and _takes_default_namespace(args.target),
+                plane=_in_plane_org(args.target),
             )
             # A person's act only from a person's terminal: an agent's shell may hold
             # this session.
-            body = await _person_only.checked(agent, args.target, body, tokenless=claims is None)
+            tokenless = agent.transport.token_claims() is None
+            body = await _person_only.checked(agent, args.target, body, tokenless=tokenless)
             label = run_header(args.run_id)
             if label:
                 # The transport's hook is what labels a call the SDK makes inside a run.
@@ -539,28 +569,16 @@ shapes replaced by [redacted]; the server keeps that text in its search trace.
 
 
 async def _pointers(args: argparse.Namespace) -> str:
-    """`loom pointers`: the block for the prompt on standard input, or ""."""
-    from loom.agent import Agent
+    """`loom pointers`: the block for the prompt on standard input, or "", in the code
+    plane's org (`cli_default_namespace.code_agent`)."""
+    from loom.cli_default_namespace import code_agent
 
     prompt = sys.stdin.read()
-    agent = Agent(
-        args.org or "",
-        args.namespace,
-        "loom-cli",
-        base_url=_server(args),
-        profile=args.profile,
-        **agent_options(),
-    )
-    try:
-        if not args.org:
-            # The org, from the token unless given, as `loom call` reads it.
-            claims = agent.transport.token_claims()
-            agent.org = (claims.org if claims else None) or "dev"
-        return await agent.code.pointer_block(
+    async with code_agent(args, _server(args)) as agent:
+        block: str = await agent.code.pointer_block(
             prompt, namespace=args.namespace, top_k=args.top_k, checkout_prefix=args.checkout_prefix
         )
-    finally:
-        await agent.close()
+        return block
 
 
 def _pointers_parser(sub: Any) -> None:
@@ -571,7 +589,11 @@ def _pointers_parser(sub: Any) -> None:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     p.add_argument("--namespace", required=True, help="the code namespace to search")
-    p.add_argument("--org", help="its org (default: the token's)")
+    p.add_argument(
+        "--org",
+        help="its org (default: the token's; for a * token, the server's code org; "
+        "with no token, dev)",
+    )
     p.add_argument("--top-k", type=int, default=3, choices=range(1, 6), help="most pointers listed")
     p.add_argument(
         "--checkout-prefix",
@@ -743,7 +765,9 @@ def _call_parser(sub: Any) -> None:
     )
     p.add_argument("--data", help="a JSON body, @file, or - for stdin")
     p.add_argument("--org", help="org for an op (default: the token's)")
-    p.add_argument("--namespace", help="namespace for an op (default: the token's first)")
+    p.add_argument(
+        "--namespace", help="namespace for an op (default: your token's default namespace)"
+    )
     p.add_argument("--method", choices=("GET", "POST"), help="for a /path")
     p.add_argument(
         "--run-id",

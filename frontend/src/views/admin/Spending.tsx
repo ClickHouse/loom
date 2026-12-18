@@ -96,13 +96,15 @@ export function Spending() {
  * render the raw breakdown.
  */
 // How the cost table is pivoted. "namespace" is the operator's org-wide view
-// (namespace omitted → backend scopes by role); "user" / "agent" route through
-// the per-event scan. operation is the default per-namespace breakdown.
-type Breakdown = "operation" | "agent" | "user" | "namespace";
+// (namespace omitted → backend scopes by role); "user" / "model" route through
+// the per-event scan. operation is the default per-namespace breakdown. By model,
+// each row books that model's own cost, and an op of two models counts in both rows.
+type Breakdown = "operation" | "agent" | "user" | "model" | "namespace";
 const BREAKDOWN_QUERY: Record<Breakdown, { groupBy: CostGroupDim[]; orgWide?: boolean }> = {
   operation: { groupBy: ["day", "agent", "operation"] },
   agent: { groupBy: ["day", "agent"] },
   user: { groupBy: ["day", "user_id"] },
+  model: { groupBy: ["day", "model"] },
   namespace: { groupBy: ["day", "namespace"], orgWide: true },
 };
 
@@ -114,6 +116,9 @@ function SpendTab() {
   const identity = useIdentity();
   const whoami = useStore((s) => s.whoami);
   const [rows, setRows] = useState<CostRow[] | null>(null);
+  // The server's count of the ops behind `rows`, each once: by model an op of two models
+  // is in two rows.
+  const [totalOps, setTotalOps] = useState(0);
   const [budget, setBudget] = useState<BudgetStatus | null>(null);
   const [orgBudget, setOrgBudget] = useState<BudgetStatus | null>(null);
   const [pickedBreakdown, setPickedBreakdown] = useState<Breakdown>("operation");
@@ -212,6 +217,7 @@ function SpendTab() {
         .then((r) => {
           if (live()) {
             setRows(r.rows || []);
+            setTotalOps(r.total_ops);
             setRowsBy(breakdown);
           }
         })
@@ -268,7 +274,19 @@ function SpendTab() {
                   ),
               },
             ]
-          : [{ header: "Namespace", cell: (r) => <span className="font-mono text-xs">{r.namespace || "—"}</span> }];
+          : breakdown === "model"
+            ? [
+                {
+                  header: "Model",
+                  cell: (r) =>
+                    r.model ? (
+                      <span className="font-mono text-xs">{r.model}</span>
+                    ) : (
+                      <span className="text-text-muted">— no model call</span>
+                    ),
+                },
+              ]
+            : [{ header: "Namespace", cell: (r) => <span className="font-mono text-xs">{r.namespace || "—"}</span> }];
 
   const visibleRows = (rows || []).filter((r) => showAllOps || r.cost_usd > 0 || r.tokens > 0 || r.embed_tokens > 0);
   const hiddenCount = (rows || []).length - visibleRows.length;
@@ -279,14 +297,12 @@ function SpendTab() {
   let totalCost = 0;
   let totalTokens = 0;
   let totalEmbedTokens = 0;
-  let totalOps = 0;
   for (const r of rows || []) {
     const day = r.day || "—";
     byDay.set(day, (byDay.get(day) || 0) + (r.cost_usd || 0));
     totalCost += r.cost_usd || 0;
     totalTokens += r.tokens || 0;
     totalEmbedTokens += r.embed_tokens || 0;
-    totalOps += r.ops || 0;
   }
   const days = Array.from(byDay.entries()).sort();
   const maxCost = Math.max(0.0001, ...days.map(([, c]) => c));
@@ -481,6 +497,7 @@ function SpendTab() {
               {!!identity.namespace && <Select.Item value="operation">By operation</Select.Item>}
               {!!identity.namespace && <Select.Item value="agent">By agent</Select.Item>}
               {!!identity.namespace && <Select.Item value="user">By user</Select.Item>}
+              {!!identity.namespace && <Select.Item value="model">By model</Select.Item>}
               {isOrgAdmin && <Select.Item value="namespace">By namespace (org-wide)</Select.Item>}
             </Select>
             {!phone && allOps}

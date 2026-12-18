@@ -125,6 +125,9 @@ async def test_a_client_token_lists_its_creators_namespaces_as_inherited(
         "code-clickhouse",
         "core-tracker",
     }
+    # A flat token's own role there is not asked: over MCP its grant rows name none.
+    lean = _mcp_token_roles(out)
+    assert lean["code-private"] is None and lean["personal-lz"] is None
 
 
 @pytest.mark.asyncio
@@ -312,6 +315,16 @@ async def test_a_claim_only_row_the_gate_admits_at_no_role_names_none(wired, mon
         NamespaceListMineInput(org=ORG, subject="jdoe")
     )
     assert [(r.namespace, r.role, r.token_role) for r in mine.rows] == [("team", "jwt", None)]
+    # The MCP form leaves null fields out; this one says the token holds no role there.
+    assert _mcp_token_roles(mine) == {"team": "none"}
+
+
+def _mcp_token_roles(mine: Any) -> dict[str, Any]:
+    """Each row's `token_role` as an MCP client reads the answer."""
+    from server.transport.lean_results import mcp_op_result
+
+    out = mcp_op_result("namespace.list_mine", mine.model_dump(mode="json"), {}, None)
+    return {r["namespace"]: r.get("token_role") for r in out["rows"]}
 
 
 @pytest.mark.asyncio
@@ -341,6 +354,9 @@ async def test_a_gate_that_cannot_answer_lists_the_claim_only_row_without_its_ro
             NamespaceListMineInput(org=ORG, subject="jdoe")
         )
         degraded = degradations.current()
+        # An unread role is not said to be none: `degraded` says why it is missing.
+        assert mine.token_roles_read is False
+        assert _mcp_token_roles(mine) == {"team": None}
     assert [(r.namespace, r.role, r.token_role) for r in mine.rows] == [("team", "jwt", None)]
     assert noted and degraded[0].startswith("namespace.list_mine: token_roles_unread")
 
@@ -379,6 +395,10 @@ async def test_a_scoped_tokens_rows_name_the_role_its_map_gives_there(wired, mon
         ("ops", "admin", None),
         ("team", "admin", "viewer"),
     ]
+    # The answer says it read them, so a client tells the null on `ops` from not asked; over
+    # MCP, the grant row where the token holds nothing says so, unlike a flat token's.
+    assert mine.token_roles_read is True
+    assert _mcp_token_roles(mine) == {"gated": "admin", "ops": "none", "team": "viewer"}
 
 
 @pytest.mark.asyncio
@@ -424,3 +444,4 @@ async def test_a_delegated_tokens_rows_name_the_role_its_creators_grant_allows(
         ("ops", "admin", None),
         ("team", "admin", "viewer"),
     ]
+    assert _mcp_token_roles(mine) == {"ops": "none", "team": "viewer"}

@@ -145,6 +145,7 @@
           "ttl_days",
           "saves_to"
         ],
+        "default_namespace": [],
         "revoke_token": [
           "name"
         ],
@@ -3726,6 +3727,7 @@
           "cursor",
           "match",
           "contains",
+          "contains_whole",
           "include_hidden",
           "include_turns",
           "extra"
@@ -3743,6 +3745,7 @@
           "cursor",
           "match",
           "contains",
+          "contains_whole",
           "include_hidden",
           "include_turns",
           "extra"

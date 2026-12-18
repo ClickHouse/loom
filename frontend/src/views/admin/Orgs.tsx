@@ -24,6 +24,7 @@ import {
 } from "../../api/orgs";
 import { useStore } from "../../lib/state";
 import { canAdministerOrgs } from "../../lib/role";
+import { openOrg } from "../../lib/openedOrg";
 import { useAbortableEffect, useVisiblePoll } from "../../lib/hooks";
 import { useLastPageFocus } from "../../lib/useLastPageFocus";
 import { humanizeError } from "../../lib/errorWords";
@@ -113,6 +114,7 @@ function noDirectory(e: unknown): boolean {
  */
 export function Orgs() {
   const whoami = useStore((s) => s.whoami);
+  const shownOrg = useStore((s) => s.identity?.org);
   const allowed = canAdministerOrgs(whoami);
   const [state, setState] = useState<OrgState | "">("");
   const [origin, setOrigin] = useState<OrgOrigin | "">("");
@@ -331,6 +333,13 @@ export function Orgs() {
           ]}
           rows={(rows ?? []).map((o) => {
             const actions: RowMenuItem[] = [];
+            // The dashboard's pages read and change the org it shows: this one, after the pick.
+            if (o.state === "active" && o.name !== shownOrg)
+              actions.push({
+                label: "Open in dashboard",
+                icon: "arrow-right",
+                onSelect: () => openOrg(o.name === own ? null : o.name),
+              });
             if (o.state === "active" || o.state === "suspended") {
               actions.push(
                 { label: "Edit display name", icon: "pencil", onSelect: () => setDialog({ displayName: o }) },

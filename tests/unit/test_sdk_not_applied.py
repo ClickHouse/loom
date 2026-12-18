@@ -13,7 +13,7 @@ from typing import Any
 
 import httpx
 import pytest
-from loom import Agent, LoomError, NotAppliedError, OlderReplicaError
+from loom import Agent, LoomError, NotAppliedError, OlderReplicaError, cli
 from loom._not_applied import check_applied, not_applied, sent_fields
 from loom.transport import Transport
 
@@ -385,3 +385,101 @@ async def test_a_document_check_an_older_server_answered_unfiltered_raises(
             await a.audit.list(document="https://drive.google.com/file/d/1AbC/view")
     err = raised.value
     assert (err.fields, err.stored, err.code) == (("document",), False, "NOT_APPLIED")
+
+
+def _call_answers(monkeypatch: pytest.MonkeyPatch, tmp_path: Any, answer: dict[str, Any]) -> None:
+    """Make `loom call` reach a server that answers every op with `answer`, signed in with
+    a key and with no stored session."""
+    for var in ("LOOM_PROFILE", "LOOM_BASE_URL"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("LOOM_API_KEY", "k")
+    monkeypatch.setattr("loom.credentials.CREDENTIALS_FILE", tmp_path / "credentials")
+    monkeypatch.setattr("loom.transport.TOKEN_FILE", tmp_path / "token")
+    real = httpx.AsyncClient
+
+    def client(*args: Any, **kw: Any) -> httpx.AsyncClient:
+        kw["transport"] = httpx.MockTransport(lambda _req: httpx.Response(200, json=answer))
+        kw.pop("http2", None)
+        return real(*args, **kw)
+
+    monkeypatch.setattr("loom.transport.httpx.AsyncClient", client)
+
+
+@pytest.mark.parametrize(
+    ("argv", "answer", "line"),
+    [
+        # A read stores nothing: asking again after the upgrade is the next step.
+        (
+            ["knowledge.get", "source_uri=a.md", 'lines:={"start": 1, "end": 2}'],
+            {"found": True, "ignored_args": ["lines"]},
+            "loom call: not applied by this server: lines; try again after the upgrade\n",
+        ),
+        # A write the server stored without the field is never to be sent again.
+        (
+            ["knowledge.update_metadata", "source_uri=a.md", "check:=false"],
+            {"updated": True, "ignored_args": ["check"]},
+            "loom call: not applied by this server: check; the server stored the call without it\n",
+        ),
+    ],
+)
+def test_loom_call_reports_a_field_the_server_did_not_apply_and_exits_1(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
+    capsys: pytest.CaptureFixture[str],
+    argv: list[str],
+    answer: dict[str, Any],
+    line: str,
+) -> None:
+    """Fails when `loom call` shows an answer that left a sent field unapplied as a success,
+    prints the error's own sentence in place of the not-applied line, or tells the person
+    to resend a write the server stored."""
+    _call_answers(monkeypatch, tmp_path, answer)
+    assert cli.main(["call", *argv, "--org", "acme", "--namespace", "team"]) == 1
+    assert capsys.readouterr() == ("", line)
+
+
+def test_loom_call_keeps_the_unguarded_write_words(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a guarded write an older replica stored unguarded is worded as a field
+    not applied: the guard was not checked, and the document is to be read back."""
+    _call_answers(monkeypatch, tmp_path, N1_UPSERT)
+    argv = ["call", "knowledge.upsert", "source_uri=a", "content=x", "expected_revision:=6"]
+    assert cli.main([*argv, "--org", "acme", "--namespace", "team"]) == 1
+    assert capsys.readouterr().err == (
+        "loom call: knowledge.upsert: stored without the expected_revision check by an older "
+        "replica; read it back\n"
+    )
+
+
+@pytest.mark.parametrize("method", ["search", "search_page"])
+async def test_a_whole_identifier_search_an_older_server_answered_raises(
+    monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    """Fails when `knowledge.search` takes an answer that names a sent `contains_whole` in
+    `ignored_args` as a whole-identifier one: that server matched the literal anywhere. A
+    search without the switch sends no key and passes."""
+    sent: list[dict[str, Any]] = []
+
+    def handle(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content)
+        sent.append(body)
+        ignored = ["contains_whole"] if "contains_whole" in body else []
+        return httpx.Response(200, json={"results": [], "ignored_args": ignored})
+
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        functools.partial(httpx.AsyncClient, transport=httpx.MockTransport(handle)),
+    )
+    async with Agent(
+        "acme", "docs", "a", base_url="http://loom.test", api_key="k", auto_run=False
+    ) as a:
+        search = getattr(a.knowledge, method)
+        await search("deploy", contains="x-ab-12")
+        with pytest.raises(NotAppliedError) as raised:
+            await search("deploy", contains="x-ab-12", contains_whole=True)
+    assert ["contains_whole" in body for body in sent] == [False, True]
+    assert sent[1]["contains_whole"] is True and sent[1]["contains"] == "x-ab-12"
+    err = raised.value
+    assert (err.fields, err.stored, err.code) == (("contains_whole",), False, "NOT_APPLIED")

@@ -21,6 +21,7 @@ from typing import Any
 
 from server.auth import local_orgs, tenancy
 from server.core import election_fence, object_store, org_admins, org_registry, pg
+from server.core.ch import decision_reads
 from server.core.errors import caller_text
 from server.erasure.app import backends
 from server.erasure.store import org_deletions as store
@@ -299,10 +300,11 @@ async def _count(work: _Pass) -> None:
         return
     orgs = [r.org for r in batch]
     left: dict[str, dict[str, int]] = {org: {} for org in orgs}
-    tables = [*await org_scope.org_tables(), "loom.instance_transfer_orgs"]
-    for table in tables:
-        for org, n in (await org_scope.count_orgs(table, orgs)).items():
-            left[org][table] = n
+    with decision_reads():  # a short count closes a deletion with rows live
+        tables = [*await org_scope.org_tables(), "loom.instance_transfer_orgs"]
+        for table in tables:
+            for org, n in (await org_scope.count_orgs(table, orgs)).items():
+                left[org][table] = n
     for org in orgs:
         if not org_admins.local():
             left[org].update(await org_scope.pg_counts(org))
