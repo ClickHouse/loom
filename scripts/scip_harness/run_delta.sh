@@ -151,7 +151,8 @@ else
     echo ">> no C++ TUs changed — nothing to index"
     exit 0
   fi
-  echo ">> $(path_count "$WORK/tus.txt") TUs to index"
+  N_TUS=$(path_count "$WORK/tus.txt")
+  echo ">> $N_TUS TUs to index"
   # the delta carries the window's files and every TU re-read for them: an
   # includer of a changed header gets its edges refreshed too
   sort -zu "$WORK/changed.txt" "$WORK/tus.txt" -o "$WORK/changed.txt"

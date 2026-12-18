@@ -230,7 +230,10 @@ run_module() {
     echo "$(dir_token "$dir"): git ls-files of its Go files failed" >&2
     return 1
   }
-  n=$(path_count "$work/go_files.txt")
+  n=$(path_count "$work/go_files.txt") || {
+    echo "$(dir_token "$dir"): counting its Go files failed" >&2
+    return 1
+  }
   local prefix=$dir
   [[ "$dir" == "." ]] && prefix=""
   # The converter reads each package's clause from the tree so a
@@ -307,7 +310,7 @@ run_module() {
 # as current once a batch moves the watermark. The worker retires such files itself
 # (`scip_go_delta._runs`), so DELTA_OUT_DIR mode writes no such delta.
 retire_unowned() {
-  local m outside=()
+  local m n outside=()
   for m in "${TRACKED[@]}"; do
     [[ "$m" == "." ]] && return 0 # the root module holds every file
     outside+=(":(exclude,literal)$m")
@@ -320,7 +323,11 @@ retire_unowned() {
   : >"$WORK/unowned.scip"
   convert_delta --index "$WORK/unowned.scip" --commit "$HEAD_SHA" --producer scip-go \
     --deleted-files "$WORK/unowned.txt" | tail -1 || return 1
-  echo "retired $(path_count "$WORK/unowned.txt") Go files no module holds"
+  n=$(path_count "$WORK/unowned.txt") || {
+    echo "counting the Go files no module holds failed" >&2
+    return 1
+  }
+  echo "retired $n Go files no module holds"
 }
 # First, so it applies before the modules' batches move the watermark, and a failed upload
 # of it fails the run before any of them.

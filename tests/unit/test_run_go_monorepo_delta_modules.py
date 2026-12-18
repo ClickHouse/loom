@@ -360,6 +360,45 @@ def test_a_failed_go_file_listing_fails_the_run_where_an_empty_one_skips(
         assert "go files)" not in proc.stdout
 
 
+# A `grep` that fails the harness's count of a list's names: one that cannot read it, and
+# one that prints no count.
+_FAILED_COUNTS = {"grep error": "exit 2", "no count": "exit 0"}
+
+
+def _failing_grep(tmp_path: Path, failure: str) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    (bin_dir / "grep").write_text(f"#!/usr/bin/env bash\n{_FAILED_COUNTS[failure]}\n")
+    (bin_dir / "grep").chmod(0o755)
+
+
+@pytest.mark.parametrize("failure", sorted(_FAILED_COUNTS))
+@pytest.mark.parametrize("mode", ["upload", "full", "window"])
+def test_a_failed_count_of_a_module_s_go_files_fails_the_run(
+    tmp_path: Path, mode: str, failure: str
+) -> None:
+    """`grep -c` counts the module's own Go files: it exits 1 for none, a count of 0, and 2
+    when it cannot read the list. Read as 0, a failed count skipped the module in a full
+    run, from whose `.skip` the worker reads it as built, and an upload sent no batch of it;
+    a window wrote its delta from an empty index, which retires each file the window
+    changed. The run fails instead, with no batch, delta or marker."""
+    repo = _repo(tmp_path, ["svc/api"])
+    _failing_grep(tmp_path, failure)
+    if mode == "upload":
+        proc, uploads, indexed = _upload(tmp_path, repo)
+        assert uploads == []
+    else:
+        base = _git(repo, "rev-parse", "HEAD")
+        if mode == "window":
+            (repo / "svc" / "api" / "main.go").write_text("package main\n\nvar X = 1\n")
+            _commit(repo, "edit")
+        proc, indexed = _run(tmp_path, repo, base=base if mode == "window" else "--full")
+        assert os.listdir(tmp_path / "deltas") == []
+    assert proc.returncode != 0
+    assert "svc/api: counting its Go files failed" in proc.stderr, proc.stdout + proc.stderr
+    assert _indexed_dirs(indexed, repo) == []
+
+
 @pytest.mark.parametrize("listing", ["no go.mod", "failed"])
 def test_a_failed_go_mod_listing_fails_the_run_where_none_runs_no_module(
     tmp_path: Path, listing: str
@@ -627,17 +666,24 @@ def test_an_upload_runs_the_files_a_removed_module_hands_to_the_root_module_with
     assert _indexed_dirs(indexed, repo) == [".", "b"]
 
 
+@pytest.mark.parametrize("failure", ["upload", "count"])
 def test_an_upload_whose_batch_of_files_in_no_module_fails_uploads_no_module(
-    tmp_path: Path,
+    tmp_path: Path, failure: str
 ) -> None:
-    """The batch that deletes the Go files no module holds fails to upload: the run fails
-    before it builds a module, so no batch moves the watermark past those files' rows."""
+    """The batch that deletes the Go files no module holds fails to upload, or the count of
+    them it logs fails: the run fails before it builds a module, so no batch moves the
+    watermark past those files' rows."""
     repo = _tree(tmp_path, ["a/go.mod", "a/x.go", "b/go.mod", "b/y.go"])
     _remove_module_a(repo)
-    proc, uploads, indexed = _upload(tmp_path, repo, {"RETIRE_FAILS": "1"})
+    env = {"RETIRE_FAILS": "1"} if failure == "upload" else {}
+    if failure == "count":
+        _failing_grep(tmp_path, "grep error")
+    proc, uploads, indexed = _upload(tmp_path, repo, env)
     assert proc.returncode != 0
     assert uploads == ["upload . deletes a/x.go"]
     assert _indexed_dirs(indexed, repo) == []
+    if failure == "count":
+        assert "counting the Go files no module holds failed" in proc.stderr, proc.stderr
 
 
 @pytest.mark.parametrize("mode", ["upload", "worker"])

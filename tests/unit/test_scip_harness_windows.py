@@ -673,6 +673,26 @@ def test_a_cpp_file_with_a_non_ascii_name_is_retired_under_its_own_name(tmp_path
     assert delta is not None and delta["deleted_files"] == ["src/größe.cpp"]
 
 
+def test_a_failed_count_of_the_translation_units_fails_the_run(tmp_path: Path) -> None:
+    """`grep -c` counts the window's translation units: it exits 1 for none, a count of 0,
+    and 2 when it cannot read the list. Read as 0, a failed count let any number of them
+    past `MAX_TUS`. The run fails instead, indexing nothing and writing no delta."""
+    import shutil
+
+    w = _CppWindow(tmp_path)
+    (w.repo / "src" / "a.cpp").write_text("int a() { return 3; }\n")
+    head = _commit(w.repo, "edit a")
+    fakes = tmp_path / "fakes"
+    fakes.mkdir()
+    (fakes / "grep").write_text(
+        f'#!/usr/bin/env bash\n[[ "$1" == -zc ]] && exit 2\nexec {shutil.which("grep")} "$@"\n'
+    )
+    (fakes / "grep").chmod(0o755)
+    proc = w.run_unchecked(head, ["src/a.cpp"], PATH=f"{fakes}{os.pathsep}{w.env['PATH']}")
+    assert proc.returncode != 0, proc.stdout
+    assert not w.delta.exists() and w.compdbs == []
+
+
 def test_a_window_without_cpp_changes_writes_no_delta(tmp_path: Path) -> None:
     w = _CppWindow(tmp_path)
     (w.repo / "README.md").write_text("docs\n")
