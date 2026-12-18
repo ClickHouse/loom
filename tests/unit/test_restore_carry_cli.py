@@ -4463,7 +4463,10 @@ def test_a_key_moved_to_a_live_row_is_kept_through_its_redacted_tombstone(
     deleted since, and k9 was a duplicate the writer deleted, whose version below names
     the same canonical: their redactions have no head that serves the text, and scrub a
     copy's. So does k10's, which moved to a row the writer deleted as a duplicate of a
-    live row that serves another text."""
+    live row that serves another text. A fresh row took k11 after it moved to a live row,
+    and k12's destination after it moved on to a live row: the store's heads hold no row
+    of the moved memory at either key, whose last row the history keeps, and the copy
+    keeps the value too."""
     from server.core import ch_stream
     from server.memory.domain.redaction_lineage import REDACTED_VALUE
     from tests.unit import clickhouse_local
@@ -4516,6 +4519,25 @@ def test_a_key_moved_to_a_live_row_is_kept_through_its_redacted_tombstone(
         _version_row("ns1", "k10-a", dup, 1, s, **deleted_dup, duplicate_of=other),
         _version_row("ns1", "k10-x", other, 1, "b" * 64),
     ]
+    m11, a11, f11, m12, a12, b12, f12 = (str(uuid.UUID(int=i)) for i in range(81, 88))
+    moved_at = "2026-01-01 00:00:01"
+    left = [
+        _version_row("ns1", "k11", m11, 2, s, **mark),
+        moved_off("k11", m11, a11),
+        _version_row("ns1", "k11-a", a11, 1, s),
+        _version_row("ns1", "k12", m12, 2, s, **mark),
+        moved_off("k12", m12, a12),
+        _version_row("ns1", "k12-a", a12, 1, s),
+        _version_row("ns1", "k12-a", a12, 2, s, tombstoned_at=moved_at, duplicate_of=b12),
+        _version_row("ns1", "k12-b", b12, 1, s),
+    ]
+    fresh = [
+        _version_row("ns1", "k11", f11, 4, "b" * 64),
+        moved_off("k12", m12, a12),
+        _version_row("ns1", "k12-a", f12, 3, "b" * 64),
+        _version_row("ns1", "k11-a", a11, 1, s),
+        _version_row("ns1", "k12-b", b12, 1, s),
+    ]
     refusal = {"org": "o", "namespace": "ns1", "agent": "a", "user_id": "u", "session_id": "-"}
     refusal |= {"scope_kind": "identity", "scope_value": "ns1", "actor": "human:alice"}
     refusal |= {"kind": "value", "units": 0, "digest": "e" * 64}
@@ -4523,7 +4545,8 @@ def test_a_key_moved_to_a_live_row_is_kept_through_its_redacted_tombstone(
     setup = [clickhouse_local.ddl(t) for t in (*tables, "namespace_grants")]
     setup += [clickhouse_local.ddl(t) for t in ("memory_records", "memory_record_versions")]
     setup += [_insert("memory_versions", r) for r in (*versions, *heads[1:4], tenth, moved)]
-    setup += [_insert("memory", r) for r in (*heads, moved)]
+    setup += [_insert("memory_versions", r) for r in left]
+    setup += [_insert("memory", r) for r in (*heads, moved, *fresh)]
     setup.append(_insert("memory_refusals", json.dumps(refusal)))
 
     async def entries() -> list[dict[str, Any]]:
@@ -4534,7 +4557,7 @@ def test_a_key_moved_to_a_live_row_is_kept_through_its_redacted_tombstone(
     deleted = sorted(e["memory_key"] for e in got if e["kind"] == "memory_delete")
     assert deleted == ["k10", "k8", "k9"]
     by = {(e["memory_id"], int(e["version"])): e for e in got if e["kind"] == "redaction"}
-    for mid in (_M, m7):
+    for mid in (_M, m7, m11, m12):
         assert (by[(mid, 2)]["head_keeps"], by[(mid, 2)]["head_value"]) == (1, "")
         assert len(by[(mid, 2)]["head_quotes"]) == len(by[(mid, 2)]["head_terms"]) == 64
         # The tombstone holds a placeholder hash: the live head's value stands for it.
@@ -4560,8 +4583,12 @@ def test_a_key_moved_to_a_live_row_is_no_delete_of_a_value_its_identity_refused(
     was a duplicate the writer deleted, whose version below names the same canonical:
     both are deletes. kH moved to kI, which its write found a duplicate of kX, and the
     writer deleted kI: kX serves another value, so kH's move leads to no live head that
-    serves what it moved, and is a delete too. Those that name a row are read a page a
-    row."""
+    serves what it moved, and is a delete too. kK moved to kL, which moved on to kM, and a
+    fresh row took kL since, which the store's heads then hold of it, while kM was
+    changed: kL's last row of the moved memory is read from the history, and kK is kept.
+    kN moved to kO, which moved on to kP, deleted since, and a fresh row took kO: kN leads
+    to no live head and is a delete, and so are kO's move to the deleted kP and kP. Those
+    that name a row are read a page a row."""
     from server.core import ch_stream
     from tests.unit import clickhouse_local
 
@@ -4574,6 +4601,7 @@ def test_a_key_moved_to_a_live_row_is_no_delete_of_a_value_its_identity_refused(
     alpha, beta, gamma = "a" * 64, "b" * 64, "c" * 64
     m_a, m_c, m_b, m_d, m_e, m_f, m_g = (str(uuid.UUID(int=i)) for i in range(80, 87))
     m_h, m_i, m_x = (str(uuid.UUID(int=i)) for i in range(87, 90))
+    m_k, m_l, m_m, m_l2, m_n, m_o, m_p, m_o2 = (str(uuid.UUID(int=i)) for i in range(90, 98))
     duplicate = {"status": "duplicate", "duplicate_of": m_x}
     gone = {"tombstoned_at": "2026-01-01 00:00:02"}
     unhashed = {"value": json.dumps("text g")}
@@ -4593,6 +4621,12 @@ def test_a_key_moved_to_a_live_row_is_no_delete_of_a_value_its_identity_refused(
         moved("kH", m_h, 2, beta, m_i),
         _version_row("ns1", "kI", m_i, 2, beta, **gone, **duplicate),
         _version_row("ns1", "kX", m_x, 1, gamma),
+        moved("kK", m_k, 3, beta, m_l),
+        _version_row("ns1", "kL", m_l2, 3, "d" * 64),
+        _version_row("ns1", "kM", m_m, 2, gamma),
+        moved("kN", m_n, 3, beta, m_o),
+        _version_row("ns1", "kO", m_o2, 3, "d" * 64),
+        _version_row("ns1", "kP", m_p, 2, beta, **gone),
     ]
     versions = [
         _version_row("ns1", "kA", m_a, 1, alpha),
@@ -4604,6 +4638,17 @@ def test_a_key_moved_to_a_live_row_is_no_delete_of_a_value_its_identity_refused(
         _version_row("ns1", "kG", m_g, 1, "0", **unhashed),
         _version_row("ns1", "kH", m_h, 1, beta),
         _version_row("ns1", "kI", m_i, 1, beta, **duplicate),
+        *(
+            _version_row("ns1", k, m, v, sha)
+            for k, m in (("kK", m_k), ("kN", m_n))
+            for v, sha in ((1, alpha), (2, beta))
+        ),
+        _version_row("ns1", "kL", m_l, 1, beta),
+        moved("kL", m_l, 2, beta, m_m),
+        _version_row("ns1", "kM", m_m, 1, beta),
+        _version_row("ns1", "kO", m_o, 1, beta),
+        moved("kO", m_o, 2, beta, m_p),
+        _version_row("ns1", "kP", m_p, 1, beta),
         *heads,
     ]
     refusal = {"org": "o", "namespace": "ns1", "agent": "a", "user_id": "u", "session_id": "-"}
@@ -4623,7 +4668,7 @@ def test_a_key_moved_to_a_live_row_is_no_delete_of_a_value_its_identity_refused(
 
     got = asyncio.run(entries())
     deleted = sorted(e["memory_key"] for e in got if e["kind"] == "memory_delete")
-    assert deleted == ["kB", "kD", "kE", "kF", "kH", "kI"]
+    assert deleted == ["kB", "kD", "kE", "kF", "kH", "kI", "kN", "kO", "kP"]
 
 
 @pytest.mark.skipif(

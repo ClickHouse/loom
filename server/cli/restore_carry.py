@@ -183,6 +183,18 @@ _MOVED_TO = (
     "WHERE org = {{org:String}} AND (namespace, toString(memory_id)) IN "
     "{{ids:Array(Tuple(String, String))}}"
 )
+# The same of the ids the store's heads hold no row of: a fresh row took each key the id
+# left, a move's on or a delete's, so the last row of the id at each key it held is read
+# from the history, which serves nothing (`_moved_heads`).
+_MOVED_LEFT = (
+    "SELECT namespace, toString(memory_id) AS mid, agent, user_id, session_id, memory_key, "
+    "version, isNotNull(tombstoned_at) AS gone, 0 AS live, "
+    "toStringCutToZero(content_sha256) AS sha, {served} AS served, {quotes} AS quotes, "
+    "{terms} AS terms, duplicate_of AS moved_to FROM loom.memory_versions FINAL "
+    "WHERE org = {{org:String}} AND (namespace, toString(memory_id)) IN "
+    "{{ids:Array(Tuple(String, String))}} ORDER BY version DESC "
+    "LIMIT 1 BY namespace, memory_id, agent, user_id, session_id, memory_key"
+)
 # The point refusals of a page of `_UNHASHED`: of each tombstone's own identity and the
 # hash of its value, as `_DELETES` matches them.
 _UNHASHED_HELD = (
@@ -231,8 +243,9 @@ _UNHASHED_KEY = (*_UNHASHED_IDENTITY, "memory_key")
 # holds beside it where the store's head holds the same. A namespace restored from
 # another keeps the memory id under other keys, and fresh versions: the key names the
 # head. When the key's head serves none, the row it moved to, which `_moved_heads`
-# follows to a live one. And when the store's `memory.redact` call that marked it ended
-# (`_REDACTION_ENDS`).
+# follows to a live one: the last row of the memory at its key, from the history, as a
+# fresh row may have taken the key since. And when the store's `memory.redact` call that
+# marked it ended (`_REDACTION_ENDS`).
 _REDACTIONS = (
     "SELECT v.namespace AS namespace, v.memory_id AS memory_id, v.version AS version, "
     "v.agent AS agent, v.user_id AS user_id, v.session_id AS session_id, "
@@ -252,11 +265,14 @@ _REDACTIONS = (
     "ON v.namespace = h.namespace AND v.agent = h.agent AND v.user_id = h.user_id "
     "AND v.session_id = h.session_id AND v.memory_key = h.memory_key "
     "AND v.memory_id = h.memory_id LEFT JOIN ("
-    "SELECT namespace, agent, user_id, session_id, memory_key, memory_id, "
-    "duplicate_of AS moved_to, version AS moved_at FROM loom.memory FINAL "
-    "WHERE org = {{org:String}} AND memory_id IN (SELECT memory_id FROM loom.memory_versions "
-    "WHERE org = {{org:String}} AND redacted_at IS NOT NULL) AND duplicate_of != '' "
-    "AND tombstoned_at IS NOT NULL) AS t "
+    "SELECT namespace, agent, user_id, session_id, memory_key, memory_id, moved_to, "
+    "moved_at FROM (SELECT namespace, agent, user_id, session_id, memory_key, memory_id, "
+    "duplicate_of AS moved_to, version AS moved_at, tombstoned_at "
+    "FROM loom.memory_versions FINAL WHERE org = {{org:String}} AND memory_id IN "
+    "(SELECT memory_id FROM loom.memory_versions WHERE org = {{org:String}} "
+    "AND redacted_at IS NOT NULL) ORDER BY version DESC "
+    "LIMIT 1 BY namespace, agent, user_id, session_id, memory_key, memory_id) "
+    "WHERE moved_to != '' AND tombstoned_at IS NOT NULL) AS t "
     "ON v.namespace = t.namespace AND v.agent = t.agent AND v.user_id = t.user_id "
     "AND v.session_id = t.session_id AND v.memory_key = t.memory_key "
     "AND v.memory_id = t.memory_id LEFT JOIN ({ends}) AS e "
@@ -950,14 +966,17 @@ async def _moved_heads(
 ) -> dict[_Moved, dict[str, Any]]:
     """The live head each `(namespace, memory id)` a move named leads to in the store, by
     the rows of that id in its namespace: one live serves the value there, and a row that
-    left names the one it moved to in turn, if it did (`_hops`). A namespace restored from
-    another keeps its memory ids, so only the move's own namespace is read. One that leads
-    to no live head, deleted or gone, is left out."""
+    left names the one it moved to in turn, if it did (`_hops`). An id the store's heads
+    hold no row of left a key a fresh row took since: its last row at each key is read
+    from the history (`_MOVED_LEFT`). A namespace restored from another keeps its memory
+    ids, so only the move's own namespace is read. One that leads to no live head,
+    deleted or gone, is left out."""
     from server.core.repo_base import query_all_sliced
     from server.memory.store.redaction import QUOTES_DIGEST, TERMS_DIGEST
     from server.memory.store.sql import SERVED_VALUE
 
-    sql = _MOVED_TO.format(served=SERVED_VALUE, quotes=QUOTES_DIGEST, terms=TERMS_DIGEST)
+    digests = {"served": SERVED_VALUE, "quotes": QUOTES_DIGEST, "terms": TERMS_DIGEST}
+    sql, history = _MOVED_TO.format(**digests), _MOVED_LEFT.format(**digests)
     live: dict[_Moved, dict[str, Any]] = {}
     moved: dict[_Moved, set[_Hop]] = {}
     frontier, seen = set(starts), set(starts)
@@ -966,6 +985,10 @@ async def _moved_heads(
         params = {"org": org, "ids": sorted(frontier)}
         for r in await query_all_sliced(ch, sql, params, "ids"):
             found.setdefault((str(r["namespace"]), str(r["mid"])), []).append(r)
+        if missing := sorted(frontier - found.keys()):
+            params = {"org": org, "ids": missing}
+            for r in await query_all_sliced(ch, history, params, "ids"):
+                found.setdefault((str(r["namespace"]), str(r["mid"])), []).append(r)
         left: list[tuple[_Moved, dict[str, Any]]] = []
         for at in frontier:
             rows = found.get(at, [])

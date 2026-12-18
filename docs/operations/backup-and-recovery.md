@@ -940,9 +940,11 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   there. A delete of a duplicate, or of the redirect a move left, whatever its status
   since, keeps the row's `duplicate_of` on both versions and reads as a delete; nothing
   stored tells the two apart, so a move whose row was deleted so is followed on only to
-  a live head that serves the deleted row's own value, by its hash. A move whose row
-  leads to no such head, deleted or gone, is read as a delete. A redaction of a version whose key's head moved compares the copy's head with
-  the live head the move leads to.
+  a live head that serves the deleted row's own value, by its hash. A row a fresh row
+  took the key of since, after it moved on, is read from its last version in the history.
+  A move whose row leads to no such head, deleted or gone, is read as a delete. A
+  redaction of a version whose key moved, its last version there a move's tombstone,
+  compares the copy's head with the live head the move leads to.
   It holds each redaction, the live blacklist patterns, the completed erasures
   of the ledger's last 89 days and the grant revocations, each with its time. In a copy
   an earlier apply wrote to, it also holds as a redaction each head that apply kept with
