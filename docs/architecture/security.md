@@ -697,8 +697,9 @@ nothing.
 The `all_mine` fan-out and the org-wide rollups use the same predicate, so they never exceed
 the gate. A platform admin, an org admin's own token of the org and an unscoped org admin's
 token of the org whose claim is `*` read the rollups whole. An org admin's token of `*`
-reads them as a member does, and so does a delegated token, through the namespaces its
-creator holds a live grant on, as the gate admits it (`context.reads_every_namespace`).
+reads them as a member does, as a platform admin's token of `*` does on an org host, where
+it counts as `org_admin` of no org, and so does a delegated token, through the namespaces
+its creator holds a live grant on, as the gate admits it (`context.reads_every_namespace`).
 
 **Why platform authority covers every namespace but a repository.** The role spans every
 org: the platform-admin routes, the org-wide rollups (`context.reads_every_namespace`)

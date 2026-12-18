@@ -433,13 +433,13 @@ async def test_registration_re_reads_grants_only_at_its_permit_and_commit(
     from server.auth import source_registration
 
     reads: list[bool] = []
-    real = source_registration.Approval.validate
+    real = source_registration.Approval._validate
 
-    async def recorded(self: Any, *, fresh: bool = True) -> None:
+    async def recorded(self: Any, fresh: bool) -> None:
         reads.append(fresh)
-        await real(self, fresh=fresh)
+        await real(self, fresh)
 
-    monkeypatch.setattr(source_registration.Approval, "validate", recorded)
+    monkeypatch.setattr(source_registration.Approval, "_validate", recorded)
     await _register(world)
     # Every Directory step keeps the org's grant caches; only the permit, the captured
     # approval and the commit under the lease re-read the grants.

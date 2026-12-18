@@ -131,6 +131,51 @@ async def test_a_platform_admins_stored_approval_is_judged_off_the_readers_host(
         org_host.unbind(bound)
 
 
+async def test_a_refused_stored_approval_restores_the_readers_host(
+    world: Any,
+    key_view: list[str],
+) -> None:
+    from server.auth import org_host
+
+    state, _http = world
+    _auth, registrant, encoded, _raw = await _approval(state, sid="client-session")
+    state.grant = Role.WRITER
+    bound = org_host.bind(_SCOPE.org)
+    try:
+        with pytest.raises(PermissionError):
+            await registration.load(encoded, _SCOPE, registrant=registrant).validate()
+        assert org_host.current() == _SCOPE.org
+    finally:
+        org_host.unbind(bound)
+
+
+async def test_a_platform_admins_live_token_is_judged_on_the_org_host(
+    world: Any,
+    key_view: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A presenter's own token is judged on the host it calls. A platform admin's token of
+    the org counts the role as `org_admin` there, for which a registry row is a repository
+    with code self-service off too, so a writer grant does not administer it."""
+    from server.auth import org_host
+
+    state, _http = world
+    state.grant = Role.WRITER
+
+    async def is_repository(_org: str, _namespace: str, *, self_service_off_too: bool) -> bool:
+        return self_service_off_too
+
+    monkeypatch.setattr(state, "is_repository", is_repository)
+    bound = org_host.bind(_SCOPE.org)
+    try:
+        auth = verify_token(_token(roles=["platform_admin"]))
+        for fresh in (True, False):
+            with acting_as(auth), pytest.raises(PermissionError):
+                await registration.current_permit(_SCOPE, fresh=fresh)
+    finally:
+        org_host.unbind(bound)
+
+
 @pytest.mark.parametrize("field", ["org", "namespace", "source_id"])
 async def test_an_approval_copied_from_another_scope_fails_its_scope_check(
     world: Any,

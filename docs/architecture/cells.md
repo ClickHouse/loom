@@ -472,9 +472,10 @@ org host the same way (`server/auth/org_host.py`):
   token of `*`, which passes none of the org's ops that name no namespace
   (`authz.org_admin_of`). A source's stored approval holds its registrant's claims, which
   are judged off any host, as the crawl worker judges them
-  (`source_registration.Approval.validate`). A password signs in only to the host's org's
-  accounts: the candidate read filters on the org, and an empty set is timed as an unknown
-  account.
+  (`source_registration.Approval.validate`); the token of a request that administers the
+  source is judged on the host it calls (`source_registration.current_permit`). A password
+  signs in only to the host's org's accounts: the candidate read filters on the org, and an
+  empty set is timed as an unknown account.
 - **Its own origin.** Own-origin checks compare with `https://<org>.<suffix>`, in the
   scheme and on the port of `LOOM_PUBLIC_BASE_URL`; a `same-site` fetch stays refused, so
   one org's page cannot post to a sibling's host. Cookies are host-only. The suffix is

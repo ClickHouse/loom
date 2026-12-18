@@ -62,7 +62,8 @@ class AdminPermit:
         `validate` methods default to that instead, since they are those repeats."""
         if org != self._approval.scope.org or current_auth() is not self._auth:
             raise Refused()
-        await self._approval.validate(fresh=fresh)
+        # The presenter's own claims, judged on the host it calls, which only narrows them.
+        await self._approval._validate(fresh)
         if current_auth() is not self._auth:
             raise Refused()
 

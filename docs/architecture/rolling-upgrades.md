@@ -8601,13 +8601,15 @@ before.
      admin's token of `*` counts as `org_admin` (`AuthInfo.wielded_roles`), so N refuses it
      these ops there too, and the gate's refusal of an op that names no namespace sends it
      to the deployment's own host. A stored approval is judged off any host, as the crawl
-     worker judges it, so one such a token sealed on the deployment's own host passes on an
-     org host on N, where N-1 judges it there as that host counts the role. `ops.health`
-     with a `namespace` reads it on N only where the gate admits the caller at viewer, so N
-     refuses a restricted namespace or a repository that N-1 reads for any org admin; with
-     none, N counts the org only for a caller that reads it whole, as `ops.incidents` does,
-     and answers each count as a `warn` check with `data.read` otherwise, where N-1 counts
-     it for any org admin. N refuses an org admin's namespace, session or namespace-list
+     worker judges it, so one that such a token sealed on the deployment's own host passes
+     on an org host on N. N-1 judges it there as that host counts the role, so it refuses
+     the approval on a collection where the registrant holds no admin grant and on a
+     namespace that neither its claim nor a grant covers at admin. `ops.health` with a
+     `namespace` reads it on N only where the gate admits the caller at viewer, so N refuses
+     a restricted namespace or a repository that N-1 reads for any org admin; with none, N
+     counts the org only for a caller that reads it whole, as `ops.incidents` does, and
+     answers each count as a `warn` check with `data.read` otherwise, where N-1 counts it
+     for any org admin. N refuses an org admin's namespace, session or namespace-list
      erasure that names a restricted namespace it holds no grant and claim for, or a
      repository its reach does not cover, with 404 `NAMESPACE_NOT_FOUND`; it reads only the
      names the erasure sends, refuses a name it refuses for sure whatever else could not be
