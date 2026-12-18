@@ -69,7 +69,10 @@ end of this section are the exceptions. The plugin sends:
   observations also carry the working subdirectory. A remote's URL is read as
   [Loom reads a repository reference](../code-index/repositories.md#how-loom-reads-a-repository-reference),
   so none of the user info it holds is sent, stored or shown. One longer than 1,024
-  characters once read (its user info is not counted) names no repository, and at most
+  characters once read (its user info is not counted) names no repository, and neither
+  does one with no repository identity by that rule (an `@`, a `?` or a `#` in a part of
+  its reduction to host and path): no part of such a remote is sent, stored or shown, and
+  the checkout is tagged with its directory name alone. At most
   eight repositories of a checkout go to `code.repos`: `origin`, `upstream` and the
   configured one, then the other remotes in `git remote` order;
 - prompts: the first 2,000 characters (20,000 to the code index), to fetch recalled memories for them
@@ -1346,7 +1349,13 @@ matched, else `upstream`, else `origin`, else the first remote (`LOOM_REPO_REMOT
 overrides the remote), and the file-context hook asks by the checkout's `repo:` tags (the
 override's alone when it is set) and not by the project tag, so two clones of different
 repositories with the same directory name, or with one `LOOM_PROJECT_NAME`, do not share
-file memory.
+file memory. The id is the one the server derives from the same remote. A remote with no
+repository identity by that rule, an `@`, a `?` or a `#` in a part of its reduction to
+host and path (`https://host/owner/name@v2`, `https://host/owner/name.git?ref=main`), names
+no repository: the rows of its checkout carry the `project:` tag alone, its requests carry
+no `X-Loom-Repo` and no repository, and neither that remote nor a configured repository
+(`code_repo`) with no identity is asked about in the code index. `LOOM_REPO_REMOTE` set to
+an address of the repository that has an identity tags the checkout by it.
 
 ## Modes
 

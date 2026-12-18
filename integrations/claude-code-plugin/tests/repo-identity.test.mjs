@@ -3,10 +3,11 @@ import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { repoSlug } from "../lib/code-shunt.mjs";
+import { identityParts, repoSlug } from "../lib/code-shunt.mjs";
 import { repoHeader, repoIdentity, resolveRelDir, resolveRemote, resolveScope } from "../lib/loom-client.mjs";
 import { checkoutRemotes, remoteAt } from "../lib/repo-scope.mjs";
 import { beginBody } from "../lib/run-hook.mjs";
@@ -220,10 +221,153 @@ test("repoIdentity reads a remote without the user info of its URL", () => {
 });
 
 // The table that holds the server's rule and the Python SDK's: [typed, read] rows,
-// and the bounds the server takes a reference at.
-const { rows: REFERENCE_ROWS, bounds: BOUNDS } = JSON.parse(
-  fs.readFileSync(new URL("../../../tests/fixtures/repo_reference_rows.json", import.meta.url), "utf8"),
-);
+// the bounds the server takes a reference at, and [reference, host/owner/name]
+// rows, the empty text for a reference that names none.
+const {
+  rows: REFERENCE_ROWS,
+  bounds: BOUNDS,
+  identities: IDENTITIES,
+} = JSON.parse(fs.readFileSync(new URL("../../../tests/fixtures/repo_reference_rows.json", import.meta.url), "utf8"));
+
+test("a reference names the host/owner/name and the id the server derives from it, for every row of the shared section", () => {
+  const named = IDENTITIES.filter(([, text]) => text);
+  assert.ok(named.length >= 10 && IDENTITIES.length - named.length >= 20);
+  for (const [reference, text] of IDENTITIES) {
+    const shown = JSON.stringify(reference);
+    const identity = repoIdentity(reference);
+    assert.equal(identity?.canonical ?? "", text, shown);
+    if (!text) continue;
+    // The id is 10 hex of sha256 over the text, as the server hashes it.
+    assert.equal(identity.id, createHash("sha256").update(text).digest("hex").slice(0, 10), shown);
+    assert.equal(identity.slug, text.slice(text.indexOf("/") + 1), shown);
+  }
+  // A scheme, a `.git` and a port written with a letter or a digit outside
+  // ASCII that the server's patterns take reduce as the plain ones do.
+  for (const odd of [
+    "http\u017f://git.example/acme/api.git",
+    "https://git.example/acme/api.g\u0131t",
+    "https://git.example/acme/api.G\u0130T",
+    "https://git.example:\u0661\u0662/acme/api",
+  ]) {
+    assert.deepEqual(repoIdentity(odd), NAMED, JSON.stringify(odd));
+  }
+});
+
+test("identityParts gives every part of a reference with an identity, and none of one without", () => {
+  // Every part, not the first three: one past them decides too.
+  assert.deepEqual(identityParts("https://git.example/acme/api/tree/main"), [
+    "git.example",
+    "acme",
+    "api",
+    "tree",
+    "main",
+  ]);
+  assert.deepEqual(identityParts("https://git.example/acme/api/tree?name=made-up"), []);
+  // Two parts and one part hold none of the three characters: they name no
+  // host/owner/name, and are no reference without an identity.
+  assert.deepEqual(identityParts("acme/api"), ["acme", "api"]);
+  assert.deepEqual(identityParts("api"), ["api"]);
+  assert.equal(repoIdentity("acme/api"), null);
+  // The host of three parts or more is read after its last `@`; an empty one names none.
+  assert.deepEqual(identityParts("first.last@corp.example@git.example:acme/api.git"), ["git.example", "acme", "api"]);
+  assert.deepEqual(identityParts("ci@@/acme/api"), []);
+  for (const none of ["", null, undefined, "/", "acme/api@v2"]) assert.deepEqual(identityParts(none), [], String(none));
+});
+
+// References with no repository identity: an `@` in a part of the reduction
+// (the first three, or one past them), and a query.
+const NO_IDENTITY = [
+  "ci:made/up/more@git.example/acme/api",
+  "https://made/up@git.example/api",
+  "https://git.example/acme/api.git?name=made-up",
+];
+
+/** What the plugin tags, sends and shows for `scope`, as one list. */
+function carried(scope) {
+  const header = repoHeader(scope, "claude-code");
+  const run = beginBody(scope, { session_id: "s", cwd: "/x" }, "do the thing");
+  const intent = intentBody(scope, "s", { paths: ["src/a.py"] });
+  const observed = { tool_name: "Bash", tool_input: { command: "ls" }, session_id: "s" };
+  const obs = buildObservation("PostToolUse", observed, scope);
+  const line = repoTagLine(scope.repo);
+  const notice = presenceNotice({
+    health: { run_presence_scope: "readers" },
+    repo: scope.repo,
+    indexed: true,
+    env: {},
+  });
+  return { header, run, intent, obs, line, notice };
+}
+
+test("a checkout whose remote has no repository identity carries the project tag alone and names no repository", () => {
+  const saved = { ...process.env };
+  process.env.LOOM_API_KEY = "";
+  delete process.env.LOOM_PROJECT_SCOPE;
+  delete process.env.LOOM_REPO_REMOTE;
+  try {
+    for (const url of NO_IDENTITY) {
+      assert.equal(repoIdentity(url), null, url);
+      assert.equal(repoSlug(url), "", url);
+      const root = tmpRepo(url);
+      const scopes = [resolveScope(root)];
+      // The same value in the variable names no repository either, and the
+      // checkout's own remote does not stand in for it.
+      process.env.LOOM_REPO_REMOTE = url;
+      scopes.push(resolveScope(tmpRepo("https://git.example/acme/api.git")));
+      delete process.env.LOOM_REPO_REMOTE;
+      for (const scope of scopes) {
+        assert.equal(scope.repo, null, url);
+        assert.deepEqual(scope.tags, [`project:${scope.project}`], url);
+        const { header, run, intent, obs, line, notice } = carried(scope);
+        assert.deepEqual(header, {}, url);
+        assert.equal(run.repo, "", url);
+        assert.equal("repo_id" in run.metadata, false, url);
+        assert.equal("repo_slug" in run.metadata, false, url);
+        assert.equal("repo" in intent, false, url);
+        assert.equal("repo_id" in obs.metadata, false, url);
+        assert.equal("repo_slug" in obs.metadata, false, url);
+        assert.equal(line, "", url);
+        assert.equal(notice, null, url);
+        // Nothing sent holds a part of the remote; the folder's name is no part of it.
+        const sent = JSON.stringify([header, run, intent, obs]).replaceAll(scope.project, "");
+        assert.doesNotMatch(sent, /made|git\.example/, url);
+      }
+      // No candidate for the code index from the remote, nor from the same
+      // value as the configured repository.
+      assert.deepEqual(checkoutRemotes(root, {}), [], url);
+      assert.deepEqual(checkoutRemotes(null, { LOOM_CODE_REPO: url }), [], url);
+      assert.deepEqual(checkoutRemotes(root, { LOOM_CODE_REPO: url }), [], url);
+      // A second remote with an identity is the checkout's one candidate.
+      execFileSync("git", ["-C", root, "remote", "add", "mirror", "https://git.example/acme/api.git"]);
+      assert.deepEqual(
+        checkoutRemotes(root, { LOOM_CODE_REPO: url }).map((c) => [c.via, c.slug]),
+        [["remote:mirror", "acme/api"]],
+        url,
+      );
+    }
+    // A configured value with an `@`, a `?` or a `#` in a part of its reduction is no candidate.
+    for (const configured of [
+      "acme/api@v2",
+      "git.example/acme@corp/api",
+      "acme/api?name=made-up",
+      "acme/api#made-up",
+    ]) {
+      assert.deepEqual(checkoutRemotes(null, { LOOM_CODE_REPO: configured }), [], configured);
+    }
+    // One with none of the three is the candidate it names.
+    assert.deepEqual(
+      checkoutRemotes(null, { LOOM_CODE_REPO: "acme/api" }).map((c) => [c.via, c.slug]),
+      [["configured", "acme/api"]],
+    );
+    assert.deepEqual(
+      checkoutRemotes(null, { LOOM_CODE_REPO: "Api" }).map((c) => [c.via, c.slug]),
+      [["configured", "api"]],
+    );
+  } finally {
+    for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+    Object.assign(process.env, saved);
+  }
+});
 
 test("no reduction of a remote holds a part of the user info the rule cuts", () => {
   // Every row whose user info holds `made`: the value read holds none of it.

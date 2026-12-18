@@ -262,9 +262,22 @@ test("repoSlug names a remote by its host and name when its path has one part, w
   // A port before a path of one part, with or without user info.
   assert.equal(repoSlug("https://ci:made-up@git.example:8443/api.git"), "8443/api");
   assert.equal(repoSlug("https://git.example:8443/api.git"), "8443/api");
-  // No scheme: the login name and an `@` in a local path stay.
+  // No scheme: a login and a name alone are no owner and name, and a local
+  // path with an `@` in a part has no repository identity.
   assert.equal(repoSlug("git@git.example:api.git"), "");
-  assert.equal(repoSlug("/srv/git/team@corp/api.git"), "team@corp/api");
+  assert.equal(repoSlug("/srv/git/team@corp/api.git"), "");
+  // A query, a fragment or an `@` in a part of the reduction names no owner and name.
+  for (const url of [
+    "https://git.example/acme/api.git?name=made-up",
+    "https://git.example/acme/api#made-up",
+    "https://git.example/acme/api@v2",
+    "https://git.example/acme@corp/api",
+    "acme/api@v2",
+  ]) {
+    assert.equal(repoSlug(url), "", url);
+  }
+  // A login that holds an `@` is no part of the reduction: the path names its owner and name.
+  assert.equal(repoSlug("first.last@corp.example@git.example:acme/api.git"), "acme/api");
 });
 
 test("pathUnder and prefixes", () => {

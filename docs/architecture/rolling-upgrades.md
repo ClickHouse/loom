@@ -8408,7 +8408,14 @@ in ClickHouse as before.
      the host and path of the repository, its `repo:<id>` or its code namespace names
      a repository whose remote is not sent. `loom doctor` asks `code.repos` by the
      last two parts of the origin's reduction, and asks nothing and prints no part of
-     an origin with no identity. An entry of the code registry has one id
+     an origin with no identity. The coding-agent plugins reduce a checkout's remote
+     and their configured repository by this rule from the plugin version that
+     carries it: for a remote with no identity the checkout carries its `project:` tag
+     alone, and the plugin sends no `X-Loom-Repo`, no `repo` with `run.begin` or
+     `run.intent`, no `repo_id` or `repo_slug` and no `code.repos` candidate. A plugin
+     before that version reduces a remote by its own rule, and N reads the
+     `host/owner/name` and the id it sends as written.
+     An entry of the code registry has one id
      on both builds, derived from its remote whatever the path of that remote holds,
      so `code.repos`, the repository documents pass, the anchor pass and the run links
      name it alike on both and no pass sees an id change; a repository whose remote
@@ -8439,7 +8446,9 @@ in ClickHouse as before.
      `tests/unit/test_cli_docs_covering.py`, `tests/unit/test_cli_docs_from_code.py`,
      `tests/unit/test_cli_docs_confirm.py`, `tests/unit/test_cli_docs_stale.py`,
      `tests/unit/test_sdk_skill_save_command.py` and
-     `tests/unit/test_doctor_client_registration.py` the commands. The mixed-version
+     `tests/unit/test_doctor_client_registration.py` the commands.
+     `integrations/claude-code-plugin/tests/repo-identity.test.mjs` and
+     `tests/unit/test_plugin_agrees_with_server.py` check the plugins. The mixed-version
      gate does not check this rule.
 
 422. **An MCP `initialize` sent with a verified token draws its caller's rate limit on

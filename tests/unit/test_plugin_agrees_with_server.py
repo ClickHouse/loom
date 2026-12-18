@@ -718,6 +718,21 @@ def test_the_plugin_tests_read_the_shared_tables() -> None:
             assert f"tests/fixtures/{table.name}" in text, reader
 
 
+def test_the_plugin_identity_test_reads_the_shared_identities() -> None:
+    """Fails when the plugin's test of a repository's identity stops holding its
+    reduction to the `identities` section of the shared table, which the server's and
+    the Python SDK's reductions are held to (tests/unit/test_checkout.py): the plugins
+    could then derive another `host/owner/name` from a reference than the server, and
+    so tag a checkout with another `repo:<id>`."""
+    assert json.loads(REFERENCE_ROWS.read_text(encoding="utf-8"))["identities"]
+    text = (PLUGIN / "tests" / "repo-identity.test.mjs").read_text(encoding="utf-8")
+    assert f"tests/fixtures/{REFERENCE_ROWS.name}" in text
+    # The key is read under a name, and a case walks the rows under that name.
+    read = re.search(r"\bidentities: (\w+)", text)
+    assert read, "repo-identity.test.mjs no longer reads the identities key"
+    assert re.search(rf"\bof {read.group(1)}\b", text), "no case walks the identities rows"
+
+
 def test_the_shared_tables_write_every_odd_character_as_an_escape() -> None:
     """Fails when a line of a shared table holds a raw character outside printable
     ASCII: one that is drawn as a space or as nothing reads as another row."""

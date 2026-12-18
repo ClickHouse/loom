@@ -35,7 +35,7 @@ import {
   resolveToken,
   shuntCachePath,
 } from "./loom-client.mjs";
-import { readReference, repoSlug } from "./code-shunt.mjs";
+import { identityParts, readReference, repoSlug } from "./code-shunt.mjs";
 import { withoutTrailingSlashes } from "./end-strip.mjs";
 import { resolveTimeoutMs } from "./hook-bounds.mjs";
 import { checkoutDir, readCache } from "./repo-due.mjs";
@@ -417,13 +417,16 @@ export const LOOKUP_ENTRY_CHARS_MAX = 256;
  * de-duplicated; one bounded git call, none outside a checkout. A remote and
  * the configured repository are read as repository references
  * (`readReference`), so no field of a candidate holds the user info of a URL
- * and one longer than a reference may be is no candidate. The answer is what
- * one lookup takes (`withinLookup`), so every caller names the candidates
- * that are asked about.
+ * and one longer than a reference may be is no candidate. Neither is a remote
+ * or a configured repository with no repository identity (`identityParts`: an
+ * `@`, a `?` or a `#` in a part of its reduction). The answer is what one
+ * lookup takes (`withinLookup`), so every caller names the candidates that
+ * are asked about.
  */
 export function checkoutRemotes(root, env = process.env) {
   const out = root ? gitRemotes(root) : [];
-  const configured = readReference(resolveCodeRepo(env));
+  const read = readReference(resolveCodeRepo(env));
+  const configured = identityParts(read).length ? read : "";
   const slug = configured ? repoSlug(configured) || configured.toLowerCase().replace(/\.git$/, "") : null;
   if (configured && !out.some((c) => c.slug === slug)) {
     const stated = statedCandidate(configured, slug);
