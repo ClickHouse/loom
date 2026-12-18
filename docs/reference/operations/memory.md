@@ -2086,7 +2086,7 @@ Resolve a memory's origin for user-facing provenance.
 | `source_kind` | `str` | conversation \| learning \| run \| contrast \| document \| memory \| extracted \| observed \| consolidated \| app \| manual \| other (derived at read time from the source_trace convention, as the `source.kind` of `memory.proposals`) |
 | `actor` | `str` | Stored at write time: who wrote the live version and asserted \| extracted \| observed \| derived \| imported \| external. |
 | `source_class` | `str` | The row's stamped provenance class (`asserted`, `extracted`, …); see `actor` above. |
-| `source_label` | `str` | Human-readable origin. |
+| `source_label` | `str` | human-readable origin |
 | `thread_id` | `str` | The conversation thread id, set only when `source_trace` is `conversation:<id>`. |
 | `thread_exists` | `bool` | Whether the source conversation is live for the caller: one of its turns is still retained, in the caller's read scope and session reach; false when the thread read failed, which `degraded` names as `thread_unread`. |
 | `thread_title` | `str` | The live thread's title; empty when the thread is not live for the caller or is untitled. |

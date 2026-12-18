@@ -223,6 +223,36 @@ async def test_a_memory_is_readable_where_the_caller_reads_its_namespace_and_key
     ]
 
 
+async def test_a_page_reads_memories_of_at_most_the_citation_checks_namespaces(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when one page's writers can make the listing check and read any number of
+    namespaces: past the bound, a reference reads `unavailable` and its namespace is
+    neither checked nor read."""
+    from server.knowledge.app.citations import MAX_NAMESPACES
+
+    asked: list[str] = []
+
+    async def _reads(org: str, namespace: str, **_: Any) -> bool:
+        asked.append(namespace)
+        return True
+
+    async def _heads(identity: Any, keys: list[str], **_: Any) -> Any:
+        return [SimpleNamespace(memory_key=k) for k in keys]
+
+    monkeypatch.setattr(proposal_sources, "reads_named_namespace", _reads)
+    monkeypatch.setattr("server.memory.store.get_many_by_keys", _heads)
+    names = [f"ns-{i}" for i in range(MAX_NAMESPACES + 2)]
+    read = await _read([f"memory:{n}/k" for n in [*names, names[0]]])
+    assert [state for _, _, state in read] == [
+        *["readable"] * MAX_NAMESPACES,
+        "unavailable",
+        "unavailable",
+        "readable",
+    ]
+    assert asked == names[:MAX_NAMESPACES]
+
+
 @pytest.mark.parametrize("scope", [_OWN_USER, _OWN_SESSION])
 async def test_a_narrowed_token_reads_no_run_learning_or_contrast(
     ch: RecordingCH, scope: ReadFilters

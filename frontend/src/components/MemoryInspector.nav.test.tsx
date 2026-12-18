@@ -463,7 +463,7 @@ describe("the provenance of a copy", () => {
     expect(screen.queryByText("Source", { selector: "dt" })).not.toBeInTheDocument();
   });
 
-  // Fails when a key is drawn where the server named none (a source the reader cannot read).
+  // Fails when a key is drawn where the server named none (a source no longer live there).
   it("names the namespace alone when the server names no key", async () => {
     vi.mocked(getProvenance).mockResolvedValueOnce({ ...copy, copied_from_key: "" });
     expect(await copiedFrom()).toHaveTextContent(/^team-a$/);

@@ -23,6 +23,7 @@ from server.core import ch_params
 from server.identity.app.restricted_access import reads_named_namespace
 from server.identity.domain.read_scope import ReadFilters
 from server.knowledge.app import conversations, document_reads
+from server.knowledge.app.citations import MAX_NAMESPACES
 from server.knowledge.domain.assigned_source import is_copy_address
 from server.memory.api.models_proposals import ProposalSource
 from server.memory.app.learning_access import candidate_visible
@@ -84,11 +85,14 @@ async def _memories(org: str, namespace: str, refs: list[str], scope: ReadFilter
     """The `<namespace>/<key>` references whose key is undeleted in a namespace the caller
     reads, under any agent, user and session its read scope reaches. Not the request's
     namespace: the one each reference names, checked once and read in one bulk read,
-    every named namespace side by side."""
+    every named namespace side by side. A page reads at most the citation check's
+    `MAX_NAMESPACES` namespaces, the first it names; a reference into any other is not
+    found."""
     keys: dict[str, list[str]] = {}
     for ref in refs:
         named, _, key = ref.partition("/")
-        keys.setdefault(named, []).append(key)
+        if named in keys or len(keys) < MAX_NAMESPACES:
+            keys.setdefault(named, []).append(key)
 
     async def held(named: str, wanted: list[str]) -> set[str]:
         if not await reads_named_namespace(

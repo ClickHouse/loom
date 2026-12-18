@@ -526,9 +526,7 @@ class MemoryProvenanceOutput(BaseModel):
     actor: str = ""
     # The row's stamped provenance class (`asserted`, `extracted`, …); see `actor` above.
     source_class: str = ""
-    # Human-readable origin. A `memory` source names its namespace and key only to a
-    # reader of that namespace.
-    source_label: str = ""
+    source_label: str = ""  # human-readable origin
     # The conversation thread id, set only when `source_trace` is `conversation:<id>`.
     thread_id: str = ""
     # Whether the source conversation is live for the caller: one of its turns is still

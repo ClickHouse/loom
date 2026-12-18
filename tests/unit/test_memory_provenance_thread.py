@@ -238,17 +238,18 @@ async def test_a_copy_names_the_namespace_and_key_it_was_copied_from(
     assert len(asked) == 2
 
 
-async def test_no_namespace_the_caller_does_not_read_is_named(
+async def test_a_copys_source_is_named_only_to_a_reader_of_its_namespace(
     provenance: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a copy's source namespace, its id or its key, or the namespace a
-    `memory:` trace states, is served to a caller who may not read that namespace: a
-    restricted namespace is answered to anyone else as a name that does not exist."""
+    """Fails when a copy's source namespace, its id or its key is served to a caller who may
+    not read that namespace: a restricted namespace is answered to anyone else as a name
+    that does not exist. A `memory:` trace is the writer's own text, served as written, so
+    its label is read from that text with no check."""
     checked: list[tuple[str, str, str]] = []
 
     async def _reads(org: str, namespace: str, *, op: str, transport: str) -> bool:
         checked.append((namespace, op, transport))
-        return namespace == "n"
+        return False
 
     async def _never(*_a: Any, **_k: Any) -> Any:
         raise AssertionError("the source was read")
@@ -261,18 +262,13 @@ async def test_no_namespace_the_caller_does_not_read_is_named(
         cross_promoted_from_namespace="restricted",
         cross_promoted_from_memory_id=_SOURCE_ID,
     )
-    assert out.source_kind == "memory"
-    assert out.source_label == "From a memory of another namespace"
+    assert out.source_kind == "memory" and out.source_label == "From secret · plan"
     assert (out.copied_from_namespace, out.copied_from_memory_id, out.copied_from_key) == (
         "",
         "",
         "",
     )
-    source = ("memory.provenance", "provenance")
-    assert checked == [("restricted", *source), ("secret", *source)]
-
-    own = await provenance(_CH(), "memory:n/deploy/window")
-    assert own.source_label == "From n · deploy/window"
+    assert checked == [("restricted", "memory.provenance", "provenance")]
 
 
 async def test_a_failed_read_of_a_copys_source_is_noted_and_names_nothing(

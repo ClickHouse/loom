@@ -3892,9 +3892,9 @@ def test_a_copy_and_a_stated_memory_name_their_source_only_to_its_readers(
     control_plane_url, seed, tokens
 ) -> None:
     """A writer of A and B copies a row of A into B and proposes a row in B that states a
-    memory of A. A reader of B alone gets no lineage of the copy and no label that names
-    A, and `memory.proposals` answers the stated memory of A as it answers a key A does
-    not hold. The writer, who reads A, gets both named."""
+    memory of A. A reader of B alone gets no lineage of the copy, and `memory.proposals`
+    answers the stated memory of A as it answers a key A does not hold. The writer, who
+    reads A, gets both named."""
     from server.auth.jwt import mint_token
 
     nonce = _canary()
@@ -3966,7 +3966,6 @@ def test_a_copy_and_a_stated_memory_name_their_source_only_to_its_readers(
         out = provenance(tokens[who])
         lineage = [out[f] for f in ("copied_from_namespace", "copied_from_memory_id")]
         assert lineage + [out["copied_from_key"]] == ["", "", ""], f"{who}: {out}"
-        assert seed.ns_a not in out["source_label"], f"{who}: {out['source_label']}"
         sources = stated(tokens[who])
         assert sources[f"held/{nonce}"] == sources[f"absent/{nonce}"], f"{who}: {sources}"
         assert sources[f"held/{nonce}"]["refs"] == [], f"{who}: {sources}"
