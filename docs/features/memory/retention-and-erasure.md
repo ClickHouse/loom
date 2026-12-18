@@ -1051,11 +1051,20 @@ does not cover), which answers 404; an admin of that namespace alone is refused.
 `erasure.status` answers a namespace or session erasure of it with auth off, to a platform
 admin, and to an org admin from whom an org-wide read does not hide the namespace; every
 other caller is answered as for an unknown id. An erasure of a namespace list that names
-it is answered to those callers and to a token whose namespaces claim is `*` from whom an
-org-wide read hides no namespace of the list. `erasure.list` lists it, with its name, with auth off, and
-to an org admin, a platform admin or a token whose namespaces claim is `*` from whom an
-org-wide read does not hide the namespace. `erasure.export` of such a namespace is
-refused to every token and served with auth off.
+it is answered with auth off, and to a token of the erasure's org or of every org that
+carries no per-namespace roles and holds the org-wide view (a platform admin, an org
+admin) or a `*` namespaces claim that is not delegated, where an org-wide read hides no
+namespace of the list from it. Every other caller is answered as for an unknown id: a
+token that reads a list erasure by the gate admitting it to each namespace the list names
+([what an org admin reaches](../../architecture/security.md#what-an-org-admin-reaches))
+is admitted to no namespace of that length. `erasure.list` lists a namespace erasure of
+it, with its name, with auth off, and to an org admin, a platform admin or a token with no
+per-namespace roles whose `*` namespaces claim is not delegated, where an org-wide read
+does not hide the namespace from that caller. A session erasure in it is listed with auth
+off, to that org admin or platform admin, and to that token only as its requester. A list
+erasure that names it is listed with auth off, and to an org admin or a platform admin
+from whom an org-wide read hides no namespace of the list. `erasure.export` of such a
+namespace is refused to every token and served with auth off.
 
 ### Example
 

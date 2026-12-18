@@ -9282,9 +9282,13 @@ before.
      the caller's next candidate where N-1 picks the saved name. `erasure.status` of a
      namespace or session erasure of a longer namespace answers on N with auth off, to a
      platform admin, and to an org admin from whom an org-wide read does not hide the
-     namespace, and of a namespace-list erasure that names one to those and to a token
-     whose namespaces claim is `*`; `erasure.export` of such a namespace answers on N only
-     with auth off; N-1 answers
+     namespace. Of a namespace-list erasure that names one it answers on N as rule 430
+     states for a namespace list: with auth off, and to a flat token of the erasure's org
+     or of every org that has the org-wide view or a `*` claim that is not delegated,
+     where an org-wide read hides no namespace of the list from it. It answers no caller
+     that reads a list only where the gate admits it to every name, since N's gate admits
+     no caller to a longer namespace. `erasure.export` of such a namespace answers on N
+     only with auth off. N-1 answers
      each as it answers any namespace's. Nothing is migrated or deleted. Rows under a
      longer namespace stay until an erasure names it in `scope_value`: N takes that
      request with auth off, from a platform admin, and from an org admin from whom an
