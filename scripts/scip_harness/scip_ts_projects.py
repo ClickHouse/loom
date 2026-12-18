@@ -1555,11 +1555,36 @@ def _nearest_package_manifest(scope: str, checkout: Path | None) -> str | None:
         current = "" if parent == "." else posix_path(parent)
 
 
+_MANIFEST_RESOLUTION_FIELDS = (
+    "imports",
+    "exports",
+    "type",
+    "main",
+    "module",
+    "browser",
+    "types",
+    "typings",
+    "bin",
+)
+
+
+def _manifest_has_resolution_fields(checkout: Path, manifest: str) -> bool:
+    """Whether this package.json carries fields Node/TypeScript resolve
+    through (imports, exports, type, entry points). A metadata-only edit does
+    not change what a nested member resolves from it."""
+    try:
+        data = json.loads((checkout / manifest).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return True
+    return isinstance(data, dict) and any(field in data for field in _MANIFEST_RESOLUTION_FIELDS)
+
+
 def _enclosing_manifest_members(projects: list[str], checkout: Path | None, path: str) -> list[str]:
     """Members that resolve this package.json as their nearest enclosing
-    package manifest: directory at or under the manifest's directory, no
-    closer package.json, and not a member nested under another member's
-    directory (that member's residual owns its own subtree)."""
+    package manifest: directory at or under the manifest's directory and no
+    closer package.json. A member nested under another member's directory is
+    only pulled when the manifest carries resolution fields the nested member
+    can consume."""
     if checkout is None:
         return []
     manifest = posix_path(path)
@@ -1569,12 +1594,13 @@ def _enclosing_manifest_members(projects: list[str], checkout: Path | None, path
     manifest_dir = "." if manifest_dir in ("", ".") else posix_path(manifest_dir)
     if manifest_dir == ".":
         return list(projects)
+    resolution_fields = _manifest_has_resolution_fields(checkout, manifest)
     scopes = [(project, project_scope(project)) for project in projects]
     out: list[str] = []
     for project, scope in scopes:
         if scope in ("", ".") or not project_owns(manifest_dir, scope):
             continue
-        if any(
+        if not resolution_fields and any(
             other != project
             and other_scope not in ("", ".")
             and other_scope != scope

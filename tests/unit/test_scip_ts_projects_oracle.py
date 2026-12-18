@@ -3147,3 +3147,88 @@ def test_an_enclosing_package_manifest_edit_selects_its_member_users(
     full = _merged(tmp_path, members, tree=tree)
     delta = _merged(tmp_path, selected, members, tree)
     assert delta["kept"] == full["kept"]
+
+
+def _resolve_manifest_import(
+    root: Path, compiler: str, config_rel: str, importer: str, specifier: str
+) -> str:
+    node = shutil.which("node")
+    assert node
+    script = (
+        "const path=require('path');"
+        "const ts=require(path.join(process.argv[1], 'typescript'));"
+        "const root=process.argv[2];"
+        "const cfg=path.join(root, process.argv[3]);"
+        "const read=ts.readConfigFile(cfg, ts.sys.readFile);"
+        "const parsed=ts.parseJsonConfigFileContent(read.config, ts.sys, path.dirname(cfg));"
+        "const res=ts.resolveModuleName(process.argv[4], path.join(root, process.argv[5]),"
+        " parsed.options, ts.sys);"
+        "process.stdout.write(res.resolvedModule ?"
+        " path.relative(root, res.resolvedModule.resolvedFileName).split(path.sep).join('/') : 'UNRESOLVED');"
+    )
+    proc = subprocess.run(
+        [node, "-e", script, compiler, str(root), config_rel, specifier, importer],
+        capture_output=True,
+        check=True,
+        text=True,
+    )
+    return proc.stdout.strip()
+
+
+def test_a_resolution_manifest_edit_selects_a_nested_member_that_uses_it(
+    tmp_path: Path, compiler: str
+) -> None:
+    _repo(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps({"files": [], "references": [{"path": "pkg"}]}),
+            "pkg/package.json": json.dumps(
+                {
+                    "name": "pkg",
+                    "type": "module",
+                    "imports": {"#shared": "./sub/one.js"},
+                }
+            ),
+            "pkg/tsconfig.json": json.dumps({"include": ["src", "sub"]}),
+            "pkg/src/r.ts": "export const r = 1;\n",
+            "pkg/sub/tsconfig.json": json.dumps(
+                {
+                    "compilerOptions": {
+                        "module": "NodeNext",
+                        "moduleResolution": "NodeNext",
+                    },
+                    "include": ["*.ts"],
+                }
+            ),
+            "pkg/sub/a.ts": 'import { value } from "#shared";\nexport const a = value;\n',
+            "pkg/sub/one.ts": "export const value = 1;\n",
+            "pkg/sub/two.ts": "export const value = 2;\n",
+        },
+    )
+    base = _git(tmp_path, "rev-parse", "HEAD")
+    _write(
+        tmp_path,
+        "pkg/package.json",
+        json.dumps(
+            {
+                "name": "pkg",
+                "type": "module",
+                "imports": {"#shared": "./sub/two.js"},
+            }
+        ),
+    )
+    _commit(tmp_path, "switch #shared target under nested member")
+    assert (
+        _resolve_manifest_import(
+            tmp_path, compiler, "pkg/sub/tsconfig.json", "pkg/sub/a.ts", "#shared"
+        )
+        == "pkg/sub/two.ts"
+    )
+    members = _MOD.discover_umbrella_projects(tmp_path)
+    assert members == ["pkg/sub", "pkg"]
+    _members, selected, dropped, tree, _base_tree = _selection(tmp_path, base, ["pkg/package.json"])
+    assert selected == members
+    assert dropped == []
+    full = _merged(tmp_path, members, tree=tree)
+    delta = _merged(tmp_path, selected, members, tree)
+    assert delta["kept"] == full["kept"]
