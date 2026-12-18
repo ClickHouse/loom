@@ -119,19 +119,20 @@ correction for a closed past period without changing the current text.
 
 **Fastest solo start — no Docker (Loom Lite, embedded chDB + embedded Keeper):**
 
-Requires Python 3.12 or 3.13 and at least 4 GiB of memory. No Docker, no separate database server, and no API key needed to start:
+Needs at least 4 GiB of memory. No Docker, no separate database server, and no API key needed to start:
 
 ```bash
-# Run immediately with uvx
-uvx --python 3.13 clickhouse-loom-lite
+# Run with Node.js (22.15+ or 23.11+) — installs its own Python 3.13 runtime on first run
+npx @clickhouse/loom-lite
 
-# Or install once and run
-pipx install --python 3.13 clickhouse-loom-lite
-clickhouse-loom-lite
+# Or run with uv / pipx (Python 3.12 or 3.13)
+uvx --python 3.13 clickhouse-loom-lite
+pipx install --python 3.13 clickhouse-loom-lite && clickhouse-loom-lite
 ```
 
-Loom Lite serves the dashboard at **http://127.0.0.1:7777/**, the HTTP API at `/v1/<op>`, and MCP at `/mcp`, storing data in `~/.loom/lite`. To keep it running across sessions at login on macOS or Linux, run `clickhouse-loom-lite service install`.
+Loom Lite serves the dashboard at **http://127.0.0.1:7777/**, the HTTP API at `/v1/<op>`, and MCP at `/mcp`, storing data in `~/.loom/lite`. To keep it running across sessions at login on macOS or Linux (`systemd --user`), run `npx @clickhouse/loom-lite service install` (or `clickhouse-loom-lite service install`).
 [Loom Lite package guide](./lite/README.md) ·
+[npm launcher guide](./lite/npm/README.md) ·
 [Local memory server without Docker](./docs/guides/local-memory-server-without-docker.md) ·
 [Loom Lite architecture](./docs/architecture/loom-lite.md)
 
@@ -262,7 +263,7 @@ Results are specific to the tested workloads.
 ### 1. Choose your setup
 
 - **Solo, no Docker (Loom Lite):** single-process local server backed by embedded chDB and
-  embedded Keeper (`clickhouse-loom-lite`), bound to `127.0.0.1` with data in
+  embedded Keeper (`npx @clickhouse/loom-lite` or `clickhouse-loom-lite`), bound to `127.0.0.1` with data in
   `~/.loom/lite`. Move memories and documents to a team server later with
   `loom instance export` and `loom instance import`
   ([moving to the full server](./docs/use-cases/loom-lite.md#moving-to-the-full-server)).
