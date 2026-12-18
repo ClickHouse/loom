@@ -2536,3 +2536,156 @@ def test_a_residual_manifest_change_selects_only_its_member(tmp_path: Path, comp
     full = _merged(tmp_path, members, tree=tree)
     delta = _merged(tmp_path, selected, members, tree)
     assert full["kept"]["pkg/src/r.ts"] == delta["kept"]["pkg/src/r.ts"] == "pkg"
+
+
+def test_a_retained_non_typescript_file_is_not_in_the_dropped_list(
+    tmp_path: Path, compiler: str
+) -> None:
+    _repo(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps({"files": [], "references": [{"path": "a"}]}),
+            "a/tsconfig.json": json.dumps({"files": ["local.ts", "../worker.py"]}),
+            "a/local.ts": "export const a = 1;\n",
+            "worker.py": "print('live')\n",
+        },
+    )
+    base = _git(tmp_path, "rev-parse", "HEAD")
+    _write(tmp_path, "a/tsconfig.json", json.dumps({"files": ["local.ts"]}))
+    _commit(tmp_path, "drop non-ts from files")
+    _members, selected, dropped, _tree, _base_tree = _selection(tmp_path, base, ["a/tsconfig.json"])
+    assert selected == ["a"]
+    assert dropped == []
+
+
+def test_an_edit_to_a_referenced_projects_extended_base_selects_its_member(
+    tmp_path: Path, compiler: str
+) -> None:
+    _repo(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps(
+                {"files": [], "references": [{"path": "a"}, {"path": "b"}]}
+            ),
+            "a/tsconfig.json": json.dumps({"include": ["src"], "references": [{"path": "../aa"}]}),
+            "a/src/a.ts": "export const a = 1;\n",
+            "b/tsconfig.json": json.dumps({"include": ["src"]}),
+            "b/src/b.ts": "export const b = 1;\n",
+            "aa/tsconfig.json": json.dumps({"extends": "./tsconfig.base.json"}),
+            "aa/tsconfig.base.json": json.dumps({"files": ["x.ts"]}),
+            "aa/x.ts": "export const x = 1;\n",
+            "aa/y.ts": "export const y = 1;\n",
+        },
+    )
+    base = _git(tmp_path, "rev-parse", "HEAD")
+    _write(
+        tmp_path,
+        "aa/tsconfig.base.json",
+        json.dumps({"files": ["x.ts", "y.ts"]}),
+    )
+    _commit(tmp_path, "grow referenced base files")
+    members, selected, _dropped, tree, _base_tree = _selection(
+        tmp_path, base, ["aa/tsconfig.base.json"]
+    )
+    assert selected == ["a"]
+    delta = _merged(tmp_path, selected, members, tree)
+    assert delta["kept"]["aa/y.ts"] == "aa"
+
+
+def test_a_config_that_changes_the_winning_emitter_selects_the_new_owner(
+    tmp_path: Path, compiler: str
+) -> None:
+    _repo(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps(
+                {"files": [], "references": [{"path": "a"}, {"path": "b"}]}
+            ),
+            "a/tsconfig.json": json.dumps({"include": ["src"], "references": [{"path": "../aa"}]}),
+            "a/src/a.ts": "export const a = 1;\n",
+            "aa/tsconfig.json": json.dumps({"include": ["src", "../shared.ts"]}),
+            "aa/src/aa.ts": "export const aa = 1;\n",
+            "b/tsconfig.json": json.dumps({"include": ["src", "../shared.ts"]}),
+            "b/src/b.ts": "export const b = 1;\n",
+            "shared.ts": "export const s = 1;\n",
+        },
+    )
+    base = _git(tmp_path, "rev-parse", "HEAD")
+    _write(tmp_path, "a/tsconfig.json", json.dumps({"include": ["src"]}))
+    _commit(tmp_path, "drop reference to aa")
+    members, selected, dropped, tree, _base_tree = _selection(tmp_path, base, ["a/tsconfig.json"])
+    assert set(selected) >= {"a", "b"}
+    full = _merged(tmp_path, members, tree=tree)
+    delta = _merged(tmp_path, selected, members, tree)
+    assert full["kept"]["shared.ts"] == delta["kept"]["shared.ts"] == "b"
+    assert "aa/src/aa.ts" in dropped
+
+
+def test_a_generated_member_selects_a_source_edit_in_its_directory(
+    tmp_path: Path, compiler: str
+) -> None:
+    _repo(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps(
+                {"files": [], "references": [{"path": "app"}, {"path": "plug"}]}
+            ),
+            "app/tsconfig.json": json.dumps({"include": ["src"]}),
+            "app/src/a.ts": "export const a = 1;\n",
+            "plug/a.js": "module.exports = 1;\n",
+        },
+    )
+    base = _git(tmp_path, "rev-parse", "HEAD")
+    _write(tmp_path, "plug/a.js", "module.exports = 2;\n")
+    _commit(tmp_path, "edit generated member source")
+    members, selected, dropped, _tree, _base_tree = _selection(tmp_path, base, ["plug/a.js"])
+    assert members == ["app", "plug"]
+    assert selected == ["plug"]
+    assert dropped == []
+
+
+def test_a_deleted_symlinked_file_adds_its_old_emitted_spelling_to_deletions(
+    tmp_path: Path, compiler: str
+) -> None:
+    _repo(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps({"files": [], "references": [{"path": "a"}]}),
+            "a/tsconfig.json": json.dumps({"include": ["../link/src"]}),
+            "real/src/x.ts": "export const x = 1;\n",
+        },
+    )
+    os.symlink("real", tmp_path / "link")
+    base = _commit(tmp_path, "base symlink tree")
+    (tmp_path / "real" / "src" / "x.ts").unlink()
+    _commit(tmp_path, "delete real target")
+    work = tmp_path.parent / f"{tmp_path.name}-symlink-del"
+    work.mkdir()
+    changed = work / "changed.txt"
+    changed.write_bytes(b"")
+    deleted = work / "deleted.txt"
+    deleted.write_bytes(b"real/src/x.ts\0")
+    dropped = work / "dropped.txt"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(_SCRIPT),
+            "filter",
+            "--changed-file-list",
+            str(changed),
+            "--deleted-file-list",
+            str(deleted),
+            "--base-rev",
+            base,
+            "--checkout",
+            str(tmp_path),
+            "--dropped-file-list",
+            str(dropped),
+            "--",
+            "a",
+        ],
+        capture_output=True,
+        check=True,
+    )
+    assert proc.returncode == 0
+    assert b"link/src/x.ts\0" in dropped.read_bytes()

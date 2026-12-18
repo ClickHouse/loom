@@ -699,6 +699,18 @@ def project_owns(project: str, relpath: str) -> bool:
     return path == proj or path.startswith(proj + "/")
 
 
+def _is_generated_member(project: str, checkout: Path | None) -> bool:
+    """A directory member the harness indexes through a generated
+    `dir/tsconfig.scip.json`: no tracked `tsconfig.json` exists at HEAD."""
+    if checkout is None:
+        return False
+    path = posix_path(project).rstrip("/")
+    if path in ("", ".") or path.endswith(".json"):
+        return False
+    directory = checkout / path
+    return directory.is_dir() and not (directory / "tsconfig.json").is_file()
+
+
 def scope_specificity(project: str) -> int:
     """Longer directory scopes win. The root scope '.' has length 1, which
     would otherwise tie a one-character member directory such as 'a'."""
@@ -1485,11 +1497,11 @@ def _projects_touching_config(
     wanted = posix_path(path)
     out: list[str] = []
     for project in projects:
-        config = _member_config(project, checkout)
-        if wanted in _extended_closure(tree, config):
+        closures = _closure_configs(tree, project, checkout)
+        if wanted in closures:
             out.append(project)
             continue
-        if wanted in _closure_configs(tree, project, checkout):
+        if any(wanted in _extended_closure(tree, config) for config in closures):
             out.append(project)
     return out
 
@@ -1636,10 +1648,12 @@ def select_projects_for_delta(
     base_tree: _Tree | None = None,
     dropped_files: list[str] | None = None,
     aliased_changed: list[str] | None = None,
+    deleted_paths: list[str] | None = None,
 ) -> list[str]:
     if not projects:
         return []
     paths = [posix_path(path) for path in changed_paths]
+    deleted_set = {posix_path(path) for path in (deleted_paths or [])}
     if any(is_shared_change(path) for path in paths):
         return list(projects)
     if tree is None:
@@ -1653,6 +1667,7 @@ def select_projects_for_delta(
     if base_tree is not None and not base_tree.fallback:
         base_owners = ownership_of(base_tree, checkout, projects) or {}
     config_paths = _config_like_paths(tree, projects, checkout, expanded, base_tree)
+    generated_members = [p for p in projects if _is_generated_member(p, checkout)]
     selected: list[str] = []
     dropped_deleted: list[str] = []
     saw_config = False
@@ -1707,8 +1722,21 @@ def select_projects_for_delta(
                         for project in covered:
                             if project not in narrow:
                                 narrow.append(project)
-                    elif dropped not in dropped_deleted:
+                    elif is_typescript_path(dropped) and dropped not in dropped_deleted:
                         dropped_deleted.append(dropped)
+                base_reach = _reachable_files(base_tree, checkout, base_tree.members) or set()
+                head_reach = _reachable_files(tree, checkout, projects) or set()
+                for changed_file in sorted(base_reach | head_reach):
+                    if base_owners.get(changed_file) == head_owners.get(changed_file):
+                        continue
+                    head_owner = head_owners.get(changed_file)
+                    if head_owner is not None:
+                        for project in _select_owner_members(tree, head_owner, projects, checkout):
+                            if project not in narrow:
+                                narrow.append(project)
+                    elif is_typescript_path(changed_file):
+                        if changed_file not in dropped_deleted:
+                            dropped_deleted.append(changed_file)
             for project in narrow:
                 add(project)
             continue
@@ -1727,6 +1755,35 @@ def select_projects_for_delta(
             if base_owner is not None:
                 for project in _select_owner_members(base_tree, base_owner, projects, checkout):
                     add(project)
+            if head_owner is None and base_owner is None:
+                for project in generated_members:
+                    if project_owns(project, path):
+                        add(project)
+            is_deleted = path in deleted_set or (
+                checkout is not None and not os.path.lexists(os.path.join(str(checkout), path))
+            )
+            if (
+                is_deleted
+                and checkout is not None
+                and base_tree is not None
+                and not base_tree.fallback
+            ):
+                target_canon = _canonical_rel(checkout, path)
+                base_reach = _reachable_files(base_tree, checkout, base_tree.members) or set()
+                head_reach = _reachable_files(tree, checkout, projects) or set()
+                for spelling in sorted(base_reach):
+                    if (
+                        spelling == path
+                        or spelling in head_reach
+                        or not is_typescript_path(spelling)
+                    ):
+                        continue
+                    if (
+                        target_canon is not None
+                        and _canonical_rel(checkout, spelling) == target_canon
+                    ):
+                        if spelling not in dropped_deleted:
+                            dropped_deleted.append(spelling)
             if is_project_config_change(path):
                 saw_config = True
             continue
@@ -1742,13 +1799,16 @@ def select_projects_for_delta(
     unowned_ts = [
         path
         for path in paths
-        if is_typescript_path(path) and path not in head_owners and path not in base_owners
+        if is_typescript_path(path)
+        and path not in head_owners
+        and path not in base_owners
+        and not any(project_owns(project, path) for project in generated_members)
     ]
     if unowned_ts and (selected or saw_config):
         return list(projects)
     if dropped_files is not None:
         for path in sorted(set(dropped_deleted)):
-            if path not in dropped_files:
+            if is_typescript_path(path) and path not in dropped_files:
                 dropped_files.append(path)
     return [project for project in projects if project in selected]
 
@@ -2357,6 +2417,7 @@ def main(argv: list[str] | None = None) -> int:
         )
     else:
         changed = _read_lines(args.changed_file_list) + _read_lines(args.deleted_file_list)
+        deleted_paths = [posix_path(path) for path in _read_lines(args.deleted_file_list)]
         changed = [posix_path(path) for path in changed]
         projects = list(args.projects)
         if args.checkout is not None:
@@ -2397,6 +2458,7 @@ def main(argv: list[str] | None = None) -> int:
             base_tree,
             dropped,
             aliases,
+            deleted_paths,
         )
         if args.dropped_file_list is not None:
             args.dropped_file_list.write_bytes(
