@@ -28,18 +28,15 @@ def refuse_headless(org: str, namespace: str, key: states.Key, user_id: str) -> 
     naming the first field that holds text it cannot store or, for a key past the bytes its
     indexes take, the longest part of the key."""
     thread_id, agent, msg_id = key
-    pg.refuse_unstorable(
-        {"conversation_id": thread_id, "agent": agent, "message_id": msg_id, "user_id": user_id}
-    )
-    if states.key_too_long(org, namespace, key, user_id):
-        parts = {
-            "org": org,
-            "namespace": namespace,
-            "conversation_id": thread_id,
-            "agent": agent,
-            "message_id": msg_id,
-            "user_id": user_id,
-        }
+    fields = {
+        "conversation_id": thread_id,
+        "agent": agent,
+        "message_id": msg_id,
+        "user_id": user_id,
+    }
+    pg.refuse_unstorable(fields)
+    parts = {"org": org, "namespace": namespace, **fields}
+    if pg.unstorable_key(tuple(parts.values())):
         longest = max(parts, key=lambda name: len(parts[name].encode()))
         raise ValidationError(
             f"{longest} is too long: the org, namespace, conversation_id, agent, message_id "

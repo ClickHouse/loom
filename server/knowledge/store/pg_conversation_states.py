@@ -4,8 +4,10 @@ of the same name. The rules: docs/architecture/storage-layout.md, "Conversation 
 
 Each write enqueues its publication in its own transaction (`publish`), one job per thread
 and saver, so a user's erasure cancels exactly the jobs of that user's heads. A caller
-never passes a Postgres statement a key Postgres cannot store (`pg.unstorable_key`);
-`latest_version` reads such a key's state from ClickHouse.
+never passes a Postgres statement a key Postgres cannot store (`pg.unstorable_key`): the
+key is the org, namespace, thread, agent, message and saver, all of which the saver's index
+entry holds (`conversation_states_by_user`, and `conversation_states_released` for its
+releaser). `latest_version` reads such a key's state from ClickHouse.
 """
 
 from __future__ import annotations
@@ -173,15 +175,6 @@ class Head(NamedTuple):
 def _user(user_id: str) -> str:
     """The user a head names: '-' for nobody, also when a caller passes ''."""
     return user_id or "-"
-
-
-def key_too_long(org: str, namespace: str, key: Key, user_id: str) -> bool:
-    """Whether a head of `key` saved by `user_id` would make an index entry Postgres
-    refuses. Its widest entry, its saver's (`conversation_states_by_user`, and
-    `conversation_states_released` for its releaser), holds all these parts. The text must
-    be storable (`pg.unstorable`)."""
-    parts = (org, namespace, *key, user_id)
-    return sum(len(part.encode()) for part in parts) > pg.KEY_MAX_BYTES
 
 
 def _head(row: Any) -> Head:
