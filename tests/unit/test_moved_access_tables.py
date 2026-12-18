@@ -496,23 +496,23 @@ BRANCHED_BY: dict[str, tuple[str, ...]] = {
         "server/erasure/app/ledger_reads.py::pg_answered_tables",
     ),
     "server/erasure/store/steps_principals.py::groups_of_user": (
-        "server/erasure/app/saga_steps.py::_step_remove_from_groups_by_user"
+        "server/erasure/app/saga_steps.py::_step_remove_from_groups_by_user",
     ),
     "server/erasure/store/steps_principals.py::remove_from_group": (
-        "server/erasure/app/saga_steps.py::_step_remove_from_groups_by_user"
+        "server/erasure/app/saga_steps.py::_step_remove_from_groups_by_user",
     ),
     "server/erasure/store/steps_principals.py::collections_created_by": (
-        "server/erasure/app/saga_steps.py::_step_forget_collection_owner_by_user"
+        "server/erasure/app/saga_steps.py::_step_forget_collection_owner_by_user",
     ),
     "server/erasure/store/steps_principals.py::forget_collection_owner_by_user": (
-        "server/erasure/app/saga_steps.py::_step_forget_collection_owner_by_user"
+        "server/erasure/app/saga_steps.py::_step_forget_collection_owner_by_user",
     ),
-    "server/auth/sharing.py::_load_groups": "server/auth/sharing.py::groups_of",
+    "server/auth/sharing.py::_load_groups": ("server/auth/sharing.py::groups_of",),
     "server/identity/app/scim_groups.py::_stored_version": (
-        "server/identity/app/scim_groups.py::create_group"
+        "server/identity/app/scim_groups.py::create_group",
     ),
     "server/identity/store/collections.py::stored_version": (
-        "server/identity/app/collections.py::_write_new"
+        "server/identity/app/collections.py::_write_new",
     ),
 }
 
