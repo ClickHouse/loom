@@ -379,6 +379,44 @@ def test_one_jobs_write_error_leaves_the_others(wired: dict[str, Any]) -> None:
     assert [wired["q"].current(c)["state"] for c in ("c2", "c3")] == ["done", "done"]
 
 
+@pytest.mark.parametrize("slots", [1, 2])
+def test_a_pass_makes_at_most_its_concurrency_of_calls_at_once(
+    wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch, slots: int
+) -> None:
+    """Fails when a pass makes more model calls at once than
+    memory_link_suggestions_concurrency, or fewer while jobs wait."""
+    monkeypatch.setattr(settings, "memory_link_suggestions_concurrency", slots)
+    wired["call_s"] = 0.02
+    in_flight, peak = 0, 0
+    run_job = suggestions.run_job
+
+    async def counted(job: Any) -> suggestions.JobOutcome:
+        nonlocal in_flight, peak
+        in_flight += 1
+        peak = max(peak, in_flight)
+        try:
+            return await run_job(job)
+        finally:
+            in_flight -= 1
+
+    monkeypatch.setattr(suggestions, "run_job", counted)
+    assert run_pass()["done"] == 3
+    assert peak == slots
+
+
+def test_a_pass_ends_inside_the_lease_of_the_jobs_it_claimed() -> None:
+    """Fails when memory_link_suggestions_max_pass_seconds can reach the job lease: another
+    pass could then claim a job this one still runs."""
+    from pydantic import ValidationError
+
+    from server.settings.catalog import MemorySettings
+
+    lease = domain.LEASE.total_seconds()
+    with pytest.raises(ValidationError, match="memory_link_suggestions_max_pass_seconds"):
+        MemorySettings(memory_link_suggestions_max_pass_seconds=lease)
+    assert MemorySettings().memory_link_suggestions_max_pass_seconds < lease
+
+
 def test_cost_event_per_job(wired: dict[str, Any]) -> None:
     """Fails when a job run emits no cost event, or one not named for its writer."""
     run_pass()

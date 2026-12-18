@@ -654,7 +654,8 @@ def test_an_assistant_read_named_by_a_shared_hit_s_own_fields_reads_no_shared_co
     """A shared hit's `agent` is `_shared`, which no row of loom.memory carries, and its copy
     is in loom.shared, which memory.get does not read. On the assistant toolset a read named
     by the hit's own fields misses under `_shared`, then reads the key's row under any agent
-    of the caller's user: another row of the key, or none."""
+    of the caller's user: another row of the key, or none. A miss that named no user then
+    reads which user holds the key in loom.memory (`_held_by_another_user`)."""
     import server.memory.store as memory_repo
     import server.transport.mcp_call as mcp_call
 
@@ -675,7 +676,7 @@ def test_an_assistant_read_named_by_a_shared_hit_s_own_fields_reads_no_shared_co
             toolset="assistant",
         )
     )
-    assert read == [("alice", "_shared", "pr/7"), ("alice", "*", "pr/7")]
+    assert read == [("alice", "_shared", "pr/7"), ("alice", "*", "pr/7"), ("alice", "*", "pr/7")]
 
 
 _DISPUTED_LEAD = (

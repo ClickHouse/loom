@@ -235,9 +235,16 @@ UNBOUNDED: dict[str, str] = {
 HAND_WRITTEN_LRU: dict[str, str] = {
     "server/core/ratelimit.py::buckets": "limiter: per-key state of a rate limiter",
     "server/router/limits.py::self._calls": "limiter: per-key state of a rate limiter",
-    "server/clients/slack.py::times": "limiter: per-token pacing of Slack's rate limits",
+    "server/clients/_retry.py::_SHARES": (
+        "limiter: the retry share of each provider a client names, at most _MAX_UPSTREAMS:"
+        " a dropped one counts its window again from empty"
+    ),
     "server/router/app.py::self._placed": "per-org: one placement per org the router routes",
     "server/core/org_quota.py::_hints": "per-org: the orgs seen at a limit; a dropped one is refused at its commit instead",
+    "server/core/gcra.py::kept": (
+        "an upstream budget row's fair shares, rebuilt by each write, at most MAX_SHARES: the"
+        " least recently seen leaves, and its next draw starts a new share"
+    ),
     "server/code/app/anchor_reads.py::self": "a parsed-file map built per follow pass",
     "server/knowledge/app/archive_parts.py::self._cache": (
         "one archive read's window of at most PARTS_CACHED upload parts"

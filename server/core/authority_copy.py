@@ -51,6 +51,7 @@ TABLE_CLASSES: Mapping[str, str] = {
     "graph_writes": "empty by design",
     "org_scan_slots": "empty by design",
     "leases": "empty by design",
+    "upstream_budgets": "empty by design",
     "cell_heartbeats": "empty by design",
     "budget_warning_claims": "empty by design",
     "run_claims": "empty by design",

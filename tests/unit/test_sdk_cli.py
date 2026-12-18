@@ -1062,7 +1062,9 @@ def test_call_names_the_fields_the_server_did_not_apply_on_stderr(wire, capsys) 
     get = ["call", "knowledge.get", "source_uri=a", "lines.start=1", "lines.end=2"]
     assert cli.main(get) == 1
     refused = capsys.readouterr()
-    assert refused.out == "" and "does not support lines" in refused.err
+    assert refused.out == "" and refused.err == (
+        "loom call: not applied by this server: lines; try again after the upgrade\n"
+    )
     assert "not applied by the server" not in refused.err
 
 

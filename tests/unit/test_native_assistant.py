@@ -385,16 +385,22 @@ def test_the_worklist_is_offered_whatever_the_plan(plan: set[str]) -> None:
 
 def _widest_worklist_answer(named: str, limit: int) -> dict[str, Any]:
     """The largest answer an assistant call that names the kind `named` can get: the
-    kind's rows at the limit (items or entries by the kind's `row`), every kind's row, a
-    line of `not_listed` for every kind and one unknown name."""
+    kind's rows at the limit (items or entries by the kind's `row`) and every kind's row.
+    A kind is counted or named in `not_listed`, never both (`worklist.waiting`), and its
+    counted row is the wider; the one name the call sends is a kind, so none is unknown."""
     from server.identity.api.models_worklist import (
         NamespaceWorklistOutput,
         WorklistEntry,
         WorklistItem,
         WorklistKind,
-        WorklistNotListed,
     )
-    from server.memory.domain.worklist import GRADED_COVERS, KINDS, RUNS_EXAMINED, SERVED_COVERS
+    from server.memory.domain.worklist import (
+        GRADED_COVERS,
+        KINDS,
+        RUNS_EXAMINED,
+        SERVED_COVERS,
+        UPSTREAM_CHANGED,
+    )
 
     served = "2026-01-01T00:00:00"
     listed = next(k for k in KINDS if k.kind == named)
@@ -456,18 +462,15 @@ def _widest_worklist_answer(named: str, limit: int) -> dict[str, Any]:
                 settle_role=k.settle_role,
                 listing_role=k.listing_role,
                 capped=True,
+                groups_total=10**6 if k.kind == UPSTREAM_CHANGED else None,
+                open_conflicts=10**6 if k.kind == "conflict" else None,
             )
             for k in KINDS
         ],
         items=[item] * limit if listed.row else [],
         entries=[] if listed.row else [entry] * limit,
-        not_listed=[
-            WorklistNotListed(
-                kind=k.kind, cause="unavailable", listing_role="writer", code="C" * 64
-            )
-            for k in KINDS
-        ],
-        unknown_kinds=["x" * 64],
+        not_listed=[],
+        unknown_kinds=[],
         served_recorded=True,
         served_covers=SERVED_COVERS,
         served_total=10**9,

@@ -23,10 +23,13 @@ def _key_axis_pinned(monkeypatch: pytest.MonkeyPatch):
     """The deployment default is "auto", which probes
     the namespace's key reuse through the client before the fact leg runs;
     these shape tests stub one statement, so they pin the axis off unless a
-    test sets it."""
+    test sets it. A codes-first fact read probes the table's patch parts through
+    the client first, so the reads are exact unless a test asks for
+    `codes_first_reads`."""
     from server.settings import settings as _pinned
 
     monkeypatch.setattr(_pinned, "memory_search_key_axis", "off")
+    monkeypatch.setattr(_pinned, "vector_search_quantized_codes", False)
     yield
 
 
