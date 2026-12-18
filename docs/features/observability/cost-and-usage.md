@@ -165,7 +165,7 @@ latencies, `response_tokens`) and these:
 | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
 | `prompt_id`, `run_id`, `session_id` | the group's id, the one grouped by; `''` is the undeclared group                                                    |
 | `started_at`                        | when the group's first call started: its row's time, which is when it ended, less its latency                       |
-| `calls`                             | the group's request rows; `ops` also counts the worker passes they started                                          |
+| `calls`                             | the group's request rows; `ops` also counts the worker rows that carry its id (see below)                           |
 | `calls_empty`                       | its search and fetch reads that answered nothing (see below)                                                        |
 | `response_tokens`                   | estimated tokens its ops handed back, by `response_tokens_basis`; a trend figure, never a provider's count          |
 | `loom_ms`, `provider_wait_ms`       | summed Loom time (latency less the waits on model providers) and those waits, in ms                                 |
@@ -187,8 +187,11 @@ evidence a benchmark measures.
 The undeclared group `''` holds the rows that name no turn, run or session: calls that
 declared no id, rows whose session is `-`, and rows a server that predates the turn
 columns wrote during a rolling upgrade. It sums like any group and has no
-`first_evidence_ms`, since it is many turns. A server that predates these groupings
-answers 422 to them and leaves `group_by_values` out of its answers.
+`first_evidence_ms`, since it is many turns. A worker pass a call started carries the
+call's prompt id, so a turn's `ops` counts it. It carries the call's session only where the
+worker knows it, and no run: by run, and by session where the worker does not know it, the
+pass counts in `''`. A server that predates these groupings answers 422 to them and leaves
+`group_by_values` out of its answers.
 
 ```bash
 loom call cost.summary from_date=<YYYY-MM-DD> to_date=<YYYY-MM-DD> 'group_by:=["prompt_id"]'

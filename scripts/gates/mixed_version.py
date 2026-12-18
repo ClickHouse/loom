@@ -2551,11 +2551,19 @@ class Scenario:
         """A turn grouping is N's: N reads the op N-1 served as the undeclared group and
         lists the values it accepts; N-1 refuses the value and lists none, so the dashboard
         N serves offers none against it."""
-        today = datetime.now(UTC).date().isoformat()
+        today = datetime.now(UTC).date()
         agent = "turns_" + uuid.uuid4().hex
         written = {**self.ident, "agent": agent, "memory_key": "turns/n1", "value": "v"}
         self.call("N-1", "memory.set", written)
-        body = {**self.ident, "agent": agent, "from_date": today, "to_date": today}
+        # The summaries' own rows carry the same agent and no turn: the operation filter
+        # leaves them out of the undeclared group.
+        body = {
+            **self.ident,
+            "agent": agent,
+            "operation": "memory.set",
+            "from_date": (today - timedelta(days=1)).isoformat(),
+            "to_date": today.isoformat(),
+        }
         old = self.call("N-1", "cost.summary", {**body, "group_by": ["operation"]})
         if "prompt_id" in old.get("group_by_values", []):
             print("  skip  a turn grouping on N-1: N-1 serves it")

@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -40,8 +40,10 @@ ORG = unique_org("cost-turns")
 OTHER_ORG = unique_org("cost-turns-other")
 
 
-def _today() -> str:
-    return datetime.now(UTC).date().isoformat()
+def _window() -> tuple[date, date]:
+    """Yesterday and today (UTC), so a row written just before midnight still reads."""
+    today = datetime.now(UTC).date()
+    return today - timedelta(days=1), today
 
 
 class _Caller:
@@ -65,8 +67,13 @@ class _Caller:
 
     async def by(self, dim: str) -> dict[str, Any]:
         """The namespace's summary by `dim`, every agent's rows."""
-        today = _today()
-        body = {"from_date": today, "to_date": today, "group_by": [dim], "agent": None}
+        start, end = _window()
+        body = {
+            "from_date": start.isoformat(),
+            "to_date": end.isoformat(),
+            "group_by": [dim],
+            "agent": None,
+        }
         return await self("cost.summary", body)
 
 
@@ -215,9 +222,9 @@ def _event(namespace: str, prompt_id: str, **fields: Any) -> dict[str, Any]:
 
 
 async def _turns(**kw: Any) -> dict[str, Any]:
-    today = datetime.now(UTC).date()
+    start, end = _window()
     out = await handlers.handle_cost_summary(
-        CostSummaryInput(org=ORG, from_date=today, to_date=today, group_by=["prompt_id"], **kw)
+        CostSummaryInput(org=ORG, from_date=start, to_date=end, group_by=["prompt_id"], **kw)
     )
     return {r.prompt_id: r for r in out.rows}
 

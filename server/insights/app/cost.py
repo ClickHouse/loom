@@ -124,7 +124,7 @@ def _turn_row(r: dict[str, Any], *, dim: str) -> CostSummaryRow:
         loom_ms=round(float(r["loom_ms"])),
         provider_wait_ms=round(float(r["provider_wait_ms"])),
         # minIf answers 0 when no read returned items: `evidence_calls` says whether one did.
-        first_evidence_ms=max(0, int(r["evidence_ms"]) - start_ms) if evidence else None,
+        first_evidence_ms=int(r["evidence_ms"]) - start_ms if evidence else None,
         # Validated into OpCount with the row, in one pass.
         top_ops=[{"op": str(op), "n": int(n)} for op, n in top],
     )

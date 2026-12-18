@@ -257,9 +257,9 @@ def test_each_read_op_is_a_registered_read_only_op() -> None:
     assert [n for n in cost_store.READ_OPS if not (n in by_name and by_name[n].read_only)] == []
 
 
-# The statement on clickhouse-local. One instant for every row and window of these cases,
-# so a run across midnight UTC reads the day its rows were written on.
-NOW = datetime.now(UTC).replace(microsecond=0)
+# The statement on clickhouse-local. One fixed instant for every row and window of these
+# cases: the statement takes its window as parameters, so no case reads the wall clock.
+NOW = datetime(2026, 9, 10, 12, tzinfo=UTC)
 TODAY = NOW.date()
 
 
