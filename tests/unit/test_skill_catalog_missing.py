@@ -51,6 +51,8 @@ MISSING = {
     "history": [],
     # Filled for a draft alone; a missing skill waits for nobody.
     "no_publisher": "",
+    # Filled for a draft alone; a missing skill is no draft to publish.
+    "self_publish": False,
     # A forked revision's provenance; a missing skill is no fork.
     "forked": False,
     "forked_from": None,
