@@ -361,9 +361,11 @@ async def test_the_name_in_use_check_reads_the_head_and_waits_on_no_delivery(
     monkeypatch.setattr(settings, "pg_mirror_wait_s", 0.2)
     assert await steps_pg.pg_holds_namespace(org, "code-app")
     assert not await steps_pg.pg_holds_namespace(org, "code-gone")
-    heads = ledger_reads.pg_in_use_heads()
+    pg_answered = ledger_reads.pg_answered_tables()
     for namespace in ("code-app", "code-gone", "code-other"):
-        assert not await namespace_census.in_use(org, namespace, [], ch=client, heads=heads)
+        assert not await namespace_census.in_use(
+            org, namespace, [], ch=client, pg_answered=pg_answered
+        )
     assert await _owed(dsn, org) == [["code-app"], ["code-gone"]]
 
 

@@ -216,7 +216,7 @@ both under `state`, with the state computed from them ([states](#states)):
 
 | Field                               | Set by                                              | Holds                                                                                                                                                                                                                                                                                                                                                                                                        |
 | ----------------------------------- | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `repo`                              | `run.begin`, `run.progress`, while the run has none | the repository: `host/owner/name`, a remote URL ([read without its user info](code-index/repositories.md#how-loom-reads-a-repository-reference)), `repo:<id>`, the 10-hex id, `owner/name` or a code namespace. Loom stores the 10-hex id a remote names, in the code index or not, and `owner/name`, which `state` answers as `repo`                                                                        |
+| `repo`                              | `run.begin`, `run.progress`, while the run has none | the repository: `host/owner/name`, a remote URL ([read without its user info](code-index/repositories.md#how-loom-reads-a-repository-reference)), `repo:<id>`, the 10-hex id, `owner/name` or a code namespace. Loom stores the 10-hex id a remote names, in the code index or not, and `owner/name`, which `state` answers as `repo` unless it holds an `@`                                                 |
 | `branch`, `head_sha`, `base_commit` | `run.begin`, `run.progress`                         | the branch, the commit the checkout is at and the commit the work started from (hex)                                                                                                                                                                                                                                                                                                                         |
 | `task_id`                           | `run.begin`, `run.progress`                         | the task the run works on: a Loom task id or the team's own                                                                                                                                                                                                                                                                                                                                                  |
 | `presence`                          | `run.begin`                                         | `on` or `off`, the run's choice of whether people outside its namespace may see that it runs: the stored choice when a begin sends none, and `off` when no begin of the run sent one or the run's metadata says `off_record`. The Python SDK sends `on` unless told otherwise. `on` shows the run's presence, never its goal or replies, to its repository's maintainers ([who sees a run](#who-sees-a-run)) |
@@ -251,8 +251,10 @@ caller's own: its principal is one of the caller's spellings.
   and the repository's `owner/name` are cleaned the same way and never emptied.
 - **Repository.** An `owner/name` or a code namespace gets the repository's id, and an
   id gets the code index's `owner/name`, only when the caller may read the repository:
-  any other reference is stored as it reads, as one the code index does not hold. Once
-  the run has a repository id, a later `run.begin` or `run.progress` keeps it.
+  any other reference is stored as it reads, as one the code index does not hold, with
+  no name when its `owner/name`, or a path part after it, holds an `@`
+  ([how Loom reads a repository reference](code-index/repositories.md#how-loom-reads-a-repository-reference)).
+  Once the run has a repository id, a later `run.begin` or `run.progress` keeps it.
 - **Retries and closes.** A `run.begin` sent again keeps what the run reported (its turn,
   wait, `doing` and when it first reported) and opens a closed run again. One from a
   writer other than the run's person opens it again and changes none of its live state,
@@ -922,9 +924,10 @@ Your own runs carry `visible_to` in `run.active` and `run.get`: `you`, the reade
 the namespace (`namespace_readers`), and, while the run shows its presence, the scope is
 not `off` and the namespace is not restricted, the repository's maintainers
 (`repo_maintainers`) or every reader of its code index (`repo_readers`). The repository
-is named as the run reported it, by its id when the run gave no name, whether or not you
-read its code index. A repository the code index does not hold has no such audience, so
-for its runs `visible_to` names more people than see them, never fewer.
+is named by the run's stored name, or by its id when the run has none or the name holds
+an `@`, whether or not you read its code index. A repository the code index does not
+hold has no such audience, so for its runs `visible_to` names more people than see them,
+never fewer.
 
 A run shows nothing outside its namespace when its person begins it with
 `presence: off` (`presence="off"` in the Python SDK) or off the record, which forces
@@ -2424,10 +2427,11 @@ ungraded, graded, passed or failed runs (`run.list(grade=...)`). The **Relied on
 wrote once its close names and counts them, and the run's replay reads its writes live. A
 session heading's sums count its closed runs only.
 
-An address that names an agent opens the page on that agent's runs, with the runs that
-have no memory activity shown. The page does not write its agent filter to the address:
-picking an agent, **Every agent** and **Clear filters** remove `agent`, and so does
-switching namespace.
+An address that names an agent opens the page on that agent's runs, with the runs that have
+no memory activity shown. Picking a status shows them as well, a failed or cancelled run
+included, and **Clear filters** shows every run. The page does not write its agent filter to
+the address: picking an agent, **Every agent** and **Clear filters** remove `agent`, and so
+does switching namespace.
 
 The page reads the run with `run.get` under the reader's own token, whether or not the
 list shows it. A run id the namespace holds no run for and a run the reader may not read

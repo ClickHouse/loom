@@ -33,8 +33,8 @@ WHAT: Ingest a document into the knowledge base for later retrieval via loom_sea
 | `session_id` | `str` | `''` | The session the document was written in (a chat, an agent run): stored on it and on every chunk, and `knowledge.search` filters on it. |
 | `source_class` | `str \| None` | `None` | What the content is, when it is not the writer's own: `derived` (an agent wrote it from other content), `external` (fetched: a page, a tool's result) or `imported`. |
 | `expected_revision` | `int \| None` | `None` | Store only over this live revision, the `revision` knowledge.get answered: 0 stores only when no document is live at `source_uri`, another number only when the live revision is that number. |
-| `derived_from` | `list[DerivedFromIn] \| None` | `None` | Built from: up to 50 source documents and the revision of each this text was made from; the page is marked when one changes or is deleted. |
-| `replaces` | `list[str] \| None` | `None` | Documents this one replaces (supersession, renames): up to 10 addresses in this namespace, or knowledge:<namespace>/<source_uri> in another you can write. |
+| `derived_from` | `list[DerivedFromIn] \| None` | `None` | Built from: up to knowledge_derived_from_max (50 by default) source documents and the revision of each this text was made from; the page is marked when one changes or is deleted. |
+| `replaces` | `list[str] \| None` | `None` | Documents this one replaces (supersession, renames): up to knowledge_replaces_max (10 by default) addresses in this namespace, or knowledge:<namespace>/<source_uri> in another you can write. |
 | `decisions` | `list[str]` | *(computed)* | Decisions this document rests on, merged into the decisions: list of its frontmatter (each once, comments kept): decision:<16 hex> (this namespace), <namespace>/decision:<16 hex> or memory:<namespace>/decision:<16 hex>, optionally followed… |
 | `change_note` | `str` | `''` | What this write changes and why, up to 500 characters; kept on the revision (or the draft) and shown to reviewers. |
 | `expected_draft_sha256` | `str \| None` | `None` | Under Agent drafts: the content_sha256 of your open draft of this document, which this write then replaces. |
@@ -478,7 +478,7 @@ The questions people keep asking in a namespace that nothing answers.
 
 Fetch a single document by source_uri.
 
-`POST /v1/knowledge.get` · MCP `loom_knowledge_get` · role `viewer` · read
+`POST /v1/knowledge.get` · MCP `loom_fetch` · role `viewer` · read
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -944,7 +944,7 @@ Calculate over the live snapshots of ingested datasets with a typed plan: filter
 
 Register a read-only ClickHouse source: for definition drafts from its query log, or with `query_log` false for schema checks only.
 
-`POST /v1/knowledge.query_history.add` · MCP `loom_knowledge_query_history_add` · role `admin` · write · audited · not listed under the MCP `all` toolset
+`POST /v1/knowledge.query_history.add` · not served over MCP · role `admin` · write · audited
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -1338,7 +1338,7 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 
 Register a document source on a namespace, read with a shared credential, the caller's connected account, or a delegated Workspace crawl.
 
-`POST /v1/knowledge.source.add` · MCP `loom_knowledge_source_add` · role `writer` · write · audited · not listed under the MCP `all` toolset
+`POST /v1/knowledge.source.add` · not served over MCP · role `writer` · write · audited
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -1355,7 +1355,7 @@ Register a document source on a namespace, read with a shared credential, the ca
 | `credential` | `str` | `''` | The source's read-only credential (gdrive: a service account's JSON key, with the folders shared to the account read-only; linear: a read-only API key of an account that sees the projects; notion: an integration token with read content… |
 | `mine_decisions` | `bool` | `True` | Shared credential only: whether the sync worker mines the source's documents for decisions; false writes the documents and mines none. |
 | `repo` | `str` | `''` | Shared credential only: the repository the source's documents describe (a repository id, `owner/name` or a remote URL you read); each document is tagged with it, so the names it writes as code become anchors there. |
-| `members_notified` | `bool` | `False` | slack only: true says the person adding the source posted the notice (the dry run's `notice`) in each channel; required for a slack source unless dry_run, recorded in the audit log with the caller and time, and refused on MCP: a person… |
+| `members_notified` | `bool` | `False` | slack only: true says the person adding the source posted the notice (the dry run's `notice`) in each channel; required for a slack source unless dry_run, recorded in the audit log with the caller and time. |
 | `backfill_days` | `int \| None` | `None` | slack only: how many days before each channel is added its threads are also read, 0-365; default 30; fixed once the source is added, and used for channels added later. |
 | `retention` | `SourceRetentionInput \| None` | `None` | Shared credential only: retention in force before the source's first sync pass; default none. |
 | `rules` | `list[RuleInput] \| None` | `None` | Shared credential only: exclusion rules in force before the source's first sync pass, at most 20; a document rule is refused (a new source holds no document yet); default none. |
@@ -1582,7 +1582,7 @@ Enable provider sync hints for an existing source, or disable its setup.
 
 Activate the exact pending setup.
 
-`POST /v1/knowledge.source.push_confirm` · MCP `loom_knowledge_source_push_confirm` · role `admin` · write · audited · not listed under the MCP `all` toolset
+`POST /v1/knowledge.source.push_confirm` · not served over MCP · role `admin` · write · audited
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -1659,7 +1659,7 @@ Retire a registered document source: its registry row goes inactive and its cred
 
 Replace a registered document source's credential.
 
-`POST /v1/knowledge.source.rotate` · MCP `loom_knowledge_source_rotate` · role `admin` · write · audited · not listed under the MCP `all` toolset
+`POST /v1/knowledge.source.rotate` · not served over MCP · role `admin` · write · audited
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -2486,8 +2486,8 @@ Same fields as knowledge.add.
 | `session_id` | `str` | `''` | The session the document was written in (a chat, an agent run): stored on it and on every chunk, and `knowledge.search` filters on it. |
 | `source_class` | `str \| None` | `None` | What the content is, when it is not the writer's own: `derived` (an agent wrote it from other content), `external` (fetched: a page, a tool's result) or `imported`. |
 | `expected_revision` | `int \| None` | `None` | Store only over this live revision, the `revision` knowledge.get answered: 0 stores only when no document is live at `source_uri`, another number only when the live revision is that number. |
-| `derived_from` | `list[DerivedFromIn] \| None` | `None` | Built from: up to 50 source documents and the revision of each this text was made from; the page is marked when one changes or is deleted. |
-| `replaces` | `list[str] \| None` | `None` | Documents this one replaces (supersession, renames): up to 10 addresses in this namespace, or knowledge:<namespace>/<source_uri> in another you can write. |
+| `derived_from` | `list[DerivedFromIn] \| None` | `None` | Built from: up to knowledge_derived_from_max (50 by default) source documents and the revision of each this text was made from; the page is marked when one changes or is deleted. |
+| `replaces` | `list[str] \| None` | `None` | Documents this one replaces (supersession, renames): up to knowledge_replaces_max (10 by default) addresses in this namespace, or knowledge:<namespace>/<source_uri> in another you can write. |
 | `decisions` | `list[str]` | *(computed)* | Decisions this document rests on, merged into the decisions: list of its frontmatter (each once, comments kept): decision:<16 hex> (this namespace), <namespace>/decision:<16 hex> or memory:<namespace>/decision:<16 hex>, optionally followed… |
 | `change_note` | `str` | `''` | What this write changes and why, up to 500 characters; kept on the revision (or the draft) and shown to reviewers. |
 | `expected_draft_sha256` | `str \| None` | `None` | Under Agent drafts: the content_sha256 of your open draft of this document, which this write then replaces. |

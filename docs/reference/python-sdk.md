@@ -34,13 +34,20 @@ hour, or the bot's shorter maximum, that it renews itself), then the session
 `loom.login()` / `loom login` stored in `~/.loom/credentials` for that server
 (profile `LOOM_PROFILE`, default `default`; it refreshes itself), and finally
 the first line of `~/.loom/token`, the file `loom mint-token --save` writes. A
-stored session is used only for the server it signed in to. `loom.whoami()` asks
+stored session is used only for the server it signed in to. A call that sent no
+credential and is refused for it (401) says, in place of the server's line, where one
+comes from. The `loom` commands
+also read the file `LOOM_API_KEY_FILE` names and `~/.loom/config.json`
+([the order](../guides/without-the-dashboard.md#sign-in)). `loom.whoami()` asks
 who that credential is, in the same order, at `server=`, else `LOOM_BASE_URL`,
-else the server `loom login` signed in to, else localhost, as `loom call` picks
-it; with `profile` named, who that session is. A session is asked at its own server,
-however the address writes it. The answer names a session in `profile`, and any other
+else the server `loom login` signed in to, else localhost, as `loom call` picks it,
+which also reads `url` in `~/.loom/config.json` after a session, as `loom whoami`
+does; with `profile` named, who that session is. A session is asked at its own server,
+however an address the transport takes writes it. The answer names a session in `profile`, and any other
 credential in `credential` (`LOOM_API_KEY`, `LOOM_CLIENT_ID` or `~/.loom/token`) with
-no `profile`. A refused session names the `loom login` to run. A refused key or bot
+no `profile`. A credential the server refuses, or answers that it verifies no one with
+(`authenticated: false`, as for a revoked token), raises `AuthInvalid`. A refused session
+names the `loom login` to run. A refused key or bot
 says to replace or unset it, since a call sends it before any sign-in; a refused
 `~/.loom/token` says to replace or delete it, or names the `loom login` that a call
 then sends instead. While the default profile holds a session for another server, no
@@ -75,7 +82,17 @@ an error message, the lines `loom.login()` prints and the `server` of
 `loom.login()` takes the server's address alone, an `@` in its path written
 `%40`, and refuses any other before it sends a request: the refusal names the
 address to give where it can tell one, and otherwise says how to write the
-address.
+address. A bot login (`loom.machine.MachineLogin`) is refused when it is built
+for a server address the transport refuses, with the transport's `input`
+`LoomError` under the subject `MachineLogin: server`;
+`loom.credentials.org_server()` builds no sign-in client for such an address and
+raises the same error under the subject `server`, and so does `loom.login()` for
+an address that passes its own refusal and is no http(s) URL with a host. A
+session stored under an address the transport refuses
+is sent nothing: reading its token, renewing it, `loom.whoami()`, a call
+through it, `Agent(profile=...)` and a `loom` command that takes it raise an
+`AuthInvalid` that names the `loom login` to run, and `loom.logout()` forgets it
+here, asks the server nothing and returns `False`.
 
 ## Quick example
 
@@ -376,7 +393,7 @@ What an agent framework holds between turns:
 - `bot.tools(user_id=..., session_id=...)` hands a model six Loom verbs as tool
   definitions, `.definitions("openai" | "anthropic" | "generic")`, with one
   `await execute(name, arguments)` that returns the string the model reads:
-  `loom_remember`, `loom_recall`, `loom_ask`, `loom_offload`, `loom_fetch`,
+  `loom_remember`, `loom_recall`, `loom_ask`, `loom_offload`, `loom_read_parked`,
   `loom_note`. The schemas match the TypeScript SDK's.
   An explicit `code_namespace` offers `loom_code_lookup` first; `only=["loom_code_lookup"]`
   selects just that read-only tool. The application fixes the code scope separately
@@ -607,7 +624,10 @@ whose body has neither, or one the SDK raised itself:
 - a 2xx whose body is not a JSON object (`INVALID_RESPONSE`) is `internal`;
 - a 2xx answer that did not apply a field the call sent (`NotAppliedError`) is
   `dependency`, retryable only when the call stored nothing: another replica may know the
-  field, but a write was already made without it;
+  field, but a write was already made without it. The fields checked are the op's row of
+  `loom.ops.APPLIED_FIELDS`. For an op whose row names `audience`, an answer that does not
+  echo the audience the request sent, in the body or in an `X-Loom-Audience` header the
+  request carried (from `extra_headers` or the `before_post` hook), is not applied either;
 - a `base_url` that is not an http(s) URL with a host is refused when the transport is
   built, with an `input` `LoomError`, not retryable. So is one that holds an `@`, or
   `%40` in its host part, where it would read as an `@`, with the message
@@ -615,7 +635,9 @@ whose body has neither, or one the SDK raised itself:
   `; an @ in its path is written %40` when what stands before the `@` cannot be told
   from a path, and for a `%40` in the host part: the client sends nothing to an address
   that holds a `user:password@`. Such a `base_url` given with a `profile` that holds a
-  session is refused the same way. The client sends no credential to a proxy in front of
+  session is refused the same way, and one given without a profile is refused before a
+  bot login is built, a stored session is looked up or `~/.loom/token` is read. The
+  client sends no credential to a proxy in front of
   the server, so such a proxy has to let the Loom token through; a forward proxy is named
   by the `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` and `NO_PROXY` variables, which the
   client reads;
@@ -776,9 +798,12 @@ package index. See [Code generation](../development/code-generation.md).
 ## Versioning
 
 The SDK's version is the product release version; the server does not gate on
-it. An older SDK keeps working against a newer server, and a newer SDK works for
-every op and field the older server serves: guard newer ones with `probe` or
-`capabilities()` rather than on version numbers. See
+it. An older SDK keeps working against a newer server, except for an op the server
+removed, and a newer SDK works for every op and field the older server serves:
+guard newer ones with `probe` or `capabilities()` rather than on version numbers.
+`decision.chain` is removed: an older SDK's `agent.decision.chain` and
+`agent.client.decision.chain` raise `NotFound` against a server without it; upgrade
+the SDK to a release that has `agent.client.memory.chain` and call it instead. See
 [Client and server versions](./http-api.md#client-and-server-versions). Each release's changes are in
 its [GitHub Release](https://github.com/ClickHouse/loom/releases) notes.
 

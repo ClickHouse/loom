@@ -99,7 +99,9 @@ ranks a `changed`, `unresolved` or `missing` memory below the next three
 results on the first page. A pinned, locked or verified memory stays in
 search. `namespace.validate` lists `changed`, `unresolved` and `missing`
 links as `code_links_stale`. The check runs after the commit is indexed.
-[Policies](./docs/use-cases/memory-linked-to-code.md#what-you-get)
+An uncommitted or unpushed edit is not on that commit, so it changes no link.
+[Policies](./docs/use-cases/memory-linked-to-code.md#what-you-get) ·
+[What happens when linked code changes?](./docs/use-cases/memory-linked-to-code.md#what-happens-when-linked-code-changes)
 
 A fact that names no indexed definition is not rechecked when the repository
 does not change. A price that was true on Monday is still served on Friday. A

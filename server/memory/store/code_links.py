@@ -12,7 +12,7 @@ from datetime import datetime
 from typing import Any, cast, get_origin, get_type_hints
 
 from server.code.domain.anchor_rows import FollowRow
-from server.core import pg, pg_mirrors
+from server.core import pg, pg_registry
 from server.core.ch_params import chunks, fitting
 from server.core.datetimes import naive_utc_now
 from server.core.final_reads import keyed_by_index
@@ -971,7 +971,14 @@ async def code_change_policies(
     """namespace -> its `code_change_policy` as stored ('' = the default)."""
     if not namespaces:
         return {}
-    with pg_mirrors.reading(pg_mirrors.orgs([org])):
+    if pg.enabled():
+        rows = await pg_registry.select(
+            ("namespace", "code_change_policy"),
+            "org = $1 AND namespace = ANY($2::text[])",
+            org,
+            sorted(set(namespaces)),
+        )
+    else:
         rows = await (ch or _default_client()).query_all(
             """
             SELECT namespace, code_change_policy FROM loom.namespaces FINAL

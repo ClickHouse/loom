@@ -36,6 +36,20 @@
           "type": "boolean",
           "description": "Derive the similarity gates from this embedder's cosine distribution at boot (server/memory/app/embedder_calibration.py). False pins the scalar defaults (tuned for text-embedding-3-small) — re-bench after an embedder change. Fake embedders and probe failures always use the scalars."
         },
+        "admission_share_background": {
+          "default": 0.8,
+          "maximum": 1,
+          "minimum": 0,
+          "type": "number",
+          "description": "Share of max_in_flight_requests in flight at which background requests (the source worker protocol, work handed off after a session) get 429; at least the batch share."
+        },
+        "admission_share_batch": {
+          "default": 0.5,
+          "maximum": 1,
+          "minimum": 0,
+          "type": "number",
+          "description": "Share of max_in_flight_requests in flight at which batch requests (bulk writes, imports, re-embeds) get 429 SERVER_BUSY; 0 admits one only on an idle process."
+        },
         "adoption_telemetry_enabled": {
           "default": true,
           "type": "boolean",
@@ -55,6 +69,18 @@
           "default": false,
           "type": "boolean",
           "description": "True lets a non-loopback bind start with auth off, MCP open mode, open self-signup outside trust-network, the dev signing secret or a weak root, gateway or end-user key. Only for a port others cannot reach."
+        },
+        "answer_judge_max_input_tokens": {
+          "default": 32000,
+          "maximum": 200000,
+          "minimum": 1000,
+          "type": "integer",
+          "description": "The online answer judge's input token budget, which its fingerprint names (`answer_judge.fingerprint_in_force`)."
+        },
+        "answer_judge_model": {
+          "default": "",
+          "type": "string",
+          "description": "The online answer judge's model, which its fingerprint names; \"\" = no judge. Pick a family other than the answering model's: a same-family judge measures agreement."
         },
         "anthropic_base_url": {
           "default": "https://api.anthropic.com",
@@ -569,7 +595,7 @@
         "ch_read_your_writes_window_s": {
           "default": 20.0,
           "type": "number",
-          "description": "Seconds a namespace counts as just written: on ClickHouse alone, searches of it read with select_sequential_consistency and a hit this recent re-reads; in both storage modes, facts.traverse and identity decisions read that way. Under Postgres a search reads no window: its gap read decides, and it reads sequentially only when an unconfirmed marker stands or it waited for a namespace past the overlay's cap. 0 turns the window off; the empty-pool retry stays. See docs/architecture/clickhouse.md#read-your-writes."
+          "description": "Seconds a namespace counts as just written: on ClickHouse alone, searches of it read with select_sequential_consistency and a hit this recent re-reads; in both storage modes, facts.traverse and identity decisions read that way, and under Postgres so do the conversation reads after a tombstone of its turns landed. Under Postgres a memory search reads no window: its gap read decides, and it reads sequentially only when an unconfirmed marker stands or it waited for a namespace past the overlay's cap. 0 turns the window off; the empty-pool retry stays. See docs/architecture/clickhouse.md#read-your-writes."
         },
         "ch_reader_user": {
           "default": "",
@@ -1922,7 +1948,7 @@
         "code_repos_refresh_seconds": {
           "default": 30,
           "type": "integer",
-          "description": "Seconds between re-reads of loom.code_repos."
+          "description": "Seconds between re-reads of loom.code_repos; under the Postgres authority each re-read reads only the orgs whose repository entries changed."
         },
         "code_repos_root": {
           "default": "var/code_repos/self",
@@ -3864,6 +3890,13 @@
           "type": "integer",
           "description": "Crawl registry rows a reseal or restore reads per org and in all; a larger set refuses instead of doing partial work."
         },
+        "knowledge_derived_from_max": {
+          "default": 50,
+          "maximum": 1000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "The most `derived_from` sources one document write names (knowledge.add, upsert, a bulk_add entry), 1 to 1,000; a write naming more is refused with 422 `derived_from_limit`."
+        },
         "knowledge_document_purge_behind_interval_seconds": {
           "default": 30,
           "maximum": 600,
@@ -4084,6 +4117,13 @@
           "minimum": 1,
           "type": "integer",
           "description": "Days of finished SELECT query history a turn groups."
+        },
+        "knowledge_replaces_max": {
+          "default": 10,
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer",
+          "description": "The most documents one `replaces` list names (add, upsert, a bulk_add entry, update_metadata), 1 to 100; more is refused with 422 `replaces_limit`. Frontmatter `replaces` and `supersedes` entries past it are stored, not linked, with a warning."
         },
         "knowledge_repo_docs_list_ttl_s": {
           "default": 60.0,
@@ -6536,7 +6576,7 @@
         "namespace_autoregister_enabled": {
           "default": true,
           "type": "boolean",
-          "description": "A principal's first write into a namespace with no loom.namespaces row inserts one: owner = token subject (none on a name already in use or from a token of another org), `kind = 'bench'` under a bench prefix, `retention_days = 0` (never a TTL). No ALTER."
+          "description": "A principal's first write into a namespace with no loom.namespaces row inserts one: owner = the person whose own token wrote (none on a name already in use, for a service account's or delegated token, or from a token of another org), `kind = 'bench'` under a bench prefix, `retention_days = 0` (never a TTL). No ALTER."
         },
         "namespace_autoregister_skip_prefixes": {
           "default": "namespace.,code.,admin.,ops.,grants.,policy.,blacklist.,erasure.,stewardship.",
@@ -6687,11 +6727,23 @@
           "type": "string",
           "description": "How people sign in (dashboard, `loom login`, MCP connect): \"password\" (Loom's own form) or \"oidc\" (the external IdP; loom maps the verified email to an account and still mints its own token). \"oidc\" closes password sign-in and self-signup, and requires `oauth_issuer` and the three oidc_* values."
         },
+        "oauth_registrations_per_window": {
+          "default": 10000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Under the Postgres authority, the OAuth client registrations (/oauth/register) the deployment admits per 15 minutes, beside the 60 per address. Past it a registration answers 429 and /v1/health reports `auth_attempts_full`; ClickHouse-only has no such bound."
+        },
         "oauth_signin_state_sweep_interval_seconds": {
           "default": 300,
           "minimum": 1,
           "type": "integer",
           "description": "Seconds between passes of the always-on sweep that drops sign-in state (loom.oauth_signin_state keys) past its credential's expiry."
+        },
+        "oauth_unused_client_seconds": {
+          "default": 86400,
+          "minimum": 60,
+          "type": "integer",
+          "description": "Under the Postgres authority, seconds a registered OAuth client is kept while no sign-in has used it; one a sign-in used is kept 90 days after its registration."
         },
         "observe_extract_backoff_base_seconds": {
           "default": 1800,
@@ -6743,7 +6795,7 @@
           "description": "A session's procedure and hint (observe notes) are mined only once the session holds this many non-trivial observations. 0 = any."
         },
         "observe_skip_tools": {
-          "default": "mcp__loom__*,mcp__plugin_clickhouse-loom*,mcp__plugin_loom*,loom_memory_*,loom_knowledge_*,loom_search,loom_observe*,loom_procedure_*,loom_context_*,loom_ask,ToolSearch,ListAgents,ListMcpResourcesTool,ReadMcpResourceTool,ReadMcpResourceDirTool,AskUserQuestion,TodoWrite,Skill,EnterPlanMode,ExitPlanMode,EnterWorktree,ExitWorktree",
+          "default": "mcp__loom__*,mcp__plugin_clickhouse-loom*,mcp__plugin_loom*,loom_memory_*,loom_knowledge_*,loom_search,loom_fetch,loom_observe*,loom_procedure_*,loom_context_*,loom_ask,ToolSearch,ListAgents,ListMcpResourcesTool,ReadMcpResourceTool,ReadMcpResourceDirTool,AskUserQuestion,TodoWrite,Skill,EnterPlanMode,ExitPlanMode,EnterWorktree,ExitWorktree",
           "type": "string",
           "description": "Tool names (case-insensitive globs, comma-separated) whose observations are stored content-less and already distilled: loom's own MCP tools (observing one copies a memory outside the key the user can delete) and the harness's meta tools, which say nothing about the task. \"\" disables the skip."
         },
@@ -7257,7 +7309,7 @@
           "default": 5,
           "minimum": 5,
           "type": "integer",
-          "description": "Seconds a publication lane holds the memory revisions' deliveries it claimed, for each send, before another may take them; also how long a memory write waits for the lanes to publish its commit (on a replicated ClickHouse, with their confirm) before it answers PUBLICATION_PENDING, holds the deliveries of a commit it writes ClickHouse rows of its own for, and how long a knowledge write holds its document's delivery and a session digest its delivery rows. At least 5, so a memory write waits at least 5 seconds before it answers PUBLICATION_PENDING."
+          "description": "Seconds a publication lane holds the memory revisions' deliveries it claimed, for each send, before another may take them; also how long a memory write waits for the lanes to publish its commit (on a replicated ClickHouse, with their confirm) before it answers PUBLICATION_PENDING, holds the deliveries of a commit it writes ClickHouse rows of its own for, and how long a knowledge write holds its document's delivery, a session digest its delivery rows, and a shared copy's promotion, demote or vector repair its `shared.publish` job for its own send (a demote adds its wait for the sends it scrubbed; a promotion or demote whose send outlasts the lease answers PUBLICATION_PENDING). At least 5, so a memory write waits at least 5 seconds before it answers PUBLICATION_PENDING."
         },
         "pg_restore_batch_rows": {
           "default": 500,

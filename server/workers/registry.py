@@ -1516,6 +1516,9 @@ LANE_PICKS = _picks(
 NOT_PICKS: dict[str, str] = {
     "server.auth.pg_attempts._expire_sql": "deletes expired attempt counts",
     "server.auth.pg_claims.EXPIRE_SQL": "deletes expired sign-in state keys",
+    "server.auth.pg_oauth_store.expire": "deletes OAuth state past its expiry",
+    "server.auth.pg_oauth_store.expire_used_clients": "deletes used clients after 90 days",
+    "server.auth.pg_revocation.expire": "deletes revocations 10 days past expiry",
     "server.code.store.pg_coverage_watches._EXPIRE_DELIVERED": (
         "deletes watches delivered 3 days ago"
     ),

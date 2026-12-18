@@ -141,38 +141,14 @@ _ERASE = "an erasure's ClickHouse steps: the user's rows ClickHouse holds in bot
 _IDENTITY = "the alias map's resolver: identity is graph state ClickHouse holds in both modes"
 
 P_ALLOWED: tuple[Allowed, ...] = (
-    *_allowed(
-        (*_SET, _PROPOSED, *_UPDATE, "memory.promote", "memory.search"),
-        ["final:namespaces"],
-        _SETTINGS,
-    ),
     *_allowed((*_SET, _PROPOSED, *_UPDATE, "memory.promote"), ["final:namespace_types"], _SETTINGS),
-    # The review policy's read, by its caller, and bulk_set's settings reads.
-    *_allowed(_SET, _seq("memory.app.write._review_outcome", "namespaces"), _SETTINGS),
-    *_allowed(_UPDATE, _seq("memory.app.update._commit_revision", "namespaces"), _SETTINGS),
+    # bulk_set's type settings read.
     *_allowed(
-        ("memory.amend",), _seq("memory.app.amend.handle_memory_amend", "namespaces"), _SETTINGS
-    ),
-    *_allowed(
-        ("memory.bulk_set",),
-        [
-            *_seq("memory.app.bulk_set._bulk_review", "namespaces"),
-            *_seq("memory.app.bulk_set._bulk_namespace_row", "namespaces"),
-            *_seq("memory.app.bulk_set._bulk_phases", "namespace_types"),
-        ],
-        _SETTINGS,
-    ),
-    *_allowed(
-        ("memory.promote",),
-        _seq("memory.app.review_routes.refuse_non_person", "namespaces"),
-        _SETTINGS,
+        ("memory.bulk_set",), _seq("memory.app.bulk_set._bulk_phases", "namespace_types"), _SETTINGS
     ),
     # The document reads of a search, a get, the writers and the heads a proposal cites:
     # read without sequential consistency, since the heads answer for an own write.
     *_allowed((*_DOCUMENT_READERS, _PROPOSED), ["final:documents"], _HEADS),
-    *_allowed(
-        ("memory.demote",), ["final:shared", *_seq("memory.app.promote._demote", "shared")], _HEADS
-    ),
     *_allowed(("knowledge.search",), ["final:namespace_grants"], _GRANTS),
     # What a user erasure reads of the user's grants, identity and documents.
     *_allowed(
@@ -197,7 +173,6 @@ P_ALLOWED: tuple[Allowed, ...] = (
         (_USER_ERASURE,),
         [
             "final:documents",
-            "final:shared",
             *_seq("erasure.store.steps_memory.erase_blobs_by_user", "documents"),
             *_seq("erasure.store.steps_pg.documents_in_clickhouse", "documents"),
         ],
@@ -241,7 +216,13 @@ P_KEPT: tuple[Kept, ...] = (
     # other cases send it, the new keys of `memory.set`'s own never.
     *_kept(("memory.set",), ["final:memory_embeddings"], _VECTORS, sent_by="some_request"),
     *_kept(("memory.promote",), ["final:shared"], _SCAN),
-    *_kept((*_DELETE, "memory.demote", *_REDACT), ["final:memory_embeddings"], _REWRITE),
+    *_kept((*_DELETE, *_REDACT), ["final:memory_embeddings"], _REWRITE),
+    # A demote's send reads the key's live shared vectors to retire them.
+    *_kept(
+        ("memory.demote",),
+        _seq("memory.app.shared_publish._retired_vectors", "memory_embeddings"),
+        _REWRITE,
+    ),
     *_kept(_REDACT, ["final:memory_chunks"], _REWRITE),
     *_kept(_DELETE, _seq("memory.app.set_chunks._key_chunks", "memory_chunks"), _REWRITE),
     # A delete_version's check reads the key's history above the version it removed.
@@ -256,6 +237,9 @@ P_KEPT: tuple[Kept, ...] = (
             *_seq("memory.app.curation._kept_set_chunks", "memory_chunks"),
             *_seq("memory.app.curation._scrub_shared_copies", "shared", "shared_versions"),
             *_seq("memory.store.redaction.delete_code_answers_by_key", "code_answers"),
+            # The suggestions bound to the redacted text, which it drops and then purges.
+            *_seq("memory.app.link_suggestions.scrub_redacted", "memory_suggestions"),
+            *_seq("memory.store.link_suggestions.purge_redacted_text", "memory_suggestions"),
         ],
         _REWRITE,
     ),
@@ -462,13 +446,14 @@ P_KEPT: tuple[Kept, ...] = (
     ),
     # The operator edges of the rows a read serves, read for their upstream notes.
     *_kept(("memory.get", "memory.search"), ["final:operator_edges"], _CH_FINAL),
-    # A thread's turns, their embeddings and the evidence its window reads; its head comes
-    # from Postgres.
+    # A thread's turns, the projection's tombstones that leave its compacted turns out,
+    # their embeddings and the evidence its window reads; its head comes from Postgres.
     *_kept(
         ("conversation.get",),
         _seq(
             "knowledge.app.conversations.handle_conversation_get",
             "conversation_embeddings",
+            "conversation_states",
             "conversations",
             "memory_evidence",
         ),
@@ -546,6 +531,7 @@ P_KEPT: tuple[Kept, ...] = (
                     "memory_evidence",
                     "memory_extraction_queue",
                     "memory_user_corrections",
+                    "shared",
                 )
             ],
             *_seq("core.vectors.index.state.fill_wait_seconds", "memory_vector_state"),

@@ -495,6 +495,29 @@ def test_a_claim_only_row_prints_the_role_the_token_holds(
     ]
 
 
+def test_a_grant_row_prints_the_lower_role_the_token_holds(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A scoped or delegated token can hold less than the grant: the server names the
+    token's role there and the cell prints it beside the grant's, so an admin op the token
+    is refused does not read as held. The same role, or none named, prints the grant's."""
+    server.rows = [
+        _row("personal-gina", True, role="admin", token_role="writer"),
+        _row("team", True, role="writer", token_role="writer"),
+        _row("notes", True),
+    ]
+    code, out, err = _list(capsys)
+    assert (code, err) == (0, "")
+    held = "admin (token: writer)"
+    assert out == [
+        f"NAMESPACE      {'ROLE'.ljust(len(held))}  KIND    IN YOUR SESSIONS",
+        f"personal-gina  {held}  memory  yes",
+        f"team           {'writer'.ljust(len(held))}  memory  yes",
+        f"notes          {'viewer'.ljust(len(held))}  memory  yes",
+        "",
+    ]
+
+
 def test_list_notes_go_to_standard_error(
     server: _Server, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -764,6 +787,42 @@ def test_set_names_assist_and_points_at_the_curator_help(
     code, out, err = _run(capsys, "set", "support", "curator_mode=findings")
     assert (code, err) == (0, "")
     assert out.split("\n")[1:] == ["  curator_mode  off -> findings", APPLY_HINT, ""]
+
+
+AUTO_NOTE = (
+    "proposal_policy mode auto rejects a proposal once its failed graded runs reach "
+    "reject_after_fails, and this policy's reject_after_fails is 0, so it rejects none. "
+    "No mode accepts a proposal: a person who administers the namespace does, with "
+    "`loom proposals accept`."
+)
+
+
+def test_set_says_when_an_automatic_proposal_policy_rejects_nothing(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`mode=auto` only rejects, at `reject_after_fails` failed graded runs: over the
+    default count of 0 it changes nothing, which the dry run and the applied change say."""
+    auto = json.dumps({**MANUAL, "mode": "auto"})
+    code, out, err = _run(capsys, "set", "support", "proposal_policy.mode=auto")
+    assert (code, err) == (0, "")
+    assert out.split("\n")[1:] == [
+        f"  proposal_policy  {json.dumps(MANUAL)} -> {auto}",
+        AUTO_NOTE,
+        APPLY_HINT,
+        "",
+    ]
+    code, out, err = _run(capsys, "set", "support", "proposal_policy.mode=auto", "--apply")
+    assert (code, err) == (0, "")
+    assert out.split("\n")[2:] == [AUTO_NOTE, ""]
+    # A count to reject at gives the mode its effect.
+    code, out, err = _run(
+        capsys,
+        "set",
+        "support",
+        "proposal_policy.mode=auto",
+        "proposal_policy.reject_after_fails=3",
+    )
+    assert (code, err) == (0, "") and AUTO_NOTE not in out
 
 
 def test_set_exits_1_when_the_server_did_not_apply_a_field(

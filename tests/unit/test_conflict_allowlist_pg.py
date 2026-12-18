@@ -243,18 +243,23 @@ async def test_an_export_counts_the_pairs_it_leaves_behind_in_postgres(
 ) -> None:
     from server.cli import instance_export
     from server.core import pg_code_repos
+    from server.knowledge.store import pg_sources
 
-    async def no_repos(*_: Any) -> list[dict[str, Any]]:
-        return []  # the repository registry's head, read apart from these counts
+    async def no_rows(*_: Any) -> list[Any]:
+        return []
 
-    monkeypatch.setattr(pg_code_repos, "active_entries", no_repos)
+    # The repository registry's head and the source registry's own reads are read apart
+    # from these counts; test_knowledge_sources_pg.py checks the latter.
+    monkeypatch.setattr(pg_code_repos, "active_entries", no_rows)
+    monkeypatch.setattr(pg_sources, "resynced_tags", no_rows)
+    monkeypatch.setattr(pg_sources, "to_register", no_rows)
     store.rows = [{"org": "o", "namespace": "n", "n": 3}]
 
     class Counts:
         def __init__(self) -> None:
             self.sql: list[str] = []
 
-        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+        async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
             self.sql.append(sql)
             if "UNION ALL" not in sql:
                 return []

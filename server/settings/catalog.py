@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from email.message import EmailMessage
 from email.utils import getaddresses
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Final, Literal
 from urllib.parse import urlsplit
 
 import httpx
@@ -92,6 +92,11 @@ class AssistantSettings(BaseModel):
     # USD reservation ceiling per answer. Unknown usage retains the reserved cost
     # as an estimate; real unpriced models are refused before a send. Zero refuses calls.
     assistant_answer_ceiling_usd: float = Field(default=0.10, ge=0, le=10)
+    # The online answer judge's input token budget, which its fingerprint names
+    # (`answer_judge.fingerprint_in_force`).
+    answer_judge_max_input_tokens: Annotated[int, LIVE] = Field(
+        default=32_000, ge=1_000, le=200_000
+    )
 
 
 # ===== Auth ===================================================================
@@ -592,6 +597,14 @@ class AuthSettings(BaseModel):
     # `oauth_signin_state_full`; codes, sessions and browser sign-ins are never refused by
     # it. ClickHouse-only bounds its sign-in state by the KeeperMap's key limit instead.
     oauth_device_starts_per_window: Annotated[int, LIVE] = Field(default=500000, ge=1)
+    # Under the Postgres authority, the OAuth client registrations (/oauth/register) the
+    # deployment admits per 15 minutes, beside the 60 per address. Past it a registration
+    # answers 429 and /v1/health reports `auth_attempts_full`; ClickHouse-only has no such
+    # bound.
+    oauth_registrations_per_window: Annotated[int, LIVE] = Field(default=10000, ge=1)
+    # Under the Postgres authority, seconds a registered OAuth client is kept while no
+    # sign-in has used it; one a sign-in used is kept 90 days after its registration.
+    oauth_unused_client_seconds: Annotated[int, LIVE] = Field(default=86400, ge=60)
     # Workload-token exchanges (RFC 8693) one trust may make in 10 minutes,
     # deployment-wide; past it /oauth/token answers 429 until older ones age out.
     workload_exchanges_per_trust: int = Field(default=50000, ge=1)
@@ -760,6 +773,15 @@ class AuthSettings(BaseModel):
         return "gateway"
 
     @model_validator(mode="after")
+    def _check_shed_order(self) -> AuthSettings:
+        """Batch requests are shed before background ones, never after."""
+        if self.admission_share_background < self.admission_share_batch:
+            raise ValueError(
+                "LOOM_ADMISSION_SHARE_BACKGROUND must be at least LOOM_ADMISSION_SHARE_BATCH"
+            )
+        return self
+
+    @model_validator(mode="after")
     def _check_gateway_keys(self) -> AuthSettings:
         """A malformed gateway key map fails here, not on the first RS256 token."""
         self.jwt_public_key_map()
@@ -829,6 +851,12 @@ class AuthSettings(BaseModel):
     # Requests in flight in one process that are not held calls or uploads; past it a
     # request gets 429 SERVER_BUSY (server/core/admission.py). 0 = no limit.
     max_in_flight_requests: Annotated[int, LIVE] = Field(default=512, ge=0)
+    # Share of max_in_flight_requests in flight at which batch requests (bulk writes,
+    # imports, re-embeds) get 429 SERVER_BUSY; 0 admits one only on an idle process.
+    admission_share_batch: Annotated[float, LIVE] = Field(default=0.5, ge=0, le=1)
+    # Share of max_in_flight_requests in flight at which background requests (the source
+    # worker protocol, work handed off after a session) get 429; at least the batch share.
+    admission_share_background: Annotated[float, LIVE] = Field(default=0.8, ge=0, le=1)
     # Held calls in flight: task.watch, assistant answers, knowledge.download and
     # task.pull / task.updates long-polls; a long-poll past it waits as a request. 0 = no
     # limit.
@@ -950,10 +978,11 @@ class ClickHouseSettings(BaseModel):
     ch_read_your_writes: bool = True
     # Seconds a namespace counts as just written: on ClickHouse alone, searches of it read
     # with select_sequential_consistency and a hit this recent re-reads; in both storage
-    # modes, facts.traverse and identity decisions read that way. Under Postgres a search
-    # reads no window: its gap read decides, and it reads sequentially only when an
-    # unconfirmed marker stands or it waited for a namespace past the overlay's cap.
-    # 0 turns the window off; the empty-pool retry stays. See
+    # modes, facts.traverse and identity decisions read that way, and under Postgres so do
+    # the conversation reads after a tombstone of its turns landed. Under Postgres a memory
+    # search reads no window: its gap read decides, and it reads sequentially only when an
+    # unconfirmed marker stands or it waited for a namespace past the overlay's cap. 0 turns
+    # the window off; the empty-pool retry stays. See
     # docs/architecture/clickhouse.md#read-your-writes.
     ch_read_your_writes_window_s: float = 20.0
     # Deadline, seconds, for read statements, applied as `max_execution_time` and as a
@@ -1265,7 +1294,8 @@ class CodeSettings(BaseModel):
     # Files indexed per pass while a new entry's initial index builds; the
     # cursor persists in code_index_state (400 ≈ 1 min at the live rate).
     code_bootstrap_files_per_pass: int = 400
-    # Seconds between re-reads of loom.code_repos.
+    # Seconds between re-reads of loom.code_repos; under the Postgres authority each
+    # re-read reads only the orgs whose repository entries changed.
     code_repos_refresh_seconds: int = 30
     # Seconds a bare clone may take before the worker gives up for the pass
     # and retries next pass.
@@ -2726,8 +2756,8 @@ class ExtractionSettings(BaseModel):
         # Claude Code names this plugin's tools `mcp__plugin_clickhouse-loom_loom__*`.
         # `mcp__plugin_loom*` still skips `mcp__plugin_loom_loom__*` (the Codex
         # plugin, and a Claude Code install recorded as loom@loom).
-        "mcp__loom__*,mcp__plugin_clickhouse-loom*,mcp__plugin_loom*,loom_memory_*,loom_knowledge_*,loom_search,loom_observe*,"
-        "loom_procedure_*,loom_context_*,loom_ask,"
+        "mcp__loom__*,mcp__plugin_clickhouse-loom*,mcp__plugin_loom*,loom_memory_*,loom_knowledge_*,loom_search,loom_fetch,"
+        "loom_observe*,loom_procedure_*,loom_context_*,loom_ask,"
         "ToolSearch,ListAgents,ListMcpResourcesTool,ReadMcpResourceTool,"
         "ReadMcpResourceDirTool,AskUserQuestion,TodoWrite,Skill,EnterPlanMode,"
         "ExitPlanMode,EnterWorktree,ExitWorktree"
@@ -2783,6 +2813,14 @@ def _retired_purge_window(seconds: int) -> int:
             f"must be 0 (keep forever) or at least {_RETIRED_PURGE_MIN_SECONDS} seconds"
         )
     return seconds
+
+
+# The most `derived_from` sources one document write may ever name, and the most documents
+# one `replaces` list may ever name: the wire bound of both fields, the ceilings of
+# knowledge_derived_from_max and knowledge_replaces_max, and with them the read bound of a
+# document's stored edges, so a lowered setting never hides an edge stored under a higher one.
+DERIVED_FROM_CEILING: Final = 1_000
+REPLACES_CEILING: Final = 100
 
 
 class KnowledgeSettings(BaseModel):
@@ -3217,6 +3255,18 @@ class KnowledgeSettings(BaseModel):
     # The share of a namespace's daily LLM cost cap the sync may spend mining changed
     # documents for decisions, counted over its own calls; the rest stays for requests.
     knowledge_source_sync_cap_share: Annotated[float, LIVE] = Field(default=0.25, gt=0.0, le=1.0)
+
+    # ---- links and relations ----
+    # The most `derived_from` sources one document write names (knowledge.add, upsert, a
+    # bulk_add entry), 1 to 1,000; a write naming more is refused with 422
+    # `derived_from_limit`.
+    knowledge_derived_from_max: Annotated[int, LIVE] = Field(
+        default=50, ge=1, le=DERIVED_FROM_CEILING
+    )
+    # The most documents one `replaces` list names (add, upsert, a bulk_add entry,
+    # update_metadata), 1 to 100; more is refused with 422 `replaces_limit`. Frontmatter
+    # `replaces` and `supersedes` entries past it are stored, not linked, with a warning.
+    knowledge_replaces_max: Annotated[int, LIVE] = Field(default=10, ge=1, le=REPLACES_CEILING)
 
     def document_extractor_routes(self) -> dict[str, str]:
         """The operator's per-format extractor URLs, format or media type → URL;
@@ -5075,6 +5125,9 @@ class ModelSettings(BaseModel):
     # different model from the ones answering: a same-model judge measures
     # agreement, not quality.
     retrieval_judge_model: str = "gpt-6.1-sol"
+    # The online answer judge's model, which its fingerprint names; "" = no judge. Pick a
+    # family other than the answering model's: a same-family judge measures agreement.
+    answer_judge_model: Annotated[str, LIVE] = ""
 
     @model_validator(mode="after")
     def _check_assistant_provider(self) -> ModelSettings:
@@ -5112,8 +5165,9 @@ class NamespaceSettings(BaseModel):
 
     # ---- namespace registration and GC ----
     # A principal's first write into a namespace with no loom.namespaces row
-    # inserts one: owner = token subject (none on a name already in use or from
-    # a token of another org), `kind = 'bench'` under a bench prefix,
+    # inserts one: owner = the person whose own token wrote (none on a name
+    # already in use, for a service account's or delegated token, or from a token
+    # of another org), `kind = 'bench'` under a bench prefix,
     # `retention_days = 0` (never a TTL). No ALTER.
     namespace_autoregister_enabled: bool = True
     # Op-name prefixes the auto-register hook ignores: ops on a namespace
@@ -6824,9 +6878,12 @@ class StorageSettings(BaseModel):
     # each send, before another may take them; also how long a memory write waits for the
     # lanes to publish its commit (on a replicated ClickHouse, with their confirm) before it
     # answers PUBLICATION_PENDING, holds the deliveries of a commit it writes ClickHouse rows
-    # of its own for, and how long a knowledge write holds its document's delivery and a
-    # session digest its delivery rows. At least 5, so a memory write waits at least 5
-    # seconds before it answers PUBLICATION_PENDING.
+    # of its own for, and how long a knowledge write holds its document's delivery, a
+    # session digest its delivery rows, and a shared copy's promotion, demote or vector
+    # repair its `shared.publish` job for its own send (a demote adds its wait for the sends
+    # it scrubbed; a promotion or demote whose send outlasts the lease answers
+    # PUBLICATION_PENDING). At least 5, so a memory write waits at least 5 seconds before it
+    # answers PUBLICATION_PENDING.
     pg_publish_lease_seconds: int = Field(default=5, ge=5)
     # Seconds the knowledge delivery worker holds a knowledge document's delivery, and a
     # security mirror's sender its claimed rows, before another may take them; also the
@@ -7714,7 +7771,6 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # their proposals' ids. For a namespace in `assist` mode, three more: the mode, the
     # pending proposals without their values and the guide.
     "curator.status": 1500,
-    "decision.chain": 500,
     "decision.outcome": 1500,
     # Per namespace read (the trunk and one or two more, four at once): the runs' keys
     # from their field rows, then the keys' rows and active records side by side; the
@@ -8237,6 +8293,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # One FINAL read of at most 500 pending suggestions, their count beside the two reads
     # of their ends by id, then the kind suggestions an evidence link needs.
     "memory.suggestions": 300,
+    # A fixed number of statements for up to 50 ids: the suggestions and their ends by id,
+    # the live edges, one kind write, two edge inserts and one status recompute (about 10
+    # sequential statements), then the rejections and the decided versions.
+    "memory.suggestion_decide": 3000,
     "memory.sweep_expired": 2000,
     "memory.timeline": 120,
     "memory.touch": 40,
@@ -8956,6 +9016,9 @@ LLM_MAX_TOKENS: dict[str, int] = {
     # session.brief: one window's revision (about 600-1,500 tokens); a cut-off answer is
     # salvaged key by key.
     "session_brief_revision": 3000,
+    # the online answer judge: one criterion's reply, its reason then its verdict. Part
+    # of the judge's fingerprint.
+    "answer_judge": 400,
     # memory.ask: the judge of an answer against its evidence.
     "ask_consistency": 200,
     # memory.ask: the split of a question into sub-questions.

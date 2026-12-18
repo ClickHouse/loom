@@ -5,6 +5,13 @@ an agent's shell. Sign in once with `loom login`, then use `loom call` or the
 Python SDK. The table below has a row for every entry of the dashboard's navigation; what a
 view shows that no row lists is an operation too (`loom call --list`).
 
+`loom login`, `loom call` and most other commands on this page are the Python SDK's
+(`pip install clickhouse-loom`), which installs no `loom` command: with the SDK alone, run
+each as `python -m loom …` (`python -m loom login`, `python -m loom call --list`). The
+`loom` command comes with the server package (`clickhouse-loom-server`, which Loom Lite and
+a clone's `pip install -e .` install), and runs these commands only with the SDK installed
+beside it.
+
 ## Sign in
 
 ```console
@@ -27,12 +34,17 @@ three take `--profile`; the default profile is `LOOM_PROFILE`, else `default`.
 One session signs both kinds of command: the Python SDK's (`loom call`, `loom history`, `loom reports` and the rest of
 this page) and the server package's client commands (`loom knowledge source`, `loom knowledge schema-checks`,
 `loom knowledge query-history`, `loom knowledge vector-search`, `loom workers status`, `loom memory-search`), which need
-the server package installed and the SDK beside it to read the session. In each cell the first found wins:
+the server package installed and the SDK beside it to read the session. Both find the server and the credential in one
+order, the first found winning:
 
-|            | SDK commands                                                                                            | Server package's client commands                                                                                                                               |
-| ---------- | ------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Server     | `--server`, `LOOM_BASE_URL`, the server `loom login` signed in to, `http://localhost:7777`              | `--server` (also `--server-url`), `LOOM_BASE_URL`, the server `loom login` signed in to, `url` in `~/.loom/config.json`, `http://localhost:7777`               |
-| Credential | `LOOM_API_KEY`, a bot's `LOOM_CLIENT_ID`, the session when it signed in to that server, `~/.loom/token` | `--token`, `LOOM_API_KEY`, the file `LOOM_API_KEY_FILE` names, the session when it signed in to that server, `token` in `~/.loom/config.json`, `~/.loom/token` |
+- **Server:** `--server` (a server package command also takes `--server-url`), `LOOM_BASE_URL`, the server `loom login`
+  signed in to, `url` in `~/.loom/config.json`, `http://localhost:7777`.
+- **Credential:** `--token` (server package commands), `LOOM_API_KEY`, a bot's `LOOM_CLIENT_ID` (SDK commands; an agent
+  on a server package command takes no saved token), the file `LOOM_API_KEY_FILE` names, the session when it signed in
+  to that server, `token` in `~/.loom/config.json`, then, with `LOOM_API_KEY_FILE` unset, `~/.loom/token`.
+
+An SDK command refused for sending no token names `LOOM_API_KEY`, the `loom login` to run and `~/.loom/token` (or the
+file `LOOM_API_KEY_FILE` names); `loom whoami` exits 1 when the server verifies no one with the credential it found.
 
 `--profile <name>` names the session to sign with and its server, ahead of the environment and of saved tokens. With a
 server flag that names another server no request is sent: an SDK command that needs one exits 1 (`loom rename-plan` and
@@ -49,7 +61,6 @@ was given when there is no router or no cell yet, waits out a 429 for at most `-
 otherwise refuses without starting a sign-in. The session is then the cell host's: point `--server` or `LOOM_BASE_URL`
 at the host it prints. CI and services have no one to approve the code, so they sign in as a bot (below), or with a
 scoped token in `LOOM_API_KEY`. See [tokens and grants](tokens-and-grants.md#sign-in-from-a-terminal-or-a-notebook).
-With only the SDK installed, run the same commands as `python -m loom login` and so on.
 
 ## Bots and CI jobs
 
@@ -289,13 +300,14 @@ admin; `loom settings` and `loom instance` run on a server host.
 Give a shared credential only what the collection's least-privileged reader may read:
 everyone who can see the collection reads the copies it imports.
 
-An agent on MCP can check a Slack source but cannot say that a channel's members were
-told or set its opt-out reaction: MCP refuses `members_notified: true` and
-`optout_reaction` with `OP_NOT_ON_MCP`, so a person confirms over the CLI, HTTP, an SDK or
-the dashboard. The opt-out reaction is the clickhouse-loom CLI's
-`loom sources optout-reaction` (`pip install clickhouse-loom`, signed in with
-`loom login`); adding channels and Read again stay the server CLI's
-`loom knowledge source update`.
+An agent on MCP cannot add a Slack source, say that a channel's members were told or set
+its opt-out reaction: MCP serves no `knowledge.source.add`, since its input can carry a
+credential, and refuses `members_notified: true` and `optout_reaction` on `update` with
+`OP_NOT_ON_MCP`, so a person acts over the CLI, HTTP, an SDK or the dashboard. The
+opt-out reaction is the Python SDK's `loom sources optout-reaction`
+(`pip install clickhouse-loom`, then `python -m loom sources optout-reaction`, signed in
+with `python -m loom login`); adding channels and Read
+again stay the server CLI's `loom knowledge source update`.
 
 ## Apply a reviewed bulk change
 
@@ -891,9 +903,9 @@ loom call namespace.findings_history namespace=<ns> days:=30
 `loom worklist` prints what waits for a person's decision in a namespace, by kind, as
 [`namespace.worklist`](../features/namespaces-and-sharing.md#the-worklist) answers it:
 each kind with something waiting, its total, the role and the operation that settle it,
-and why its rows wait. The kinds with nothing waiting are named on one line after them, and `-v`
-prints them as the others. `--namespace` defaults to the token's first namespace. It
-lists nothing until `--kind` names a kind, which adds that kind's rows (10 by default,
+and why its rows wait. One line after them counts the kinds with nothing waiting, and
+`-v` prints those as the others. `--namespace` defaults to the token's first namespace.
+It lists nothing until `--kind` names a kind, which adds that kind's rows (10 by default,
 `--limit` up to 100). A row prints its key, its writer and how often its key was served
 to agents, never its value.
 
@@ -953,7 +965,7 @@ question: 2 waiting, settled by writer (question.answer)
 correction: 1 waiting, settled by admin (knowledge.corrections.apply)
   The correction stopped before it ended, or ended with a change plan that waits for review. A signed-in admin of the namespace who did not prepare the plan accepts it; the correction's opener or an admin rejects it, or cancels a correction that stopped.
   read one with `loom corrections show REF --namespace support` (REF: a row's first cell, listed with `--kind correction`)
-nothing waiting: stale_verification (-v prints each)
+nothing waiting in the other kind (-v prints it)
 $ loom worklist --namespace support --kind conflict --limit 2
 ...
 conflict: 2 of 12 listed

@@ -507,6 +507,18 @@ takes the lease too: it reads each row again under it, leaves one that was erase
 its scan, so it never brings back an erased row, and writes the rest at that row's
 version + 1.
 
+Under the Postgres authority a namespace's sources, their push setup and its mirrors are
+Postgres rows, one row a name, which the first boot copies from ClickHouse once
+([storage layout](../architecture/storage-layout.md#the-postgres-tables)). A write
+rewrites its row in place, and an `add` that finds the name held by another active
+source answers `SOURCE_EXISTS` from the write itself, whatever the checks before it read.
+The namespace erasure retires the Postgres rows first
+(`pg_knowledge_sources.retire`), then `knowledge_sources.retire` retires the rows the copy
+left in ClickHouse. `loom secrets reseal` writes a Postgres row only while it still holds
+the value read, and reseals the rows left in ClickHouse as above. An owner's deletion and
+a restore's cleanup list the owner's rows in both stores, so a row the copy left in
+ClickHouse alone, such as an older binding of a name, is deleted with the rest.
+
 A removed source's row stays, inactive and with its credential cleared. With
 `delete_documents`, the row also carries the request for the sync worker, even when no
 document is counted yet (a sync turn running at that moment may still write one); the
@@ -2458,9 +2470,10 @@ channels, answers `BAD_CONFIG` with `reason` `members_not_notified` and the noti
 notice as `notice`. It names the namespace's title and the window, and says whether a
 language model reads the messages. The audit row records the statement and the notice's
 SHA-256, never its text. When the namespace's title cannot be read the notice is empty,
-and a confirmed call answers 503 `BACKEND_UNAVAILABLE` without writing. MCP refuses
-`members_notified: true` with `OP_NOT_ON_MCP`, so an agent can check a Slack source and
-never confirm for a person.
+and a confirmed call answers 503 `BACKEND_UNAVAILABLE` without writing. MCP serves no
+`knowledge.source.add`, since its input can carry a credential, and refuses
+`members_notified: true` on `update` with `OP_NOT_ON_MCP`, so an agent never confirms for
+a person.
 
 `add` and `update` of a `slack` source answer 503 `OVERLOADED` (`retry_after_s` 30)
 until every live Loom process runs the build that knows the kind.
@@ -2492,7 +2505,8 @@ hold ends, and still happens if the source was removed. Clearing it brings remov
 back at their channel's next read. The notice names the reaction once set, and `list` and
 `inspect` answer it to every reader as `optout_reaction`; Source details lists it as the
 last row of **Excluded**. MCP refuses `optout_reaction` with `OP_NOT_ON_MCP`; a person sets
-it in the dashboard or with `loom sources optout-reaction` from the clickhouse-loom CLI.
+it in the dashboard or with the Python SDK's `loom sources optout-reaction` (with the SDK
+alone, `python -m loom sources optout-reaction`).
 
 **Documents.** A thread with replies is one document, at
 `slack://<team>/<channel>/<thread ts>`, titled `#design · thread started 14:02 UTC · 3 Dec

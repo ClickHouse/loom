@@ -155,7 +155,7 @@ async with agent.session("thread-42", user_id="u1") as s:
     await s.note(blob["pointer"])
 ```
 
-`agent.tools(user_id=..., session_id=...)` gives a model six loom verbs — `loom_remember`, `loom_recall`, `loom_ask`, `loom_offload`, `loom_fetch`, `loom_note` — as `definitions("openai" | "anthropic" | "generic")` and one `await execute(name, arguments)` that returns the string the model reads. The schemas are the same as the TypeScript SDK's.
+`agent.tools(user_id=..., session_id=...)` gives a model six loom verbs — `loom_remember`, `loom_recall`, `loom_ask`, `loom_offload`, `loom_read_parked`, `loom_note` — as `definitions("openai" | "anthropic" | "generic")` and one `await execute(name, arguments)` that returns the string the model reads. The schemas are the same as the TypeScript SDK's.
 
 An explicit code namespace offers a read-only code lookup before the memory tools.
 The model chooses `symbol`, `search`, `callers` or `impact`; tenant scope and request

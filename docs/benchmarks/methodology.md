@@ -75,6 +75,51 @@ simplification they grade verbosity: a wrong date can outscore a correct sentenc
 ([reference values](./results.md#lexical-scoring-reference-values)). They never replace
 the judge.
 
+### Judge fingerprints
+
+Every judge carries a fingerprint, `jf1:` and 32 hex characters, over its inputs: its
+pinned models in tier order, its prompt text, its rubric files, its request budgets, the
+functions that build its prompt, send its request and read its reply (the shared request
+of `bench/judges.py`, with its temperature and JSON mode, included), and the other
+constants those functions read. A function counts by its own logic tokens, so a comment
+or a docstring leaves the fingerprint alone while an inline `max_tokens` or label word
+moves it; a function it calls counts only when it is registered too. Two judged scores
+compare only under one fingerprint.
+
+`bench/judge_configs.py` registers each harness that grades with a model, and the
+server's online answer judge: its prompt, its rubric sections, its user-message template
+with the bounds on the question and the excerpts, its scoring table with the rule that
+reads a reply, its model and its two budgets (`answer_judge_max_input_tokens` and the
+`answer_judge` entry of the output budgets). That judge's model is a setting, so its pin
+holds the placeholder model `-` and the catalogue's default budgets.
+`bench/fixtures/judge_fingerprints.json` pins every fingerprint, and
+`tests/unit/test_judge_fingerprints.py` fails when an input changes without a new pin:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/judge_configs.py --check   # the default
+PYTHONPATH=$PWD .venv/bin/python bench/judge_configs.py --write   # after an intended change
+```
+
+The registry reads named inputs, each a module-level object or a method
+(`Class.method`) of the harness or, written `package.module:name`, of another module, so a
+harness keeps them where it can find them:
+
+- prompt text in module constants or files, and a rubric file's bytes as the judge reads
+  them (the formatter skips `bench/rubrics/` and the online judge's Markdown);
+- budgets in int module constants;
+- the other constants its functions read, such as a label set or a reply pattern, as JSON
+  values, sets or compiled regexes. The test fails when a registered function reads a
+  non-text module constant its entry does not name;
+- the pinned judge model in a literal constant. An environment override such as
+  `BENCH_JUDGE_MODEL` changes the run's model, never the pin. A judge whose model is
+  chosen per run pins none, and its run's fingerprint adds the model it ran.
+
+The same test scans every module under `bench/`, subpackages included, for a module-level
+name like a judge's or a `--judge` / `--judge-model` option. Each module it finds is
+registered or listed in `NOT_A_JUDGE` with the reason it has no judge of its own. In a
+module an entry only reads a helper from, each such name must be named by an entry or
+listed in `NOT_A_JUDGE` as `package.module:name`, so a new judge cannot go unpinned.
+
 ## Metrics
 
 | Metric                     | Definition                                                                                                                                                  | Computed in                                      |
@@ -100,6 +145,81 @@ A `reader` regression under unchanged retrieval is the reader's.
 
 Request failures are excluded from ratios, never counted as misses (`code_intel_qa.py`
 prints `errors(excluded)`). `quality.py` aborts on any HTTP failure.
+
+### Trace decomposition
+
+`trace_decompose.py` measures what an agent spends to find what it reads, from the
+OpenTelemetry GenAI spans the agent exports, with no server and no credential. A cohort
+file assigns each question to a cohort by a span attribute, and every measure is reported
+per cohort ([guide](../guides/measure-agent-read-cost.md)). A generation call is a span
+whose operation is `chat`, `text_completion` or `generate_content`, or one that names no
+operation and carries usage. An `embeddings` or `invoke_agent` span carries usage too,
+and counting it would add a call, or the run's whole usage, a second time.
+
+**Tokens per question.** Each generation call's input splits, in prompt order, into tool
+definitions, the system prompt, the history messages and the tool results; whatever input
+they leave is the unsplit input. Output and reasoning follow. The call's usage gives its
+input; a region is counted by `--count-endpoint` or estimated at UTF-8 bytes / 4. Only
+region sizes are estimated, never usage. When the span carries every region's source, the
+estimates scale so the regions sum to the input. When one is absent they only shrink to
+fit, and the rest stays unsplit, in the place of the first absent region: first in the
+prompt when the definitions are absent, else after the regions the span records.
+
+**Cost.** Cache reads cover the prompt's first tokens, cache writes the next, and the rest
+is fresh. Each region is priced at the rate of its share, at the long-context tier the
+call's whole input reaches, through `token_rates_per_1k` in
+`server/observability/cost_accumulator.py`, the same rates `turn_cost_usd` books. A model
+the price table lacks leaves its cohort's cost unknown; the report gives the share of the
+cohort's calls on it and the cost of the rest. A call without usage has no cost: the cost
+covers the calls with usage, the report gives the share of calls without it, and a cohort
+where no call carried usage has no cost at all, never a 0.
+
+**The uncached-share rule.** The conventions count cached tokens inside the input token
+count, and some exporters report only the uncached share. The cohort file's
+`input_includes_cache` is `true`, `false` or `auto`; `auto` reads the input count as the
+uncached share when the cache read and write counts together exceed it. The report states
+the setting and how many calls it read each way. Reading the uncached share as the whole
+input would count the cache twice.
+
+**Calls and turns.** A call opens a turn when its input holds more user messages than the
+previous call's. Without messages, it opens one when it starts more than `--turn-gap-s`
+after the previous call ended.
+
+**Time to answer and the batch rule.** Wall time is model time (the union of the
+generation intervals) plus critical-path tool time plus gap. A tool span belongs to the
+batch of the last generation that started at or before it, wherever it ends, and a batch
+adds only its slowest call to the critical path. Wall time below model plus critical-path
+time reads as overlap, with the gap 0. Tool calls per batch is the parallelism.
+
+**Time to first evidence.** With a citation map, the time from the question's start to
+the end of the first tool result that holds an id or link the answer cites, and the
+tokens of the calls that ended by then. A question whose results hold none is `not_found`;
+without a map, or for a question the map lacks, it is `unavailable`. When a call before
+the evidence carried no usage, the question's tokens are unknown: the cohort's figures
+leave it out and give how many they left out.
+
+**Failed or retried reads.** With a query log, the failed statements by error class per
+turn. The statement after a failure within `--retry-window-s` is its re-issue, with a
+changed or the same shape; a shape ignores literals and whitespace. Only the rows of the
+named cohort's questions count, and the rows that match none of them are reported.
+
+**Dependent-chain share.** Of the steps (a generation and its tool batch) that call a
+live-query tool, the share whose generation started after an earlier live-query result
+returned: a chain that waited, rather than a parallel batch.
+
+**Fallback rate and upstream calls.** With an integration map, per integration and week
+after its cutover, the questions in its scope that still called a per-system read tool.
+Read-before-write lookups count apart, and held-back questions are left out. Upstream
+calls are the tool calls by class: Loom reads and writes, the consumer's own reads and
+writes, and other.
+
+**Labels.** Every figure is `exact` (provider usage or a count), `estimated` (bytes / 4)
+or `unavailable` (the spans lack the attribute; the share of calls missing it is reported
+beside the figure, never a silent 0). An empty definitions array is an exact 0.
+
+**The sum check.** Per cohort, the components of the calls with usage must sum to that
+usage within 0.5%. A cohort outside it exits 3 after the outputs are written, naming the
+cohort and the calls whose counted regions overflow their input. A setup error exits 2.
 
 ## Baselines
 
@@ -658,6 +778,8 @@ raises `ValueError`.
   `t_interval`, `two_sample_cluster_bootstrap`, `welch_t_interval`.
 - `bench/raw_sessions.py`: `analyse`, `stage_check`, `decide`, `DECISION_RULES`.
 - `bench/judge_calibration.py`: `build_probes`.
+- `bench/judge_configs.py`: `REGISTRY`, `NOT_A_JUDGE`, `config_of`, `fingerprint_of`;
+  `server/observability/judge_trust.py`: `JudgeConfig`, `fingerprint`.
 - `bench/bench_namespaces.py`: `register_body`, `erase_on_exit`, `erase_on_exit_sync`.
 - `bench/failure_taxonomy.py`: `classify_answer_failure`.
 - `bench/answer_scoring.py`: `token_f1`, `bleu1`, `rouge_l`, `cohen_kappa`.

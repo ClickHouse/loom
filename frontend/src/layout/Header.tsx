@@ -85,7 +85,7 @@ export function Header() {
     ? NO_NAMESPACE_PICKED
     : canWrite(role)
       ? null
-      : needsRole("writer", identity.namespace);
+      : needsRole("writer", identity.namespace, whoami, role);
 
   const authOff = isAuthDisabled();
   // With auth off nobody signs in: the page acts as the server's single user.

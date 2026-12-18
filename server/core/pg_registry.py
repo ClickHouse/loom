@@ -22,7 +22,15 @@ import contextlib
 import functools
 import logging
 import math
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Any
@@ -325,6 +333,22 @@ def _storable(args: tuple[Any, ...]) -> tuple[Any, ...] | None:
             return None
         out.append(arg)
     return tuple(out)
+
+
+async def keyed(
+    columns: Sequence[str], keys: Iterable[tuple[str, str]], where: str = "true"
+) -> list[dict[str, Any]]:
+    """`columns` of the head rows of `keys`, (org, namespace) pairs, that match `where`, a
+    predicate with no arguments of its own. A key Postgres cannot store has no row."""
+    stored = [key for key in keys if not pg.unstorable(key)]
+    if not stored:
+        return []
+    return await select(
+        columns,
+        f"(org, namespace) IN (SELECT * FROM unnest($1::text[], $2::text[])) AND ({where})",
+        [key[0] for key in stored],
+        [key[1] for key in stored],
+    )
 
 
 async def walk(

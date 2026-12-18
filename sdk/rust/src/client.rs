@@ -808,6 +808,18 @@ impl Client {
                                 metadata: Some(Box::new(metadata)),
                             });
                         }
+                        // The client sends no audience header.
+                        if let Some(error) =
+                            crate::not_applied::not_applied(op, &body, &bytes, false)
+                        {
+                            // The failure keeps the answer's notes, `ignored_args` among them.
+                            metadata.record_notes(&bytes);
+                            log::error!(target: "clickhouse_loom", "{op} not_applied attempts={sent} rid={request_id}");
+                            return Err(CallFailure {
+                                error,
+                                metadata: Some(Box::new(metadata)),
+                            });
+                        }
                         let result = decode_answer(&bytes).map_err(|source| Error::Protocol {
                             status: status.as_u16(),
                             source,

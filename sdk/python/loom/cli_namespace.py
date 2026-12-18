@@ -3,7 +3,7 @@ taking a namespace up and joining one.
 
   loom namespace list
   loom namespace show support
-  loom namespace set support retention_days=30 proposal_policy.mode=auto --apply
+  loom namespace set support retention_days=30 visibility=public --apply
   loom namespace tune support --out drafts.json
   loom namespace tune support --from drafts.json --only 1 --apply
   loom namespace take-up support
@@ -117,6 +117,14 @@ _ASSIST_NOTE = (
     "curator_mode assist sends content of this namespace to the deployment's model "
     "provider; `loom curator mode --help` lists what is sent."
 )
+# `auto` only rejects, at `reject_after_fails` failed graded runs (`policy_verdict`): with a
+# count of 0 the policy changes nothing.
+_AUTO_NOTE = (
+    "proposal_policy mode auto rejects a proposal once its failed graded runs reach "
+    "reject_after_fails, and this policy's reject_after_fails is 0, so it rejects none. "
+    "No mode accepts a proposal: a person who administers the namespace does, with "
+    "`loom proposals accept`."
+)
 # `{listing}` is the command that lists the caller's namespaces, as a run prints it.
 _TAKEN_UP_NOTE = (
     "`{listing}` shows whether it is in your sessions: a memory namespace you "
@@ -140,12 +148,13 @@ memory namespace's guide and pinned memories at session start, and the coding pl
 file hook offers a collection's or personal namespace's documents that cover the file
 being edited. A grant alone does not take a namespace up.
 
-A join request that is not approved yet gives no access: its role cell reads
-`<role> requested, waiting`. A request for a higher role on a namespace you already
-reach reads `<role> (<higher role> requested, waiting)`. Where the server names the
-admins who can approve, a line under the table lists them. A namespace your token names
-with no grant behind it reads `<role> (token)`, the role the token holds there, or
-`token` when the server names no role.
+A scoped or delegated token can hold less than your grant: its role is printed beside
+the grant's, as `admin (token: writer)`. A join request that is not approved yet gives
+no access: its role cell reads `<role> requested, waiting`. A request for a higher role
+on a namespace you already reach reads `<role> (<higher role> requested, waiting)`.
+Where the server names the admins who can approve, a line under the table lists them. A
+namespace your token names with no grant behind it reads `<role> (token)`, the role the
+token holds there, or `token` when the server names no role.
 
 The last column is `yes`, `no`, or `-` where the server states nothing: nothing reads
 the row's take-up (a repository, a tracker, or a collection or personal namespace whose
@@ -195,7 +204,7 @@ key of an object. The names are the fields of `namespace.register`:
 
 The command reads the namespace's row with `namespace.get` and prints each setting
 given with its stored value and the new one. With `--apply` it sends one
-`namespace.register`: the stored owner and tags, which a register replaces, and only
+`namespace.register`: the stored owner and tags, and only
 the fields that differ from the stored row, so every other setting keeps its value.
 When nothing differs it sends nothing. It creates no namespace.
 
@@ -213,7 +222,9 @@ What the settings `loom namespace show` prints first take:
   reminder_inbox    a task inbox the namespace owns; `reminder_inbox=` with nothing
                     after it turns the reminder off
   proposal_policy   `proposal_policy.mode` (`manual` or `auto`), `.min_passes`,
-                    `.max_fails` and `.reject_after_fails`
+                    `.max_fails` and `.reject_after_fails`; `auto` rejects a
+                    proposal at `.reject_after_fails` failed graded runs, so it
+                    needs a count above 0, and no mode accepts one
   user_corrections  `user_corrections=false` counts no user correction from the
                     namespace's sessions
   link_suggestions  `link_suggestions=false` makes no link or kind suggestion from
@@ -419,8 +430,8 @@ async def stored_row(agent: Any, namespace: str) -> dict[str, Any]:
 def register_row(
     org: str, namespace: str, stored: Mapping[str, Any], changes: Mapping[str, Any]
 ) -> dict[str, Any]:
-    """The `namespace.register` row that changes `changes` on a stored row. A register
-    replaces the tag list whole and requires the owner, so both ride with every write."""
+    """The `namespace.register` row that changes `changes` on a stored row. The owner is
+    required, and it rides with every write beside the stored tags."""
     return {
         "org": org,
         "namespace": namespace,
@@ -476,13 +487,16 @@ def _in_sessions(row: Mapping[str, Any]) -> str:
 def _role(row: Mapping[str, Any]) -> str:
     """The role cell. A `pending` row is a join request with no access yet, whose role
     is the one asked for; an active row may wait for a higher one. A `jwt` row is a
-    namespace the token names with no grant behind it: the role the token holds there."""
+    namespace the token names with no grant behind it: the role the token holds there.
+    On a grant row, a lower role a scoped or delegated token holds is printed beside it."""
     role = _line(row.get("role") or "-")
+    held = row.get("token_role")
     if role == "jwt":
-        held = row.get("token_role")
         return f"{_line(held)} (token)" if held else "token"
     if row.get("status") == "pending":
         return f"{role} requested, waiting"
+    if held and held != row.get("role"):
+        role = f"{role} (token: {_line(held)})"
     if asked := row.get("pending_role"):
         return f"{role} ({_line(asked)} requested, waiting)"
     return role
@@ -656,6 +670,13 @@ def _set_lines(
     ]
     if held:
         lines.append(f"already held, not sent: {', '.join(held)}")
+    policy = changed.get("proposal_policy", ("", None))[1]
+    if (
+        isinstance(policy, Mapping)
+        and policy.get("mode") == "auto"
+        and not policy.get("reject_after_fails")
+    ):
+        lines.append(_AUTO_NOTE)
     if answer is not None:
         if applies_by := answer.get("retention_applies_by"):
             lines.append(

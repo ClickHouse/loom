@@ -417,7 +417,7 @@ async def answer_seat_question(loom_agent: Agent, model: Model, user_id: str) ->
 The stock `loom_tools` adapter exposes Loom's `AgentTools`
 ([sessions and tools](../../reference/python-sdk.md#sessions-and-tools)): `loom_remember`
 (`memory.set`), `loom_recall` (`memory.search`), `loom_ask` (`memory.ask`), `loom_offload`
-and `loom_fetch` (`context.offload`, `context.fetch`) and `loom_note`
+and `loom_read_parked` (`context.offload`, `context.fetch`) and `loom_note`
 (`working_memory.append`), with the same schemas and results in both SDKs. `user_id`,
 `session_id` and `run_id` bind every call to one scope; `only=[...]` keeps a subset and
 `max_result_chars` (8,000 by default) caps what a call returns (`loom_recall` leaves out

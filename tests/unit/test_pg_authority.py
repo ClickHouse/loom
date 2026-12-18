@@ -26,6 +26,7 @@ from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.core import ch_errors, pg, pg_lease, shielded
 from server.core.errors import BackendTimeoutError, BackendUnavailableError, OverloadedError
+from server.core.paths import PG_MIGRATIONS_DIR
 from server.core.pg_profile import durability_verdict
 from server.core.schema import pg_migrate
 from server.erasure.store.steps_pg import PG_CENSUS, PG_NAMESPACE_ONLY, PG_NO_MEMORY_CONTENT
@@ -464,6 +465,39 @@ def test_every_postgres_table_is_classified_for_erasure() -> None:
     census = {t.removeprefix("pg:") for t in PG_CENSUS}
     assert tables == census | set(PG_NO_MEMORY_CONTENT)
     assert not census & set(PG_NO_MEMORY_CONTENT)
+
+
+def _columns(listed: str) -> tuple[str, ...]:
+    return tuple(c.strip().split()[0] for c in listed.split(","))
+
+
+def test_every_foreign_key_has_an_index_led_by_its_referencing_columns() -> None:
+    """A delete of the referenced row reads the referencing rows by those columns: with
+    no index led by them it scans the whole table under the delete's locks."""
+    statements = re.sub(r"--[^\n]*", "", migrated_sql()).split(";")
+    led: dict[str, list[tuple[str, ...]]] = {}
+    keys: list[tuple[str, tuple[str, ...]]] = []
+    for statement in statements:
+        if created := re.search(r"CREATE (?:UNLOGGED )?TABLE IF NOT EXISTS (loom\.\w+)", statement):
+            table = created.group(1)
+            for listed in re.findall(r"(?:PRIMARY KEY|UNIQUE) \(([^)]*)\)", statement):
+                led.setdefault(table, []).append(_columns(listed))
+            keys += [
+                (table, _columns(k)) for k in re.findall(r"FOREIGN KEY \(([^)]*)\)", statement)
+            ]
+        elif index := re.search(
+            r"CREATE (?:UNIQUE )?INDEX .*? ON (loom\.\w+)[^(]*\(([^)]*)\)", statement, re.S
+        ):
+            led.setdefault(index.group(1), []).append(_columns(index.group(2)))
+    assert ("loom.shared_sources", ("org", "namespace", "memory_key")) in keys
+    for table, cols in keys:
+        assert any(index[: len(cols)] == cols for index in led[table]), (table, cols)
+
+
+def test_the_shared_heads_migration_leaves_the_memory_journal_alone() -> None:
+    text = (PG_MIGRATIONS_DIR / "099_shared_heads.sql").read_text()
+    for table in ("memory_revisions", "memory_deliveries", "memory_journal"):
+        assert table not in text
 
 
 def _outbox_pass(
@@ -2591,13 +2625,16 @@ def test_the_authoritys_erasure_step_leads_the_erasing_steps_and_runs_only_under
         "pg_memory.delete",
         "memory.refusals.delivered",
     ]
-    # A namespace's sources stop first, so no sync turn writes into what the steps erase.
+    # A namespace's sources stop first, so no sync turn writes into what the steps erase:
+    # the Postgres rows, then the rows the first boot left in ClickHouse.
     names = [name for name, _ in authority_steps(NAMESPACE_STEPS)]
     # The workers delete the tokens before the step that deletes the account rows.
-    assert names[:7] == [
+    assert names[:9] == [
         "memory.refusals",
+        "pg_knowledge_sources.retire",
         "knowledge_sources.retire",
         "knowledge_source_push.delete",
+        "pg_source_push.delete",
         "pg_memory.delete",
         "memory.refusals.delivered",
         "worker_credentials.revoke",
@@ -6784,7 +6821,7 @@ async def test_an_audit_insert_is_sent_under_its_claim() -> None:
 
     class _CH:
         async def insert(self, table: str, rows: Any, settings: Any = None) -> None:
-            sent_under.append(rmt_carry._lease_end())
+            sent_under.append(rmt_carry.lease_end())
 
     start_by = time.monotonic() + 30
     row = {"row_hash": "h", "ts": datetime.now(UTC)}
@@ -6959,7 +6996,7 @@ async def test_a_copys_follow_up_runs_under_its_lease_and_cannot_undo_the_commit
         order.append("publish")
 
     async def _then() -> int:
-        order.append("leased" if rmt_carry._lease_end() is not None else "unleased")
+        order.append("leased" if rmt_carry.lease_end() is not None else "unleased")
         if fails:
             raise RuntimeError("ClickHouse refused the copy")
         return 1

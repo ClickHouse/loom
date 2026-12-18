@@ -146,9 +146,9 @@ Commands fall into three kinds:
     reached the server the `default` profile signed in to or, with no session stored,
     `http://localhost:7777`; a `loom login` line, only when the run read no `LOOM_BASE_URL`
     and reached `http://localhost:7777`, since `loom login` reads no stored session. The
-    line of any other such run names, as `--server`, the server the run reached: these
-    commands read no `~/.loom/config.json` and no `.env` file, and the shell the line is
-    run in need not hold a variable the run was given. A run given no `--profile` that
+    line of any other such run names, as `--server`, the server the run reached: `loom login`
+    reads no `~/.loom/config.json`, none of these commands reads a `.env` file, and the
+    shell the line is run in need not hold a variable the run was given. A run given no `--profile` that
     signed its call with the session of the profile it read from `LOOM_PROFILE` names that
     profile, as `--profile`, on a `loom call` or `loom proposals` line: in place of the
     server when it was given no `--server-url`, and beside the address when it was given
@@ -179,14 +179,21 @@ Commands fall into three kinds:
     `user:password@`, a query or a fragment before it sends anything.
   - A command takes `--profile`, and one that calls a server also takes `--server`, whose
     default is `LOOM_BASE_URL`, then the server `loom login` signed in to, then
-    `http://localhost:7777`; with `--profile` it is the server that profile signed in to.
-    `loom login` reads no stored session, so its `--server` defaults to `LOOM_BASE_URL`,
-    then `http://localhost:7777`. `loom logout` acts on the stored session, and
-    `loom whoami` asks with the credential `loom call` would send, at its server: with
-    no `--profile`, `LOOM_API_KEY`, else a bot's `LOOM_CLIENT_ID`, else the stored
-    session, else `~/.loom/token`. Refused, it names the `loom login` to run for a
-    session; a key or bot is to be replaced or unset, and `~/.loom/token` replaced,
-    deleted or outranked by a `loom login`. While the default profile holds a session
+    `~/.loom/config.json` `url`, then `http://localhost:7777`; with `--profile` it is the
+    server that profile signed in to. Its token, first found: `LOOM_API_KEY`, a bot's
+    `LOOM_CLIENT_ID`, the file `LOOM_API_KEY_FILE` names, the stored session when it signed
+    in to that server, `~/.loom/config.json` `token`, then, with `LOOM_API_KEY_FILE` unset,
+    `~/.loom/token`: the server package's order, with the bot where an agent there takes
+    no saved token. `loom login` reads no stored session, so its `--server` defaults to
+    `LOOM_BASE_URL`, then `http://localhost:7777`. `loom logout` acts on the stored
+    session, and `loom whoami` asks with the credential `loom call` would send, at its
+    server. Refused, or answered that the server verifies no one with it (exit 1), it
+    names the `loom login` to run for a session; a key or bot is to be replaced or unset,
+    the named file replaced, deleted or unset, and `~/.loom/config.json` or
+    `~/.loom/token` replaced, deleted or outranked by a `loom login`. A call that sent no
+    token and is refused for it names, in place of the server's line, `LOOM_API_KEY`, the
+    `loom login` to run and `~/.loom/token`, or the file `LOOM_API_KEY_FILE` names. That
+    file is read as the server package reads it: the path as written and the whole file. While the default profile holds a session
     for another server, it names no `loom login` of that profile, which would end the
     session: it names the `loom whoami --profile` that asks it and the `loom login` that
     signs in beside it under another profile, and no other of these commands names a
@@ -739,7 +746,7 @@ python scripts/codegen/docs_reference.py
 | `loom import-native-memory` | Import Claude Code auto memory notes or Codex memories into Loom: listed unless --apply; a re-import writes what changed; --undo removes one import. | `--client`, `--project`, `--include-personal`, `--include-off-record`, `--include-deleted`, `--undo`, `--org`, `--namespace`, `--agent`, `--server`, `--token`, `--profile`, `--apply`, `--dry-run` |
 | `loom claim-release` | Release a self-signup claim: revoke its grants, clear the owner, deactivate it. | `--org`, `--namespace`, `--yes` |
 | `loom mint-token` | Mint a JWT locally (requires LOOM_JWT_SECRET and verified stores). | `--subject`, `--org`, `--namespaces`, `--roles`, `--platform-admin`, `--namespace-role`, `--saves-to`, `--ttl-days`, `--save`, `--read-scope`, `--read-user-id`, `--traffic-class`, `--consumer`, `--service-account`, `--user-token`, `--json` |
-| `loom revoke-token` | Revoke one token by jti or subject (writes loom.revoked_tokens through the revocation module; needs the configured ClickHouse). | `--jti`, `--subject`, `--list`, `--issued-before`, `--scim`, `--reason`, `--expires-at`, `--json` |
+| `loom revoke-token` | Revoke one token by jti or subject (writes loom.revoked_tokens through the revocation module; needs the configured ClickHouse, or Postgres under the Postgres authority). | `--jti`, `--subject`, `--list`, `--issued-before`, `--scim`, `--reason`, `--expires-at`, `--json` |
 | `loom sso` | Carry password accounts over to single sign-on. |  |
 | `loom sso adopt` | Let SSO sign-ins reach the password accounts whose email is at --domain: each person then signs in with the identity provider to their own account, its namespaces and data. | `--domain`, `--org`, `--skip`, `--keep-tokens`, `--apply`, `--dry-run` |
 | `loom sso link` | Let one person's SSO sign-ins reach their password account registered under another address (a personal one, a +tag). | `--email`, `--org`, `--namespace`, `--apply`, `--dry-run` |

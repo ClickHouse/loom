@@ -728,8 +728,8 @@ async def _set_plain_insert(w: _SetWrite, ch: Any) -> MemorySetOutput:
         namespace=input.namespace,
         memory_key=input.memory_key,
         degraded=_degradations.current(),
-        # No verdict to report; a proposal's writer still reads that its row waits for review.
-        status="proposed" if memory_row.get("status") == "proposed" else "",
+        # No verdict to report; the row's status still says it is stored, or waits for review.
+        status=str(memory_row.get("status") or "active"),
     )
 
 

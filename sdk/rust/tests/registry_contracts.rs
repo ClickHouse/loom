@@ -3471,6 +3471,21 @@ fn memory_provenance() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.provenance:links"
     );
+    assert_eq!(
+        encoded["copied_from_namespace"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.provenance:copied_from_namespace"
+    );
+    assert_eq!(
+        encoded["copied_from_memory_id"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.provenance:copied_from_memory_id"
+    );
+    assert_eq!(
+        encoded["copied_from_key"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.provenance:copied_from_key"
+    );
 }
 #[test]
 fn memory_evidence() {
@@ -3661,6 +3676,19 @@ fn memory_suggestions() {
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "memory.suggestions:hidden"
     );
+}
+#[test]
+fn memory_suggestion_decide() {
+    let value: clickhouse_loom::MemorySuggestionDecideInput = serde_json::from_str(
+        "{\"org\":\"sample\",\"namespace\":\"sample\",\"ids\":[],\"decision\":\"accept\"}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::MemorySuggestionDecideOutput =
+        serde_json::from_str("{\"results\":[]}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
 }
 #[test]
 fn memory_consolidate() {
@@ -8609,6 +8637,16 @@ fn erasure_request() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "erasure.request:ignored_args"
     );
+    assert_eq!(
+        encoded["memories_written_left"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "erasure.request:memories_written_left"
+    );
+    assert_eq!(
+        encoded["memories_written_left_truncated"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "erasure.request:memories_written_left_truncated"
+    );
 }
 #[test]
 fn erasure_status() {
@@ -8704,6 +8742,16 @@ fn erasure_status() {
         encoded["sources_without_reader_truncated"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "erasure.status:sources_without_reader_truncated"
+    );
+    assert_eq!(
+        encoded["memories_written_left"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "erasure.status:memories_written_left"
+    );
+    assert_eq!(
+        encoded["memories_written_left_truncated"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "erasure.status:memories_written_left_truncated"
     );
     assert_eq!(
         encoded["held_skipped"],
@@ -9206,24 +9254,6 @@ fn decision_precedents() {
         encoded["embedding_model"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "decision.precedents:embedding_model"
-    );
-}
-#[test]
-fn decision_chain() {
-    let value: clickhouse_loom::DecisionChainInput = serde_json::from_str(
-        "{\"org\":\"sample\",\"namespace\":\"sample\",\"memory_key\":\"sample\"}",
-    )
-    .unwrap();
-    let encoded = serde_json::to_value(value).unwrap();
-    assert!(encoded.is_object());
-    let value: clickhouse_loom::DecisionChainOutput =
-        serde_json::from_str("{\"seed\":\"sample\",\"nodes\":[]}").unwrap();
-    let encoded = serde_json::to_value(value).unwrap();
-    assert!(encoded.is_object());
-    assert_eq!(
-        encoded["seed_decision"],
-        serde_json::from_str::<serde_json::Value>("null").unwrap(),
-        "decision.chain:seed_decision"
     );
 }
 #[test]

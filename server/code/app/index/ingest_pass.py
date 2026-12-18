@@ -41,7 +41,7 @@ from server.code.app.index.pass_fetch import _publish_clone_head, fetch_entry, p
 from server.code.app.index.pass_stream import ingest_round_robin
 from server.code.domain.index.repo_documents import STATE_KEY as REPO_DOCUMENTS_KEY
 from server.code.store.index.repair_evidence import RetiredRow, capture_repair
-from server.core import leases, org_registry, pg, pg_mirrors
+from server.core import leases, org_registry, pg, pg_registry
 from server.core.errors import caller_text
 from server.llm import customer
 from server.settings import settings
@@ -531,7 +531,9 @@ async def _inactive_namespaces() -> set[tuple[str, str]]:
     if not keys:
         return set()
     try:
-        with pg_mirrors.reading(pg_mirrors.orgs(k[0] for k in keys)):
+        if pg.enabled():
+            rows = await pg_registry.keyed(("org", "namespace"), keys, "NOT active")
+        else:
             rows = await get_client().query_all(
                 """
                 SELECT org, namespace FROM loom.namespaces FINAL

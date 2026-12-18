@@ -460,7 +460,7 @@ export class Transport {
   async postWithMeta<T = unknown>(op: string, body: unknown, opts: CallOptions = {}): Promise<CallResult<T>> {
     const result = await this.send<T>("POST", op, body, opts);
     requireCoverage(op, body, result);
-    checkApplied(op, body, result);
+    checkApplied(op, body, result, this.#headers);
     return result;
   }
 

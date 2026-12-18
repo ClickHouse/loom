@@ -7,11 +7,14 @@ release supersedes the saved version, a landing deletes the unclaimed tombstone 
 sent and keeps a claimed one, a send that fails leaves its job to the delivery pass, the
 user erasure records what it takes and keeps a released head with a release that names no
 user, the session erasure fences its jobs once its heads are gone, the retention walk
-deletes what governs nothing, the restores, and a head's size."""
+deletes what governs nothing, the restores, a head's size, the reads and the SQL view that
+leave compacted turns out, a turn saved after its window was read, a save refused while a
+tombstone's publication is pending, and an undo of an import that pages to its end."""
 
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import time
 import uuid
@@ -21,16 +24,34 @@ from typing import Any
 
 import pytest
 
-from server.core import ch, pg, pg_lease
+from server.cli.sql_access import _login_check
+from server.core import ch, mode_steps, pg, pg_code_repos, pg_lease
 from server.core.datetimes import to_naive_utc
+from server.core.schema import mode_views
 from server.erasure.store import mutations, steps_ledgers, steps_pg
-from server.knowledge.app import state_publish, state_restore, state_retention
+from server.insights.app import sql_access
+from server.insights.domain.sql_surface import Scope
+from server.knowledge.api.models_conversations import (
+    ConversationSaveMessageInput,
+    ConversationUndoImportInput,
+)
+from server.knowledge.app import (
+    conversation_undo,
+    conversations,
+    state_publish,
+    state_restore,
+    state_retention,
+    state_tombstones,
+)
+from server.knowledge.store import conversations as conversation_repo
 from server.knowledge.store import pg_conversation_states as states
+from server.knowledge.store import session_lexical
 from server.settings import settings
 from server.workers import pass_context
 from server.workers import pg_publish_jobs as loop
 from tests.integration._pg_database import own_database
-from tests.integration._resources import unique_org
+from tests.integration._resources import ch_client_from_env, register_rows, unique_org
+from tests.unit.session_reach_fakes import everyone
 
 pytestmark = pytest.mark.asyncio
 
@@ -43,6 +64,8 @@ async def stores(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
     async with own_database() as dsn:
         monkeypatch.setattr(settings, "pg_dsn", dsn)
         monkeypatch.setattr(settings, "storage_authority", "postgres")
+        # The repository registry's head was copied, as a boot leaves it: a SQL grant reads it.
+        monkeypatch.setattr(mode_steps, "_passed", {pg_code_repos.STEP})
         monkeypatch.setattr(loop, "_partitions", {})
         monkeypatch.setattr(loop, "_after", {})
         client = ch.get_client()
@@ -844,3 +867,302 @@ async def test_a_clickhouse_restore_runs_a_removing_unsave_after_the_point_again
     after = await _head(org, key)
     assert after is not None and (after.released_by, after.released_ts) == ("u", head.ts)
     assert (after.tombstoned_at is None) == (tombstone == "summary-lost")
+
+
+async def _embedding(org: str, msg_id: str, *, user_id: str, saved: bool) -> None:
+    """A failed embed's row (no vector), which the client pads to the coded width."""
+    row = {
+        "org": org,
+        "namespace": NS,
+        "agent": "a",
+        "thread_id": "t",
+        "msg_id": msg_id,
+        "role": "user",
+        "content_excerpt": "text",
+        "embedding_model": "model",
+        "embedding": [],
+        "user_id": user_id,
+        "is_saved": saved,
+        "saved_at": _now().replace(tzinfo=None) if saved else None,
+        "ts": _now().replace(tzinfo=None),
+    }
+    await ch.get_client().insert("loom.conversation_embeddings", [row])
+
+
+async def test_a_clickhouse_restore_writes_the_later_saved_state_onto_the_embeddings(
+    stores: str, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    org = unique_org("states")
+    _only(monkeypatch, org)
+    since = _now() - timedelta(minutes=2)
+    # The rows as the restore left them, from before the saves and unsaves below: "taken"
+    # is v's, and v then saves and releases it and u claims it.
+    rows = (("saved", "-", False), ("kept", "u", True), ("gone", "u", True), ("taken", "v", True))
+    for msg_id, user_id, saved in rows:
+        _turn(ch_client, org, msg_id, user_id=user_id)
+        await _embedding(org, msg_id, user_id=user_id, saved=saved)
+    for msg_id in ("saved", "kept", "gone"):
+        assert await _save(org, ("t", "a", msg_id), "u")
+    assert await _save(org, ("t", "a", "taken"), "v")
+    async with pg.transaction() as conn:
+        assert await states.clear_saved(conn, org, NS, ("t", "a", "kept"), user_id="u")
+        assert await states.release_saved(conn, org, NS, ("t", "a", "gone"), user_id="u")
+        assert await states.release_saved(conn, org, NS, ("t", "a", "taken"), user_id="v")
+    assert await _save(org, ("t", "a", "taken"), "u")
+    done = await state_restore.reconcile(ch.get_client(), "clickhouse", since)
+    assert (done.resaved, done.released) == (3, 1)
+    served = ch_client.query(
+        "SELECT msg_id, user_id, is_saved, saved_at IS NOT NULL, tombstoned_at IS NOT NULL "
+        "FROM loom.conversation_embeddings FINAL WHERE org = {org:String}",
+        parameters={"org": org},
+    ).result_rows
+    assert {r[0]: tuple(r[1:]) for r in served} == {
+        "saved": ("u", True, True, False),
+        "kept": ("u", False, False, False),
+        "gone": ("u", False, False, True),
+        "taken": ("u", True, True, False),
+    }
+
+
+# --- tombstones: compaction and undo --------------------------------------------------------
+
+WRITER = "human:a@x.io"
+BATCH = "imp_0123456789abcdef"
+_COLUMNS = (
+    "org, namespace, agent, thread_id, msg_id, role, content, user_id, metadata, writer, ts, "
+    "tombstoned_at"
+).split(", ")
+
+
+def _rows(ch_client: Any, rows: list[dict[str, Any]]) -> None:
+    """Turns of the thread `t` of agent `a` unless a row says otherwise."""
+    defaults = {
+        "namespace": NS,
+        "agent": "a",
+        "thread_id": "t",
+        "role": "user",
+        "user_id": "-",
+        "metadata": "{}",
+        "writer": WRITER,
+        "tombstoned_at": None,
+    }
+    data = [{**defaults, "content": f"turn {r['msg_id']}", **r} for r in rows]
+    ch_client.insert(
+        "loom.conversations", [[r[c] for c in _COLUMNS] for r in data], column_names=_COLUMNS
+    )
+
+
+async def test_compacted_turns_leave_the_thread_the_search_and_the_sql_view(
+    stores: str, ch_client: Any
+) -> None:
+    """A compaction's heads, a key Postgres cannot store among them, leave the thread's
+    reads, a session search and the SQL view; another agent's copy of a compacted turn
+    stays, a turn ClickHouse stamped stays out, and a SQL user reads its grant alone."""
+    org = unique_org("states")
+    t0 = _now() - timedelta(minutes=10)
+    _rows(
+        ch_client,
+        [{"org": org, "msg_id": f"m{i}", "ts": t0 + timedelta(seconds=i)} for i in range(4)]
+        + [
+            {"org": org, "agent": "b", "msg_id": "m0", "ts": t0},
+            {"org": org, "msg_id": "stamped", "ts": t0 + timedelta(seconds=5), "tombstoned_at": t0},
+            {"org": org, "msg_id": "nul\x00id", "ts": t0 + timedelta(seconds=6)},
+            {"org": org, "namespace": "other", "msg_id": "m9", "ts": t0},
+        ],
+    )
+    compacted = [
+        ("t", "a", "m0", t0),
+        ("t", "a", "m1", t0 + timedelta(seconds=1)),
+        ("t", "a", "nul\x00id", t0 + timedelta(seconds=6)),
+    ]
+    taken, pending = await state_tombstones.tombstone(
+        org, NS, compacted, at=_now(), summary_msg_id="s1"
+    )
+    assert taken == {r[:3] for r in compacted} and pending is None
+    assert await _head(org, ("t", "a", "m0")) is None  # landed, so deleted
+    await state_tombstones.replayed(org, NS, [r[:3] for r in compacted])
+
+    reach = everyone(NS)
+    thread = await conversation_repo.list_thread(org, NS, "a", "t", reach=reach)
+    assert [r.msg_id for r in thread] == ["m2", "m3"]
+    assert await conversation_repo.count_thread_msgs(org, NS, "a", "t", reach=reach) == 2
+    live = await conversation_repo.live_messages(org, NS, "a", "t")
+    assert [r["msg_id"] for r in live] == ["m2", "m3"]
+    every_agent = await conversation_repo.list_thread(org, NS, None, "t", reach=reach)
+    assert sorted(r.msg_id for r in every_agent) == ["m0", "m2", "m3"]
+    found, short = await session_lexical.rank_live_conversations(
+        session_lexical.TurnFilter(org, [NS], reach, thread_id="t"),
+        None,
+        window=10,
+        order="recent",
+        cap=100,
+    )
+    assert sorted(r["msg_id"] for r in found) == ["m0", "m2", "m3"] and not short
+
+    assert mode_views.stale(ch_client) == []  # the run that migrated it put the variant in
+    user = "it_states_sql_" + uuid.uuid4().hex[:12]
+    client = ch.get_client()
+    granted = await sql_access.grant(user, Scope(org, (NS,)), login_check=_login_check, ch=client)
+    try:
+        reader = ch_client_from_env(username=user, password=granted.password)
+        try:
+            seen = reader.query(
+                "SELECT agent, msg_id FROM loom.sql_v1_conversations ORDER BY msg_id, agent"
+            ).result_rows
+        finally:
+            reader.close()
+    finally:
+        await sql_access.revoke(user, ch=client)
+    assert seen == [("b", "m0"), ("a", "m2"), ("a", "m3")]
+
+
+async def test_the_titler_counts_a_thread_by_its_live_turns(stores: str, ch_client: Any) -> None:
+    """The titler's candidates keep a thread whose live turns still reach the minimum and
+    leave out one a compaction took below it."""
+    org = unique_org("states")
+    row = {"org": org, "namespace": NS, "owner_email": "", "active": True}
+    await register_rows(ch.get_client(), [{**row, "conversation_logging_enabled": True}])
+    t0 = _now() - timedelta(minutes=10)
+    _rows(
+        ch_client,
+        [
+            {"org": org, "thread_id": tid, "msg_id": f"m{i}", "ts": t0 + timedelta(seconds=i)}
+            for tid, turns in (("t", 4), ("u", 3))
+            for i in range(turns)
+        ],
+    )
+    compacted = [("t", "a", "m0", t0), ("u", "a", "m0", t0)]
+    taken, pending = await state_tombstones.tombstone(
+        org, NS, compacted, at=_now(), summary_msg_id="s1"
+    )
+    assert taken == {r[:3] for r in compacted} and pending is None
+
+    # Other tests share the ClickHouse: the limit leaves room for their threads.
+    found = await conversation_repo.titler_candidates(
+        window_hours=1, min_turns=3, limit=10_000, exclude_orgs=()
+    )
+    mine = [(r["thread_id"], r["agent"], r["n"]) for r in found if r["org"] == org]
+    assert mine == [("t", "a", 3)]
+
+
+async def test_a_turn_saved_after_the_window_was_read_is_not_tombstoned(
+    stores: str, ch_client: Any
+) -> None:
+    """A save that lands while the summary is written flags the turn's rows: the
+    tombstone, under the saved-message lock, leaves it in the thread and the saved list."""
+    org = unique_org("states")
+    t0 = _now() - timedelta(minutes=10)
+    _rows(
+        ch_client,
+        [{"org": org, "msg_id": f"m{i}", "ts": t0 + timedelta(seconds=i)} for i in range(4)],
+    )
+    window = await conversation_repo.live_messages(org, NS, "a", "t")
+    await conversation_repo.mark_message_saved(
+        "loom.conversations", org, NS, "a", "t", "m1", user_id="u"
+    )
+    read = [("t", "a", str(r["msg_id"]), r["ts"]) for r in window[:2]]
+    async with conversation_repo.saved_message_write_lock(org, NS, "t"):
+        taken, pending = await state_tombstones.tombstone(
+            org, NS, read, at=_now(), summary_msg_id="s1"
+        )
+    assert taken == {("t", "a", "m0")} and pending is None
+    thread = await conversation_repo.list_thread(org, NS, "a", "t", reach=everyone(NS))
+    assert [r.msg_id for r in thread] == ["m1", "m2", "m3"]
+    assert await _head(org, ("t", "a", "m1")) is None
+
+
+async def test_a_save_while_a_tombstone_publication_is_pending_is_refused(
+    stores: str, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A tombstone whose send failed is in its head alone until the delivery pass lands it:
+    a save of the turn meanwhile is refused as deleted and flags no row, and once delivered
+    the turn is out of the thread and saved by nobody."""
+    org = unique_org("states")
+    t0 = _now() - timedelta(minutes=10)
+    _rows(
+        ch_client,
+        [{"org": org, "msg_id": f"m{i}", "ts": t0 + timedelta(seconds=i)} for i in range(3)],
+    )
+    monkeypatch.setattr(settings, "pg_delivery_lease_seconds", 1)
+    insert = loop.insert
+
+    async def refused(table: str, rows: list[dict[str, Any]]) -> None:
+        raise ch.LateSendError("late")
+
+    monkeypatch.setattr(loop, "insert", refused)
+    async with conversation_repo.saved_message_write_lock(org, NS, "t"):
+        taken, pending = await state_tombstones.tombstone(
+            org, NS, [("t", "a", "m0", t0)], at=_now(), summary_msg_id="s1"
+        )
+    assert taken == {("t", "a", "m0")} and pending is not None
+    save = ConversationSaveMessageInput(
+        org=org,
+        namespace=NS,
+        agent="a",
+        conversation_id="t",
+        message_id="m0",
+        role="user",
+        content="turn m0",
+        user_id="u",
+    )
+    out = await conversations.handle_conversation_save_message(save)
+    assert (out.indexed, out.reason) == (False, "deleted")
+
+    monkeypatch.setattr(loop, "insert", insert)
+    await asyncio.sleep(1.2)  # the held job's lease ends
+    monkeypatch.setattr(settings, "pg_delivery_lease_seconds", 30)
+    await loop.run([state_publish.PUBLISHER], until=loop.budget_end())
+    thread = await conversation_repo.list_thread(org, NS, "a", "t", reach=everyone(NS))
+    assert [r.msg_id for r in thread] == ["m1", "m2"]
+    stored = await conversation_repo.message_state(org, NS, "a", "t", "m0", user_id="u")
+    assert stored is not None and stored.tombstoned and stored.unsaved == 1
+    assert await conversation_repo.saved_turns(org, NS, [("t", "a", "m0")]) == set()
+    out = await conversations.handle_conversation_save_message(save)
+    assert (out.indexed, out.reason) == (False, "deleted")
+
+
+async def test_an_undo_of_a_large_import_pages_to_its_end(
+    stores: str, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each call tombstones a page of heads and reads the next through the projection; a
+    turn saved since the import, which a save still flags on its rows, is never read,
+    counted or removed."""
+    org = unique_org("states")
+    meta = json.dumps({"import_batch": BATCH})
+    t0 = _now() - timedelta(minutes=10)
+    _rows(
+        ch_client,
+        [
+            {
+                "org": org,
+                "agent": "cli",
+                "thread_id": f"t{i:02d}",
+                "msg_id": f"m{j}",
+                "metadata": meta,
+                "ts": t0 + timedelta(seconds=j),
+            }
+            for i in range(25)
+            for j in range(2)
+        ],
+    )
+    await conversation_repo.mark_message_saved(
+        "loom.conversations", org, NS, "cli", "t00", "m0", user_id=WRITER
+    )
+
+    async def writers(org_: str, me: str) -> tuple[str, ...]:
+        return (WRITER,)
+
+    monkeypatch.setattr(conversation_undo, "session_owner", lambda: WRITER)
+    monkeypatch.setattr(conversation_undo, "my_writer_list", writers)
+    calls = []
+    for _ in range(6):
+        out = await conversation_undo.handle_conversation_undo_import(
+            ConversationUndoImportInput(org=org, namespace=NS, batch_id=BATCH)
+        )
+        calls.append((out.turns_removed, out.threads, out.more))
+        if not out.more:
+            break
+    assert calls == [(19, 10, True), (20, 10, True), (10, 5, False)]
+    left = await conversation_repo.list_thread(org, NS, None, "t00", reach=everyone(NS))
+    assert [r.msg_id for r in left] == ["m0"]
+    assert await conversation_repo.list_thread(org, NS, None, "t24", reach=everyone(NS)) == []

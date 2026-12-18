@@ -392,6 +392,28 @@ def test_a_call_with_no_token_takes_the_installs_namespace_whatever_org_it_names
 
 
 @pytest.mark.parametrize("who", ["platform_admin", "org_wide_writer"])
+@pytest.mark.parametrize("op_name", ["memory.set", "memory.get"])
+@pytest.mark.parametrize("key", ["Org", "organization"])
+def test_a_key_that_names_an_org_is_not_filled_with_the_callers(
+    monkeypatch: pytest.MonkeyPatch, who: str, op_name: str, key: str
+) -> None:
+    """A call that names an org under another key meant that org: no default fills `org`,
+    so validation names it rather than a platform admin's write landing in its home org.
+    The screen and the cell pre-check (`acting_org`) read no filled org either: the op
+    gate's, which a `*` token has none of."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import gates, mcp_identity
+
+    auth = _platform_admin() if who == "platform_admin" else _org_wide_writer()
+    bound = _bind(monkeypatch, op_name, {key: "acme", "memory_key": "k", "value": "v"}, auth)
+    assert "org" not in bound
+    op = OPERATIONS_BY_NAME[op_name]
+    assert mcp_identity.acting_org(op, {key: "acme"}, auth) == gates.resolve_org(op, None, auth)
+    assert _bind(monkeypatch, op_name, {"georgia": "x", "memory_key": "k"}, auth)["org"] == "o"
+    assert mcp_identity.acting_org(op, {"georgia": "x"}, auth) == "o"
+
+
+@pytest.mark.parametrize("who", ["platform_admin", "org_wide_writer"])
 @pytest.mark.parametrize(("org", "namespace"), [(None, "alice"), ("o", "alice"), ("acme", None)])
 def test_the_default_namespace_is_filled_only_in_the_callers_org(
     monkeypatch: pytest.MonkeyPatch, who: str, org: str | None, namespace: str | None
@@ -959,8 +981,9 @@ def test_an_optional_namespace_op_naming_another_org_runs_org_wide_there(
 def test_the_primer_names_the_other_org_limit_only_to_a_caller_that_may_act_there(
     monkeypatch: pytest.MonkeyPatch, make: Any, crosses: bool
 ) -> None:
-    """A platform admin or an org-wide token gets no default namespace in another org, so
-    each primer's default line says so; an org token is refused there (`ORG_MISMATCH`) and a
+    """A platform admin or an org-wide token gets no default namespace in another org, and
+    a call naming no org acts in the sign-up org, so each primer's default line says both;
+    an org token is refused there (`ORG_MISMATCH`) and a
     call with no token takes the default in any org, so theirs stay as they were."""
     from server.transport import mcp_identity, mcp_primer
 
@@ -977,7 +1000,8 @@ def test_the_primer_names_the_other_org_limit_only_to_a_caller_that_may_act_ther
         mcp_primer._coding_workspace_line(defaults),
         asyncio.run(mcp_identity._caller_default_context(None, defaults)),
     ]
-    note = f"A call naming an org other than `{defaults['org']}` gets no default namespace."
+    org = defaults["org"]
+    note = f"Calls naming no org act in `{org}`; one naming another org gets no default namespace."
     assert [note in line for line in lines] == [crosses] * 4
 
 

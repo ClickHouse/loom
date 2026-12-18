@@ -339,17 +339,17 @@ back.
   (the dry run checks the previous root while the old one is still recorded); recreate
   the containers; run `loom secrets reseal`; and remove `LOOM_JWT_SECRET_PREVIOUS` once
   `loom secrets reseal --check` exits 0, since a value still sealed under the old root
-  stops opening without it. The reseal and its check do not reach a tracker feed's token
-  or API key, which is kept in the team's own record database: a successful
-  `loom tracker-feed sync` turn seals it again, so let one finish for every feed
-  repository with a sealed credential before removing the previous root
-  ([GitHub feed](../features/tracker/github-feed.md#with-a-sealed-token)).
-  Each `loom secrets reseal` refuses while a model change is
-  pending: let a rebuild finish, and retry or discard a failed one in Admin › Models
-  first. The keyring commands and `loom mint-token` refuse to run
-  with any other root secret than the one recorded; `/v1/health` (`keyring_root_mismatch`,
-  `signing_keys_unsealable`) and `loom doctor` (`signing_keyring`) flag a process that
-  holds another.
+  stops opening without it (under the Postgres authority up to 30 days later: the SSO
+  sessions signed in before the rotation are not resealed, and lapse). The reseal and its
+  check do not reach a tracker feed's token or API key, which is kept in the team's own
+  record database: a successful `loom tracker-feed sync` turn seals it again, so let one
+  finish for every feed repository with a sealed credential before removing the previous
+  root ([GitHub feed](../features/tracker/github-feed.md#with-a-sealed-token)). Each
+  `loom secrets reseal` refuses while a model change is pending: let a rebuild finish, and
+  retry or discard a failed one in Admin › Models first. The keyring commands and
+  `loom mint-token` refuse to run with any other root secret than the one recorded;
+  `/v1/health` (`keyring_root_mismatch`, `signing_keys_unsealable`) and `loom doctor`
+  (`signing_keyring`) flag a process that holds another.
 - **`LOOM_PLATFORM_ADMINS`.** Tokens and grants carry only `viewer`, `writer` or
   `admin` on namespaces. A login handle promotes that password account; an email
   promotes only an OIDC sign-in whose provider verified it (a self-signup email never

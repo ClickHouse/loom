@@ -135,7 +135,6 @@ module ClickHouse
         "cost.summary" => OpSpec.new("cost.summary", "cost", "summary", true, true, "viewer", "stable", %w[org namespace from_date to_date group_by agent operation user_id traffic_class instance_label include_cache].freeze, %w[org from_date to_date].freeze),
         "curator.opinions_request" => OpSpec.new("curator.opinions_request", "curator", "opinions_request", true, false, "admin", "experimental", %w[org namespace memory_ids dry_run].freeze, %w[org namespace memory_ids].freeze),
         "curator.status" => OpSpec.new("curator.status", "curator", "status", true, false, "admin", "experimental", %w[org namespace sections limit memory_ids candidate_ids].freeze, %w[org namespace].freeze),
-        "decision.chain" => OpSpec.new("decision.chain", "decision", "chain", true, true, "viewer", "experimental", %w[org namespace memory_key direction max_hops].freeze, %w[org namespace memory_key].freeze),
         "decision.outcome" => OpSpec.new("decision.outcome", "decision", "outcome", false, false, "writer", "experimental", %w[org namespace memory_key realized_outcome success agent].freeze, %w[org namespace memory_key realized_outcome].freeze),
         "decision.pr_block" => OpSpec.new("decision.pr_block", "decision", "pr_block", true, true, "viewer", "experimental", %w[org namespace repo pr_number run_id branch pr_files pr_files_complete body namespaces].freeze, %w[org namespace].freeze),
         "decision.precedents" => OpSpec.new("decision.precedents", "decision", "precedents", true, true, "viewer", "experimental", %w[org namespace agent query category top_k with_outcome_only namespaces].freeze, %w[org namespace query].freeze),
@@ -374,6 +373,7 @@ module ClickHouse
         "memory.set_from_messages" => OpSpec.new("memory.set_from_messages", "memory", "set_from_messages", false, false, "writer", "stable", %w[org namespace agent user_id session_id run_id messages extra_tags source_class session_values changed_files count_user_corrections served_keys max_tokens judge_extraction record_schema memory_key observation_date llm_cache detect_updates last_messages extraction_instructions coverage_sweep agent_learnings proposed expire_offered_before pipeline_steps valid_at defer].freeze, %w[org namespace agent messages].freeze),
         "memory.stack" => OpSpec.new("memory.stack", "memory", "stack", true, true, "viewer", "experimental", %w[org namespace agent user_id session_id run_id token_budget pinned_limit recent_limit include_knowledge knowledge_top_k seed_query procedure_limit].freeze, %w[org namespace agent].freeze),
         "memory.statuses" => OpSpec.new("memory.statuses", "memory", "statuses", true, true, "viewer", "experimental", %w[org namespace memory_ids].freeze, %w[org namespace memory_ids].freeze),
+        "memory.suggestion_decide" => OpSpec.new("memory.suggestion_decide", "memory", "suggestion_decide", true, false, "writer", "experimental", %w[org namespace ids decision user_id approved_sha256 note].freeze, %w[org namespace ids decision].freeze),
         "memory.suggestions" => OpSpec.new("memory.suggestions", "memory", "suggestions", true, true, "viewer", "experimental", %w[org namespace mine since memory_keys workstream count_only limit cursor].freeze, %w[org namespace].freeze),
         "memory.sweep_expired" => OpSpec.new("memory.sweep_expired", "memory", "sweep_expired", true, false, "admin", "experimental", %w[org namespace limit dry_run].freeze, %w[org namespace].freeze),
         "memory.timeline" => OpSpec.new("memory.timeline", "memory", "timeline", true, true, "viewer", "experimental", %w[org namespace agent user_id session_id run_id entity tags memory_key_prefix since until top_k order].freeze, %w[org namespace agent].freeze),
@@ -585,6 +585,49 @@ module ClickHouse
         "namespace.history_coverage" => [%w[known_as_of as_of].freeze, "coverage"].freeze,
         "search.query" => [%w[known_as_of as_of].freeze, "coverage"].freeze,
         "skill.get" => [%w[known_as_of].freeze, "coverage"].freeze,
+      }.freeze
+
+      # Each op whose request fields a client checks were applied: per field, in the
+      # order the server lists them, the answer field only a server that applied it
+      # sends (empty when ignored_args alone tells). A field of each entries item is
+      # written entries[].<name>.
+      APPLIED_FIELDS = {
+        "audit.list" => { "document" => "", "document_day" => "", "document_source" => "" }.freeze,
+        "code.review_brief" => { "order" => "" }.freeze,
+        "code.repo.set_documents" => { "auto_anchor_exclude" => "", "auto_anchors" => "", "body_marks" => "" }.freeze,
+        "code.repo.set_pr_decisions" => { "read_back" => "read_back" }.freeze,
+        "decision.precedents" => { "namespaces" => "" }.freeze,
+        "decision.record" => { "depends_on" => "", "supersedes" => "" }.freeze,
+        "erasure.list" => { "person_email" => "" }.freeze,
+        "namespace.register" => { "document_auto_anchors" => "document_rules", "document_repo" => "document_rules", "document_review" => "document_rules", "link_suggestions" => "", "protected_prefixes" => "document_rules" }.freeze,
+        "namespace.list_mine" => { "include_review_counts" => "" }.freeze,
+        "knowledge.source.add" => { "repo" => "", "members_notified" => "", "backfill_days" => "", "recording_links" => "" }.freeze,
+        "knowledge.source.update" => { "repo" => "", "members_notified" => "", "read_again" => "", "recording_links" => "", "confirm" => "", "optout_reaction" => "" }.freeze,
+        "knowledge.add" => { "change_note" => "", "decisions" => "", "derived_from" => "", "expected_draft_sha256" => "", "expected_revision" => "outcome", "replaces" => "" }.freeze,
+        "knowledge.bulk_add" => { "entries[].derived_from" => "sources_linked", "entries[].expected_revision" => "outcomes", "entries[].replaces" => "replaces_linked" }.freeze,
+        "knowledge.delete" => { "expected_revision" => "outcome" }.freeze,
+        "knowledge.get" => { "draft" => "", "draft_id" => "", "include_hidden" => "", "include_turns" => "", "lines" => "", "turns_cursor" => "" }.freeze,
+        "knowledge.citations.check" => { "include_turns" => "" }.freeze,
+        "knowledge.grep" => { "include_hidden" => "" }.freeze,
+        "knowledge.inspect" => { "check_texts" => "", "decisions_of" => "", "document_budget_bytes" => "", "finding" => "", "sample_cursor" => "", "section_budget_bytes" => "" }.freeze,
+        "knowledge.list" => { "cause" => "", "deleted_only" => "", "delimiter" => "", "exclude_replaced" => "", "has_open_draft" => "", "hidden_not_checked" => "", "holds_hidden_text" => "", "mine" => "", "my_drafts" => "", "property_equals" => "", "protected" => "", "repo" => "", "rests_on" => "", "stale" => "" }.freeze,
+        "knowledge.ingest" => { "recheck_hidden" => "" }.freeze,
+        "knowledge.outline" => { "include_hidden" => "" }.freeze,
+        "knowledge.search" => { "include_hidden" => "", "include_turns" => "" }.freeze,
+        "knowledge.synthesize" => { "include_hidden" => "", "include_turns" => "" }.freeze,
+        "knowledge.update_metadata" => { "auto_anchors" => "", "check" => "", "confirm" => "confirm_results", "expected_revision" => "outcome", "hidden_visible" => "hidden_visible", "replaces" => "", "protected" => "protected" }.freeze,
+        "knowledge.upsert" => { "change_note" => "", "decisions" => "", "derived_from" => "", "expected_draft_sha256" => "", "expected_revision" => "outcome", "replaces" => "" }.freeze,
+        "memory.for_file" => { "include_documents" => "" }.freeze,
+        "memory.search" => { "since" => "", "until" => "" }.freeze,
+        "memory.link" => { "reaffirm" => "", "successor_key" => "" }.freeze,
+        "memory.set_from_messages" => { "source_class" => "" }.freeze,
+        "namespace.worklist" => { "upstream_key" => "" }.freeze,
+        "run.active" => { "my_repos" => "", "pr_number" => "" }.freeze,
+        "search.query" => { "include_turns" => "", "since" => "", "until" => "" }.freeze,
+        "session.brief_list" => { "branch" => "", "key_prefixes" => "", "repo" => "", "saved_within_days" => "", "state" => "" }.freeze,
+        "skill.decide" => { "dry_run" => "dry_run" }.freeze,
+        "task.counts" => { "question_namespaces" => "" }.freeze,
+        "task.list" => { "for_me" => "" }.freeze,
       }.freeze
 
       # The session-content ops: a client with a session protection store refuses to send
@@ -1041,7 +1084,7 @@ module ClickHouse
         end
 
         # `code.repo.set_source` (admin, Idempotency-Key, experimental).
-        # A maintainer sets the trackers this repository reads (records of issues, PRs,
+        # A maintainer sets the trackers this repository reads (the registered records of its
         # Required: org, namespace, tracker_namespaces.
         def repo_set_source(body = nil, request_options: nil, **fields)
           call_op("code.repo.set_source", body, fields, request_options)
@@ -1470,12 +1513,6 @@ module ClickHouse
 
       # The `decision.*` operations.
       class DecisionOps < OpGroup
-        # `decision.chain` (viewer, read-only, experimental).
-        # Required: org, namespace, memory_key.
-        def chain(body = nil, request_options: nil, **fields)
-          call_op("decision.chain", body, fields, request_options)
-        end
-
         # `decision.outcome` (writer, experimental).
         # Required: org, namespace, memory_key, realized_outcome.
         def outcome(body = nil, request_options: nil, **fields)
@@ -3125,6 +3162,13 @@ module ClickHouse
         # Required: org, namespace, memory_ids.
         def statuses(body = nil, request_options: nil, **fields)
           call_op("memory.statuses", body, fields, request_options)
+        end
+
+        # `memory.suggestion_decide` (writer, Idempotency-Key, experimental).
+        # Accept or reject link and kind suggestions by id.
+        # Required: org, namespace, ids, decision.
+        def suggestion_decide(body = nil, request_options: nil, **fields)
+          call_op("memory.suggestion_decide", body, fields, request_options)
         end
 
         # `memory.suggestions` (viewer, read-only, experimental).

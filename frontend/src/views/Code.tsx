@@ -3509,7 +3509,7 @@ export function AccessTab({
     if (canManage) return null;
     if ((grants !== null || refused) && gateReason) return gateReason;
     if (grants === null) {
-      if (refused && repoRow?.classification !== "restricted") return needsMaintainer(repoName);
+      if (refused && repoRow?.classification !== "restricted") return needsMaintainer(repoName, whoami);
       return error ? unreadLine(false, repoName) : null;
     }
     if (!whoami) return loadingLine(repoName, id.namespace);

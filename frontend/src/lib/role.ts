@@ -22,12 +22,17 @@ import type { MyNamespaceEntry, WhoAmI } from "../api";
  * - `canChangeOrgAdmins`: who makes and removes an org's org admins: a platform admin, or an
  *   org admin of that org (`server/identity/app/org_admin_changes.py`).
  * - `adminRoleLabel`: the role the account menu names, "Platform admin" or "Org admin".
+ * - `adminEverywhere`: an admin claim read as admin on every namespace the dashboard shows —
+ *   `hasAdminClaim`, but not on a delegated token, whose claim the gate caps at its creator's
+ *   live grants.
  * - `isNamespaceAdmin`: the caller is admin on the current namespace — an
- *   admin claim, or an active `admin` grant row from `namespace.list_mine`.
+ *   admin claim that reaches every namespace, or an active row from `namespace.list_mine`
+ *   whose role there is `admin` (`rowRole`).
  *   Registry ops gate on the grant, so a password-login user whose token
  *   carries WRITER but who owns the namespace is still its admin.
- *   `holdsAdminGrant` is the same rule for a screen that read the namespace's
- *   own grant list (`grants.list`) rather than `namespace.list_mine`.
+ *   `holdsAdminGrant` is the rule for a screen that read the namespace's own grant list
+ *   (`grants.list`) rather than `namespace.list_mine`: an admin claim that reaches every
+ *   namespace, or an active admin grant row. That list does not carry a scoped or delegated token's own role.
  * - `canUpdateNamespace` and the restricted gate's misses live in `lib/namespaceUpdate.ts`.
  *
  * An `org_admin` claim administers every standard namespace of its org
@@ -76,6 +81,33 @@ export function hasAdminClaim(whoami: WhoAmI | null): boolean {
   return claimIn(whoami, ADMIN_CLAIMS);
 }
 
+/** An admin claim the dashboard reads as admin on every namespace it shows (the token names
+ *  the namespaces it reaches): `hasAdminClaim`, except on a delegated token, whose claim the
+ *  gate caps at its creator's live grants (`authz._check_delegated`): its role is read per
+ *  namespace, from list_mine's `token_role` (`rowRole`), as `canCallOn` reads a repository
+ *  row's `my_role`. */
+export function adminEverywhere(whoami: WhoAmI | null): boolean {
+  return hasAdminClaim(whoami) && !(whoami?.authenticated && whoami.delegated);
+}
+
+/** A token whose role on each namespace is its own, which list_mine answers as `token_role` on
+ *  every active row: one scoped per namespace (`ns_roles`) or delegated. A grant row names the
+ *  person's role, not the token's; `needsRole` names the role such a token acts as. */
+export function rolePerRow(whoami: WhoAmI): boolean {
+  return !!whoami.authenticated && (!!whoami.ns_roles || !!whoami.delegated);
+}
+
+/** The role a list_mine row gives the caller on its namespace, before any flat claim: the
+ *  gate's answer for the token there (`token_role`) where it is given; for a token whose role
+ *  is its own on every row (`rolePerRow`), none without it (the gate admits it at no role there,
+ *  or could not answer), since a grant row names the subject's role, which the token's can be
+ *  below; else the row's role (`jwt` for a claim-only row). A pending row gives none. */
+export function rowRole(whoami: WhoAmI, row: MyNamespaceEntry): MyNamespaceEntry["role"] | null {
+  if (row.status === "pending") return null;
+  if (row.token_role) return row.token_role;
+  return rolePerRow(whoami) ? null : row.role;
+}
+
 export function hasOrgAdminClaim(whoami: WhoAmI | null): boolean {
   return claimIn(whoami, ORG_ADMIN_CLAIMS);
 }
@@ -106,16 +138,14 @@ export function holdsAdminGrant(
   whoami: WhoAmI | null,
   grant: { role: string; status?: "active" | "pending" } | undefined,
 ): boolean {
-  if (hasAdminClaim(whoami)) return true;
+  if (adminEverywhere(whoami)) return true;
   return grant?.role === "admin" && grant.status !== "pending";
 }
 
 export function isNamespaceAdmin(whoami: WhoAmI | null, mine: MyNamespaceEntry[] | null, namespace: string): boolean {
-  if (hasAdminClaim(whoami)) return true;
+  if (adminEverywhere(whoami)) return true;
   if (!whoami) return false;
   if (mine === null) return true;
-  return holdsAdminGrant(
-    whoami,
-    mine.find((m) => m.namespace === namespace),
-  );
+  const row = mine.find((m) => m.namespace === namespace);
+  return !!row && rowRole(whoami, row) === "admin";
 }

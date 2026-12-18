@@ -57,6 +57,7 @@ from server.cli._client import (
     renewed,
     run_notes,
     sdk_words,
+    shed_wait_s,
 )
 from server.cli._proposed import stored_as_proposal, waiting_lines
 from server.core.datetimes import naive_utc_now as _now
@@ -169,7 +170,10 @@ class _Client:
         non-200 (named by its error envelope, never the raw body, which can
         quote the concept's content back), a body that is not JSON — so an
         import counts it against the one concept, link or batch and goes on. A 401 to
-        a `loom login` session's token is answered by one refresh and one resend."""
+        a `loom login` session's token is answered by one refresh and one resend, and a
+        call the server's request pool refused before it ran (`shed_wait_s`) by one
+        resend after the wait it names: `memory.import_evidence` is a batch op, which
+        the pool refuses before it is full."""
         import httpx
 
         try:
@@ -180,6 +184,9 @@ class _Client:
             ):
                 self._token = token
                 self._c.headers["Authorization"] = f"Bearer {token}"
+                r = await self._c.post(f"/v1/{op}", json=body)
+            if (wait := shed_wait_s(r.status_code, r.content)) is not None:
+                await asyncio.sleep(wait)
                 r = await self._c.post(f"/v1/{op}", json=body)
         except httpx.HTTPError as e:
             raise RuntimeError(f"{op} → no answer ({type(e).__name__}: {e})") from e

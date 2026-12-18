@@ -243,6 +243,7 @@ async def test_under_postgres_the_registry_tokens_are_resealed_in_the_head_alone
     monkeypatch.setattr(
         "server.knowledge.app.query_history_sources.reseal_registry", _nothing_resealed
     )
+    monkeypatch.setattr(cli, "_reseal_pg_table", _nothing_resealed)  # the source registry
     counts, _, _ = await cli.reseal_all(Ch(), dry_run=True)
     assert "loom.code_repos.github_token_enc" not in counts
     assert sent and not [s for s in sent if "code_repos" in s]
@@ -277,6 +278,18 @@ async def test_a_postgres_secret_is_resealed_only_where_it_still_holds_the_value
     written: dict[str, list[tuple[str, ...]]] = {}
 
     class _Conn:
+        async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+            if "FROM loom.signing_keys" in sql:
+                # No signing key here; the root's record is never read as one.
+                assert "AND kid <> 'default'" in sql
+                return []
+            # Read in key order from past the cursor: one page holds every row.
+            assert args == ("", "") and f"LIMIT {secrets._PG_BATCH}" in sql
+            if "FROM loom.code_repos" in sql:
+                return repos
+            assert "FROM loom.org_oidc_connections" in sql
+            return rows
+
         async def executemany(self, sql: str, args: list[tuple[str, ...]]) -> None:
             # The sealed column alone, where it still holds the value read: the token's
             # row keeps its version and owes its mirror nothing.
@@ -288,18 +301,7 @@ async def test_a_postgres_secret_is_resealed_only_where_it_still_holds_the_value
     async def transaction() -> Any:
         yield _Conn()
 
-    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
-        if "FROM loom.signing_keys" in sql:
-            # No signing key here; the root's record is never read as one.
-            assert "AND kid <> 'default'" in sql
-            return []
-        if "FROM loom.code_repos" in sql:
-            return repos
-        assert "FROM loom.org_oidc_connections" in sql
-        return rows
-
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(pg, "fetch", fetch)
     monkeypatch.setattr(pg, "transaction", transaction)
     key = "loom.org_oidc_connections.client_secret_sealed"
     keys = "loom.signing_keys.sealed_key"

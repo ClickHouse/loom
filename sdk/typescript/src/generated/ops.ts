@@ -4754,29 +4754,6 @@ export interface CuratorStatusOutput {
   drafts?: CuratorDrafts | null;
 }
 
-export interface DecisionChainInput {
-  org: string;
-  namespace: string;
-  memory_key: string;
-  direction?: "upstream" | "downstream" | "both";
-  max_hops?: number;
-}
-
-export interface ChainNodeRow {
-  memory_key: string;
-  hop: number;
-  relation: string;
-  direction: string;
-  via: string;
-  decision?: DecisionRow | null;
-}
-
-export interface DecisionChainOutput {
-  seed: string;
-  seed_decision?: DecisionRow | null;
-  nodes: ChainNodeRow[];
-}
-
 export interface DecisionOutcomeInput {
   org: string;
   namespace: string;
@@ -5341,6 +5318,11 @@ export interface ErasureStepResult {
   notes?: string;
 }
 
+export interface MemoriesWrittenLeft {
+  namespace: string;
+  memories: number;
+}
+
 export interface ErasureRequestOutput {
   erasure_id: string;
   status: "in_progress" | "completed" | "failed";
@@ -5355,6 +5337,8 @@ export interface ErasureRequestOutput {
   failure_reason?: string;
   steps_completed?: string[];
   ignored_args?: string[];
+  memories_written_left?: MemoriesWrittenLeft[] | null;
+  memories_written_left_truncated?: boolean;
 }
 
 export interface SpeakerIdentifiersInput {
@@ -5507,6 +5491,8 @@ export interface ErasureStatusOutput {
   purge?: boolean;
   sources_without_reader?: SourceWithoutReader[] | null;
   sources_without_reader_truncated?: boolean;
+  memories_written_left?: MemoriesWrittenLeft[] | null;
+  memories_written_left_truncated?: boolean;
   held_skipped?: number | null;
   waiting_on_holds?: WaitingOnHold[] | null;
   holds_partial?: boolean | null;
@@ -14549,6 +14535,9 @@ export interface MemoryProvenanceOutput {
   written_at?: string;
   source_resource_id?: string;
   links?: MemoryProvenanceLink[];
+  copied_from_namespace?: string;
+  copied_from_memory_id?: string;
+  copied_from_key?: string;
 }
 
 export interface MemoryRecallInput {
@@ -15275,6 +15264,35 @@ export interface MemoryStatus {
 
 export interface MemoryStatusesOutput {
   rows?: MemoryStatus[];
+}
+
+export interface MemorySuggestionDecideInput {
+  org: string;
+  namespace: string;
+  ids: string[];
+  decision: "accept" | "reject";
+  user_id?: string;
+  approved_sha256?: Record<string, string>;
+  note?: string;
+}
+
+export interface SuggestionDecided {
+  id: string;
+  decided: boolean;
+  state?: string;
+  code?: string;
+  edge?: SuggestionEdge | null;
+  recorded_kind?: string;
+}
+
+export interface SuggestionEdge {
+  from_key: string;
+  to_key: string;
+  relation: string;
+}
+
+export interface MemorySuggestionDecideOutput {
+  results: SuggestionDecided[];
 }
 
 export interface MemorySuggestionsInput {
@@ -16310,7 +16328,7 @@ export interface NamespaceRegisterInput {
   owner_email: string;
   description?: string | null;
   kind?: "memory" | "code" | "bench" | null;
-  tags?: string[];
+  tags?: string[] | null;
   traffic_class?: "production" | "interactive" | "bench" | null;
   active?: boolean | null;
   conversation_logging_enabled?: boolean | null;
@@ -20717,7 +20735,6 @@ export type OpName =
   | "cost.summary"
   | "curator.opinions_request"
   | "curator.status"
-  | "decision.chain"
   | "decision.outcome"
   | "decision.pr_block"
   | "decision.precedents"
@@ -20956,6 +20973,7 @@ export type OpName =
   | "memory.set_from_messages"
   | "memory.stack"
   | "memory.statuses"
+  | "memory.suggestion_decide"
   | "memory.suggestions"
   | "memory.sweep_expired"
   | "memory.timeline"
@@ -21268,7 +21286,6 @@ export interface OpMap {
   "cost.summary": { input: CostSummaryInput; output: CostSummaryOutput };
   "curator.opinions_request": { input: CuratorOpinionsRequestInput; output: CuratorOpinionsRequestOutput };
   "curator.status": { input: CuratorStatusInput; output: CuratorStatusOutput };
-  "decision.chain": { input: DecisionChainInput; output: DecisionChainOutput };
   "decision.outcome": { input: DecisionOutcomeInput; output: DecisionOutcomeOutput };
   "decision.pr_block": { input: DecisionPrBlockInput; output: DecisionPrBlockOutput };
   "decision.precedents": { input: DecisionPrecedentsInput; output: DecisionPrecedentsOutput };
@@ -21507,6 +21524,7 @@ export interface OpMap {
   "memory.set_from_messages": { input: MemorySetFromMessagesInput; output: MemorySetFromMessagesOutput };
   "memory.stack": { input: MemoryStackInput; output: MemoryStackOutput };
   "memory.statuses": { input: MemoryStatusesInput; output: MemoryStatusesOutput };
+  "memory.suggestion_decide": { input: MemorySuggestionDecideInput; output: MemorySuggestionDecideOutput };
   "memory.suggestions": { input: MemorySuggestionsInput; output: MemorySuggestionsOutput };
   "memory.sweep_expired": { input: MemorySweepExpiredInput; output: MemorySweepExpiredOutput };
   "memory.timeline": { input: MemoryTimelineInput; output: MemoryTimelineOutput };
@@ -21819,7 +21837,6 @@ export const OPS: readonly OpSpec[] = [
   { name: "cost.summary", group: "cost", method: "summary", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true },
   { name: "curator.opinions_request", group: "curator", method: "opinionsRequest", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: false },
   { name: "curator.status", group: "curator", method: "status", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false },
-  { name: "decision.chain", group: "decision", method: "chain", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true },
   { name: "decision.outcome", group: "decision", method: "outcome", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false },
   { name: "decision.pr_block", group: "decision", method: "prBlock", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: true },
   { name: "decision.precedents", group: "decision", method: "precedents", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true, everyAgent: true, appliedFields: {"namespaces": ""} },
@@ -22058,6 +22075,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.set_from_messages", group: "memory", method: "setFromMessages", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 2700, audit: false, readOnly: false, appliedFields: {"source_class": ""} },
   { name: "memory.stack", group: "memory", method: "stack", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true },
   { name: "memory.statuses", group: "memory", method: "statuses", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true },
+  { name: "memory.suggestion_decide", group: "memory", method: "suggestionDecide", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
   { name: "memory.suggestions", group: "memory", method: "suggestions", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "memory.sweep_expired", group: "memory", method: "sweepExpired", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false },
   { name: "memory.timeline", group: "memory", method: "timeline", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 120, audit: false, readOnly: true },

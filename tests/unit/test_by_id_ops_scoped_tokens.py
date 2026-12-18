@@ -846,8 +846,8 @@ def registered(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, str]]:
 
     asked: list[tuple[str, str, str]] = []
 
-    async def _record(org: str, namespace: str, *, subject: str, op_name: str, **_: Any) -> bool:
-        asked.append((namespace, subject, op_name))
+    async def _record(org: str, namespace: str, *, auth: Any, op_name: str, **_: Any) -> bool:
+        asked.append((namespace, auth.subject, op_name))
         return True
 
     monkeypatch.setattr(namespace_autoregister, "ensure_registered", _record)

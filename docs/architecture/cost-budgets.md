@@ -54,18 +54,20 @@ the grant. The `n` rows stay, as the cost rollups do.
 
 ## Each process's read
 
-A process keeps one entry per namespace, read in one statement (`spend_sql`): the
-namespace's caps and alert inbox, its spend by operation and, where a positive user cap
-applies or a status call asks for a user, its spend by named user. An entry answers every
-check for `LOOM_BUDGET_SPEND_CACHE_SECONDS` (60 s). Past that, a check that goes ahead
-uncapped when its read fails (a request's paid call, the code index) is still answered
-from it, up to `LOOM_BUDGET_SPEND_STALE_SECONDS` (600 s), while the process reads it again
-in the background: the namespaces that went stale within one second are read again in one
+A process keeps one entry per namespace: the namespace's caps and alert inbox, its spend by
+operation and, where a positive user cap applies or a status call asks for a user, its spend
+by named user. Under ClickHouse-only one statement reads the entry (`spend_sql`); under the
+Postgres authority the caps and inbox come from the registry's head and the spend from one
+ClickHouse statement, matched by namespace. An entry answers every check for
+`LOOM_BUDGET_SPEND_CACHE_SECONDS` (60 s). Past that, a check that goes ahead uncapped when
+its read fails (a request's paid call, the code index) is still answered from it, up to
+`LOOM_BUDGET_SPEND_STALE_SECONDS` (600 s), while the process reads it again in the
+background: the namespaces that went stale within one second are read again in one
 statement, and a check that must read one of them in line waits for that read. Every other
 check reads again in line, so the assistant's share and `cost.budget_status` still refuse
 when the read fails. A worker that does not spend on an unread cap (`fail_open=False`)
-flushes its own ledger rows and reads uncached, reading no user's spend unless it names
-one. No read waits for Keeper: none is sequentially consistent.
+flushes its own ledger rows and reads uncached, reading no user's spend unless it names one.
+No read waits for Keeper: none is sequentially consistent.
 
 A read that fails backs its namespace off for a random half to one TTL, at least a
 second, and no background read of it is sent until then: an entry inside the stale window
@@ -201,7 +203,7 @@ must therefore preserve and restore policy rather than rely on it surviving roll
 
 ## Source entry points
 
-- `server/observability/budget.py`: `budget_snapshot` answers the guards and status from the process's entry; `spend_sql` is the one statement that reads it.
+- `server/observability/budget.py`: `budget_snapshot` answers the guards and status from the process's entry; `_read` reads it, in one statement (`spend_sql`) under ClickHouse-only and as the head's caps and the spend apart under the Postgres authority.
 - `schemas/migrations/170_agent_spend_hourly.sql`: the hourly spend rollup and its view.
 - `server/tasks/app/budget_notifications.py`: `deliver` owns warning claims and erasure fences.
 - `server/tasks/store/budget_notifications.py`: the event read and insert, and under the Postgres authority the claim row's statements.

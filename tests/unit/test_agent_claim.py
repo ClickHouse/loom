@@ -293,11 +293,11 @@ def test_a_person_with_an_email_is_no_unclaimed_agent(world) -> None:
 
 
 def test_a_settings_write_keeps_an_old_agent_unclaimed(world) -> None:
-    # A form sends tags=[] by default: the `agent` tag goes, the shape stays.
+    # A form that sends tags=[] clears them: the `agent` tag goes, the shape stays.
     from server.identity.api.models import NamespaceRegisterInput
     from server.identity.app.namespace import registry_row
 
-    form = NamespaceRegisterInput(org="dev", namespace=_LEGACY, owner_email=_LEGACY)
+    form = NamespaceRegisterInput(org="dev", namespace=_LEGACY, owner_email=_LEGACY, tags=[])
     stored = _row(world, _LEGACY)
     row = registry_row(form, stored, stored["updated_at"] + timedelta(seconds=1))
     assert row["tags"] == [] and row["password_hash"] == _row(world, _LEGACY)["password_hash"]

@@ -71,8 +71,11 @@ def test_a_platform_admin_spans_orgs_whole() -> None:
     assert _scope("a", Role.PLATFORM_ADMIN, "b").where == _NO_MIRROR
 
 
-def test_a_wildcard_org_admin_spans_orgs_but_their_unread_collections() -> None:
-    assert _scope("*", Role.ORG_ADMIN, "b").where == _UNREAD_COLLECTIONS
+def test_an_org_admin_of_every_org_gets_the_member_filter() -> None:
+    """A token of `*` that holds org_admin is the org admin of no org: an org's rollup is
+    the member filter, whatever its claim."""
+    assert _scope("*", Role.ORG_ADMIN, "b").accessible is False  # no namespace of org b is theirs
+    assert _scope("*", Role.ORG_ADMIN, "a").params == {"ns_list": ["own-ns"]}
 
 
 def test_an_org_admin_whose_claim_lists_namespaces_reads_its_own_org_whole() -> None:
@@ -100,6 +103,30 @@ def test_an_org_admin_session_of_a_third_party_client_reads_as_a_member() -> Non
                 is_service_account=False,
             ),
             session_id="client-session",
+        )
+    )
+    out = asyncio.run(context.resolve_org_scope("a"))
+    assert out.where == " AND namespace IN {ns_list:Array(String)}"
+    assert out.params == {"ns_list": ["own-ns"]}
+
+
+def test_a_delegated_org_admin_token_whose_claim_is_star_reads_as_a_member() -> None:
+    """A delegated token reads only where its creator holds a live grant, whatever its
+    claim (`authz._check_delegated`), so a `*` claim and `org_admin` give its rollup the
+    member filter. Loom's delegation never mints `org_admin`: such a token is minted by
+    hand."""
+    import dataclasses
+
+    context.set_current_auth(
+        dataclasses.replace(
+            AuthInfo(
+                subject="op",
+                org="a",
+                namespaces=("*",),
+                roles=(Role.ORG_ADMIN,),
+                is_service_account=False,
+            ),
+            creator="human:carol",
         )
     )
     out = asyncio.run(context.resolve_org_scope("a"))

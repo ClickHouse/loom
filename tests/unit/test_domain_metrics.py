@@ -825,3 +825,27 @@ def test_store_check_recording_never_raises(monkeypatch) -> None:
 
     monkeypatch.setattr(m, "_store_check_checked", Broken())
     m.record_store_check(mode="check", verdict="unknown")
+
+
+def test_admission_sheds_are_exported_by_criticality_only() -> None:
+    """The request pool's refusals by class: one series per class, whatever was refused,
+    read from the process's own counts with no store touched."""
+    from server.core import admission
+
+    gauges: dict[str, Any] = {}
+
+    class _Meter:
+        def __getattr__(self, kind: str) -> Any:
+            def create(*, name: str, callbacks: list[Any] | None = None, **_: Any) -> Any:
+                gauges[name] = callbacks
+                return _Recorder()
+
+            return create
+
+    metrics_gauges._register_process_gauges(_Meter())
+    (callback,) = gauges["loom.admission.shed_total"]
+    points = list(callback(None))
+    assert {key for p in points for key in p.attributes} == {"criticality"}
+    assert {p.attributes["criticality"]: p.value for p in points} == (
+        admission.reading()["shed_total"]
+    )

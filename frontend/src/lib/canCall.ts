@@ -6,7 +6,7 @@ import {
   type MyNamespaceEntry,
   type WhoAmI,
 } from "../api";
-import { hasAdminClaim, wieldedRoles } from "./role";
+import { adminEverywhere, hasAdminClaim, wieldedRoles } from "./role";
 import type { NamespaceRole } from "./namespaceRole";
 
 /**
@@ -109,13 +109,13 @@ export const RANK: Record<MinRole, number> = { viewer: 1, writer: 2, admin: 3 };
 
 /**
  * True when the client can show that the current principal is allowed to
- * call `op` on the current namespace. An admin claim (or auth off) is
- * enough for anything; otherwise `role` must be known and reach the op's
- * minimum. `null` — list_mine not loaded, failed, or holding no row for the
+ * call `op` on the current namespace. An admin claim that reaches every
+ * namespace (`adminEverywhere`; or auth off) is enough for anything; otherwise
+ * `role` must be known and reach the op's minimum. `null` — list_mine not loaded, failed, or holding no row for the
  * namespace — is "unknown", and unknown never sends a request.
  */
 export function canCall(op: GatedOp, role: NamespaceRole | null, whoami: WhoAmI | null): boolean {
-  if (hasAdminClaim(whoami)) return true;
+  if (adminEverywhere(whoami)) return true;
   if (role === null) return false;
   return RANK[role] >= RANK[OP_MIN_ROLE[op].min];
 }

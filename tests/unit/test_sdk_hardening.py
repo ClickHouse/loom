@@ -759,30 +759,33 @@ def _holds_a_part_of_the_key(text: str) -> bool:
 def test_a_key_a_header_cannot_carry_is_refused_when_the_client_is_built_naming_the_option_alone(
     key: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Fails when a client is built on a key that is not printable ASCII once stripped, or
-    when the refusal, its printed traceback or a log record holds a part of the key."""
+    """Fails when a client is built on a key that is not printable ASCII once stripped,
+    when the refusal names other than where the key came from, or when the refusal, its
+    printed traceback or a log record holds a part of the key."""
 
     def from_the_environment() -> Agent:
         monkeypatch.setenv("LOOM_API_KEY", key)
         return Agent(org="o", namespace="n", agent="a", base_url="http://x")
 
     builds = [
-        lambda: Transport("http://x", api_key=key),
-        lambda: Agent(org="o", namespace="n", agent="a", base_url="http://x", api_key=key),
+        (lambda: Transport("http://x", api_key=key), "api_key"),
+        (
+            lambda: Agent(org="o", namespace="n", agent="a", base_url="http://x", api_key=key),
+            "api_key",
+        ),
     ]
     if "\0" not in key:  # an environment value cannot hold a NUL
-        builds.append(from_the_environment)
+        builds.append((from_the_environment, "LOOM_API_KEY"))
     with caplog.at_level("DEBUG"):
-        for build in builds:
+        for build, source in builds:
             with pytest.raises(LoomError) as ei:
                 build()
             err = ei.value
             assert type(err) is LoomError
             assert (err.category, err.retryable) == ("input", False)
             assert str(err) == (
-                "Transport: api_key (the argument, LOOM_API_KEY or ~/.loom/token) must be "
-                "printable ASCII: it holds a line break or another character outside "
-                "printable ASCII"
+                f"Transport: {source} must be printable ASCII: it holds a line break or "
+                "another character outside printable ASCII"
             )
             assert err.__cause__ is None and err.__context__ is None
             assert not _holds_a_part_of_the_key("".join(traceback.format_exception(err)))

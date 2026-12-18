@@ -494,8 +494,10 @@ of the document level and of sections no entry lists in `document_marks`.
 
 A page made from other documents, such as a summary or an FAQ, names them in
 `derived_from` on `knowledge.add`, `knowledge.upsert` or a `knowledge.bulk_add` entry: up
-to 50 sources, each with the revision the text was made from. `namespace` names a source
-in another namespace you can read (`@me` for your personal one); omitted, the page's own.
+to `knowledge_derived_from_max` sources (50 by default), each with the revision the text
+was made from. A longer list is refused with 422, reason `derived_from_limit`, before
+any source is read. `namespace` names a source in another namespace you can read (`@me`
+for your personal one); omitted, the page's own.
 
 ```json
 {
@@ -808,13 +810,14 @@ $ loom docs stale --namespace team-arch --cause decision
 ## Replaces and renames
 
 A document that supersedes others names them in `replaces` on `knowledge.add`,
-`knowledge.upsert`, a `knowledge.bulk_add` entry or `knowledge.update_metadata`: up to 10
-addresses. A plain `source_uri` names a document in the same namespace;
-`knowledge:<namespace>/<source_uri>` names one in another namespace, which you must be able
-to write. A repository's own document may name another file of its repository by its path,
-relative to its own (`../api/old.md`) or to the repository's root (`/docs/old.md`). The
-frontmatter keys `replaces` and `supersedes` declare the same links in the text, as a list
-or as one comma-separated value:
+`knowledge.upsert`, a `knowledge.bulk_add` entry or `knowledge.update_metadata`: up to
+`knowledge_replaces_max` addresses (10 by default); a longer list is refused with 422,
+reason `replaces_limit`, before any replaced document is read. A plain `source_uri` names
+a document in the same namespace; `knowledge:<namespace>/<source_uri>` names one in
+another namespace, which you must be able to write. A repository's own document may name
+another file of its repository by its path, relative to its own (`../api/old.md`) or to
+the repository's root (`/docs/old.md`). The frontmatter keys `replaces` and `supersedes`
+declare the same links in the text, as a list or as one comma-separated value:
 
 ```markdown
 ---
@@ -834,6 +837,9 @@ stored and the answer's `link_warnings` says why the entry is not linked, each w
 ```text
 Stored; supersedes: docs/old.md is not linked: it names no document you can write.
 ```
+
+Only the first `knowledge_replaces_max` frontmatter entries are linked; one
+`limit_exceeded` warning counts the entries.
 
 A frontmatter entry in another namespace that a sync or a worker wrote is linked by the
 next save from a person or an agent, whose write grant can be checked.
@@ -1152,9 +1158,10 @@ the server's notes (a mark's `note` and `cannot_check_note`, a check's `note` an
 - **Replaces….** The document view's **Replaces…** lists what the document's frontmatter
   declares it replaces, read-only, and edits the list its `replaces` field holds: a
   document of the namespace picked by its address, or any address typed as
-  `knowledge:<namespace>/<address>`, up to ten. A listed document a rename deleted is
-  marked **deleted**. Save sends `replaces`, stored only over the revision read; an entry
-  the server refuses is marked in the list. A list holding a document the person cannot
+  `knowledge:<namespace>/<address>`. A listed document a rename deleted is marked
+  **deleted**. Save sends `replaces`, stored only over the revision read; an entry the
+  server refuses is marked in the list, and a list longer than `knowledge_replaces_max`
+  shows the server's refusal. A list holding a document the person cannot
   read is shown read-only and not saved, as sending it without that document would end
   its link.
 - **Writes.** After a text write through **Add document** or **Replace…**, the anchor,

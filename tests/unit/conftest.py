@@ -130,6 +130,20 @@ def _no_usage_meter_state() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_client_config_file(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
+    """An SDK command reads the client config file `loom init` writes after a stored
+    session (`loom.credentials.CONFIG_FILE`); no test reads the machine's. A test that
+    writes one points the SDK at it. (Not `monkeypatch`, as `_no_usage_meter_state`
+    says.)"""
+    from loom import credentials
+
+    real = credentials.CONFIG_FILE
+    credentials.CONFIG_FILE = tmp_path_factory.getbasetemp() / "no-home" / "config.json"
+    yield
+    credentials.CONFIG_FILE = real
+
+
+@pytest.fixture(autouse=True)
 def _decision_links_closed() -> Iterator[None]:
     """The decision links gate reads closed, with no fleet read and nothing cached
     between tests; a test that links decisions opens it with

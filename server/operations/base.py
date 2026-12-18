@@ -14,6 +14,7 @@ from typing import Any, Literal, get_args
 from pydantic import BaseModel
 from pydantic.config import JsonDict
 
+from server.core.admission import Criticality
 from server.settings.catalog import OP_BUDGETS_P99_MS, OP_SHAPE_BUDGETS_P99_MS
 
 
@@ -63,6 +64,11 @@ MATURITIES: tuple[Maturity, ...] = get_args(Maturity)
 # for on every turn of every session); the op still ACCEPTS it, over MCP by
 # name and over HTTP / the SDKs, so a hidden field is unlisted, not removed.
 MCP_HIDDEN: JsonDict = {"x-mcp-hidden": True}
+
+# An input field that carries an upstream credential: a password, token or secret. No op
+# whose input holds one is served over MCP (tests/unit/test_mcp_credential_ops_hidden.py).
+# The marker changes neither validation nor what the HTTP schema means.
+CREDENTIAL: JsonDict = {"x-loom-credential": True}
 
 # The `client_timeout_s` of an op that, under the Postgres storage authority, first
 # waits until no process can still be copying what it removes into ClickHouse
@@ -141,9 +147,9 @@ class Operation:
     destructive: bool = False
     session_content: bool = False
     maturity: Maturity = "stable"
-    # The MCP tool name when it is not derived from `name`: an op MCP serves
-    # through a hand-written synthetic descriptor under a name clients already
-    # hold (`search.query` is the `loom_search` tool).
+    # The MCP tool name when it is not derived from `name`: a name clients already
+    # hold (`search.query` is the `loom_search` tool), or a rename, whose former name
+    # `RENAMED_TOOLS` in `server/transport/mcp_op.py` still answers.
     mcp_tool: str = ""
     # What an `audit=True` row records, from the input and the response; None records
     # the input as `audit.input_subject` shapes it (naming fields as sent, other text
@@ -179,6 +185,13 @@ class Operation:
     # handler can take where that outlasts the default: `PUBLISHER_WAIT_TIMEOUT_S` for an
     # op that waits out publishers.
     client_timeout_s: int = 0
+    # How this op's requests are shed when the process is near its request limit
+    # (server/core/admission.py): batch past admission_share_batch of the pool,
+    # background past admission_share_background, interactive only when it is full.
+    # Bulk writes, imports and re-embeds are batch; the source worker protocol and the
+    # work an agent hands off after a session are background; every other op is
+    # interactive.
+    criticality: Criticality = "interactive"
 
     @property
     def read_only(self) -> bool:

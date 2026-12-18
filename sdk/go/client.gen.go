@@ -272,9 +272,6 @@ type ChainEdge = wire.ChainEdge
 // ChainNode is a model used by Loom operations.
 type ChainNode = wire.ChainNode
 
-// ChainNodeRow is a model used by Loom operations.
-type ChainNodeRow = wire.ChainNodeRow
-
 // ChainRow is a model used by Loom operations.
 type ChainRow = wire.ChainRow
 
@@ -1408,12 +1405,6 @@ type DatasetOut = wire.DatasetOut
 
 // DatasetRejectedOut is a model used by Loom operations.
 type DatasetRejectedOut = wire.DatasetRejectedOut
-
-// DecisionChainInput is the request to decision.chain.
-type DecisionChainInput = wire.DecisionChainInput
-
-// DecisionChainOutput is the response from decision.chain.
-type DecisionChainOutput = wire.DecisionChainOutput
 
 // DecisionChangeOut is a model used by Loom operations.
 type DecisionChangeOut = wire.DecisionChangeOut
@@ -2915,6 +2906,9 @@ type MarkTrendDay = wire.MarkTrendDay
 // MarkedWrong is a model used by Loom operations.
 type MarkedWrong = wire.MarkedWrong
 
+// MemoriesWrittenLeft is a model used by Loom operations.
+type MemoriesWrittenLeft = wire.MemoriesWrittenLeft
+
 // MemoryAgentsListInput is the request to memory.agents_list.
 type MemoryAgentsListInput = wire.MemoryAgentsListInput
 
@@ -3544,6 +3538,12 @@ type MemoryStatusesInput = wire.MemoryStatusesInput
 
 // MemoryStatusesOutput is the response from memory.statuses.
 type MemoryStatusesOutput = wire.MemoryStatusesOutput
+
+// MemorySuggestionDecideInput is the request to memory.suggestion_decide.
+type MemorySuggestionDecideInput = wire.MemorySuggestionDecideInput
+
+// MemorySuggestionDecideOutput is the response from memory.suggestion_decide.
+type MemorySuggestionDecideOutput = wire.MemorySuggestionDecideOutput
 
 // MemorySuggestionsInput is the request to memory.suggestions.
 type MemorySuggestionsInput = wire.MemorySuggestionsInput
@@ -5188,6 +5188,12 @@ type SuccessorRef = wire.SuccessorRef
 
 // Suggestion is a model used by Loom operations.
 type Suggestion = wire.Suggestion
+
+// SuggestionDecided is a model used by Loom operations.
+type SuggestionDecided = wire.SuggestionDecided
+
+// SuggestionEdge is a model used by Loom operations.
+type SuggestionEdge = wire.SuggestionEdge
 
 // SuiteCase is a model used by Loom operations.
 type SuiteCase = wire.SuiteCase
@@ -7905,20 +7911,6 @@ func (s CuratorService) Status(ctx context.Context, opts ...Option[CuratorStatus
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[CuratorStatusOutput](s.client, ctx, "curator.status", in)
-}
-
-// Chain calls decision.chain.
-// Use WithInput to supply additional request fields.
-func (s DecisionService) Chain(ctx context.Context, memoryKey string, opts ...Option[DecisionChainInput]) (*DecisionChainOutput, error) {
-	in := applyOptions(opts)
-	in.MemoryKey = memoryKey
-	if in.Namespace == "" {
-		in.Namespace = s.client.identity.Namespace
-	}
-	if in.Org == "" {
-		in.Org = s.client.identity.Org
-	}
-	return callOperation[DecisionChainOutput](s.client, ctx, "decision.chain", in)
 }
 
 // Outcome calls decision.outcome.
@@ -11032,6 +11024,17 @@ func (s MemoryService) Statuses(ctx context.Context, in MemoryStatusesInput) (*M
 	return callOperation[MemoryStatusesOutput](s.client, ctx, "memory.statuses", in)
 }
 
+// SuggestionDecide calls memory.suggestion_decide.
+func (s MemoryService) SuggestionDecide(ctx context.Context, in MemorySuggestionDecideInput) (*MemorySuggestionDecideOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[MemorySuggestionDecideOutput](s.client, ctx, "memory.suggestion_decide", in)
+}
+
 // Suggestions calls memory.suggestions.
 // Use WithInput to supply additional request fields.
 func (s MemoryService) Suggestions(ctx context.Context, opts ...Option[MemorySuggestionsInput]) (*MemorySuggestionsOutput, error) {
@@ -13662,7 +13665,6 @@ var operationPolicies = map[string]operationPolicy{
 	"cost.summary":                           {idempotent: true, readOnly: true},
 	"curator.opinions_request":               {idempotent: true, readOnly: false},
 	"curator.status":                         {idempotent: true, readOnly: false},
-	"decision.chain":                         {idempotent: true, readOnly: true},
 	"decision.outcome":                       {idempotent: false, readOnly: false},
 	"decision.pr_block":                      {idempotent: true, readOnly: true},
 	"decision.precedents":                    {idempotent: true, readOnly: true},
@@ -13901,6 +13903,7 @@ var operationPolicies = map[string]operationPolicy{
 	"memory.set_from_messages":               {idempotent: false, readOnly: false},
 	"memory.stack":                           {idempotent: true, readOnly: true},
 	"memory.statuses":                        {idempotent: true, readOnly: true},
+	"memory.suggestion_decide":               {idempotent: true, readOnly: false},
 	"memory.suggestions":                     {idempotent: true, readOnly: true},
 	"memory.sweep_expired":                   {idempotent: true, readOnly: false},
 	"memory.timeline":                        {idempotent: true, readOnly: true},
@@ -14159,4 +14162,47 @@ var pastTimeOperations = map[string]pastTimeOperation{
 	"namespace.history_coverage": {fields: []string{"known_as_of", "as_of"}, block: "coverage"},
 	"search.query":               {fields: []string{"known_as_of", "as_of"}, block: "coverage"},
 	"skill.get":                  {fields: []string{"known_as_of"}, block: "coverage"},
+}
+
+// Operations whose request fields a client checks were applied: per field, in the
+// order the server lists them, the answer field only a server that applied it sends
+// (empty when ignored_args alone tells). A field of each entries item is written
+// entries[].<name>.
+var appliedFieldOperations = map[string][]appliedField{
+	"audit.list":                 {{"document", ""}, {"document_day", ""}, {"document_source", ""}},
+	"code.review_brief":          {{"order", ""}},
+	"code.repo.set_documents":    {{"auto_anchor_exclude", ""}, {"auto_anchors", ""}, {"body_marks", ""}},
+	"code.repo.set_pr_decisions": {{"read_back", "read_back"}},
+	"decision.precedents":        {{"namespaces", ""}},
+	"decision.record":            {{"depends_on", ""}, {"supersedes", ""}},
+	"erasure.list":               {{"person_email", ""}},
+	"namespace.register":         {{"document_auto_anchors", "document_rules"}, {"document_repo", "document_rules"}, {"document_review", "document_rules"}, {"link_suggestions", ""}, {"protected_prefixes", "document_rules"}},
+	"namespace.list_mine":        {{"include_review_counts", ""}},
+	"knowledge.source.add":       {{"repo", ""}, {"members_notified", ""}, {"backfill_days", ""}, {"recording_links", ""}},
+	"knowledge.source.update":    {{"repo", ""}, {"members_notified", ""}, {"read_again", ""}, {"recording_links", ""}, {"confirm", ""}, {"optout_reaction", ""}},
+	"knowledge.add":              {{"change_note", ""}, {"decisions", ""}, {"derived_from", ""}, {"expected_draft_sha256", ""}, {"expected_revision", "outcome"}, {"replaces", ""}},
+	"knowledge.bulk_add":         {{"entries[].derived_from", "sources_linked"}, {"entries[].expected_revision", "outcomes"}, {"entries[].replaces", "replaces_linked"}},
+	"knowledge.delete":           {{"expected_revision", "outcome"}},
+	"knowledge.get":              {{"draft", ""}, {"draft_id", ""}, {"include_hidden", ""}, {"include_turns", ""}, {"lines", ""}, {"turns_cursor", ""}},
+	"knowledge.citations.check":  {{"include_turns", ""}},
+	"knowledge.grep":             {{"include_hidden", ""}},
+	"knowledge.inspect":          {{"check_texts", ""}, {"decisions_of", ""}, {"document_budget_bytes", ""}, {"finding", ""}, {"sample_cursor", ""}, {"section_budget_bytes", ""}},
+	"knowledge.list":             {{"cause", ""}, {"deleted_only", ""}, {"delimiter", ""}, {"exclude_replaced", ""}, {"has_open_draft", ""}, {"hidden_not_checked", ""}, {"holds_hidden_text", ""}, {"mine", ""}, {"my_drafts", ""}, {"property_equals", ""}, {"protected", ""}, {"repo", ""}, {"rests_on", ""}, {"stale", ""}},
+	"knowledge.ingest":           {{"recheck_hidden", ""}},
+	"knowledge.outline":          {{"include_hidden", ""}},
+	"knowledge.search":           {{"include_hidden", ""}, {"include_turns", ""}},
+	"knowledge.synthesize":       {{"include_hidden", ""}, {"include_turns", ""}},
+	"knowledge.update_metadata":  {{"auto_anchors", ""}, {"check", ""}, {"confirm", "confirm_results"}, {"expected_revision", "outcome"}, {"hidden_visible", "hidden_visible"}, {"replaces", ""}, {"protected", "protected"}},
+	"knowledge.upsert":           {{"change_note", ""}, {"decisions", ""}, {"derived_from", ""}, {"expected_draft_sha256", ""}, {"expected_revision", "outcome"}, {"replaces", ""}},
+	"memory.for_file":            {{"include_documents", ""}},
+	"memory.search":              {{"since", ""}, {"until", ""}},
+	"memory.link":                {{"reaffirm", ""}, {"successor_key", ""}},
+	"memory.set_from_messages":   {{"source_class", ""}},
+	"namespace.worklist":         {{"upstream_key", ""}},
+	"run.active":                 {{"my_repos", ""}, {"pr_number", ""}},
+	"search.query":               {{"include_turns", ""}, {"since", ""}, {"until", ""}},
+	"session.brief_list":         {{"branch", ""}, {"key_prefixes", ""}, {"repo", ""}, {"saved_within_days", ""}, {"state", ""}},
+	"skill.decide":               {{"dry_run", "dry_run"}},
+	"task.counts":                {{"question_namespaces", ""}},
+	"task.list":                  {{"for_me", ""}},
 }

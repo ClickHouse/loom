@@ -1,5 +1,8 @@
 # frozen_string_literal: true
 
+require "logger"
+require "stringio"
+
 require_relative "test_helper"
 
 class ClientTest < LoomTest
@@ -69,6 +72,52 @@ class ClientTest < LoomTest
     assert_equal "PAST_TIME_NOT_ANSWERED", error.code
     assert error.retryable?
     assert_includes error.message, "coverage"
+  end
+
+  def test_a_person_filter_an_older_server_ignored_raises_not_applied
+    respond_json(200, { rows: [], ignored_args: %w[person_email] })
+
+    error = assert_raises(Loom::NotAppliedError) { client.erasure.list(person_email: "ada@example.com") }
+
+    assert_equal [%w[person_email], false, true, "NOT_APPLIED", "dependency", 200],
+                 [error.fields, error.stored, error.retryable, error.code, error.category, error.status]
+    assert_equal sent.headers["x-request-id"], error.request_id
+    assert_equal "erasure.list: this server does not support person_email; it answered without it", error.message
+  end
+
+  def test_a_guard_an_older_server_dropped_raises_not_applied_with_the_write_stored
+    respond_json(200, { deleted: true, chunks_tombstoned: 1, ignored_args: %w[expected_revision] })
+
+    error = assert_raises(Loom::NotAppliedError) do
+      client.knowledge.delete(source_uri: "https://example.com/a", expected_revision: 6)
+    end
+
+    assert_equal [%w[expected_revision], true, false], [error.fields, error.stored, error.retryable]
+    assert_equal "knowledge.delete: this server does not support expected_revision; it stored the write without it",
+                 error.message
+  end
+
+  def test_an_applied_answer_and_an_unsent_ignored_field_are_returned
+    respond_json(200, { rows: [] })
+    assert_equal({ "rows" => [] }, client.erasure.list(person_email: "ada@example.com"))
+
+    respond_json(200, { rows: [], ignored_args: %w[person_email] })
+    assert_equal %w[person_email], client.erasure.list(status: "done")["ignored_args"]
+
+    respond_json(200, { deleted: true, outcome: "deleted", revision: 7 })
+    assert_equal "deleted", client.knowledge.delete(source_uri: "https://example.com/a", expected_revision: 6)["outcome"]
+  end
+
+  def test_not_applied_is_logged_with_its_fields
+    io = StringIO.new
+    respond_json(200, { rows: [], ignored_args: %w[person_email] })
+
+    assert_raises(Loom::NotAppliedError) do
+      client(logger: Logger.new(io), log_level: :error).erasure.list(person_email: "ada@example.com")
+    end
+
+    assert_match(/erasure\.list not_applied fields=person_email rid=\S+/, io.string)
+    refute_includes io.string, "ada@example.com"
   end
 
   def test_an_answer_with_coverage_is_returned
@@ -392,24 +441,70 @@ class ClientTest < LoomTest
   end
 
   def test_a_base_url_whose_path_writes_an_at_sign_as_percent_40_builds_a_client
-    ["https://loom.example/%40team", "https://ci:made-up@loom.example/base"].each do |given|
+    given = "https://loom.example/%40team"
+
+    assert_equal given, Loom::Client.new(base_url: given).base_url
+  end
+
+  def test_a_base_url_with_a_query_or_an_underscore_in_its_host_builds_a_client
+    ["http://127.0.0.1:7777/base?key=word", "http://loom_server:7777"].each do |given|
       assert_equal given, Loom::Client.new(base_url: given).base_url
     end
   end
 
-  def test_a_base_url_with_user_information_or_a_query_or_an_underscore_in_its_host_builds_a_client
-    ["http://ci:made-up@127.0.0.1:7777", "http://127.0.0.1:7777/base?key=word", "http://loom_server:7777"].each do |given|
-      assert_equal given, Loom::Client.new(base_url: given).base_url
+  # Made-up addresses with user information, the empty one included.
+  WITH_USER_INFORMATION = ["https://ci:made-up@loom.example/base", "http://ci:made-up@127.0.0.1:7777",
+                           "https://made-up@loom.example", "HTTPS://ci:made-up@loom.example/base?key=word#frag",
+                           "http://@loom.example", "http://:@loom.example"].freeze
+
+  def test_a_base_url_with_user_information_builds_no_client_and_is_not_repeated
+    WITH_USER_INFORMATION.each do |given|
+      build = [-> { Loom::Client.new(base_url: given) },
+               lambda {
+                 Loom.reset_configuration!
+                 ENV["LOOM_BASE_URL"] = given
+                 Loom::Client.new
+               },
+               lambda {
+                 Loom.configure { |c| c.base_url = given }
+                 Loom::Client.new
+               }]
+      build.each do |new_client|
+        error = assert_raises(ArgumentError, given, &new_client)
+
+        assert_equal "Client: base_url must be an http(s) URL without user:password@", error.message
+        assert_nil error.cause, given
+      end
     end
   end
 
-  def test_a_client_on_a_base_url_with_user_information_sends_its_calls_to_the_server
+  def test_a_base_url_with_an_escaped_at_sign_in_its_host_part_builds_no_client_and_is_not_repeated
+    ["http://ci%40127.0.0.1:7777", "https://ci%40loom.example/base"].each do |given|
+      error = assert_raises(ArgumentError, given) { Loom::Client.new(base_url: given) }
+
+      assert_equal "Client: base_url must be an http(s) URL with a host", error.message
+      assert_nil error.cause, given
+    end
+  end
+
+  def test_a_client_is_not_built_on_the_server_s_address_with_user_information_and_sends_nothing
     respond_json(200, { found: false })
 
-    client(base_url: @server.base_url.sub("://", "://ci:made-up@")).get("k")
+    [{ api_key: "tok" }, {}].each do |credential|
+      error = assert_raises(ArgumentError) do
+        client(base_url: @server.base_url.sub("://", "://ci:made-up@"), **credential)
+      end
 
+      assert_equal "Client: base_url must be an http(s) URL without user:password@", error.message
+    end
+    assert_empty @server.requests
+
+    # The address alone is sent to, with the same request line and bearer.
+    client(api_key: "tok").get("k")
+
+    assert_equal "POST", sent.method
     assert_equal "/v1/memory.get", sent.path
-    assert_nil sent.headers["authorization"]
+    assert_equal "Bearer tok", sent.headers["authorization"]
   end
 
   def test_a_client_on_a_base_url_whose_path_writes_an_at_sign_as_percent_40_sends_its_calls_there
@@ -421,7 +516,7 @@ class ClientTest < LoomTest
   end
 
   def test_an_op_name_no_request_can_carry_is_an_argument_error_that_names_no_part_of_the_base_url
-    loom = client(base_url: @server.base_url.sub("://", "://ci:made-up@"))
+    loom = client(base_url: "#{@server.base_url}/base?key=word#frag")
 
     error = assert_raises(ArgumentError) { loom.call("memory get") }
 

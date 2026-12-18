@@ -75,6 +75,10 @@ Then it writes from each build and reads from the other, and checks:
   knows `cursor`, holds the older of two documents and not the newer from a
   build that knows the field, and is named in `ignored_args` by one that does
   not;
+- N lists `knowledge.get` over MCP as `loom_fetch` and not as
+  `loom_knowledge_get`, and answers a call to `loom_knowledge_get` as it answers
+  `loom_fetch`; a base build serves `loom_knowledge_get`, and answers
+  `loom_fetch` as an unknown tool unless it lists it;
 - a `knowledge.upsert` and a `knowledge.bulk_add` entry that name a revision that is
   not live are stored by neither on N, which answers `outcome: conflict` with
   `current` and the entry `conflict` in `outcomes`; a base build that does not know
@@ -443,6 +447,33 @@ class Server:
             raise AssertionError(f"{self.name} {op}: {r.status_code} {r.text[:400]}")
         return dict(r.json())
 
+    def mcp(
+        self, token: str, method: str, params: dict[str, Any], toolset: str = "all"
+    ) -> dict[str, Any]:
+        """The `result` of one JSON-RPC request on `/mcp?toolset=...`, sent with a fresh
+        `Mcp-Session-Id` as an MCP client's request after its `initialize`."""
+        sent = {
+            "Authorization": f"Bearer {token}",
+            "Mcp-Session-Id": uuid.uuid4().hex,
+            "Accept": "application/json, text/event-stream",
+        }
+        body = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
+        try:
+            r = httpx.post(
+                f"{self.url}/mcp",
+                params={"toolset": toolset},
+                json=body,
+                headers=sent,
+                timeout=CALL_TIMEOUT_S,
+            )
+        except httpx.TimeoutException as e:
+            raise AssertionError(
+                f"{self.name} {method}: no answer in {CALL_TIMEOUT_S:.0f} s"
+            ) from e
+        if r.status_code != 200 or "result" not in r.json():
+            raise AssertionError(f"{self.name} {method}: {r.status_code} {r.text[:400]}")
+        return dict(r.json()["result"])
+
     def page_assets(self) -> list[str]:
         """The `/assets/...` files this replica's dashboard page names."""
         page = httpx.get(f"{self.url}/", timeout=30).text
@@ -547,6 +578,7 @@ class Scenario:
         self.glossary_across()
         self.search_by_date_across()
         self.search_cursor_across()
+        self.fetch_tool_rename_across()
         self.guarded_writes_across()
         self.stored_length_across()
         self.decision_schema_across()
@@ -1508,6 +1540,61 @@ class Scenario:
                 continued or ignored,
                 f"{label} continues a search after its cursor or names cursor in ignored_args",
             )
+
+    def fetch_tool_rename_across(self) -> None:
+        """`knowledge.get` over MCP by its tool name, of one document N added. N lists it
+        as `loom_fetch` and not by its former name `loom_knowledge_get`, and answers a call
+        to the former name as it answers `loom_fetch`. A base build serves the former name;
+        it answers `loom_fetch` as an unknown tool, unless it lists it."""
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        uri = "gate://fetch-tool"
+        text = "The ferry leaves the north pier on the hour."
+        try:
+            self.call("N", "knowledge.add", {**scope, "source_uri": uri, "content": text})
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "N answers knowledge.add")
+            return
+        arguments = {"namespace": scope["namespace"], "source_uri": uri}
+
+        def listed(build: str) -> set[str]:
+            tools = self.builds[build].mcp(self.token, "tools/list", {}).get("tools") or []
+            return {str(t.get("name")) for t in tools}
+
+        def fetched(build: str, tool: str) -> dict[str, Any]:
+            params = {"name": tool, "arguments": arguments}
+            return self.builds[build].mcp(self.token, "tools/call", params)
+
+        def served(out: dict[str, Any]) -> bool:
+            body = out.get("structuredContent") or {}
+            return out.get("isError") is False and text in str(body.get("content") or "")
+
+        try:
+            new = listed("N")
+            self.check(
+                "loom_fetch" in new and "loom_knowledge_get" not in new,
+                "N lists loom_fetch and not loom_knowledge_get",
+            )
+            current, former = fetched("N", "loom_fetch"), fetched("N", "loom_knowledge_get")
+            self.check(
+                served(current) and former == current,
+                "N answers loom_knowledge_get with the document, as it answers loom_fetch",
+            )
+            self.check(
+                served(fetched("N-1", "loom_knowledge_get")), "N-1 serves loom_knowledge_get"
+            )
+            out = fetched("N-1", "loom_fetch")
+            if "loom_fetch" in listed("N-1"):
+                self.check(served(out), "N-1 serves loom_fetch, which it lists")
+                return
+            refusal = out.get("structuredContent") or {}
+            self.check(
+                out.get("isError") is True and refusal.get("code") == "UNKNOWN_OP",
+                "N-1 answers loom_fetch, which it does not list, as an unknown tool",
+            )
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "each build answers tools/list and tools/call over MCP")
 
     def guarded_writes_across(self) -> None:
         """On each build, a `knowledge.upsert` and then a `knowledge.bulk_add` entry with

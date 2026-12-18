@@ -195,12 +195,17 @@ def ch_target() -> dict[str, Any]:
     """Connection arguments for the explicitly configured store; skips without one."""
     if not ch_target_configured():
         pytest.skip(NO_CH_TARGET)
+    from server.settings.catalog import ClickHouseSettings
+
     port = int(os.environ.get("LOOM_CH_PORT", "8123"))
     return {
         "host": os.environ["LOOM_CH_HOST"],
         "port": port,
         "username": os.environ.get("LOOM_CH_USER", "loom"),
-        "password": os.environ.get("LOOM_CH_PASSWORD", ""),
+        # The server's own default, so a run that sets no password logs in as the server does.
+        "password": os.environ.get(
+            "LOOM_CH_PASSWORD", ClickHouseSettings.model_fields["ch_password"].default
+        ),
         "database": os.environ.get("LOOM_CH_DATABASE", "loom"),
         "secure": port == 8443 or os.environ.get("LOOM_CH_SECURE", "").lower() == "true",
     }

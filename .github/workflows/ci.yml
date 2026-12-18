@@ -1267,8 +1267,8 @@ jobs:
           tests/integration/test_instructions.py
       # The usage meter's billing cases include a POLICY_FORBIDDEN refusal, so they run
       # against a server that enforces the history policy (`policy_mode` is read at boot),
-      # and so do the history policy's cases of an update by id, of a cap by agent and of a
-      # breadth leaf by agent after a marked call.
+      # and so do the history policy's cases of an update by id, of a cap by agent, of a
+      # breadth leaf by agent after a marked call and of an MCP call that names no agent.
       - name: Boot control plane with the history policy enforced
         id: policy_on
         if: matrix.part == 'isolation' && !cancelled() && steps.migrate.outcome == 'success'
@@ -1294,6 +1294,7 @@ jobs:
           tests/integration/test_policy.py::test_an_update_by_id_is_judged_by_the_rules_of_the_rows_namespace
           tests/integration/test_policy.py::test_a_cap_by_agent_counts_the_calls_of_an_op_whose_input_takes_no_agent
           tests/integration/test_policy.py::test_a_marked_call_makes_a_breadth_leaf_keyed_by_agent_unknown_for_the_agent_it_is_recorded_under
+          tests/integration/test_policy.py::test_an_mcp_call_that_names_no_agent_is_recorded_and_judged_under_its_connections_agent
       # The statement corpus: every builder's shapes through
       # EXPLAIN QUERY TREE on the migrated service, and shapes.txt in step
       # with the builders. ~10 s; a rejection here is a statement that would
@@ -1627,6 +1628,7 @@ jobs:
           tests/integration/test_signing_keys_pg.py
           tests/integration/test_service_accounts_pg.py
           tests/integration/test_namespace_invites_pg.py
+          tests/integration/test_revocations_oauth_state_pg.py
           tests/integration/test_audit_verifier.py
           tests/integration/test_bench_drain_rate.py
           tests/integration/test_pg_lanes.py
@@ -1648,6 +1650,7 @@ jobs:
           tests/integration/test_kind_records.py
           tests/integration/test_kind_op_budgets.py
           tests/integration/test_set_aside.py
+          tests/integration/test_suggestion_decide.py::test_accept_under_postgres_authority
           tests/integration/test_experiment_status.py
           tests/integration/test_memory_chain.py
           tests/integration/test_redact_kind_records.py
@@ -1815,6 +1818,9 @@ jobs:
           tests/integration/test_namespaces_head_pg.py
           tests/integration/test_registry_reads_pg.py
           tests/integration/test_code_repos_head_pg.py
+          tests/integration/test_code_repos_changes_pg.py
+          tests/integration/test_registry_settings_pg.py
+          tests/integration/test_registry_plane_reads_pg.py
           tests/integration/test_jobs_pg.py
           tests/integration/test_delete_version_jobs_pg.py
           tests/integration/test_pg_publish_jobs.py
@@ -1839,6 +1845,11 @@ jobs:
           tests/integration/test_conflict_allowlist_pg.py
           tests/integration/test_calibration_pg.py
           tests/integration/test_conversation_states_pg.py
+          tests/integration/test_shared_heads_pg.py
+          tests/integration/test_knowledge_sources_pg.py
+          tests/integration/test_conversation_saved_messages_live_ch.py
+          tests/integration/test_conversation_unsave_message_live_ch.py
+          tests/integration/test_knowledge_source_lists_pg.py
           tests/integration/test_knowledge_job_leases_pg.py
           tests/integration/test_pg_learnings_erasure.py
           tests/integration/test_learnings_postgres.py

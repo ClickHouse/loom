@@ -408,12 +408,14 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     # ---- Namespace lifecycle + membership ----
     "namespace.register": (
-        "Create a shared memory workspace within an org; caller (a "
-        "delegated token: its creator) becomes admin. `visibility` "
-        "defaults to private (members-only); pass "
+        "Create a shared memory workspace within an org; on a new name "
+        "the caller (a delegated token: its creator) becomes admin. The "
+        "owner a first write named completes that namespace's registration "
+        "while nobody else holds a live grant on it, and gains no role by "
+        "it. `visibility` defaults to private (members-only); pass "
         "`public` for org-wide discoverability via namespace.browse. "
         "On an existing namespace, every setting the call omits keeps its "
-        "stored value, except `tags`, which are replaced whole. "
+        "stored value; `tags`, when sent, replace the stored list whole. "
         "`retrieval_defaults` ({search_mode, top_k, auto_touch, "
         "include_tags, bodies, reinforcement_weight}) sets what a search "
         "that leaves those fields unset runs on this namespace; an "
@@ -1088,13 +1090,6 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "each with its reasoning, rejected alternatives, and — when known — "
         "what actually happened afterwards. Set with_outcome_only to see only "
         "precedents whose outcome was later recorded. " + UNCONFIRMED_LEADS
-    ),
-    "decision.chain": (
-        "Replaced by memory.chain; removed in the next release. Trace a "
-        "decision's chain: upstream (what caused or influenced it, and what it "
-        "depends_on or is derived_from) and/or downstream (what it went on to "
-        "cause, and what rests on it), up to 4 hops. Nodes that are decisions "
-        "come with their record."
     ),
     "decision.outcome": (
         "Close the loop on a decision once reality has answered: record what "

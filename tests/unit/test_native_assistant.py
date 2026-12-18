@@ -165,11 +165,13 @@ def test_every_planned_read_is_inside_the_tool_bound(
     async def scenario() -> None:
         tool = tools.Tools("org", "ns", "t", "r")
         for op, args in plan:
-            await tool.call("loom_" + op.replace(".", "_"), args, origin="host_context")
+            await tool.call(OPERATIONS_BY_NAME[op].mcp_tool_name, args, origin="host_context")
 
     # The transport is replaced here, so the bound is the one check a planned read meets.
     asyncio.run(scenario())
-    assert [name for name, _ in offline] == ["loom_" + op.replace(".", "_") for op in operations]
+    assert [name for name, _ in offline] == [
+        OPERATIONS_BY_NAME[op].mcp_tool_name for op in operations
+    ]
     for (_, sent), (_, planned) in zip(offline, plan, strict=True):
         assert {k: sent[k] for k in planned if k in sent} == planned
 
@@ -259,6 +261,10 @@ def test_a_change_of_topic_searches_with_one_earlier_question_not_the_conversati
             'Context: Memories page, memory "deploy/loom-window"\n\nWhy did this change?',
             'memory "deploy/loom-window"\nWhy did this change?',
         ),
+        (
+            'Context: Documents page, document "Home page, draft"\n\nWho wrote it?',
+            'document "Home page, draft"\nWho wrote it?',
+        ),
     ],
 )
 def test_the_page_a_question_is_asked_from_stays_out_of_its_plan(
@@ -271,6 +277,19 @@ def test_the_page_a_question_is_asked_from_stays_out_of_its_plan(
     ]
     # The model still reads the question as it was sent, its page included.
     assert {"role": "user", "content": sent} in messages
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Context: Documents page, first page, draft",
+        "Context: Documents page, first page, draft\nWho wrote it?\n\nWhen?",
+        "Context: Documents page,missing space\n\nWho wrote it?",
+        "Context: page\n\nWho wrote it?",
+    ],
+)
+def test_incomplete_page_context_stays_in_the_question(message: str) -> None:
+    assert context.asked(message) == (message, "")
 
 
 def test_the_model_is_offered_no_input_the_mcp_listing_hides() -> None:
@@ -305,7 +324,7 @@ def test_every_tool_the_model_may_be_offered_says_what_it_does(
     every = context.relevant({"insights.catalog", "help.search"})
     offered = tools.Tools("org", "ns", "t", "r").descriptors(every)
     assert {t["function"]["name"] for t in offered} == {
-        "loom_" + op.replace(".", "_") for op in every
+        OPERATIONS_BY_NAME[op].mcp_tool_name for op in every
     }
     for tool in offered:
         name, text = tool["function"]["name"], tool["function"]["description"]

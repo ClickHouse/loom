@@ -53,7 +53,10 @@ NAMESPACE_LIST_MAX = 500
 
 class ErasureRequestInput(BaseModel):
     org: str
-    # What `scope_value` names: `user_id` (one user across the org's namespaces, org admin only),
+    # What `scope_value` names: `user_id` (the rows filed under one user id, the end user an
+    # agent or an end-user token named, across the org's namespaces, org admin only; what a
+    # person writes under their own account is filed under another user id, usually `-`,
+    # and stays),
     # `namespace` (one namespace, admin on it), `namespace_list` (several, org admin only) or
     # `session` (one session's raw turns and its queued extraction, admin on its namespace)
     # or `speaker` (one person's turns in meetings and chats, from a speaker preview: admin
@@ -118,16 +121,7 @@ class ErasureRequestInput(BaseModel):
         _check_encodable_scope(self.scope_value)
         _check_user_scope(self.scope_type, self.scope_value)
         if self.scope_type == "namespace_list":
-            try:
-                names = parse_namespace_list(self.scope_value)
-            except ValueError as e:
-                raise ValueError(f"namespace_list scope_value: {e}") from None
-            if not names:
-                raise ValueError("namespace_list scope_value names no namespace")
-            if len(names) > NAMESPACE_LIST_MAX:
-                raise ValueError(
-                    f"namespace_list scope_value names more than {NAMESPACE_LIST_MAX} namespaces"
-                )
+            _check_namespace_list(self.scope_value)
         elif not self.external:
             raise ValueError("external=false is only allowed for scope_type namespace_list")
         return self
@@ -153,6 +147,22 @@ def _check_user_scope(scope_type: str, scope_value: str) -> None:
         raise ValueError(f"user_id scope_value {scope_value!r} names no user")
 
 
+def _check_namespace_list(scope_value: str) -> list[str]:
+    """The names a `namespace_list` scope value holds; ValueError when it names none,
+    too many, or is no list."""
+    try:
+        names = parse_namespace_list(scope_value)
+    except ValueError as e:
+        raise ValueError(f"namespace_list scope_value: {e}") from None
+    if not names:
+        raise ValueError("namespace_list scope_value names no namespace")
+    if len(names) > NAMESPACE_LIST_MAX:
+        raise ValueError(
+            f"namespace_list scope_value names more than {NAMESPACE_LIST_MAX} namespaces"
+        )
+    return names
+
+
 def _check_encodable_scope(scope_value: str) -> None:
     # No stored row holds a lone surrogate and no statement can bind one, so a saga of
     # such a scope could not finish. A name spelled as an escape inside a scope's own
@@ -167,6 +177,13 @@ class _ErasureStepResult(BaseModel):
     step: str
     rows_affected: int
     notes: str = ""
+
+
+class MemoriesWrittenLeft(BaseModel):
+    # A namespace holding memories the erased user wrote under their own account.
+    namespace: str
+    # How many there, deleted ones included.
+    memories: int
 
 
 class ErasureRequestOutput(BaseModel):
@@ -205,6 +222,17 @@ class ErasureRequestOutput(BaseModel):
     steps_completed: list[str] = Field(default_factory=list)
     # Request fields the server did not apply: the removed `purge`.
     ignored_args: list[str] = Field(default_factory=list)
+    # For a `user_id` erasure, the memories the user wrote under their own account (as a
+    # person, a service account whose subject is one of the user's spellings, or a token
+    # the person made, directly or below a token of theirs, revoked or expired ones
+    # included), deleted ones included, and filed under
+    # another user id, usually '-', by namespace, at most 100: outside the scope, so the
+    # erasure left them; a namespace erasure removes them. `[]` for none or another scope,
+    # `None` when it could not be read. Read at the call, less the namespaces the caller
+    # may not read; no part of the receipt.
+    memories_written_left: list[MemoriesWrittenLeft] | None = Field(default_factory=list)
+    # True when more namespaces hold such memories than the list names.
+    memories_written_left_truncated: bool = False
 
 
 # ============================================================
@@ -297,6 +325,17 @@ class ErasureStatusOutput(BaseModel):
     # True when the list is not whole: the org's collections hold more than the 1000 sources
     # examined, or more than 100 of those have no reader.
     sources_without_reader_truncated: bool = False
+    # For a `user_id` erasure, the memories the user wrote under their own account (as a
+    # person, a service account whose subject is one of the user's spellings, or a token
+    # the person made, directly or below a token of theirs, revoked or expired ones
+    # included), deleted ones included, and filed under
+    # another user id, usually '-', by namespace, at most 100: outside the scope, so the
+    # erasure left them; a namespace erasure removes them. `[]` for none or another scope,
+    # `None` when it could not be read. Read at the call, less the namespaces the caller
+    # may not read; no part of the receipt.
+    memories_written_left: list[MemoriesWrittenLeft] | None = Field(default_factory=list)
+    # True when more namespaces hold such memories than the list names.
+    memories_written_left_truncated: bool = False
     # Documents the erasure skipped because a legal hold covered them; namespace admins of
     # their namespaces and org admins, less the restricted namespaces and collections an
     # org admin may not read.
@@ -337,11 +376,12 @@ class ErasureStatusOutput(BaseModel):
 class ErasureExportInput(BaseModel):
     org: str
     # `user_id` exports one user's rows across the org (org admin only); `namespace` exports
-    # one namespace (admin on it). `namespace_list` is read as a namespace name; there is no
-    # session export.
+    # one namespace (admin on it); `namespace_list` exports several (org admin only). There
+    # is no session export.
     scope_type: ExportScopeType
-    # The user id or namespace to export; never a mirror's or code store's name (`acl-` or
-    # `crs-` and 24 hex digits).
+    # The user id, the namespace, or (for `namespace_list`) a JSON array of 1–500 names or
+    # {"namespaces": [...]}; never a mirror's or code store's name (`acl-` or `crs-` and 24
+    # hex digits).
     scope_value: str
     requester: str = Field(..., description="email or service account requesting the export")
     include_tombstoned: bool = Field(
@@ -354,9 +394,18 @@ class ErasureExportInput(BaseModel):
     section_limit: int = Field(default=10_000, ge=1, le=100_000)
 
     @model_validator(mode="after")
-    def _names_a_user(self) -> ErasureExportInput:
+    def _scope_is_valid(self) -> ErasureExportInput:
         _check_encodable_scope(self.scope_value)
         _check_user_scope(self.scope_type, self.scope_value)
+        if self.scope_type == "namespace_list":
+            # A name the list's JSON spells as an escape UTF-8 cannot encode is no stored
+            # namespace, and no statement can bind it. A stored saga's scope may hold one,
+            # so the shared check lets it through and the export refuses it here.
+            if not all(valid_unicode(n) for n in _check_namespace_list(self.scope_value)):
+                raise ValueError(
+                    "namespace_list scope_value names a namespace holding a lone surrogate "
+                    "(half of a UTF-16 pair), which UTF-8 cannot encode"
+                )
         return self
 
 
@@ -372,7 +421,7 @@ class ErasureExportOutput(BaseModel):
     org: str
     # Echo of the requested scope kind.
     scope_type: ExportScopeType
-    # Echo of the requested user id or namespace.
+    # Echo of the requested user id, namespace or namespace list.
     scope_value: str
     # Echo of who asked for the export.
     requester: str
@@ -383,7 +432,7 @@ class ErasureExportOutput(BaseModel):
     # `loom.memory` rows in scope (under the Postgres authority, its heads); tombstoned rows
     # too when `include_tombstoned`.
     memory: ErasureExportSection
-    # Knowledge chunk rows of the namespace, or every one the user wrote for a `user_id` scope.
+    # Knowledge chunk rows of the namespaces, or every one the user wrote for a `user_id` scope.
     knowledge: ErasureExportSection
     # Turns and saved messages in scope with their `sensitivity`, up to
     # `erasure_export_conversation_max_bytes` of text plus the turn that crosses it.
