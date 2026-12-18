@@ -50,7 +50,7 @@ def test_the_first_field_in_alphabetical_order_is_named() -> None:
         {"org": "clé", "namespace": "中文", "agent": "\U0001f600", "user_id": "-"},
         {"org": "o", "memory_key": LONE, "value": LONE},
         {"org": "o" * ORG_MAX_BYTES, "from_org": "\U0001f600" * (ORG_MAX_BYTES // 4)},
-        dict.fromkeys(NAMESPACE_FIELDS, "N s/:\x00." * 16),
+        dict.fromkeys(NAMESPACE_FIELDS, ("N s/:\x00." * NAMESPACE_MAX_LEN)[:NAMESPACE_MAX_LEN]),
         {"namespace": ["n" * 200], "org": {"o": "o" * 5_000}, "to_namespace": 7},
         {"agent": "a" * 5_000, "base_namespace": "n" * 200, "namespaces": ["n" * 200]},
     ],
@@ -73,7 +73,7 @@ def test_arguments_with_no_such_field_are_not_refused(args: Any) -> None:
     """Fails when the check refuses a call for a field it does not own, or for a name
     within its bound: a non-object body, a value of another type, text that encodes, a
     string outside the identity, an org of 2,048 bytes, a namespace of 128 characters
-    whatever they are: the check judges the length alone."""
+    that encode: of such a name the check judges the length alone."""
     assert unservable_name(args) is None
 
 

@@ -6,7 +6,7 @@ One rule set for every place that accepts a namespace name — the
 (`namespace_autoregister.refuse_new_name`), and the SPA's create dialog — so
 they cannot drift apart. A name of another alphabet that already holds rows stays
 readable, writable and erasable. Of the rule, every call that names a namespace
-keeps the length alone, for a new name and for one in use, before anything is read
+keeps the length, for a new name and for one in use, before anything is read
 of it (`sent_name_refusal`, which bounds an org too).
 
 The shape: 1–128 chars of lowercase `[a-z0-9-]`, starting with a letter
