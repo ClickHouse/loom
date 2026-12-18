@@ -104,19 +104,26 @@ async def test_resolve_reads_inside_the_scope_and_marks_by_id(
 ) -> None:
     """The scope narrows a read of the named failures, sent with sequential consistency:
     a failure another replica recorded a moment ago is marked too. The mutation names the
-    orgs and the ids that read answered, and no term of the scope."""
+    orgs and the ids that read answered, and no term of the scope, and is sent after the
+    sequential scope of the read has ended."""
     from server.core.ch import sequential_reads_active
     from server.insights.api.models_ops import ProjectionFailureResolveInput
     from server.insights.app.ops import handle_projection_failures_resolve
 
-    sequential: list[bool] = []
+    # the read and the mutation, each with whether a sequential scope was active as it was sent
+    sequential: list[tuple[str, bool]] = []
 
     def active(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        sequential.append(sequential_reads_active())
+        sequential.append(("read", sequential_reads_active()))
         return [{"failure_id": _READABLE}]
 
+    class _ScopeNotingCH(RecordingCH):
+        async def execute(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> None:
+            sequential.append(("mutation", sequential_reads_active()))
+            await super().execute(sql, params, **kw)
+
     ch = (
-        RecordingCH()
+        _ScopeNotingCH()
         .on("FROM loom.namespace_grants", [])
         .on("FROM loom.memory_projection_failures", active)
         .install(monkeypatch, "server.memory.app.projection_failures")
@@ -134,7 +141,7 @@ async def test_resolve_reads_inside_the_scope_and_marks_by_id(
     assert _excludes_restricted(read.sql, read.params)
     assert "status = 'active'" in read.sql
     assert (read.params["orgs"], read.params["failure_ids"]) == (["dev"], [_READABLE, _HIDDEN])
-    assert sequential == [True]
+    assert sequential == [("read", True), ("mutation", False)]
     assert out.resolved == 2  # the ids asked
 
 
