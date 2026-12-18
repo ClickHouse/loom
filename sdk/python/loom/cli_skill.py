@@ -96,6 +96,7 @@ import httpx
 
 from loom import _checkout, cli_output
 from loom.cli_declaration import agent_options
+from loom.cli_default_namespace import take_identity
 from loom.cli_output import print_notes
 from loom.credentials import SERVER_HELP
 from loom.errors import LoomError, NotAppliedError
@@ -451,7 +452,9 @@ def add_parser(sub: Any) -> None:
     )
     actions = p.add_subparsers(dest="action", required=True)
     listing = _action(actions, "list", "list the skills the server holds", _LIST_HELP)
-    listing.add_argument("--namespace", help="namespace to list under (default: the token's first)")
+    listing.add_argument(
+        "--namespace", help="namespace to list under (default: your token's default)"
+    )
     listing.add_argument(
         "--scope",
         choices=tuple(SCOPES),
@@ -498,7 +501,9 @@ def add_parser(sub: Any) -> None:
     _caller_flags(show)
     check = _action(actions, "check", "check a folder and list the operations it names", _HELP)
     check.add_argument("dir", help="the skill folder: it holds SKILL.md")
-    check.add_argument("--namespace", help="namespace to check under (default: the token's first)")
+    check.add_argument(
+        "--namespace", help="namespace to check under (default: your token's default)"
+    )
     _caller_flags(check)
     save = _action(actions, "save", "save a folder as a namespace's next draft", _SAVE_HELP)
     save.add_argument("dir", nargs="?", help="the skill folder: it holds SKILL.md")
@@ -923,11 +928,15 @@ async def _session(
         **agent_options(),
     )
     try:
-        # The identity, from the token unless given, as `loom call` reads it.
-        claims = agent.transport.token_claims()
-        agent.org = args.org or (claims.org if claims else None) or "dev"
-        agent.namespace = namespace or (
-            claims.namespaces[0] if claims and claims.namespaces else "local"
+        # The identity, from the token unless given. An action with no --namespace
+        # option (`show --builtin`) reads it quietly: what the namespace token stands
+        # for is printed with the skill.
+        await take_identity(
+            agent,
+            f"loom skill {args.action}",
+            org=args.org or "",
+            namespace=namespace or "",
+            quiet="namespace" not in vars(args),
         )
         yield agent
     finally:

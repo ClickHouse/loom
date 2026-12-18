@@ -13,6 +13,10 @@ user and assistant messages, with streaming or whole responses. The op accepts a
 and history. Callers provide history; Loom stores no conversation for these interfaces.
 A system message, file, tool result or model supplied by a client cannot override the
 server's runtime. The namespace header and existing op identity tuple keep their meaning.
+The chat route takes the caller's `X-Request-Id` as the answer's request id, as an op
+does: 1 to 64 letters, digits, `.`, `_` or `-`, else a fresh UUID. The answer's ledger
+row, its log lines and the route's ClickHouse statements carry it, and every response
+echoes it: a stream, a whole answer, a refusal and a 401 alike.
 
 ```mermaid
 flowchart LR

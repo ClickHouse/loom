@@ -491,7 +491,8 @@ async def _mine(
 ) -> tuple[str, dict[str, Any], TokenClaims | None]:
     """The org asked about, what `namespace.list_mine` answers for it and the token's
     claims (None without a token)."""
-    # Neither op names a namespace.
+    # Neither op names a namespace. The org is `--org`, else the token's, a `*` token's
+    # the one the server answers (`take_identity`).
     async with _session(argparse.Namespace(**{**vars(args), "namespace": ""}), base_url) as agent:
         answer: dict[str, Any] = await agent.call(OP, {})
         return agent.org, answer, agent.transport.token_claims()
@@ -708,7 +709,7 @@ def _refused_setting(args: argparse.Namespace, given: Mapping[str, Any]) -> None
     allowed = {f.field for f in forms(REGISTER_OP)} - set(NOT_SET)
     for name, value in given.items():
         if name == "tag_registry":
-            # The run's namespace: a call that names none writes to the token's first.
+            # The run's namespace: a call that names none writes to the token's default.
             call += cli_output.option("--namespace", args.namespace)
             raise _Usage(
                 f"tag_registry is not set here: {REGISTER_OP} adds or replaces an entry by "

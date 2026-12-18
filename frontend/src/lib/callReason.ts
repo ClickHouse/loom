@@ -204,6 +204,9 @@ export const PAGE_OP_MIN_ROLE = {
   // rows ticked on it.
   "memory.apply": "writer",
   "memory.verify": "writer",
+  // Set this aside too, on the Review queue's Upstream changes tab and the memory drawer's
+  // Upstream changes section, and the drawer's Restore of a set-aside memory.
+  "memory.set_aside": "writer",
   // Every upstream-note settle (the Review queue's Upstream changes tab, the memory drawer's
   // Upstream changes section and its Rests on…), and the counts of what rests on a memory
   // shown before a change.

@@ -45,6 +45,7 @@ from server.tasks.api.models_run import (
     RunGetInput,
     RunGetOutput,
 )
+from tests.unit.docs_cli import DEFAULT_ROUTE, default_namespace_reply
 from tests.unit.test_cli_curator import _wired
 
 ME = "human:sam"
@@ -145,6 +146,8 @@ class _Server:
         return [body for name, body in self.calls if name == op]
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path == DEFAULT_ROUTE:
+            return default_namespace_reply(request)
         op = request.url.path.removeprefix("/v1/")
         if self.down[op]:
             self.down[op] -= 1

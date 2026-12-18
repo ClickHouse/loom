@@ -458,18 +458,25 @@ async def require_storage_authority(ch: Any) -> None:
 async def carry_clickhouse_only_rows(ch: Any) -> None:
     """The rows an earlier build kept in ClickHouse, moved into Postgres before this
     process or a worker it leads serves them from Postgres alone: the regression suites
-    and instance transfers a ClickHouse-only deployment left, the conversation threads
-    every earlier build kept in ClickHouse alone, the document sources' sync rows, which
-    1.4 kept in ClickHouse under the Postgres authority too, the KeeperMap mirror latch an
-    earlier build left, then each one-time step's copy. Under ClickHouse-only each returns
-    before any statement. Runs before `require_session_protection`, whose `ensure` reads
-    the Postgres latch alone."""
+    and instance transfers a ClickHouse-only deployment left, the conversation threads and
+    saved messages every earlier build kept in ClickHouse alone, the document sources' sync
+    rows, which 1.4 kept in ClickHouse under the Postgres authority too, the KeeperMap
+    mirror latch an earlier build left, then each one-time step's copy. Under
+    ClickHouse-only each returns before any statement. Runs before
+    `require_session_protection`, whose `ensure` reads the Postgres latch alone."""
     from server.identity.app import transfers_boot
-    from server.knowledge.app import latch_boot, source_states_boot, suites_boot, threads_boot
+    from server.knowledge.app import (
+        latch_boot,
+        saved_boot,
+        source_states_boot,
+        suites_boot,
+        threads_boot,
+    )
 
     await suites_boot.copy_at_boot(ch)
     await transfers_boot.carry_at_boot(ch)
     await threads_boot.copy_at_boot(ch)
+    await saved_boot.copy_at_boot(ch)
     await source_states_boot.copy_at_boot(ch)
     await latch_boot.copy_at_boot(ch)
     await carry_moved_queues(ch)
@@ -593,6 +600,12 @@ def _copy_oauth_state(ch: Any, unfinished: Unfinished) -> Step:
     from server.auth import oauth_store
 
     return oauth_store.copy_step(ch)
+
+
+def _copy_scim_users(ch: Any, unfinished: Unfinished) -> Step:
+    from server.auth import scim
+
+    return scim.copy_step(ch)
 
 
 def _document_catalog(ch: Any, unfinished: Unfinished) -> Step:
@@ -756,6 +769,8 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     # The live clients, refresh grants and owed revocations, then ClickHouse's partition of
     # refresh grants dropped.
     "table_copied:oauth_state": _copy_oauth_state,
+    # Every SCIM user, deactivated and deleted ones too.
+    "table_copied:scim_users": _copy_scim_users,
     "heads_copied:document_catalog": _document_catalog,
     "heads_copied:document_uploaders": _document_uploaders,
     # The active and abandoned projection failures, then the ClickHouse rows deleted but for

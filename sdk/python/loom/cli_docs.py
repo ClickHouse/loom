@@ -19,7 +19,7 @@
   loom docs publish --row 1
   loom docs deleted docs/
 
-Every command acts in `--namespace` (default: the first namespace of your token, as
+Every command acts in `--namespace` (default: your token's default namespace, as
 `loom call` reads it; for `from-code`, the repository's trunk). `--repo` names a
 repository by its code namespace, owner/name, host/owner/name, remote URL or id. A
 document is its source_uri, its `knowledge:<namespace>/<source_uri>` address, or with
@@ -52,6 +52,12 @@ from typing import TYPE_CHECKING, Any, Literal, TextIO
 
 from loom import _checkout
 from loom.cli_declaration import agent_options
+from loom.cli_default_namespace import (
+    code_org,
+    command_name,
+    take_default_namespace,
+    take_identity,
+)
 from loom.credentials import SERVER_HELP
 from loom.errors import LoomError, NotAppliedError
 
@@ -589,7 +595,7 @@ def add_parser(sub: Any) -> None:
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    common = common_options("the namespace to act in (default: your token's first namespace)")
+    common = common_options("the namespace to act in (default: your token's default namespace)")
     actions = p.add_subparsers(dest="action", required=True)
     cli_docs_files.add_ls_parser(actions, common)
     cli_docs_files.add_cat_parser(actions, common)
@@ -758,7 +764,14 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
 
     async def go() -> int:
         try:
-            async with docs_session(args, base_url) as agent:
+            # `from-code` writes to the repository's trunk unless --namespace names one,
+            # in the code plane's org. A document target may name its own namespace: the
+            # token's default is asked only when it names none (`resolve_document`).
+            code = args.action == "from-code"
+            later = not args.namespace and bool(_document_target(args))
+            async with docs_session(
+                args, base_url, defaults_namespace=not (code or later), plane=code
+            ) as agent:
                 return await runner(args, agent)
         except Stop as e:
             return e.code
@@ -770,13 +783,31 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
     return asyncio.run(go())
 
 
+def _document_target(args: argparse.Namespace) -> str:
+    """The document the action names (`cat`'s address, a target, `--uri`), '' for none."""
+    return str(
+        getattr(args, "address", None)
+        or getattr(args, "target", None)
+        or getattr(args, "uri", None)
+        or ""
+    )
+
+
 @contextlib.asynccontextmanager
 async def docs_session(
-    args: argparse.Namespace, base_url: str | None, *, consumer: str = ""
+    args: argparse.Namespace,
+    base_url: str | None,
+    *,
+    consumer: str = "",
+    quiet: bool = False,
+    defaults_namespace: bool = True,
+    plane: bool = False,
 ) -> AsyncIterator[Agent]:
     """An agent with the stored session on `--namespace` and `--org`, each from the token
-    unless given (as `loom call` reads them), labelled `consumer` ('' leaves the label to
-    the token), closed on the way out."""
+    unless given (`take_identity`; the namespace only when `defaults_namespace`, the org
+    the code plane's for a `*` token where `plane`, and a line on standard error unless
+    `quiet`), labelled `consumer` ('' leaves the label to the token), closed on the way
+    out."""
     from loom.agent import Agent
 
     agent = Agent(
@@ -789,10 +820,14 @@ async def docs_session(
         **agent_options(),
     )
     try:
-        claims = agent.transport.token_claims()
-        agent.org = args.org or (claims.org if claims else None) or "dev"
-        agent.namespace = args.namespace or (
-            claims.namespaces[0] if claims and claims.namespaces else "local"
+        await take_identity(
+            agent,
+            command_name(args),
+            org=args.org or "",
+            namespace=args.namespace or "",
+            defaults=defaults_namespace,
+            quiet=quiet,
+            plane=plane,
         )
         yield agent
     finally:
@@ -902,7 +937,9 @@ async def repositories(agent: Agent, ref: str) -> list[dict[str, Any]]:
     named = "/" in ref
     if _names_none(ref):
         return []
-    answer = await agent.call("code.repos", {"repo": ref} if named else {})
+    answer = await agent.call(
+        "code.repos", {"org": code_org(agent), **({"repo": ref} if named else {})}
+    )
     rows = [
         r
         for r in answer.get("repos") or []
@@ -961,14 +998,28 @@ async def resolve_document(
     path in that repository; with neither `repo` nor `namespace` (what the person typed),
     a file of the current checkout is a document of the checkout's repository when its
     origin names one this server indexes; anything else is a source_uri in the agent's
-    namespace."""
+    namespace, the token's default when the session left it to here. A repository's
+    document is read in the repository's org (`in_repository_org`)."""
     if addressed := knowledge_address(target):
         return addressed
+    row, path = None, target
     if repo:
-        return repository_document(await repository(agent, repo, cmd=cmd), target, cmd=cmd)
-    if not namespace and (found := await _checkout_document(agent, target)):
-        return found
+        row = await repository(agent, repo, cmd=cmd)
+    elif not namespace and (found := await _checkout_document(agent, target)):
+        row, path = found
+    if row is not None:
+        in_repository_org(agent, row)
+        return repository_document(row, path, cmd=cmd)
+    if not namespace and not agent.namespace:
+        await take_default_namespace(agent, f"loom docs {cmd}")
     return agent.namespace, target
+
+
+def in_repository_org(agent: Agent, row: Mapping[str, Any]) -> None:
+    """Send the agent's calls to the org of the repository of the trunk row `row`, where
+    its documents are: a listing may hold another org's, and a `*` token's listing is the
+    code plane's (`code_org`)."""
+    agent.org = str(row.get("org") or agent.org)
 
 
 def knowledge_address(target: str) -> tuple[str, str] | None:
@@ -992,10 +1043,10 @@ async def checkout_repository(agent: Agent, origin: str) -> dict[str, Any] | Non
     return row
 
 
-async def _checkout_document(agent: Agent, target: str) -> tuple[str, str] | None:
-    """The repository document of `target` when it is a file of the current checkout and
-    the checkout's origin names a repository (`checkout_repository`) whose documents have
-    an address; None otherwise."""
+async def _checkout_document(agent: Agent, target: str) -> tuple[dict[str, Any], str] | None:
+    """(trunk row, path) of `target` when it is a file of the current checkout and the
+    checkout's origin names a repository (`checkout_repository`) whose documents have an
+    address; None otherwise."""
     found = _checkout.file_in_checkout(target)
     if found is None:
         return None
@@ -1003,7 +1054,7 @@ async def _checkout_document(agent: Agent, target: str) -> tuple[str, str] | Non
     row = await checkout_repository(agent, origin)
     if row is None or not _repo_id(row):
         return None
-    return row["namespace"], _repo_document_uri(_repo_id(row), path)
+    return row, path
 
 
 def repository_document(row: Mapping[str, Any], path: str, *, cmd: str) -> tuple[str, str]:

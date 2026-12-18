@@ -108,6 +108,33 @@ async def _contacts(ch: CHClient, org: str, subjects: list[str]) -> list[dict[st
         )
 
 
+async def _last_active(ch: Any, org: str, subjects: list[str]) -> dict[str, Any]:
+    """Each subject's last audit event, from audit_log.actor (the JWT principal), not
+    agent_events.user_id (the end user the agent acts for, not the subject). An event
+    records the bare subject or, as a memory write does, its `human:` or `process:` actor."""
+    actors = [
+        *subjects,
+        *(trust.actor_for(s, is_service_account=sa) for s in subjects for sa in (False, True)),
+    ]
+    rows = await ch.query_all(
+        """
+        SELECT actor, max(ts) AS last_active
+        FROM loom.audit_log
+        WHERE org = {org:String} AND actor IN {actors:Array(String)}
+        GROUP BY actor
+        """,
+        params={"org": org, "actors": actors},
+    )
+    known = set(subjects)
+    last: dict[str, Any] = {}
+    for r in rows:
+        actor = str(r["actor"])
+        subj = actor if actor in known else trust.subject_of(actor)
+        if subj and (subj not in last or r["last_active"] > last[subj]):
+            last[subj] = r["last_active"]
+    return last
+
+
 async def handle_admin_users(input: AdminUsersInput) -> AdminUsersOutput:
     """Aggregate subjects from namespace_grants + namespaces.owner_email,
     join in last-active from the audit log, mark configured platform
@@ -178,30 +205,8 @@ async def handle_admin_users(input: AdminUsersInput) -> AdminUsersOutput:
         if prev is None or (r["is_owner"] and not prev["is_owner"]):
             existing[ns] = r
 
-    # Last-active from audit_log.actor (the JWT principal), not
-    # agent_events.user_id (the end-user the agent acts for, not the subject). An event
-    # records the bare subject or, as a memory write does, its `human:` or `process:` actor.
     subjects = list(by_subject.keys())
-    last_active_map: dict[str, Any] = {}
-    if subjects:
-        actors = [
-            *subjects,
-            *(trust.actor_for(s, is_service_account=sa) for s in subjects for sa in (False, True)),
-        ]
-        active_rows = await ch.query_all(
-            """
-            SELECT actor, max(ts) AS last_active
-            FROM loom.audit_log
-            WHERE org = {org:String} AND actor IN {actors:Array(String)}
-            GROUP BY actor
-            """,
-            params={"org": input.org, "actors": actors},
-        )
-        for r in active_rows:
-            actor = str(r["actor"])
-            subj = actor if actor in by_subject else trust.subject_of(actor)
-            if subj and (subj not in last_active_map or r["last_active"] > last_active_map[subj]):
-                last_active_map[subj] = r["last_active"]
+    last_active_map = await _last_active(ch, input.org, subjects) if subjects else {}
 
     # Contact emails + password presence (humans vs service accounts).
     contact_map: dict[str, dict[str, Any]] = {}

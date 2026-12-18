@@ -30,6 +30,7 @@ import {
   SCHEDULE_HINT,
   SCHEDULE_NEEDS_ENABLED,
   SCHEDULE_ON,
+  SOURCE_UNNAMED,
   UNREADABLE,
   WITHHELD,
   lastRunCounts,
@@ -310,8 +311,15 @@ function RuleList() {
                   const words = ruleWords(rule);
                   // Its owner changes a rule; an admin of the namespace may also delete it.
                   const owns = subject !== "" && subject === rule.owner;
+                  // A save sends the source back, so a rule whose source is withheld is not
+                  // saved from here.
                   const changeReason =
-                    saveReason ?? (owns ? null : `Only its owner, ${rule.owner}, changes this rule.`);
+                    saveReason ??
+                    (!owns
+                      ? `Only its owner, ${rule.owner}, changes this rule.`
+                      : rule.from_namespace === ""
+                        ? SOURCE_UNNAMED
+                        : null);
                   const removeReason =
                     deleteReason ??
                     (owns || role === "admin"
@@ -322,7 +330,12 @@ function RuleList() {
                     items: [
                       { label: <span className="break-all font-mono">{rule.rule_id}</span>, overflowMode: "wrap" },
                       {
-                        label: <span className="break-all font-mono">{rule.from_namespace}</span>,
+                        label:
+                          rule.from_namespace === "" ? (
+                            <span className="text-text-muted">{WITHHELD}</span>
+                          ) : (
+                            <span className="break-all font-mono">{rule.from_namespace}</span>
+                          ),
                         overflowMode: "wrap",
                       },
                       {

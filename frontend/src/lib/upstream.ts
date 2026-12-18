@@ -70,6 +70,8 @@ export const COMPARE = "Compare";
 export const EDIT = "Edit";
 export const OPEN = "Open";
 export const STILL_HOLDS = "Still holds after this change";
+/** Sets the resting memory aside too, for its premise, offered on the four kinds. */
+export const SET_ASIDE_TOO = "Set this aside too";
 export const UNKNOWN = "Could not check what this rests on.";
 export const READING = "Reading the texts";
 export const GONE_LINK = "This link was removed, so there is nothing to settle.";
@@ -173,6 +175,7 @@ export const rowNames = {
   restOnInstead: (row: string, successor: string) => `Rest on ${successor} instead: ${row}`,
   keepResting: (row: string, up: string) => `Still holds; keep resting on ${up}: ${row}`,
   noLongerRestsOn: (row: string, up: string) => `No longer rests on ${up}: ${row}`,
+  setAsideToo: (row: string, up: string) => `${SET_ASIDE_TOO}: ${row}, upstream ${up}`,
   edit: (row: string) => `Edit ${row}`,
   open: (row: string) => `Open ${row}`,
   step: (label: string, k: number, up: string) => `${label}, for these ${memories(k)}, upstream ${up}`,
@@ -186,19 +189,22 @@ export const lineNames = {
   keepResting: (up: string) => `Still holds; keep resting on ${up}`,
   stillHolds: (up: string) => `${STILL_HOLDS}, upstream ${up}`,
   noLongerRestsOn: (up: string) => `No longer rests on ${up}`,
+  setAsideToo: (up: string) => `${SET_ASIDE_TOO}, upstream ${up}`,
 };
 
 /** Which settle a person picked: re-affirm, re-point to the successor, re-affirm a replaced
- *  upstream where it is, or remove the link. */
-export type SettleKind = "still" | "repoint" | "keep" | "remove";
+ *  upstream where it is, remove the link, or set the resting memory aside too. */
+export type SettleKind = "still" | "repoint" | "keep" | "remove" | "aside";
+/** The settles of an edge, each a `memory.link` call. */
+export type LinkKind = Exclude<SettleKind, "aside">;
 
 /** The rows a settle reaches at the keys it covers, and how many of them other writers wrote. */
 export type Reach = { rows: number; others: number };
 
-/** The confirm a settle asks before it runs over `k` memories, reaching `reach` rows at their
- *  keys. `c` is the upstream change the rows rest on. */
+/** The confirm a settle of the edge asks before it runs over `k` memories, reaching `reach`
+ *  rows at their keys. `c` is the upstream change the rows rest on. */
 export function confirmOf(
-  kind: SettleKind,
+  kind: LinkKind,
   c: UpstreamChange,
   k: number,
   reach: Reach,
@@ -248,12 +254,16 @@ export function confirmOf(
   };
 }
 
-export const progressLine = (done: number, total: number) =>
-  `${done.toLocaleString()} of ${total.toLocaleString()} re-affirmed`;
+/** What a settle did to each row, as its progress and result lines say it. */
+const settledWord = (kind: SettleKind) =>
+  kind === "remove" ? "removed" : kind === "aside" ? "set aside" : "re-affirmed";
+
+export const progressLine = (kind: SettleKind, done: number, total: number) =>
+  `${done.toLocaleString()} of ${total.toLocaleString()} ${settledWord(kind)}`;
 
 /** The result a settle announces: "12 re-affirmed, 1 refused". */
 export function resultLine(kind: SettleKind, done: number, refused: number): string {
-  const said = kind === "remove" ? `${done.toLocaleString()} removed` : `${done.toLocaleString()} re-affirmed`;
+  const said = `${done.toLocaleString()} ${settledWord(kind)}`;
   return refused > 0 ? `${said}, ${refused.toLocaleString()} refused` : said;
 }
 
@@ -660,7 +670,7 @@ const keepCall = (c: UpstreamChange, fromKey: string, namespace: string): KeepCa
 });
 
 /** The call `kind` sends for a change's edge from `fromKey`, in `namespace`. */
-export function callFor(kind: SettleKind, c: UpstreamChange, fromKey: string, namespace: string): LinkCall {
+export function callFor(kind: LinkKind, c: UpstreamChange, fromKey: string, namespace: string): LinkCall {
   if (kind === "remove") return { namespace, from_key: fromKey, to_key: c.key, relation: c.relation, tombstone: true };
   const keep = keepCall(c, fromKey, namespace);
   if (kind === "repoint" && replacedElsewhere(c)) return { ...keep, successor_key: c.successor.key };
@@ -678,30 +688,49 @@ export const alsoRestOnCall = (
   namespace: string,
 ): KeepCallArguments => ({ ...keepCall(c, fromKey, namespace), successor_key: other });
 
-const callId = (c: LinkCall) =>
-  JSON.stringify([
-    c.namespace,
-    c.from_key,
-    c.to_key,
-    c.relation,
-    "successor_key" in c ? (c.successor_key ?? null) : null,
-    "tombstone" in c,
-  ]);
+/** The `memory.set_aside` call Set this aside too sends for `row`: reason `premise`, with the
+ *  upstream's key `to_key` as its note, which the row's set-aside label quotes. */
+export type AsideCall = { namespace: string; from_key: string; to_key: string; row: RowRef };
+export type SettleCall = LinkCall | AsideCall;
+
+/** Set `row`, which rests on `c`, aside too, in `namespace`. */
+export const asideCall = (c: UpstreamChange, row: RowRef, namespace: string): AsideCall => ({
+  namespace,
+  from_key: row.key,
+  to_key: c.key,
+  row,
+});
+
+const callId = (c: SettleCall) =>
+  JSON.stringify(
+    "row" in c
+      ? // A set-aside acts as the row's user and reaches that user's rows at the key and the
+        // team's: one call per user.
+        [c.namespace, c.from_key, c.to_key, c.row.user_id]
+      : [
+          c.namespace,
+          c.from_key,
+          c.to_key,
+          c.relation,
+          "successor_key" in c ? (c.successor_key ?? null) : null,
+          "tombstone" in c,
+        ],
+  );
 
 /** What one call of a run answered. */
-export type CallOutcome = { call: LinkCall; result: LinkResult } | { call: LinkCall; error: unknown };
+export type CallOutcome<C, R> = { call: C; result: R } | { call: C; error: unknown };
 
 /** Send each distinct call once, 4 at a time (copies of one key share one edge, so they
  *  share one call), reporting each answer as it lands. Every answer's `notes_settled` goes
  *  into the settle memory. */
-export async function runSettles(
-  calls: LinkCall[],
-  send: (call: LinkCall) => Promise<LinkResult>,
-  onEach: (outcome: CallOutcome) => void,
-): Promise<CallOutcome[]> {
+export async function runSettles<C extends SettleCall, R extends { notes_settled?: SettledNote[] }>(
+  calls: C[],
+  send: (call: C) => Promise<R>,
+  onEach: (outcome: CallOutcome<C, R>) => void,
+): Promise<CallOutcome<C, R>[]> {
   const distinct = [...new Map(calls.map((c) => [callId(c), c])).values()];
-  return inTurn(distinct, AT_ONCE, async (call): Promise<CallOutcome> => {
-    let outcome: CallOutcome;
+  return inTurn(distinct, AT_ONCE, async (call): Promise<CallOutcome<C, R>> => {
+    let outcome: CallOutcome<C, R>;
     try {
       const result = await send(call);
       rememberSettled(result.notes_settled, { namespace: call.namespace, fromKey: call.from_key });

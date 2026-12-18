@@ -2728,6 +2728,10 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "verified sign-in email metadata) and owed revocations; swept past expiry, no "
         "memory content."
     ),
+    "loom.scim_users": (
+        "the people the identity provider provisions (email, the emails list it sent, "
+        "userName, active) and the subjects a deactivation revoked; no memory content."
+    ),
     "loom.signing_keys": (
         "token signing keys sealed with the root secret, and the root secret's own record; "
         "no tenant data."
@@ -2759,7 +2763,8 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.org_token_issuers": (
         "auth plane: an org's own end-user token issuers (issuer, the URL of its keys, "
-        "audiences), which the org's admin writes with org.issuers.set; no memory content; "
+        "audiences, required claim conditions: claim names and expected values, no person "
+        "data), which the org's admin writes with org.issuers.set; no memory content; "
         "deleted with the org. Move class: fenced."
     ),
     "loom.org_usage_counts": (
@@ -2815,6 +2820,12 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.graph_writes": "a graph-write counter and its last time per namespace; no content.",
     "loom.leases": "a lease's name, holder, nonce, fencing token and times; no content.",
+    "loom.upstream_budgets": (
+        "one upstream budget per org, credential id, upstream and method class: rates, "
+        "times, a fencing token, and each drawing principal as a pseudonymous digest, dropped "
+        "at the row's next write once idle for two leases, else kept until the org's "
+        "deletion; no content. The org's rows are deleted with it."
+    ),
     "loom.cell_heartbeats": (
         "each running process's cell, tenancy mode and configuration fingerprint, by instance "
         "id; no tenant data, and the leader deletes a row an hour past its last beat."
@@ -2865,6 +2876,10 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.threads_backfill": (
         "how far the copy of the ClickHouse thread rows has gone: when it ended, or the "
         "walk in progress with the last (org, namespace, thread_id) it copied; no content."
+    ),
+    "loom.saved_states_backfill": (
+        "how far the copy of ClickHouse's saved messages has gone: when it ended, or the "
+        "last (org, namespace, thread_id) it copied; no content."
     ),
     "loom.content_deliveries": (
         "a random token and a lease end per (org, namespace) of a content send in flight; "

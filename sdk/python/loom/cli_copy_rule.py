@@ -106,6 +106,7 @@ from typing import Any, TypeVar
 
 from loom.cli_apply import APPLY_HINT, add_apply_flags
 from loom.cli_declaration import agent_options
+from loom.cli_default_namespace import command_name, take_identity
 from loom.cli_fields import FieldError, with_flags
 from loom.cli_output import notes, option, printed_command, session_words
 from loom.credentials import SERVER_HELP
@@ -303,10 +304,9 @@ async def _calls(
         **agent_options(),
     )
     try:
-        if not args.org:
-            # The org, from the token unless given, as `loom call` reads it.
-            claims = agent.transport.token_claims()
-            agent.org = (claims.org if claims else None) or "dev"
+        await take_identity(
+            agent, command_name(args), org=args.org or "", namespace="", defaults=False
+        )
         return await steps(agent.call)
     finally:
         await agent.close()
@@ -323,6 +323,18 @@ def _line(text: object) -> str:
     """`text` on one terminal line: a key is its writer's text, so a line break or a
     control character in it is shown escaped."""
     return "".join(c if c.isprintable() else repr(c)[1:-1] for c in str(text))
+
+
+def _source(name: object) -> str:
+    """A rule's source on one line: the server names it only to a reader of the source,
+    and answers it blank to anyone else."""
+    return _line(name) if name else "withheld"
+
+
+def _unnamed(rule_id: object) -> str:
+    """Why a rule whose source the server answered blank is not saved: a save names
+    the source, and the server names it only to a reader of it."""
+    return f"the source of copy rule {_line(rule_id)} is not named to you, so you cannot change it"
 
 
 def _print_notes(*answers: object) -> None:
@@ -375,7 +387,7 @@ def _rule_head(rule: Mapping[str, Any]) -> str:
         )
     return (
         f"{_line(rule.get('rule_id'))} revision {_line(rule.get('revision'))}, "
-        f"from {_line(rule.get('from_namespace'))}, "
+        f"from {_source(rule.get('from_namespace'))}, "
         f"{_state(rule.get('enabled'))}, "
         f"owner {_line(rule.get('owner'))}; schedule: {words}"
     )
@@ -410,7 +422,7 @@ def render(answer: Mapping[str, Any]) -> str:
     wrote = answer.get("dry_run") is False
     head = (
         f"copy rule {_line(answer.get('rule_id'))} revision {_line(answer.get('revision'))}, "
-        f"from {_line(answer.get('from_namespace'))}: {'run' if wrote else 'preview'}, "
+        f"from {_source(answer.get('from_namespace'))}: {'run' if wrote else 'preview'}, "
     )
     pending = f"; {answer.get('pending', 0)} undecided before this call"
     withheld = answer.get("source_counts") == "withheld"
@@ -520,6 +532,8 @@ def _resend(
     async def steps(call: _Call) -> tuple[dict[str, Any], dict[str, Any]]:
         listed = await call("memory.copy_rule.list", {"rule_id": args.rule_id})
         rule = _stored_rule(listed, args)
+        if not rule["from_namespace"]:
+            raise ValueError(_unnamed(args.rule_id))
         stored = {name: rule[name] for name in ("from_namespace", "conditions", "enabled")}
         saved = await call("memory.copy_rule.set", {"rule_id": args.rule_id, **stored, **change})
         return listed, saved
@@ -616,7 +630,7 @@ def _rule_file(args: argparse.Namespace) -> dict[str, Any]:
             # A key passed through would read as a field the op applies: a listed
             # rule's `revision` is no guard of the save.
             call = ["loom", "call", "memory.copy_rule.set", "--data", "@FILE"]
-            # The run's namespace: a call that names none writes to the token's first.
+            # The run's namespace: a call that names none writes to the token's default.
             call += option("--namespace", args.namespace)
             raise _Usage(
                 f"{shown} holds '{_line(key)}', which a save does not take; a field this SDK "
@@ -673,7 +687,9 @@ def _would_save(
         f"would save copy rule {_line(body['rule_id'])} in {_line(args.namespace)}: {was}",
         f"  from: {_line(body['from_namespace'])}",
     ]
-    if stored is not None and stored.get("from_namespace") != body["from_namespace"]:
+    if stored is not None and not stored.get("from_namespace"):
+        out.append(f"    stored: withheld; {_unnamed(body['rule_id'])}")
+    elif stored is not None and stored.get("from_namespace") != body["from_namespace"]:
         out.append(
             f"    stored: {_line(stored.get('from_namespace'))}; the server refuses a save "
             "that changes a rule's source: delete the rule and save another"
