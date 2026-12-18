@@ -3247,20 +3247,20 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   row. `POST /v1/assistant/chat/completions` answers 403 for a namespace in
   `X-Loom-Namespace` past the bound before it is authorized, as a namespace its caller
   cannot read (`reason: no_read`), and no ledger row of the route holds such a name. The
-  provisioning check refuses the org bound before its
-  first read. The routes under `/v1/admin/` that take an org answer 422 for it, and so do
-  `audit.summary` and `events.tail` for their namespace filter, `namespace.adopt` and
-  `sso.link` for their namespace, `ratelimit.set` for the namespace of an override it
-  installs (a clear asks no bound, so an override stored under a longer name can be
-  removed), `GET /v1/task/watch` for its org and `POST /v1/me/set-default-namespace`.
+  provisioning check refuses the org bound before its first read. The routes under
+  `/v1/admin/` that take an org answer 422 for it, and so do `audit.summary` and
+  `events.tail` for their namespace filter, `namespace.adopt` and `sso.link` for their
+  namespace, `ratelimit.set` for the namespace of an override it installs (a clear asks
+  no bound, so an override stored under a longer name can be removed),
+  `GET /v1/task/watch` for its org and `POST /v1/me/set-default-namespace`.
   `cell.ratelimit_namespace_set` refuses the same install as `invalid_arguments`, before
-  its started audit. `revoke_subject` answers an org that is padded or holds a `*` with a 422 of its own
-  first, which writes an org it cannot list as `(name not shown)`. Of the routes no token
-  reaches, the source push hook answers its 403 and an owner claim answers as for a claim
-  no org has, each before a read is keyed by the name. A 422 or a 403 for the length
-  that carries a message gives the size sent and the bound, never the name. The bound
-  counts length only: a name within it must still encode as UTF-8 and is still subject
-  to the reserved names.
+  its started audit. `revoke_subject` answers an org that is padded or holds a `*` with a
+  422 of its own first, which writes an org it cannot list as `(name not shown)`. Of the
+  routes no token reaches, the source push hook answers its 403 and an owner claim
+  answers as for a claim no org has, each before a read is keyed by the name. A 422 or a
+  403 for the length that carries a message gives the size sent and the bound, never the
+  name. The bound counts length only: a name within it must still encode as UTF-8 and is
+  still subject to the reserved names.
 
 ## Source entry points
 
