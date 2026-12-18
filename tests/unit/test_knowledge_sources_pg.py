@@ -201,10 +201,12 @@ def test_the_org_cursor_is_clickhouse_s_hex_of_the_org_s_sha256() -> None:
     assert pg_sources.org_cursor("acme") == hashlib.sha256(b"acme").hexdigest().upper()
 
 
-def test_the_first_boot_copies_the_three_tables_last() -> None:
+def test_the_first_boot_copies_the_three_tables_in_a_row() -> None:
     # `loom reconcile` runs the same steps again after a Postgres restore.
+    steps = list(boot.MODE_STEPS)
+    first = steps.index("heads_copied:knowledge_sources")
     assert (
-        list(boot.MODE_STEPS)[-3:]
+        steps[first : first + 3]
         == list(sources_boot.STEPS)
         == [
             "heads_copied:knowledge_sources",

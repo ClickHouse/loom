@@ -123,11 +123,12 @@ the address a redirect names: a transcript's download link that
 answers a redirect to another of the store's hosts is read there once, without the token.
 Any other address that answers a redirect to another scheme, host or port fails as any
 status that is no success does; where it is a setting or a repository entry's remote,
-configure the address it redirects to. The rule does not
+configure the address it redirects to. The cloud credential refresh follows no redirect:
+one fails the refresh as a credential service that cannot be reached does. The rule does not
 cover the download of pinned model files, which holds no credential and checks each file by
-hash, or the senders inside libraries, such as the database driver, the cloud credential
-refresh and the object store. `tests/unit/test_server_senders_follow_no_redirect.py` reads
-the server, the extractor and the source worker for a sender that asks otherwise.
+hash, or the senders inside libraries, such as the database driver and the object store.
+`tests/unit/test_server_senders_follow_no_redirect.py` reads the server with its client
+commands, the extractor and the source worker for a sender that asks otherwise.
 
 **Model calls behind the gateway.** While the gateway is required
 (`LOOM_INFERENCE_GATEWAY_REQUIRED`, a token exchange, or the workload token sent as the

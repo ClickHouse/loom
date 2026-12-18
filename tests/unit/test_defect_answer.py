@@ -269,6 +269,7 @@ def test_loom_output_markers_are_real_plugin_strings() -> None:
         for base in (
             "integrations/claude-code-plugin/lib",
             "integrations/claude-code-plugin/hooks",
+            "integrations/claude-code-plugin/bin",
             "server",
         )
         for p in (root / base).rglob("*")
@@ -306,6 +307,13 @@ def test_loom_output_markers_are_real_plugin_strings() -> None:
         "Offers: loom_op memory.user_corrections",
         "Loom counts user corrections",
         "Loom: you corrected the agent on",
+        'from your recent sessions. Say "',
+        'waiting for your review. Say "',
+        # The review list's headers, as the script builds them
+        'Loom has ${count(total, "suggestion")} from your recent sessions${showing}:',
+        "1 memory from your recent sessions is waiting for review:",
+        "memories from your recent sessions are waiting for review (oldest first${showing}):",
+        ' and ${count(total, "suggestion")}${showing}:',
     ):
         assert marker in corpus, marker
 
@@ -328,6 +336,36 @@ def test_loom_output_markers_are_real_plugin_strings() -> None:
             True,
         ),
         ("[user] Loom already holds this as a decision, skip it", False),
+        (
+            '[assistant] Loom has 3 suggestions from your recent sessions. Say "review Loom memories".',
+            True,
+        ),
+        (
+            "[assistant] Loom has 2 memories and 1 suggestion waiting for your review. "
+            'Say "review Loom memories".',
+            True,
+        ),
+        ("[user] the PR is waiting for your review, then merge it", False),
+        ("[assistant] Loom has 60 suggestions from your recent sessions (showing 50):", True),
+        (
+            "[assistant] 3 memories from your recent sessions are waiting for review "
+            "(oldest first) and 1 suggestion:",
+            True,
+        ),
+        (
+            "[assistant] 12 memories from your recent sessions are waiting for review "
+            "(oldest first, showing 10) and 60 suggestions (showing 50):",
+            True,
+        ),
+        (
+            "[assistant] 1 memory from your recent sessions is waiting for review and 2 suggestions:",
+            True,
+        ),
+        ("[user] two suggestions from your recent sessions look wrong", False),
+        ("[user] here are my suggestions from your recent sessions: rename the flag", False),
+        ("[user] I have 3 comments and 2 suggestions: rename the flag first", False),
+        ("[user] the PR is ready for review and 2 suggestions: drop the shim, rename it", False),
+        ("[user] PR 12 (the ledger move) waits for review and 3 suggestions: see below", False),
     ],
 )
 def test_the_native_memory_and_save_lines_are_loom_output_and_a_like_sentence_is_not(
