@@ -460,6 +460,20 @@ describe("the Suggestions tab", () => {
     expect(screen.queryByText(EMPTY)).toBeNull();
   });
 
+  // Fails if focus is lost when a decision leaves no row while the list goes on and the read
+  // after it fails, which shows Retry in place of Load more.
+  it("moves focus to Retry when that read fails", async () => {
+    vi.mocked(listSuggestions)
+      .mockResolvedValueOnce(page([kind("k1", "decisions/db")], { next_cursor: "c-2" }))
+      .mockRejectedValue(new ApiError({ status: 500, code: "INTERNAL", message: "boom" }));
+    vi.mocked(decideSuggestions).mockResolvedValue([decided("k1")]);
+    seed("writer");
+    render(<SuggestionsPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: /^Accept 1/ }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Retry" })).toHaveFocus());
+    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+  });
+
   // Fails if the filter is not sent, or another filter's page is kept.
   it("sends From my sessions as mine", async () => {
     vi.mocked(listSuggestions).mockResolvedValue(page([kind("k1", "decisions/db")]));
@@ -471,6 +485,30 @@ describe("the Suggestions tab", () => {
     await userEvent.click(screen.getByRole("checkbox", { name: MINE }));
     expect(await screen.findByText(EMPTY)).toBeVisible();
     expect(vi.mocked(listSuggestions).mock.calls.at(-1)?.[1]).toMatchObject({ mine: true, limit: 50 });
+  });
+
+  // Fails if a decision's not-applied lines or its failure stay above the list a filter
+  // change reads, which they no longer describe.
+  it("drops a decision's lines when the filter changes", async () => {
+    vi.mocked(listSuggestions).mockImplementation(async (_scope, { mine }) =>
+      page([mine ? kind("k2", "decisions/cache") : kind("k1", "decisions/db")]),
+    );
+    vi.mocked(decideSuggestions)
+      .mockResolvedValueOnce([decided("k1", "expired")])
+      .mockRejectedValueOnce(new ApiError({ status: 404, code: "UNKNOWN_OP" }));
+    seed("writer");
+    render(<SuggestionsPanel />);
+    const left = "decisions/db: decision (decided): Expired";
+    await userEvent.click(await screen.findByRole("button", { name: /^Accept 1: .* for decisions\/db$/ }));
+    expect(await screen.findByText(left)).toBeVisible();
+    await userEvent.click(screen.getByRole("checkbox", { name: MINE }));
+    await screen.findByRole("heading", { level: 3, name: /^decisions\/cache/ });
+    expect(screen.queryByText(left)).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: /^Accept 1: .* for decisions\/cache$/ }));
+    expect(await screen.findByText(UNKNOWN)).toBeVisible();
+    await userEvent.click(screen.getByRole("checkbox", { name: MINE }));
+    await screen.findByRole("heading", { level: 3, name: /^decisions\/db/ });
+    expect(screen.queryByText(UNKNOWN)).toBeNull();
   });
 
   // Fails if the list shows no loading state, or a server a release behind, which does not

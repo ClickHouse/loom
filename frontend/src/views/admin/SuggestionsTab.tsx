@@ -177,7 +177,7 @@ const loadedOf = (page: SuggestionsPage, before?: Loaded): Loaded => ({
 
 /** Where focus goes once a decision's list is read again: the Accept of the item now at
  *  `item` in row `row`, else the heading of the row now at `index`, else Load more when the
- *  list goes on, else the empty line. */
+ *  list goes on (Retry, shown in its place, when that read failed), else the empty line. */
 type FocusAt = { row: string; index: number; item: number };
 
 /**
@@ -212,6 +212,9 @@ export function SuggestionsPanel() {
       setLoaded(null);
       setError(null);
       setUnread(null);
+      // A decision's lines describe the list it was made on, not the one read now.
+      setNotApplied([]);
+      setFailure("");
       listSuggestions({ org, namespace }, { mine, limit: PAGE }, { signal })
         .then((page) => live() && setLoaded(loadedOf(page)))
         .catch((e: unknown) => {
@@ -266,7 +269,9 @@ export function SuggestionsPanel() {
       : rows.length
         ? `row:${rows[Math.min(at.index, rows.length - 1)].id}`
         : loaded.next
-          ? "more"
+          ? unread
+            ? "retry"
+            : "more"
           : "empty";
     for (const el of box.current?.querySelectorAll<HTMLElement>("[data-focus-target]") ?? [])
       if (el.dataset.focusTarget === target) return el.focus();
@@ -485,6 +490,7 @@ export function SuggestionsPanel() {
                 type="secondary"
                 htmlType="button"
                 disabled={reading || running !== null}
+                data-focus-target="retry"
                 onClick={() => void read(unread.more)}
               >
                 Retry
