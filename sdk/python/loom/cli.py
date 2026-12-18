@@ -1114,15 +1114,21 @@ def _check(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
         parser.error("--run-id labels an op call, not a /path")
 
 
-def main(argv: list[str] | None = None, prog: str = "python -m loom") -> int:
-    parser = build_parser(prog)
-    words = list(sys.argv[1:] if argv is None else argv)
-    # `loom memory get|set|search` is `loom call memory.get|set|search`, help included.
+def parse(parser: argparse.ArgumentParser, words: list[str]) -> argparse.Namespace:
+    """The arguments a run given `words` reads, field tokens taken. A line the parser
+    refuses exits. `loom memory get|set|search` is `loom call memory.get|set|search`,
+    help included."""
     called = cli_memory.as_call(words)
     args, extra = parser.parse_known_args(called or words)
     if called:
         args.typed = " ".join(words[:2])  # what its errors name
     _take_tokens(parser, args, extra)
+    return args
+
+
+def main(argv: list[str] | None = None, prog: str = "python -m loom") -> int:
+    parser = build_parser(prog)
+    args = parse(parser, list(sys.argv[1:] if argv is None else argv))
     text = getattr(args, "help", None)
     target = getattr(args, "target", None) or ""
     if text is not None and (not target or target.startswith("/") or args.list):

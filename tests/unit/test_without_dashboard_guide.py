@@ -22,7 +22,7 @@ from typing import Any
 
 import loom
 import pytest
-from loom import cli, cli_fields, cli_worklist
+from loom import cli, cli_fields, cli_memory, cli_worklist
 
 from server.memory.domain.worklist import KINDS
 from server.operations.dashboard import NOT_IN_DASHBOARD
@@ -230,7 +230,9 @@ def _options(node: Any) -> set[str]:
 def _walk(words: list[str]) -> tuple[list[Any], list[str], str | None]:
     """The parsers `words` end at, the words after them, and the name that is no
     subcommand, if one is. An SDK command is read in the SDK's parser, any other in the
-    command tree. An `a|b` word ends the walk at the parser of each of its parts."""
+    command tree. An `a|b` word ends the walk at the parser of each of its parts.
+    `loom memory get|set|search` is walked as the `loom call` it runs."""
+    words = cli_memory.as_call(words) or words
     nodes: list[Any] = [_sdk_parser() if words[:1] and words[0] in cli.COMMANDS else TREE]
     rest = list(words)
     while rest and len(nodes) == 1 and (children := _subcommands(nodes[0])):
@@ -603,6 +605,8 @@ def test_a_kind_with_no_header_is_read_as_none_waiting(tmp_path: Path) -> None:
         (field_faults, _table([("Memories", "`memory.get_by_id include_review:=true`", "")])),
         (sdk_faults, _table([("Tracker sources", "", "`agent.tracker.source_add(...)`")])),
         (console_faults, "```console\n$ loom reports list\n```\n"),
+        (console_faults, '```console\n$ loom memory search "deploy" topk:=5\n```\n'),
+        (flag_faults, _table([("Memories", '`loom memory search "<q>"`, `--namespac <ns>`', "")])),
         (navigation_faults, _all_labels_but_one),
         (family_faults, _all_families_but_one),
         (worklist_faults, lambda: _worklist_sample_of(KINDS[:-1])),
