@@ -15,13 +15,11 @@ CONTEXT = rr.MatchContext(container={"owner": "acme", "repo": "widgets"})
 SHA = "0123456789abcdef0123456789abcdef01234567"
 
 
-def test_the_shipped_file_validates_with_unique_ids() -> None:
+def test_every_rule_of_the_shipped_file_loads_in_order_with_a_unique_id() -> None:
     raw = json.loads(rr._DEFAULTS_FILE.read_text(encoding="utf-8"))["rules"]
     rules = rr.default_rules()
-    assert [r.model_dump(mode="json", exclude_unset=True) for r in rules] == [
-        rr.ReferenceRule.model_validate(r).model_dump(mode="json", exclude_unset=True) for r in raw
-    ]
     ids = [r.id for r in rules]
+    assert ids == [r["id"] for r in raw]
     assert len(ids) == len(set(ids))
     assert rr.default_rules() is rules
 

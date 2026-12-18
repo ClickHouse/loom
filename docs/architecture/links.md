@@ -38,11 +38,11 @@ example), and the match is bare.
 template. Every refusal is a `ValidationError` (422) whose `detail.reason` says why and
 whose `detail.field` names the rule's part:
 
-| `reason`            | When                                                                                                                                                                                                                                                                                  |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `reason`            | When                                                                                                                                                                                                                                                                                                                                                             |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `pattern_invalid`   | RE2 refuses the pattern (a backreference, lookaround or a syntax error), the pattern holds `\C` or a lone surrogate, a group name opens two groups, the pattern matches empty text, or a negative pattern names a group, which nothing fills. A refusal that names a fragment sets `refused` to it and `position` to where it first stands in the rule's pattern |
-| `pattern_too_large` | The pattern, the negation window's terms, a negative pattern or the negative patterns together compile to more than 4,096 RE2 instructions, or past RE2's 8 MiB memory bound. Split the rule in two, use fewer or shorter negation terms, or shorten or drop a negative pattern       |
-| `template_field`    | The template has surrounding blanks, a control character or an unmatched brace, a placeholder is not a field name or is neither a group nor a container field, a `lower` entry is not a placeholder, or a validator or output capture is neither a group nor a placeholder            |
+| `pattern_too_large` | The pattern, the negation window's terms, a negative pattern or the negative patterns together compile to more than 4,096 RE2 instructions, or past RE2's 8 MiB memory bound. Split the rule in two, use fewer or shorter negation terms, or shorten or drop a negative pattern                                                                                  |
+| `template_field`    | The template has surrounding blanks, a control character or an unmatched brace, a placeholder is not a field name or is neither a group nor a container field, a `lower` entry is not a placeholder, or a validator or output capture is neither a group nor a placeholder                                                                                       |
 
 The rule's own pattern compiles first, so a refusal is RE2's over the rule's text. With
 `line_start`, the pattern is then wrapped so the reference starts its line, after blanks
@@ -67,8 +67,8 @@ cache holds at most 2 GiB.
 
 `prepare(text)` reads a text once for every rule of its item, and encodes it to UTF-8
 once for every rule's search. A lone surrogate, which JSON can carry and UTF-8 cannot
-hold, reads as `?`, so every offset stays the text's own. `match(compiled, prepared, context, budget)` then takes each candidate in text
-order:
+hold, reads as `?`, so every offset stays the text's own.
+`match(compiled, prepared, context, budget)` then takes each candidate in text order:
 
 1. The candidate spends one of the item's scan budget. With none left, the scan stops
    and the result is `saturated`.

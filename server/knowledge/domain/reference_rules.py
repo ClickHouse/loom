@@ -589,8 +589,11 @@ def prepare(text: str) -> Prepared:
     """`text` ready for every rule of its item, each lone surrogate as `?`, as
     `as_valid_unicode` reads it: RE2 reads UTF-8, which cannot hold one, and one
     character for one keeps every offset."""
-    data = text.encode("utf-8", "replace")
-    return Prepared(data.decode(), data)
+    try:
+        return Prepared(text, text.encode())
+    except UnicodeEncodeError:  # a lone surrogate
+        data = text.encode("utf-8", "replace")
+        return Prepared(data.decode(), data)
 
 
 def code_spans(p: Prepared) -> list[tuple[int, int]]:
