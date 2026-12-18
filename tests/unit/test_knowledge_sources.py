@@ -2258,6 +2258,26 @@ def test_an_unknown_repo_is_quoted_without_any_part_of_its_user_info(
     assert fake.probes == [] and fake.rows == {}
 
 
+def test_an_unknown_repo_whose_reduction_holds_an_at_sign_is_not_named(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the refusal names a source's `repo` by a reduction that holds an `@`:
+    the text before it can be a part of a user info."""
+
+    async def unknown(org: str, ref: str) -> None:
+        return None
+
+    monkeypatch.setattr(app, "readable_repo", unknown)
+    with pytest.raises(BadConfigError) as refused:
+        asyncio.run(
+            app.handle_knowledge_source_add(_add(repo="ci:made/up@git.example/acme/nothing"))
+        )
+    assert refused.value.message == (
+        "repo: the repository named is unknown to this server, or you cannot read it"
+    )
+    assert fake.probes == [] and fake.rows == {}
+
+
 def test_a_filter_names_no_person() -> None:
     # An owner email would stay in the registry after the person's erasure.
     with pytest.raises(BadConfigError, match="unknown"):

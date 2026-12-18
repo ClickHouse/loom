@@ -118,8 +118,9 @@ alone (no fusion, assembly or reranker), returning, per hit, `similarity`, `dist
 | `pending_extraction`                      | Deferred `set_from_messages` batches not yet extracted; above 0, an empty answer is not proof of absence.                                  |
 | `namespaces_searched`, `candidates_total` | Whether the search reached the namespaces and rows you expected.                                                                           |
 
-`calibration.get` shows the thresholds in effect for a namespace and which tier
-(namespace, cluster, scalar) produced them.
+`calibration.get` shows the thresholds calibration gives a namespace and which tier
+(namespace, cluster, scalar) produced them; a search's `min_similarity`, or the
+namespace's default for it, outranks the noise floor shown.
 [Retrieval and ranking](../concepts/retrieval-and-ranking.md) explains each term.
 
 **What did an agent search, over time?** Needs `LOOM_SEARCH_TRACE_LOG_ENABLED=true`

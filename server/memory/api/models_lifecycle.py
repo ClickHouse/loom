@@ -329,7 +329,9 @@ class MemoryCrossPromoteInput(BaseModel):
     target. The target row stores cross_promoted_from_memory_id +
     cross_promoted_from_namespace for lineage. The source's vector is not copied: the
     copy is embedded in the call under the deployment's embedder, so a search finds it
-    once the call answers.
+    once the call answers. A 'high' or episodic copy gets no search document, as from
+    memory.set, and no search returns it. A profile copy gets none either, and
+    loom_search's profile leg finds it as it finds any profile section.
     """
 
     from_org: str = Field(..., description="Source namespace's org.")
@@ -379,7 +381,9 @@ class MemoryCopyToInput(BaseModel):
     by (namespace, memory_key), the way the dashboard holds a memory. Non-destructive:
     the source stays; the target records cross_promoted_from_* lineage and is
     embedded in the call under the deployment's embedder, so a search finds it once the
-    call answers.
+    call answers. A 'high' or episodic copy gets no search document, as from memory.set,
+    and no search returns it. A profile copy gets none either, and loom_search's profile
+    leg finds it as it finds any profile section.
     """
 
     from_org: str = Field(..., description="Org (source and target share it).")
@@ -387,8 +391,8 @@ class MemoryCopyToInput(BaseModel):
     memory_key: str = Field(..., description="Source memory_key to copy.")
     from_agent: str = Field(
         default="*",
-        description="Which agent's row to copy; '*' resolves to the "
-        "most-recently-written row for the key (namespace-wide).",
+        description="Which agent's row to copy; '*' resolves to the most recently written "
+        "row for the key under any agent, of from_user_id and from_session_id when named.",
     )
     # The source row's user id, part of the identity the key is looked up under.
     from_user_id: IdentityName = Field(default="-")

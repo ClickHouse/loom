@@ -724,15 +724,27 @@ test("a brief follows the switch line and the whole stays within PRIMER_TEXT_MAX
   const big = answer(block("r", "r".repeat(20_000)));
   const small = answer("Loom recall for this prompt: one line.");
   const context = (answers) =>
-    mergedAnswer("UserPromptSubmit", answers, switched, { maxChars: PRIMER_TEXT_MAX }).hookSpecificOutput
+    mergedAnswer("UserPromptSubmit", answers, switched, { maxBytes: PRIMER_TEXT_MAX }).hookSpecificOutput
       .additionalContext;
   // Whole contexts go from the last, never cut inside one.
   assert.equal(context([small, big]), [switched.person, brief, small.hookSpecificOutput.additionalContext].join("\n"));
   assert.equal(context([big, small]), [switched.person, brief].join("\n"));
   assert.equal(
-    mergedAnswer("UserPromptSubmit", [big], switched, { maxChars: PRIMER_TEXT_MAX }).systemMessage,
+    mergedAnswer("UserPromptSubmit", [big], switched, { maxBytes: PRIMER_TEXT_MAX }).systemMessage,
     switched.person,
   );
+});
+
+// Fails when the limit counts characters: Codex keeps hook text inline by its bytes, and
+// a context of two-byte characters can be within the limit's characters and past its bytes.
+test("a brief's limit counts UTF-8 bytes, not characters", async () => {
+  const { PRIMER_TEXT_MAX } = await import("../lib/session-start.mjs");
+  const answer = (text) => ({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: text } });
+  const switched = { person: "Loom: this session continues x.", agent: "", briefs: ["Loom workstream brief work/x."] };
+  const wide = "é".repeat(6_000);
+  assert.ok(wide.length < PRIMER_TEXT_MAX && Buffer.byteLength(wide) > PRIMER_TEXT_MAX);
+  const merged = mergedAnswer("UserPromptSubmit", [answer(wide)], switched, { maxBytes: PRIMER_TEXT_MAX });
+  assert.equal(merged.hookSpecificOutput.additionalContext, [switched.person, ...switched.briefs].join("\n"));
 });
 
 test("without a brief no script context is dropped", () => {
@@ -751,7 +763,7 @@ test("beside a brief a script's context is counted as it is printed, with its es
   const switched = { person: "Loom: this session continues x.", agent: "", briefs: ["Loom workstream brief work/x."] };
   const lead = [switched.person, ...switched.briefs].join("\n");
   const context = (text, lines = switched) =>
-    mergedAnswer("UserPromptSubmit", [answer(text)], lines, { maxChars: PRIMER_TEXT_MAX }).hookSpecificOutput
+    mergedAnswer("UserPromptSubmit", [answer(text)], lines, { maxBytes: PRIMER_TEXT_MAX }).hookSpecificOutput
       .additionalContext;
   // What is left for the scripts' contexts after the lead and its line end.
   const room = PRIMER_TEXT_MAX - lead.length - 1;

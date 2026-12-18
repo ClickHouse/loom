@@ -3122,7 +3122,8 @@ CREATE TABLE IF NOT EXISTS loom.idempotency
     `response_headers` String DEFAULT '{}',
     `created_at` DateTime DEFAULT now(),
     `expires_at` DateTime,
-    `row_namespace` String DEFAULT ''
+    `row_namespace` String DEFAULT '',
+    `handler_checks` Map(String, LowCardinality(String))
 )
 ENGINE = ReplacingMergeTree(created_at)
 ORDER BY idempotency_key

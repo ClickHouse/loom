@@ -349,12 +349,14 @@ async def test_an_unread_rule_leaves_the_hint_empty(store: Skills) -> None:
     assert store.admins_asked == []
 
 
+@pytest.mark.parametrize(("rule", "waits"), [("", ""), ("independent", NO_OTHER_ADMIN)])
 async def test_an_unread_role_still_leaves_the_caller_out_of_the_publishers(
-    store: Skills, monkeypatch: pytest.MonkeyPatch
+    store: Skills, monkeypatch: pytest.MonkeyPatch, rule: str, waits: str
 ) -> None:
     """Fails when a caller whose admin role could not be read is named among the others
-    who may publish their draft, or a sole administrator is not told that no other
-    administrator holds a grant."""
+    who may publish their draft, or is told that it waits for another administrator where
+    the rule is off, since a sole administrator then publishes it themselves; or is not
+    told so under the rule, where its role cannot let it publish what it wrote."""
     from server.auth import authz
     from server.core.errors import OverloadedError
     from server.operations.base import Role
@@ -368,9 +370,10 @@ async def test_an_unread_role_still_leaves_the_caller_out_of_the_publishers(
 
     monkeypatch.setattr(authz.CachedGate, "admits", admits)
     store.admins = ["ada@example.com"]
+    store.review_rule = rule
     out = await _save(ADA)
     assert out.written
-    assert (out.no_publisher, out.self_publish, out.publishers) == (NO_OTHER_ADMIN, False, [])
+    assert (out.no_publisher, out.self_publish, out.publishers) == (waits, False, [])
     assert store.admins_asked[-1][0] == ("ada@example.com",)
 
 

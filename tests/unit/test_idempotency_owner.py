@@ -1,9 +1,9 @@
-"""A cached replay row names the caller it belongs to, erasure deletes it
-by that owner.
+"""A cached replay row carries the org its call acted in and its caller's
+subject, and erasure deletes it by that org.
 
 A replay body quotes whatever the op returned, memory text included, and the
-row key is a hash; without the owner columns erasure had nothing to find the
-rows by. CH-free: a recording client stands in for ClickHouse.
+row key is a hash, so erasure finds the rows by their `org` column. CH-free: a
+recording client stands in for ClickHouse.
 """
 
 from __future__ import annotations
@@ -29,10 +29,10 @@ class _InsertCH:
         self.rows.extend(rows)
 
 
-def test_store_stamps_the_owner_on_the_row(monkeypatch: pytest.MonkeyPatch) -> None:
+def _stored_row(monkeypatch: pytest.MonkeyPatch, s: idempotency.Scope) -> dict[str, Any]:
+    """The row `idempotency.store` writes for the scope `s`."""
     ch = _InsertCH()
     monkeypatch.setattr(idempotency, "get_client", lambda: ch)
-    s = idempotency.scope("k", org="o", subject="alice", operation="memory.set", pinned_user="")
     asyncio.run(
         idempotency.store(
             idempotency_key=s.key,
@@ -43,10 +43,33 @@ def test_store_stamps_the_owner_on_the_row(monkeypatch: pytest.MonkeyPatch) -> N
             status_code=200,
             response_body={"ok": True},
             row_namespace="",
+            handler_checks={},
         )
     )
     (row,) = ch.rows
+    return row
+
+
+def test_store_stamps_the_owner_on_the_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    s = idempotency.scope(
+        "k", org="o", subject="alice", operation="memory.set", pinned_user="", filed_under="o"
+    )
+    row = _stored_row(monkeypatch, s)
     assert (row["idempotency_key"], row["org"], row["subject"]) == (s.key, "o", "alice")
+
+
+def test_the_row_carries_the_org_the_call_acted_in_and_its_key_the_callers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the row of a call a token of every org made in org `acted` carries
+    another org than `acted`, which is the org an erasure deletes and counts the rows
+    by, or when its key is hashed over another org than the token's own."""
+    caller = {"org": "*", "subject": "alice", "operation": "memory.set", "pinned_user": ""}
+    s = idempotency.scope("k", **caller, filed_under="acted")
+    assert s.key == idempotency.scoped_key("k", **caller)
+    assert s.key != idempotency.scoped_key("k", **{**caller, "org": "acted"})
+    row = _stored_row(monkeypatch, s)
+    assert (row["idempotency_key"], row["org"], row["subject"]) == (s.key, "acted", "alice")
 
 
 class _StubCH:
