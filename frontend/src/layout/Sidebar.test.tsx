@@ -18,7 +18,7 @@ import { DOCS_URL } from "../lib/docsLinks";
 import { readReviewCounts, reviewDecided, useStore, viewHref } from "../lib/state";
 import { Sidebar } from "./Sidebar";
 import { MobileNav } from "./MobileNav";
-import { invalidateShared } from "../lib/sharedReads";
+import { invalidateShared, resetReviewWork } from "../lib/sharedReads";
 
 // The Admin drawer — and the cost.budget_status / agents.connected polls that badge it —
 // exist only for an admin of the current namespace, so a viewer-only token sees no admin
@@ -95,6 +95,7 @@ const viewer: WhoAmI = {
 describe("Sidebar admin drawer", () => {
   beforeEach(() => {
     useStore.setState({ reviewWork: {} });
+    resetReviewWork();
     invalidateShared(); // the budget read is shared with the Usage page
     // The store's sidebar state reads localStorage at module load; the
     // matchMedia-free jsdom renders the desktop rail (`hidden md:flex` is a
@@ -568,6 +569,7 @@ describe("Sidebar admin drawer", () => {
 describe("the admin list on every width", () => {
   beforeEach(() => {
     useStore.setState({ reviewWork: {} });
+    resetReviewWork();
     sessionStorage.clear();
     invalidateShared();
     vi.clearAllMocks();
@@ -663,7 +665,7 @@ describe("the admin list on every width", () => {
     act(() => useStore.setState({ identity: { org: "other", namespace: "team-a", agent: "loom-ui" } }));
     expect(screen.getByRole("link", { name: /Review queue/ })).not.toHaveTextContent("3");
     await painted();
-    expect(readReviewWork).toHaveBeenLastCalledWith({ org: "other", namespace: "team-a" }, expect.anything());
+    expect(readReviewWork).toHaveBeenLastCalledWith({ org: "other", namespace: "team-a" }, { fresh: false });
     expect(screen.getByRole("link", { name: /Review queue/ })).not.toHaveTextContent("3");
   });
 
@@ -815,6 +817,7 @@ describe("Sidebar collapsed rail", () => {
 describe("the Runs rail badge", () => {
   beforeEach(() => {
     useStore.setState({ reviewWork: {} });
+    resetReviewWork();
     vi.clearAllMocks();
     sessionStorage.clear();
   });

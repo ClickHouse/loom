@@ -120,6 +120,12 @@ export function invalidateReviewWork(): void {
   readSinceDecision = new Set();
 }
 
+/** Tests: forget the counts, and the decision that leaves the next read fresh. */
+export function resetReviewWork(): void {
+  invalidateShared("review_work:");
+  readSinceDecision = null;
+}
+
 /** What waits in the namespace's Review queue, by kind (`readReviewWork`), once per 25 s
  *  for every asker: the sidebar's badge and the Review queue's tabs read the same answer.
  *  A static import: an on-demand chunk that 404s after a redeploy would reload the page

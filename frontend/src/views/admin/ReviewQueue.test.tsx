@@ -14,7 +14,7 @@ import type {
 } from "../../api";
 import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
 import { readReviewCounts, reviewDecided, useStore } from "../../lib/state";
-import { invalidateShared } from "../../lib/sharedReads";
+import { invalidateShared, resetReviewWork } from "../../lib/sharedReads";
 import { axeViolations } from "../../test/axe";
 import { must } from "../../test/must";
 import { reviewDecision, type ReviewResult } from "../../api/decisionReview";
@@ -305,6 +305,7 @@ const tabNames = () => screen.getAllByRole("tab").map((t) => t.textContent);
 describe("ReviewQueue", () => {
   beforeEach(() => {
     useStore.setState({ reviewWork: {} });
+    resetReviewWork();
     window.history.replaceState(null, "", QUEUE);
     vi.mocked(listConflicts).mockReset();
     vi.mocked(countReview).mockReset();
@@ -312,6 +313,8 @@ describe("ReviewQueue", () => {
     vi.mocked(listAuditLog).mockReset();
     vi.mocked(listAuditLog).mockResolvedValue({ rows: [] });
     vi.mocked(acceptResolverSuggestions).mockReset();
+    // A test that resolves counts its own resolves.
+    vi.mocked(resolveConflict).mockReset();
     confirmAction.mockReset();
     confirmAction.mockResolvedValue(true);
     vi.mocked(listAllowlist).mockReset();
@@ -4109,10 +4112,14 @@ describe("ReviewQueue: a curator draft in Learnings", () => {
 
   beforeEach(() => {
     useStore.setState({ reviewWork: {} });
+    resetReviewWork();
     window.history.replaceState(null, "", QUEUE);
     for (const mock of [listConflicts, listLearnings, listAutoResolved, curatorStatus, reviewLearning])
       vi.mocked(mock).mockReset();
     vi.mocked(confirmAction).mockClear();
+    // A toast another describe's test raised is not this one's.
+    toast.mockClear();
+    toastError.mockClear();
     vi.mocked(listAllowlist).mockResolvedValue({ rows: [] });
     vi.mocked(listAutoResolved).mockResolvedValue(page([]));
     resetNamespaceRoleCache();

@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MyNamespaceEntry, WhoAmI } from "./api";
 import { useStore, type View } from "./lib/state";
 import { resetNamespaceRoleCache } from "./lib/namespaceRole";
-import { invalidateShared } from "./lib/sharedReads";
+import { invalidateShared, resetReviewWork } from "./lib/sharedReads";
 import { Setup } from "./views/Setup";
 import { Sharing } from "./views/Sharing";
 import { Recent } from "./views/Recent";
@@ -279,6 +279,7 @@ const BUDGET: Record<
 describe("call budget: each page asks each question once on load", () => {
   beforeEach(() => {
     useStore.setState({ reviewWork: {} });
+    resetReviewWork();
     vi.clearAllMocks();
     localStorage.clear();
     sessionStorage.clear();

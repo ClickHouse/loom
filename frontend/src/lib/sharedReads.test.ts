@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { invalidateShared, shared } from "./sharedReads";
+import { invalidateShared, resetReviewWork, shared } from "./sharedReads";
 import { setPageOwner, setToken } from "../api";
 
 afterEach(() => {
   invalidateShared();
+  resetReviewWork();
   vi.useRealTimers();
 });
 
