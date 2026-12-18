@@ -199,17 +199,13 @@ async def test_a_retired_collection_leaves_the_tree_and_its_children_go_to_the_t
 
 
 async def test_the_in_use_reads_see_a_live_tree_row_and_an_org_of_groups_alone(
-    dsn: str,
+    dsn: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from server.core import pg_code_repos
     from server.erasure.store import steps_pg
 
     # The in-use read waits for the repository registry's copy, passed as at a boot.
-    await _fetch(
-        dsn,
-        "INSERT INTO loom.mode_step_passes (step, passed_at) VALUES ($1, now())",
-        pg_code_repos.STEP,
-    )
+    monkeypatch.setattr(mode_steps, "_passed", {pg_code_repos.STEP})
     await pg_groups.write_collections(
         [
             {"org": ORG, "namespace": "col-live"},

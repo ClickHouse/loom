@@ -10340,7 +10340,7 @@ in ClickHouse as before.
      the next boot) copies the frozen rows again; a ClickHouse restore needs nothing more,
      since no group or tree read reaches them. A user erasure takes the user out of the
      group head in the Postgres step `pg_groups.remove_member`, and blanks the user as a
-     creator in the tree head within `pg_collections.forget_owner` (rule 445), each marking
+     creator in the tree head within `pg_collections.forget_owner` (rule 496), each marking
      itself in `erasure_ledger.pg_steps`; the ClickHouse steps `groups.remove_member` and
      `collections.forget_owner` do the same to the frozen rows, so `loom reconcile` runs
      only the restored store's steps again. N-1 reads and writes the ClickHouse tables; N
