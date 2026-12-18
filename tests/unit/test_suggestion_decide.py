@@ -722,6 +722,29 @@ async def test_id_collision_picks_by_hash(world: World) -> None:
     assert out.edge is not None and out.edge.to_key == "auth/other"
 
 
+@pytest.mark.parametrize("decision", ["accept", "reject"])
+async def test_a_repeated_id_is_decided_once(world: World, decision: str) -> None:
+    a, b, c = head("m-1", "auth/login"), head("m-2", "auth/tokens"), head("m-3", "auth/other")
+    world.add(a, b, c)
+    s, t = stored(a, b), stored(a, c)
+    world.rows = [s, t]
+    out = await decide([s, t, s], decision)
+    state = "accepted" if decision == "accept" else "rejected"
+    assert [(r.id, r.decided, r.state) for r in out] == [
+        (s["id"], True, state),
+        (t["id"], True, state),
+    ]
+    assert [v["id"] for v in world.versions] == [s["id"], t["id"]]
+    if decision == "accept":
+        edges = [(r["from_key"], r["to_key"]) for rows in world.linked for r in rows]
+        assert sorted(edges) == [("auth/login", "auth/other"), ("auth/login", "auth/tokens")]
+        assert world.refusals == []
+    else:
+        refused = [r["fingerprint"] for r in world.refusals]
+        assert refused == [s["fingerprint"].decode(), t["fingerprint"].decode()]
+        assert world.linked == []
+
+
 async def test_codes_never_precede_the_scope_check(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

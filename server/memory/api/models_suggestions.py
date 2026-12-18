@@ -152,7 +152,8 @@ class MemorySuggestionDecideInput(BaseModel):
     approved_sha256: dict[str, str] = Field(
         default_factory=dict, max_length=DECIDE_IDS, fail_fast=True
     )
-    # Why, kept with each decided suggestion; "" (the default) for no note.
+    # Why, kept with each decided suggestion when the call names a person (a token, or the
+    # local user on a server without sign-in); "" (the default) for no note.
     note: str = Field(default="", max_length=NOTE_CHARS)
 
 

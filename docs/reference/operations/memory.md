@@ -2850,7 +2850,7 @@ Accept or reject link and kind suggestions by id.
 | `decision` | `Literal['accept', 'reject']` | required | `accept` writes each suggestion's kind or link; `reject` refuses its pair for good, at its keys for every user of the namespace. |
 | `user_id` | `str` | `'-'` | The user you act as when the token is not narrowed to one: an accepted kind is set on team rows and on this user's rows; `'-'` (the default) for team rows only. |
 | `approved_sha256` | `dict[str, str]` | *(computed)* | For each id, the `content_sha256` the reviewer read; required to accept, optional to reject, and an id whose suggestion changed since is left as it is. |
-| `note` | `str` | `''` | Why, kept with each decided suggestion; "" (the default) for no note. |
+| `note` | `str` | `''` | Why, kept with each decided suggestion when the call names a person (a token, or the local user on a server without sign-in); "" (the default) for no note. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

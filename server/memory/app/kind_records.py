@@ -675,6 +675,7 @@ class Adopted:
     """A kind an accept set on a row, or found there."""
 
     kind: str
+    # The status asked, which a row that already held the kind may not hold.
     status: str
     # False when the row already held the kind: a retry, or another acceptor.
     changed: bool
@@ -701,12 +702,13 @@ async def adopt_kinds(
     org: str, namespace: str, items: Sequence[tuple[MemoryRow, str, str]], *, actor: str
 ) -> dict[str, Adopted | None]:
     """Set each `(row, kind, status)`'s kind on its row in one write, as `actor`: by memory
-    id, what the row holds now, or None when it took another kind or other text since the
-    caller read it. A row named twice takes its first kind. The write carries every other
-    column and tag of the head, its `source_class` included: the claim is unchanged. It
-    writes no record and states no status: a hypothesis reads what its evidence decides,
-    and an experiment's retype is heard by the liveness hook, which sets the status of the
-    hypotheses its edges reach. Refused while the kinds gate is closed (503)."""
+    id, the kind with the status asked, or None when the row took another kind or other
+    text since the caller read it. A row named twice takes its first kind. The write
+    carries every other column and tag of the head, its `source_class` included: the claim
+    is unchanged. It writes no record and states no status: a hypothesis reads what its
+    evidence decides, and an experiment's retype is heard by the liveness hook, which sets
+    the status of the hypotheses its edges reach. Refused while the kinds gate is closed
+    (503)."""
     if bad := [(kind, status) for _, kind, status in items if not _adoptable(kind, status)]:
         raise ValidationError(f"no such kind and status: {bad}", reason="field_invalid")
     out: dict[str, Adopted | None] = {}
