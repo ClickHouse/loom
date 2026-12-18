@@ -1,12 +1,13 @@
-"""`loom namespace`: the namespaces you reach, a namespace's settings, its tune drafts and
-taking a namespace up.
+"""`loom namespace`: the namespaces you reach, a namespace's settings, its tune drafts,
+taking a namespace up and joining one.
 
   loom namespace list
   loom namespace show support
-  loom namespace set support retention_days=30 proposal_policy.mode=auto --apply
+  loom namespace set support retention_days=30 visibility=public --apply
   loom namespace tune support --out drafts.json
   loom namespace tune support --from drafts.json --only 1 --apply
   loom namespace take-up support
+  loom namespace join support --role writer
 
 `list` prints one line for each namespace you reach: your role on it, its kind and
 whether it is in your sessions. A join request that waits for an admin is printed as
@@ -31,16 +32,20 @@ never a text, so the server applies only a draft it still proposes.
 `take-up` records your visit to a namespace, which puts a namespace you hold a grant on
 in your sessions.
 
+`join` gives you a role on a namespace, viewer unless `--role` names another, or asks its
+admins for it.
+
 Every action takes `--json`, which prints what the server answered, or for a dry run of
 `set` and of `tune --from` the body `--apply` would send, and `--org`, `--server` and
 `--profile`; `loom namespace <action> --help` describes each action.
 
 Exit codes: 0 when the row, a dry run, a listing or the drafts were printed, a change
-was applied or had nothing to change, every chosen draft is `applied` or `noop`, or the
-visit was recorded; 1 when the namespace has no row, the server refused the call or
-did not apply a changed field, the person at the terminal said no, or a chosen draft
-is `refused`, `not_proposed`, `not_applicable` or `failed`; 2 for a usage error,
-before any request, or a person's change with no terminal.
+was applied or had nothing to change, every chosen draft is `applied` or `noop`, the
+visit was recorded, or a join was answered, a request that waits included; 1 when the
+namespace has no row, the server refused the call or did not apply a changed field, the
+person at the terminal said no, or a chosen draft is `refused`, `not_proposed`,
+`not_applicable` or `failed`; 2 for a usage error, before any request, or a person's
+change with no terminal.
 """
 
 from __future__ import annotations
@@ -74,6 +79,7 @@ REGISTER_OP = "namespace.register"
 TUNE_OP = "namespace.tune"
 TUNE_APPLY_OP = "namespace.tune_apply"
 MARK_SEEN_OP = "namespace.mark_seen"
+JOIN_OP = "namespace.join"
 # The settings `show` prints first, in this order.
 POLICY_FIELDS = (
     "owner_email",
@@ -110,6 +116,14 @@ _NOT_A_SETTING = "the namespace is the first argument and the org is --org"
 _ASSIST_NOTE = (
     "curator_mode assist sends content of this namespace to the deployment's model "
     "provider; `loom curator mode --help` lists what is sent."
+)
+# `auto` only rejects, at `reject_after_fails` failed graded runs (`policy_verdict`): with a
+# count of 0 the policy changes nothing.
+_AUTO_NOTE = (
+    "proposal_policy mode auto rejects a proposal once its failed graded runs reach "
+    "reject_after_fails, and this policy's reject_after_fails is 0, so it rejects none. "
+    "No mode accepts a proposal: a person who administers the namespace does, with "
+    "`loom proposals accept`."
 )
 # `{listing}` is the command that lists the caller's namespaces, as a run prints it.
 _TAKEN_UP_NOTE = (
@@ -189,7 +203,7 @@ key of an object. The names are the fields of `namespace.register`:
 
 The command reads the namespace's row with `namespace.get` and prints each setting
 given with its stored value and the new one. With `--apply` it sends one
-`namespace.register`: the stored owner and tags, which a register replaces, and only
+`namespace.register`: the stored owner and tags, and only
 the fields that differ from the stored row, so every other setting keeps its value.
 When nothing differs it sends nothing. It creates no namespace.
 
@@ -207,7 +221,9 @@ What the settings `loom namespace show` prints first take:
   reminder_inbox    a task inbox the namespace owns; `reminder_inbox=` with nothing
                     after it turns the reminder off
   proposal_policy   `proposal_policy.mode` (`manual` or `auto`), `.min_passes`,
-                    `.max_fails` and `.reject_after_fails`
+                    `.max_fails` and `.reject_after_fails`; `auto` rejects a
+                    proposal at `.reject_after_fails` failed graded runs, so it
+                    needs a count above 0, and no mode accepts one
   user_corrections  `user_corrections=false` counts no user correction from the
                     namespace's sessions
   link_suggestions  `link_suggestions=false` makes no link or kind suggestion from
@@ -292,6 +308,23 @@ Exit codes: 0 when the visit was recorded, 1 when the server refused the call, 2
 usage error.
 """
 
+_JOIN_DOC = """Join a namespace, or ask its admins for a role.
+
+  loom namespace join support
+  loom namespace join support --role writer
+
+The command posts `namespace.join` for `--role`, viewer by default. Viewer on an open
+namespace that is not restricted is granted at once. A join for more than you hold waits
+for an admin's approval, and the command names who can give it; until then you keep the
+role you hold, or have no access. A closed namespace and a collection take no join: ask
+an admin for a grant. A repository has no writer role: ask for viewer or admin.
+
+`--json` prints the operation's answer.
+
+Exit codes: 0 when the join was answered, a request that waits included, 1 when the
+server refused the call, 2 for a usage error.
+"""
+
 
 class _Usage(Exception):
     """A mistake in the command line that an action finds before any request; exit 2."""
@@ -357,7 +390,7 @@ def add_parser(sub: Any) -> None:
         "namespace",
         help=(
             "list the namespaces you reach, show and set a namespace's settings, list and "
-            "apply its tune drafts, and take a namespace up"
+            "apply its tune drafts, take a namespace up and join one"
         ),
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -374,6 +407,14 @@ def add_parser(sub: Any) -> None:
     _set_parser(actions)
     _tune_parser(actions)
     _common(_action(actions, "take-up", "record your visit to a namespace", _TAKE_UP_DOC))
+    join = _action(actions, "join", "join a namespace, or ask its admins for a role", _JOIN_DOC)
+    join.add_argument(
+        "--role",
+        choices=("viewer", "writer", "admin"),
+        default="viewer",
+        help="the role to take or ask for (default: viewer)",
+    )
+    _common(join)
 
 
 async def stored_row(agent: Any, namespace: str) -> dict[str, Any]:
@@ -388,8 +429,8 @@ async def stored_row(agent: Any, namespace: str) -> dict[str, Any]:
 def register_row(
     org: str, namespace: str, stored: Mapping[str, Any], changes: Mapping[str, Any]
 ) -> dict[str, Any]:
-    """The `namespace.register` row that changes `changes` on a stored row. A register
-    replaces the tag list whole and requires the owner, so both ride with every write."""
+    """The `namespace.register` row that changes `changes` on a stored row. The owner is
+    required, and it rides with every write beside the stored tags."""
     return {
         "org": org,
         "namespace": namespace,
@@ -625,6 +666,13 @@ def _set_lines(
     ]
     if held:
         lines.append(f"already held, not sent: {', '.join(held)}")
+    policy = changed.get("proposal_policy", ("", None))[1]
+    if (
+        isinstance(policy, Mapping)
+        and policy.get("mode") == "auto"
+        and not policy.get("reject_after_fails")
+    ):
+        lines.append(_AUTO_NOTE)
     if answer is not None:
         if applies_by := answer.get("retention_applies_by"):
             lines.append(
@@ -970,12 +1018,40 @@ def _take_up(args: argparse.Namespace, base_url: str | None) -> int:
     return 0
 
 
+def render_join(answer: Mapping[str, Any], namespace: str) -> list[str]:
+    """What a `namespace.join` answer says: the role held, or none yet, then the request
+    that waits for an admin."""
+    ns, role = _line(namespace), _line(answer.get("role"))
+    if answer.get("status") == "pending":
+        # The answer's role is the one asked for exactly when the caller holds none.
+        holds = answer.get("role") != answer.get("requested_role")
+        lines = [f"You hold {role} on {ns}." if holds else f"No access to {ns} yet."]
+    elif answer.get("joined"):
+        lines = [f"Joined {ns} as {role}."]
+    else:
+        lines = [f"You already hold {role} on {ns}."]
+    if asked := answer.get("requested_role"):
+        admins = ", ".join(map(_line, answer.get("pending_admins") or [])) or "the org's admins"
+        lines.append(f"Your request for {_line(asked)} waits for an admin's approval: {admins}.")
+    return lines
+
+
+def _join(args: argparse.Namespace, base_url: str | None) -> int:
+    answer = _ask(args, base_url, JOIN_OP, {"role": args.role})
+    if args.json:
+        print(_json(answer))
+    else:
+        _say("\n".join(render_join(answer, args.namespace)), answer)
+    return 0
+
+
 _RUNNERS: dict[str, Callable[[argparse.Namespace, str | None], int]] = {
     "list": _list,
     "show": _show,
     "set": _set,
     "tune": _tune,
     "take-up": _take_up,
+    "join": _join,
 }
 
 

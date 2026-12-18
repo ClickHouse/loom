@@ -1,9 +1,11 @@
 """Who may reach a speaker erasure's namespaces through the org-wide view.
 
 An org admin admitted by the org-wide view alone (`authz.org_wide_admin`) never reaches a
-restricted namespace hidden from it, nor a collection it may not read: a speaker preview
-answers titles, addresses, turns and decisions, so it is refused such a namespace by
-name and never searches one under `["*"]`, as `handle_erasure_export` does.
+restricted namespace hidden from it, nor a collection it may not read, and its reads never
+reach a repository its reach does not cover: a speaker preview answers titles, addresses,
+turns and decisions, so it is refused such a namespace by name and never searches one
+under `["*"]`, as `handle_erasure_export` does. A speaker erasure's own check keeps the
+repositories: it deletes what the person wrote there, and reads none of it.
 """
 
 from __future__ import annotations
@@ -14,23 +16,40 @@ from dataclasses import dataclass
 from server.auth import authz, sharing
 from server.auth import context as auth_context
 from server.auth.jwt import AuthInfo
+from server.core.listed_names import quoted_name
 from server.operations.base import Role
+
+
+def across_namespaces(org: str) -> str:
+    """The refusal of a speaker erasure or preview across namespaces of `org` without the
+    org-wide view."""
+    return (
+        f"Erasing across namespaces needs an org admin of org {quoted_name(org)} signed in "
+        "itself, or a platform admin."
+    )
 
 
 @dataclass(frozen=True, slots=True)
 class OrgWideView:
     """What the current caller may not reach of the org, whatever its role."""
 
-    hidden: frozenset[str]  # restricted namespaces hidden from it; never "*"
+    hidden: frozenset[str]  # namespaces hidden from it by name; never "*"
     readable: frozenset[str] | None  # collections it may read; None: every one
 
 
-async def org_wide_view(auth: AuthInfo, org: str) -> OrgWideView | None:
-    """The caller's view of the org; None when the restricted namespaces cannot be told,
-    which admits nothing by the view."""
+async def org_wide_view(auth: AuthInfo, org: str, *, erasing: bool = False) -> OrgWideView | None:
+    """The caller's view of the org, for a read: less the restricted namespaces hidden
+    from it and the repositories its reach does not cover (`repositories_hidden`);
+    `erasing`, for a speaker erasure's own check, less the restricted namespaces alone.
+    None when they cannot be told, which admits nothing by the view."""
     hidden = await auth_context.restricted_namespaces_hidden_from(org)
     if "*" in hidden:
         return None
+    if not erasing:
+        repositories = await auth_context.repositories_hidden(auth, org)
+        if "*" in repositories:
+            return None
+        hidden = [*hidden, *repositories]
     readable = None if authz.is_platform_admin(auth) else await sharing.readable(auth, org)
     return OrgWideView(frozenset(hidden), None if readable is None else frozenset(readable))
 
@@ -79,4 +98,11 @@ async def visible_scopes(
     return {s for s in admitted if all(admits_org_wide(ns, view) for ns in s)}
 
 
-__all__ = ["OrgWideView", "admits_org_wide", "org_wide_view", "saga_visible", "visible_scopes"]
+__all__ = [
+    "across_namespaces",
+    "OrgWideView",
+    "admits_org_wide",
+    "org_wide_view",
+    "saga_visible",
+    "visible_scopes",
+]

@@ -122,9 +122,9 @@ def _linked_memories(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
         return links
 
     async def served_heads(
-        org: str, keys: list[tuple[str, str]], *, scope: ReadFilters
+        org: str, idents: list[tuple[str, str, str, str, str]], *, scope: ReadFilters
     ) -> list[dict[str, Any]]:
-        return [heads[key] for _, key in keys]
+        return [heads[key] for *_, key in idents]
 
     async def policies(org: str, namespaces: list[str]) -> dict[str, str]:
         return {}

@@ -22,7 +22,7 @@ from server.settings import settings
 if TYPE_CHECKING:
     from server.core.cell_probe import Listener
     from server.core.leases import Lease
-    from server.core.mode_steps import Step
+    from server.core.mode_steps import Split, Step
     from server.erasure.domain.scopes import Unfinished
 
 # What a process that skipped the boot step is serving without — the pending migration files
@@ -167,20 +167,31 @@ async def warn_collection_named_namespaces() -> list[str]:
     """Log one WARNING naming the first 20 active namespaces that use a
     collection's reserved prefix (`col-`) without being one: a `col-` name not in
     the collection tree admits only a platform admin. Returns the names."""
+    from server.core import pg, pg_registry
     from server.core.ch import get_client
     from server.core.principals import COLLECTION_PREFIX
 
     try:
-        rows = await get_client().query_all(
-            """
-            SELECT namespace FROM loom.namespaces FINAL
-            WHERE startsWith(namespace, {prefix:String})
-              AND kind NOT IN ('collection', 'personal') AND active
-            ORDER BY namespace
-            LIMIT 20
-            """,
-            params={"prefix": COLLECTION_PREFIX},
-        )
+        if pg.enabled():
+            # The prefix holds no LIKE wildcard, and the name index serves it.
+            rows = await pg_registry.select(
+                ("namespace",),
+                "namespace LIKE $1 AND kind NOT IN ('collection', 'personal') AND active",
+                COLLECTION_PREFIX + "%",
+                order=("namespace",),
+                limit=20,
+            )
+        else:
+            rows = await get_client().query_all(
+                """
+                SELECT namespace FROM loom.namespaces FINAL
+                WHERE startsWith(namespace, {prefix:String})
+                  AND kind NOT IN ('collection', 'personal') AND active
+                ORDER BY namespace
+                LIMIT 20
+                """,
+                params={"prefix": COLLECTION_PREFIX},
+            )
     except Exception as e:  # noqa: BLE001 — a boot report, never a boot failure
         logging.getLogger(__name__).warning("could not check for col- namespaces: %s", e)
         return []
@@ -537,6 +548,53 @@ def _code_scip_batches(ch: Any, unfinished: Unfinished) -> Step:
     return scip_boot.mode_step(ch, unfinished)
 
 
+def _copy_service_accounts(ch: Any, unfinished: Unfinished) -> Step:
+    from server.auth import service_accounts
+
+    return service_accounts.copy_step(ch)
+
+
+def _copy_machine_identities(ch: Any, unfinished: Unfinished) -> Step:
+    from server.auth import machines
+
+    return machines.copy_step(ch)
+
+
+def _copy_namespace_invites(ch: Any, unfinished: Unfinished) -> Step:
+    from server.identity.store import invites
+
+    return invites.copy_step(ch)
+
+
+def _conflict_allowlist(ch: Any, unfinished: Unfinished) -> Step:
+    from server.memory.app import conflict_allowlist_boot
+
+    return conflict_allowlist_boot.mode_step(ch, unfinished)
+
+
+# The registry's rows into its Postgres head (`server.core.pg_registry`).
+COPY_NAMESPACES = "head_copied:namespaces"
+
+
+def _copy_namespaces(ch: Any, unfinished: Unfinished) -> Step:
+    """None is left out: an erasure saga still open runs its registry steps on the head."""
+    from server.core import pg_registry
+
+    return pg_registry.copy_step(ch)
+
+
+def _copy_revocations(ch: Any, unfinished: Unfinished) -> Step:
+    from server.auth import revocation
+
+    return revocation.copy_step(ch)
+
+
+def _copy_oauth_state(ch: Any, unfinished: Unfinished) -> Step:
+    from server.auth import oauth_store
+
+    return oauth_store.copy_step(ch)
+
+
 def _document_catalog(ch: Any, unfinished: Unfinished) -> Step:
     from server.knowledge.app import blobs_boot
 
@@ -555,17 +613,118 @@ def _memory_projection_failures(ch: Any, unfinished: Unfinished) -> Step:
     return projection_repair_boot.mode_step(ch, unfinished)
 
 
+def _tasks_copied(ch: Any, unfinished: Unfinished) -> Split:
+    from server.tasks.app import tasks_boot
+
+    return tasks_boot.mode_step(ch, unfinished)
+
+
+def _memory_webhook_outbox(ch: Any, unfinished: Unfinished) -> Step:
+    from server.memory.app import webhook_boot
+
+    return webhook_boot.mode_step(ch, unfinished)
+
+
+def _code_coverage_watches(ch: Any, unfinished: Unfinished) -> Step:
+    from server.code.app import watches_boot
+
+    return watches_boot.mode_step(ch, unfinished)
+
+
+def _namespace_calibrations(ch: Any, unfinished: Unfinished) -> Step:
+    from server.memory.app import calibration_boot
+
+    return calibration_boot.namespaces_step(ch, unfinished)
+
+
+def _embedder_calibrations(ch: Any, unfinished: Unfinished) -> Step:
+    from server.memory.app import calibration_boot
+
+    return calibration_boot.embedders_step(ch, unfinished)
+
+
+# The repository registry's rows into its Postgres head, and its ClickHouse table rebuilt
+# as the head's mirror without the sealed fetch tokens (`server.core.pg_code_repos`).
+COPY_CODE_REPOS = "head_copied:code_repos"
+
+
+def _copy_code_repos(ch: Any, unfinished: Unfinished) -> Step:
+    """The step ignores `unfinished`, since no erasure saga has a step on the registry, and
+    leaves out the orgs whose deletion has passed its Postgres batches."""
+    from server.core import pg_code_repos
+    from server.erasure.store import org_deletions
+
+    return pg_code_repos.copy_step(ch, org_deletions.past_batches)
+
+
+# The source registry's steps copy the rows of unfinished erasures too, and leave out the
+# orgs whose deletion has passed its Postgres batches (`server.knowledge.app.sources_boot`).
+def _knowledge_sources(ch: Any, unfinished: Unfinished) -> Step:
+    from server.erasure.store import org_deletions
+    from server.knowledge.app import sources_boot
+
+    return sources_boot.sources_step(ch, org_deletions.past_batches)
+
+
+def _knowledge_source_push(ch: Any, unfinished: Unfinished) -> Step:
+    from server.erasure.store import org_deletions
+    from server.knowledge.app import sources_boot
+
+    return sources_boot.push_step(ch, org_deletions.past_batches)
+
+
+def _knowledge_mirrors(ch: Any, unfinished: Unfinished) -> Step:
+    from server.erasure.store import org_deletions
+    from server.knowledge.app import sources_boot
+
+    return sources_boot.mirrors_step(ch, org_deletions.past_batches)
+
+
+def _knowledge_source_retirements(ch: Any, unfinished: Unfinished) -> Step:
+    from server.erasure.store import org_deletions
+    from server.knowledge.app import sources_boot
+
+    return sources_boot.retirements_step(ch, org_deletions.past_batches)
+
+
+def _knowledge_source_exclusions(ch: Any, unfinished: Unfinished) -> Step:
+    from server.erasure.store import org_deletions
+    from server.knowledge.app import sources_boot
+
+    return sources_boot.exclusions_step(ch, org_deletions.past_batches)
+
+
+def _shared_copy(ch: Any, unfinished: Unfinished) -> Step:
+    from server.erasure.store import scope_reads
+    from server.memory.app import shared_boot
+
+    async def summaries(org: str, user_id: str) -> set[str]:
+        return set((await scope_reads.user_summary_rows(org, user_id, ch=ch)).sources)
+
+    return shared_boot.copy_step(ch, unfinished, summaries)
+
+
+def _shared_unpartition(ch: Any, unfinished: Unfinished) -> Step:
+    from server.memory.app import shared_boot
+
+    return shared_boot.unpartition_step(ch, unfinished)
+
+
 # The one-time steps of the first boot under the Postgres authority, in the order a boot runs
 # them: each step's name and the function that makes its `mode_steps.Step` from the ClickHouse
-# client and the scopes it leaves out, importing its plane's module itself. The CLI refuses
-# to run a saga until each has passed (`server.cli._ch.check_mode_steps`). A step named
+# client and the scopes it leaves out, or its `mode_steps.Split` for a step every booting
+# process runs in chunks, importing its plane's module itself. The CLI refuses to run a saga
+# until each has passed (`server.cli._ch.check_mode_steps`). A step named
 # `table_copied:<table>` copies the ClickHouse table <table>, which no server statement but
 # org deletion's reads or writes once the step passed (the Postgres-mode integration runs
 # check it, tests/integration/_moved_tables.py).
-MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step]] = {
+MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     "queue_carried:delete_version_checks": _carry_delete_version_checks,
     # The run-id claims Keeper holds, then the KeeperMap emptied.
     "run_claims_copied": _run_claims_copied,
+    # The live tasks, then the lease KeeperMap emptied and the task stamps moved past
+    # ClickHouse's.
+    "tasks_copied": _tasks_copied,
     "queue_carried:knowledge_uploads": _carry_knowledge_uploads,
     # The learnings queue, whose ClickHouse rows stay.
     "learnings_copied": _learnings_copied,
@@ -583,11 +742,42 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step]] = {
     "heads_copied:working_memory": _working_memory,
     # The compiler-tier batches still to apply or to retry become `code_scip` jobs.
     "queue_carried:code_scip_batches": _code_scip_batches,
+    # The tokens and bots, revoked and disabled ones too.
+    "table_copied:service_accounts": _copy_service_accounts,
+    "table_copied:machine_identities": _copy_machine_identities,
+    # The invitations the ClickHouse TTL still keeps, a week past their expiry.
+    "table_copied:namespace_invites": _copy_namespace_invites,
+    COPY_NAMESPACES: _copy_namespaces,
+    COPY_CODE_REPOS: _copy_code_repos,
+    # The live conflict-allowlist pairs; the ClickHouse table is kept.
+    "heads_copied:conflict_allowlist": _conflict_allowlist,
+    # Every unexpired revocation.
+    "table_copied:revoked_tokens": _copy_revocations,
+    # The live clients, refresh grants and owed revocations, then ClickHouse's partition of
+    # refresh grants dropped.
+    "table_copied:oauth_state": _copy_oauth_state,
     "heads_copied:document_catalog": _document_catalog,
     "heads_copied:document_uploaders": _document_uploaders,
     # The active and abandoned projection failures, then the ClickHouse rows deleted but for
     # the unfinished erasures'.
     "queue_carried:memory_projection_failures": _memory_projection_failures,
+    # The undelivered events of the last 3 days, then both ClickHouse tables emptied.
+    "queue_carried:memory_webhook_outbox": _memory_webhook_outbox,
+    # The undelivered watches of the last 30 days, then the ClickHouse table emptied.
+    "queue_carried:code_coverage_watches": _code_coverage_watches,
+    # Every namespace's and embedding space's calibration; the ClickHouse tables are kept.
+    "table_copied:namespace_calibration_result": _namespace_calibrations,
+    "table_copied:embedder_calibration": _embedder_calibrations,
+    # Each source name's, push setup's, mirror's and exclusion list's newest row and each
+    # pending retirement; the ClickHouse rows stay.
+    "heads_copied:knowledge_sources": _knowledge_sources,
+    "heads_copied:knowledge_source_push": _knowledge_source_push,
+    "heads_copied:knowledge_mirrors": _knowledge_mirrors,
+    "heads_copied:knowledge_source_retirements": _knowledge_source_retirements,
+    "heads_copied:knowledge_source_exclusions": _knowledge_source_exclusions,
+    # The shared copies' heads from loom.shared, then loom.shared rebuilt unpartitioned.
+    "shared_copy": _shared_copy,
+    "shared_unpartition": _shared_unpartition,
 }
 
 
@@ -614,13 +804,16 @@ async def carry_moved_queues(ch: Any) -> list[str]:
         from server.erasure.store import pg_ledger
 
         left_out = unfinished(await pg_ledger.uncompleted_scopes())
-    steps: dict[str, Step] = {}
+    steps: dict[str, Step | Split] = {}
     try:
         for name in pending:
             steps[name] = MODE_STEPS[name](ch, left_out)
         for name, step in steps.items():
             with query_tag(f"boot.{name}"):
-                await mode_steps.run_once(name, step)
+                if isinstance(step, mode_steps.Split):
+                    await mode_steps.run_split(name, step)
+                else:
+                    await mode_steps.run_once(name, step)
     except Exception as e:
         # Neither a driver's error nor a step's refusal names the step: the note does, in a
         # boot's traceback and in `loom migrate`'s error.

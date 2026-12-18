@@ -130,6 +130,20 @@ def _no_usage_meter_state() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_client_config_file(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
+    """An SDK command reads the client config file `loom init` writes after a stored
+    session (`loom.credentials.CONFIG_FILE`); no test reads the machine's. A test that
+    writes one points the SDK at it. (Not `monkeypatch`, as `_no_usage_meter_state`
+    says.)"""
+    from loom import credentials
+
+    real = credentials.CONFIG_FILE
+    credentials.CONFIG_FILE = tmp_path_factory.getbasetemp() / "no-home" / "config.json"
+    yield
+    credentials.CONFIG_FILE = real
+
+
+@pytest.fixture(autouse=True)
 def _decision_links_closed() -> Iterator[None]:
     """The decision links gate reads closed, with no fleet read and nothing cached
     between tests; a test that links decisions opens it with
@@ -1295,20 +1309,21 @@ def _no_grant_rows(request: pytest.FixtureRequest) -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _no_registry_rows(request: pytest.FixtureRequest) -> Iterator[None]:
-    """Platform authority covers a check at writer or above only where the repository
-    registry holds no active row for the namespace that is not a maintainer's access row
-    (`repo_registry.registered`, read at the check, or `registered_namespaces` once per
-    org for a rollup). Unit fakes answer statements by shape, so the registry holds no
-    row beyond the configured entries unless a test is marked `registry_rows`."""
+    """Platform authority covers a check at writer or above (an org admin's at viewer
+    too) only where the repository registry holds no active row for the namespace that
+    is not a maintainer's access row (`repo_registry.registered`, read at the check, or
+    `registered_namespaces` once per org for a rollup). Unit fakes answer statements by
+    shape, so the registry holds no row beyond the configured entries unless a test is
+    marked `registry_rows`."""
     from server.code.app.index import repo_registry
 
     before = repo_registry.registered, repo_registry.registered_namespaces
     if not request.node.get_closest_marker("registry_rows"):
 
-        async def _none(org: str, namespace: str) -> bool:
+        async def _none(org: str, namespace: str, **_: bool) -> bool:
             return False
 
-        async def _no_namespaces(org: str) -> frozenset[str]:
+        async def _no_namespaces(org: str, **_: bool) -> frozenset[str]:
             return frozenset()
 
         repo_registry.registered = _none  # type: ignore[assignment]

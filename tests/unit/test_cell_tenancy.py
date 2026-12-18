@@ -736,7 +736,8 @@ def test_an_sso_adopt_naming_no_org_checks_each_org_of_its_plan(
     monkeypatch: pytest.MonkeyPatch, refused: bool, apply: bool
 ) -> None:
     """Each org the domain's accounts are in is asked before the plan is made: the plan
-    holds the accounts of the orgs that admit the caller, and only those are adopted."""
+    holds the accounts of the orgs that admit the caller, and only those are adopted. It
+    is applied with the tokens kept, which asks no other org."""
     from server.auth import sso_links
     from server.identity.app import account_admin
     from server.identity.app import admin_account_routes as routes
@@ -753,7 +754,7 @@ def test_an_sso_adopt_naming_no_org_checks_each_org_of_its_plan(
     adopted = AsyncMock(return_value=2)
     monkeypatch.setattr(account_admin, "adopt", adopted)
     admin = _auth("ops", Role.PLATFORM_ADMIN)
-    body = routes.AdoptInput(domain="acme.io", apply=apply)
+    body = routes.AdoptInput(domain="acme.io", apply=apply, keep_tokens=apply)
     out = asyncio.run(routes.sso_adopt(body, admin))
     assert asked == [None, "acme", "beta"]
     planned = ["acme"] if refused else ["beta", "acme"]
@@ -1484,9 +1485,17 @@ _ORG_OPTIONAL = {
     "/v1/auth/agent-signup POST": _SIGN_UP,
     "/v1/auth/self-signup POST": _SIGN_UP,
 }
-# The routes that serve or set what names no org and holds for every org (the text of a
-# worker's pass, a namespace's rate limit): only where every org admits the caller.
-_WHERE_EVERY_ORG_ADMITS = {"/v1/admin/ratelimit.set POST", "/v1/admin/workers.status GET"}
+# The routes that serve, set or register what holds for every org (the text of a
+# worker's pass, a namespace's rate limit, a subject's revocation, the cutoff of the
+# owners an adopt links, a bot whose tokens carry platform_admin): only where every org
+# admits the caller.
+_WHERE_EVERY_ORG_ADMITS = {
+    "/v1/admin/bots.create POST",
+    "/v1/admin/ratelimit.set POST",
+    "/v1/admin/revoke_subject POST",
+    "/v1/admin/sso.adopt POST",
+    "/v1/admin/workers.status GET",
+}
 
 
 def _routes(routes: list[Any], prefix: str = "") -> list[tuple[str, str]]:
@@ -1808,6 +1817,7 @@ ORG_FIELDS = {
     "memory.cross_promote.from_org": "the source row's scope through check_authorized (row_in_scope)",
     "procedure.fork.from_org": "the source row's scope through check_authorized (row_in_scope)",
     "instance.export.orgs": "a platform admin's; handle_export refuses an org is_held denies",
+    "org.update.add_org_admin": "a subject, not an org: the field's name says what it adds",
     "org.update.remove_org_admin": "a subject, not an org: the field's name says what it removes",
     "usage.month.orgs": "a platform admin's (require_platform_admin); reads this cell's meter "
     "rows alone, so an org with none here answers an empty month",
@@ -1970,6 +1980,39 @@ def test_is_held_reads_the_row_on_a_miss_and_places_nothing(cell_pg: _PG) -> Non
     assert asyncio.run(tenancy.is_held("held")) is True  # remembered
     assert asyncio.run(tenancy.is_held("other")) is False  # unread: not held
     assert cell_pg.writes == []
+
+
+def test_the_held_orgs_are_the_rows_of_the_tenancy_table(
+    cell_pg: _PG, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the orgs a cell holds are read from anything but its tenancy rows, when
+    the row of a deleted org is left out, when a second call answers from the first and
+    so misses an org recorded since, when a read that fails answers a list, or when a
+    deployment that is no cell sends the statement."""
+    from server.core import org_registry, pg
+
+    statements: list[tuple[str, tuple[Any, ...]]] = []
+    failing = False
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        statements.append((sql, args))
+        if failing:
+            raise RuntimeError("the statement failed")
+        return [{"org": org} for org in sorted(cell_pg.held)]
+
+    monkeypatch.setattr(pg, "fetch", fetch)
+    # The registry reads `held` as deleted, and the cell keeps its row.
+    monkeypatch.setattr(org_registry, "retired", lambda org: org == "held")
+    assert asyncio.run(tenancy.held_orgs()) == ["held"]
+    cell_pg.held.add("recorded-since")
+    assert asyncio.run(tenancy.held_orgs()) == ["held", "recorded-since"]
+    assert statements == [("SELECT org FROM loom.tenancy", ())] * 2
+    failing = True
+    with pytest.raises(RuntimeError):
+        asyncio.run(tenancy.held_orgs())
+    monkeypatch.setattr(settings, "cell", "")
+    assert asyncio.run(tenancy.held_orgs()) == []
+    assert len(statements) == 3 and cell_pg.writes == []
 
 
 @pytest.mark.asyncio

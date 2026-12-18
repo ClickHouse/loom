@@ -11,9 +11,10 @@ and hands back the response metadata (`CallResult`) when a caller asks for it.
 It is built only on an http(s) address with a host that holds no `@`, and no `%40` in
 its host part (`loom._address.sendable`). Before anything is sent it refuses a route
 that is not a path on its server (`ValueError`) and a header of a call or of a stream
-that a request cannot carry (`check_headers`): a name that is not an HTTP token, or a
-value that is not printable ASCII text with no space at either end. The HTTP library
-is never handed such a header, so the refusal is the same on every HTTP version.
+that a request cannot carry (`check_headers`): a name that is not an HTTP token, a name
+the HTTP library keeps for itself (`_LIBRARY_HEADERS`), or a value that is not printable
+ASCII text with no space at either end. The HTTP library is never handed such a header,
+so the refusal is the same on every HTTP version.
 
 It follows no redirect, and an answer with a redirect status is raised as an error,
 never read as the op's answer (`_is_error`), whatever its `Location` holds
@@ -25,7 +26,9 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
+import hashlib
 import logging
+import os
 import platform
 import re
 import sys
@@ -36,21 +39,36 @@ from dataclasses import dataclass
 from datetime import UTC
 from email.utils import parsedate_to_datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import httpx
 
-from loom._address import SERVER_PLACEHOLDER, parses, path_shown, sendable, server_shown
+from loom._address import not_sendable, path_shown, sendable, server_shown
 from loom._logging import is_header_name, logger, redact_headers, redact_secret
 from loom._not_applied import check_applied
 from loom._protected_stream import protect_event_stream
 from loom._version import __version__
-from loom.credentials import StoredLogin, _header_text
+from loom.credentials import (
+    DEFAULT_SERVER,
+    StoredLogin,
+    _header_text,
+    check_stored_address,
+    config_source,
+    config_value,
+    default_profile,
+    held_elsewhere,
+    in_command_order,
+    login_command,
+    same_server,
+    signed_in_server,
+    stored_login,
+)
 from loom.errors import (
     _NEVER_RETRIED,
     DEFAULT_RETRY_AFTER_S,
     INVALID_RESPONSE_CODE,
     NETWORK_ERROR_CODE,
+    AuthInvalid,
     BackendUnavailable,
     LoomError,
     PastTimeNotAnswered,
@@ -58,7 +76,7 @@ from loom.errors import (
     _set_sdk_class,
     from_response,
 )
-from loom.machine import MachineLogin
+from loom.machine import MachineLogin, machine_login
 from loom.retry import DEFAULT_MAX_RETRY_AFTER_S, DEFAULT_RETRY_POLICY, RetryPolicy, coerce_policy
 from loom.session_protection import (
     SessionProtection,
@@ -221,15 +239,15 @@ _REQUEST_ID = re.compile(r"[A-Za-z0-9._-]{1,64}")
 
 
 def _request_id_to_send(op_path: str, request_id: str | None) -> str:
-    """The caller's id when the server keeps it as sent, else a new uuid (with a
-    warning when the caller's id is replaced)."""
+    """The caller's id when the server keeps it as sent, else a new uuid, with a
+    warning when the caller's id is replaced. The warning holds no part of the id: the
+    caller holds the value it passed."""
     if request_id and _REQUEST_ID.fullmatch(request_id):
         return request_id
     if request_id:
         logger.warning(
-            "%s request_id %r is not 1-64 letters, digits, '.', '_' or '-'; sending a generated id",
+            "%s request_id is not 1-64 letters, digits, '.', '_' or '-'; sending a generated id",
             op_path,
-            request_id,
         )
     return str(uuid.uuid4())
 
@@ -340,6 +358,23 @@ def unreachable_error(
 # refusal of one names that argument.
 _ARGUMENT_HEADERS = {"Idempotency-Key": "idempotency_key", "X-Loom-Namespace": "namespace"}
 
+# The header names the HTTP library reads or writes itself, as a refusal lists them: a
+# caller's header of one of these names is refused, in any letter case, so the library
+# alone sets them on every HTTP version. The SDK writes none of them.
+_LIBRARY_HEADERS = (
+    "Connection",
+    "Content-Length",
+    "Expect",
+    "Host",
+    "Keep-Alive",
+    "Proxy-Connection",
+    "TE",
+    "Transfer-Encoding",
+    "Upgrade",
+)
+_LIBRARY_HEADERS_LOWER = frozenset(name.lower() for name in _LIBRARY_HEADERS)
+_LIBRARY_HEADERS_SAID = f"{', '.join(_LIBRARY_HEADERS[:-1])} or {_LIBRARY_HEADERS[-1]}"
+
 
 def _is_header_value(value: object) -> bool:
     """Whether `value` is a header value a request can carry: printable ASCII text with no
@@ -368,17 +403,48 @@ def check_header_value(where: str, value: object, argument: str) -> None:
         )
 
 
+def replay_key(where: str, value: object, argument: str) -> str:
+    """The idempotency key of a call to `where` that names `value`, an id the caller
+    passed as `argument` and the body carries as given: the id itself when a header can
+    carry it, else `sha256-` and the hex SHA-256 of its UTF-8 bytes, so a repeat of the
+    call sends the same key. Raises for a value that is not `str`, and for text UTF-8
+    cannot encode (a lone surrogate), which no JSON body carries; the refusal names
+    `argument` and holds no part of the value."""
+    if not isinstance(value, str):
+        raise _not_sent(where, f"{argument} must be text")
+    if _is_header_value(value):
+        return value
+    encoded: bytes | None
+    try:
+        encoded = value.encode("utf-8")
+    except UnicodeEncodeError:
+        encoded = None
+    # Raised outside the handler, so the refusal has no context: the codec's error holds
+    # the text.
+    if encoded is None:
+        raise _not_sent(where, f"{argument} must be text UTF-8 can encode")
+    return "sha256-" + hashlib.sha256(encoded).hexdigest()
+
+
 def check_headers(where: str, headers: Mapping[Any, Any], source: str) -> None:
     """Raise for the first of `headers` that the request to `where` cannot carry: a name
-    that is not an HTTP token, or a value that is not printable ASCII text with no space
-    at either end. `source` is what the caller passed them as. The refusal names it, or
-    the argument a header of the SDK's own is built from, and holds no header name and
-    no value: a name a caller wrote is caller text as much as a value is. Asked before
-    the HTTP library is handed a header, so the answer is the same on every HTTP
-    version."""
+    that is not an HTTP token, a name the HTTP library keeps for itself in any letter
+    case (`_LIBRARY_HEADERS`), or a value that is not printable ASCII text with no space
+    at either end, tested in that order. `source` is what the caller passed them as. The
+    refusal names it, or the argument a header of the SDK's own is built from, and holds
+    no value and no header name but the fixed list of the kept ones: a name a caller
+    wrote is caller text as much as a value is. Asked before the HTTP library is handed a
+    header, so the answer is the same on every HTTP version."""
     for name, value in headers.items():
         if not is_header_name(name):
             raise _not_sent(where, f"a header name of {source} is not an HTTP token")
+        text = name.decode("latin-1") if isinstance(name, bytes) else name
+        if text.lower() in _LIBRARY_HEADERS_LOWER:
+            raise _not_sent(
+                where,
+                f"a header name of {source} is one the HTTP library keeps for itself: "
+                f"{_LIBRARY_HEADERS_SAID}",
+            )
         argument = _ARGUMENT_HEADERS.get(name, f"a header value of {source}")
         check_header_value(where, value, argument)
 
@@ -387,28 +453,109 @@ def check_headers(where: str, headers: Mapping[Any, Any], source: str) -> None:
 SESSION_PROTECTION_HEADER = "X-Loom-Session-Protection"
 
 
-def _base_url_refusal(base_url: str) -> str:
-    """What refuses `base_url`, a value `sendable` does not take: an http(s) URL with a
-    host is refused for its `@`, or for the `%40` of its host part. The text holds no
-    part of the value."""
-    if not parses(base_url):
-        return "Transport: base_url must be an http(s) URL with a host"
-    escaped = (
-        "; an @ in its path is written %40" if server_shown(base_url) == SERVER_PLACEHOLDER else ""
-    )
-    return f"Transport: base_url must be an http(s) URL without user:password@{escaped}"
-
-
 def checked_base_url(base_url: str) -> str:
     """`base_url` without its trailing slashes, as a transport is built on it. Raises
-    the `input` `LoomError`, not retryable, of `_base_url_refusal` for a value
+    the `input` `LoomError`, not retryable, that `not_sendable` words for a value
     `sendable` does not take."""
     address = base_url.rstrip("/")
     if not sendable(address):
-        bad = LoomError(_base_url_refusal(address))
+        bad = LoomError(not_sendable("Transport: base_url", address))
         _set_sdk_class(bad, "input", False)
         raise bad
     return address
+
+
+class Credential(NamedTuple):
+    """What a call sends, and where (`resolve_credential`). `source` names it:
+    `login:<profile>`, `api_key`, `LOOM_API_KEY`, `LOOM_CLIENT_ID`, `~/.loom/token`, in a
+    command's order (`credentials.command_order`) the path `LOOM_API_KEY_FILE` names or
+    the client config file's (`credentials.config_source`), or "" when there is none."""
+
+    server: str
+    key: str | None
+    auth: StoredLogin | MachineLogin | None
+    source: str
+
+
+def resolve_credential(
+    base_url: str | None, api_key: str | None, profile: str | None
+) -> Credential:
+    """The server and credential a call uses. A `profile` named here is the `loom login`
+    session to use, on the server it signed in to: a session stored under an address no
+    request goes to is refused with the sign-in to run (`check_stored_address`), and a
+    `base_url` given with a profile that holds a session is judged as the transport
+    judges it (`checked_base_url`) before it is compared with that server. Otherwise the
+    server is `base_url=`, else LOOM_BASE_URL, else localhost, judged the same way
+    before a credential is looked up for it, and the credential, first found wins:
+    `api_key=`, LOOM_API_KEY, a bot's LOOM_CLIENT_ID (loom.machine), the session of
+    LOOM_PROFILE (else `default`) for that server, `~/.loom/token` (what
+    `loom mint-token --save` writes); an `api_key=` or a LOOM_API_KEY that is empty or
+    only whitespace counts as not given. Inside `credentials.command_order` a `loom`
+    command's order applies."""
+    if profile:
+        server = signed_in_server(profile)
+        if server is None:
+            raise AuthInvalid(
+                f"not signed in (profile {profile!r}); run `{login_command(profile, base_url)}`"
+            )
+        check_stored_address(profile, server)
+        if base_url:
+            # The comparison below reads no `user:password@`: the address is judged as
+            # given, not as the session's server.
+            checked_base_url(base_url)
+        if first_key(api_key) or (base_url and not same_server(base_url, server)):
+            raise ValueError(
+                f"profile {profile!r} is a session for {server_shown(server)}; "
+                "pass one or the other"
+            )
+        return Credential(server, None, StoredLogin(profile, server), f"login:{profile}")
+    base_url = base_url or os.environ.get("LOOM_BASE_URL") or DEFAULT_SERVER
+    # No bot login is built, no session looked up and no token file read for an address
+    # the transport refuses.
+    checked_base_url(base_url)
+    if key := first_key(api_key):
+        return Credential(base_url, key, None, "api_key")
+    if key := first_key(os.environ.get("LOOM_API_KEY")):
+        return Credential(base_url, key, None, "LOOM_API_KEY")
+    if bot := machine_login(base_url):
+        return Credential(base_url, None, bot, "LOOM_CLIENT_ID")
+    command = in_command_order()
+    named = os.environ.get("LOOM_API_KEY_FILE") if command else None
+    if named and (key := named_file_token(named)):
+        return Credential(base_url, key, None, str(Path(named)))
+    if auth := stored_login(base_url):
+        return Credential(base_url, None, auth, f"login:{auth.profile}")
+    if command and (key := first_key(config_value("token"))):
+        return Credential(base_url, key, None, config_source())
+    key = None if named else token_from_file()
+    return Credential(base_url, key, None, "~/.loom/token" if key else "")
+
+
+def named_file_token(named: str) -> str | None:
+    """The token in the file `LOOM_API_KEY_FILE` names, read as the server package's
+    client commands and the plugin hooks read it: the path as written and the whole
+    file, stripped; None when it is missing, unreadable or blank."""
+    try:
+        return Path(named).read_text(encoding="utf-8").strip() or None
+    except (OSError, ValueError):
+        return None
+
+
+# How the server's 401 for a request with no bearer token begins (`server.auth.bearer`).
+_MISSING_BEARER = "missing bearer token"
+
+
+def _no_credential(server: str) -> str:
+    """What a call refused for sending no credential is told: where a token comes from
+    (in a command with `LOOM_API_KEY_FILE` set, the file it names, which held none), or,
+    where the default profile holds a session for another server, that session
+    (`credentials.held_elsewhere`)."""
+    if held := held_elsewhere(server):
+        return f"this call sent no token: {held}"
+    login = login_command(default_profile(), server)
+    named = os.environ.get("LOOM_API_KEY_FILE") if in_command_order() else None
+    saved = f"{named} (LOOM_API_KEY_FILE)" if named else "~/.loom/token"
+    return f"this call sent no token: set LOOM_API_KEY, run `{login}`, or save a token in {saved}"
 
 
 class Transport:
@@ -448,8 +595,10 @@ class Transport:
         auth: StoredLogin | MachineLogin | None = None,
         session_protection: SessionProtection | None = None,
         declare_session_protection: bool = False,
+        key_source: str = "api_key",
     ) -> None:
-        # Refused when built, not on the first call.
+        # Refused when built, not on the first call. `key_source` names where `api_key`
+        # came from (`Credential.source`) in a refusal of it.
         self._base_url = checked_base_url(base_url)
         if declare_session_protection and session_protection is None:
             # The declaration promises what only a capsule enforces.
@@ -471,9 +620,8 @@ class Transport:
             # Refused when built, so no request is built on it; the refusal holds no
             # part of the key.
             bad = LoomError(
-                "Transport: api_key (the argument, LOOM_API_KEY or ~/.loom/token) must be "
-                "printable ASCII: it holds a line break or another character outside "
-                "printable ASCII"
+                f"Transport: {key_source} must be printable ASCII: it holds a line break or "
+                "another character outside printable ASCII"
             )
             _set_sdk_class(bad, "input", False)
             raise bad
@@ -484,6 +632,8 @@ class Transport:
             self._key_hint = f"login:{auth.profile}"
         else:
             self._key_hint = redact_secret(api_key) if api_key else "none"
+        # A call that sends no credential: its 401 says where one comes from.
+        self._anonymous = auth is None and not api_key
         # The credential lives in the httpx client's header set only; this
         # object's attributes and repr never carry it.
         self._hints_seen: set[str] = set()
@@ -853,7 +1003,9 @@ class Transport:
             extra_headers: More request headers for this call, for example
                 `X-Loom-Run-Id`, which labels the call with a run. Each name is
                 an HTTP token and each value printable ASCII text with no space
-                at either end, in `str` or in `bytes`.
+                at either end, in `str` or in `bytes`. No name is one the HTTP
+                library keeps for itself (`Host`, `Connection`, `Content-Length`
+                and the rest of `_LIBRARY_HEADERS`), in any letter case.
 
         Returns:
             A `CallResult`: the decoded JSON body plus the request id, the
@@ -869,7 +1021,8 @@ class Transport:
                 cannot carry is refused before the `before_post` hook runs and
                 before anything is sent, and a header the hook returns when it
                 returns (`check_headers`): `input`, not retryable, naming the
-                argument to fix and holding no header name and no value.
+                argument to fix and holding no header name a caller wrote and no
+                value.
         """
         require_automatic_allowed(self.session_protection)
         roots = response_roots(self.session_protection)
@@ -1082,6 +1235,8 @@ class Transport:
                 op_path.rsplit("/", 1)[-1],
                 payload,
                 result.data,
+                # What httpx sent: the client's headers, `extra_headers` and the hook's.
+                headers=resp.request.headers,
                 request_id=echoed,
                 status=result.status,
             )
@@ -1190,11 +1345,12 @@ class Transport:
         await asyncio.sleep(delay)
         return delay
 
-    @staticmethod
-    def _error_for(op_path: str, resp: httpx.Response, request_id: str) -> LoomError:
+    def _error_for(self, op_path: str, resp: httpx.Response, request_id: str) -> LoomError:
         """The exception for an answer `_is_error` raises (`from_response`), with the
         request id and the server's bounded retry hint. A redirect's is built from
-        `_redirect_detail` in place of its body."""
+        `_redirect_detail` in place of its body. The server's missing-bearer 401 to a call
+        that sent no credential says, in place of its line, where one comes from
+        (`_no_credential`); any other 401 refused a token a proxy added, and keeps it."""
         body: object
         if resp.status_code in _REDIRECTS:
             body = {"detail": _redirect_detail(resp.status_code)}
@@ -1203,6 +1359,14 @@ class Transport:
                 body = resp.json()
             except ValueError:  # a text or HTML error page
                 body = resp.text
+        detail = body.get("detail") if isinstance(body, dict) else None
+        if (
+            resp.status_code == 401
+            and self._anonymous
+            and isinstance(detail, dict)
+            and str(detail.get("message", "")).startswith(_MISSING_BEARER)
+        ):
+            body = {"detail": {**detail, "message": _no_credential(self._base_url)}}
         err = from_response(body, resp.status_code, request_id=request_id)
         if hasattr(err, "retry_after_s"):
             err.retry_after_s = retry_after_from(resp, err.detail)

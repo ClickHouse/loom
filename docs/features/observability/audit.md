@@ -243,11 +243,12 @@ names `actor` in `ignored_args`.
 
 The op needs `viewer` and scopes itself. A named namespace passes the same gate as a read of
 it; naming one you cannot read returns an empty page, not a 403. With no `namespace`, an org
-admin whose token claims `*` reads the org except the restricted namespaces and collections
-it cannot read, and a platform admin reads the org except the restricted namespaces it
-cannot read, whatever its claim (a dashboard session names only the person's own
-namespaces). Any other caller, an org admin whose token lists namespaces included, reads the
-namespaces its token or grants reach. A token scoped to namespaces (a bot's, or one minted
+admin of the org, on its own sign-in or with a token that claims `*`, reads the org except
+the restricted namespaces and collections it cannot read, and a platform admin reads the
+org except the restricted namespaces it cannot read, whatever its claim (a dashboard
+session names only the person's own namespaces). Any other caller, an org admin's
+third-party client session or delegated token included, reads the namespaces its token or
+grants reach. A token scoped to namespaces (a bot's, or one minted
 with `--namespace-role`) never reads the org as a whole. With no `namespace` it reads the
 namespaces its token names that the gate admits at viewer, and its subject's grants add
 none. Naming a namespace its token does not name returns the empty page, except a
@@ -255,6 +256,19 @@ repository, which it reads as any read of a repository does: one the org reads, 
 subject holds a viewer grant on. An event that belongs to no namespace, such as
 `auth.machine_token`, is filed under `-`, which is no namespace a token names: a token
 scoped to namespaces reads no such row, and a call that names `-` names no namespace.
+
+An erasure that spans namespaces (a namespace list, a speaker or a user) files its
+`erasure.*` rows under `-` too. An org admin or a platform admin from whom an org-wide read
+hides a restricted namespace or a repository does not see there, reading the org or `-`:
+the rows of a saga that names a namespace hidden from it, a speaker request or preview that
+names one, the record of a namespace-list export that names one, or any other erasure row
+filed there, such as a namespace or namespace-list request or export, which keeps its scope
+only as a hash. A speaker saga, request or preview that names a collection the caller
+cannot read is left out too, as `erasure.list` leaves it out. A user's request, export and
+export record, and the record of an export of `-`, stay. The rows of a saga that names only
+mirrors and code stores name none of them and stay, though `erasure.list` shows such a saga
+to a platform admin alone. While Loom cannot tell what to hide, no erasure row under `-` is
+shown. The audit section of `erasure.export` follows the same rule.
 
 ```bash
 curl -s "$LOOM_BASE_URL/v1/audit.list" \
@@ -274,8 +288,8 @@ async with Agent(org="acme", namespace="support", agent="auditor") as admin:
 ```
 
 The admin drawer's **Audit log** view reads the same op. It hides server events
-(`budget.violated`, `ratelimit.exceeded`, `worker.failed`) behind a toggle and shows the
-erasure roll-up beside the list.
+(`budget.violated`, `ratelimit.exceeded`, `worker.failed`) behind a toggle. Erasures are
+listed on the **Holds and erasures** page, beside the legal holds they wait on.
 
 To follow one request across the ledger and the audit trail:
 

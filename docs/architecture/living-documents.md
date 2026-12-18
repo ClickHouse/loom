@@ -659,9 +659,9 @@ to null on the wire, so an SDK decodes the answer of a build that predates them:
 | `knowledge.update_metadata`         | `updated` when the title, description or tags changed or `reindex` rewrote the chunks; else `unchanged`; with a guard, `conflict`                                       |
 | each `knowledge.bulk_add` entry     | `published`; `unchanged` for an entry `replace` skipped or a guarded one the document holds; `conflict`; `refused` (with `refused.code`) for one a required suite holds |
 
-### From the Library
+### From the Documents page
 
-The dashboard guards every Library write of one document through one helper,
+The dashboard guards every write of one document on the Documents page through one helper,
 `frontend/src/lib/guardedWrite.ts`, and shows every conflict with one component,
 `frontend/src/components/WriteConflictNotice.tsx`:
 
@@ -712,11 +712,12 @@ stores the document without one.
 The SDKs tell such an answer by the field only a build that applied the guard sends.
 `server/operations/applied_fields.py` names, per op, the request fields a client checks
 and each one's proof field (`outcome`; `outcomes` for a field of each bulk entry, which no
-`ignored_args` names); the SDK generators copy it into `loom.ops.APPLIED_FIELDS` and each
-TypeScript `OpSpec.appliedFields`, and the Python and TypeScript transports check every
-2xx answer against it. A guarded write answered without its proof, or with the field in
-`ignored_args`, raises `OlderReplicaError`; the write was stored, so the caller reads the
-document back instead of sending it again.
+`ignored_args` names); the SDK generators copy it into each generated SDK's op table, and
+the Python, TypeScript, Ruby, Rust and Go transports check every 2xx answer against it. A
+guarded write answered without its proof, or with the field in `ignored_args`, raises
+`OlderReplicaError` in Python and TypeScript and the not-applied error with `stored` set
+in Ruby, Rust and Go; the write was stored, so the caller reads the document back instead
+of sending it again.
 
 ### Cost
 
@@ -777,8 +778,11 @@ caller who cannot read a part's trunk code namespace, its commits, author, place
 former place are emptied and `change_readable` is false. A mark's first and latest
 commit and author are served only when the caller reads every repository of its parts,
 since they may name either one. A repository is named to such a caller as the document
-declares it (its `loom-repo:` value or tag), else as "a repository you cannot read",
-never by its stored id (`declared_label`). A non-reader's check views are built only for
+declares it (its `loom-repo:` value or tag); under the default of a namespace, by the
+name the administrator used for it when the code registry holds that name for the
+repository (`repo_scope.shown_reference`), else as "this namespace's default repository";
+and in every other case as "a repository you cannot read", never by its stored id
+(`declared_label`). A non-reader's check views are built only for
 the repositories the document's open code marks or tracking sections name, so a
 repository named only by the parse record's scope is not disclosed
 (`test_non_reader_check_views_only_for_marked_or_tracked_repositories`). A decision part
@@ -916,7 +920,10 @@ Only the judge reads that list; the parse still links them.
 text write carries them from the row it replaces (`carry_sticky`), a metadata edit
 rewrites the whole row, and a delete keeps them on the deleted version, so a restore or a
 new document at the address is judged as protected. A move carries the moved document's,
-or, when it has none, those of the deleted document it lands on. A repository file
+or, when it has none, those of the deleted document it lands on. No document moves from
+or to an address an erasure waits on
+([erasures and legal holds](legal-holds.md#erasures-and-legal-holds)), so a move carries
+no name the release leg still rewrites. A repository file
 written under a new repository id carries its former document's sticky columns the same
 way, unless the former document was under legal hold when the pass read the
 namespace's holds, or an erasure still waits on it. Only `update_metadata`
@@ -1146,7 +1153,7 @@ the reminder's `document_drafts_pending` and `namespace.list_mine`'s
 `open_document_drafts` count the same set (`drafts.waiting_counts`), and like
 `knowledge.list` leave out the drafts at a copy of an assigned source nobody verified
 within the bound (`copy_freshness.withheld`).
-Over MCP, `knowledge.draft_decide` answers that a person decides drafts in the Library;
+Over MCP, `knowledge.draft_decide` answers that a person decides drafts on the Documents page;
 a person also decides one with `loom docs publish | reject`
 ([feature](../features/living-documents.md#reviewing-drafts)).
 
@@ -2096,6 +2103,19 @@ table `loom.document_link_targets`, sorted by target, is written only by
 `document_links FINAL`, matching the exact address, so a stale reverse row or a key
 collision names nothing. `document_links.insert` sends
 `ch_writes.mirrored_insert_settings()`, so a retried block still reaches the view.
+
+**Bounds.** A write names at most `knowledge_derived_from_max` sources and
+`knowledge_replaces_max` replaced documents. `link_targets.resolve` refuses a longer list
+(`derived_from_limit`, `replaces_limit`, naming the count and the setting) before any
+source or replaced document is read, for every entry of a bulk call. The wire bound of
+each field is its setting's ceiling (`DERIVED_FROM_CEILING`, `REPLACES_CEILING` in
+`server/settings/catalog.py`), so raising a setting changes no published schema. A
+document holds at most `DERIVED_FROM_CEILING` derived_from edges, twice
+`REPLACES_CEILING` replaces edges (the field and the frontmatter each name up to the
+setting, and `plan_replaces` keeps both, by address) and `DECISIONS_MAX` rests_on edges.
+The edge read of a document (`document_links.of_documents`) takes up to that sum, never
+the current settings, so a lowered setting hides no edge stored under a higher one, and
+the next write's diff does not end it.
 
 **Writes.** `link_targets.resolve` checks a write's sources before anything is
 embedded, with reads shared by every entry of a bulk call: one permission check per

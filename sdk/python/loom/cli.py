@@ -204,7 +204,6 @@ import argparse
 import asyncio
 import json
 import math
-import os
 import sys
 from collections.abc import Sequence
 from typing import Any, NamedTuple, Protocol
@@ -388,19 +387,13 @@ def _take_tokens(
 
 
 def _server(args: argparse.Namespace) -> str | None:
-    """--server, else LOOM_BASE_URL, else the server `loom login` signed in
-    to. None with --profile: that profile's session names its own server. None for a
-    command that takes no --server: it calls none."""
+    """--server, else `credentials.call_server()`. None with --profile: that profile's session
+    names its own server. None for a command that takes no --server: it calls none."""
     if not hasattr(args, "server"):
         return None
     if args.profile:
         return str(args.server) if args.server else None
-    return (
-        args.server
-        or os.environ.get("LOOM_BASE_URL")
-        or credentials.signed_in_server()
-        or credentials.DEFAULT_SERVER
-    ).rstrip("/")
+    return str(args.server or credentials.call_server()).rstrip("/")
 
 
 async def _call(args: argparse.Namespace) -> tuple[Any, str]:
@@ -582,7 +575,7 @@ def _pointers_parser(sub: Any) -> None:
     )
     p.add_argument(
         "--server",
-        help="server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+        help=credentials.SERVER_HELP,
     )
     p.add_argument("--profile", help="credentials profile (default: LOOM_PROFILE or 'default')")
 
@@ -598,7 +591,7 @@ def _connect_parser(sub: Any) -> None:
     p.add_argument("--profile", help="credentials profile (default: LOOM_PROFILE or 'default')")
     p.add_argument(
         "--server",
-        help="server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+        help=credentials.SERVER_HELP,
     )
 
 
@@ -647,7 +640,7 @@ def _token_parser(sub: Any) -> None:
     )
     common.add_argument(
         "--server",
-        help="server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+        help=credentials.SERVER_HELP,
     )
     p = sub.add_parser(
         "token",
@@ -730,7 +723,7 @@ def _call_parser(sub: Any) -> None:
     p.add_argument("--profile", help="credentials profile (default: LOOM_PROFILE or 'default')")
     p.add_argument(
         "--server",
-        help="server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+        help=credentials.SERVER_HELP,
     )
     p.add_argument(
         "target",
@@ -772,7 +765,7 @@ def build_parser(prog: str = "loom") -> argparse.ArgumentParser:
     for name, help_text in (
         ("login", "sign in on any browser with a one-time code"),
         ("logout", "end the session on the server and forget it here"),
-        ("whoami", "show who the stored session signs you in as"),
+        ("whoami", "show who the server verifies you as, with the credential a call sends"),
     ):
         p = sub.add_parser(
             name, help=help_text, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -1012,13 +1005,15 @@ def _list_ops(args: argparse.Namespace) -> int:
 
 def run(args: argparse.Namespace) -> int:
     """Run one parsed command: prints the answer, returns the exit code. The command
-    runs inside its declaration scope, so every agent it builds declares or none does.
+    looks up its server and credential in a command's order (`credentials.command_order`),
+    and runs inside its declaration scope, so every agent it builds declares or none does.
     `loom call --list` runs outside it and declares nothing: the operation list is a JSON
     list, which a declaring command's capsule withholds, and it is public."""
-    if args.cmd == "call" and args.list:
-        return _run(args)
-    with scope():
-        return _run(args)
+    with credentials.command_order():
+        if args.cmd == "call" and args.list:
+            return _run(args)
+        with scope():
+            return _run(args)
 
 
 def _run(args: argparse.Namespace) -> int:
@@ -1056,10 +1051,9 @@ def _run(args: argparse.Namespace) -> int:
     # A declared command's capsule withholds an answer it cannot observe.
     except cli_output.FAILURES as e:
         if args.cmd == "connect":
-            login = cli_output.printed_command(["loom", "login"], cli_output.login_words(args))
             print(
                 "loom connect: could not read your provider dashboard link. "
-                f"Check your server and sign-in with `{login}`.",
+                f"Check your server and sign-in: {cli_output.sign_in(args)}.",
                 file=sys.stderr,
             )
         else:

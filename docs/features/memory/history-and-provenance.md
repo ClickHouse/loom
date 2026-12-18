@@ -228,7 +228,15 @@ by its version, and the drawer shows who wrote each, when, its source and the pe
 stood for, then the difference of the two texts, or why a side has none.
 
 A tombstone is a version too, so a delete shows in history. `memory.restore` can
-reverse an automatic tombstone within 14 days when no permanent refusal exists.
+reverse an automatic tombstone within 14 days when no permanent refusal exists. The row
+comes back with the status it had before the delete, read from the version below a
+tombstone that recorded `tombstoned` (`memory.dedup_resolve`, a blacklist sweep, a
+`conflicts.resolve` `contract`). A duplicate whose canonical is no longer served, and a
+`conflicted` row that no peer still in conflict lists back, come back `active`. A live row
+whose status is still `tombstoned` has no delete time, so a `memory.restore` call brings
+it back at any age, at its status before the delete. If it was a duplicate whose
+`duplicate_of` is now empty, it comes back `active`. The dashboard lists such a row as
+live and offers no Restore for it.
 
 `memory.history` lists a revision, a delete aside, only where a read of that version
 would serve it or answer with its marker, and returns its text only where that read
@@ -396,7 +404,15 @@ on every row from the token and the operation. The `source_class` values are in
   turns is in the caller's [session reach](../../architecture/security.md#session-reach),
   and when the namespace directory or the thread could not be read, which `degraded` names
   as `thread_unread`);
-- the authored links (`memory.link`) touching the row.
+- the authored links (`memory.link`) touching the row;
+- for a key a copy wrote (`memory.copy_to`, `memory.cross_promote`, a copy rule's run),
+  `copied_from_namespace` and `copied_from_memory_id`, the lineage the copy stores, and
+  `copied_from_key`, the source's key while it is live there. Later writes to the key keep
+  the lineage, so the three describe the key's history, and the label describes the live
+  version's own trace. All three are "" for a caller who does not read the source
+  namespace, and when the read of the source fails, which `degraded` names as
+  `copied_unread`. A `memory:<namespace>/<key>` trace is labelled from its text, as an
+  `app` trace is: "From <namespace> · <key>".
 
 The first rule that matches the trace names the kind. The `source` of a listed
 [proposal](writing.md#proposals) names its `kind` by the same rules.
@@ -409,6 +425,7 @@ The first rule that matches the trace names the kind. The `source` of a listed
 | `run:<run>`                                               | `run`          |
 | `contrast:<session><<session>`                            | `contrast`     |
 | `curated_doc://<address>#<heading>`                       | `document`     |
+| `memory:<namespace>/<key>` (not `memory://`)              | `memory`       |
 | `extract:...`, `pipeline:set_from_messages`               | `extracted`    |
 | `observe...`                                              | `observed`     |
 | `consolidate...`, `memory.consolidate`, `profile.fold...` | `consolidated` |
@@ -538,8 +555,8 @@ with who verified each and when
 For a decision, the attestation is not the whole story. Every confirmation of a decision
 is a review record in `loom.decision_reviews`, and the records are what is true:
 `verified_by`, `verified_at` and `verified_sha256` are their projection. Every read of a
-decision (`memory.get`, `memory.get_by_id`, search, recall, a list, `decision.chain`)
-serves `confirmation`, folded from its records:
+decision (`memory.get`, `memory.get_by_id`, search, recall, a list, `memory.chain`'s
+`seed_decision`) serves `confirmation`, folded from its records:
 
 | `confirmation` field | Meaning                                                                                                                                                           |
 | -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -751,8 +768,8 @@ with another note, or restore it.
 
 - When a decision's row was revised without a new record (`memory.update_by_id`), the
   key's active record is the one written with the older version. Redacting that version
-  deletes it, and the decision reads as a row without a record (`decision.chain` shows no
-  decision for it, `decision.outcome` answers 404) until it is recorded again.
+  deletes it, and the decision reads as a row without a record (`memory.chain` serves no
+  `seed_decision` for it, `decision.outcome` answers 404) until it is recorded again.
 - A record a caller wrote with `memory.record.write` under its own schema, or under the
   `decision` schema with a `memory_id`, is the caller's content, not a copy of a memory
   version: a redaction does not reach it. A record written under the `decision` schema

@@ -16,7 +16,7 @@ from typing import Any
 SDK_COMMANDS = {
     "login": "Sign in to a Loom server on any browser with a one-time code.",
     "logout": "End the stored session on the server and forget it here.",
-    "whoami": "Show who the stored session signs you in as.",
+    "whoami": "Show who the server verifies you as, with the credential a call sends.",
     "call": "Call any operation or API route with the stored session (`loom call --help`).",
     "token": "Make, list and revoke your own tokens for CI and agents (`loom token --help`).",
     "connect": "Print the dashboard link to connect your own Google, Notion or Linear account.",
@@ -56,9 +56,9 @@ SDK_COMMANDS = {
     "memory": "Preview one change over a set of memories and apply a plan file; preview the "
     "merges of an agent's near-duplicates and merge the clusters named by hash; make a "
     "memory kept for one session, branch or person apply everywhere; list, dismiss and "
-    "undecline user corrections (`loom memory --help`).",
+    "undecline user corrections; copy a memory into another namespace (`loom memory --help`).",
     "namespace": "List the namespaces you reach, show and set a namespace's settings, list "
-    "and apply its tune drafts, and take a namespace up (`loom namespace --help`).",
+    "and apply its tune drafts, take a namespace up and join one (`loom namespace --help`).",
     "instructions": "Render one instruction file into the files other coding agents read, "
     "and check the copies for drift (`loom instructions --help`).",
     "repo-group": "List, set and delete the repository groups of an org: named sets of code "

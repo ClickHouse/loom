@@ -31,7 +31,7 @@ import {
   kindLabel,
   noItemWords,
   OPEN_STATES,
-  removalAsk,
+  reportItem,
   requesterOutcome,
   STATE_LABEL,
   stateLabel,
@@ -464,9 +464,7 @@ export function ReportsPanel() {
                             className="min-w-0 max-w-full break-all text-left"
                             onClick={() => openReport(r.report_id)}
                           >
-                            {r.kind === "remove"
-                              ? [removalAsk(r), r.target_key].filter(Boolean).join(" · ")
-                              : (noItemWords(r) ?? r.target_key)}
+                            {reportItem(r)}
                           </Link>
                           {/* What was done about the caller's own removal request. */}
                           {(reporterOnly || filedMine) && requesterOutcome(r) && (

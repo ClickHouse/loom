@@ -1,7 +1,7 @@
 import { cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { MemoryDetail, MyNamespaceEntry, WhoAmI } from "../api";
+import type { MemoryDetail, MyNamespaceEntry, NamespaceInfo, WhoAmI } from "../api";
 import { ApiError } from "../lib/errors";
 import { useStore } from "../lib/state";
 import { axeViolations } from "../test/axe";
@@ -18,9 +18,13 @@ vi.mock("../components/Toast", () => ({
 }));
 vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
-  return { ...actual, proposeMemoryTo: vi.fn(async () => ({ version: 1, status: "proposed" })) };
+  return {
+    ...actual,
+    getNamespace: vi.fn(async () => ({ classification: "standard" })),
+    proposeMemoryTo: vi.fn(async () => ({ version: 1, status: "proposed" })),
+  };
 });
-import { proposeMemoryTo } from "../api";
+import { getNamespace, proposeMemoryTo } from "../api";
 import { toast, toastWithId } from "../components/Toast";
 
 const entry = (namespace: string, over: Partial<MyNamespaceEntry> = {}): MyNamespaceEntry => ({
@@ -113,7 +117,7 @@ describe("ProposeToNamespaceDialog", () => {
     const onClose = open();
     await pick("ops");
     await userEvent.click(screen.getByRole("button", { name: "Propose memory" }));
-    await waitFor(() => expect(proposeMemoryTo).toHaveBeenCalledWith("dev", "ops", "deploy/freeze", ROW));
+    await waitFor(() => expect(proposeMemoryTo).toHaveBeenCalledWith("dev", "team", "ops", "deploy/freeze", ROW));
     expect(onClose).toHaveBeenCalled();
     const [said, kind, opts] = vi.mocked(toast).mock.calls[0];
     expect([said, kind, opts?.action?.label]).toEqual([
@@ -130,6 +134,20 @@ describe("ProposeToNamespaceDialog", () => {
       "proposals",
       "deploy/freeze",
     ]);
+  });
+
+  // Fails when a proposal states the name of a restricted namespace, or of one whose
+  // classification could not be read, to the readers of the destination.
+  it.each<[string, () => Promise<NamespaceInfo | null>]>([
+    ["restricted", async () => ({ classification: "restricted" }) as NamespaceInfo],
+    ["unregistered", async () => null],
+    ["unread", async () => Promise.reject(new ApiError({ status: 503, code: "BACKEND_UNAVAILABLE" }))],
+  ])("names no source namespace that is %s", async (_case, answer) => {
+    vi.mocked(getNamespace).mockImplementationOnce(answer);
+    open();
+    await pick("ops");
+    await userEvent.click(screen.getByRole("button", { name: "Propose memory" }));
+    await waitFor(() => expect(proposeMemoryTo).toHaveBeenCalledWith("dev", null, "ops", "deploy/freeze", ROW));
   });
 
   // A namespace that already holds the fact absorbs the write: no proposal waits.
@@ -166,6 +184,33 @@ describe("ProposeToNamespaceDialog", () => {
     [
       new ApiError({ status: 409, code: "PRECONDITION_FAILED", message: "if_match_sha256 does not match" }),
       "ops already holds a memory under deploy/freeze that is not live: a proposal, a rejected one or a retired one. Open deploy/freeze in ops to see which.",
+    ],
+    [
+      new ApiError({
+        status: 409,
+        code: "PINNED_CONFLICT",
+        message: "memory.set: 'deploy/freeze' is pinned; Change it with memory.update (keeps the pin)",
+        detail: { code: "PINNED_CONFLICT", pinned_blocker_id: "m1", memory_key: "deploy/freeze" },
+      }),
+      "ops holds a pinned memory this proposal would replace, and a proposal never replaces a pinned memory. Edit that memory in ops instead, or unpin it there first.",
+    ],
+    [
+      new ApiError({
+        status: 423,
+        code: "LOCKED",
+        message: "memory.set refused: memory 'deploy/freeze' is locked read_only (audit) by ana@acme.com",
+        detail: { code: "LOCKED", lock_mode: "read_only", locked_by: "ana@acme.com" },
+      }),
+      "deploy/freeze is locked in ops by ana@acme.com, and a proposal cannot change it. An administrator of ops can unlock it; then propose again.",
+    ],
+    [
+      new ApiError({
+        status: 423,
+        code: "LOCKED",
+        message: "memory.set refused: memory 'deploy/freeze' is locked read_only (no reason recorded)",
+        detail: { code: "LOCKED", lock_mode: "read_only", locked_by: "" },
+      }),
+      "deploy/freeze is locked in ops, and a proposal cannot change it. An administrator of ops can unlock it; then propose again.",
     ],
   ])("words a refusal of the key in the dialog (%s)", async (refusal, line) => {
     vi.mocked(proposeMemoryTo).mockRejectedValueOnce(refusal);

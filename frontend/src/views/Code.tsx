@@ -3512,7 +3512,7 @@ export function AccessTab({
     if (canManage) return null;
     if ((grants !== null || refused) && gateReason) return gateReason;
     if (grants === null) {
-      if (refused && repoRow?.classification !== "restricted") return needsMaintainer(repoName);
+      if (refused && repoRow?.classification !== "restricted") return needsMaintainer(repoName, whoami);
       return error ? unreadLine(false, repoName) : null;
     }
     if (!whoami) return loadingLine(repoName, id.namespace);
@@ -4051,7 +4051,8 @@ export function AccessTab({
                     {repoRow.repo} @ {repoRow.branch}
                   </b>
                   : readers lose access, tokens naming it stop working, the index and the memories and documents Loom
-                  stores in its namespace are erased in the background, which you can follow under Audit log → Erasures
+                  stores in its namespace are erased in the background, which you can follow under Holds and erasures →
+                  Erasures
                   {repoRow.source === "registry" ? ", and the mirror is deleted when no other branch uses it" : ""}.
                   Adding it again re-indexes from scratch.
                   {repoRow.source !== "registry" && ` ${CONFIGURED_NOTE}`}

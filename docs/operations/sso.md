@@ -56,7 +56,11 @@ provider's discovery document lists it (Okta's does), and `groups` when it
 lists that and a [platform-admin group](#platform-admins) is set. It needs:
 
 - `email` with `email_verified: true` — the account key. A sign-in without a
-  verified email is refused.
+  verified email is refused. An address that spells a grant principal (`user:`,
+  `group:`, `agent:`, `everyone`, in any case, bare or after a `/`), an end
+  user's subject (`<org>/user:<id>`) or a service account's subject (one that
+  starts with `sa:`, in any case), or that holds a NUL, is not a verified email,
+  whatever the provider asserts.
 - An Okta refresh token (from `offline_access`). Every Loom refresh, at most
   one access-token lifetime apart (`LOOM_OAUTH_ACCESS_TOKEN_TTL_SECONDS`, an
   hour by default), spends it at Okta first. A user deactivated in Okta, or
@@ -115,6 +119,12 @@ account keeps its subject, grants, namespaces and data; no new one is made.
   that includes the service-account and MCP tokens they made from their
   sessions: CI using one of those breaks until it gets a bot of its own (see
   below). `--keep-tokens` keeps them, and with them any tokens a squatter made.
+  That revocation holds in every org, so `/v1/admin/sso.adopt` applies without
+  `keep_tokens` only with auth off or for a caller every org of the namespace
+  directory, and on a cell every org the cell holds, admits: any other caller is
+  answered 403 `AUTH_INSUFFICIENT`, the same for every body, with nothing linked
+  or revoked, and sends it with `keep_tokens` or runs `loom sso adopt` on the
+  host.
   A bot that signed up with a password at the domain is in the list too:
   leave it out with `--skip <its email>` (repeatable), so it keeps the tokens
   it runs on until it moves to `loom bot`. A `--skip` that matches no unlinked
@@ -130,15 +140,23 @@ link --email <their provider address> --org <org> --namespace <ns>` shows
   (none are revoked). It needs SSO on, as adopt does: with self-signup closed,
   nobody can register the freed address and inherit what it named. The old
   address's links go, and a grant once revoked under it is carried to the
-  account's subject, revoked, so it goes on capping the person's tokens. It
-  refuses an old address that still holds live grants of its own (when the old
+  account's subject, revoked, so it goes on capping the person's tokens. When
+  the old address is another account's verified email, or spells another
+  subject (a grant principal, an end user's subject or a service account's
+  subject), its grants and requests are that account's or that principal's: the
+  link leaves them in place (do not revoke them) and carries each to the
+  account's subject revoked where the account holds no row of its own, so the
+  account's tokens stay capped there. The command's line says so, and so does
+  `elsewhere` in the answer of `/v1/admin/sso.link`. For any other old address
+  the link refuses one that still holds live grants of its own (when the old
   address is linked, grant them to the account's subject and revoke them first;
   when it was never verified, they admit no one: grant them to the account's
   subject if they were meant for it, and revoke them) or a pending request to
-  join (reject it); when the old address is another account's verified email,
-  its grants and requests are that account's and the link leaves them, carrying
-  each to the account's subject revoked, as it capped the account's tokens. It
-  also refuses an address another account already names. When that is a JIT
+  join (reject it). It refuses a new address that spells another subject (such as
+  `user:u-1@example.com`, `acme/user:u-1@example.com` or
+  `sa:ci@example.com-0a1b2c`) as it refuses one with no `@`: an account's
+  address is a spelling of its owner. It also refuses an address another
+  account already names. When that is a JIT
   account an earlier SSO sign-in made, `loom claim-release` it first: its
   memories stay behind in it (carry them over with `namespace.snapshot` and
   `namespace.restore`), and grants made to it must be made again.
@@ -156,6 +174,39 @@ link --email <their provider address> --org <org> --namespace <ns>` shows
   `LOOM_OIDC_JIT_PROVISION=true` the person's next sign-in then makes their own
   account. An account in another org does not stop them. A revoked account
   naming the address blocks new accounts, since it may be the same person.
+
+An address that spells a grant principal, an end user's subject or a service
+account's subject names another principal. For an account that stores one, the
+address is no spelling of the account's owner to a revocation or to the
+acted-for check: a revocation of one leaves the other alone. A new sign-in
+through the provider does not reach the account. Until it is linked or
+released, a grant written under the address in its org still admits it. An
+account that `loom instance import` lands keeps the address its source stored.
+This statement against ClickHouse lists such accounts, an imported one too, and
+whether each has a password:
+
+```sql
+SELECT org, namespace, owner_email, contact_email,
+       password_hash != '' AS has_password
+FROM loom.namespaces FINAL
+WHERE active AND contact_email != ''
+  AND (position(contact_email, char(0)) > 0
+       OR startsWith(lower(contact_email), 'sa:')
+       OR lower(arrayElement(splitByChar('/', contact_email), -1)) = 'everyone'
+       OR startsWith(lower(arrayElement(splitByChar('/', contact_email), -1)), 'user:')
+       OR startsWith(lower(arrayElement(splitByChar('/', contact_email), -1)), 'group:')
+       OR startsWith(lower(arrayElement(splitByChar('/', contact_email), -1)), 'agent:'))
+```
+
+Give an account with a password its owner's address with
+`loom sso link --email <address> --org <org> --namespace <ns> --apply`. The
+grants and requests of the principal the old address spells stay in place and
+stop admitting the account: grant the account's subject what was meant for the
+account. An account without a password was made by a sign-in, and the link
+takes only a password account: release it with
+`loom claim-release --org <org> --namespace <ns>`. Its memories stay behind in
+it (carry them over with `namespace.snapshot` and `namespace.restore`), and
+grants made to it must be made again.
 
 For a person with no account:
 
@@ -531,7 +582,9 @@ sa:fleet:<agent>` ends one agent's, and `loom claim-release` frees its
   refuses the admin as it answers a name nobody holds: `bots.disable` answers
   `disabled: false`, `bots.provision_agent` the 422 of an unknown bot, and
   `sso.adopt`, `sso.unlink` and `sso.password_link` naming no org act on the accounts
-  of the orgs that admit the admin; `sso.unlink` and `sso.password_link` answer as if
+  of the orgs that admit the admin (an `sso.adopt` that applies without `keep_tokens`
+  is refused when any org refuses the admin, see [Accounts](#accounts));
+  `sso.unlink` and `sso.password_link` answer as if
   the others held none. The plan of `sso.adopt` lists the accounts of those orgs and
   reads its skip reasons over them together; the reason that an address already signs
   in with SSO is read across the deployment and names no org. A
@@ -608,7 +661,15 @@ to Loom as a platform admin (`"platform_admin": true` on `/v1/admin/bots.create`
 or an operator on the host sets the flag: the route refuses it to every service
 account's token, a platform-admin bot's included, so a leaked token never mints
 itself a lasting successor, and a third-party MCP client's session reaches no
-admin route at all. The `auth.machine_created` audit row records it, and
+admin route at all. The bot's tokens act in every org, so over the API the route
+registers it only for a person every org of the namespace directory, and on a
+cell every org the cell holds, admits: any
+other caller is answered 403 `AUTH_INSUFFICIENT`, the same for every body whose
+org admits the caller, with no key generated and nothing saved, and 503 while the
+orgs or a decision cannot be read. The host command
+(`loom bot create --platform-admin`) asks no org, and
+neither does the route with auth off: a person an org refuses registers the bot on
+the host. The `auth.machine_created` audit row records it, and
 `loom bot list` and `/v1/admin/bots.list` show it. A trust of the same issuer
 that tells agents apart must not be able to take the platform-admin trust's
 token: give each a claim the other's tokens cannot meet, such as distinct `sub`
@@ -664,7 +725,8 @@ of the above, so they do not stop with someone's offboarding.
   its cycle), and Loom revokes the person and every token they made. Without it,
   revoke the person when offboarding, which ends every token they made too:
   `loom revoke-token --subject <their subject>`, or
-  [`POST /v1/admin/revoke_subject`](#deprovisioning-without-scim) from anywhere.
+  [`POST /v1/admin/revoke_subject`](#deprovisioning-without-scim) as a caller
+  every org admits.
 - Every sign-in, device approval and denial, MCP consent, JIT account and
   ended session writes an `auth.*` row to the audit log:
   `auth.sso_signin`, `auth.signin_denied`, `auth.device_approved`,
@@ -958,18 +1020,17 @@ loom call /v1/admin/revoke_subject --data \
   '{"org":"acme","subject":"lee@acme.io","reason":"left","issued_before":"2026-01-31T12:00:00Z"}'
 ```
 
-Loom revokes the subject and every spelling the org's directory pairs with it,
-its email verified or not (a grant admits under verified pairs only): an email
-reaches the login handle of each account naming it (an SSO account's subject is
-its namespace, `u-…`), and a handle reaches its email. For each, every token
-whose subject it is, every token it made or that descends from one of its tokens,
-and every refresh of its sign-in sessions are refused at once by the process that
-took the request, and by every other process at its next revocation refresh.
-Every mint reads revocations from ClickHouse, so a sign-in, a device approval or
-an MCP connect for it gets no token either. The service accounts and MCP tokens
-it ends show as revoked in the Tokens list, by `admin:<you>`, and their names are
-free again, as after a SCIM deactivation. The accounts, their grants and their
-data stay; this is not erasure.
+Loom revokes the subject and every spelling the org's directory pairs with it, its email
+verified or not (a grant admits under verified pairs only): an email reaches the login
+handle of each account naming it (an SSO account's subject is its namespace, `u-…`), and a
+handle reaches its email. For each, every token whose subject it is, every token it made or
+that descends from one of its tokens, and every refresh of its sign-in sessions are refused
+at once by the process that took the request, and by every other process at its next
+revocation refresh. Every mint reads revocations from their store (ClickHouse, or Postgres
+under the Postgres authority), so a sign-in, a device approval or an MCP connect for it gets
+no token either. The service accounts and MCP tokens it ends show as revoked in the Tokens
+list, by `admin:<you>`, and their names are free again, as after a SCIM deactivation. The
+accounts, their grants and their data stay; this is not erasure.
 
 `issued_before` (RFC 3339, with its offset) limits the revocation to what was
 issued before that instant, for good: a platform deprovisioning someone sends the
@@ -1017,6 +1078,24 @@ cannot be read, nothing is revoked and the request fails. A repeat answers the
 same and writes nothing more, so a caller retries until it gets a 200; a failure
 after the revocations landed (marking the tokens did not finish) is finished by
 the retry.
+
+Because the revocation holds in every org, Loom writes it with auth off, or for
+a caller every org of the namespace directory, and on a cell every org the cell
+holds, admits. A platform admin that one
+of those orgs refuses (on a cell that requires SCIM provisioning, a person whose
+subject is a handle and who has no account in one of them:
+[which orgs a cell asks](../architecture/cells.md#the-tenancy-check-and-placement))
+is answered 403 `AUTH_INSUFFICIENT`, the same
+for every subject, and nothing is revoked; while the orgs or one org's decision
+cannot be read the answer is 503. To revoke a subject, send the request as a
+caller every org admits, such as a platform-admin bot, or run
+`loom revoke-token --subject` on the host; `bots.disable` ends one bot for a
+caller its org admits. The host command revokes only the subject it is given, so
+it is run for the email and for each login handle, and it writes an outright
+revocation; a cutoff as the route writes it with `issued_before` is sent as a
+caller every org admits. An end user's subject names its org, so it is decided in
+that org alone and revoked alone: no spelling of the directory is revoked with
+it.
 
 `GET /v1/admin/revocations?subject=<subject>` lists a subject's revocations:
 its own, an operator cutoff's, SCIM's and the removals of its org admin role,
@@ -1146,15 +1225,14 @@ revoke each subject they reach with `loom revoke-token --subject`. A
 deactivated email that reaches no account has no subject to revoke: the
 provider's block is all that keeps it out of the previous build.
 
-A token made by another token is found, when a deactivation frees the
-person's token names, through the subjects above it. This build records them
-on each token, and hands them to a token's children before a new token
-reuses its name. A token made before this build loses the person at the top
-of its chain when a name above it was reused before this build (later names
-reused hand down only what was left): it is still refused (the revocation
-reaches it through its delegation chain), but it stays listed live and keeps
-its name. List the tokens whose every subject above is a token, none of them
-live, so that none leads to a person, with
+A token made by another token is found, when a deactivation frees the person's token names,
+through the subjects above it. This build records them on each token, and hands them to a
+token's children before a new token reuses its name. A token made before this build loses
+the person at the top of its chain when a name above it was reused before this build (later
+names reused hand down only what was left): it is still refused (the revocation reaches it
+through its delegation chain), but it stays listed live and keeps its name. List the tokens
+whose every subject above is a token, none of them live, so that none leads to a person,
+with this statement against ClickHouse under ClickHouse-only
 
 ```sql
 SELECT org, name, sa_subject, created_by FROM loom.service_accounts FINAL
@@ -1166,6 +1244,19 @@ WHERE revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())
     WHERE above IN (
       SELECT sa_subject FROM loom.service_accounts FINAL
       WHERE revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())))
+```
+
+and with this one against Postgres under the Postgres authority, where the tokens live:
+
+```sql
+SELECT org, name, sa_subject, created_by FROM loom.service_accounts AS t
+WHERE revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())
+  AND NOT EXISTS (
+    SELECT 1 FROM unnest(ARRAY[t.created_by] || t.lineage) AS above
+    WHERE above !~ '^sa:[^:]+$'
+       OR above IN (
+         SELECT sa_subject FROM loom.service_accounts
+         WHERE revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())))
 ```
 
 A machine trust's agents (`sa:<trust>:<agent>`) count as people here. A token

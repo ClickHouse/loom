@@ -223,6 +223,9 @@ def _arguments(call: models.ToolCall, offered: set[str], seen: set[str]) -> dict
 async def run(
     org: str, namespace: str, token: str, asker: str, history: list[dict[str, str]], state: State
 ) -> AsyncGenerator[dict[str, Any]]:
+    # Imported here: the registry imports this module through the assistant's ops.
+    from server.operations.registry import OPERATIONS_BY_NAME
+
     set_query_tag("assistant.native")
     tools = Tools(org, namespace, token, state.run_id)
     state.receipts = tools.receipts
@@ -240,7 +243,7 @@ async def run(
     for index, (op, args) in enumerate(plan):
         if state.spent >= settings.assistant_answer_ceiling_usd:
             raise AssistantUpstreamError("the answer exhausted its tool cost budget")
-        name = "loom_" + op.replace(".", "_")
+        name = OPERATIONS_BY_NAME[op].mcp_tool_name
         receipt = await _call(tools, name, args, origin="host_context", state=state)
         call = models.ToolCall(f"host-context-{index}", name, json.dumps(args))
         _append(messages, [call], [receipt])

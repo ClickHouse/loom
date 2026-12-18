@@ -15,6 +15,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from server.core.errors import AuthInsufficientError
+from server.core.listed_names import quoted_name, quoted_scope
 from server.core.repo_base import _CHClient
 from server.identity.store import grants as grants_repo
 from server.identity.store import namespaces as namespaces_repo
@@ -40,6 +41,7 @@ async def put_back(rows: Iterable[dict[str, Any] | None]) -> None:
     leaves live a name whose take-back landed."""
     from server.auth.authz import identity_write
     from server.auth.grant_claims import to_its_end_within_claims
+    from server.core import pg, pg_registry
     from server.core.ch import get_client
     from server.core.datetimes import naive_utc_now_seconds
     from server.identity.domain.take_back import soft_deleted
@@ -52,6 +54,9 @@ async def put_back(rows: Iterable[dict[str, Any] | None]) -> None:
     org = str(deleted[0]["org"])  # one add: one org
 
     async def _write() -> None:
+        if pg.enabled():
+            await pg_registry.write(back)
+            return
         with identity_write(org):
             await get_client().insert("loom.namespaces", back)
 
@@ -107,7 +112,8 @@ async def not_admin_error(org: str, namespace: str, caller: str) -> AuthInsuffic
     from server.auth.authz import Role, scope_refusal
 
     return await scope_refusal(
-        f"{caller!r} is not an admin of {org}/{namespace}; cannot update an existing namespace",
+        f"{quoted_name(caller)} is not an admin of {quoted_scope(org, namespace)}; "
+        "cannot update an existing namespace",
         Role.ADMIN,
         org,
         namespace,

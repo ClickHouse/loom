@@ -179,6 +179,44 @@ def resolve_repository(org: str, ref: str) -> Repository | None:
     return by_id.get(tag.removeprefix("repo:")) if trunk and tag else None
 
 
+def shown_reference(org: str, repo_id: str, ref: str) -> str:
+    """`ref` as a name the registry holds for the configured repository `repo_id` of
+    `org`, in the form `ref` takes: its id (`repo:<id>` or `<id>`) as written, the key
+    of an entry of it (`repo_key`: host, a port that is not the default, and path) when
+    `ref` states that key, its `owner/name` when `ref` ends in it, a code namespace of it
+    as written. '' for a text that is none of these, for an empty id or reference, when
+    no entry has the id, and while the registry is unread. So what is shown is equal to
+    a name the registry holds, never a rewrite of a text a request sent or a row
+    stores. It scans the org's entries: a caller asks once for each distinct pair of a
+    read."""
+    from server.code.app.repos import repo_slug
+    from server.code.domain.index.remote import repo_key, repo_tag, stated_repo_key
+
+    ref = ref.strip()
+    if not repo_id or not ref:
+        return ""
+    tag = f"repo:{repo_id}"
+    try:
+        entries = [
+            c
+            for c in configured_repos()
+            if c.org == org and repo_tag(c.git_remote or c.repo) == tag
+        ]
+    except RegistryUnread:  # unread: closed, never the text as stored
+        return ""
+    if not entries:
+        return ""
+    if ref.removeprefix("repo:") == repo_id:
+        return ref
+    stated, slug = stated_repo_key(ref), repo_slug(ref)
+    keys = [repo_key(c.repo, c.git_remote) for c in entries]
+    if stated and stated in keys:
+        return stated
+    if slug and slug in {repo_slug(c.repo) for c in entries}:
+        return slug
+    return ref if ref in {c.namespace for c in entries} else ""
+
+
 @dataclass(frozen=True, slots=True)
 class ReadableRepository:
     """A configured repository the caller may read, and the code namespace a read of it

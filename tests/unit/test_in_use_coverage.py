@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from server.erasure.store.census import namespace_tables
-from server.erasure.store.steps_pg import PG_IN_USE_TABLES
+from server.erasure.store.steps_pg import PG_IN_USE_FROZEN, PG_IN_USE_LIVE, PG_IN_USE_TABLES
 from server.identity.store.namespace_census import STATE_TABLES
 from tests.unit._pg_tables import migrated_sql
 from tests.unit.test_migrations_additive import _without_comments
@@ -34,8 +34,9 @@ _TRANSIENT = "a short-lived claim or projection in Keeper"
 _STORED_ANSWER = (
     "a stored answer of a keyed call, served only to the subject, operation and key it "
     "was stored for, so a later owner of the name is served no answer but one of its own "
-    "call; row_namespace names the namespace that held the row its call addressed, and "
-    "the namespace erasure deletes the org's stored answers"
+    "call; row_namespace names the namespace that held the row its call addressed, "
+    "handler_checks names the namespaces the call's handler checked, and the namespace "
+    "erasure deletes the org's stored answers"
 )
 _SOURCE_CONTROLS = (
     "a source's retention controls, changes or kept items: settings, ids and counts, no "
@@ -102,6 +103,9 @@ EXEMPT: dict[str, str] = {
     "loom.memory_event_refs": _DERIVED,
     "loom.blob_uploads": "records who uploaded which original; no content",
     "loom.document_anchors": "beside its document's loom.documents row, which the check reads, and erased with it",
+    "loom.conversation_states": (
+        "a message's saved state, beside its loom.conversations rows, which the check reads"
+    ),
     "loom.document_mark_events": (
         "the transitions of a document's marks, beside its loom.documents row, which the "
         "check reads; no text"
@@ -188,7 +192,13 @@ PG_EXEMPT: dict[str, str] = {
         "id matches, replaced by the next write of the current source, and deleted with it "
         "by the namespace erasure"
     ),
+    "loom.knowledge_source_exclusions": (
+        "a source's exclusion list; each row names the source id it was written for and a "
+        "source reads only a list written for its own id, so a later owner of the name "
+        "reads none of an earlier source's, and the namespace erasure deletes them"
+    ),
     "loom.memory_refusals": "hash-only refusal policy intentionally survives namespace reuse; no content or outside target",
+    "loom.namespaces": "the registry's head, which every path reads before the check",
     "loom.memory_deliveries": "which targets a revision still owes; beside its journal row",
     "loom.memory_unconfirmed": "rows not yet seen on every replica; keys and versions",
     "loom.memory_journal_floor": (
@@ -198,6 +208,7 @@ PG_EXEMPT: dict[str, str] = {
     "loom.memory_redactions": "a redaction's record; kept past its namespace's last memory",
     "loom.memory_usage_counters": "the usage fold's counts of a memory; beside its head",
     "loom.content_keys": "a memory's content key; beside its rows",
+    "loom.shared_sources": "the sources of a shared head, which the in-use check reads",
     "loom.erased_memories": "evidence that rows were erased; holds no content",
     "loom.erased_documents": "evidence that documents were erased; holds no content",
     "loom.audit_outbox": _REQUEST,
@@ -216,6 +227,10 @@ PG_EXEMPT: dict[str, str] = {
         "name's own chunks"
     ),
     "loom.threads_backfill": "the thread copy's one row: the last thread its walk copied",
+    # A namespace whose messages are gone has nothing left these rows describe.
+    "loom.conversation_states": "a message's saved state and saver; holds no content",
+    "loom.erased_messages": "the message keys an erasure took; holds no content",
+    "loom.conversation_marks": "a namespace's last state publication; no content",
     "loom.erasure_ledger": "the erasures requested of an org; holds no content",
     "loom.speaker_erasure_items": (
         "a speaker erasure's write-ahead lists: addresses, revisions and decision keys, no "
@@ -228,6 +243,15 @@ PG_EXEMPT: dict[str, str] = {
     "loom.task_counts": "counts of loom.tasks rows, which the in-use check reads; no content",
     "loom.task_outbox": "task events not yet sent, each beside its task in loom.tasks",
     "loom.idempotency": _STORED_ANSWER,
+    "loom.machine_identities": "a bot's roles, written only for a registered name, whose row stays",
+    "loom.service_accounts": "its authority on a name is its creator's or its own live grant",
+    "loom.code_coverage_watches": (
+        "an inbox's wait for a commit of the name's code index; no content, and the "
+        "namespace's erasure deletes it (`pg_cell_jobs.delete`)"
+    ),
+    "loom.namespace_invites": "made only on an active name, whose registry row keeps it",
+    "loom.namespace_calibration": _DERIVED,
+    "loom.oauth_state": "clients and refresh grants for names a registered row holds",
 }
 
 
@@ -299,8 +323,22 @@ def test_the_in_use_check_reads_no_org_admin_row() -> None:
 
 def test_every_postgres_table_keyed_by_namespace_is_read_or_exempt() -> None:
     keyed = _keyed_by_name(migrated_sql())
-    read = set(PG_IN_USE_TABLES)
+    read = set(PG_IN_USE_TABLES) | set(PG_IN_USE_LIVE)
     missing = keyed - read - set(PG_EXEMPT)
     assert not (read & set(PG_EXEMPT)), "a table is both read and exempt"
     assert not missing, f"read by the in-use check, or exempt with a reason: {sorted(missing)}"
     assert set(PG_EXEMPT) <= keyed, f"exempt but gone: {sorted(set(PG_EXEMPT) - keyed)}"
+
+
+def test_each_postgres_head_the_check_reads_stands_in_for_a_state_table() -> None:
+    """Under Postgres the ClickHouse statement leaves out the mirror of each head
+    `pg_holds_namespace` reads its live rows from (`ledger_reads.pg_answered_tables`)."""
+    assert set(PG_IN_USE_LIVE) <= set(STATE_TABLES)
+    assert not set(PG_IN_USE_LIVE) & set(PG_IN_USE_TABLES)
+
+
+def test_each_frozen_table_the_check_leaves_out_is_read_in_postgres() -> None:
+    """Under Postgres the ClickHouse statement leaves out each table whose ClickHouse rows
+    go stale, and `pg_holds_namespace` reads its Postgres rows."""
+    assert PG_IN_USE_FROZEN <= set(PG_IN_USE_TABLES)
+    assert PG_IN_USE_FROZEN <= set(STATE_TABLES) | set(namespace_tables())

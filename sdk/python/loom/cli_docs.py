@@ -52,6 +52,7 @@ from typing import TYPE_CHECKING, Any, Literal, TextIO
 
 from loom import _checkout
 from loom.cli_declaration import agent_options
+from loom.credentials import SERVER_HELP
 from loom.errors import LoomError, NotAppliedError
 
 if TYPE_CHECKING:
@@ -449,7 +450,7 @@ CLI_TEXT: Mapping[str, str] = {
     # `loom docs deleted`: why each document was deleted (`deleted_reason`; `person` for
     # "" too), what a restore brings back, and the lines under it.
     "cli.deleted.person": "deleted{who}",
-    "cli.deleted.moved": "moved to another namespace{who}",
+    "cli.deleted.moved": "moved to {where}{who}",
     "cli.deleted.source_retired": "deleted{who}; {cause}: {source} was removed",
     "cli.deleted.store_retired": "deleted; {cause}: {source} no longer lists it",
     "cli.deleted.copy_expired": "deleted; {cause}: {source}'s connection expired or lost access",
@@ -468,6 +469,7 @@ CLI_TEXT: Mapping[str, str] = {
         "  not restorable: a restore would be deleted for good at {source}'s next retention pass"
     ),
     "cli.deleted.let_in": "  let back in: {command}",
+    "cli.deleted.move_back": "  not restorable here: restore it, or move it back, from {where}",
     "cli.deleted.more": "more: {command}",
     # `loom docs from-code`: a drafted document, who publishes it and the review commands;
     # a tree's rows, why it stopped and the command that goes on; what was left out.
@@ -608,7 +610,7 @@ def common_options(namespace_help: str) -> argparse.ArgumentParser:
     common.add_argument("--org", help="its org (default: the token's)")
     common.add_argument(
         "--server",
-        help="server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+        help=SERVER_HELP,
     )
     common.add_argument(
         "--profile", help="credentials profile (default: LOOM_PROFILE or 'default')"

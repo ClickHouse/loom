@@ -1,10 +1,10 @@
-"""Decision handlers: record, precedents, chain, outcome.
+"""Decision handlers: record, precedents, outcome.
 
 Composition over new storage: a decision is a typed record (schema
 `decision`, registered on first use per namespace) plus a searchable memory
 row under the same key plus authored edges. Precedents = memory.search over
-memory_type="decision"; the chain = BFS over loom.operator_edges; the
-outcome = a record revision that also credits the deciding run's memories.
+memory_type="decision"; the outcome = a record revision that also credits the
+deciding run's memories. `memory.chain` serves a seed's record (`seed_decision`).
 """
 
 from __future__ import annotations
@@ -29,6 +29,7 @@ from server.core.errors import (
 )
 from server.core.naming import SENTINEL, named
 from server.identity.app.request_scope import request_scope
+from server.identity.domain.read_scope import row_in_read_scope
 from server.knowledge.app.readable import readable_namespaces
 from server.knowledge.app.resting_documents import (
     NONE_RESTING,
@@ -37,9 +38,6 @@ from server.knowledge.app.resting_documents import (
 )
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.api.models_decision import (
-    ChainNodeRow,
-    DecisionChainInput,
-    DecisionChainOutput,
     DecisionOutcomeInput,
     DecisionOutcomeOutput,
     DecisionPrecedentsInput,
@@ -742,62 +740,17 @@ async def _precedents_in(
     return list(rows.values()), res.embedding_model
 
 
-async def handle_decision_chain(input: DecisionChainInput) -> DecisionChainOutput:
-    ch = get_client()
-
-    async def fetch(frontier: list[str], direction: str) -> list[tuple[str, str, str]]:
-        # The frontier's column: a causal edge's downstream end is its to_key, a dependency
-        # edge's its from_key (`svc.chain_ends`). One SELECT per column, so each reads
-        # through its own index (the sort key for from_key, the bloom filter for to_key);
-        # an OR of the two would read the namespace's every edge.
-        upward = direction == "upstream"
-        causal, rests = ("to_key", "from_key") if upward else ("from_key", "to_key")
-        rows = await ch.query_all(
-            f"""
-            (SELECT from_key, to_key, relation FROM loom.operator_edges FINAL
-             WHERE org = {{org:String}} AND namespace = {{ns:String}}
-               AND {causal} IN {{keys:Array(String)}} AND relation IN {{causal:Array(String)}}
-               AND tombstoned_at IS NULL
-             LIMIT 1000)
-            UNION ALL
-            (SELECT from_key, to_key, relation FROM loom.operator_edges FINAL
-             WHERE org = {{org:String}} AND namespace = {{ns:String}}
-               AND {rests} IN {{keys:Array(String)}} AND relation IN {{rests:Array(String)}}
-               AND tombstoned_at IS NULL
-             LIMIT 1000)
-            """,
-            params={
-                "org": input.org,
-                "ns": input.namespace,
-                "keys": list(frontier),
-                "causal": [r for r in svc.CHAIN_RELATIONS if r not in svc.UPSTREAM_IS_TO],
-                "rests": sorted(svc.UPSTREAM_IS_TO),
-            },
-        )
-        return [(str(r["from_key"]), str(r["to_key"]), str(r["relation"])) for r in rows]
-
-    nodes = await svc.walk_chain(
-        input.memory_key, fetch=fetch, direction=input.direction, max_hops=input.max_hops
-    )
-    records = await _decision_records(
-        ch, input.org, input.namespace, [input.memory_key, *(n.memory_key for n in nodes)]
-    )
-    rows = await _decision_rows(input.org, input.namespace, records, {})
-    return DecisionChainOutput(
-        seed=input.memory_key,
-        seed_decision=rows.get(input.memory_key),
-        nodes=[
-            ChainNodeRow(
-                memory_key=n.memory_key,
-                hop=n.hop,
-                relation=n.relation,
-                direction=n.direction,
-                via=n.via,
-                decision=rows.get(n.memory_key),
-            )
-            for n in nodes
-        ],
-    )
+async def seed_decision(org: str, namespace: str, key: str) -> DecisionRow | None:
+    """The decision recorded at `key`, as `memory.chain` serves its seed's: None when the key
+    holds no active decision record, or when its writer lies outside the caller's read
+    scope."""
+    scope = request_scope()
+    records = {
+        k: rec
+        for k, rec in (await _decision_records(get_client(), org, namespace, [key])).items()
+        if row_in_read_scope(scope, *rec["_identity"][1:])
+    }
+    return (await _decision_rows(org, namespace, records, {})).get(key)
 
 
 def _outcome_payload(input: DecisionOutcomeInput, writer: WriterRecord) -> dict[str, Any]:

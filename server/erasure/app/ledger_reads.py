@@ -30,8 +30,25 @@ def namespace_tables() -> list[str]:
 
 
 async def pg_holds_namespace(org: str, namespace: str) -> bool:
-    """Whether Postgres holds a memory of (org, namespace) (`steps_pg.pg_holds_namespace`)."""
+    """Whether Postgres holds a memory or a live repository entry of (org, namespace)
+    (`steps_pg.pg_holds_namespace`)."""
     return await steps_pg.pg_holds_namespace(org, namespace)
+
+
+def pg_answered_tables() -> frozenset[str]:
+    """The census and state tables Postgres answers for in the in-use check under the
+    Postgres authority (`pg_holds_namespace` reads their rows there), so the ClickHouse
+    check leaves them out: the heads of `steps_pg.PG_IN_USE_LIVE`, whose mirrors' read would
+    wait on the org's deliveries, and the tables of `steps_pg.PG_IN_USE_FROZEN`, whose
+    ClickHouse rows are stale. None under ClickHouse-only."""
+    if not pg.enabled():
+        return frozenset()
+    return frozenset(steps_pg.PG_IN_USE_LIVE) | steps_pg.PG_IN_USE_FROZEN
+
+
+async def pg_holds_org(org: str) -> bool:
+    """Whether Postgres holds a row that takes `org` (`steps_pg.pg_holds_org`)."""
+    return await steps_pg.pg_holds_org(org)
 
 
 async def unfinished_since(

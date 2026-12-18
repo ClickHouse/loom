@@ -1,7 +1,14 @@
 import { useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Select } from "@clickhouse/click-ui/Select";
-import { proposeMemoryTo, type Identity, type MemoryDetail, type MyNamespaceEntry, type WhoAmI } from "../api";
+import {
+  getNamespace,
+  proposeMemoryTo,
+  type Identity,
+  type MemoryDetail,
+  type MyNamespaceEntry,
+  type WhoAmI,
+} from "../api";
 import { callReason } from "../lib/callReason";
 import { humanizeError, toastCommitted } from "../lib/errorWords";
 import { ApiError, isPublicationPending } from "../lib/errors";
@@ -21,10 +28,10 @@ interface Props {
   row: MemoryDetail;
 }
 
-/** The namespaces a memory of `source` may be proposed to, each with the caller's role there:
- *  another memory namespace the caller may write (`callReason`), not a request to join. A
- *  repository, a tracker and a collection have no proposals to review. */
-export function proposalTargets(
+/** The namespaces a memory of `source` may be proposed or copied to, each with the caller's
+ *  role there: another memory namespace the caller may write (`callReason`), not a request to
+ *  join. A repository, a tracker and a collection take no memory from another namespace. */
+export function memoryTargets(
   rows: MyNamespaceEntry[],
   whoami: WhoAmI | null,
   source: string,
@@ -57,21 +64,30 @@ function openProposals(namespace: string, key: string): ToastAction {
   };
 }
 
-/** A refusal of the key in the dialog's words, since the server's words name request fields.
- *  `PRECONDITION_FAILED` answers the `absent` the proposal sends: the key's namespace-wide row
- *  there is not deleted, and the accepted ones answered `KEY_HOLDS_FACT` first. */
+/** A refusal of the key in the dialog's words, since the server's words name request fields
+ *  and ops. `PRECONDITION_FAILED` answers the `absent` the proposal sends: the key's
+ *  namespace-wide row there is not deleted, and the accepted ones answered `KEY_HOLDS_FACT`
+ *  first. `PINNED_CONFLICT` is a pinned row under the key or a pinned memory the value
+ *  contradicts; `LOCKED` a lock on the key's row, which a namespace admin lifts. */
 function refusalLine(e: unknown, namespace: string, key: string): string {
-  if (e instanceof ApiError && e.code === "KEY_HOLDS_FACT")
+  if (!(e instanceof ApiError)) return humanizeError(e);
+  if (e.code === "KEY_HOLDS_FACT")
     return `${namespace} already holds an accepted memory under ${key}, and a proposal cannot replace it. Edit that memory in ${namespace} instead.`;
-  if (e instanceof ApiError && e.code === "PRECONDITION_FAILED")
+  if (e.code === "PRECONDITION_FAILED")
     return `${namespace} already holds a memory under ${key} that is not live: a proposal, a rejected one or a retired one. Open ${key} in ${namespace} to see which.`;
+  if (e.code === "PINNED_CONFLICT")
+    return `${namespace} holds a pinned memory this proposal would replace, and a proposal never replaces a pinned memory. Edit that memory in ${namespace} instead, or unpin it there first.`;
+  if (e.code === "LOCKED") {
+    const by = typeof e.detail.locked_by === "string" && e.detail.locked_by ? ` by ${e.detail.locked_by}` : "";
+    return `${key} is locked in ${namespace}${by}, and a proposal cannot change it. An administrator of ${namespace} can unlock it; then propose again.`;
+  }
   return humanizeError(e);
 }
 
 export function ProposeToNamespaceDialog({ onClose, source, memoryKey, row }: Props) {
   const whoami = useStore((s) => s.whoami);
   const { rows, loading } = useNamespaceRoleRead(source.namespace);
-  const targets = rows ? proposalTargets(rows, whoami, source.namespace) : [];
+  const targets = rows ? memoryTargets(rows, whoami, source.namespace) : [];
   const [target, setTarget] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -81,7 +97,11 @@ export function ProposeToNamespaceDialog({ onClose, source, memoryKey, row }: Pr
     setBusy(true);
     setError(null);
     try {
-      const r = await proposeMemoryTo(source.org, target, memoryKey, row);
+      // A restricted namespace reads as missing to whoever holds no grant on it, so the
+      // proposal names its source only when the source reads as standard.
+      const from = await getNamespace(source).catch(() => null);
+      const named = from?.classification === "standard" ? source.namespace : null;
+      const r = await proposeMemoryTo(source.org, named, target, memoryKey, row);
       // A namespace that already holds the fact absorbs the write as a restatement.
       if (r.status === "proposed") toast(waits(target), "ok", { action: openProposals(target, memoryKey) });
       else toast(`${target} already holds this memory: nothing waits for review.`, "info");

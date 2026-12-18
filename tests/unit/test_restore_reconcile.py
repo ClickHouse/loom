@@ -27,7 +27,13 @@ from server.erasure.app.saga_steps import (
     USER_STEPS,
 )
 from server.erasure.store.ledger import trusted_row as _trusted_row
-from server.knowledge.app import latch_boot, source_states_boot, thread_rebuild
+from server.knowledge.app import (
+    latch_boot,
+    source_states_boot,
+    sources_boot,
+    state_restore,
+    thread_rebuild,
+)
 from server.knowledge.app import restore_reconcile as knowledge_reconcile
 from server.knowledge.domain.restore import RestoreRefused
 from server.knowledge.domain.sources import KnowledgeSource
@@ -86,6 +92,7 @@ def _restored_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     # worker row.
     from server.knowledge.app import connected_restore, crawl_restore, worker_restore
     from server.knowledge.store import pg_mcp_worker_enrollment as worker_accounts
+    from server.knowledge.store import pg_sources
 
     async def no_private_sources(*a: Any, **k: Any) -> None:
         pass
@@ -97,8 +104,11 @@ def _restored_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(connected_restore, "restore_all", no_private_sources)
     monkeypatch.setattr(crawl_restore, "restore_all", no_private_sources)
     monkeypatch.setattr(worker_accounts, "owner_identities", no_owners)
-    # Nor any document source sync row to copy, or source changed past the point.
+    monkeypatch.setattr(pg_sources, "worker_restore_inventory", no_rows)
+    # Nor any document source sync row or registry row to copy, or source changed past
+    # the point.
     monkeypatch.setattr(source_states_boot, "copy_at_boot", _zero_knowledge)
+    monkeypatch.setattr(sources_boot, "copy_after_restore", _zero_knowledge)
     monkeypatch.setattr(knowledge_reconcile, "request_full_listings", _zero_knowledge)
 
 
@@ -116,6 +126,24 @@ def _republication(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(restore_reconcile, "covers", covers)
     monkeypatch.setattr(restore_reconcile, "republish", republish)
+
+
+@pytest.fixture(autouse=True)
+def _namespaces_mirror(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`reconcile` copies the namespace and repository registries to their heads if it
+    must and rebuilds their mirrors; no Postgres or ClickHouse here."""
+    from server.core import mode_steps, pg_code_repos, pg_registry
+
+    async def nothing(*args: Any) -> int:
+        return 0
+
+    async def passed(steps: list[str]) -> list[str]:
+        return []
+
+    monkeypatch.setattr(mode_steps, "run_once", nothing)
+    monkeypatch.setattr(mode_steps, "open_steps", passed)
+    monkeypatch.setattr(pg_registry, "rebuild_mirror", nothing)
+    monkeypatch.setattr(pg_code_repos, "rebuild_mirror", nothing)
 
 
 @pytest.fixture(autouse=True)
@@ -153,9 +181,17 @@ def test_a_postgres_restore_runs_only_the_postgres_steps(scope_type: str, steps:
     # The replay answers' cache has a Postgres copy the restore brought back.
     assert ran == _names(steps) & replay.PG_STEPS
     # Every Postgres-only step but the namespace's own, which have no user axis: the
-    # suites', the vector index state's, and the unsent task events', each of which names
-    # user '-' (`steps_pg.PG_NAMESPACE_ONLY`).
-    namespace_only = {"pg_suites.delete", "pg_vector_state.delete", "pg_task_outbox.delete"}
+    # suites', the vector index state's, the unsent task events' and the allowlist's, each
+    # of which names user '-' (`steps_pg.PG_NAMESPACE_ONLY`), and the source registry's.
+    namespace_only = {
+        "pg_suites.delete",
+        "pg_vector_state.delete",
+        "pg_task_outbox.delete",
+        "pg_curation.delete",
+        "pg_knowledge_sources.retire",
+        "pg_source_push.delete",
+        "pg_knowledge_mirrors.forget",
+    }
     assert PG_ONLY_STEPS - namespace_only <= ran and "idempotency.delete" in ran
     assert ("pg_vector_state.delete" in ran) == (scope_type == "namespace")
     # Not the capture of what the removed deliveries landed: ClickHouse holds what the
@@ -277,6 +313,88 @@ def test_the_working_memory_step_deletes_in_pages_and_marks_its_last(
     ]  # fmt: skip
     events.clear()
     assert asyncio.run(steps_pg.delete_pg_working_memory_by_user("o", "u\x00")) == 0
+    assert events == []
+
+
+def test_each_restore_replays_its_own_half_of_the_allowlist_erasure() -> None:
+    """The allowlist's Postgres rows go by a Postgres step of the namespace scope before
+    every ClickHouse step: a Postgres restore runs it alone, and a ClickHouse restore runs
+    `curation.tombstone` alone, never deleting a pair allowed after the erasure. A user
+    scope has neither: the pairs have no user."""
+    from server.erasure.store import steps_pg
+
+    names = [n for n, _ in NAMESPACE_STEPS]
+    at = names.index("pg_curation.delete")
+    assert "pg_curation.delete" in PG_ONLY_STEPS
+    assert at == names.index("pg_working_memory.delete") + 1
+    assert names.index("curation.tombstone") > at
+    assert "pg_curation.delete" not in _names(USER_STEPS)
+    assert steps_pg.PG_CENSUS["pg:loom.conflict_allowlist"] == "pg_curation.delete"
+    assert "pg:loom.conflict_allowlist" in steps_pg.pg_census("namespace")
+    assert "pg:loom.conflict_allowlist" not in steps_pg.pg_census("user_id")
+    on_postgres = _names(replay._replayed("namespace", "postgres"))
+    on_clickhouse = _names(replay._replayed("namespace", "clickhouse"))
+    assert "pg_curation.delete" in on_postgres and "curation.tombstone" not in on_postgres
+    assert "curation.tombstone" in on_clickhouse and "pg_curation.delete" not in on_clickhouse
+
+
+def test_the_allowlist_step_deletes_in_pages_and_marks_its_last(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each page is its own transaction under the erasure's locks and the namespace's own,
+    and only the page that found the last pairs marks the step."""
+    from server.core import pg
+    from server.erasure.store import consent, steps_pg
+
+    events: list[tuple[Any, ...]] = []
+    left = {"ns-a": 3, "ns-b": 1}
+
+    class _Conn:
+        @contextlib.asynccontextmanager
+        async def transaction(self) -> Any:
+            events.append(("begin",))
+            yield
+            events.append(("commit",))
+
+        async def fetchval(self, sql: str, org: str, arg: str, limit: int) -> int:
+            assert "DELETE FROM loom.conflict_allowlist" in sql and org == "o"
+            assert "namespace = $2" in sql
+            deleted = min(left[arg], limit)
+            left[arg] -= deleted
+            events.append(("delete", arg, deleted))
+            return deleted
+
+    @contextlib.asynccontextmanager
+    async def dedicated(**k: Any) -> Any:
+        assert k == {"session_class": "long"}
+        yield _Conn()
+
+    async def lock_erasure(conn: Any, org: str, user_id: str | None = None) -> None:
+        events.append(("lock_erasure", user_id))
+
+    async def lock_namespaces(conn: Any, org: str, names: Any) -> None:
+        events.append(("lock_namespaces", list(names)))
+
+    async def mark(conn: Any, org: str) -> None:
+        events.append(("mark",))
+
+    policy = type("Policy", (), {"lock_erasure": lock_erasure, "lock_namespaces": lock_namespaces})
+    monkeypatch.setattr(consent, "current_policy", lambda: policy)
+    monkeypatch.setattr(pg, "dedicated", dedicated)
+    monkeypatch.setattr(steps_pg, "_mark_step", mark)
+    monkeypatch.setattr(steps_pg.settings, "pg_erasure_page_rows", 2)
+
+    removed = asyncio.run(steps_pg.delete_pg_curation_by_namespace("o", ["ns-b", "ns-a", "x\x00"]))
+    assert removed == 4
+    page_a = [("lock_erasure", None), ("lock_namespaces", ["ns-a"])]
+    assert events == [
+        ("begin",), *page_a, ("delete", "ns-a", 2), ("commit",),
+        ("begin",), *page_a, ("delete", "ns-a", 1), ("commit",),
+        ("begin",), ("lock_erasure", None), ("lock_namespaces", ["ns-b"]),
+        ("delete", "ns-b", 1), ("mark",), ("commit",),
+    ]  # fmt: skip
+    events.clear()
+    assert asyncio.run(steps_pg.delete_pg_curation_by_namespace("o\x00", "ns-a")) == 0
     assert events == []
 
 
@@ -448,9 +566,9 @@ def test_later_writes_counts_from_the_second_after_an_erasure_completed(
     assert asyncio.run(_LATER_WRITES(_now())) == [(entries[0], None)]
 
 
-def test_later_writes_counts_a_session_s_extraction_jobs(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A session's erasure counts the extraction jobs the session enqueued from the second
-    after it completed, and nothing once its jobs step is recorded."""
+def test_later_writes_counts_a_session_s_postgres_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A session's erasure counts what its Postgres steps not yet recorded would delete
+    from the second after it completed, and nothing once every one is recorded."""
     from server.erasure.store import pg_ledger, steps_pg
 
     done = _now().replace(microsecond=0, tzinfo=None)  # as the ClickHouse ledger reads it
@@ -477,9 +595,15 @@ def test_later_writes_counts_a_session_s_extraction_jobs(monkeypatch: pytest.Mon
     monkeypatch.setattr(replay, "completed_since", completed_since)
     monkeypatch.setattr(pg_ledger, "pg_steps", pg_steps)
     monkeypatch.setattr(steps_pg, "pg_session_written_after", session_written_after)
+    steps = {"pg_cell_jobs.delete", "pg_threads.delete", "pg_conversation_states.delete"}
+    after = done.replace(tzinfo=UTC) + timedelta(seconds=1)
     assert asyncio.run(_LATER_WRITES(_now())) == [(entry, 4)]
-    assert asked == [("o", "n", "s", done.replace(tzinfo=UTC) + timedelta(seconds=1))]
+    assert asked == [("o", "n", "s", after, steps)]
     marked.add("pg_cell_jobs.delete")
+    asked.clear()
+    assert asyncio.run(_LATER_WRITES(_now())) == [(entry, 4)]
+    assert asked == [("o", "n", "s", after, steps - marked)]
+    marked.update(steps)
     asked.clear()
     assert asyncio.run(_LATER_WRITES(_now())) == [] and asked == []
 
@@ -538,7 +662,7 @@ def test_pg_written_after_counts_only_the_tables_the_steps_delete(
     assert "loom.knowledge_uploads t WHERE org = $1 AND user_id = $2 AND created_at > $3" in sql
     assert "loom.knowledge_datasets t WHERE org = $1 AND user_id = $2" in sql
     assert "mcp_worker" not in sql and "loom.jobs" not in sql and "suite" not in sql
-    assert "loom.working_memory" not in sql
+    assert "loom.working_memory" not in sql and "loom.conflict_allowlist" not in sql
     # A commit writes the journal alone; a copy of a revision with an older row is no write.
     assert asyncio.run(count("o", "user_id", "u1", after, {"pg_memory.delete"})) == 2
     sql, _ = asked.pop()
@@ -578,6 +702,7 @@ def test_pg_written_after_counts_only_the_tables_the_steps_delete(
         "loom.learning_candidates": "greatest(proposed_at, decided_at)",
         "loom.learning_supporters": "created_at",
         "loom.working_memory": "updated_at",
+        "loom.conflict_allowlist": "allowed_at",
     }
     for table, at in namespace_rows.items():
         assert f"{table} t WHERE org = $1 AND namespace = ANY($2::text[]) AND {at} > $3" in sql
@@ -603,8 +728,67 @@ def test_pg_written_after_counts_only_the_tables_the_steps_delete(
     assert asyncio.run(count("o", "namespace", ["b\x00"], after, set(PG_ONLY_STEPS))) == 0
     assert asyncio.run(count("o\x00", "user_id", "u1", after, set(PG_ONLY_STEPS))) == 0
     assert asyncio.run(count("o", "user_id", "u1", after, {"idempotency.delete"})) == 0
-    assert asyncio.run(steps_pg.pg_session_written_after("o", "n", "s\x00", after)) == 0
+    every = set(PG_ONLY_STEPS)
+    assert asyncio.run(steps_pg.pg_session_written_after("o", "n", "s\x00", after, every)) == 0
     assert not asked
+
+
+def test_pg_written_after_counts_the_conversation_heads_written_since(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A message head counts by its version, the commit's clock in microseconds, and in a
+    user's scope by its saver or its releaser, whom a release names alone; a thread head
+    counts by its last write. A session counts its own heads the same way."""
+    import contextlib
+
+    from server.core import pg
+    from server.erasure.store import steps_pg
+
+    asked: list[tuple[str, tuple[Any, ...]]] = []
+
+    class _Conn:
+        async def fetchval(self, sql: str, *args: Any) -> int:
+            asked.append((sql, args))
+            return 1
+
+    @contextlib.asynccontextmanager
+    async def dedicated(**k: Any) -> Any:
+        yield _Conn()
+
+    async def fetchval(sql: str, *args: Any) -> int:
+        asked.append((sql, args))
+        return 2
+
+    monkeypatch.setattr(pg, "dedicated", dedicated)
+    monkeypatch.setattr(pg, "fetchval", fetchval)
+    after = _now()
+    heads = {"pg_threads.delete", "pg_conversation_states.delete"}
+    states = "loom.conversation_states t WHERE org = $1 AND {} AND to_timestamp(version / 1e6) > $3"
+    threads = (
+        "loom.conversation_threads t WHERE org = $1 AND {}"
+        " AND updated_at + interval '1 second' > $3"
+    )
+    assert asyncio.run(steps_pg.pg_written_after("o", "user_id", "u1", after, heads)) == 1
+    sql, args = asked.pop()
+    assert args == ("o", "u1", after)
+    assert states.format("(user_id = $2 OR released_by = $2)") in sql
+    assert threads.format("user_id = $2") in sql
+    assert asyncio.run(steps_pg.pg_written_after("o", "namespace", ["a"], after, heads)) == 1
+    sql, _ = asked.pop()
+    assert states.format("namespace = ANY($2::text[])") in sql
+    assert threads.format("namespace = ANY($2::text[])") in sql
+    count = steps_pg.pg_session_written_after
+    assert asyncio.run(count("o", "n", "s", after, {"pg_conversation_states.delete"})) == 2
+    sql, args = asked.pop()
+    assert args == ("o", "n", "s", after)
+    assert sql == (
+        "SELECT (SELECT count(*) FROM loom.conversation_states WHERE org = $1 AND namespace = $2 "
+        "AND thread_id = $3 AND to_timestamp(version / 1e6) > $4)"
+    )
+    assert asyncio.run(count("o", "n", "s", after, set(PG_ONLY_STEPS))) == 2
+    sql, _ = asked.pop()
+    assert sql.count("SELECT count(*)") == 3 and "loom.conversation_threads" in sql
+    assert asyncio.run(count("o", "n", "s", after, {"pg_memory.delete"})) == 0 and not asked
 
 
 def test_allow_live_is_refused_on_a_cell(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -744,6 +928,12 @@ def _erasure_order(monkeypatch: pytest.MonkeyPatch, order: list[str]) -> None:
     monkeypatch.setattr(knowledge_reconcile, "hold_documents_behind", _zero_knowledge)
     monkeypatch.setattr(knowledge_reconcile, "publish_held", adding("knowledge_publish", 0))
 
+    async def not_followed() -> bool:
+        return False
+
+    # The shared copies' step reads its copy step's pass; it has tests of its own.
+    monkeypatch.setattr(restore_reconcile, "shared_heads_follow", not_followed)
+
 
 @pytest.mark.parametrize("restored", ["postgres", "clickhouse"])
 def test_a_postgres_restore_copies_the_refusals_back_before_any_erasure_runs_again(
@@ -785,9 +975,12 @@ def test_refusals_not_copied_back_run_no_erasure(
     assert [step.step for step in steps] == [
         "leases",
         "source_states",
+        "source_registry",
         "mirror_latch",
         "link_cursors",
         "list",
+        "code_repos_mirror",
+        "namespaces_mirror",
         "source_cleanup",
         "source_requests",
         "refusals",
@@ -825,8 +1018,8 @@ def test_a_restore_asks_every_document_index_to_be_built_again_after_the_erasure
         return 0
 
     monkeypatch.setattr(index_state, "request_restore_reset", reset)
-    # The thread projection step rebuilds from Postgres heads; it has tests of its own.
-    monkeypatch.setattr(cli_restore, "_thread_projection", no_projection)
+    # The conversation steps work from the Postgres heads; they have tests of their own.
+    monkeypatch.setattr(cli_restore, "_conversations", no_projection)
     rc = asyncio.run(cli_restore.reconcile(restored, _now(), apply=True, ch=_CH(), steps=[]))
     assert rc == 0
     assert [n for n in order if n in ("erase", "requeue", "reset")] == ["erase", "requeue", "reset"]
@@ -1024,6 +1217,9 @@ def _timed_steps(monkeypatch: pytest.MonkeyPatch, clock: ManualClock) -> None:
     monkeypatch.setattr(code_link_cursors, "rewind_after_restore", taking(0, 0))
     rebuilt = thread_rebuild.Rebuilt(4, "loom.conversation_threads: rebuilt from 4 heads")
     monkeypatch.setattr(thread_rebuild, "rebuild", taking(2, rebuilt))
+    monkeypatch.setattr(state_restore, "reconcile", taking(1, state_restore.Reconciled(sent=3)))
+    # The shared copies are not in Postgres yet: their step does not run.
+    monkeypatch.setattr(restore_reconcile, "shared_heads_follow", taking(0, False))
 
 
 def test_a_reconcile_ends_with_each_steps_seconds_and_rows(
@@ -1036,6 +1232,8 @@ def test_a_reconcile_ends_with_each_steps_seconds_and_rows(
     assert rc == 0
     assert capsys.readouterr().out.split("step times:\n")[1].splitlines() == [
         "  list: 1.000 s, rows: 3",
+        "  code_repos_mirror: 0.000 s, rows: 0",
+        "  namespaces_mirror: 0.000 s, rows: 0",
         # No rows: one knowledge head can be held twice.
         "  hold: 2.000 s",
         "  source_cleanup: 3.000 s",
@@ -1069,9 +1267,12 @@ def test_a_step_time_keeps_its_width_on_a_whole_second(monkeypatch: pytest.Monke
             [
                 "leases",
                 "source_states",
+                "source_registry",
                 "mirror_latch",
                 "link_cursors",
                 "list",
+                "code_repos_mirror",
+                "namespaces_mirror",
                 "source_cleanup",
                 "source_requests",
                 "refusals",
@@ -1116,7 +1317,7 @@ def test_only_an_applied_postgres_reconcile_sets_the_mirror_latch_again(
     assert rc == 0
     assert reassert.await_args_list == ([((ch,),)] if ran else [])
     out = capsys.readouterr().out
-    assert ("knowledge mirror latch: set, since ClickHouse holds a live mirror" in out) is ran
+    assert ("knowledge mirror latch: set, since a mirror's documents may remain" in out) is ran
 
 
 def test_a_step_that_stops_the_run_is_still_timed(
@@ -1136,9 +1337,12 @@ def test_a_step_that_stops_the_run_is_still_timed(
     assert [step.step for step in steps] == [
         "leases",
         "source_states",
+        "source_registry",
         "mirror_latch",
         "link_cursors",
         "list",
+        "code_repos_mirror",
+        "namespaces_mirror",
         "source_cleanup",
     ]
     assert "  source_cleanup: 0.000 s" in capsys.readouterr().out
@@ -1147,7 +1351,7 @@ def test_a_step_that_stops_the_run_is_still_timed(
 @pytest.mark.parametrize(
     "restored, apply, calls",
     [
-        ("postgres", True, ["copy", ("listings", True), "replay"]),
+        ("postgres", True, ["copy", "registry", ("listings", True), "replay"]),
         ("postgres", False, [("listings", False)]),
         ("clickhouse", True, ["replay"]),
         ("clickhouse", False, []),
@@ -1160,15 +1364,19 @@ def test_a_postgres_restore_copies_the_sync_states_before_any_replay(
     apply: bool,
     calls: list[Any],
 ) -> None:
-    """After a Postgres restore the sync states are copied before an erasure runs again,
-    and the sources changed past the point get a full listing; the dry run counts them,
-    and a ClickHouse restore runs neither."""
+    """After a Postgres restore the sync states and the registry are copied before an
+    erasure runs again, and the sources changed past the point get a full listing; the dry
+    run counts them, and a ClickHouse restore runs neither."""
     _timed_steps(monkeypatch, ManualClock(t=100.0))
     seen: list[Any] = []
 
     async def copy(ch: Any) -> int:
         seen.append("copy")
         return 2
+
+    async def registry(ch: Any, past_batches: Any) -> int:
+        seen.append("registry")
+        return 3
 
     async def listings(after: datetime, *, apply: bool, ch: Any) -> int:
         seen.append(("listings", apply))
@@ -1179,6 +1387,7 @@ def test_a_postgres_restore_copies_the_sync_states_before_any_replay(
         return "completed"
 
     monkeypatch.setattr(source_states_boot, "copy_at_boot", copy)
+    monkeypatch.setattr(sources_boot, "copy_after_restore", registry)
     monkeypatch.setattr(knowledge_reconcile, "request_full_listings", listings)
     monkeypatch.setattr(replay, "replay", replayed)
     rc = asyncio.run(
@@ -1297,6 +1506,8 @@ def test_json_prints_the_step_times_before_a_step_that_raises(
     steps = json.loads(capsys.readouterr().out)["steps"]
     assert [s["step"] for s in steps] == [
         "list",
+        "code_repos_mirror",
+        "namespaces_mirror",
         "hold",
         "source_cleanup",
         "erasures",
@@ -1309,17 +1520,46 @@ def test_the_thread_projection_is_rebuilt_last_once_everything_else_completed(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """A rebuild after a failed erasure would copy a head it left back into the projection,
-    so a run with any failure leaves the rebuild to the run again."""
+    so a run with any failure leaves the rebuild, and the message states after it, to the
+    run again, and says so."""
     _timed_steps(monkeypatch, ManualClock(t=100.0))
     assert _reconcile_json(monkeypatch, apply=True) == 0
     steps = json.loads(capsys.readouterr().out)["steps"]
-    assert [s["step"] for s in steps][-2:] == ["redactions", "thread_projection"]
-    assert steps[-1]["rows"] == 4
+    assert [s["step"] for s in steps][-3:] == [
+        "redactions",
+        "thread_projection",
+        "conversation_states",
+    ]
+    assert (steps[-2]["rows"], steps[-1]["rows"]) == (4, 3)
 
     monkeypatch.setattr(replay, "replay", AsyncMock(return_value="failed"))
     assert _reconcile_json(monkeypatch, apply=True) == 1
-    steps = json.loads(capsys.readouterr().out)["steps"]
-    assert "thread_projection" not in [s["step"] for s in steps]
+    out, err = capsys.readouterr()
+    names = [s["step"] for s in json.loads(out)["steps"]]
+    assert "thread_projection" not in names and "conversation_states" not in names
+    assert cli_restore.STATES_SKIPPED in err
+
+
+@pytest.mark.parametrize("postgres", [True, False])
+def test_a_failed_step_before_the_state_step_names_it(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], postgres: bool
+) -> None:
+    """Under `--allow-live` the thread rebuild does not run, and after a failed erasure
+    neither conversation step does; either way a line says the message states were not
+    reconciled. ClickHouse-only has neither step."""
+    from server.core import pg
+
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    monkeypatch.setattr(state_restore, "reconcile", AsyncMock(side_effect=AssertionError))
+    since = _now()
+    run = cli_restore._conversations
+    rc = asyncio.run(run(_CH(), "postgres", since, failed=0, live=True, steps=[]))
+    out, err = capsys.readouterr()
+    assert rc == (1 if postgres else 0)
+    assert (cli_restore.THREADS_NOT_REBUILT_LIVE in err) is postgres
+    assert (cli_restore.STATES_SKIPPED in out) is postgres
+    rc = asyncio.run(run(_CH(), "postgres", since, failed=1, live=False, steps=[]))
+    assert rc == 1 and (cli_restore.STATES_SKIPPED in capsys.readouterr().out) is postgres
 
 
 def test_a_failed_entry_prints_its_type_and_code_never_its_message(
@@ -2259,6 +2499,56 @@ def test_an_unread_code_registry_refuses_before_any_write(
     assert capsys.readouterr().err == f"loom reconcile: refused: {REGISTRY_UNREAD_MESSAGE}\n"
 
 
+@pytest.mark.parametrize("copied", [False, True])
+def test_the_repository_mirror_is_rebuilt_once_before_the_registry_read(
+    monkeypatch: pytest.MonkeyPatch, copied: bool
+) -> None:
+    """The registry is read from the head, and a refused read stops the run. A Postgres
+    restored to before the head's copy runs the copy whole, so its pass is recorded only
+    after its own rebuild of the mirror; once copied, the mirror is rebuilt once from the
+    head. Either way the mirror holds no sealed token before the read can stop the run."""
+    from server.code.app.index import repo_registry
+    from server.core import mode_steps, pg_code_repos
+    from server.memory.app import restore_reconcile
+
+    order: list[str] = []
+
+    async def none(*a: Any) -> list[Any]:
+        return []
+
+    async def open_steps(steps: list[str]) -> list[str]:
+        return [] if copied else list(steps)
+
+    async def run_once(name: str, step: Any) -> int:
+        order.append(name)
+        if step.clear is not None:
+            await step.clear()
+        order.append("passed")
+        return 0
+
+    async def refused(ch: Any = None) -> bool:
+        order.append("read")
+        return False
+
+    async def rebuild(ch: Any) -> int:
+        order.append("rebuild")
+        return 0
+
+    monkeypatch.setattr(replay, "completed_since", none)
+    monkeypatch.setattr(replay, "still_open", none)
+    monkeypatch.setattr(restore_reconcile, "redactions_lost_by", none)
+    monkeypatch.setattr(mode_steps, "open_steps", open_steps)
+    monkeypatch.setattr(mode_steps, "run_once", run_once)
+    monkeypatch.setattr(repo_registry, "read_registry", refused)
+    monkeypatch.setattr(pg_code_repos, "rebuild_mirror", rebuild)
+    rc = asyncio.run(cli_restore.reconcile("clickhouse", _now(), apply=True, ch=_CH(), steps=[]))
+    assert rc == 2
+    if copied:
+        assert order == ["rebuild", "read"]
+    else:
+        assert order == [pg_code_repos.STEP, "rebuild", "passed", "read"]
+
+
 def test_erasures_are_read_from_the_point_and_revisions_from_before_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2632,7 +2922,7 @@ def test_session_saga_replayed_after_clickhouse_restore(monkeypatch: pytest.Monk
     from server.erasure.app.saga_steps import SESSION_STEPS
     from server.erasure.store import ledger
 
-    pg_steps = ("pg_cell_jobs.delete", "pg_threads.delete")
+    pg_steps = ("pg_cell_jobs.delete", "pg_threads.delete", "pg_conversation_states.delete")
     replayed = [s for s in SESSION_STEPS if s[0] not in pg_steps]
     assert replay._replayed("session", "clickhouse") == replayed
     seen: list[tuple[str, tuple[str, ...]]] = []
@@ -2664,7 +2954,345 @@ def test_session_saga_replayed_after_clickhouse_restore(monkeypatch: pytest.Monk
 
 def test_a_postgres_restore_replays_the_session_postgres_steps_alone() -> None:
     """A session's raw turns are ClickHouse's, which a Postgres restore leaves, but for its
-    extraction jobs; those and its thread head are in Postgres, and the restore can bring
-    them back."""
+    extraction jobs; those, its thread head and its message heads are in Postgres, and the
+    restore can bring them back."""
     replayed = [n for n, _ in replay._replayed("session", "postgres")]
-    assert replayed == ["pg_cell_jobs.delete", "pg_threads.delete"]
+    assert replayed == ["pg_cell_jobs.delete", "pg_threads.delete", "pg_conversation_states.delete"]
+
+
+# -- the shared copies' projection follows their heads -------------------------------------
+
+
+class _SharedCH:
+    """loom.shared of one namespace ("o", "ns") at `projected` versions by key, with a
+    partition key when `partitioned`: records each statement, and counts one row for every
+    delete it is asked to count."""
+
+    def __init__(self, projected: dict[str, int], *, partitioned: bool = False) -> None:
+        self.projected, self.partitioned = projected, partitioned
+        self.sent: list[tuple[str, dict[str, Any]]] = []
+
+    async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
+        self.sent.append((sql, dict(params or {})))
+        if "SELECT DISTINCT org, namespace FROM loom.shared" in sql:
+            return [{"org": "o", "namespace": "ns"}] if self.projected else []
+        if "FROM loom.shared FINAL" in sql:
+            keys = sorted(k for k in self.projected if k > params["after"])[: params["n"]]
+            return [{"memory_key": k, "version": self.projected[k]} for k in keys]
+        if "system.parts" in sql:
+            return [] if params["after"] else [{"partition_id": "p1"}, {"partition_id": "p2"}]
+        if "system.columns" in sql:
+            return [
+                {"name": name, "type": "String", "default_kind": kind}
+                | {"default_expression": "", "compression_codec": ""}
+                for name, kind in (("org", ""), ("memory_key", ""), ("digest", "MATERIALIZED"))
+            ]
+        return []
+
+    async def query_one(self, sql: str, params: Any = None, **_: Any) -> dict[str, Any] | None:
+        self.sent.append((sql, dict(params or {})))
+        if "partition_key" in sql:
+            return {"partition_key": "(org, namespace)" if self.partitioned else ""}
+        if "SHOW CREATE TABLE" in sql:
+            return {
+                "statement": "CREATE TABLE loom.shared\n(\n    `org` String\n)\n"
+                "ENGINE = ReplacingMergeTree(version)\nPARTITION BY (org, namespace)\n"
+                "ORDER BY (org, namespace, memory_key)"
+            }
+        if "dependencies_table" in sql:
+            return {"dependencies_table": ["shared_versions_mv"]}
+        return {"n": 1}
+
+    async def execute(self, sql: str, params: Any = None, **_: Any) -> None:
+        self.sent.append((sql, dict(params or {})))
+
+    def deletes(self) -> list[tuple[str, dict[str, Any]]]:
+        return [(sql.split()[2], p) for sql, p in self.sent if sql.startswith("DELETE FROM")]
+
+
+@pytest.fixture
+def shared_heads(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The heads of ("o", "ns") a case sets (`heads`, the version-only ones also in
+    `version_only`), and the keys whose jobs the step enqueued (`enqueued`), each enqueue in
+    a transaction of its own."""
+    from server.core import pg
+    from server.memory.store import pg_shared
+
+    state: dict[str, Any] = {"heads": {}, "version_only": set(), "enqueued": [], "order": []}
+
+    async def head_namespaces() -> set[tuple[str, str]]:
+        state["order"].append("heads read")
+        return {("o", "ns")} if state["heads"] else set()
+
+    async def head_page(org: str, ns: str, after: str, limit: int) -> list[pg_shared.Head]:
+        keys = sorted(k for k in state["heads"] if k > after)[:limit]
+        return [pg_shared.Head(k, state["heads"][k], k in state["version_only"]) for k in keys]
+
+    async def enqueue_head_jobs(conn: Any, org: str, keys: list[tuple[str, str]]) -> int:
+        assert conn == "conn"
+        state["enqueued"].append(list(keys))
+        return len(keys)
+
+    @contextlib.asynccontextmanager
+    async def transaction(*a: Any, **k: Any) -> AsyncIterator[str]:
+        yield "conn"
+
+    monkeypatch.setattr(pg_shared, "head_namespaces", head_namespaces)
+    monkeypatch.setattr(pg_shared, "head_page", head_page)
+    monkeypatch.setattr(pg_shared, "enqueue_head_jobs", enqueue_head_jobs)
+    monkeypatch.setattr(pg, "transaction", transaction)
+    return state
+
+
+def _follow(ch: _SharedCH, restored: str = "clickhouse", **kw: Any) -> tuple[int, int]:
+    from server.memory.app import restore_reconcile
+
+    return asyncio.run(restore_reconcile.shared_follow_heads(ch, restored, **kw))  # type: ignore[arg-type]
+
+
+def test_a_head_clickhouse_lacks_is_republished_and_a_headless_copy_deleted(
+    shared_heads: dict[str, Any],
+) -> None:
+    """After a ClickHouse restore: `a` lost its commit, `b` is current, `c` is a copy an
+    erasure removed after the point, which the backup brought back."""
+    shared_heads["heads"] = {"a": 5, "b": 3}
+    ch = _SharedCH({"a": 4, "b": 3, "c": 2})
+    assert _follow(ch) == (1, 2)
+    assert shared_heads["enqueued"] == [[("ns", "a")]]
+    deletes = ch.deletes()
+    assert [table for table, _ in deletes] == ["loom.shared", "loom.memory_embeddings"]
+    for _, params in deletes:
+        assert (params["above_keys"], params["above_versions"]) == (["a"], [5])
+        assert params["gone"] == ["c"]
+
+
+def test_after_a_postgres_restore_rows_above_the_head_are_deleted_and_it_republished(
+    shared_heads: dict[str, Any],
+) -> None:
+    shared_heads["heads"] = {"a": 5}
+    ch = _SharedCH({"a": 9})
+    _follow(ch, "postgres")
+    assert shared_heads["enqueued"] == [[("ns", "a")]]
+    (_, params), _ = ch.deletes()
+    assert (params["above_keys"], params["above_versions"], params["gone"]) == (["a"], [5], [])
+    # A Postgres restore leaves loom.shared's layout alone.
+    assert not any("system.tables" in sql for sql, _ in ch.sent)
+
+
+def test_a_page_of_many_differing_keys_sends_one_delete_a_table(
+    shared_heads: dict[str, Any],
+) -> None:
+    keys = [f"k{i:04}" for i in range(1000)]
+    shared_heads["heads"] = dict.fromkeys(keys, 7)
+    ch = _SharedCH(dict.fromkeys(keys, 6))
+    assert _follow(ch, page=1000) == (1000, 2)
+    deletes = ch.deletes()
+    assert [table for table, _ in deletes] == ["loom.shared", "loom.memory_embeddings"]
+    assert all(len(p["above_keys"]) == 1000 and p["gone"] == [] for _, p in deletes)
+    assert [len(keys) for keys in shared_heads["enqueued"]] == [1000]
+
+
+def test_a_page_of_long_keys_deletes_in_statements_each_within_one_bound_field(
+    shared_heads: dict[str, Any],
+) -> None:
+    """ClickHouse refuses a bound field past `http_max_field_value_size`: a page whose keys
+    do not fit one is cut, each key in one statement a table, with its version."""
+    from clickhouse_connect.driver.binding import format_bind_value
+
+    from server.core.ch_params import FIELD_BYTES
+
+    keys = [f"k{i:04}-" + "x" * 200 for i in range(1000)]
+    shared_heads["heads"] = dict.fromkeys(keys[:500], 7)
+    ch = _SharedCH(dict.fromkeys(keys, 6))
+    enqueued, deleted = _follow(ch, page=1000)
+    assert enqueued == 500 and deleted == len(ch.deletes())
+    shared = [p for table, p in ch.deletes() if table == "loom.shared"]
+    assert len(shared) > 1
+    assert sorted(k for p in shared for k in p["above_keys"]) == keys[:500]
+    assert sorted(k for p in shared for k in p["gone"]) == keys[500:]
+    for p in shared:
+        assert p["above_versions"] == [7] * len(p["above_keys"])
+        for values in (p["gone"], p["above_keys"], p["above_versions"]):
+            assert len(format_bind_value(values).encode()) <= FIELD_BYTES
+
+
+def test_a_version_only_head_with_no_projection_row_matches_it(
+    shared_heads: dict[str, Any],
+) -> None:
+    """A no-publish demote leaves no loom.shared row: its head is not published again on
+    every run. A projection row below it still is, so the job deletes it."""
+    shared_heads["heads"] = {"demoted": 9, "below": 9}
+    shared_heads["version_only"] = {"demoted", "below"}
+    ch = _SharedCH({"below": 8})
+    enqueued, _ = _follow(ch)
+    assert enqueued == 1 and shared_heads["enqueued"] == [[("ns", "below")]]
+    assert all(p["above_keys"] == ["below"] and p["gone"] == [] for _, p in ch.deletes())
+
+
+def test_a_page_with_nothing_to_delete_sends_no_delete(shared_heads: dict[str, Any]) -> None:
+    shared_heads["heads"] = {"a": 5, "b": 3}
+    ch = _SharedCH({"a": 5, "b": 3})
+    assert _follow(ch) == (0, 0)
+    assert ch.deletes() == [] and not any("count()" in sql for sql, _ in ch.sent)
+    assert shared_heads["enqueued"] == []
+
+
+def test_pages_end_where_the_first_full_read_ends(shared_heads: dict[str, Any]) -> None:
+    """A key past the shorter read's last may be on the other read's next page: no page
+    judges it before both reads reached it."""
+    shared_heads["heads"] = {"a": 1, "b": 1, "d": 1}
+    ch = _SharedCH({"a": 1, "c": 1, "d": 1})
+    _follow(ch, page=2)
+    # `c` has no head, `b` no projection; `d` is current on both sides.
+    assert shared_heads["enqueued"] == [[("ns", "b")]]
+    pages = [(p["above_keys"], p["gone"]) for t, p in ch.deletes() if t == "loom.shared"]
+    assert pages == [(["b"], []), ([], ["c"])]
+
+
+def test_a_partitioned_loom_shared_is_rebuilt_before_any_key_is_read(
+    shared_heads: dict[str, Any],
+) -> None:
+    shared_heads["heads"] = {"a": 5}
+    ch = _SharedCH({"a": 5}, partitioned=True)
+    _follow(ch)
+    statements = [sql for sql, _ in ch.sent]
+    create = next(sql for sql in statements if sql.startswith("CREATE TABLE loom.shared_rebuild"))
+    assert "PARTITION BY" not in create
+    copies = [(sql, p) for sql, p in ch.sent if sql.startswith("INSERT INTO loom.shared_rebuild")]
+    assert [p for _, p in copies] == [{"ids": ["p1", "p2"]}]
+    # Every column an insert may name, by name: a materialized one is computed again.
+    assert all(
+        sql.startswith("INSERT INTO loom.shared_rebuild (`org`, `memory_key`) SELECT")
+        for sql, _ in copies
+    )
+    exchange = statements.index("EXCHANGE TABLES loom.shared AND loom.shared_rebuild")
+    first_read = next(i for i, sql in enumerate(statements) if "FROM loom.shared FINAL" in sql)
+    assert exchange < first_read
+    assert statements[exchange + 2] == "DROP TABLE IF EXISTS loom.shared_rebuild SYNC"
+
+
+def test_the_step_runs_only_once_the_boot_copy_has_passed(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.core import mode_steps, pg
+    from server.memory.app import restore_reconcile
+
+    open_steps: list[list[str]] = [["shared_copy"]]
+
+    async def opened(steps: list[str]) -> list[str]:
+        assert steps == ["shared_copy"]
+        return open_steps[0]
+
+    monkeypatch.setattr(mode_steps, "open_steps", opened)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    assert not asyncio.run(restore_reconcile.shared_heads_follow())
+    open_steps[0] = []
+    assert asyncio.run(restore_reconcile.shared_heads_follow())
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    assert not asyncio.run(restore_reconcile.shared_heads_follow())
+
+
+@pytest.mark.parametrize("follows", [False, True])
+def test_a_reconcile_runs_the_shared_step_after_the_redactions_once_it_follows(
+    monkeypatch: pytest.MonkeyPatch, follows: bool
+) -> None:
+    """A head queued after a failed erasure or redaction would publish what that replay
+    left, so a run with either failed leaves the step to the run again."""
+    from server.memory.app import restore_reconcile
+
+    _timed_steps(monkeypatch, ManualClock(t=100.0))
+
+    async def shared_heads_follow() -> bool:
+        return follows
+
+    async def shared_follow_heads(ch: Any, restored: str) -> tuple[int, int]:
+        return 2, 3
+
+    monkeypatch.setattr(restore_reconcile, "shared_heads_follow", shared_heads_follow)
+    monkeypatch.setattr(restore_reconcile, "shared_follow_heads", shared_follow_heads)
+    steps: list[cli_restore.StepTime] = []
+    rc = asyncio.run(
+        cli_restore.reconcile("clickhouse", _now(), apply=True, live=False, ch=_CH(), steps=steps)
+    )
+    assert rc == 0
+    names = [step.step for step in steps]
+    assert ("shared_heads" in names) is follows
+    if follows:
+        shared = names.index("shared_heads")
+        assert steps[shared].rows == 5 and names.index("redactions") < shared
+    for module, replayed in ((replay, "replay"), (restore_reconcile, "replay_redaction")):
+        with monkeypatch.context() as m:
+            m.setattr(module, replayed, AsyncMock(return_value="failed"))
+            steps.clear()
+            rc = asyncio.run(
+                cli_restore.reconcile(
+                    "clickhouse", _now(), apply=True, live=False, ch=_CH(), steps=steps
+                )
+            )
+        assert rc == 1
+        assert [step.step for step in steps][-1] == "redactions"
+
+
+def test_allow_live_leaves_the_shared_step_out_and_fails_naming_it(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A serving deployment changes the heads and loom.shared under the comparison: the
+    replays before the step still run, and the run exits 1 for one without the flag."""
+    from server.memory.app import restore_reconcile
+
+    _timed_steps(monkeypatch, ManualClock(t=100.0))
+    follow = AsyncMock(return_value=(2, 3))
+    monkeypatch.setattr(restore_reconcile, "shared_heads_follow", AsyncMock(return_value=True))
+    monkeypatch.setattr(restore_reconcile, "shared_follow_heads", follow)
+    steps: list[cli_restore.StepTime] = []
+    rc = asyncio.run(
+        cli_restore.reconcile("postgres", _now(), apply=True, live=True, ch=_CH(), steps=steps)
+    )
+    assert rc == 1
+    names = [step.step for step in steps]
+    assert names[-1] == "redactions" and "erasures" in names
+    follow.assert_not_awaited()
+    assert cli_restore.SHARED_NOT_FOLLOWED_LIVE in capsys.readouterr().err
+
+
+def test_the_republication_names_no_shared_table() -> None:
+    """No shared commit is a memory revision, so the bulk republication and the delivery
+    claim never name one."""
+    import inspect
+
+    from server.memory.store import pg_memory
+
+    assert "shared" not in inspect.getsource(restore_backlog)
+    assert "shared" not in inspect.getsource(pg_memory.claim_due)
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_restore_delete_takes_rows_above_a_head_and_every_row_of_a_headless_key() -> None:
+    from server.memory.store import pg_shared
+
+    rows = [("a", 4), ("a", 5), ("a", 6), ("c", 2), ("c", 3), ("d", 1), ("e", 9)]
+    # One part holding every version, as before a merge: by default an insert keeps a key's
+    # newest, and a merge of two parts would.
+    values = [*(f"('o', 'ns', '{k}', {v})" for k, v in rows), "('o', 'other', 'a', 9)"]
+    setup = [
+        clickhouse_local.ddl("shared"),
+        "INSERT INTO loom.shared (org, namespace, memory_key, version) "
+        f"SETTINGS optimize_on_insert = 0 VALUES {', '.join(values)}",
+    ]
+    params = {"org": "o", "ns": "ns", "gone": ["c"], "above_keys": ["a"], "above_versions": [5]}
+    found = clickhouse_local.run(
+        setup,
+        f"SELECT memory_key, version FROM loom.shared WHERE {pg_shared._OFF_HEADS} "
+        "ORDER BY memory_key, version",
+        params,
+    )
+    # A headless key's rows above the version read go too: the embedding worker writes a
+    # repaired vector one version above the stub it repairs.
+    assert [(r["memory_key"], int(r["version"])) for r in found] == [("a", 6), ("c", 2), ("c", 3)]
+    # With one arm empty, as a page with nothing above its heads binds it.
+    params = {"org": "o", "ns": "ns", "gone": ["c"], "above_keys": [], "above_versions": []}
+    found = clickhouse_local.run(
+        setup,
+        f"SELECT memory_key, version FROM loom.shared WHERE {pg_shared._OFF_HEADS} "
+        "ORDER BY memory_key, version",
+        params,
+    )
+    assert [(r["memory_key"], int(r["version"])) for r in found] == [("c", 2), ("c", 3)]

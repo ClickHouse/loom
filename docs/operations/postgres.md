@@ -464,8 +464,8 @@ running it.
 `parked_audits`, `parked_knowledge_deliveries`, `parked_mirror_deliveries` and `backlog`
 (each source's pending and parked deliveries, `task_outbox`'s task events among them,
 counted up to `LOOM_PG_BACKLOG_COUNT_CAP`, `capped` past it, the oldest one's age and the
-reading's, [pipeline SLOs](monitoring.md#pipeline-slos)), statements the default answer
-leaves out of a liveness probe. `pg_ok` is false when a query on the request pool got no
+reading's, [pipeline SLOs](monitoring.md#pipeline-slos)), statements left out of the
+default answer. `pg_ok` is false when a query on the request pool got no
 answer within two seconds, every pooled connection busy included. `/v1/health/ready` does
 not wait for Postgres: a replica that cannot reach it still serves the planes that do not
 use it. It answers 503 `POSTGRES_UNAVAILABLE` for memory ops, for every knowledge op that
@@ -483,7 +483,7 @@ in Postgres that ClickHouse refused `LOOM_PG_DELIVERY_MAX_ATTEMPTS` times, and t
 superseded versions whose cleared payload left nothing to send (below). One whose `targets`
 holds none of 1, 2 and 4 has its memory row in ClickHouse (its search document too when it
 gets one), its audit row there or in `loom.audit_outbox`, and owes only retirements: 8, its
-deleted decision's record, which `decision.chain` still serves until it is retired; 16, the
+deleted decision's record, which `run.get` still serves until it is retired; 16, the
 vectors of the version it replaced, which search still finds until they are retired (for a
 `high` row, its fence hides the served model's vectors meanwhile). One out of attempts is
 not retried; its `last_error` in `loom.memory_deliveries` holds the error's type and its

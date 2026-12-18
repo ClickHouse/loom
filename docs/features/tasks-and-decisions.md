@@ -160,6 +160,12 @@ readers (`task.history`, `task.updates`, `/v1/task/watch`, webhooks) keep only t
 once in its history and in each cursor's delivery. A create that waits more than 10 s for another with its key
 answers 409 `PRECONDITION_FAILED`, and 503 when the lease store (Keeper) does not answer; retry either.
 
+Under the Postgres authority a task is one Postgres row that carries its lease: a create is one insert, and a key
+another create stored first answers with that task, so no create waits on a lease or leaves its `created` event out.
+Text Postgres cannot store (a NUL character or a lone surrogate) in a field a task stores answers 422 before the
+write, naming the task column that would hold it: the caller's `agent` is stored as `from_agent`, `owner` and
+`last_actor`.
+
 `namespace` is the poster's own; the first argument names the inbox. `create` also takes `priority` (default 3),
 `deadline`, `not_before`, `origin` and `parent_task_id`. A task with `not_before` is `todo` but hidden from `pull`
 until then, which is how a bot keeps its own "retry later" backlog. A team posts a finished task's result to the
@@ -205,6 +211,15 @@ async with Agent(org="acme", namespace="private", agent="private-bot", api_key=P
   cancel was ending goes in the first pass after its 60 s grace. A cancel that lands between a claim's lease
   and its status write is overwritten by the claim, which leaves the task `in_progress`; this race predates
   the reconcile and is not closed by it.
+- **Under the Postgres authority** a claim, a pull, a heartbeat and every other move is one `UPDATE` of the task's row,
+  guarded on what its call read: the fence and owner for an owner's write, the version for the rest. A move whose guard
+  finds the task changed writes nothing and runs again from a new read, so it answers as a call made after the other
+  one; one that finds it changed three times answers 409 `PRECONDITION_FAILED`. `task.pull` names `postgres` as its
+  `backend`. The claim, heartbeat, pull and defer keep the inbox row for `LOOM_TASK_INBOX_CACHE_SECONDS` (5 s): an edit
+  of its lease length, default claimant or defer cap made on another process reaches them within that time. The sweep
+  moves every due task in batches, and there is no lease row to put right. With `LOOM_RETENTION_ENDED_TASKS_DAYS` set
+  (7 or more; 0 keeps every task), the `tasks_pg_retention_sweep` worker deletes the tasks that ended more than that
+  many days ago; their events stay in the history.
 - **Other moves.** `task.defer` (with `resume_at`), `task.block` (`blocked_on`: `sender`, `human`, `external`),
   `task.wont_do`, and `task.progress` (a note, no state change).
 - **Triage.** `task.pull(status="triage")` returns review items unclaimed; decide with `task.accept` or
@@ -309,9 +324,10 @@ carries the `decision:proposed` tag, so the pre-edit block and search present it
 reason is stated.
 
 The stage is kept on the row, not the record: `context.pack` lists a proposed decision as `→ proposed: <outcome>`, and
-`decision.precedents` and `decision.chain` answer its `stage`, read from the tag on the row that holds the record (a
-decision whose outcome is recorded reads as decided). A user's profile leaves a proposed decision out until it is
-recorded as decided or its outcome is recorded ([structured profiles](./memory/working-memory-and-profiles.md#structured-profiles)).
+`decision.precedents` and `memory.chain`'s `seed_decision` answer its `stage`, read from the tag on the row that holds
+the record (a decision whose outcome is recorded reads as decided). A user's profile leaves a proposed decision out
+until it is recorded as decided or its outcome is recorded
+([structured profiles](./memory/working-memory-and-profiles.md#structured-profiles)).
 
 `decision.outcome` drops the stage, since an outcome records that the decision was acted on: the statement then reads
 `Decided … Realized: …`. Recording the decision again with `stage: "decided"` drops it too. `decision.record` ignores a
@@ -372,7 +388,7 @@ superseded in the record plane and does not keep the record.
   `memory.apply` with `action="delete"`, which deletes through `memory.delete_version` (under Postgres through
   `memory.delete`, held to the version the call names); `memory.move` with `keep_redirect=false`, which tombstones the
   source row itself; the row a `conflicts.resolve` `contract` tombstones; `memory.dedup_resolve` for the side it
-  tombstones; `blacklist.add` with `sweep=true` and `blacklist.sweep`. `decision.chain`, `decision.precedents` and
+  tombstones; `blacklist.add` with `sweep=true` and `blacklist.sweep`. `memory.chain`, `decision.precedents` and
   `decision.outcome` stop serving it, and `memory.record.history` shows the last version with `status="tombstoned"`.
   Two retirements that race can each write a tombstoned version, so history may list the tombstone twice.
 - **Supersedes the record**: a `decision.record` that names the key in `supersedes` and retires every row of it that
@@ -385,10 +401,18 @@ superseded in the record plane and does not keep the record.
   tombstone rows another way; `memory.move` with `keep_redirect=true`, whose redirect row still counts as the
   writer's live row under the old key; a `memory.set` under the writer's identity that rewrites the key with another
   `memory_type`; the expiry sweep's tombstone of an expired writer row; a supersession of the writer's row, by the
-  conflict resolver or by a `conflicts.resolve` `revise` that keeps another row, after which `decision.chain` keeps
-  serving the record and `decision.outcome` answers not-found for it.
+  conflict resolver or by a `conflicts.resolve` `revise` that keeps another row, after which `decision.outcome` answers
+  not-found for it.
 - **A record with no decision row**: `memory.record.write` on the `decision` schema writes the record alone.
-  `decision.chain` serves it, and `decision.outcome` answers not-found for it; record decisions with `decision.record`.
+  `decision.outcome` answers not-found for it; record decisions with `decision.record`.
+- **`memory.chain`**: serves an active record as `seed_decision` only while a served row of type `decision` (active or
+  conflicted, within its validity, and not expired unless its `on_expire` is `demote`) stands at its key. When the key
+  holds no served row, it answers 404 `NOT_FOUND`: after `memory.clear` or `namespace.rollback`, after a `memory.move`
+  with `keep_redirect=true` (its redirect row is a `duplicate`), after a supersession of the writer's row, once the
+  writer's row expires with `on_expire` `tombstone`, and for a record written alone. A writer's row that expires with
+  `on_expire` `anonymize` answers 404 until the expiry sweep anonymizes it; the shell row the sweep leaves has no
+  expiry, so the record is served again. When the key holds only rows of another type, as after a `memory.set` that
+  rewrites the key with another `memory_type`, `seed_decision` is null.
 - **`decision.outcome`**: writes under the record's writer, keeping a pinned row's pin, and answers not-found when
   the writer's row is not live. Its row write is conditional on the row it read: it answers 409 `PRECONDITION_FAILED`
   when the decision changes during the call or another conditional write holds the key, and, under the ClickHouse
@@ -403,12 +427,13 @@ superseded in the record plane and does not keep the record.
 | --------------------- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `decision.record`     | writer | Record a decision, its causal edges and the facts it depends on; supersede up to 5 decisions it replaces.                                                      |
 | `decision.precedents` | viewer | Semantic search over past decisions (at most 25), optionally by `category` or `with_outcome_only`, in the call's namespace and up to 10 readable `namespaces`. |
-| `decision.chain`      | viewer | Walk causal and dependency edges `upstream`, `downstream` or `both`, up to 4 hops.                                                                             |
 | `decision.outcome`    | writer | Record `realized_outcome` and `success`; credit or charge the memories the deciding run relied on.                                                             |
 
-`decision.chain` takes a `caused` or `influenced` edge's `from_key` as upstream of its `to_key`, and a `depends_on` or
-`derived_from` edge's `to_key` as upstream of its `from_key`: `upstream` from a decision reaches what caused it and the
-facts it depends on, and `downstream` from a fact reaches what it caused and the decisions that depend on it.
+`memory.chain` reads a decision's chain, up to 4 hops over every relation from any row: `why` reaches what the row
+rests on and the evidence about it (what caused a decision and the facts it depends on), `impact` what rests on it
+(what the decision caused and the decisions that depend on it), and `both` walks each. It serves each row with its kind
+and status, and answers a decision's record as `seed_decision`. A question's panel and **Edit and confirm** on the
+dashboard, `loom review correct` and `loom memory chain` read it.
 
 Pass the `run_id` the decision was made under: `decision.outcome` finds the memories to credit through that run's
 `memories_used` ([runs](runs.md)).
@@ -497,7 +522,7 @@ the same two fields and the sentence when the realized outcome or `success` chan
 when you can read its namespace.
 
 In the dashboard, a decision's memory drawer reads `memory.backlinks` when it opens and lists the documents resting on
-it under **Documents resting on this (n)**, each opening in the Library, with `and n more` past the 20 it lists and a
+it under **Documents resting on this (n)**, each opening on the Documents page, with `and n more` past the 20 it lists and a
 `+` on the count at 1,000. **Copy key** copies `<namespace>/decision:<hex>`, the form a document's `decisions:`
 frontmatter takes for a decision in any namespace ([naming the decisions](living-documents.md#naming-the-decisions)).
 
@@ -505,7 +530,7 @@ frontmatter takes for a decision in any namespace ([naming the decisions](living
 
 A decision record holds how its answer reached Loom and whom it was for, in three fields the server sets:
 `answered_via`, `addressed_to` and `question_id`. `decision.record` answers the first two, and `decision.precedents`,
-`decision.chain` and `run.get` read all three on each decision.
+`memory.chain`'s `seed_decision` and `run.get` read all three on each decision.
 
 | `answered_via`             | How the answer came                                                                                                                                                                                                     | Stored when                                                                                                                                |
 | -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -536,9 +561,10 @@ same schema, on its next `decision.record` or `decision.outcome`.
 Every read that serves a decision row says where the decision came from in `origin`: `memory.get`,
 `memory.get_by_id`, `memory.list`, `memory.search`, `memory.for_file`, `memory.related`, `memory.timeline`,
 `memory.stack`, `memory.inspect`, `memory.evidence`, `conflicts.list`, `namespace.worklist`, the `use_guidance`
-entries of `context.pack`, each decision `decision.precedents`, `decision.chain` and `run.get` serve, the decisions of
-the runs `code.why` and `code.review_brief` list, and the precedents `question.ask` finds (a poll serves the stored
-references, without them). A read that serves rows of every type answers these fields on its decision rows only.
+entries of `context.pack`, each decision `decision.precedents` and `run.get` serve, `memory.chain`'s `seed_decision`,
+the decisions of the runs `code.why` and `code.review_brief` list, and the precedents `question.ask` finds (a poll
+serves the stored references, without them). A read that serves rows of every type answers these fields on its
+decision rows only.
 
 | `origin`   | The decision                                                                                  |
 | ---------- | --------------------------------------------------------------------------------------------- |
@@ -556,16 +582,17 @@ mined), a read takes it from the document the row's `source_resource_id` cites, 
   within 40 ms;
 - reads whose rows carry no citation: `namespace.worklist`, `memory.inspect`, and `memory.list` ordered by score.
 
-A decision record whose writer's row is gone, as `decision.chain` can serve one, takes the origin its key's edges name,
-else `document`. A read whose edge or document read fails serves the row without the fields it could not work out and
+A decision record whose writer's row is gone, as `run.get` can serve one, takes the origin its key's edges name, else
+`document`. A read whose edge or document read fails serves the row without the fields it could not work out and
 names `decision_trust` in `degraded`.
 
 `check_flags` lists the words of a meeting decision to check against its recording ([check flags](#check-flags)).
 
 `memory.get` and `memory.get_by_id` also answer `quote` and `source_gone` for a decision, and leave both out for a row
-that is no decision. Each decision `decision.precedents`, `decision.chain` and `run.get` serve, and each decision of a
-run `code.why` and `code.review_brief` list, answers `quote`, and names its live row's `memory_id`, `content_sha256` and
-`version`, which `memory.get_by_id` takes with no other read (empty and 0 when the row was not read).
+that is no decision. Each decision `decision.precedents` and `run.get` serve, `memory.chain`'s `seed_decision`, and each
+decision of a run `code.why` and `code.review_brief` list, answers `quote`, and names its live row's `memory_id`,
+`content_sha256` and `version`, which `memory.get_by_id` takes with no other read (empty and 0 when the row was not
+read).
 
 - **`quote`**: the decision's outcome quote, the first of its edge's quotes, with the turn it was said in:
   `speaker`, `said_at`, `turn_id`, `offset_start_ms` and `offset_end_ms`, `permalink` for a Slack message, and
@@ -597,12 +624,12 @@ recording 2 of 2" since the recording opens at its start, "Open transcript in Dr
 shows "Source gone: the document this decision was mined from was removed. A person stood behind the decision, so it
 stays."
 
-A decision is dated by when it was made. The `made_at` that `decision.precedents`, `decision.chain` and `run.get` serve
-on each decision is its `valid_at`, else the time it was recorded. A decision mined from a meeting or a chat has the
-time its outcome was said as its `valid_at` (**Said time** below), so one mined today from last week's meeting reads
-last week. The dashboard shows the date on a run's decisions and on a question's precedents as "Said Nov 3, 2026" for a
-meeting or chat decision and "Decided Nov 3, 2026" for any other, with the UTC time on hover. `memory.search` and
-`search.query` filter by the same date with `since` and `until`
+A decision is dated by when it was made. The `made_at` that `decision.precedents`, `memory.chain`'s `seed_decision` and
+`run.get` serve on each decision is its `valid_at`, else the time it was recorded. A decision mined from a meeting or a
+chat has the time its outcome was said as its `valid_at` (**Said time** below), so one mined today from last week's
+meeting reads last week. The dashboard shows the date on a run's decisions and on a question's precedents as
+"Said Nov 3, 2026" for a meeting or chat decision and "Decided Nov 3, 2026" for any other, with the UTC time on hover.
+`memory.search` and `search.query` filter by the same date with `since` and `until`
 ([a date window](./memory/search-and-ask.md#a-date-window)).
 
 An agent's `context.pack` decision line names where a mined decision's outcome was said, with the labels a meeting's
@@ -1712,8 +1739,9 @@ A question is a task of kind `question`: `task.get`, `task.list`, `task.history`
   note or who answered. The answer's `done` event and the task's `last_actor` name `system:question_answer`: who
   answered is in the decision alone.
 - **For you.** `task.list` with `for_me` leaves out the questions for another person. `task.counts` answers `for_me` on
-  each row, and with `question_namespaces` (up to 20) it also counts the open questions of those namespaces in
-  `questions`, leaving one you cannot read out of `question_namespaces_read`.
+  each row, false on those of the open questions for another person, and with `question_namespaces` (up to 20) it also
+  counts the open questions of those namespaces in `questions`, leaving one you cannot read out of
+  `question_namespaces_read`.
 - **Worklists and runs.** `namespace.worklist` lists the open questions under the kind `question`, with no text of
   them. `run.get` lists a run's questions under `questions`.
 - **Narrowed tokens.** A token narrowed to one user or session reads no question and is refused both ops.
@@ -1804,12 +1832,27 @@ handler's own answer, and no rule is read.
 
 For every call, judged before its handler or in it, the `formerly`, `count_within` and `not_since` leaves read the
 agent, user and session the call is recorded under in the trace: the ones the call sent, an empty one as it is, whether
-or not the op takes the field, `-` for one it did not send, and the user a token is pinned to. The decision row carries
-the same three. A `breadth_within` leaf keyed by agent, user or session counts the exposure rows, which carry the agent,
+or not the op takes the field, `-` for one it did not send, and the user a token is pinned to. Over MCP a call that
+names no agent, or names its connection's, is recorded under the connection's agent
+([sessions and identity](../reference/mcp.md#sessions-and-identity)), whatever the op. The decision row carries
+the same three. A `lead` answer of `code.symbol` and `code.grep` ([the `lead` block](code-index/operations.md#find)) is
+judged as a call of its own op (`code.callers`, `code.coverage_claim`, `code.symbol_history`) under the agent, user and
+session the call that asked for it is recorded under: its decision row carries them, and its leaves are bound as for a
+call of that op sent with the same three.
+A `breadth_within` leaf keyed by agent, user or session counts the exposure rows, which carry the agent,
 user and session of the read's own input (`*` for a search that names no agent): it is bound to those of the judged
-call's input, and for a call judged in its handler to the ones the call is recorded under. `policy.check` binds its
-leaves over the event trace to the `agent`, `user_id` and `session_id` it is sent, an empty one as it is, and to `-` for
-one it is not sent; it binds a `breadth_within` leaf to the same three, with `-` for an empty one.
+call's input, and for a call judged in its handler to the ones the call is recorded under. A call that reads a
+per-reader mirror of a connected source is marked in the trace and files no exposure row
+([the mirror](../architecture/document-sources.md#the-mirror)), so such a leaf is unknown while the namespace's trace
+holds a marked call in its window, among its `operation` where it names any, under either label of the judged call: the
+one its exposure rows carry or the one it is recorded under. A rule that enforces then refuses the call, a read
+included, with 403 `POLICY_FORBIDDEN`, the message `<op> denied: protected history unavailable`,
+`errors: ["protected history unavailable"]` and no determining rule, and `policy.decisions` holds a `deny` row with
+those `errors` under the agent, user and session the call is recorded under; under `shadow` the call is served and its
+`allow` row carries the same `errors`. `policy.check` binds its leaves over the event trace to the `agent`, `user_id`
+and `session_id` it is sent, an empty one as it is, and to `-` for one it is not sent; it binds a `breadth_within` leaf
+to the same three, with `-` for an empty one, and such a leaf reads the marked calls recorded under the label it is
+sent and, for an empty one, under `-` too.
 
 No namespace's rules judge a call to an op whose namespace the role gate does not check and whose handler admits the
 caller on no single namespace: `admin.users`, `extraction_policy.set` and `extraction_policy.clear`, `code.repos`,
@@ -1848,7 +1891,7 @@ that widens what agents may do also writes a `policy.widened` audit row.
 | `policy.check`     | viewer | Dry-run a call against the stored rules or against `rules` you pass.   |
 | `policy.decisions` | viewer | Read the decision ledger, filtered by `allow` / `deny`.                |
 
-The dashboard's **Policies** page (admin drawer) manages rules, dry-runs a call and reads the ledger. Settings:
+The dashboard's **Policies** page (admin drawer, listed while `LOOM_POLICY_MODE`, which `GET /v1/health` reports as `policy_mode`, is `shadow` or `enforce`) manages rules, dry-runs a call and reads the ledger. Settings:
 `LOOM_POLICY_MODE`, `LOOM_POLICY_MAX_WINDOW_SECONDS` (default 86,400), `LOOM_POLICY_CACHE_TTL_SECONDS` (default 30;
 other replicas see a rule change within it) and `LOOM_POLICY_NAMESPACE_ROWS_TTL_SECONDS` (default 300; the age at which a
 process recounts a namespace's live rows), in [configuration: auth](../reference/configuration.md#auth).
@@ -1857,13 +1900,22 @@ process recounts a namespace's live rows), in [configuration: auth](../reference
 
 - Claims are exclusive but not transactional with the work. Completing a task and writing its result are two calls;
   make the result write idempotent.
-- `decision.chain` stops at 4 hops; `decision.precedents` returns at most 25.
+- `memory.chain` stops at 4 hops; `decision.precedents` returns at most 25.
 - Policy evaluation is past-only: the current call is not in the trace yet, so a witness is always an earlier event.
 - A `formerly`, `count_within` or `not_since` leaf reads only the rows recorded under the same agent (and user or
-  session, by its `key`) as the call, so the calls a rule relates carry the same labels: a call that sends an `agent`
-  and one that sends none are two histories.
+  session, by its `key`) as the call, so the calls a rule relates carry the same labels: over HTTP a call that sends
+  an `agent` and one that sends none are two histories, and so are, over MCP, a call that names another agent than its
+  connection's and one that names none.
+- Over MCP the connection's agent is the name the client declares (`clientInfo.name`, as a slug), so the calls of two
+  client names are two histories for a rule keyed by agent. A `formerly`, `count_within` or `not_since` leaf pins the
+  agent whatever its `key`, so each of its keys follows that name: a rule that must hold whatever agent a caller
+  declares is a `breadth_within` leaf keyed by `actor`, or by `user` on a token pinned to a user.
 - A sweep is recorded under the namespace it names, so a leaf of the pattern's namespace that names `blacklist.sweep`
   reads only the sweeps that named that namespace.
+- A `breadth_within` leaf keyed by agent, user or session reads the marked calls recorded under the two labels of the
+  judged call, so a marked call recorded under a third does not make it unknown: an HTTP call that sent no agent is
+  recorded under `-`, and a call that sends the agent `*` reads `*` for both labels. A leaf keyed by `actor` reads the
+  marked calls of the token's subject, whatever labels they carry.
 - `$args.<field>` reads the call's own arguments. A call addressed by a row's id carries `memory_id` and no
   `memory_key`, so a rule for such an op references `$args.memory_id`. A leaf that references a field the call does
   not carry is unresolved and does not hold: a `require` rule over it denies the call and a `forbid` rule does not.

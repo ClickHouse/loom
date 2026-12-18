@@ -610,7 +610,7 @@ async def handle_memory_proposal_decide(
         reason=input.reason,
         approved_sha256=input.approved_sha256,
     )
-    # The Review queue badge counts the proposals: its cached counts are stale now.
+    # The cached review counts hold the proposals: they are stale now.
     forget_review_counts(input.org, input.namespace)
     # After the decisions are written: the counts report on an accepted row and hold
     # nothing back. One quote check for the batch, none when no accepted row cites.
@@ -630,6 +630,7 @@ async def handle_memory_proposal_decide(
                 reason=r.reason,
                 code=r.code,
                 memory_id=r.memory_id,
+                self_accepted=r.self_accepted,
                 citation_check=check,
             )
             for r, check in zip(results, counted, strict=True)

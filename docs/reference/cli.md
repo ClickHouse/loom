@@ -146,9 +146,9 @@ Commands fall into three kinds:
     reached the server the `default` profile signed in to or, with no session stored,
     `http://localhost:7777`; a `loom login` line, only when the run read no `LOOM_BASE_URL`
     and reached `http://localhost:7777`, since `loom login` reads no stored session. The
-    line of any other such run names, as `--server`, the server the run reached: these
-    commands read no `~/.loom/config.json` and no `.env` file, and the shell the line is
-    run in need not hold a variable the run was given. A run given no `--profile` that
+    line of any other such run names, as `--server`, the server the run reached: `loom login`
+    reads no `~/.loom/config.json`, none of these commands reads a `.env` file, and the
+    shell the line is run in need not hold a variable the run was given. A run given no `--profile` that
     signed its call with the session of the profile it read from `LOOM_PROFILE` names that
     profile, as `--profile`, on a `loom call` or `loom proposals` line: in place of the
     server when it was given no `--server-url`, and beside the address when it was given
@@ -179,11 +179,27 @@ Commands fall into three kinds:
     `user:password@`, a query or a fragment before it sends anything.
   - A command takes `--profile`, and one that calls a server also takes `--server`, whose
     default is `LOOM_BASE_URL`, then the server `loom login` signed in to, then
-    `http://localhost:7777`; with `--profile` it is the server that profile signed in to.
-    `loom login` reads no stored session, so its `--server` defaults to `LOOM_BASE_URL`,
-    then `http://localhost:7777`. `loom logout` and `loom whoami` act on the stored
-    session and take `--profile` alone; `loom instructions sync` and `loom git-hook` work
-    on local files and take neither.
+    `~/.loom/config.json` `url`, then `http://localhost:7777`; with `--profile` it is the
+    server that profile signed in to. Its token, first found: `LOOM_API_KEY`, a bot's
+    `LOOM_CLIENT_ID`, the file `LOOM_API_KEY_FILE` names, the stored session when it signed
+    in to that server, `~/.loom/config.json` `token`, then, with `LOOM_API_KEY_FILE` unset,
+    `~/.loom/token`: the server package's order, with the bot where an agent there takes
+    no saved token. `loom login` reads no stored session, so its `--server` defaults to
+    `LOOM_BASE_URL`, then `http://localhost:7777`. `loom logout` acts on the stored
+    session, and `loom whoami` asks with the credential `loom call` would send, at its
+    server. Refused, or answered that the server verifies no one with it (exit 1), it
+    names the `loom login` to run for a session; a key or bot is to be replaced or unset,
+    the named file replaced, deleted or unset, and `~/.loom/config.json` or
+    `~/.loom/token` replaced, deleted or outranked by a `loom login`. A call that sent no
+    token and is refused for it names, in place of the server's line, `LOOM_API_KEY`, the
+    `loom login` to run and `~/.loom/token`, or the file `LOOM_API_KEY_FILE` names. That
+    file is read as the server package reads it: the path as written and the whole file. While the default profile holds a session
+    for another server, it names no `loom login` of that profile, which would end the
+    session: it names the `loom whoami --profile` that asks it and the `loom login` that
+    signs in beside it under another profile, and no other of these commands names a
+    `loom login` of that profile either. `loom login` refuses that profile's placeholder
+    `<name>`. `loom logout` and `loom whoami` take `--profile` alone;
+    `loom instructions sync` and `loom git-hook` work on local files and take neither.
   - `loom token create|list|revoke` makes, lists and revokes your own tokens for CI and
     agents, and `loom call` reaches any operation or route with the session
     ([Calling an operation](#calling-an-operation)).
@@ -730,7 +746,7 @@ python scripts/codegen/docs_reference.py
 | `loom import-native-memory` | Import Claude Code auto memory notes or Codex memories into Loom: listed unless --apply; a re-import writes what changed; --undo removes one import. | `--client`, `--project`, `--include-personal`, `--include-off-record`, `--include-deleted`, `--undo`, `--org`, `--namespace`, `--agent`, `--server`, `--token`, `--profile`, `--apply`, `--dry-run` |
 | `loom claim-release` | Release a self-signup claim: revoke its grants, clear the owner, deactivate it. | `--org`, `--namespace`, `--yes` |
 | `loom mint-token` | Mint a JWT locally (requires LOOM_JWT_SECRET and verified stores). | `--subject`, `--org`, `--namespaces`, `--roles`, `--platform-admin`, `--namespace-role`, `--saves-to`, `--ttl-days`, `--save`, `--read-scope`, `--read-user-id`, `--traffic-class`, `--consumer`, `--service-account`, `--user-token`, `--json` |
-| `loom revoke-token` | Revoke one token by jti or subject (writes loom.revoked_tokens through the revocation module; needs the configured ClickHouse). | `--jti`, `--subject`, `--list`, `--issued-before`, `--scim`, `--reason`, `--expires-at`, `--json` |
+| `loom revoke-token` | Revoke one token by jti or subject (writes loom.revoked_tokens through the revocation module; needs the configured ClickHouse, or Postgres under the Postgres authority). | `--jti`, `--subject`, `--list`, `--issued-before`, `--scim`, `--reason`, `--expires-at`, `--json` |
 | `loom sso` | Carry password accounts over to single sign-on. |  |
 | `loom sso adopt` | Let SSO sign-ins reach the password accounts whose email is at --domain: each person then signs in with the identity provider to their own account, its namespaces and data. | `--domain`, `--org`, `--skip`, `--keep-tokens`, `--apply`, `--dry-run` |
 | `loom sso link` | Let one person's SSO sign-ins reach their password account registered under another address (a personal one, a +tag). | `--email`, `--org`, `--namespace`, `--apply`, `--dry-run` |
@@ -799,7 +815,7 @@ python scripts/codegen/docs_reference.py
 | `loom set-host` | Designate the Loom host(s) for this deployment. | `<emails>`, `--env-file`, `--append`, `--dry-run` |
 | `loom login` | Sign in to a Loom server on any browser with a one-time code. | `--profile`, `--server`, `--no-browser`, `--org`, `--wait` |
 | `loom logout` | End the stored session on the server and forget it here. | `--profile` |
-| `loom whoami` | Show who the stored session signs you in as. | `--profile` |
+| `loom whoami` | Show who the server verifies you as, with the credential a call sends. | `--profile` |
 | `loom call` | Call any operation or API route with the stored session (`loom call --help`). | `--profile`, `--server`, `<target>`, `<fields>`, `--data`, `--org`, `--namespace`, `--method`, `--run-id`, `--show-request-id`, `--list` |
 | `loom token` | Make, list and revoke your own tokens for CI and agents (`loom token --help`). |  |
 | `loom token create` | a token that reads everything you belong to, or only the namespaces named | `--profile`, `--server`, `--name`, `--namespace-role`, `--namespace`, `--saves-to`, `--ttl-days` |
@@ -879,7 +895,7 @@ python scripts/codegen/docs_reference.py
 | `loom reports evidence` | add references to a report you filed | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<REPORT_ID>`, `--run`, `--ref` |
 | `loom reports file` | file a report on a memory, a document or missing knowledge | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--kind`, `--target-kind`, `--target-key`, `--problem`, `--suggest`, `name=value` [fields](#operation-fields) of `knowledge.reports.submit` |
 | `loom reports request-removal` | ask the namespace's admins to remove a meeting, a thread or your words in it | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--document`, `--memory-id`, `--remove`, `--note` |
-| `loom worklist` | Print what waits for a person's decision in a namespace, by kind, and one kind's rows (`loom worklist --help`). | `--namespace`, `--kind`, `--upstream`, `--limit`, `--window-days`, `--json`, `--org`, `--server`, `--profile` |
+| `loom worklist` | Print what waits for a person's decision in a namespace, by kind, and one kind's rows (`loom worklist --help`). | `--namespace`, `--verbose`, `--kind`, `--upstream`, `--limit`, `--window-days`, `--json`, `--org`, `--server`, `--profile` |
 | `loom holds` | Place, change, list, read and release a namespace's legal holds, with what each covers and what a release lets run (`loom holds --help`). |  |
 | `loom holds place` | place a legal hold over sources and documents | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--reason`, `--source`, `--document`, `--dry-run` |
 | `loom holds update` | add or remove targets, or change the matter | `<H-N>`, `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--add-source`, `--remove-source`, `--add-document`, `--remove-document`, `--reason`, `--dry-run`, `--confirm`, `--preview-sha256` |
@@ -914,16 +930,19 @@ python scripts/codegen/docs_reference.py
 | `loom memory user-corrections list` | the namespace's totals and your corrections | `--all`, `--weeks`, `--dismissed`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
 | `loom memory user-corrections dismiss` | dismiss a correction, or a memory's | `<EVENT_ID\|MEMORY_KEY>`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
 | `loom memory user-corrections undecline` | have a declined offer made again | `<SUBJECT\|OFFER_ID>`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
+| `loom memory chain` | print what a memory rests on, or what rests on it, one sentence per edge | `<key>`, `--impact`, `--both`, `--depth`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
 | `loom memory health` | print a namespace's memory health report, or with --out-of-date its out-of-date memories | `--namespace`, `--window-days`, `--out-of-date`, `--json`, `--org`, `--server`, `--profile`, `name=value` [fields](#operation-fields) of `memory.health` |
 | `loom memory consolidations` | list a namespace's consolidation runs, newest first | `--namespace`, `--limit`, `--json`, `--org`, `--server`, `--profile` |
 | `loom memory extractions` | list a namespace's deferred extraction batches, newest first | `--namespace`, `--status`, `--limit`, `--json`, `--org`, `--server`, `--profile`, `name=value` [fields](#operation-fields) of `memory.extraction_status` |
+| `loom memory copy` | copy a memory into another namespace | `<KEY>`, `--namespace`, `--to`, `--as`, `--reason`, `--agent`, `--user-id`, `--session-id`, `--json`, `--org`, `--server`, `--profile` |
 | `loom memory apply` | preview one change over a set of memories to a plan file, or apply a plan file | `--namespace`, `--agent`, `--action`, `--reason`, `--key`, `--query`, `--min-score`, `--tag`, `--any-tag`, `--type`, `--key-prefix`, `--created-before`, `--created-after`, `--confidence-lte`, `--source-trace`, `--pinned`, `--verified`, `--has-files`, `--limit`, `--expire-ttl-seconds`, `--expire-until`, `--spec`, `--user-id`, `--session-id`, `--out`, `--from`, `--json`, `--apply`, `--dry-run`, `--org`, `--server`, `--profile` |
-| `loom namespace` | List the namespaces you reach, show and set a namespace's settings, list and apply its tune drafts, and take a namespace up (`loom namespace --help`). |  |
+| `loom namespace` | List the namespaces you reach, show and set a namespace's settings, list and apply its tune drafts, take a namespace up and join one (`loom namespace --help`). |  |
 | `loom namespace list` | one line for each namespace you reach, with whether it is in your sessions | `--json`, `--org`, `--server`, `--profile` |
 | `loom namespace show` | print the settings a namespace's row holds | `<NS>`, `--json`, `--org`, `--server`, `--profile` |
 | `loom namespace set` | change settings of a registered namespace | `<NS>`, `--apply`, `--dry-run`, `--json`, `--org`, `--server`, `--profile`, `name=value` [fields](#operation-fields) of `namespace.register` |
 | `loom namespace tune` | read the drafts of changes to the namespace's settings, and apply chosen ones | `<NS>`, `--out`, `--from`, `--only`, `--apply`, `--dry-run`, `--json`, `--org`, `--server`, `--profile`, `name=value` [fields](#operation-fields) of `namespace.tune` |
 | `loom namespace take-up` | record your visit to a namespace | `<NS>`, `--json`, `--org`, `--server`, `--profile` |
+| `loom namespace join` | join a namespace, or ask its admins for a role | `<NS>`, `--role`, `--json`, `--org`, `--server`, `--profile` |
 | `loom instructions` | Render one instruction file into the files other coding agents read, and check the copies for drift (`loom instructions --help`). |  |
 | `loom instructions sync` | write the copies of the source, or check them for drift | `--source`, `--client`, `--apply`, `--dry-run`, `--check`, `--root`, `--json` |
 | `loom repo-group` | List, set and delete the repository groups of an org: named sets of code namespaces a maintainer of every member edits (`loom repo-group --help`). |  |

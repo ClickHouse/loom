@@ -60,7 +60,6 @@ from server.knowledge.domain.datasets import DatasetType
 from server.knowledge.domain.decision_links import DECISIONS_MAX, ChangeKind
 from server.knowledge.domain.deleted_reasons import DeletedReason
 from server.knowledge.domain.discussion import TURNS_CURSOR_CHARS, CitedSpan, Kind
-from server.knowledge.domain.document_links import DERIVED_FROM_MAX, REPLACES_MAX
 from server.knowledge.domain.documents import MAX_SEARCH_TOP_K
 from server.knowledge.domain.drafts import NOTE_CHARS_MAX
 from server.knowledge.domain.frontmatter import (
@@ -82,6 +81,7 @@ from server.memory.domain.rerank_names import RerankName
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.base import MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow, project
+from server.settings.catalog import DERIVED_FROM_CEILING, REPLACES_CEILING
 
 # ============================================================
 # Models
@@ -154,19 +154,20 @@ class KnowledgeAddInput(BaseModel):
     # numbered: write it once without the field, which numbers it. None (the default)
     # writes over whatever is live.
     expected_revision: int | None = Field(default=None, ge=0, le=REVISION_MAX)
-    # Built from: up to 50 source documents and the revision of each this text was made
-    # from; the page is marked when one changes or is deleted. Sending it replaces the
-    # stored list and stores the text as `derived` ([] as the writer's class); omitting it
-    # keeps the list. Sent with the text and class the document already holds, nothing is
-    # stored (`unchanged`) and the list still applies: naming a source's live revision
-    # clears its mark (a rebuild). Without expected_revision, a rebuild whose document
-    # another write changed in the meantime answers 409; send it again.
-    derived_from: list[DerivedFromIn] | None = Field(default=None, max_length=DERIVED_FROM_MAX)
-    # Documents this one replaces (supersession, renames): up to 10 addresses in this
-    # namespace, or knowledge:<namespace>/<source_uri> in another you can write. Their open
-    # marks close and readers see this document as their replacement. Sending it replaces
-    # the list the field declared; omitting it keeps it.
-    replaces: list[ReplacesEntry] | None = Field(default=None, max_length=REPLACES_MAX)
+    # Built from: up to knowledge_derived_from_max (50 by default) source documents and the
+    # revision of each this text was made from; the page is marked when one changes or is
+    # deleted. Sending it replaces the stored list and stores the text as `derived` ([] as
+    # the writer's class); omitting it keeps the list. Sent with the text and class the
+    # document already holds, nothing is stored (`unchanged`) and the list still applies:
+    # naming a source's live revision clears its mark (a rebuild). Without
+    # expected_revision, a rebuild whose document another write changed in the meantime
+    # answers 409; send it again.
+    derived_from: list[DerivedFromIn] | None = Field(default=None, max_length=DERIVED_FROM_CEILING)
+    # Documents this one replaces (supersession, renames): up to knowledge_replaces_max (10
+    # by default) addresses in this namespace, or knowledge:<namespace>/<source_uri> in
+    # another you can write. Their open marks close and readers see this document as their
+    # replacement. Sending it replaces the list the field declared; omitting it keeps it.
+    replaces: list[ReplacesEntry] | None = Field(default=None, max_length=REPLACES_CEILING)
     # Decisions this document rests on, merged into the decisions: list of its frontmatter
     # (each once, comments kept): decision:<16 hex> (this namespace),
     # <namespace>/decision:<16 hex> or memory:<namespace>/decision:<16 hex>, optionally
@@ -835,9 +836,9 @@ class _KnowledgeBulkEntry(BaseModel):
     # `outcomes` entry, and the other entries are written.
     expected_revision: int | None = Field(default=None, ge=0, le=REVISION_MAX)
     # As `knowledge.add`'s, for this entry.
-    derived_from: list[DerivedFromIn] | None = Field(default=None, max_length=DERIVED_FROM_MAX)
+    derived_from: list[DerivedFromIn] | None = Field(default=None, max_length=DERIVED_FROM_CEILING)
     # As `knowledge.add`'s, for this entry.
-    replaces: list[ReplacesEntry] | None = Field(default=None, max_length=REPLACES_MAX)
+    replaces: list[ReplacesEntry] | None = Field(default=None, max_length=REPLACES_CEILING)
     # As `knowledge.add`'s: what this entry changes and why.
     change_note: str = Field(default="", max_length=NOTE_CHARS_MAX)
     # As `knowledge.add`'s: the content_sha256 of your open draft of this document.
@@ -1509,7 +1510,7 @@ class KnowledgeListInput(BaseModel):
     # every field. `namespace` and `source_uri` always ride, and so do the
     # `source_link`, `source_modified_at`, `anchor_warnings` and `properties` a document
     # has and its living-document fields (`text_owner`, `marks`, `tracks_code_in`,
-    # `steward`, `responsible`) unless null or an empty list. The Library page names the
+    # `steward`, `responsible`) unless null or an empty list. The Documents page names the
     # eleven fields its rows render and drops the 24 kB of content_preview.
     fields: list[str] | None = Field(default=None, fail_fast=True)
     # Only documents with an open draft (writers of their namespace only); `drafts` then
@@ -1545,7 +1546,7 @@ class KnowledgeListInput(BaseModel):
     # Default off.
     mine: bool = False
     # Only documents holding text their original hid (white text, hidden runs, invisible PDF
-    # text): the Library's Holds hidden text. Not with `delimiter`. Default off.
+    # text): the Documents page's Holds hidden text. Not with `delimiter`. Default off.
     holds_hidden_text: bool = False
     # Only DOCX, HTML and PDF documents whose latest extraction did not check for hidden
     # text (loom docs recheck-hidden reads it). Not with `delimiter`. Default off.
@@ -1655,6 +1656,9 @@ class _KnowledgeListEntry(ProjectedRow):
     # the delete's audit row, for namespace writers; '' for other callers, for a sync's
     # own delete and when no row names it.
     deleted_by: str = ""
+    # With `moved`: the namespace the move took it to, where it is restored or moved back
+    # from, when the caller may read it; "" otherwise.
+    moved_to: str = ""
     # Decisions the cascade retired for it (any age), in namespaces the caller may read.
     decisions_retired: int = 0
     # Of those, the ones a restore now brings back (retired less than 14 days ago, or not
@@ -1759,8 +1763,8 @@ class KnowledgeMoveInput(BaseModel):
 
     Each keeps its chunks and their vectors, its original file, its tables, its title,
     description and tags, its author and its date, and takes the sharing of the place it
-    goes to. Where it was, it is deleted as `knowledge.delete` leaves it, so
-    `knowledge.restore` there brings it back. Needs writer on both namespaces."""
+    goes to. Where it was, it is deleted, and `knowledge.restore` there answers `moved`: it is
+    restored, or moved back, from the place it went to. Needs writer on both namespaces."""
 
     org: str
     # Where the documents are.
@@ -1824,10 +1828,22 @@ class KnowledgeRestoreOutput(BaseModel):
     restored: bool
     # Why nothing was restored, "" when it was (the reasons: docs/features/knowledge.md).
     # `purged`: the document was deleted for good for privacy (`purge_cause`), so no copy
-    # is left to restore.
+    # is left to restore. `moved`: a move took it to another namespace (`moved_to`), its one
+    # restore point.
     reason: Literal[
-        "", "not_found", "live", "revision_mismatch", "not_restorable", "expired", "purged"
+        "",
+        "not_found",
+        "live",
+        "revision_mismatch",
+        "not_restorable",
+        "expired",
+        "purged",
+        "moved",
     ] = ""
+    # With reason `moved`: the namespace the document went to, where it is restored (from
+    # that namespace's Recently deleted, when it was deleted there) or moved back from, when
+    # the caller may read it; "" otherwise.
+    moved_to: str = ""
     # With reason `purged`: what removed it: retention, store_deleted, rule,
     # channel_change, optout or erasure; "" otherwise.
     purge_cause: Literal[
@@ -1881,7 +1897,7 @@ class KnowledgeUpdateMetadataInput(BaseModel):
     auto_anchors: bool | None = None
     # Set the documents this one replaces without changing its text (the forms and limit
     # of knowledge.upsert's `replaces`); None leaves them unchanged.
-    replaces: list[ReplacesEntry] | None = Field(default=None, max_length=REPLACES_MAX)
+    replaces: list[ReplacesEntry] | None = Field(default=None, max_length=REPLACES_CEILING)
     # False keeps this document out of the content checks (near-duplicate sections, size
     # budgets) across writes, mirror passes and syncs; true puts it back; None leaves it.
     check: bool | None = None

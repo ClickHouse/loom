@@ -410,6 +410,17 @@ async def test_needs_kind_names_the_pending_kind_ids(world: World) -> None:
     assert ("kinds", ["bench/run-3", "cache/claim"]) in world.reads
 
 
+async def test_needs_kind_reads_the_to_end_a_link_is_listed_under(world: World) -> None:
+    # A new claim is the row a supports link from a stored run is listed under.
+    claim, run = head("m-1", "cache/claim"), head("m-2", "bench/run-3")
+    world.add(claim, run)
+    supports = stored(claim, run, 0, relation="supports", ends=("bench/run-3", "cache/claim"))
+    as_hypothesis = stored(claim, None, 1, suggested_kind="hypothesis", suggested_status="open")
+    world.rows = [supports, as_hypothesis]
+    s = (await page(limit=1)).suggestions[0]
+    assert (s.direction, s.needs_kind) == ("in", [as_hypothesis["id"]])
+
+
 async def test_needs_kind_survives_many_newer_links_on_the_key(world: World) -> None:
     """A busy hypothesis gathers links faster than its kind suggestion is refreshed; the
     kind read takes kind suggestions alone, so the newer links never push it out."""

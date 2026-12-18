@@ -809,10 +809,6 @@
         "decision": {
           "class": "DecisionOps",
           "methods": {
-            "chain": [
-              "body",
-              "options"
-            ],
             "outcome": [
               "body",
               "options"
@@ -1547,6 +1543,10 @@
               "body",
               "options"
             ],
+            "chain": [
+              "body",
+              "options"
+            ],
             "changes": [
               "body",
               "options"
@@ -1831,6 +1831,10 @@
               "body",
               "options"
             ],
+            "suggestion_decide": [
+              "body",
+              "options"
+            ],
             "suggestions": [
               "body",
               "options"
@@ -2097,6 +2101,14 @@
         "org": {
           "class": "OrgOps",
           "methods": {
+            "admin_add": [
+              "body",
+              "options"
+            ],
+            "admin_remove": [
+              "body",
+              "options"
+            ],
             "create": [
               "body",
               "options"
@@ -3148,11 +3160,6 @@
     "decision": {
       "class": "DecisionClient",
       "methods": {
-        "chain": [
-          "memory_key",
-          "direction",
-          "max_hops"
-        ],
         "outcome": [
           "memory_key",
           "realized_outcome",

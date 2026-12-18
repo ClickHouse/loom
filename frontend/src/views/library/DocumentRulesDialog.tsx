@@ -121,7 +121,7 @@ export function DocumentRulesDialog({
   const [applied, setApplied] = useState<ChildResult[] | null>(null);
   const children = useMemo(() => collectionsBelow(collection.namespace, rows), [collection.namespace, rows]);
   const admin = collection.role === "admin";
-  const lockedReason = admin ? null : needsRole("admin", title);
+  const lockedReason = admin ? null : needsRole("admin", title, whoami);
   const personReason = rulesLockedReason(whoami);
 
   useAbortableEffect(

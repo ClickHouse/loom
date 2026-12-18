@@ -169,6 +169,17 @@ def test_a_begin_files_a_url_with_user_info_under_the_repository_it_names(
     assert (row["repo_id"], row["repo_name"]) == ("f838eeb29e", "acme/api")
 
 
+def test_a_begin_stores_no_name_for_a_reference_with_an_at_sign_in_its_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a run begun with a reference whose name holds an `@` stores a name
+    with it: the run is filed under the id the reference derives, with no name."""
+    ch = _install(monkeypatch, None)
+    _begin(repo="https:/made-up@git.example/acme/api")
+    (row,) = ch.inserted("run_state")
+    assert (row["repo_id"], row["repo_name"]) == ("1ffd455c2a", "")
+
+
 def test_a_re_begin_reads_neither_its_task_nor_its_repository_again(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

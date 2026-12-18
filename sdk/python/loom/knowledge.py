@@ -345,19 +345,20 @@ class KnowledgeClient:
         whole: an upsert that omits the description, the link or the date stores a
         document with none.
 
-        `derived_from` names the documents this text was built from, each
-        `{"source_uri", "revision"}` (and `"namespace"` for another namespace's): the
-        page is marked when one of them changes or is deleted. Omitted keeps the stored
-        list; `[]` ends every link. Sent with the text the document already holds, it
-        still applies: naming a source's live revision clears its mark. Without
-        `expected_revision`, such a rebuild that another write overtook fails with 409;
-        send it again.
+        `derived_from` names up to `knowledge_derived_from_max` documents (50 by
+        default) this text was built from, each `{"source_uri", "revision"}` (and
+        `"namespace"` for another namespace's): the page is marked when one of them
+        changes or is deleted. Omitted keeps the stored list; `[]` ends every link. Sent
+        with the text the document already holds, it still applies: naming a source's
+        live revision clears its mark. Without `expected_revision`, such a rebuild that
+        another write overtook fails with 409; send it again.
 
-        `replaces` names up to 10 documents this one replaces: a source_uri in this
-        namespace, or `knowledge:<namespace>/<source_uri>` in another you can write.
-        Their open marks close, and search and `get` point their readers here. Omitted
-        keeps the stored list; `[]` ends every link it declared. To rename a document,
-        write it at the new address with `replaces=[old]`, then delete the old one.
+        `replaces` names up to `knowledge_replaces_max` documents (10 by default) this
+        one replaces: a source_uri in this namespace, or
+        `knowledge:<namespace>/<source_uri>` in another you can write. Their open marks
+        close, and search and `get` point their readers here. Omitted keeps the stored
+        list; `[]` ends every link it declared. To rename a document, write it at the
+        new address with `replaces=[old]`, then delete the old one.
 
         `decisions` names up to 20 decisions this document rests on
         (`decision:<16 hex>` in this namespace, `<namespace>/decision:<16 hex>` or
@@ -785,10 +786,12 @@ class KnowledgeClient:
         bring back, newest deletion first; with `uri_prefix`, `limit`, `cursor` and
         `fields` only. Each row adds `deleted_at`, `deleted_reason` (`person`, `moved`,
         `excluded`, `source_retired`, `store_retired`, `copy_expired`, or ''),
-        `deleted_source`, `deleted_by` and the decisions a restore brings back
+        `deleted_source`, `deleted_by`, `moved_to` (for `moved`, the namespace it went to
+        when the caller reads it) and the decisions a restore brings back
         (`decisions_retired`, `decisions_restorable`, `decisions_restorable_until`,
         `decisions_restorable_ids`). An `excluded` document is let back in through
-        `knowledge.source.exclude` `remove`, not restored.
+        `knowledge.source.exclude` `remove`; a `moved` one is not restored here: restore
+        it, or move it back, from where it went.
 
         Raises `NotAppliedError` when the server that answered does not know `delimiter`,
         `stale`, `repo`, `cause`, `rests_on`, `mine`, `holds_hidden_text`,
@@ -925,8 +928,11 @@ class KnowledgeClient:
         to restore), `revision_mismatch`, `not_restorable` (no delete retired it,
         or an erasure reached it), `expired` (the delete is past the 89-day
         window), `purged` (deleted for good for privacy; `purge_cause` says why and
-        `purged_at` when). `original` says whether the stored original downloads
-        again. `if_revision` restores only that deleted revision."""
+        `purged_at` when), `moved` (a move took it to another namespace, which
+        `moved_to` names when the caller reads it; restore it, or move it back, from
+        there).
+        `original` says whether the stored original downloads again. `if_revision`
+        restores only that deleted revision."""
         payload = self._scope()
         payload["source_uri"] = source_uri
         if if_revision is not None:

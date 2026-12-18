@@ -1333,6 +1333,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/code/app/repo_admin.py", "handle_code_repo_remove_all", never),
         # (a listing the caller did not scope; an unread restricted set marks)
         ("server/auth/context.py", "restricted_hidden", cond),
+        # (whether an org-wide read shows one name: its callers, an org admin's erasure and
+        # a namespace-list saga's status, mark the answer an unread grant decides)
+        ("server/auth/context.py", "org_wide_read_shows", never),
         # The linked trackers, noted by the tracker gates (`identity: tracker_unverified`)
         # unless the caller named the tracker's item or the namespace, which marks.
         ("server/tracker/app/binding.py", "_gated", cond),
@@ -1482,6 +1485,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A deleted document is listed either way; this picks whether who deleted it is
         # shown, which only a writer of the namespace sees.
         ("server/knowledge/app/deleted_documents.py", "list_deleted", never),
+        # A moved document is refused either way; this picks whether the answer names the
+        # namespace it went to, which only a reader of that namespace sees.
+        ("server/knowledge/app/restore.py", "_moved_to", never),
         # A source is listed either way; this picks whether its pending changes and
         # exclusion rules are shown, which only an admin of the namespace sees.
         ("server/knowledge/app/source_controls.py", "is_admin", never),

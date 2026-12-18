@@ -34,6 +34,8 @@
  * A key, or a provider's token, that is not printable ASCII once its ends are
  * trimmed is refused before a request is built on it, and a request whose headers
  * the runtime's `Headers` refuses is not sent: neither error holds a header value.
+ * A request with a header the runtime keeps for itself (`RUNTIME_HEADERS`) is not
+ * sent either, and is refused before a token provider is asked for its token.
  *
  * No redirect is followed: every request asks `fetch` for `redirect: "manual"`, which a
  * function given as `fetch` must honour, so a request's body, its headers and its token go
@@ -131,7 +133,9 @@ export interface TransportOptions {
    * Extra headers on every request: an object of header names and values, read by its own
    * properties, or left out (`undefined` or `null`). An array of pairs, a `Headers` object,
    * a `Map`, another iterable or a value that is not an object is refused when the transport
-   * is built.
+   * is built. A header named as one the connection keeps for itself (`Host`, `Connection`,
+   * `Content-Length` and six more, which the SDK reference lists) is refused before the
+   * request is sent.
    */
   headers?: Record<string, string>;
   /**
@@ -153,7 +157,8 @@ export interface CallOptions {
   timeoutMs?: number;
   idempotencyKey?: string;
   /** Sent as `X-Request-Id` when it is 1 to 64 letters, digits, `.`, `_` or `-` (the form the
-   *  server keeps); otherwise a random id is sent, so the logs and the server name one id. */
+   *  server keeps); otherwise a random id is sent, so the logs and the server name one id, with
+   *  one warning that holds no part of the id given. */
   requestId?: string;
   /** The run this call belongs to, sent as `X-Loom-Run-Id`: the server names it on the call's
    *  ledger row, which is the only way to name a run on an op whose input has no `run_id`.
@@ -180,6 +185,30 @@ const HEADER_OPTION: ReadonlyMap<string, string> = new Map([
 ]);
 
 /**
+ * The header names the runtime keeps for itself, as a refusal lists them: a request that
+ * holds a header of one of these names, in any letter case, is not sent, so the runtime
+ * alone sets them. The SDK writes none of them.
+ */
+const RUNTIME_HEADERS = [
+  "Connection",
+  "Content-Length",
+  "Expect",
+  "Host",
+  "Keep-Alive",
+  "Proxy-Connection",
+  "TE",
+  "Transfer-Encoding",
+  "Upgrade",
+];
+const RUNTIME_HEADER_NAMES: ReadonlySet<string> = new Set(RUNTIME_HEADERS.map((name) => name.toLowerCase()));
+const RUNTIME_HEADERS_SAID = `${RUNTIME_HEADERS.slice(0, -1).join(", ")} or ${RUNTIME_HEADERS.at(-1)}`;
+
+/** Whether one of `headers` is named as a header the runtime keeps for itself, in any letter case. */
+function namesRuntimeHeader(headers: Record<string, string>): boolean {
+  return Object.keys(headers).some((name) => RUNTIME_HEADER_NAMES.has(name.toLowerCase()));
+}
+
+/**
  * What a refusal says of the first of `headers` the runtime refuses alone: the option to
  * fix for a header the SDK builds from one, else the `headers` option. Never a header
  * name a caller wrote, and never a value.
@@ -199,10 +228,12 @@ function refusedHeader(headers: Record<string, string>): string {
 }
 
 /**
- * Refuse a request whose headers the runtime's own `Headers` cannot carry, before
- * `fetch` is handed them. The error names the option to fix and the type of the
- * runtime's error and has no cause, so it holds no header name a caller wrote and no
- * value.
+ * Refuse a request whose headers the runtime's own `Headers` cannot carry, then one with
+ * a header named as one the runtime keeps for itself, in any letter case, before `fetch`
+ * is handed them. A call or a stream whose headers hold such a name is checked first,
+ * before a token provider is asked for its token. The error names the option to fix, and
+ * the type of the runtime's error or the fixed list of the kept names, and has no cause,
+ * so it holds no header name a caller wrote and no value.
  */
 function checkHeaders(op: string, headers: Record<string, string>): void {
   try {
@@ -210,6 +241,10 @@ function checkHeaders(op: string, headers: Record<string, string>): void {
   } catch (e) {
     const kind = e instanceof Error ? e.name : "Error";
     throw classed(new LoomError(`${op}: not sent: ${refusedHeader(headers)} (${kind})`, { op }), "input", false);
+  }
+  if (namesRuntimeHeader(headers)) {
+    const said = `a header of the headers option is one the runtime keeps for itself: ${RUNTIME_HEADERS_SAID}`;
+    throw classed(new LoomError(`${op}: not sent: ${said}`, { op }), "input", false);
   }
 }
 
@@ -425,7 +460,7 @@ export class Transport {
   async postWithMeta<T = unknown>(op: string, body: unknown, opts: CallOptions = {}): Promise<CallResult<T>> {
     const result = await this.send<T>("POST", op, body, opts);
     requireCoverage(op, body, result);
-    checkApplied(op, body, result);
+    checkApplied(op, body, result, this.#headers);
     return result;
   }
 
@@ -477,6 +512,10 @@ export class Transport {
       throw classed(new LoomError(`not a path on ${this.baseUrl}: ${path}`), "input", false);
     // Refused before a token is asked for and before a request is built.
     const extra = headersOption(opts.headers, path);
+    // So is a header the runtime keeps for itself. The whole check runs, so a header the
+    // runtime's `Headers` refuses beside it keeps its own refusal.
+    const given = { ...this.#headers, ...extra };
+    if (namesRuntimeHeader(given)) checkHeaders(path, given);
     const url = `${this.baseUrl}${path}`;
     const requestId = randomId();
     const aborted = (cause?: unknown) =>
@@ -578,9 +617,8 @@ export class Transport {
     const given = opts.requestId;
     const requestId = given && REQUEST_ID.test(given) ? given : randomId();
     if (given && requestId !== given) {
-      this.log.warn(
-        `${op} requestId ${JSON.stringify(given)} is not 1-64 letters, digits, '.', '_' or '-'; a generated id is sent`,
-      );
+      // No part of the id: the caller holds the value it passed.
+      this.log.warn(`${op} requestId is not 1-64 letters, digits, '.', '_' or '-'; a generated id is sent`);
     }
     headers["X-Request-Id"] = requestId;
     const run = runLabel(opts.runId);
@@ -618,6 +656,10 @@ export class Transport {
       reauthed: false,
       resending: false,
     };
+    // A header the runtime keeps for itself is refused before a token provider is asked. The
+    // whole check runs, so a header the runtime's `Headers` refuses beside it keeps its own
+    // refusal.
+    if (namesRuntimeHeader(headers)) checkHeaders(op, headers);
     const deadline = this.now() + this.ratelimitMaxWaitMs;
     for (;;) {
       await this.paceBeforeRequest(ctx);

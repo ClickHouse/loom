@@ -84,10 +84,12 @@ tag fails with `error_code` `legal_hold`, worded for any reader of the job's sta
 ## Fail closed
 
 When the holds of a namespace can't be read, every document of it is held. The ops answer
-503 `HOLDS_UNREADABLE` with nothing changed, except a move that meets it under one
-document's claims, which keeps the other documents it moved (`detail.moved`); the funnel
-refuses the tombstone the same way; the internal callers keep the document. A namespace
-with more than 200 active holds, which the server never writes, also reads as unreadable.
+503 `HOLDS_UNREADABLE` with nothing changed, except a move that meets it for one document,
+under that document's claims or when the erasures waiting on its address or on the one it
+would take can't be read: that document stays, and the call keeps the other documents it
+moved (`detail.moved`). The funnel refuses the tombstone the same way; the internal callers
+keep the document. A namespace with more than 200 active holds, which the server never
+writes, also reads as unreadable.
 
 ## What a hold defers
 
@@ -95,7 +97,7 @@ A background deletion that meets a held document leaves it live and writes a `de
 record in `loom.document_removals`: the address, the cause, the source, the hold numbers
 that covered it and, for a deletion that needs one, its change id. The record's id is
 `hold:<cause>`, so a second deferral of one address for one cause is the same record.
-The Legal holds page, `loom holds show` and `would_run` count these records by cause.
+The Holds and erasures page, `loom holds show` and `would_run` count these records by cause.
 
 | Path                                                                   | Cause                                                         | After the release                                                                     |
 | ---------------------------------------------------------------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
@@ -213,13 +215,14 @@ them out of anyone else's. A writer whose delete is refused learns that a namesp
 preserves the document, and nothing about the matter.
 
 `knowledge.legal_hold.list` with `namespaces: ["*"]` lists the holds of every namespace of
-the org that the caller may read. It needs an org admin, reads the visible namespaces
-before its `LIMIT`, and answers `partial` when restricted namespaces or collections were
-left out. When the server can't tell which namespaces are restricted, it refuses with
-`AUTH_INSUFFICIENT`, `detail.reason` `classification_unavailable`.
+the org that the caller may read. It needs an org admin signed in itself, reads the
+visible namespaces before its `LIMIT`, and answers `partial` when restricted namespaces,
+repositories its reach does not cover or collections were left out. When the server can't
+tell which namespaces the caller may read, it refuses with `AUTH_INSUFFICIENT`,
+`detail.reason` `classification_unavailable`.
 
 MCP lists `place`, `list` and `get`, and hides `update` and `release`: a release lets
-deferred deletions run, and a person decides that on the Legal holds page or with
+deferred deletions run, and a person decides that on the Holds and erasures page or with
 `loom holds`.
 
 ## Changing and releasing
@@ -271,7 +274,14 @@ release blanks it. The code ingest pass copies no setting to the document a file
 under a new repository id from a repository's document that was under legal hold when
 the pass read the namespace's holds, or from one whose erasure a released hold still
 owes (a `waiting` row of `loom.erasure_hold_waits`), so a name the hold keeps stays at
-the held address, where the release blanks it.
+the held address, where the release blanks it. `knowledge.move` leaves a document where
+it is while a `waiting` row names its address or the address it would take in the
+namespace it goes to, answering `erased` unless a hold refuses the call first (423): the
+release leg runs the erasure at the waiting address alone, so a copy moved away would
+keep what the leg rewrites there, and a document moved in would be deleted with what the
+leg deletes. The move reads the waiting rows where it reads the erasure ledger
+([knowledge move](failure-and-recovery.md#knowledge-move)), and goes through once the leg
+has written the row `done`.
 
 **The filter.** A mutation binds no subquery, so the held documents reach a statement as
 bound lists of hashes (`server/erasure/domain/held_scope.py`): a document by
@@ -402,7 +412,8 @@ store's own copies) before an org is deleted.
   leave unset.
 - Only a namespace admin learns a hold's id or matter.
 - An erasure skips every document a hold covers and finishes for it once no hold does; a
-  namespace with an active hold is never removed.
+  namespace with an active hold is never removed. No document moves from an address an
+  erasure waits on, or to one, until the release leg has run for it.
 
 ## Related
 

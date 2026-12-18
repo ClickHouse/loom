@@ -435,14 +435,12 @@ async def _bulk_namespace_row(input: MemoryBulkSetInput, state: _BulkWriteState)
     """The namespace's conflict row, read once when the call has rows to judge (an append
     judges none), before the embed request: under `append_only` that request carries no
     replaced text (`restates.bulk_retired_texts`). Later steps resolve from it, or read
-    their own when it is None. Under Postgres it is read as the verdicts read their peers,
-    with sequential consistency."""
+    their own when it is None. Under Postgres it is read from the registry's head."""
     if state.memory_rows and not state.strict_append:
         try:
-            with sequential_reads() if pg.enabled() else nullcontext():
-                state.namespace_row = await conflicts_store.namespace_write_row(
-                    input.org, input.namespace, ch=get_client()
-                )
+            state.namespace_row = await conflicts_store.namespace_write_row(
+                input.org, input.namespace, ch=get_client()
+            )
         except Exception as e:  # noqa: BLE001 — each step reads its own instead
             log.warning("bulk_set: namespace write config read failed: %s", e)
 

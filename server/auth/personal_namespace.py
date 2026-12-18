@@ -22,6 +22,7 @@ from typing import Any, Final
 from server.auth.directory import directory
 from server.auth.grant_claims import account_change
 from server.auth.sharing import is_personal
+from server.core import pg, pg_registry
 from server.core.errors import GrantBusyError
 from server.core.naming import is_sso_namespace_name, slugify
 from server.core.ttl_cache import TtlCache
@@ -142,6 +143,11 @@ async def namespace_owner(ch: Any, org: str, namespace: str) -> str | None:
     """Who owns `namespace` (its row's `owner_email`), None with no row."""
     from server.core.ch import sequential_reads
 
+    if pg.enabled():
+        rows = await pg_registry.select(
+            ("owner_email",), "org = $1 AND namespace = $2", org, namespace
+        )
+        return str(rows[0]["owner_email"]) if rows else None
     with sequential_reads():  # a row another replica just provisioned
         row = await ch.query_one(
             """

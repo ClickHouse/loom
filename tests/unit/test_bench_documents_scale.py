@@ -12,9 +12,11 @@ import httpx
 import pytest
 
 from bench import documents_scale as ds
+from bench.documents_scale_corpus import CorpusSpec
 from bench.scale_load import flush_logs
 from server.knowledge.domain.chunking import Chunk
 from server.knowledge.store.chunks import build_chunk_rows
+from tests.unit.clickhouse_local import CLICKHOUSE, run
 
 
 class _Result:
@@ -174,10 +176,11 @@ def test_a_missed_bar_exits_non_zero(monkeypatch: pytest.MonkeyPatch, tmp_path: 
     )
     monkeypatch.setattr(ds, "ch_client", lambda env: _loaded(shape))
     monkeypatch.setattr(ds, "own_document_stores", lambda ch: None)  # the corpus is loaded
-    monkeypatch.setattr(ds, "free_server", lambda base_url: {"build": "b"})
-    monkeypatch.setattr(ds, "serves_loaded_store", lambda base_url: None)
-    monkeypatch.setattr(ds, "allow_rate", lambda base_url, rate: None)
-    monkeypatch.setattr(ds, "registered_workers", lambda base_url: set())
+    monkeypatch.setattr(ds, "free_server", lambda base_url, corpus=None: {"build": "b"})
+    monkeypatch.setattr(ds, "bench_tokens", lambda base_url: ds.Tokens())
+    monkeypatch.setattr(ds, "serves_loaded_store", lambda base_url, headers=None: None)
+    monkeypatch.setattr(ds, "allow_rate", lambda base_url, rate, headers=None: None)
+    monkeypatch.setattr(ds, "registered_workers", lambda base_url, headers=None: set())
     monkeypatch.setattr(ds, "run_case", lambda run, case, workers, keep: next(results))
     argv = ["--size", "full", "--base-url", "http://x", "--env", str(tmp_path / "none")]
     out = ["--out", str(tmp_path / "r.json")]
@@ -214,7 +217,7 @@ def test_a_server_that_does_not_read_the_loaded_store_is_refused(
     sent: list[dict[str, Any]] = []
     answer: dict[str, Any] = {"results": []}
 
-    def post(url: str, json: dict[str, Any], timeout: float) -> httpx.Response:
+    def post(url: str, json: dict[str, Any], timeout: float, headers: Any = None) -> httpx.Response:
         sent.append({"url": url, **json})
         return httpx.Response(200, json=answer)
 
@@ -230,8 +233,8 @@ def test_a_server_that_does_not_read_the_loaded_store_is_refused(
     limits: list[float] = []
     monkeypatch.setattr(ds, "ch_client", lambda env: _loaded(shape))
     monkeypatch.setattr(ds, "own_document_stores", lambda ch: None)  # the corpus is loaded
-    monkeypatch.setattr(ds, "free_server", lambda base_url: {"build": "b"})
-    monkeypatch.setattr(ds, "allow_rate", lambda base_url, rate: limits.append(rate))
+    monkeypatch.setattr(ds, "free_server", lambda base_url, corpus=None: {"build": "b"})
+    monkeypatch.setattr(ds, "allow_rate", lambda base_url, rate, headers=None: limits.append(rate))
     argv = ["--size", "fifth", "--base-url", "http://x", "--env", str(tmp_path / "none")]
     with pytest.raises(SystemExit, match="does not read the store this run loaded"):
         ds.main([*argv, "--out", str(tmp_path / "r.json")])
@@ -245,7 +248,7 @@ def test_a_refused_tie_in_search_reports_its_answer(monkeypatch: pytest.MonkeyPa
     # A 401 from a server with auth on says nothing about the store the server reads: the
     # message names the status and the body, which hold the cause.
     refused = httpx.Response(401, json={"error": {"code": "UNAUTHENTICATED"}})
-    monkeypatch.setattr(ds.httpx, "post", lambda url, json, timeout: refused)
+    monkeypatch.setattr(ds.httpx, "post", lambda url, json, timeout, headers=None: refused)
     with pytest.raises(SystemExit) as stopped:
         ds.serves_loaded_store("http://x")
     message = str(stopped.value)
@@ -319,7 +322,7 @@ def test_a_leg_whose_field_is_ignored_reports_not_built(
     status = {"workers": {"knowledge_ingest": {"enabled": True}}, "store": {}}
     asked: list[str] = []
 
-    def get(url: str, timeout: float) -> httpx.Response:
+    def get(url: str, timeout: float, headers: Any = None) -> httpx.Response:
         asked.append(url)
         return httpx.Response(200, json=status, request=httpx.Request("GET", url))
 
@@ -329,7 +332,7 @@ def test_a_leg_whose_field_is_ignored_reports_not_built(
 
     # the whole leg, against a server that answers the probe with the field ignored
     _serve(monkeypatch, {"results": [], "ignored_args": ["order"]})
-    monkeypatch.setattr(ds, "registered_workers", lambda base_url: set())
+    monkeypatch.setattr(ds, "registered_workers", lambda base_url, headers=None: set())
     result: dict[str, Any] = {"legs": {}}
     assert ds.run_legs(_run(), ["recent"], str(tmp_path / "r.json"), result) == 0
     assert "recent: not built (the build ignores order)" in capsys.readouterr().out
@@ -346,7 +349,7 @@ def test_a_run_cut_short_keeps_the_rates_it_measured(
         return _measured(rate=rate)
 
     _serve(monkeypatch, {"results": []})
-    monkeypatch.setattr(ds, "registered_workers", lambda base_url: set())
+    monkeypatch.setattr(ds, "registered_workers", lambda base_url, headers=None: set())
     monkeypatch.setattr(ds, "measure_case", measure)
     out = tmp_path / "r.json"
     with pytest.raises(RuntimeError):
@@ -386,5 +389,52 @@ def test_a_baseline_replaces_the_fixed_bars() -> None:
 
 def test_every_leg_of_the_command_line_is_built() -> None:
     assert set(ds.LEGS) == set(ds.CASES) | set(ds.SPECIAL)
+    assert "permissioned" in ds.SPECIAL
     names = [case.name for cases in ds.CASES.values() for case in cases]
     assert len(names) == len(set(names))
+
+
+def test_a_corpus_run_needs_the_corpus_model_on_the_server(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The server embeds the held-out query texts: a fake embedder, or another model, would
+    # rank vectors it did not make and measure a recall that says nothing.
+    corpus = CorpusSpec("tiny", "text-embedding-3-large", 1536, 10, {"f.parquet": "0"})
+    health: dict[str, Any] = {"embedding_model": "fake-ngram-3072", "fake_embedding": True}
+    monkeypatch.setattr(ds.httpx, "get", lambda url, timeout: httpx.Response(200, json=health))
+    with pytest.raises(SystemExit, match="a fake embedder.*corpus tiny holds"):
+        ds.free_server("http://x", corpus)
+    health.update(embedding_model="text-embedding-3-large", fake_embedding=False)
+    health["embedding_dim_configured"] = 3072
+    with pytest.raises(SystemExit, match="at 3072 dimensions; corpus tiny holds .* at 1536"):
+        ds.free_server("http://x", corpus)
+    health["embedding_dim_configured"] = 1536
+    assert ds.free_server("http://x", corpus)["embedding_dim"] == 1536
+
+
+def test_a_run_without_auth_reports_the_permissioned_leg_not_built(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Any
+) -> None:
+    # Mirror reads admit a reader by its token: with auth off nothing would be filtered.
+    answers = iter([httpx.Response(200, json={"results": []}), httpx.Response(401)])
+    monkeypatch.setattr(ds.httpx, "post", lambda url, json, timeout: next(answers))
+    assert ds.bench_tokens("http://x") == ds.Tokens()
+    assert ds.auth_on("http://x")
+    monkeypatch.setattr(ds, "registered_workers", lambda base_url, headers=None: set())
+    result: dict[str, Any] = {"legs": {}}
+    assert ds.run_legs(_run(), ["permissioned"], str(tmp_path / "r.json"), result) == 0
+    assert "permissioned: not built (mirror reads need auth on)" in capsys.readouterr().out
+    assert result["legs"]["permissioned"] == {"not_built": "mirror reads need auth on"}
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_a_corpus_chunk_holds_its_corpus_row() -> None:
+    corpus = [
+        "CREATE TABLE loom.corpus (r UInt64, text String, embedding Array(Float32)) "
+        "ENGINE = MergeTree ORDER BY r",
+        "INSERT INTO loom.corpus SELECT number, concat('row ', toString(number)), "
+        "[number, 1] FROM numbers(20)",
+    ]
+    sql = f"SELECT n, text, vec FROM ({ds._rows_sql(1, 2, 1, 1, 'loom.corpus')}) ORDER BY n"
+    rows = run(corpus, sql)
+    assert [(r["n"], r["text"], r["vec"]) for r in rows] == [
+        (n, f"row {n}", [n, 1]) for n in range(5, 15)
+    ]

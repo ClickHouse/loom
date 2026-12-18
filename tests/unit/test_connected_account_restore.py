@@ -10,10 +10,10 @@ import pytest
 
 from server.cli import restore as cli_restore
 from server.code.app.index import repo_registry
-from server.core import leases
+from server.core import leases, mode_steps, pg_code_repos, pg_registry
 from server.erasure.app import replay
 from server.knowledge.app import connected_accounts as accounts
-from server.knowledge.app import latch_boot, source_states_boot
+from server.knowledge.app import latch_boot, source_states_boot, sources_boot
 from server.knowledge.app import restore_reconcile as knowledge_restore
 from server.memory.app import code_link_cursors
 from server.memory.app import restore_reconcile as memory_restore
@@ -39,12 +39,22 @@ class _RestoreWorld(_World):
         monkeypatch.setattr(accounts.store, "_default_client", lambda: self)
         from server.knowledge.app import crawl_restore
         from server.knowledge.store import pg_mcp_worker_enrollment as worker_accounts
+        from server.knowledge.store import pg_source_retirements
 
         async def no_worker_owners(**kwargs):
             return []  # Postgres holds no worker row in this connection-only world.
 
+        async def not_pending(item):
+            return False
+
+        async def queue(item, **kwargs):
+            # Under Postgres the retirement queue is a Postgres table.
+            self.retirement_rows.append({"state_key": item.key, "namespace": item.home})
+
         monkeypatch.setattr(crawl_restore, "get_client", lambda: self)
         monkeypatch.setattr(worker_accounts, "owner_identities", no_worker_owners)
+        monkeypatch.setattr(pg_source_retirements, "pending", not_pending)
+        monkeypatch.setattr(pg_source_retirements, "put", queue)
 
     async def put(self, row, **kwargs):
         await super().put(row, **kwargs)
@@ -187,6 +197,10 @@ def _unrelated_restore_participants(monkeypatch, before_publish):
         return restore_backlog.Republished(0, 0)
 
     monkeypatch.setattr(repo_registry, "read_registry", readable)
+    monkeypatch.setattr(mode_steps, "run_once", zero)
+    monkeypatch.setattr(mode_steps, "open_steps", empty)
+    monkeypatch.setattr(pg_registry, "rebuild_mirror", zero)
+    monkeypatch.setattr(pg_code_repos, "rebuild_mirror", zero)
     monkeypatch.setattr(leases, "forget_rows_after_restore", zero)
     monkeypatch.setattr(latch_boot, "reassert_after_restore", no_live_mirror)
     monkeypatch.setattr(code_link_cursors, "rewind_after_restore", zero)
@@ -204,6 +218,7 @@ def _unrelated_restore_participants(monkeypatch, before_publish):
     monkeypatch.setattr(knowledge_restore, "reset_document_indexes", zero)
     monkeypatch.setattr(knowledge_restore, "publish_held", publish)
     monkeypatch.setattr(source_states_boot, "copy_at_boot", zero)
+    monkeypatch.setattr(sources_boot, "copy_after_restore", zero)
     monkeypatch.setattr(knowledge_restore, "request_full_listings", zero)
 
 

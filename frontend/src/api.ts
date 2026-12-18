@@ -6,9 +6,11 @@ import { noteCallEnd, noteCallStart } from "./lib/vitalsCounter";
 import { claimsFromToken } from "./lib/boot";
 import { ApiError, apiErrorFromResponse } from "./lib/errors";
 import { DECLARATION, observe } from "./lib/sessionProtection";
+import { wait } from "./lib/wait";
 export { ApiError } from "./lib/errors";
 // The two code-plane shapes the shell reads; the plane itself lives in api/code.ts and rides with the Repositories view.
 import type { CodeIndexStatus, CodeRepoSummary } from "./api/code";
+import type { KindState } from "./api/kinds";
 import type { UpstreamChange } from "./api/upstream";
 
 const PROXY_MODE: boolean = !!window.__LOOM_PROXY_AUTH;
@@ -221,6 +223,11 @@ export interface WhoAmI {
   /** The token carries a `creator` and acts within that account's live grants; absent from
    *  an older replica. */
   delegated?: boolean;
+  /** A token scoped per namespace: its role on each, as minted (the gate caps each at a grant
+   *  the subject holds there); absent for a flat token and from an older replica. */
+  ns_roles?: Record<string, string>;
+  /** Where a call that names no namespace saves, when the token records one. */
+  saves_to?: string;
   kid?: string;
   exp?: number;
   iat?: number;
@@ -300,6 +307,9 @@ export interface MemoryListEntry extends FactScopeFields {
   // replica a release behind sends neither.
   said_by?: string;
   stage?: MemoryStage;
+  // The row's kind and state: on a requirement, hypothesis or experiment row, and on a
+  // decision while it is set aside. A replica a release behind sends none.
+  kind_state?: KindState;
   // Only on a list with `known_as_of` or `as_of`: `value` or `redacted`, when the version
   // listed was recorded, what happened to the key since (`current`, `changed`, `deleted`),
   // and `refused` when the text matches a deletion and is not served.
@@ -561,9 +571,10 @@ function asDashboardCall(path: string, body: unknown): unknown {
 }
 
 /** The one request path every authenticated call rides: the inflight counter, the view's
- *  call count, the bounded signal, the session protection declaration, and a typed ApiError
- *  (status, server code, message, request id) for any non-2xx — never a "403: {json}"
- *  string. Answers the ok Response. */
+ *  call count, the bounded signal, the session protection declaration, one resend of a
+ *  call the server's request pool refused, and a typed ApiError (status, server code,
+ *  message, request id) for any non-2xx — never a "403: {json}" string. Answers the ok
+ *  Response. */
 async function request(
   method: "GET" | "POST",
   path: string,
@@ -574,11 +585,27 @@ async function request(
   _bump(+1);
   noteCallStart(); // the view's call count and span
   try {
-    return await send(method, path, body, signal, false, headers);
+    try {
+      return await send(method, path, body, signal, false, headers);
+    } catch (e) {
+      const pause = refusedPauseMs(e);
+      if (pause === null) throw e;
+      await wait(pause, signal);
+      return await send(method, path, body, signal, false, headers);
+    }
   } finally {
     _bump(-1);
     noteCallEnd();
   }
+}
+
+/** The wait before a call the server's request pool refused goes once more: its
+ *  `SERVER_BUSY` names the call's `criticality` and nothing ran. Bulk actions are refused
+ *  before the pool is full, so without it a person's click fails on a short burst. null
+ *  for any other failure. */
+function refusedPauseMs(e: unknown): number | null {
+  if (!(e instanceof ApiError) || e.code !== "SERVER_BUSY" || typeof e.detail.criticality !== "string") return null;
+  return (Number(e.detail.retry_after_s) || e.retryAfter || 1) * 1000;
 }
 
 async function send(
@@ -945,6 +972,8 @@ export interface MemoryDetail extends FactScopeFields, DecisionTrustFields {
   /** Who said it and its stage, as on a list entry. */
   said_by?: string;
   stage?: MemoryStage;
+  /** The row's kind and state, as on a list entry. */
+  kind_state?: KindState;
   /** The tags a person's edit or pin writes to decide a row that reads undecided by its
    *  tags; empty for any other row. */
   kept_tags?: string[];
@@ -1209,10 +1238,10 @@ export interface ConflictRow {
   capture_origin?: "claude-code" | "codex" | "";
 }
 
-/** The namespace's Review queue counts from one read: `total` conflicted and `proposals`
- *  pending (absent from a server that does not count them). `fresh` counts now instead of
- *  answering from the replica's minute-long cache (the review queue, and the sidebar's read
- *  after a decision; its minute polls take the cache). */
+/** The namespace's Review queue counts from one read: `total` conflicted rows,
+ *  `open_conflicts` open conflicts and `proposals` pending (absent from a server that does not count them). `fresh`
+ *  counts now instead of answering from the replica's minute-long cache (the review queue,
+ *  and the sidebar's read after a decision; its minute polls take the cache). */
 export function countReview(
   id: Pick<Identity, "org" | "namespace">,
   opts: RequestOpts & { fresh?: boolean } = {},
@@ -1226,9 +1255,17 @@ export function countReview(
 
 export interface ReviewCounts {
   total?: number | null;
+  /** Two conflicted rows that name each other count once, as a person decides them. */
+  open_conflicts?: number | null;
   proposals?: number | null;
   backlog?: ConflictBacklog | null;
 }
+
+/** The open conflicts a count says wait, as a person counts them, or the conflicted rows
+ *  from a replica a release behind, which answers no `open_conflicts`; null when it says
+ *  neither. */
+export const openConflicts = (r: Pick<ReviewCounts, "total" | "open_conflicts">): number | null =>
+  r.open_conflicts ?? r.total ?? null;
 
 export interface ConflictSourceCounts {
   plugin_captured: number;
@@ -1283,6 +1320,10 @@ export interface ClaimReleaseResponse {
 export interface MyNamespaceEntry {
   namespace: string;
   role: "viewer" | "writer" | "admin" | "jwt";
+  /** The role the token holds there, as the server's gate answers it: on a `jwt` row, and on
+   *  every active row of a token scoped per namespace or delegated, whose own role can be
+   *  below the grant's. Null on other rows, and when it holds none or it was not read. */
+  token_role?: "viewer" | "writer" | "admin" | null;
   status?: "active" | "pending";
   pending_role?: "viewer" | "writer" | "admin" | null;
   pending_since?: string | null;
@@ -1330,7 +1371,7 @@ export interface MemoryProvenanceLink {
 export interface MemoryProvenance {
   found: boolean;
   source_trace: string;
-  source_kind: string; // conversation | learning | run | contrast | document | extracted | observed | consolidated | app | manual | other
+  source_kind: string; // conversation | learning | run | contrast | document | memory | extracted | observed | consolidated | app | manual | other
   source_label: string;
   thread_id: string;
   thread_exists: boolean; // is the source conversation live for the caller (retained, in read scope and session reach)?
@@ -1341,6 +1382,12 @@ export interface MemoryProvenance {
   written_at: string;
   source_resource_id: string; // primary cited source (file/doc/URL), if stamped
   links: MemoryProvenanceLink[]; // authored derived_from/etc. edges (memory.link)
+  /** The namespace a copy wrote this key from, which later writes to the key keep; "" for a
+   *  key no copy wrote or a namespace the caller does not read, and absent from a server a
+   *  release behind. */
+  copied_from_namespace?: string;
+  /** The source memory's key while it is live where the caller reads it; "" otherwise. */
+  copied_from_key?: string;
 }
 
 export interface CopyToResult {

@@ -108,11 +108,21 @@ class RequestWork:
     # of the row the call acts on (`note_row_namespace`); None again once the call
     # answers that the row is not there (`drop_row_namespace`).
     row_namespace: tuple[str, str] | None = None
+    # The checks that admitted the calling principal on a namespace while the call's
+    # handler ran (`note_handler_check`): (org, namespace) to the name and rank of the
+    # highest role admitted. None until a handler starts; `noting_handler_checks` only
+    # while one runs.
+    handler_checks: dict[tuple[str, str], tuple[str, int]] | None = None
+    noting_handler_checks: bool = False
     # The call the transport's gate judged, with the labels its ledger row is filed under
     # (`keep_policy_call`), for the handler that finds the namespace of the row the call
     # acts on and asks the gate there. It holds the call's arguments: kept out of the
     # repr, and None again once the call ends (`drop_policy_call`).
     policy_call: object | None = field(default=None, repr=False)
+    # The agent of the MCP connection the call came over, for a call that names no agent
+    # or names the connection's (`note_connection_agent`): the agent its ledger row is
+    # filed under, whatever the op. None over HTTP and for a call that names another.
+    connection_agent: str | None = None
     # The call was answered from a stored idempotent result: no handler ran, so the usage
     # meter does not bill it again (`server.observability.usage_meter`).
     replayed: bool = False
@@ -334,6 +344,43 @@ def row_namespace() -> tuple[str, str] | None:
     return bag.row_namespace if bag is not None else None
 
 
+@contextmanager
+def handler_checks_noted() -> Iterator[None]:
+    """Keep each check that admits the calling principal on a namespace while the handler
+    inside runs (`note_handler_check`), starting from none. What was kept stays readable
+    once the handler has answered or failed (`handler_checks`); a check made after it
+    keeps nothing."""
+    bag = _current.get()
+    if bag is not None:
+        bag.handler_checks, bag.noting_handler_checks = {}, True
+    try:
+        yield
+    finally:
+        if bag is not None:
+            bag.noting_handler_checks = False
+
+
+def note_handler_check(org: str, namespace: str, role: str, rank: int) -> None:
+    """Keep that a check admitted the calling principal on (org, namespace) at the role
+    named `role`, whose rank is `rank`: the highest role per pair. Nothing while no
+    handler runs. It is kept also while diagnostics hide the bag: the stored answer of
+    the call records it."""
+    bag = _current.get()
+    if bag is None or not bag.noting_handler_checks or bag.handler_checks is None:
+        return
+    held = bag.handler_checks.get((org, namespace))
+    if held is None or held[1] < rank:
+        bag.handler_checks[(org, namespace)] = (role, rank)
+
+
+def handler_checks() -> dict[tuple[str, str], tuple[str, int]]:
+    """What `note_handler_check` kept for this request's handler: (org, namespace) to the
+    name and rank of the highest role admitted. Empty when no check was kept or outside a
+    request."""
+    bag = _current.get()
+    return dict(bag.handler_checks or {}) if bag is not None else {}
+
+
 def keep_policy_call(call: object) -> None:
     """Keep the call the transport's gate judged, with the labels its ledger row is filed
     under, until the call ends (`drop_policy_call`)."""
@@ -356,6 +403,22 @@ def policy_call() -> object | None:
     None when the gate kept no call, once the call ended, or outside a request."""
     bag = _current.get()
     return bag.policy_call if bag is not None else None
+
+
+def note_connection_agent(agent: str) -> None:
+    """Note the agent of the MCP connection this call came over. The transport calls it
+    for a call that names no agent, or the connection's own: the call's ledger row is
+    filed under it."""
+    bag = _current.get()
+    if bag is not None:
+        bag.connection_agent = agent
+
+
+def connection_agent() -> str | None:
+    """What `note_connection_agent` kept for this request, also when diagnostics hide
+    the bag; None over HTTP, for a call that names another agent, or outside a request."""
+    bag = _current.get()
+    return bag.connection_agent if bag is not None else None
 
 
 def mark_replayed() -> None:
@@ -590,6 +653,7 @@ __all__ = [
     "RequestWork",
     "admitted_scope",
     "begin",
+    "connection_agent",
     "current",
     "drop_policy_call",
     "drop_row_namespace",
@@ -598,6 +662,7 @@ __all__ = [
     "next_query_seq",
     "note_ch_refused",
     "note_ch_summary",
+    "note_connection_agent",
     "note_document_section",
     "note_injected",
     "note_lowered_hit",

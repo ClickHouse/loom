@@ -225,13 +225,17 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
         "requested_repository",
         "readable_repository",
     )
-    # memory.apply_everywhere authorizes where it resolves the head it revises, and
-    # decision.review where it finds the decision its id names.
+    # memory.apply_everywhere authorizes where it resolves the head it revises,
+    # decision.review where it finds the decision its id names, and erasure.list and
+    # erasure.status in the function their handler runs inside `repositories_read_once`.
+    from server.erasure.app import handlers as erasure_handlers
     from server.memory.app import apply_everywhere, decision_review
 
     gated_in = {
         "memory.apply_everywhere": apply_everywhere._resolve,
         "decision.review": decision_review._reviewed_row,
+        "erasure.list": erasure_handlers._erasure_list,
+        "erasure.status": erasure_handlers._erasure_status,
     }
     for name in _ROW_SCOPED:
         src = inspect.getsource(gated_in.get(name, _op(name).handler))
@@ -842,8 +846,8 @@ def registered(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, str]]:
 
     asked: list[tuple[str, str, str]] = []
 
-    async def _record(org: str, namespace: str, *, subject: str, op_name: str, **_: Any) -> bool:
-        asked.append((namespace, subject, op_name))
+    async def _record(org: str, namespace: str, *, auth: Any, op_name: str, **_: Any) -> bool:
+        asked.append((namespace, auth.subject, op_name))
         return True
 
     monkeypatch.setattr(namespace_autoregister, "ensure_registered", _record)

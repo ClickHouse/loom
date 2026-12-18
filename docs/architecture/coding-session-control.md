@@ -706,11 +706,11 @@ switch records marks the briefs not yet told as told (`forgetBriefs`), before a 
 queues its own: under Claude Code a prompt that is only a switch is blocked and delivers
 nothing, so after `work new` or `work close` the next prompt would otherwise give the
 agent the brief of a workstream the session has left. The brief must reach the agent
-inline, and Claude Code shows a hook's text whole only up to 10,000 characters
-(`PRIMER_TEXT_MAX`): on a prompt that carries a brief, `mergedAnswer` in
-`hooks/loom-record.mjs` drops whole script contexts from the last until the answer fits,
-never the switch line or the brief. Under Codex, `relayContext` puts it after the
-person's line.
+inline, so the answer stays within 10,000 bytes of UTF-8 (`PRIMER_TEXT_MAX`; Claude Code
+shows 10,000 characters whole, and Codex keeps about as many bytes inline): on a prompt
+that carries a brief, `mergedAnswer` in `hooks/loom-record.mjs` drops whole script
+contexts from the last until the answer fits, never the switch line or the brief. Under
+Codex, `relayContext` puts it after the person's line.
 
 ### Help and the session start
 
@@ -836,9 +836,9 @@ back, no side B and no decision: a later flag may be the id cut, which a resolve
 so a token that reads the whole namespace decides it. The queue compares
 `conflict_with`, not the version: a later flag or unlink of the row writes at its read
 version + 1, which an epoch-nanosecond version read as a JSON number does not show.
-`memory.health` reports `conflicted` (`conflicts_ops.conflicted_count`): the count the session primer's
-conflicts line and the Review queue badge read, cached per read scope for
-`LOOM_MEMORY_CONFLICTS_COUNT_TTL_S`.
+`memory.health` reports `conflicted` (`conflicts_ops.conflicted_count`): the count the
+session primer's conflicts line reads, and `total` beside the Review queue's
+`open_conflicts`, cached per read scope for `LOOM_MEMORY_CONFLICTS_COUNT_TTL_S`.
 
 **After the response.** The probe's reads run before the write answers; the mark and
 its audit row run in a task after it (`after_write.schedule`), at most

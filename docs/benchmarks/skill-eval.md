@@ -188,7 +188,11 @@ skill's text, the capture-review cases, which grade its "Review" section
 and run the plugin's script through Bash (`--allow-tools Bash` grants it), and the
 decisions cases, which grade its "Choices" section: a choice between options is recorded
 with `decision.record`, each rejected option with why, and a team choice the repository's
-trunk refuses is recorded in the session's namespace.
+trunk refuses is recorded in the session's namespace. It also runs the `loom-kinds` cases,
+which grade its "Development knowledge" section: a benchmark that shows a hypothesis wrong
+is recorded with `experiment.record`, an approach dropped for cost is set aside rather
+than deleted, and `memory.chain` is read before a decision is reversed or explained,
+naming a waiting suggestion only as unaccepted, never as a reason.
 
 This grades each run from the tool trace, offline: the Loom MCP server is a mock
 (`evals/mocks/loom/`), so nothing is written. A case runs in the session a plugin user
@@ -208,10 +212,13 @@ has:
   to the run's cost and time. A run's loom calls share a budget of four times the case's
   `max_turns`, and each memory case sets `timeout_seconds: 900`.
 - The stand-in matches a search by shared words, with no embedding, and answers memory
-  rows only. It holds one row before a session's first call, a fact of the report case
-  that another person wrote and locked: a write to it is refused as the server refuses
-  one, and `knowledge.reports.submit` through `loom_op` files the report. A decision
-  recorded in the reader case's trunk is refused as the server refuses a reader's write.
+  rows only. Before a session's first call it holds a fact of the report case that
+  another person wrote and locked: a write to it is refused as the server refuses
+  one, and `knowledge.reports.submit` through `loom_op` files the report. It also holds
+  a note kept for one branch, which a search finds only with `include_scoped: true`, and
+  the rows of a namespace of development knowledge, which the `loom-kinds` cases read. A
+  decision recorded in the reader case's trunk is refused as the server refuses a reader's
+  write.
   No other writer acts during a session, and nothing survives the run.
 - `--scaffold` runs each case's scaffold script. It saves a placeholder credential in the
   run's temporary home, so the plugin's session-start hook attempts no sign-up and prints

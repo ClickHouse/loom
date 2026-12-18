@@ -88,6 +88,11 @@ class HealthState:
     repo_sandbox: bool | None = None
     # Why the host layout refuses sandboxed jobs ('' = it does not).
     repo_sandbox_refusal: str = ""
+    # Whether ClickHouse answered `/v1/health`'s ping: None = not pinged (`loom doctor`,
+    # the `loom.health.problems` gauge).
+    ch_ok: bool | None = None
+    # The ping's error kind when it failed ('' when it named none).
+    ch_error: str = ""
     # Whether a read as LOOM_CH_READER_USER worked: None = not probed or unset.
     ch_reader_ok: bool | None = None
     # ClickHouse's answer when that read failed.
@@ -364,7 +369,8 @@ def _revocation_problems(settings: Any, state: HealthState) -> list[Problem]:
     age = state.revocation_age_s
     if age is None or not settings.auth_actually_required():
         return []
-    fix = "Check this process can reach ClickHouse; the snapshot reloads on the next refresh."
+    store = "Postgres (LOOM_PG_DSN)" if pg.enabled() else "ClickHouse"
+    fix = f"Check this process can reach {store}; the snapshot reloads on the next refresh."
     if age == float("inf"):
         return [
             Problem(
@@ -1006,6 +1012,34 @@ def _git_proxy_problems(settings: Any, state: HealthState) -> list[Problem]:
     ]
 
 
+def _clickhouse_problems(state: HealthState) -> list[Problem]:
+    """The failed ping a 503 reports, so a degraded `status` never lists only the
+    warnings it does not cause. ClickHouse may be up and busy: the ping is refused
+    OVERLOADED or BACKEND_TIMEOUT like any statement. ClickHouse's query limit (202)
+    reaches it as a DatabaseError: the client leaves 202 unmapped, since a user's own
+    limit answers it too (`insights.query` reads the analyst's as a rate limit)."""
+    if state.ch_ok is not False:
+        return []
+    kind = f" ({state.ch_error})" if state.ch_error else ""
+    return [
+        Problem(
+            "clickhouse_unreachable",
+            "error",
+            f"ClickHouse did not answer this server's ping{kind}: reads and writes that "
+            "need it fail until it does.",
+            "Check that ClickHouse at LOOM_CH_HOST and LOOM_CH_PORT is running and accepts "
+            "LOOM_CH_USER. OVERLOADED or BACKEND_TIMEOUT usually means it is up and busy: "
+            "every pooled connection of this process is taken (LOOM_CH_POOL_MAXSIZE), or "
+            "ClickHouse is slow or short of memory; a DatabaseError whose log line has "
+            "code 202 means ClickHouse is at one of its concurrent-query limits, and "
+            "ClickHouse's line names which ('Requests fail with BACKEND_TIMEOUT or "
+            "OVERLOADED' in docs/operations/troubleshooting.md). This server's log names "
+            "the error.",
+            source="runtime",
+        )
+    ]
+
+
 def _reader_user_problems(settings: Any, state: HealthState) -> list[Problem]:
     """The caller-shaped reads (code.grep, code.search with a pattern or globs,
     memory.aggregate, memory.record.query, run.reliance, run.revision_runs,
@@ -1066,7 +1100,8 @@ def _assistant_problems(settings: Any, state: HealthState) -> list[Problem]:
             "(local_requires_gateway_host while it is not) and a price for that billed route "
             "(LOOM_ASSISTANT_PRICE_MODEL), to answer through the gateway. "
             "With auth off, revocation_list_unready clears once this process next reads "
-            "loom.revoked_tokens from ClickHouse, and signing_keyring_unready once it reads "
+            f"loom.revoked_tokens from {'Postgres' if pg.enabled() else 'ClickHouse'}, and "
+            "signing_keyring_unready once it reads "
             f"loom.signing_keys{' from Postgres' if pg.enabled() else ''}. No database "
             "deletion or service restart is needed to inspect configuration.",
             source="runtime",
@@ -1160,8 +1195,10 @@ def _auth_attempt_problems(state: HealthState) -> list[Problem]:
             "15 minutes), so every such attempt answers 429 until older ones leave the "
             "window, even from a person who has signed in before; only keys that made an "
             "attempt within the window are let in.",
-            "Rate-limit the sign-in, sign-up and token routes by network at the proxy, or "
-            "raise LOOM_AUTH_ATTEMPTS_NEW_KEYS_PER_WINDOW when the traffic is real.",
+            "Rate-limit the sign-in, sign-up, token and client registration routes by "
+            "network at the proxy, or raise LOOM_AUTH_ATTEMPTS_NEW_KEYS_PER_WINDOW (for "
+            "oauth.register.all, the client registrations, "
+            "LOOM_OAUTH_REGISTRATIONS_PER_WINDOW) when the traffic is real.",
             source="runtime",
         )
     ]
@@ -1446,8 +1483,9 @@ def collect_problems(settings: Any, state: HealthState | None = None) -> list[Pr
         + _out_of_date_problems(st)
         + _audit_problems(st)
     )
-    # within a severity, the deployment's own problems first
-    return sorted(
+    # A failed ping leads, since what needs ClickHouse fails behind it; within a severity,
+    # the deployment's own problems first.
+    return _clickhouse_problems(st) + sorted(
         problems,
         key=lambda p: (SEVERITY_RANK.get(p.severity, 9), p.code in NOT_DEPLOYMENT_FAULTS, p.code),
     )

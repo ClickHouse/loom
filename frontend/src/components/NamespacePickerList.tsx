@@ -533,7 +533,7 @@ export function NamespacePickerList({
             setView("knowledge");
           }}
         >
-          Open collections in the Library
+          Open collections in Documents
         </Button>
         {/* One line: a taller footer shrinks the list and gives it a scrollbar. The button above
             says where collections are. */}
@@ -564,7 +564,7 @@ function inviteReason(
   const row = known.find((r) => r.namespace === namespace);
   if (!row && read.loading) return ROLE_LOADING;
   if (!row && read.unread) return unreadLine(false, namespace);
-  return manageLine(whoami, holdsDirectRow(known, namespace), row?.kind === "code", namespace);
+  return manageLine(whoami, holdsDirectRow(known, namespace), row?.kind === "code", namespace, row?.token_role);
 }
 
 /** The folded group a row belongs in, from the server's `kind`; a collection is set apart
@@ -706,7 +706,7 @@ function NamespaceRow({
         aria-current={active ? "true" : undefined}
         className="flex-1 min-w-0 text-left flex items-center gap-2 px-2 py-1.5 rounded-sm text-text"
       >
-        <RoleIcon role={r.role} kind={r.kind} status={r.status} />
+        <RoleIcon role={r.role} kind={r.kind} status={r.status} tokenRole={r.token_role} />
         <span className="flex-1 min-w-0">
           <span className="text-sm truncate block">{first}</span>
           {second && <span className="text-xs text-text-muted truncate block">{second}</span>}
@@ -741,10 +741,12 @@ function RoleIcon({
   role,
   kind,
   status,
+  tokenRole,
 }: {
   role: MyNamespaceEntry["role"];
   kind?: MyNamespaceEntry["kind"];
   status?: MyNamespaceEntry["status"];
+  tokenRole?: MyNamespaceEntry["token_role"];
 }) {
   // A request with no grant beside it gives no access until it is approved.
   if (status === "pending") {
@@ -753,7 +755,8 @@ function RoleIcon({
     );
   }
   const word = roleWord(kind, role);
-  const label = role === "jwt" ? "Your token's access" : `You're ${word === "admin" ? "an" : "a"} ${word}`;
+  const token = tokenRole ? `Your token's access: ${roleWord(kind, tokenRole)}` : "Your token's access";
+  const label = role === "jwt" ? token : `You're ${word === "admin" ? "an" : "a"} ${word}`;
   return (
     <Icon name={role === "admin" ? "star" : "user"} size="xs" color="var(--color-text-muted)" aria-label={label} />
   );

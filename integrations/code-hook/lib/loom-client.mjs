@@ -33,9 +33,11 @@ import { fileURLToPath } from "node:url";
 // than that, and a shorter grace would kill a fire-and-forget post before it
 // left a slow link.
 import { DEFAULT_BOUND_MS, boundMs, rttCachePath } from "./hook-bounds.mjs";
-import { INVISIBLE_CLASS, withoutTrailingSlashes, withoutUserInfo } from "./code-shunt.mjs";
+import { INVISIBLE_CLASS, readReference } from "./code-shunt.mjs";
+import { withoutTrailingSlashes } from "./end-strip.mjs";
 import { hookClient } from "./hook-client.mjs";
 import { readStdinText } from "./hook-stdin.mjs";
+import { escaped, hostAnswer } from "./host-text.mjs";
 import { claudeEndpoint, claudeEndpointOrNull, EndpointError, parseEndpoint } from "./mcp-endpoint.mjs";
 import { clientOf, entrypointHeaders, hookNameHeaders, promptHeaders } from "./prompt-context.mjs";
 import { normalizeToolName } from "./shell-command.mjs";
@@ -394,12 +396,6 @@ export function tokenSourceName(kind) {
 // the two line separators and the characters that render as nothing.
 const NOT_SHOWN = new RegExp(`[\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029${INVISIBLE_CLASS}]`, "gu");
 
-/** `c` as its escape: `\uXXXX`, or `\u{…}` past U+FFFF. */
-function escaped(c) {
-  const hex = c.codePointAt(0).toString(16);
-  return hex.length > 4 ? `\\u{${hex}}` : `\\u${hex.padStart(4, "0")}`;
-}
-
 /** The line that refuses `token`, which the lookup `kind` found, as a header
  *  value: it names the source and holds no part of the token. "" for a token
  *  whose every character is U+0020 to U+007E, and for no token. Nothing is
@@ -587,9 +583,7 @@ export function resolveCodeRepo(env = process.env) {
 
 /** A base URL as the hooks compare and send it: trimmed, no trailing slash. */
 export function normalizeUrl(url) {
-  return String(url || "")
-    .trim()
-    .replace(/\/+$/, "");
+  return withoutTrailingSlashes(String(url || "").trim());
 }
 
 /** Whether this process belongs to Claude Code's configured plugin entry. */
@@ -691,13 +685,14 @@ export function resolveProject(cwd, { top } = {}) {
 // and the readers can scope on it. The normalisation folds every URL shape of
 // one repository onto one string: scheme, user, `.git`, trailing slash and
 // case are dropped; ssh `host:owner/name` and https `host/owner/name` agree.
-// The remote is read without the user info of a URL (`withoutUserInfo`): the
+// The remote is read without the user info of a URL (`readReference`): the
 // string the id is a digest of, the slug and `host/owner/name` hold none.
 
-/** {id, slug, canonical} for a git remote URL read without its user info, or
- *  null when it has no host/owner/name. */
+/** {id, slug, canonical} for a git remote URL read as a repository reference
+ *  (`readReference`: without its user info), or null when it has no
+ *  host/owner/name or is longer than a reference may be. */
 export function repoIdentity(remoteUrl) {
-  let u = withoutUserInfo(remoteUrl);
+  let u = readReference(remoteUrl);
   if (!u) return null;
   u = u.replace(/^[a-z+]+:\/\//i, ""); // https://, ssh://, git+ssh://
   u = u.replace(/^[^@/]+@/, ""); // git@ / user@
@@ -951,7 +946,7 @@ function scopeFor(cwd, top = gitToplevel(cwd)) {
   // An agent's identity is its own token's: never the scope a person saved here.
   const cfg = agentMode() ? {} : loomConfig();
   // The first source with a value: a blank one is unset (the doctor's intended_namespace).
-  const first = (...values) => values.map((v) => String(v ?? "").trim()).find(Boolean) || "";
+  const first = (...values) => values.map((v) => String(v || "").trim()).find(Boolean) || "";
   const env = process.env;
   const org = first(env.LOOM_ORG, cfg.org, claims.org, "default");
   const agent = first(env.LOOM_AGENT, cfg.agent, hookClient());
@@ -1656,9 +1651,11 @@ export async function runHooksTogether(raw, urls, payload, waits, { alongside = 
   return answers;
 }
 
-/** Print a hook's answer for the host: one line of JSON. */
+/** Print a hook's answer for the host: one line of JSON, every text in it
+ *  with what is not drawn as its escape and a replaced tool input as given
+ *  (lib/host-text.mjs). */
 export function printHookAnswer(answer, done) {
-  process.stdout.write(JSON.stringify(answer) + "\n", done);
+  process.stdout.write(JSON.stringify(hostAnswer(answer)) + "\n", done);
 }
 
 /** With LOOM_HOOK_DEBUG=on, the first line of an error `script` swallowed,

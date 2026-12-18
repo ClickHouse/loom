@@ -414,12 +414,13 @@ export async function registerNamespace(
     owner_email: opts.owner_email,
     description: opts.description ?? "",
     visibility: opts.visibility ?? "private",
-    tags: opts.tags ?? [],
     active: opts.active ?? true,
     daily_cost_cap_usd: opts.daily_cost_cap_usd ?? 0.0,
     consolidation_enabled: opts.consolidation_enabled ?? false,
     requires_approval: opts.requires_approval ?? false,
   };
+  // Omitted tags keep the stored ones; a list sent replaces them.
+  if (opts.tags !== undefined) body["tags"] = opts.tags;
   if (opts.daily_user_cost_cap_usd !== undefined) {
     body["daily_user_cost_cap_usd"] = opts.daily_user_cost_cap_usd;
   }
@@ -476,7 +477,7 @@ export async function registerNamespace(
 
 /** Rewrite an existing namespace's row with `patch` applied. The fields the settings
  * views show are carried from `ns` (a fresh namespace.get); every setting not sent here
- * keeps its stored value server-side. `tags` are replaced whole, so they are always sent. */
+ * keeps its stored value server-side. */
 export async function reregisterNamespace(
   id: Pick<Identity, "org" | "namespace">,
   ns: NamespaceInfo,
@@ -576,6 +577,9 @@ export interface AdminUserRow {
   contact_email: string;
   grants: UserNamespaceGrant[];
   is_platform_admin: boolean;
+  /** An org admin of the org by its row; null where the deployment keeps no org admins,
+   *  absent from a server a release behind. */
+  is_org_admin?: boolean | null;
   last_active: string | null;
   has_password_auth: boolean;
 }
@@ -619,6 +623,12 @@ export async function adminListUsers(
     },
     opts.signal,
   );
+}
+
+/** Make or remove an org admin of `org`: the caller's own org, unless a platform admin calls.
+ *  A removal of the org's last org admin is refused (`reason: "last_org_admin"`). */
+export async function changeOrgAdmin(org: string, subject: string, admin: boolean): Promise<void> {
+  await post(admin ? "/v1/org.admin.add" : "/v1/org.admin.remove", { org, subject });
 }
 
 // ===== Erasure history =====

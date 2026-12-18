@@ -216,7 +216,7 @@ export async function remoteBranches(
 
 /** A maintainer retires a repository index, however it was added; `confirm` must equal
  *  the namespace. The rows leave through an erasure saga — `erasure_id` follows it under
- *  Audit log → Erasures; the mirror goes when no other branch uses it. An operator-configured
+ *  Holds and erasures → Erasures; the mirror goes when no other branch uses it. An operator-configured
  *  entry stays retired while the deployment's configuration lists it. */
 export interface CodeRepoRemoveResult {
   org: string;

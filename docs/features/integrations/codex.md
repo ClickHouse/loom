@@ -57,9 +57,11 @@ not run, including under `codex exec`. Approval permits execution; use
 Until `loom-session-switch` is trusted, a `loom:` switch gets no answer, `loom: save`
 saves nothing and `loom: work` binds no workstream; until
 `loom-tool-hold` is trusted, the agent's Loom tools are not held while the session is
-[off the record](claude-code.md#off-the-record); and until `loom-session-start` is
-trusted, a fork or a `/clear` of an off session starts on the record. The `hooks` row of
-the `loom-status` skill names a Loom hook Codex has not run.
+[off the record](claude-code.md#off-the-record); until `loom-session-start` is
+trusted, a fork or a `/clear` of an off session starts on the record; and until
+`loom-namespace-health` is trusted, no reply ends with the namespace audit's line, the
+capture review line or the offer of [suggestions](claude-code.md#suggestions). The
+`hooks` row of the `loom-status` skill names a Loom hook Codex has not run.
 
 ### The token
 
@@ -180,12 +182,15 @@ run shares none.
 | out-of-date memories                                             | one out-of-date memory prints in the needs-attention section, under its question; where a due recording, `record_sessions`, lost-start-write or code-recording notice takes the section's first line, the memories stay in the primer with their label ([needs attention](claude-code.md#needs-attention-at-session-start))                                                                                                                                                                                                                                                                                                |
 | Codex's own memories                                             | with `features.memories` on and rollout summaries in its memories folder, session start counts them and tells the user once how to switch them off; `LOOM_NATIVE_MEMORY=both` or `"native_memory": "both"` in `~/.loom/config.json` drops the line and keeps the notice for a new turn-on ([needs attention](claude-code.md#needs-attention-at-session-start))                                                                                                                                                                                                                                                             |
 | no `capture_review` option                                       | [capture review](claude-code.md#capture-review) is turned on by `LOOM_CAPTURE_REVIEW=on`, by `capture_review` in `~/.loom/config.json`, or by saying "hold Loom memories" in a session; its notice is the section's `Tell the user once: …` line, then the agent's waiting line and, at most once a session, the line a reply ends with                                                                                                                                                                                                                                                                                    |
+| `loom-namespace-health` runs at Stop only                        | the namespace audit and the [suggestion](claude-code.md#suggestions) count are asked at the session's first Stop, which waits for their answers; a count that got no answer is asked again at a Stop 10 minutes later                                                                                                                                                                                                                                                                                                                                                                                                      |
 | no launcher reads a shell command before its hooks start         | `loom-pr-offer` starts after every shell command and returns at once unless the command ran `gh pr create` or `gh pr edit`; the [decisions block offer](claude-code.md#decisions-blocks-in-pull-requests) is otherwise the same, and with no `pr_decisions` option, `LOOM_PR_DECISIONS=off` or `"pr_decisions": "off"` in `~/.loom/config.json` turns it off; it is silent too when the repository's maintainers turned its decisions blocks off ([decisions in pull requests](../tasks-and-decisions.md#decisions-in-pull-requests))                                                                                      |
 | identity                                                         | run ids are `cx-<session_id>`, the default agent is `codex`, session memories carry `source:codex`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 
 SessionStart fires on `startup`, `resume`, `clear`, `compact` and `fork`; the primer is printed
 to stdout, which Codex adds as developer context. Every command in `hooks/hooks.json`
-names the client as the script's third argument (`… PostToolUse codex`).
+names the client as the script's third argument (`… PostToolUse codex`). As under Claude
+Code, every text a hook hands its host shows each character that is not drawn as its escape
+([recalled content](claude-code.md#recalled-content-and-local-data)).
 
 ## Documents that cover a file
 
@@ -229,29 +234,31 @@ hooks are [approved](#approve-the-hooks).
 
 ## AGENTS.md
 
-With the plugin, run the `loom-setup` skill (`$loom-setup`) once in each repository. Where
-prompts get no code pointers it
-writes [the instruction block](claude-code.md#the-instruction-block) into `AGENTS.md` at
-the repository root; without that block the agent rarely searches Loom's code index. It
-writes nothing under `LOOM_MODE=memory` or in a checkout no index holds, and says why.
-Codex has no install option, so the variables decide
+With the plugin, run the `loom-setup` skill (`$loom-setup`) once in each repository.
+Where prompts get no code pointers it prints
+[the instruction block](claude-code.md#the-instruction-block) for `AGENTS.md` at the
+repository root, for you to paste, and changes no file; `$loom-setup --write` writes it
+there. Without that block the agent rarely searches Loom's code index. It has no block
+under `LOOM_MODE=memory` or in a checkout no index holds, and says why. Codex has no
+install option, so the variables decide
 [what a prompt gets](claude-code.md#what-a-prompt-gets): `LOOM_PROMPT_PACK` is `auto`
-when unset, which adds the code index's pointers to each prompt where the Loom the session
-talks to holds the checkout's own repository and sends no prompt text to the code index
-elsewhere, `on` or `off`; `LOOM_PROMPT_RECALL` sets the memory recall and
-`LOOM_PROMPT_CONTEXT=off` stops both. A prompt that asks about past sessions ("why did we",
-"last time") also gets the past-session turns that hold its words, on at most three prompts
-a session, as [under Claude Code](claude-code.md#claude-does-not-call-loom-tools).
-`LOOM_PROMPT_PACK=off` is the one line that turns the pointers off. Where prompts get pointers the skill writes no block and removes the one it
-finds: the pointer block of a search answer says what to do with it. Run the skill again
-after setting or
-unsetting the variable or
-once the repository's index is ready; `LOOM_PROMPT_CONTEXT` does not change the block.
-`$loom-setup --remove` takes the block out, and the `loom-status` skill warns when a
-checkout lacks the block it needs. Where prompts get pointers it warns of a block the
-file holds: any block under `LOOM_PROMPT_PACK=on`, and with the variable unset or `auto`
-only one that is not the current text. Where the repository's own Markdown files are not
-Loom documents, the skill relays the server's `loom:` notice
+when unset, which adds the code index's pointers to each prompt where the Loom the
+session talks to holds the checkout's own repository and sends no prompt text to the code
+index elsewhere, `on` or `off`; `LOOM_PROMPT_RECALL` sets the memory recall and
+`LOOM_PROMPT_CONTEXT=off` stops both. A prompt that asks about past sessions ("why did
+we", "last time") also gets the past-session turns that hold its words, on at most three
+prompts a session, as
+[under Claude Code](claude-code.md#claude-does-not-call-loom-tools).
+`LOOM_PROMPT_PACK=off` is the one line that turns the pointers off. Where prompts get
+pointers the skill adds no block and removes the one it finds (with `--write`; without
+it, it says what to remove): the pointer block of a search answer says what to do with
+it. Run the skill again after setting or unsetting the variable or once the repository's
+index is ready; `LOOM_PROMPT_CONTEXT` does not change the block.
+`$loom-setup --remove --write` takes the block out, and the `loom-status` skill warns
+when a checkout lacks the block it needs. Where prompts get pointers it warns of a block
+the file holds: any block under `LOOM_PROMPT_PACK=on`, and with the variable unset or
+`auto` only one that is not the current text. Where the repository's own Markdown files
+are not Loom documents, the skill relays the server's `loom:` notice
 [as under Claude Code](claude-code.md#the-instruction-block) and never turns them on
 itself: an admin of the repository runs `loom docs enable --repo <repo>` in their own
 terminal ([turning them on from a terminal](../code-index/repositories.md#turning-them-on-from-a-terminal)).
@@ -286,10 +293,11 @@ repository, and with `&schema_profile=compact` on its URL lists the code tools a
 through such an entry leaves `schema_profile` off the URL.
 The [headless bots guide](../../guides/headless-bots.md) covers scheduled and CI runs.
 
-`codex exec` gives a hook nothing that tells it from an interactive session. With
-[capture review](claude-code.md#capture-review) on, a run's reply can end with Loom's
-line about memories waiting for review, which costs the run one more model request: set
-`CI=true` in the run's environment, or run it in agent mode, and no such line is added.
+`codex exec` gives a hook nothing that tells it from an interactive session. A run's
+reply can end with Loom's line about memories ([capture review](claude-code.md#capture-review))
+or [suggestions](claude-code.md#suggestions) waiting for review, which costs the run one
+more model request: set `CI=true` in the run's environment, or run it in agent mode, and
+no such line is added.
 
 ## Checking it works
 

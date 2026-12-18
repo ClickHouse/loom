@@ -8,26 +8,6 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 <!-- prettier-ignore-start -->
 
-## `decision.chain`
-
-Trace a decision's chain: upstream (what caused or influenced it, and what it depends_on or is derived_from) and/or downstream (what it went on to cause, and what rests on it), up to 4 hops over the…
-
-`POST /v1/decision.chain` · MCP `loom_decision_chain` · role `viewer` · read · not listed under the MCP `all` toolset
-
-| Input field | Type | Default | Meaning |
-| --- | --- | --- | --- |
-| `org` | `str` | required | The tenant (first element of the identity tuple). |
-| `namespace` | `str` | required | The namespace the op reads or writes. |
-| `memory_key` | `str` | required | The key to start the walk from, usually a decision's. |
-| `direction` | `Literal['upstream', 'downstream', 'both']` | `'both'` | `upstream` follows what led here and what it rests on, `downstream` what it led to and what rests on it, `both` walks each. |
-| `max_hops` | `int` | `3` | How many edges away to walk, 1-4. |
-
-| Output field | Type | Meaning |
-| --- | --- | --- |
-| `seed` | `str` | The starting key, echoed. |
-| `seed_decision` | `DecisionRow \| None` | The seed's decision record; null when the seed is not an active decision. |
-| `nodes` | `list[ChainNodeRow]` | Every key reached over `caused`, `influenced`, `derived_from` or `depends_on` edges, each once, nearest hop first. |
-
 ## `decision.outcome`
 
 Close the loop on a decision once reality has answered: record what actually happened and whether it worked (success).
@@ -153,7 +133,7 @@ Record a DECISION as a first-class object — call it whenever you choose betwee
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `memory_key` | `str` | The decision's key, derived from category + scenario; pass it to `decision.outcome` and `decision.chain`. |
+| `memory_key` | `str` | The decision's key, derived from category + scenario; pass it to `decision.outcome` and `memory.chain`. |
 | `record_id` | `str` | The id of the `decision` record version written. |
 | `superseded_prior` | `bool` | True when an active decision for the same category + scenario existed and is now superseded by this one. |
 | `edges_written` | `int` | How many `caused` / `influenced` edges were written; a failed link is skipped. |

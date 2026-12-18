@@ -53,7 +53,7 @@ from typing import Any
 import httpx
 
 from server.clients import _http
-from server.core import request_work
+from server.core import pg, pg_registry, request_work
 from server.core.llm_free import reads_llm_free
 from server.llm import customer
 from server.llm.json_text import strip_code_fence
@@ -429,20 +429,25 @@ async def get_namespace_rerank_config(
 
     Returns ("", "") when not configured.
     """
-    from server.core.ch import get_client
-
     try:
-        row = await get_client().query_one(
-            """
-            SELECT
-                ifNull(rerank_endpoint, '') AS rerank_endpoint,
-                ifNull(rerank_prompt_template, '') AS rerank_prompt_template
-            FROM loom.namespaces FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-            LIMIT 1
-            """,
-            params={"org": org, "ns": namespace},
-        )
+        if pg.enabled():
+            row = await pg_registry.row(
+                org, namespace, ("rerank_endpoint", "rerank_prompt_template")
+            )
+        else:
+            from server.core.ch import get_client
+
+            row = await get_client().query_one(
+                """
+                SELECT
+                    ifNull(rerank_endpoint, '') AS rerank_endpoint,
+                    ifNull(rerank_prompt_template, '') AS rerank_prompt_template
+                FROM loom.namespaces FINAL
+                WHERE org = {org:String} AND namespace = {ns:String}
+                LIMIT 1
+                """,
+                params={"org": org, "ns": namespace},
+            )
     except Exception as e:  # noqa: BLE001 — a failed config read means no reranker
         _degradations.partial("memory.search", "rerank_config_unread", e)
         log.warning("rerank config lookup failed: %s", e)

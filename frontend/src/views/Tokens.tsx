@@ -771,7 +771,12 @@ function TokenForm({
       setMoved("");
       setNsRole((m) => ({ ...m, [ns]: "admin" }));
       setNewNs("");
-      toast(`Created ${ns}; you are its admin`, "ok");
+      toast(
+        fresh.some((r) => r.namespace === ns && r.role === "admin")
+          ? `Created ${ns}; you are its admin`
+          : `Created ${ns}`,
+        "ok",
+      );
     } catch (e) {
       toastError("Failed to create namespace", e);
     } finally {

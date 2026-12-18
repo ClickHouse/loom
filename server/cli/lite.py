@@ -439,7 +439,7 @@ def _bundled_extractor(settings: Any, data: Path, env: dict[str, str]) -> _Extra
 
 def run(args: argparse.Namespace) -> int:
     if _WINDOWS:
-        # Redirected output from an SDK launch can have a legacy Windows encoding.
+        # Piped output from an SDK launch can have a legacy Windows encoding.
         for stream in (sys.stdout, sys.stderr):
             if hasattr(stream, "reconfigure"):
                 stream.reconfigure(encoding="utf-8", errors="backslashreplace")

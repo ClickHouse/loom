@@ -20,9 +20,11 @@ from server.auth.grant_claims import (
     to_its_end_within_claims,
     trusts_change,
 )
+from server.core import pg, pg_mirrors, pg_registry
 from server.core.errors import AuthInsufficientError, GrantBusyError
 from server.core.logging_config import log_value
 from server.core.naming import SSO_NAMESPACE_PREFIX
+from server.core.principals import account_address_refusal
 from server.core.shielded import drain_waits_for, to_its_end
 from server.observability import audit
 from server.settings import settings
@@ -163,7 +165,7 @@ async def _verified_elsewhere(org: str, namespace: str, email: str) -> bool:
     from server.core.ch import get_client, own_write_reads
     from server.core.grant_sql import VERIFIED_EMAIL_SQL
 
-    with own_write_reads():
+    with own_write_reads(), pg_mirrors.reading(pg_mirrors.orgs([org])):
         row = await get_client().query_one(
             f"""
             SELECT 1 AS held FROM loom.namespaces FINAL
@@ -176,12 +178,31 @@ async def _verified_elsewhere(org: str, namespace: str, email: str) -> bool:
     return row is not None
 
 
+async def _account_naming(email: str) -> dict[str, Any] | None:
+    """An active account of any org whose contact email is `email`, read from the Postgres
+    head under the Postgres authority."""
+    from server.core.ch import get_client
+
+    if pg.enabled():
+        rows = await pg_registry.select(
+            ("org", "namespace"), "contact_email = $1 AND active", email, limit=1
+        )
+        return rows[0] if rows else None
+    return await get_client().query_one(
+        "SELECT org, namespace FROM loom.namespaces FINAL "
+        "WHERE contact_email = {email:String} AND active = 1 LIMIT 1",
+        params={"email": email},
+    )
+
+
 async def link_plan(
     email: str, org: str, namespace: str, *, admit: Admit | None = None
 ) -> dict[str, Any]:
     """What `link_account` would change: the account row, the address it names
     now, the grants under it to carry to the subject revoked (its revoked ones,
-    or all of them when it is another account's verified email, `elsewhere`).
+    or all of them when it names another account or another principal,
+    `elsewhere`: another account's verified email, or an address that spells
+    another subject, `account_address_refusal`).
     Raises ValueError when it cannot take `email`. `admit` is awaited for the org of
     another account that names `email`: the refusal names that account where its org
     admits the caller, and the address alone where it refuses."""
@@ -197,7 +218,8 @@ async def link_plan(
             "servers' settings: where they run, or through /v1/admin/sso.link"
         )
     email = email.strip().lower()
-    if "@" not in email:
+    # An account's address is a spelling of its owner, so never one that spells another subject.
+    if "@" not in email or account_address_refusal(email):
         raise ValueError(f"{email!r} is not an email address")
     with own_write_reads():
         row = await namespaces.fetch_row(org, namespace)
@@ -218,11 +240,7 @@ async def link_plan(
                 raise ValueError(f"{org}/{namespace} is linked to {email} already")
             # Registered under this address, or a link stopped before linking it.
             raise ValueError(f"{org}/{namespace} already names {email}: adopt it instead")
-        other = await get_client().query_one(
-            "SELECT org, namespace FROM loom.namespaces FINAL "
-            "WHERE contact_email = {email:String} AND active = 1 LIMIT 1",
-            params={"email": email},
-        )
+        other = await _account_naming(email)
         if other is not None:
             # Two accounts naming the address: its sign-in would reach neither.
             if admit and not await admit(other["org"]):
@@ -251,8 +269,11 @@ async def link_plan(
         # An unlinked password account's address was never verified here: its rows
         # do not admit this account. When it is another account's verified email,
         # its rows (a pending request too) are that account's and the link leaves
-        # them in place; else they admit no one.
-        elsewhere = not was_linked and await _verified_elsewhere(org, namespace, was)
+        # them in place; else they admit no one. An address that spells another
+        # subject, linked or not, names that principal: its rows are left the same way.
+        elsewhere = bool(account_address_refusal(was.strip())) or (
+            not was_linked and await _verified_elsewhere(org, namespace, was)
+        )
         if elsewhere:
             live = pending = []
     if was and pending:
@@ -275,8 +296,8 @@ async def link_plan(
             "they were meant for this account, and revoke them first"
         )
     # Each revoked row under the old address capped this account's tokens while the
-    # tie held, and when the address is another account's every row did (at rank
-    # 0): each is carried to the subject revoked, so the cap outlives the tie.
+    # tie held, and when the address is another account's or another principal's
+    # every row is carried: each goes to the subject revoked, so the cap outlives the tie.
     revoked = [g for g in grants if elsewhere or g["revoked_at"] is not None] if was else []
     if revoked:
         with own_write_reads():
@@ -291,6 +312,7 @@ async def link_plan(
     return {"row": row, "was": was, "revoked": revoked, "elsewhere": elsewhere}
 
 
+@pg_registry.landing()
 async def link_account(
     email: str, org: str, namespace: str, *, by: str, admit: Admit | None = None
 ) -> tuple[str, list[str], bool]:
@@ -298,13 +320,14 @@ async def link_account(
     registered under another address (a personal one, a `+tag`): its contact
     becomes `email` and it is linked, so the person keeps its subject, grants,
     namespaces and tokens. The operator vouches that `email` is theirs. A grant
-    revoked under the old address (any, when it is another account's verified
-    email) stops capping the person's tokens once the address is untied, so each
-    is carried to the subject, revoked. Holds the address as JIT holds it, so no
-    SSO sign-in makes a second account for it meanwhile. Returns the address it
-    had, the namespaces carried, and whether that address is another account's
-    verified email, as read under the account and email claims. `admit` is
-    `link_plan`'s, asked before anything is written."""
+    revoked under the old address (any, when it names another account or another
+    principal) stops capping the person's tokens once the address is untied, so
+    each is carried to the subject, revoked. Holds the address as JIT holds it,
+    so no SSO sign-in makes a second account for it meanwhile. Returns the
+    address it had, the namespaces carried, and whether that address names
+    another account or another principal (`link_plan`'s `elsewhere`), as read
+    under the account and email claims. `admit` is `link_plan`'s, asked before
+    anything is written."""
     from server.auth import identity_index
     from server.auth.authz import identity_write
     from server.auth.self_signup import CLAIM_TTL_S, email_claim
@@ -329,12 +352,17 @@ async def link_account(
             await sso_links.unlink(was, [(org, namespace)], by)
         old = str(row.get("contact_email") or "")
         await identity_index.account_added(email, org, role="member", verified=True)
-        # Insert-as-replace carrying every other column forward.
-        with identity_write(org):
-            await get_client().insert(
-                "loom.namespaces",
-                [{**row, "contact_email": email, "updated_at": max(now, row["updated_at"])}],
+        if pg.enabled():
+            await pg_registry.change(
+                org, namespace, lambda held: held and {**held, "contact_email": email}
             )
+        else:
+            # Insert-as-replace carrying every other column forward.
+            with identity_write(org):
+                await get_client().insert(
+                    "loom.namespaces",
+                    [{**row, "contact_email": email, "updated_at": max(now, row["updated_at"])}],
+                )
         await sso_links.link(email, [(org, namespace)], by)
     if old and old != email:
         await identity_index.account_gone(old, org)

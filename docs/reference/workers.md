@@ -206,8 +206,10 @@ the pass's outcome; `--failing` also lists a worker the server answered no state
 Four fields hold text a pass wrote, which can name any org the pass ran for:
 `last_error` (the failed leg's label and the error's message), `namespace` (the last
 namespace the pass reached), and the strings of `last_outcome` and `detail`. The route
-serves them with auth off and to a caller that every org of the namespace directory
-admits. Any other caller, and every token caller while the orgs or one org's decision
+serves them with auth off and to a caller that every org of the namespace directory,
+and on a cell every org the cell holds, admits
+([who that is on a cell](../operations/monitoring.md#worker-status)). Any other caller,
+and every token caller while the orgs or one org's decision
 cannot be read, gets each row without `last_error` and `namespace`, with `last_outcome`
 and `detail` cut to their numbers and flags; the state, `last_error_kind` (the error's
 class) and the counts are served to every caller. The error's text is in the server
@@ -315,6 +317,7 @@ adding its row.
 | `extraction_queue` | Replays deferred `memory.set_from_messages` requests. | `LOOM_EXTRACTION_QUEUE_ENABLED` | True | `LOOM_EXTRACTION_QUEUE_INTERVAL_SECONDS` | 15 |
 | `graph_relink` | Relink worker: row links for the facts rows hold by their key's link alone, and their row's sort key for the row links stored without one. | always on |  | fixed | 60 |
 | `identity_index_reconcile` | Rewrites the router's email-to-org index for each org this cell holds (`server/identity/app/identity_reindex.py`), a round over every org in name order about once a day. | always on with LOOM_CELL set |  | fixed | 86400 |
+| `identity_pg_retention_sweep` | Postgres retention worker for the identity plane: deletes each `loom.namespace_invites` row a week past its expiry, as the ClickHouse table's TTL drops it there, in keyset batches from the cursor its… | always on under the Postgres memory authority |  | `LOOM_PG_DELIVERY_INTERVAL_SECONDS` | 2 |
 | `instance_transfers` | Runs the exports, uploads and imports a platform admin queues over the API, one a pass. | always on |  | `LOOM_INSTANCE_TRANSFER_INTERVAL_SECONDS` | 30 |
 | `keeper_sweep` | Delete the KeeperMap keys a process died holding (`server.core.leases.DEAD_KEYS`): leases and claims an hour past their expiry, and graph projection slots a day old; in Postgres mode also the… | always on |  | `LOOM_KEEPER_SWEEP_INTERVAL_SECONDS` | 3600.0 |
 | `knowledge_chunk_terms` | Postings fill: completes each namespace's postings, checks them hourly and removes the postings of chunks that are gone. | always on |  | fixed | 60 |
@@ -362,6 +365,7 @@ adding its row.
 | `task_event_send` | Under the Postgres authority, sends the task events committed in `loom.task_outbox` to ClickHouse's `loom.task_events` (server/tasks/store/pg_task_outbox.py); always on, since every task event cursor… | always on under the Postgres memory authority |  | `LOOM_TASK_EVENT_SEND_INTERVAL_SECONDS` | 1 |
 | `task_lease_sweep` | Task inbox sweeper. | `LOOM_TASK_LEASE_SWEEP_ENABLED` | True | `LOOM_TASK_LEASE_SWEEP_INTERVAL_SECONDS` | 60 |
 | `task_webhook_deliver` | Signed webhooks for the task inbox plane (wake-up layer). | `LOOM_TASK_WEBHOOK_DELIVER_ENABLED` | True | `LOOM_TASK_WEBHOOK_DELIVER_INTERVAL_SECONDS` | 5 |
+| `tasks_pg_retention_sweep` | Postgres retention worker for the tasks: deletes the tasks that ended more than LOOM_RETENTION_ENDED_TASKS_DAYS ago, oldest end first, in keyset batches from the cursor its last pass left, until it… | always on under the Postgres memory authority |  | `LOOM_PG_DELIVERY_INTERVAL_SECONDS` | 2 |
 | `tracker_embed` | The `tracker_embed` pass: every thirty minutes (the leg's query-time catch-up covers the gap on the call), for EVERY configured tracker namespace (`configured_namespaces()` — the source map; a… | `LOOM_TRACKER_EMBED_ENABLED` | True | `LOOM_TRACKER_EMBED_INTERVAL_SECONDS` | 1800.0 |
 | `tracker_links` | Daily issue–PR link recovery: for every issue opened in the last `LOOM_TRACKER_LINKS_ISSUE_DAYS` of each configured tracker namespace, rank the merged trunk PRs of the window after it by BM25F over… | `LOOM_TRACKER_LINKS_ENABLED` | True | `LOOM_TRACKER_LINKS_INTERVAL_SECONDS` | 86400.0 |
 | `tracker_test_daily` | The per-test daily roll-up of the public CI history. | `LOOM_TRACKER_TEST_DAILY_ENABLED` | True | `LOOM_TRACKER_TEST_DAILY_INTERVAL_SECONDS` | 1800 |

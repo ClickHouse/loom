@@ -18,6 +18,7 @@ from server.core.ch_params import fits
 from server.core.errors import AuthInsufficientError
 from server.erasure.api.erasure import ErasureExportInput
 from server.erasure.app import handlers as h
+from server.erasure.domain.scopes import scope_namespaces
 from server.erasure.store import exports as store_exports
 from server.erasure.store.exports import Shown
 from server.operations.base import Role
@@ -112,6 +113,84 @@ async def test_subject_export_drops_unreadable_restricted_rows(exports) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_subject_export_leaves_out_a_repository_an_org_admins_reach_does_not_cover(
+    exports, monkeypatch
+) -> None:
+    """An org admin signed in itself reads the org by its reach, which covers no
+    repository: its user export leaves out a repository's rows unless its claim, a grant
+    or org-wide readability admits it there. A `*` claim reads it."""
+    import server.code.domain.index.repos as repos
+    from tests.unit.code_fixtures import repo_config
+
+    closed = repo_config(org=ORG, namespace="code-closed", repo="acme/closed")
+    monkeypatch.setattr(repos, "config_entries", lambda: [closed])
+    monkeypatch.setattr(
+        repos, "config_entry", lambda o, ns: closed if (o, ns) == (ORG, "code-closed") else None
+    )
+
+    async def _mem(org, scope_type, scope_value, *, include_tombstoned, limit, shown):
+        rows = [{"namespace": STD, "value": "ok"}, {"namespace": "code-closed", "value": "X"}]
+        kept = [r for r in rows if _visible(shown, r["namespace"])][:limit]
+        return kept, len(kept), False
+
+    monkeypatch.setattr(h, "_export_memory", _mem)
+    export = ErasureExportInput(org=ORG, scope_type="user_id", scope_value="u1", requester="ops@x")
+    set_current_auth(_admin("ops", role=Role.ORG_ADMIN))
+    out = await h.handle_erasure_export(export)
+    assert [r["namespace"] for r in out.memory.rows] == [STD]
+    exports[(ORG, "code-closed", "ops@x")] = Role.VIEWER  # a grant admits it
+    set_current_auth(_admin("ops", "code-closed", role=Role.ORG_ADMIN))
+    out = await h.handle_erasure_export(export)
+    assert [r["namespace"] for r in out.memory.rows] == [STD, "code-closed"]
+    set_current_auth(_admin("*", role=Role.ORG_ADMIN))
+    out = await h.handle_erasure_export(export)
+    assert [r["namespace"] for r in out.memory.rows] == [STD, "code-closed"]
+
+
+@pytest.mark.asyncio
+async def test_a_list_export_shows_no_row_of_a_namespace_hidden_from_the_caller(
+    exports, monkeypatch
+) -> None:
+    """A namespace list is read as a user export is: a restricted name the org admin holds
+    no grant on and a collection it cannot read export no row, and a hidden set that
+    could not be read refuses with a retryable 403 before any read."""
+    import json
+    from unittest.mock import AsyncMock
+
+    from server.auth import sharing
+
+    read: list[Shown] = []
+
+    async def _mem(org, scope_type, scope_value, *, include_tombstoned, limit, shown):
+        read.append(shown)
+        names = scope_namespaces(scope_type, scope_value)
+        kept = [{"namespace": ns, "value": "v"} for ns in names if _visible(shown, ns)][:limit]
+        return kept, len(kept), False
+
+    monkeypatch.setattr(h, "_export_memory", _mem)
+    monkeypatch.setattr(sharing, "readable", AsyncMock(return_value=["col-team"]))
+    set_current_auth(_admin("*", role=Role.ORG_ADMIN))
+    export = ErasureExportInput(
+        org=ORG,
+        scope_type="namespace_list",
+        scope_value=json.dumps([STD, PRIV, "col-team", "col-other"]),
+        requester="ops@x",
+    )
+    out = await h.handle_erasure_export(export)
+    assert [r["namespace"] for r in out.memory.rows] == [STD, "col-team"]
+    assert read == [Shown(hidden=(PRIV,), collections=("col-team",))]
+
+    async def _unread(org):
+        return ["*"]
+
+    monkeypatch.setattr(h.auth_context, "org_wide_read_hidden", _unread)
+    with pytest.raises(AuthInsufficientError) as refused:
+        await h.handle_erasure_export(export)
+    assert refused.value.to_detail()["retryable"] is True
+    assert len(read) == 1
+
+
+@pytest.mark.asyncio
 async def test_a_subject_export_needs_org_admin_like_the_erasure(exports) -> None:
     """erasure.request refuses a user_id erasure to a namespace ADMIN; exporting everything
     held about that user across the org is refused to the same caller."""
@@ -122,6 +201,46 @@ async def test_a_subject_export_needs_org_admin_like_the_erasure(exports) -> Non
         await h.handle_erasure_export(
             ErasureExportInput(org=ORG, scope_type="user_id", scope_value="u1", requester="ops@x")
         )
+
+
+@pytest.mark.asyncio
+async def test_an_export_of_dash_reads_its_audit_rows_as_an_org_wide_read_shows_them(
+    exports, monkeypatch
+) -> None:
+    """An export of `-` reads the org's own audit rows, where the erasures that span
+    namespaces file theirs: it leaves out what an org-wide read hides from the caller, the
+    restricted namespaces the restricted gate does not admit it to and the collections it
+    cannot read; a platform admin reads every collection. Another namespace's export is
+    read as the namespace's own."""
+    from unittest.mock import AsyncMock
+
+    from server.auth import sharing
+
+    read: list[Shown] = []
+
+    async def _audit(org, scope_type, scope_value, *, limit, shown):
+        read.append(shown)
+        return [], 0, False
+
+    monkeypatch.setattr(h, "_export_audit_log", _audit)
+    monkeypatch.setattr(sharing, "readable", AsyncMock(return_value=["col-team"]))
+    platform = AuthInfo(
+        subject="root", org=ORG, namespaces=("*",), roles=(Role.PLATFORM_ADMIN,),
+        is_service_account=False,
+    )  # fmt: skip
+    for auth, scope_value, shown in (
+        (_admin("*", role=Role.ORG_ADMIN), "-", Shown(hidden=(PRIV,), collections=("col-team",))),
+        (_admin("*"), "-", Shown(hidden=(PRIV,), collections=("col-team",))),
+        (platform, "-", Shown(hidden=(PRIV,))),
+        (_admin("*", role=Role.ORG_ADMIN), STD, Shown()),
+    ):
+        set_current_auth(auth)
+        await h.handle_erasure_export(
+            ErasureExportInput(
+                org=ORG, scope_type="namespace", scope_value=scope_value, requester="ops@x"
+            )
+        )
+        assert read.pop() == shown, (auth.subject, auth.roles, scope_value)
 
 
 @pytest.mark.asyncio
@@ -755,6 +874,60 @@ def test_under_postgres_the_memory_section_reads_the_authoritys_heads(monkeypatc
     assert "row->>'tombstoned_at' IS NULL" in sql
     assert "namespace !~ '^(acl|crs)-[0-9a-f]{24}$'" in sql  # no mirror or code store is exported
     assert args == (ORG, "u", 2, [PRIV], "col-", ["col-a"])
+
+
+def test_under_postgres_a_list_exports_the_conversations_and_thread_heads_of_each_name(
+    monkeypatch,
+) -> None:
+    """Under the Postgres authority a namespace list bounds the turns' tombstone join by its
+    names, as a namespace bounds it, and the thread heads bind the names as one array, less
+    a name Postgres cannot store."""
+    import json
+
+    from server.core import pg
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    scope = json.dumps([STD, PRIV, "bad\x00"])
+    sent: list[tuple[str, dict]] = []
+
+    class _Recording:
+        async def query_all(self, sql, params=None, **_k):
+            sent.append((sql, dict(params or {})))
+            return []
+
+    asyncio.run(
+        store_exports.export_conversations(
+            ORG,
+            "namespace_list",
+            scope,
+            include_tombstoned=False,
+            limit=10,
+            max_bytes=1000,
+            as_of=_AS_OF,
+            ch=_Recording(),
+        )
+    )
+    [(sql, params)] = sent
+    bound = "org = {org:String} AND namespace IN {scope_names:Array(String)}"
+    assert f"FROM loom.conversation_states WHERE {bound}" in " ".join(sql.split())
+    assert sql.count("namespace IN {scope_names:Array(String)}") == 2  # the join and the turns
+    assert params["scope_names"] == [STD, PRIV, "bad\x00"]
+
+    fetched: list[tuple[str, tuple[object, ...]]] = []
+
+    async def _fetch(sql, *args):
+        fetched.append((sql, args))
+        return []
+
+    monkeypatch.setattr(pg, "fetch", _fetch)
+    asyncio.run(
+        store_exports.export_conversation_thread_heads(
+            ORG, "namespace_list", scope, include_tombstoned=False, limit=10
+        )
+    )
+    [(sql, args)] = fetched
+    assert "FROM loom.conversation_threads" in sql and "namespace = ANY($2::text[])" in sql
+    assert args[:3] == (ORG, [STD, PRIV], 10)
 
 
 def test_under_postgres_a_scope_postgres_cannot_store_exports_no_memory(monkeypatch) -> None:

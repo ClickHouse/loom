@@ -35,7 +35,8 @@ async def handle_code_draft_targets(input: CodeDraftTargetsInput) -> CodeDraftTa
     # The op reads one trunk: the read check on it files the call's ledger row there.
     rr = await repo_scope.readable_repository(org, repo=input.repo, namespace="", files_row=True)
     if rr is None:
-        raise NotFoundError(f"No repository {written_ref(input.repo)} here, or you can't read it.")
+        named = written_ref(input.repo) or "of that name"
+        raise NotFoundError(f"No repository {named} here, or you can't read it.")
     await gate_row("code.draft_targets")
     trunk, label = rr.repository.code_namespace, rr.repository.name
     try:
@@ -65,7 +66,7 @@ async def handle_code_draft_targets(input: CodeDraftTargetsInput) -> CodeDraftTa
         if indexed and _at(code, i) > 0
     ]
     uris = [dd.address(scope=s, in_trunk=True, repo_ref="") for s, _, _ in kept]
-    # Drafts are read only for the people the Library lists them to, the trunk's
+    # Drafts are read only for the people the Documents page lists them to, the trunk's
     # maintainers: a reader's answer never says whether one waits.
     states: dict[str, CodeDraftState] | None = None
     degraded: list[str] = []

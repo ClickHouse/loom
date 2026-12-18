@@ -16,6 +16,7 @@ where the row is.
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import shlex
 from datetime import UTC, datetime
@@ -51,6 +52,8 @@ NOW = datetime(2027, 1, 15, 12, tzinfo=UTC).timestamp()
 AT = "2027-01-12T12:00:00"
 SESSION = {"agent": "loom-cli", "user_id": "-", "session_id": "-", "run_id": "-"}
 TOTALS = {"conflict": 12, "evidence_changed": 2, "stale_verification": 0, "proposal": 3}
+# The open conflicts the fake deployment's conflicted rows make.
+CONFLICTS = 7
 # The fake deployment's own kinds are the memory-row kinds; a kind of entries is one a
 # test hands it.
 ROW_KINDS = tuple(k for k in KINDS if k.row)
@@ -68,7 +71,17 @@ READS = {
         "; KIND: its target's kind, memory or document; a memory also takes `--agent AGENT`,"
         " the agent in its brackets",
     ),
+    "discussion_decision": ("review show REF --namespace team", ""),
+    "duplicate": (
+        "call memory.dedup_list --namespace team",
+        "it lists each duplicate under its canonical, with the ids and the canonical key"
+        " `memory.dedup_resolve` takes",
+    ),
     "proposal": ("proposals show REF --namespace team", ""),
+    "learning": (
+        "learnings show REF --source-kind SEEDER --namespace team",
+        "; SEEDER: its producer, the cell after REF",
+    ),
     CURATOR_DRAFT_KIND: (
         f"learnings show REF --source-kind {CURATOR_DRAFT_KIND} --namespace team",
         "",
@@ -187,6 +200,7 @@ class _Server:
                     groups_total=len({e.upstream.key for e in self.entries if e.upstream})
                     if k.kind == "upstream_changed"
                     else None,
+                    open_conflicts=CONFLICTS if k.kind == "conflict" else None,
                 )
                 for k in kinds
             ],
@@ -223,11 +237,10 @@ def _settle(op: str) -> str:
 
 
 def _read(words: str, kind: str, more: str = "") -> str:
-    """The header line of a kind a command reads one row of."""
-    return (
-        f"  read one with `python -m loom {words} --org acme`"
-        f" (REF: a row's first cell, listed with `--kind {kind}`{more})"
-    )
+    """The header line of a kind a command reads one row of; a command that takes no REF
+    says only what it lists."""
+    said = f"REF: a row's first cell, listed with `--kind {kind}`{more}" if "REF" in words else more
+    return f"  read one with `python -m loom {words} --org acme` ({said})"
 
 
 def _headers(out: str) -> dict[str, list[str]]:
@@ -265,13 +278,13 @@ def test_without_a_kind_it_prints_each_kind_and_lists_nothing(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     server = _wired(monkeypatch, tmp_path, _Server(items=[_item("deploy/window")]))
-    code, out, err = _run(capsys)
+    code, out, err = _run(capsys, "-v")
     assert (code, err) == (0, "")
     # The call counts every kind and lists none, and sends no limit of its own.
     assert server.calls == [{"org": "acme", "namespace": "team", "kinds": []}]
     by_name = {k.kind: k for k in ROW_KINDS}
     assert out.split("\n") == [
-        "conflict: 12 waiting, settled by admin (conflicts.resolve)",
+        "conflict: 12 waiting in 7 conflicts, settled by admin (conflicts.resolve)",
         f"  {by_name['conflict'].reason}",
         _settle("conflicts.resolve"),
         "evidence_changed: 2 waiting, settled by writer (memory.update_by_id)",
@@ -283,9 +296,75 @@ def test_without_a_kind_it_prints_each_kind_and_lists_nothing(
         "proposal: 3 waiting, settled by admin (memory.proposal_decide)",
         f"  {by_name['proposal'].reason}",
         _read("proposals show REF --namespace team", "proposal"),
+        "duplicate: 0 waiting, settled by admin (memory.dedup_resolve)",
+        f"  {by_name['duplicate'].reason}",
+        _read("call memory.dedup_list --namespace team", "duplicate", READS["duplicate"][1]),
         "",
     ]
     assert "deploy/window" not in out
+
+
+def test_by_default_the_kinds_with_nothing_waiting_are_counted_on_one_line(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a kind with nothing waiting prints its three lines without `-v`, or is
+    not counted, when the count names each kind (a line of internal names), and when a
+    kind `--kind` names is left out for waiting nothing."""
+    _wired(monkeypatch, tmp_path, _Server())
+    code, out, err = _run(capsys)
+    assert (code, err) == (0, "")
+    assert list(_headers(out)) == [
+        "conflict",
+        "evidence_changed",
+        "proposal",
+        "nothing waiting in the other 2 kinds (-v prints each)",
+    ]
+    _, out, _ = _run(capsys, "--kind", "stale_verification")
+    assert out.startswith("conflict: ") and "\nstale_verification: 0 waiting, " in out
+    # The kind it names is no longer idle; the other idle kind still is.
+    assert "nothing waiting in the other kind (-v prints it)" in out.split("\n")
+
+
+def test_with_nothing_waiting_one_line_names_the_namespace_read(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an empty worklist does not say which namespace it read."""
+    idle = (BY_NAME["stale_verification"], BY_NAME["duplicate"])
+    _wired(monkeypatch, tmp_path, _Server(kinds=idle))
+    code, out, err = _run(capsys)
+    assert (code, out, err) == (
+        0,
+        "nothing waiting in the 2 kinds read in team (-v prints each)\n",
+        "",
+    )
+
+
+def test_a_waiting_kind_prints_its_whole_reason(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a kind with something waiting prints less than its reason: a waiting
+    review would read as one the header's role settles, and an agent's token cannot."""
+    monkeypatch.setitem(TOTALS, "review", 1)
+    _wired(monkeypatch, tmp_path, _Server(kinds=(BY_NAME["review"],)))
+    code, out, err = _run(capsys)
+    assert (code, err) == (0, "")
+    header, reason = out.split("\n")[:2]
+    assert header == "review: 1 waiting, settled by writer (stewardship.review)"
+    assert "A signed-in person who can write the namespace records a review; an agent's" in reason
+    assert "token cannot." in reason
+
+
+def test_without_a_namespace_it_reads_the_tokens_first(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--namespace` is required, or its default is not the token's first
+    namespace, which `loom call` reads, in the call and in the printed commands."""
+    server = _wired(monkeypatch, tmp_path, _Server())
+    claims = base64.urlsafe_b64encode(json.dumps({"namespaces": ["team-a", "b"]}).encode())
+    monkeypatch.setenv("LOOM_API_KEY", "e30." + claims.decode().rstrip("=") + ".sig")
+    assert cli.main(["worklist", "--org", "acme"]) == 0
+    assert server.calls == [{"org": "acme", "namespace": "team-a", "kinds": []}]
+    assert "proposals show REF --namespace team-a --org acme" in capsys.readouterr().out
 
 
 def test_a_kind_that_was_not_read_is_named_with_its_cause_and_no_number(
@@ -331,7 +410,9 @@ def test_a_named_kind_lists_its_memory_rows_without_a_value_or_an_id(
     ]
     lines = out.split("\n")
     # A read that stopped at a scan cap says its total is a floor.
-    assert lines[0] == "conflict: at least 12 waiting, settled by admin (conflicts.resolve)"
+    assert lines[0] == (
+        "conflict: at least 12 waiting in 7 conflicts, settled by admin (conflicts.resolve)"
+    )
     assert lines[-4:] == [
         "conflict: 2 of 12 listed",
         "  deploy/window  by sre-agent  served 9 times to 2 agents  written 3d ago",
@@ -463,7 +544,7 @@ def test_each_kind_names_the_command_that_reads_or_settles_it(
     run's."""
     kinds = (*KINDS, LATER, UNSETTLED)
     _wired(monkeypatch, tmp_path, _Server(kinds=kinds))
-    code, out, err = _run(capsys)
+    code, out, err = _run(capsys, "-v")
     assert (code, err) == (0, "")
     headers = _headers(out)
     assert list(headers) == [k.kind for k in kinds]
@@ -483,12 +564,18 @@ def test_each_kind_names_the_command_that_reads_or_settles_it(
         " target's kind, memory or document; a memory also takes `--agent AGENT`, the agent"
         " in its brackets)"
     )
+    # The duplicates are read in the pairs list, which holds what their settle takes.
+    assert headers["duplicate"][2] == (
+        "  read one with `python -m loom call memory.dedup_list --namespace team --org acme`"
+        " (it lists each duplicate under its canonical, with the ids and the canonical key"
+        " `memory.dedup_resolve` takes)"
+    )
     assert headers["suite_draft"][2] == (
         "  read one with `python -m loom suites show REF --namespace team --org acme`"
         " (REF: a row's first cell, listed with `--kind suite_draft`)"
     )
-    # Eight kinds have a command that reads one row, each a kind the server declares.
-    assert len(READS) == 8
+    # Eleven kinds have a command that reads one row, each a kind the server declares.
+    assert len(READS) == 11
     assert set(cli_worklist.READ_COMMANDS) == set(READS) <= set(BY_NAME)
     # The drafts are read among the curator's, not among every producer's candidates.
     drafts = cli_worklist.READ_COMMANDS[CURATOR_DRAFT_KIND][0].split()
@@ -499,9 +586,9 @@ def test_each_kind_names_the_command_that_reads_or_settles_it(
     assert len(headers["unsettled_kind"]) == 2
 
     # A command is printed as this one was run: the same program, the same session.
-    _, out, _ = _run(capsys, prog="loom")
+    _, out, _ = _run(capsys, "-v", prog="loom")
     assert all(command.startswith("loom ") for command in _commands(out))
-    _, out, _ = _run(capsys, "--server", "http://example.invalid")
+    _, out, _ = _run(capsys, "-v", "--server", "http://example.invalid")
     assert len(_commands(out)) == len(KINDS) + 1
     for command in _commands(out):
         assert command.endswith(" --org acme --server http://example.invalid")
@@ -520,7 +607,7 @@ def test_the_commands_it_prints_parse(
     """Fails when a header names a command, a subcommand or a flag the parser of this
     build refuses."""
     _wired(monkeypatch, tmp_path, _Server(kinds=KINDS))
-    code, out, err = _run(capsys)
+    code, out, err = _run(capsys, "-v")
     assert (code, err) == (0, "")
     parser = cli.build_parser("loom")
     stand_ins = {"KIND": "memory", "N": "1"}
@@ -536,7 +623,9 @@ def test_the_commands_it_prints_parse(
         "definition_dispute": ("definitions", "disputes"),
         "report": ("reports", "show"),
         "review": ("stewardship", "show"),
+        "discussion_decision": ("review", "show"),
         "proposal": ("proposals", "show"),
+        "learning": ("learnings", "show"),
         CURATOR_DRAFT_KIND: ("learnings", "show"),
         "skill_draft": ("skill", "show"),
         "suite_draft": ("suites", "show"),

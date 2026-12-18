@@ -1194,14 +1194,6 @@ class DecisionOps:
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
 
-    async def chain(
-        self, body: _ops.DecisionChainBody | None = None, /, **options: Any
-    ) -> _ops.DecisionChainOutput:
-        """`decision.chain`."""
-        return cast(
-            "_ops.DecisionChainOutput", await self._agent.call("decision.chain", body, **options)
-        )
-
     async def outcome(
         self, body: _ops.DecisionOutcomeBody | None = None, /, **options: Any
     ) -> _ops.DecisionOutcomeOutput:
@@ -2776,6 +2768,14 @@ class MemoryOps:
             "_ops.MemoryBulkSetOutput", await self._agent.call("memory.bulk_set", body, **options)
         )
 
+    async def chain(
+        self, body: _ops.MemoryChainBody | None = None, /, **options: Any
+    ) -> _ops.MemoryChainOutput:
+        """`memory.chain`."""
+        return cast(
+            "_ops.MemoryChainOutput", await self._agent.call("memory.chain", body, **options)
+        )
+
     async def changes(
         self, body: _ops.MemoryChangesBody | None = None, /, **options: Any
     ) -> _ops.MemoryChangesOutput:
@@ -3364,6 +3364,15 @@ class MemoryOps:
             "_ops.MemoryStatusesOutput", await self._agent.call("memory.statuses", body, **options)
         )
 
+    async def suggestion_decide(
+        self, body: _ops.MemorySuggestionDecideBody | None = None, /, **options: Any
+    ) -> _ops.MemorySuggestionDecideOutput:
+        """`memory.suggestion_decide`."""
+        return cast(
+            "_ops.MemorySuggestionDecideOutput",
+            await self._agent.call("memory.suggestion_decide", body, **options),
+        )
+
     async def suggestions(
         self, body: _ops.MemorySuggestionsBody | None = None, /, **options: Any
     ) -> _ops.MemorySuggestionsOutput:
@@ -3935,6 +3944,22 @@ class OrgOps:
 
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
+
+    async def admin_add(
+        self, body: _ops.OrgAdminChangeBody | None = None, /, **options: Any
+    ) -> _ops.OrgAdminChangeOutput:
+        """`org.admin.add`."""
+        return cast(
+            "_ops.OrgAdminChangeOutput", await self._agent.call("org.admin.add", body, **options)
+        )
+
+    async def admin_remove(
+        self, body: _ops.OrgAdminChangeBody | None = None, /, **options: Any
+    ) -> _ops.OrgAdminChangeOutput:
+        """`org.admin.remove`."""
+        return cast(
+            "_ops.OrgAdminChangeOutput", await self._agent.call("org.admin.remove", body, **options)
+        )
 
     async def create(
         self, body: _ops.OrgCreateBody | None = None, /, **options: Any

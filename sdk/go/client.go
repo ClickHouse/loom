@@ -33,7 +33,7 @@ const DefaultBaseURL = "http://localhost:7777"
 
 // Config describes the server and the identity a Client acts as.
 type Config struct {
-	// BaseURL is the server, an http or https URL with a host; blank reads
+	// BaseURL is the server, an http or https URL with a host and no "@"; blank reads
 	// LOOM_BASE_URL, then DefaultBaseURL. On any other address every call returns an
 	// error before a request is sent, which names this option and holds no part of
 	// the address.
@@ -434,6 +434,10 @@ func (c *clientTransport) postOnce(
 		// Most often a proxy's page. The call may have run, so it is not retryable.
 		return invalidResponse(op, resp.StatusCode, raw, requestID)
 	}
+	// A nil *Error is never returned as an error: that error would not be nil.
+	if e := notApplied(op, resp.StatusCode, body, raw, req.Header, requestID); e != nil {
+		return e
+	}
 	responseCapture(ctx).store(responseMetadata(resp, requestID, rate, attempts.sent-1))
 	return nil
 }
@@ -468,7 +472,7 @@ func (c *clientTransport) setRequestHeaders(
 func (c *clientTransport) sendRequest(
 	req *http.Request, op string, requestID *string, redirects *redirectState,
 ) (*http.Response, error) {
-	return c.sendAuthenticated(req, op, requestID, redirects)
+	return c.sendAuthenticated(req, op, requestID, redirects, false)
 }
 
 func responseMetadata(resp *http.Response, requestID string, rate *RateLimit, sent int) *ResponseMetadata {

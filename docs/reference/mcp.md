@@ -19,7 +19,7 @@ and others) with `loom install` or by hand is in
 
 | Request                          | Does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `POST /mcp`                      | One JSON-RPC request or a batch of 1 to 64. The answer is a JSON body, not an event stream. A message with no `id` is a notification whatever its method: it runs nothing and answers `202` with no body, or has no entry in a batch's answer. A `notifications/initialized` or `notifications/cancelled` message that is not refused is answered that way with an `id` too. An `initialize` sent with a verified token is rate-limited in the `default` class, per subject within the org's budget: past the cap it is answered a JSON-RPC error whose `data` holds `code: "RATE_LIMITED"`, `retry_after_s` and `status: 429`, and it is assigned no session id. An `initialize` sent with no verified token draws no limit. |
+| `POST /mcp`                      | One JSON-RPC request or a batch of 1 to 64. The answer is a JSON body, not an event stream. A message with no `id` is a notification whatever its method: it runs nothing and answers `202` with no body, or has no entry in a batch's answer. A `notifications/initialized` or `notifications/cancelled` message that is not refused is answered that way with an `id` too. An `initialize` sent with a verified token is rate-limited in the `default` class, per caller, within the org's budget: past the cap it is answered a JSON-RPC error whose `data` holds `code: "RATE_LIMITED"`, `retry_after_s` and `status: 429`, and it is assigned no session id. An `initialize` sent with no verified token draws no limit. |
 | `DELETE /mcp` + `Mcp-Session-Id` | Ends the session and closes its implicit run. Rate-limited as `run.complete`, per caller within the org's budget: past the cap it answers `429` with `Retry-After`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `GET /mcp/server-card`           | The [MCP Server Card](https://modelcontextprotocol.io/seps/2127-mcp-server-cards), for discovery before a client connects. No token.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 
@@ -313,8 +313,9 @@ What a client gets with and without a plugin is in
   the caller that sends it: the token's org claim (`*` for an org-wide token), its
   subject and the end user it is pinned to (`read_user_id`), and one caller for every
   request with no verified token. A token with no pin and a token of the same subject
-  pinned to an end user are two callers; two tokens of one org claim, subject and pin are
-  one. The agent a session's client name gave it, whether the reading rule of
+  pinned to an end user are two callers; two tokens of one org claim, subject, pin and
+  root (the root of a token's chain, which the share below names) are one. The agent a
+  session's client name gave it, whether the reading rule of
   `loom_search` was sent, and the positive check of a run `X-Loom-Run-Id` claims are kept
   for that caller and that id together: under the same id a token of another org claim or
   subject, or one pinned to another end user, has its own of each, as under an id nobody
@@ -328,18 +329,53 @@ What a client gets with and without a plugin is in
   listed (the rule for a name under [Errors](#errors)) names no client: the session
   writes as the agent it already has, else the agent its id names, else the default
   agent. The kept agent, the reading-rule mark and the claimed-run check are kept
-  in-process and bounded. A caller keeps the agents of at most a sixty-fourth of the
-  cache's cap, and at least one: 64 at the default cap of 4,096 entries, which
-  `LOOM_PROCESS_CACHE_ENTRIES` sets for `transport.mcp_agents`. An `initialize` that
-  keeps an agent under an id not yet kept lists the cache once, so its cost grows with
-  the cap. For a caller at that share, such an `initialize` drops the caller's own
-  least recently used session first; one under an id already kept lists nothing and
-  drops none. A session whose kept agent was dropped writes as the agent its id names,
-  else the default agent, until it sends `initialize` again.
+  in-process and bounded. The kept agents count toward the share of a holder: the
+  token's org claim, the root of its chain and the end user it is pinned to. The root is
+  the person at the root of a token, or the workload trust of an agent: the first of the
+  token's `parent_subjects`, else its `creator` claim, else its subject. Under the same
+  org claim, the sessions of a token minted from another (`service_accounts.create`,
+  `personal_tokens.create`, and `admin/token.mint` with auth on) count with those of the
+  person who minted it and of that person's other tokens, and the sessions of the agents
+  of one workload trust count with one another, with those of the trust's own token and
+  with those of every token minted from an agent's. Every request with no verified token
+  is one holder. A holder keeps the agents of at most a sixty-fourth of the cache's cap,
+  and at least one: 64 in each server process at the default cap of 4,096 entries, which
+  `LOOM_PROCESS_CACHE_ENTRIES` sets for `transport.mcp_agents`. The agents of one
+  workload trust therefore keep the agents of one share of sessions in each server
+  process in all, and a fleet that keeps more raises that cap. An `initialize` that keeps
+  an agent under an id not yet kept
+  lists the cache once, so its cost grows with the cap. For a holder at that share, such
+  an `initialize` drops the holder's own least recently used session first, whichever of
+  its tokens opened it; one under an id already kept lists nothing and drops none. A
+  session whose kept agent was dropped writes as the agent its id names, else the default
+  agent, until it sends `initialize` again: a session under an id the server assigned is
+  named by its id and loses nothing, and it takes a place in the share of its holder.
 - **Identity defaults.** Tool calls usually carry only the action's arguments. The
   server fills `org` from the token (an org-wide or org-less token's is the sign-up org,
   `LOOM_SELF_SIGNUP_ORG`) and `namespace` and `agent` from the caller's default
-  workspace; explicit arguments win. The pre-dispatch namespace check reads a call's
+  workspace; explicit arguments win. An argument key with a word starting `org` (`Org`,
+  `organization`) leaves `org` unfilled, so an op that requires it fails validation
+  naming it rather than acting in the default org. On a connection that has identity defaults, a call
+  that names no `agent`, or names the connection's own, is recorded under the agent of
+  its connection, which is the agent the session's client name gave it (the Session id
+  item above), whatever the operation: its row in the trace, its budget row and its
+  `policy.decisions` rows carry that agent, and a
+  [history policy](../features/tasks-and-decisions.md#history-policies) rule keyed by
+  agent judges it under that agent. That holds for an operation whose input takes no
+  `agent`, for a `code.*` call, for `memory.update`, which still resolves its key across
+  agents, and for the reads across agents (`memory.search`, `memory.list`,
+  `memory.search_trace`, `memory.history`, `memory.related`), which still read every
+  agent's rows. The span of an operation whose input has no `agent` field carries that
+  agent too, and so does its read receipt; for an operation whose input declares `agent`
+  they keep the agent its handler receives (`*` for a read across agents, `-` for a
+  `code.*` call and for `memory.update`), and so does the `loom.code_search_trace` row
+  of a served `code.*` call. A
+  [named consumer](../architecture/read-receipts.md#the-consumer) is the receipt's agent
+  in place of the connection's agent where the input has no `agent` field, and in place
+  of a `*` or `-` the handler receives. A call that names
+  another agent, `*` included, is recorded under the one it names. A row filed under no
+  org and a refusal answered before the caller is bound name no agent. The pre-dispatch
+  namespace check reads a call's
   `namespace` in the org the call acts in. The default workspace is a namespace of the
   caller's own org, so a call that names another org and no `namespace` (a blank or `-`
   one names none) gets none: an op whose `namespace` is required fails validation naming
@@ -445,7 +481,10 @@ What a client gets with and without a plugin is in
 Every registry operation not in `_MCP_HIDDEN_OPS` is a tool:
 
 - **Name.** `loom_` plus the op name with dots as underscores (`memory.set` →
-  `loom_memory_set`).
+  `loom_memory_set`), except where the op's `Operation.mcp_tool` names its tool:
+  `search.query` is `loom_search` and `knowledge.get` is `loom_fetch`. A call to
+  `loom_fetch`'s former name `loom_knowledge_get` is answered as `loom_fetch` and is
+  not listed.
 - **Description.** The curated text in `TOOL_DESCRIPTIONS`
   (`server/transport/mcp_descriptions.py`) when there is one, else a one-line
   fallback with the op's latency budget, idempotency and minimum role. The
@@ -534,12 +573,18 @@ listed nor callable over MCP: `memory.search`, which `loom_search`
 replaces, the learnings review
 queue, the conflict queue's suggestions and allowlist, snapshot and restore, policy
 administration, audit and cost dashboards, code-index ingest, adding a repository to the
-code index and setting who reads it. A call to one answers `isError` with code
-`OP_NOT_ON_MCP` and what to use
-instead. They stay reachable over HTTP and the SDKs. On the `assistant` toolset
-`memory.search` is listed and callable, and a call to any
-other hidden op answers `UNKNOWN_OP`. The rule for hiding an op: would a typical end
-user, not an operator, reach for it in chat? A namespace-wide view can be hidden
+code index and setting who reads it, and the ops whose input can carry an upstream
+credential (`CREDENTIAL_INPUT_OPS`): adding a document source, whatever its credential
+mode, adding a tracker source, rotating a document or tracker source's credential,
+inspecting a tracker database, registering a query-history connection, confirming a push
+source's setup and setting an org's sign-in connection. A call to one answers `isError`
+with code `OP_NOT_ON_MCP` and what to use instead; for a credential op, where the user
+sets the credential. They stay reachable over HTTP and the SDKs. On the `assistant`
+toolset `memory.search` is listed and callable, and a call to any other hidden op answers
+`UNKNOWN_OP`. The rule for hiding an op: would a typical end user, not an operator, reach
+for it in chat? An op whose input can carry a credential is hidden whatever the answer:
+an input field marked `CREDENTIAL` keeps its op off MCP
+(`tests/unit/test_mcp_credential_ops_hidden.py`). A namespace-wide view can be hidden
 while a variant bounded to the caller stays on MCP: `namespace.list` is hidden and
 `namespace.list_mine` callable (listed on `all` and `readonly`, through `loom_op` on
 every other toolset except `assistant`); `memory.extraction_status` (every batch queued
@@ -847,7 +892,7 @@ cause and fix, is in the [errors reference](./errors.md).
   (default 2 s) sleeps that long once and checks the same buckets again; a
   longer hint or a second refusal answers `RATE_LIMITED` with `retry_after_s`
   (`LOOM_MCP_RATELIMIT_RETRY_MAX_WAIT_S=0` never waits). An `initialize` sent with a
-  verified token draws a slot of its subject's own and its org's bucket in the `default`
+  verified token draws a slot of the caller's own and its org's bucket in the `default`
   class ([rate limits](./http-api.md#rate-limits)), once for each `initialize` entry of
   a batch, before a session id is assigned, an agent kept or the caller's profile read.
   Past the limit it is refused at once, with no wait: a JSON-RPC error whose `data`
@@ -860,9 +905,10 @@ cause and fix, is in the [errors reference](./errors.md).
   `_idempotency_key` (or `idempotency_key`) in its arguments. It is removed
   before validation and replays exactly as the HTTP `Idempotency-Key` does: only
   after authorization, and only to the caller that stored it (its org, subject and
-  pinned end user). The stored answer of a call addressed by a row's id is served once
-  the caller holds the op's role on the namespace that held the row; otherwise the call
-  runs and its result carries no `_meta.idempotentReplay`.
+  pinned end user). A stored answer is served once the caller holds each role the first
+  call's handler was admitted at on a namespace, and that of a call addressed by a row's
+  id once the caller also holds the op's role on the namespace that held the row;
+  otherwise the call runs and its result carries no `_meta.idempotentReplay`.
 
 ## Exporting the action schema
 

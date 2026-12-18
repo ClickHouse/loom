@@ -370,16 +370,29 @@ async def test_a_namespace_admin_previews_their_namespace(world: World) -> None:
 
 async def test_a_caller_without_admin_is_refused(world: World) -> None:
     world.admin_of = set()
-    with pytest.raises(AuthInsufficientError, match="Previewing an erasure needs admin on eng."):
+    with pytest.raises(AuthInsufficientError, match="Previewing an erasure needs admin on 'eng'."):
         await _preview(world, caller=_auth(Role.VIEWER))
 
 
 async def test_several_namespaces_need_an_org_admin(world: World) -> None:
     world.admin_of = {"eng", "ops"}
     with pytest.raises(
-        AuthInsufficientError, match="Erasing across namespaces needs an org admin."
+        AuthInsufficientError, match="Erasing across namespaces needs an org admin of org 'acme'"
     ):
         await _preview(world, namespaces=["eng", "ops"])
+
+
+async def test_an_org_admin_of_every_org_previews_no_speaker_across_namespaces(
+    world: World,
+) -> None:
+    """An org admin administers its own org: a token of `*` that holds org_admin has no
+    org-wide view (`authz.org_wide_admin`), so a preview across its claim's namespaces, or
+    under `["*"]`, is refused, though it administers each of them by its claim."""
+    world.admin_of = {"eng", "ops"}
+    wide = replace(ORG_ADMIN, org="*")
+    for named in (["eng", "ops"], ["*"]):
+        with pytest.raises(AuthInsufficientError, match="needs an org admin of org 'acme'"):
+            await _preview(world, caller=wide, namespaces=named)
 
 
 async def test_every_namespace_for_an_org_admin_leaves_out_the_hidden_ones(world: World) -> None:
@@ -391,11 +404,34 @@ async def test_every_namespace_for_an_org_admin_leaves_out_the_hidden_ones(world
     assert out.unchecked_namespaces == []
 
 
+async def test_an_org_admin_searches_no_repository_its_reach_does_not_cover(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under `["*"]` the repository is left out, by name it is refused as a hidden
+    restricted namespace is, and an unread registry refuses the preview."""
+    from unittest.mock import AsyncMock
+
+    repositories = AsyncMock(return_value=["code-closed"])
+    monkeypatch.setattr(auth_context, "repositories_hidden", repositories)
+    world.discussion = ["eng", "code-closed"]
+    world.docs = [_ana("eng"), _ana("code-closed")]
+    out = await _preview(world, caller=ORG_ADMIN, namespaces=["*"])
+    assert [b.namespace for b in out.namespaces] == ["eng"]
+    world.admin_of = set()
+    with pytest.raises(AuthInsufficientError, match="needs admin on 'code-closed'"):
+        await _preview(world, caller=ORG_ADMIN, namespaces=["eng", "code-closed"])
+    repositories.return_value = ["*"]
+    with pytest.raises(AuthInsufficientError, match="classification unavailable"):
+        await _preview(world, caller=ORG_ADMIN, namespaces=["*"])
+
+
 async def test_an_org_admin_is_refused_a_hidden_restricted_namespace_by_name(world: World) -> None:
     world.admin_of, world.hidden = set(), ["r"]
     for named in (["r"], ["eng", "r"]):
         world.reads.clear()
-        with pytest.raises(AuthInsufficientError, match="Previewing an erasure needs admin on r."):
+        with pytest.raises(
+            AuthInsufficientError, match="Previewing an erasure needs admin on 'r'."
+        ):
             await _preview(world, caller=ORG_ADMIN, namespaces=named)
         assert not [r for r in world.reads if r[0] in ("S1", "S1m", "page")]
 
@@ -412,7 +448,7 @@ async def test_an_org_admin_who_administers_the_restricted_namespace_previews_it
 async def test_an_org_admin_is_refused_a_collection_it_may_not_read(world: World) -> None:
     collection = f"{COLLECTION_PREFIX}team"
     world.admin_of = set()
-    with pytest.raises(AuthInsufficientError, match=f"needs admin on {collection}"):
+    with pytest.raises(AuthInsufficientError, match=f"needs admin on '{collection}'"):
         await _preview(world, caller=ORG_ADMIN, namespaces=[collection])
     world.readable = [collection]
     out = await _preview(world, caller=ORG_ADMIN, namespaces=[collection])
@@ -428,7 +464,7 @@ async def test_a_platform_admin_previews_any_collection(world: World) -> None:
 
 async def test_unknown_restricted_namespaces_refuse_the_org_wide_view(world: World) -> None:
     world.admin_of, world.hidden = set(), ["*"]
-    with pytest.raises(AuthInsufficientError, match="needs admin on eng"):
+    with pytest.raises(AuthInsufficientError, match="needs admin on 'eng'"):
         await _preview(world, caller=ORG_ADMIN, namespaces=["eng"])
     with pytest.raises(AuthInsufficientError, match="namespace classification unavailable"):
         await _preview(world, caller=ORG_ADMIN, namespaces=["*"])

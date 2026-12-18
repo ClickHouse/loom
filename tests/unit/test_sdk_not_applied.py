@@ -26,7 +26,13 @@ N_BULK = {**N1_BULK, "outcomes": [{"source_uri": "a", "outcome": "published", "r
 GUARDED_ENTRY = {"content": "x", "source_uri": "a", "expected_revision": 0}
 
 
-def _post(op: str, payload: dict[str, Any], answer: dict[str, Any]) -> dict[str, Any]:
+def _post(
+    op: str,
+    payload: dict[str, Any],
+    answer: dict[str, Any],
+    *,
+    hook_headers: dict[str, str] | None = None,
+) -> dict[str, Any]:
     async def call() -> dict[str, Any]:
         t = Transport("http://loom.test", retry={"max_attempts": 1})
         t._client = httpx.AsyncClient(
@@ -35,6 +41,12 @@ def _post(op: str, payload: dict[str, Any], answer: dict[str, Any]) -> dict[str,
             ),
             base_url="http://loom.test",
         )
+        if hook_headers is not None:
+
+            async def hook(_op: str, _payload: dict[str, Any]) -> dict[str, str]:
+                return hook_headers
+
+            t.before_post = hook
         try:
             return await t.post(f"/v1/{op}", payload)
         finally:
@@ -159,6 +171,42 @@ def test_set_pr_decisions_read_back_not_applied() -> None:
     n = n1 | {"read_back": True, "previous_read_back": False}
     assert _post("code.repo.set_pr_decisions", {"offers": False, "read_back": True}, n) == n
     assert _post("code.repo.set_pr_decisions", {"offers": False}, n1) == n1
+
+
+def test_a_person_filter_an_older_server_ignored_raises() -> None:
+    """Fails when an `erasure.list` page that names a sent `person_email` in
+    `ignored_args` reaches the caller as the person's erasures: that server listed every
+    erasure the caller may see. The applied page, and one whose `ignored_args` names a
+    field the call did not send, are returned."""
+    sent = {"person_email": "ada@example.com"}
+    with pytest.raises(NotAppliedError) as raised:
+        _post("erasure.list", sent, {"rows": [], "ignored_args": ["person_email"]})
+    err = raised.value
+    assert type(err) is NotAppliedError
+    assert (err.fields, err.stored, err.retryable) == (("person_email",), False, True)
+    assert str(err) == (
+        "erasure.list: this server does not support person_email; it answered without it"
+    )
+    assert _post("erasure.list", sent, {"rows": []}) == {"rows": []}
+    unsent = {"rows": [], "ignored_args": ["person_email"]}
+    assert _post("erasure.list", {"status": "done"}, unsent) == unsent
+
+
+def test_an_audience_header_the_answer_does_not_echo_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the transport does not check the headers it sent: an op whose row names
+    `audience` raises when the request carried `X-Loom-Audience` (here from the
+    `before_post` hook, in any case) and the answer echoes no `audience`, and returns the
+    answer that echoes it. A request without the header sends no audience."""
+    monkeypatch.setattr("loom.ops.APPLIED_FIELDS", {"memory.search": {"audience": "audience"}})
+    header = {"x-loom-AUDIENCE": "group:g1"}
+    with pytest.raises(NotAppliedError) as raised:
+        _post("memory.search", {"query": "q"}, {"results": []}, hook_headers=header)
+    assert (raised.value.fields, raised.value.stored) == (("audience",), False)
+    echoed = {"results": [], "audience": ["group:g1"]}
+    assert _post("memory.search", {"query": "q"}, echoed, hook_headers=header) == echoed
+    assert _post("memory.search", {"query": "q"}, {"results": []}) == {"results": []}
 
 
 def test_not_applied_keeps_sent_order() -> None:

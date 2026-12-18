@@ -406,11 +406,6 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
-    "decision.chain": (
-        "sdk_method",
-        "sdk_example",
-        "dashboard",
-    ),
     "decision.outcome": (
         "sdk_method",
         "sdk_example",
@@ -1010,6 +1005,11 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "sdk_example",
     ),
+    "memory.chain": (
+        "sdk_method",
+        "sdk_example",
+        "dashboard",
+    ),
     "memory.changes": (
         "sdk_method",
         "sdk_example",
@@ -1265,7 +1265,14 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
-    "memory.suggestions": ("sdk_method",),
+    "memory.suggestion_decide": (
+        "sdk_method",
+        "plugin_hook",
+    ),
+    "memory.suggestions": (
+        "sdk_method",
+        "plugin_hook",
+    ),
     "memory.sweep_expired": (
         "sdk_method",
         "dashboard",
@@ -1469,6 +1476,14 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "ops.projection_failures.retry": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "org.admin.add": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "org.admin.remove": (
         "sdk_method",
         "dashboard",
     ),

@@ -37,6 +37,7 @@ from server.erasure.store.predicates import (
     CORRECTION_IDS,
     CORRECTION_PEOPLE,
     DECISION_REVOKER,
+    ERASED_SAVED_EMBEDDINGS,
     LABEL_ACTOR,
     MISS_ASKER,
     NS_EQ,
@@ -58,7 +59,11 @@ from server.erasure.store.predicates import (
     label_actors,
     session_pred,
 )
-from server.erasure.store.steps_pg import delete_pg_idempotency
+from server.erasure.store.steps_pg import (
+    delete_pg_idempotency,
+    erased_message_terms,
+    erased_messages,
+)
 from server.identity.domain import transfer_jobs
 from server.identity.domain.instance_map import DELETED_VERSION
 from server.knowledge.domain.corrections import (
@@ -115,26 +120,84 @@ _CONVERSATION_TABLES = (
 )
 
 
+def _conversation_tables() -> tuple[str, ...]:
+    """The tables, and under the Postgres authority the projection of the message heads,
+    which a ClickHouse-only deployment leaves empty and never reads."""
+    if pg.enabled():
+        return (*_CONVERSATION_TABLES, "loom.conversation_states")
+    return _CONVERSATION_TABLES
+
+
 async def delete_conversations_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
-    return await _delete_many(_CONVERSATION_TABLES, org, NS_EQ, {"ns": namespace}, ch)
+    return await _delete_many(_conversation_tables(), org, NS_EQ, {"ns": namespace}, ch)
+
+
+# FINAL reads only the keys with rows naming the user and rows naming another user, and the
+# user test applies after it, so a key whose latest version names another user stays out. A
+# merge folds a key's versions into one, so the set is empty after merges.
+_USER_KEYS_WITH_OLDER_OWNER = """
+SELECT DISTINCT namespace, thread_id, msg_id FROM loom.conversation_embeddings FINAL
+WHERE org = {org:String}
+  AND (namespace, embedding_model, thread_id, msg_id) IN (
+      SELECT namespace, embedding_model, thread_id, msg_id FROM loom.conversation_embeddings
+      WHERE org = {org:String} AND user_id != {uid:String}
+        AND (namespace, embedding_model, thread_id, msg_id) IN (
+            SELECT namespace, embedding_model, thread_id, msg_id
+            FROM loom.conversation_embeddings
+            WHERE org = {org:String} AND user_id = {uid:String}))
+  AND user_id = {uid:String}
+"""
 
 
 async def delete_conversations_by_user(
     org: str, user_id: str, *, tombstoned_by: datetime | None = None, ch: _CHClient | None = None
 ) -> int:
-    return await _delete_many(
-        _CONVERSATION_TABLES, org, UID, {"uid": user_id}, ch, tombstoned_by=tombstoned_by
+    """The user's turns, threads, embeddings and saved versions, and under the Postgres
+    authority the rows of the message keys `pg_conversation_states.delete` recorded:
+    a message the user saved goes with its saver whatever user its row names."""
+    total = 0
+    if pg.enabled() and tombstoned_by is None:
+        total += await _delete_user_keys_with_older_owner(org, user_id, ch)
+    total += await _delete_many(
+        _conversation_tables(), org, UID, {"uid": user_id}, ch, tombstoned_by=tombstoned_by
     )
+    if tombstoned_by is not None:
+        return total
+    for table, pred, params in erased_message_terms(await erased_messages(org)):
+        total += await delete_scoped(table, org=org, scope_where=pred, params=params, ch=ch)
+    return total
+
+
+async def _delete_user_keys_with_older_owner(org: str, user_id: str, ch: _CHClient | None) -> int:
+    """Every version of each embedding key whose latest version names the user while an
+    older one names another user. Under the Postgres authority a save or an unsave adds a
+    version row and leaves the older ones, which name whoever owned the row before ('-' for
+    a turn saved from unowned), so the by-user delete alone would serve such a row again.
+    Runs before that delete, so a step cut off between the two finds the keys again."""
+    ch = ch or _default_client()
+    with sequential_reads():
+        rows = await ch.query_all(_USER_KEYS_WITH_OLDER_OWNER, params={"org": org, "uid": user_id})
+    keys = sorted((str(r["namespace"]), str(r["thread_id"]), str(r["msg_id"])) for r in rows)
+    total = 0
+    for part in chunks(keys):
+        total += await delete_scoped(
+            "loom.conversation_embeddings",
+            org=org,
+            scope_where=ERASED_SAVED_EMBEDDINGS,
+            params={"saved3": part},
+            ch=ch,
+        )
+    return total
 
 
 async def delete_conversations_by_session(
     org: str, namespace: str, session_id: str, *, ch: _CHClient | None = None
 ) -> int:
-    """One session's turns, thread and embeddings."""
+    """One session's turns, thread, embeddings and saved versions."""
     return await _delete_many(
-        _CONVERSATION_TABLES,
+        _conversation_tables(),
         org,
         session_pred("thread_id"),
         {"ns": namespace, "sid": session_id},
@@ -225,7 +288,7 @@ async def delete_idempotency_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
     """The org's cached replay bodies (loom.idempotency names a namespace only
-    on the row of a call addressed by a row's id, see its census row), and its
+    in what an answer records for its replay, see its census row), and its
     cached query vectors (`_drop_vectors`). Returns the replay bodies deleted; the
     vectors' count is logged. A row with org '' leaves by the table's TTL."""
     del namespace  # the scope is the org: every stored answer of the org is removed

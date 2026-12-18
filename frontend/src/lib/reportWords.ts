@@ -40,8 +40,6 @@ export const CHANGED_ELSEWHERE = "This report changed elsewhere. Check it and tr
 
 // The corrections opened on a report, as the opened report lists them.
 export const CORRECTIONS_HEADING = "Corrections";
-/** The accessible name of a correction's link, whose text is the id alone. */
-export const openCorrectionLabel = (id: string) => `Open correction ${id}`;
 /** No correction, to a caller who reads the namespace's; and to one who reads only their own. */
 export const NO_CORRECTION = "No correction was opened on this report.";
 export const NO_CORRECTION_OF_MINE = "You have opened no correction on this report.";
@@ -93,6 +91,21 @@ export function noItemWords(report: Pick<ReportRow, "target_kind" | "target_key"
   if (!report.target_kind) return "No target";
   if (report.target_kind === "document" && !report.target_key) return "A document that is not shown to you";
   return null;
+}
+
+/** The item a report is about, as its row in the Reports list names it. */
+export function reportItem(
+  report: Pick<ReportRow, "kind" | "target_kind" | "target_key" | "remove_what"> & { cited_document?: string },
+): string {
+  if (report.kind === "remove") return [removalAsk(report), report.target_key].filter(Boolean).join(" · ");
+  return noItemWords(report) ?? report.target_key ?? "";
+}
+
+/** A report where another surface names it: its kind and its item ("Incorrect:
+ *  policy/refund-window"), or its kind alone for a report with no target. */
+export function reportName(report: Pick<ReportRow, "kind" | "target_kind" | "target_key" | "remove_what">): string {
+  const kind = kindLabel(report.kind);
+  return report.target_kind || report.kind === "remove" ? `${kind}: ${reportItem(report)}` : kind;
 }
 
 // A removal request: a participant asks the namespace's admins to remove a meeting or a

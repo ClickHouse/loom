@@ -88,6 +88,8 @@ SETS = (
     "memory.set_from_messages",
 )
 PACKS = ("context.pack", "loom_activate", "memory.stack", "memory.brief")
+# Every read `writes_never_read` weighs against the writes.
+READS = (*RECALLS, *GETS, *PACKS)
 HISTORY_OPS = ("code.blame_range", "code.history", "code.symbol_history")
 
 # The plane an op belongs to, for `mentor.brief`'s planes table and the
@@ -432,7 +434,7 @@ def _rules_identity(c: _Ctx) -> None:
             "agent_unnamed",
             "info",
             f"{c.sets} writes under the anonymous agent name {_quoted(c.agent or '-')}: name "
-            "the agent (SDK agent=, MCP clientInfo.name, the X-Loom-Agent of a bot) so the "
+            "the agent (the request's agent field: SDK agent=, MCP clientInfo.name) so the "
             "mentor, the cost views and provenance can tell this caller from every other "
             "unnamed one.",
             ("memory.set",),
@@ -453,9 +455,12 @@ def _rules_reading(c: _Ctx) -> None:
             gets=gets,
             recalls=recalls,
         )
-    reads = recalls + gets + packs
+    # The agent's reads across agents are filed outside its rows (`every_agent_reads`):
+    # where they were not read, the agent's reads are not known and the rule stays quiet.
+    reads = recalls + gets + packs + c.fact("every_agent_reads")
     if (
-        sets >= WRITES_NEVER_READ_MIN_SETS
+        "every_agent_reads" in c.facts
+        and sets >= WRITES_NEVER_READ_MIN_SETS
         and c.sessions >= 2
         and reads < WRITES_NEVER_READ_SHARE * sets
     ):
@@ -1094,9 +1099,12 @@ CALL_RULES: tuple[Callable[..., _Call], ...] = (
 )
 # Per-call hint codes and the ops that count as following them (the profile
 # codes carry their own `ops`); read by mentor.brief's adoption, and by `call_hint`
-# for a call narrowed to one user or session: an entry lists every op a sentence of
-# its code names that the read scope list refuses to a token narrowed to one user or
-# session (`honours_read_scope`).
+# for a call narrowed to one user or session, which is told a code only when each op of
+# its entry is served to it. Such a call is handed no profile fact, and an entry lists
+# every op the sentence its code tells with no profile fact names, since the caller is
+# asked about each: one the read scope list refuses to a token narrowed to one user or
+# session (`honours_read_scope`), or one the caller's own scope does not complete on,
+# holds the hint back.
 CALL_HINT_OPS: dict[str, tuple[str, ...]] = {
     "get_miss": ("memory.search", "memory.list", "search.query"),
     "search_identifier_query": ("code.symbol", "code.callers", "code.grep", "code.search"),
@@ -1126,6 +1134,10 @@ CALL_HINT_OPS: dict[str, tuple[str, ...]] = {
     ),
 }
 
+# The per-call codes whose advice moves the call's text to where every reader of the
+# namespace reads it. `call_hint` tells one to no call narrowed to one user or session.
+NAMESPACE_WIDE_ADVICE = frozenset({"set_large_value"})
+
 # The hint codes a rule tells only on a repository count above none. `mentor.brief` lists
 # one among the codes shown to the agent only for a caller whose own count is above none.
 REPO_COUNT_CODES = frozenset(
@@ -1137,6 +1149,7 @@ __all__ = [
     "CALL_HINT_OPS",
     "CALL_RULES",
     "HINT_CHARS",
+    "NAMESPACE_WIDE_ADVICE",
     "PLANES",
     "REPO_COUNT_CODES",
     "Hint",

@@ -698,7 +698,7 @@ async def _set_rules(
 ) -> dict[str, Any]:
     """Store `fields` of the document rules: a collection's through
     collection.document_rules_set, a namespace's through namespace.register with its
-    stored owner and tags (a register replaces the tags whole)."""
+    stored owner and tags."""
     if namespace.startswith(COLLECTION_PREFIX):
         body = {"namespace": namespace, **fields, "client_channel": "cli"}
         answer: dict[str, Any] = await agent.call("collection.document_rules_set", body)

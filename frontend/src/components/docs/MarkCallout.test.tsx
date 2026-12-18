@@ -122,7 +122,7 @@ describe("MarkCallout", () => {
   it("gives a known viewer the controls with the writer role they need", async () => {
     viewer();
     render(<Callout m={mark()} />);
-    const reason = needsRole("writer", "team");
+    const reason = needsRole("writer", "team", null);
     const still = await screen.findByRole("button", { name: "Still accurate" });
     await vi.waitFor(() => expect(still).toHaveAttribute("aria-disabled", "true"));
     expect(still).toHaveAccessibleDescription(reason);

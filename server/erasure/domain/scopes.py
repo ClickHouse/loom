@@ -65,6 +65,7 @@ SESSION_TABLES: dict[str, str] = {
     "loom.conversations": "thread_id",
     "loom.conversation_threads": "thread_id",
     "loom.conversation_embeddings": "thread_id",
+    "loom.conversation_states": "thread_id",
     "loom.memory_evidence": "session_id",
     "loom.memory_extraction_queue": "session_id",
     "loom.memory_user_corrections": "session_id",
@@ -136,21 +137,27 @@ def parse_namespace_list(scope_value: str) -> list[str]:
     return list(seen)
 
 
+def scope_namespaces(scope_type: str, scope_value: str) -> list[str]:
+    """The namespaces a namespace, namespace-list, session or speaker scope names; none for
+    any other scope. ValueError for a value it cannot read."""
+    if scope_type == "namespace":
+        return [scope_value]
+    if scope_type == "namespace_list":
+        return parse_namespace_list(scope_value)
+    if scope_type == "session":
+        return [parse_session_scope(scope_value).namespace]
+    if scope_type == "speaker":
+        return list(speaker_fence_of(scope_value).namespaces)
+    return []
+
+
 def _scope_namespaces(scope_type: str, scope_value: str) -> list[str]:
-    """The namespaces a namespace or session scope names; none for any other scope, or a
-    value it cannot read (which the saga refuses as unreadable)."""
+    """`scope_namespaces`, and none for a value it cannot read (which the saga refuses as
+    unreadable)."""
     try:
-        if scope_type == "namespace":
-            return [scope_value]
-        if scope_type == "namespace_list":
-            return parse_namespace_list(scope_value)
-        if scope_type == "session":
-            return [parse_session_scope(scope_value).namespace]
-        if scope_type == "speaker":
-            return list(speaker_fence_of(scope_value).namespaces)
+        return scope_namespaces(scope_type, scope_value)
     except ValueError:
         return []
-    return []
 
 
 def names_reserved(scope_type: str, scope_value: str) -> bool:

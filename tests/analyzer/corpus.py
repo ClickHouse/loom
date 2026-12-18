@@ -258,8 +258,11 @@ def _client_patched(ch: RecordingCH) -> Iterator[None]:
 
 @contextlib.contextmanager
 def _auth_context(claim: str = "listed") -> Iterator[None]:
-    """An org admin's token: its claim lists two namespaces, or (`claim="*"`)
-    spans the org, which renders an org-wide rollup's other branch."""
+    """An org admin's token. `listed`, its own, claims two namespaces and reads past them
+    by the org admin's reach (`authz.org_reach`); `member` claims the same two but was
+    minted in a third-party client's sign-in session, so no reach applies: an org-wide
+    read takes its member branch, the namespaces the caller holds, and the gate reads its
+    grants; `*` spans the org, the whole-org branch."""
     from server.auth.context import current_auth_var
     from server.auth.jwt import AuthInfo
     from server.operations.base import Role
@@ -271,6 +274,7 @@ def _auth_context(claim: str = "listed") -> Iterator[None]:
             namespaces=("*",) if claim == "*" else ("n", "n2"),
             roles=(Role.ORG_ADMIN,),
             is_service_account=False,
+            session_id="corpus-client-session" if claim == "member" else "",
         )
     )
     try:

@@ -136,9 +136,10 @@ _SDK_NAME = re.compile(r"agent((?:\.\w+)+)(\.\*)?")
 _SDK_MODULE = re.compile(r"(loom\.\w+)\.(\w+)")
 _SDK_METHOD = re.compile(r"\.(\w+)\(")
 # The first line `loom worklist` prints for a kind: its name, its total and, for the
-# kind that counts them, its changed upstream keys.
+# kinds that count them, its changed upstream keys or its open conflicts.
 _KIND_HEAD = re.compile(
-    r"(\w+): (at least )?(\d+) waiting(?: on (?:at least )?(\d+) changed upstreams?)?, settled by .*"
+    r"(\w+): (at least )?(\d+) waiting"
+    r"(?: (?:on (?:at least )?(\d+) changed upstreams?|in (\d+) conflicts?))?, settled by .*"
 )
 
 # The command families with no dashboard view, each with the reason.
@@ -398,23 +399,26 @@ def _worklist_sample(page: Path) -> str:
 
 def worklist_faults(page: Path) -> list[str]:
     """How the page's worklist sample differs from what `loom worklist` prints for an
-    answer that holds every kind as it is declared, with the sample's own counts."""
+    answer that holds every kind as it is declared, with the sample's own counts: 0 for
+    a kind it prints no header for, which its nothing-waiting line counts."""
     sample = _worklist_sample(page)
-    heads = [found for line in sample.splitlines() if (found := _KIND_HEAD.fullmatch(line))]
-    names = [found.group(1) for found in heads]
-    if names != [kind.kind for kind in KINDS]:
-        return [f"the sample's kinds are {names}"]
+    lines = sample.splitlines()
+    heads = {found.group(1): found for line in lines if (found := _KIND_HEAD.fullmatch(line))}
+    if unknown := sorted(set(heads) - {kind.kind for kind in KINDS}):
+        return [f"the sample names kinds the server does not declare: {unknown}"]
     answered = [
         {
             "kind": kind.kind,
-            "total": int(found.group(3)),
-            "capped": bool(found.group(2)),
-            "groups_total": int(found.group(4)) if found.group(4) else None,
+            "total": int(found.group(3)) if found else 0,
+            "capped": bool(found and found.group(2)),
+            "groups_total": int(found.group(4)) if found and found.group(4) else None,
+            "open_conflicts": int(found.group(5)) if found and found.group(5) else None,
             "reason": kind.reason,
             "settle_op": kind.settle_op,
             "settle_role": kind.settle_role,
         }
-        for kind, found in zip(KINDS, heads, strict=True)
+        for kind in KINDS
+        for found in [heads.get(kind.kind)]
     ]
     printed = cli_worklist.render({"kinds": answered}, None, ["loom"], WORKLIST_NAMESPACE, [])
     return [
@@ -504,7 +508,7 @@ def test_every_console_line_of_an_sdk_command_parses(page: Path) -> None:
     assert not console_faults(page)
 
 
-def test_the_worklist_sample_names_every_kind_as_the_command_prints_it() -> None:
+def test_the_worklist_sample_reads_as_the_command_prints_it() -> None:
     assert not worklist_faults(GUIDE)
 
 
@@ -543,13 +547,16 @@ def _all_families_but_one() -> str:
     return _table([("Memories", f"`loom {name}`", "") for name in families[1:]])
 
 
-def _worklist_sample_of(kinds: tuple[Any, ...], reasons: dict[str, str] | None = None) -> str:
+def _worklist_sample_of(
+    kinds: tuple[Any, ...], reasons: dict[str, str] | None = None, idle: str = ""
+) -> str:
     """A page whose worklist sample is what the command prints for `kinds`, each with
-    one row waiting and its own reason, or the one `reasons` gives its name."""
+    one row waiting, but the kind `idle` names with none, and its own reason, or the one
+    `reasons` gives its name."""
     answered = [
         {
             "kind": kind.kind,
-            "total": 1,
+            "total": 0 if kind.kind == idle else 1,
             "reason": (reasons or {}).get(kind.kind, kind.reason),
             "settle_op": kind.settle_op,
             "settle_role": kind.settle_role,
@@ -558,6 +565,25 @@ def _worklist_sample_of(kinds: tuple[Any, ...], reasons: dict[str, str] | None =
     ]
     printed = cli_worklist.render({"kinds": answered}, None, ["loom"], WORKLIST_NAMESPACE, [])
     return f"\n{WORKLIST}\n\n```console\n{WORKLIST_COMMAND}\n{printed}\n```\n"
+
+
+def _idle_kinds_miscounted() -> str:
+    """A sample whose last kind waits on nothing and whose nothing-waiting line counts
+    two kinds."""
+    sample = _worklist_sample_of(KINDS, idle=KINDS[-1].kind)
+    return sample.replace(
+        "nothing waiting in the other kind (-v prints it)",
+        "nothing waiting in the other 2 kinds (-v prints each)",
+    )
+
+
+def test_a_kind_with_no_header_is_read_as_none_waiting(tmp_path: Path) -> None:
+    page = tmp_path / "page.md"
+    page.write_text(_worklist_sample_of(KINDS, idle=KINDS[-1].kind), encoding="utf-8")
+    assert "\nnothing waiting in the other kind (-v prints it)\n" in page.read_text(
+        encoding="utf-8"
+    )
+    assert not worklist_faults(page)
 
 
 @pytest.mark.parametrize(
@@ -581,6 +607,7 @@ def _worklist_sample_of(kinds: tuple[Any, ...], reasons: dict[str, str] | None =
         (family_faults, _all_families_but_one),
         (worklist_faults, lambda: _worklist_sample_of(KINDS[:-1])),
         (worklist_faults, lambda: _worklist_sample_of(KINDS, {KINDS[0].kind: "It waits."})),
+        (worklist_faults, _idle_kinds_miscounted),
         (functools.partial(view_command_faults, commands=("loom suites",)), "`loom suite list`"),
     ],
 )

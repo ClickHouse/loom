@@ -138,18 +138,20 @@ async def test_an_owners_deletion_is_run_again_in_a_restored_registry(
     org = fleet.org
     erased, kept = f"erased-{uuid4().hex[:8]}", f"kept-{uuid4().hex[:8]}"
     accounts = await fleet.seed(_TEAM, (erased, kept))
+    # Named for this test alone: the reconcile prints every org's held sources by uri.
+    source = f"handbook-{uuid4().hex[:8]}"
     mirror, handbook = new_mirror_name(), ""
     try:
         await get_client().insert(
             "loom.knowledge_sources",
             [
-                _source(org, "handbook", owner=erased, connection=str(accounts[erased])),
+                _source(org, source, owner=erased, connection=str(accounts[erased])),
                 _source(org, "wiki", owner=kept, connection=str(accounts[kept])),
                 _assignment(org),
             ],
         )
         backup = await _registry(org)
-        assert [row["name"] for row in backup] == ["assigned", "handbook", "wiki"]
+        assert [row["name"] for row in backup] == ["assigned", source, "wiki"]
         point = datetime.now(UTC)
 
         await fleet.erase_owner(erased)
@@ -158,7 +160,7 @@ async def test_an_owners_deletion_is_run_again_in_a_restored_registry(
         await _restore_registry(org, backup)
         # The namespace has a mirror by the reconcile: the home of a registration's copies.
         await mirrors.add_mirror(org, _TEAM, mirror)
-        handbook = next(str(row["source_id"]) for row in backup if row["name"] == "handbook")
+        handbook = next(str(row["source_id"]) for row in backup if row["name"] == source)
         assert await _queued(org) == []
 
         capsys.readouterr()
@@ -175,12 +177,12 @@ async def test_an_owners_deletion_is_run_again_in_a_restored_registry(
         assert f"worker sources removed: 1 in org {org}, namespace {_TEAM}" in applied
         assert "worker sources whose owner's account is gone, removed: 1 in 1 namespaces" in applied
         # No line names the owner, the source or the account.
-        for stored in (erased, "handbook", str(accounts[erased])):
+        for stored in (erased, source, str(accounts[erased])):
             assert stored not in dry + applied
         assert await _registry(org) == untouched
         # The removed registration's copies are queued under the mirror, and nothing is
         # queued for the kept registration or the assignment.
-        retirement = [(mirror, _TEAM, "handbook", handbook, "mcp")]
+        retirement = [(mirror, _TEAM, source, handbook, "mcp")]
         assert await _queued(org) == retirement
 
         # A second run finds nothing to remove.
@@ -191,7 +193,7 @@ async def test_an_owners_deletion_is_run_again_in_a_restored_registry(
         remove_worker_sources(ch_client, [org])
         # No worker runs here: end the entry as a retirement does, the mirror as an erasure does.
         if handbook:
-            ended = queue.Retirement(org, _TEAM, "handbook", handbook, "mcp", mirror)
+            ended = queue.Retirement(org, _TEAM, source, handbook, "mcp", mirror)
             await queue.write(ended, pending=False)
             await mirrors.forget_mirrors(org, {mirror: _TEAM})
 

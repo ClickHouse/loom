@@ -24,6 +24,7 @@ if str(ROOT) not in sys.path:  # run as a file
 from scripts.codegen.common import (  # noqa: E402
     GeneratedFile,
     OpFacts,
+    applied_fields,
     pascal,
     past_time_ops,
     session_content_ops,
@@ -99,9 +100,13 @@ FIELD_NAMES = {
 # does not know reads as `Unknown` instead of failing the whole response.
 OPEN_ENUMS = frozenset(
     {
+        "ChainNodeDirection",
+        "ChainSuggestionWhat",
         "CheckFlagOutCategory",
         "CheckFlagOutField",
         "ConfirmationState",
+        "KindAssessmentOutcome",
+        "KindAssessmentSource",
         "KindStateKind",
         "SessionBriefCloseOutputState",
         "SetAsideReason",
@@ -872,6 +877,18 @@ def build(selected: tuple[str, ...] | None = None) -> str:
             f"({rust_string(name)}, &[{', '.join(rust_string(f) for f in fields)}], "
             f"{rust_string(block)}),"
             for name, (fields, block) in past_time_ops().items()
+        )
+        + "\n];\n"
+        + "\n/// Each operation whose request fields a client checks were applied: per field, in\n"
+        "/// the order the server lists them, the answer field only a server that applied it\n"
+        "/// sends (empty when `ignored_args` alone tells). A field of each `entries` item is\n"
+        "/// written `entries[].<name>`.\n"
+        "pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[\n"
+        + "\n".join(
+            f"({rust_string(name)}, &["
+            + ", ".join(f"({rust_string(f)}, {rust_string(p)})" for f, p in fields.items())
+            + "]),"
+            for name, fields in applied_fields().items()
         )
         + "\n];\n"
         + "\n/// The operations the registry marks session content: a client marked as sending\n"
