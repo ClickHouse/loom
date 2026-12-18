@@ -680,12 +680,21 @@ next `@`, so `https://user:pass/word@host/owner/name` is read as
 it, or with digits alone or nothing between the `:` and it, reads as a host and a path
 and is kept as written, and so is one that opens with a `[` that does not close right
 before its `:`. A value is read as a URL only when it starts with its scheme (after any
-remote-helper prefix). Any other text is read as written, except one that holds an `@`
-and, after any remote-helper prefix, either `://` or a `:` followed by an `@` with no
-`/`, `\` or `:` between them: the rule cannot tell where a user info in it would end,
-so the value is refused. Write it as a URL that starts with its scheme, or as
-`login@host:path`; a `host:path` whose path starts with a part that holds an `@`
-(`host:name@v2`) is written as a URL (`ssh://host/name@v2`).
+remote-helper prefix), and a user info is cut only right after that scheme. Any other
+text is read as written. A value is refused when, after its leading scheme with any
+remote-helper prefixes, or after the prefixes alone when it starts with no scheme, the
+value read holds an `@` and either `://` or a `:` followed by an `@` with no `/`, `\`
+or `:` between them: the rule cannot tell where a user info in it would end. Write a
+value without a scheme as a URL that starts with its scheme, or as `login@host:path`; a
+`host:path` whose path starts with a part that holds an `@` (`host:name@v2`) is written
+as a URL (`ssh://host/name@v2`). A URL that starts with its scheme is refused when,
+with the user info after that scheme cut, it holds an `@` and a second `://`
+(`https://proxy.example/https://git.example/acme/api@v2`), or a `:` before an `@` in one
+part of its path, in its query or in its fragment (`https://git.example/acme/api:v1@v2`,
+`ssh://git.example/acme:team@corp/api.git`). An `@` in the path of a URL with a port is
+read (`https://git.example:8443/acme/api@v2`): a `/` stands between the `:` and the `@`.
+Name a repository whose URL is refused by its `repo:<id>`, its `owner/name` or its code
+namespace.
 Nothing else changes: an `owner/name`, a
 `host/owner/name`, a `repo:<id>`, a code namespace and a local path are read as written,
 and `user@host:path` keeps its login, which names an SSH account. In a URL whose port is
@@ -705,9 +714,9 @@ that holds neither `://` nor an `@` as written and any other as `host/owner/name
 much of that as the value holds. It names no reference when any part of the reduction
 of the value holds an `@`, also one past the three shown, since the text before an `@`
 can be a part of a user info; and it names no reference that holds a `?` or a `#`.
-A reference of more than 1,024 characters is refused, and so is one that is not read as
-a URL and may hold user info. The second refusal reads
-`a repository reference that may hold user info is written as a URL that starts with its scheme, such as ssh://login@host/path`,
+A reference of more than 1,024 characters is refused, and so is one that may still hold
+user info as read, with a scheme at its start or without one. The second refusal reads
+`a repository reference holds user info only right after the scheme of a URL, such as ssh://login@host/path`,
 and neither holds a part of the value. An operation answers it as a 422
 `VALIDATION_FAILED`, and `loom decisions extract --repo` exits 2 before it connects. A
 `loom` command the Python SDK serves that sends the value as it read it shows the
