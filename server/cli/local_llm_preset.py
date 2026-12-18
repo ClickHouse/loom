@@ -49,8 +49,8 @@ _PROBE_S = 3.0  # not a setting: how long a start waits for a model server to an
 
 def model() -> str:
     """The model the preset names: the local provider's default when it is written, which
-    the file then keeps, so a later default does not move a machine to a model it has
-    not pulled."""
+    the file then keeps until `--local-llm ollama` writes the preset again, so a later
+    default does not move a machine to a model it has not pulled."""
     return DEFAULT_MODEL_BY_PROVIDER["local"]
 
 
@@ -65,9 +65,10 @@ def preset(base_url: str) -> dict[str, str]:
         # hosted model's judgment: both off rather than on the small model.
         "LOOM_MEMORY_EXTRACT_VERIFY_MODELS": "",
         "LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED": "false",
-        # A CPU reads the extraction prompt for up to about 20 minutes. An attempt that long
-        # outlasts the retry budget, so a call that timed out is not tried again, and the
-        # extraction queue's pass (its lease follows) fits about two calls.
+        # A CPU can take many minutes to read Loom's extraction prompt; the hosted default
+        # would cut it short. An attempt that long outlasts the retry budget, so a call that
+        # timed out is not tried again, and the extraction queue's pass (its lease follows)
+        # fits about two calls.
         "LOOM_LLM_REQUEST_TIMEOUT_S": "1800",
         "LOOM_EXTRACTION_QUEUE_MAX_BATCHES_PER_PASS": "1",
         "LOOM_EXTRACTION_QUEUE_MAX_PASS_SECONDS": "3600",

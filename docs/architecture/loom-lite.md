@@ -115,20 +115,26 @@ can stop both when it receives Ctrl-C.
   minutes, for that start to serve, then prints its URL; one that finds it free after
   the other start ended without serving goes on itself.
 - Before it takes the lock, it writes the local-LLM preset into the directory's
-  `loom.env` when `--local-llm ollama` or `LOOM_LOCAL_MODELS=ollama` asks
-  (`server/cli/local_llm_preset.py`: the lines install.sh writes, which a unit test holds
-  install.sh to, with `LOOM_LOCAL_LLM_BASE_URL=http://localhost:11434/v1` and no endpoint
-  allowance, since loopback needs none). With neither, and not `off`, it asks only on the
-  first start of a new directory (no `metadata/`, which every start leaves), on a
-  terminal, with no LLM provider, model or provider key in the environment or in
-  `loom.env`, while Ollama answers `http://localhost:11434/api/version`. A decline, or the
-  end of input, writes nothing; the user service and `loom.lite.start` have no terminal
-  and are never asked. The edit sets each preset key's first line in place, drops a later
-  line for it, appends the missing keys, and keeps every other line and its line ending;
-  a symlinked `loom.env` is written where it points, owner-only. Lite edits only the
-  directory's own file: with `LOOM_ENV_FILE` naming another, `--local-llm ollama` refuses
-  and prints the lines. Running before the lock lets a start beside a running Lite, such
-  as the user service, write the file; it then says to restart that Lite.
+  `loom.env` (`server/cli/local_llm_preset.py`: the lines install.sh writes, which a unit
+  test holds install.sh to, with `LOOM_LOCAL_LLM_BASE_URL=http://localhost:11434/v1` and
+  no endpoint allowance, since loopback needs none). `--local-llm ollama` writes it over
+  whatever LLM the file chooses. `LOOM_LOCAL_MODELS=ollama`, which `loom.lite.start`
+  sets at each start it makes, writes it only while no LLM is chosen: no LLM provider,
+  model or provider key in the environment or in the settings file. Once written, the
+  preset chooses one, so a repeated start keeps the file's edits and the model it names;
+  with another LLM chosen, the start says the variable wrote nothing. With neither, and
+  not `off`, it asks only on the first start of a new directory (no `metadata/`, which
+  every start leaves), on a terminal, with no LLM chosen, while Ollama answers
+  `http://localhost:11434/api/version`. A decline, or the end of input, writes nothing;
+  the user service and `loom.lite.start` have no terminal and are never asked. The edit
+  sets each preset key's first line in place, drops a later line for it, appends the
+  missing keys, and keeps every other line and its line ending; a symlinked `loom.env` is
+  written where it points, owner-only. On Windows the data directory and the directory
+  the file is written in must both pass the privacy check, since a rewritten file takes
+  the access list of its directory. Lite edits only the directory's own file: with
+  `LOOM_ENV_FILE` naming another, or empty, a write the flag or the variable asks for
+  refuses and prints the lines. Running before the lock lets a start beside a running
+  Lite, such as the user service, write the file; it then says to restart that Lite.
 - A Loom serving the directory is the server `lite.json` names, when the process that
   answers `/v1/health` at its URL is that server (the body's `instance` is
   `hostname:pid`); it is reported, and nothing starts. A file that names any other
@@ -177,7 +183,8 @@ can stop both when it receives Ctrl-C.
   `/v1/health/ready` checks, and starts `clickhouse-loom-lite` when none is named there
   (else `uvx --python ">=3.12,<3.14"` at the SDK's version, or `@latest` for a candidate
   SDK), so Lite's pinned dependencies never share the application's environment. Its
-  `local_llm` (`"ollama"` or `"off"`) is the started Lite's `LOOM_LOCAL_MODELS`.
+  `local_llm` (`"ollama"` or `"off"`) is the started Lite's `LOOM_LOCAL_MODELS`, so
+  `"ollama"` writes the preset only while no LLM is chosen.
 
 The settings refuse what would open the directory from a second process:
 `LOOM_WEB_WORKERS` above 1, and workers in a child process
@@ -245,7 +252,8 @@ live settings changed under Admin → Settings win over all of those.
 
 The local-LLM preset is not one of these defaults: it is lines Lite writes into
 `loom.env` (above), so each value shows as the settings file's under Admin → Settings,
-and the model it names stays the one the machine pulled when the default changes.
+and the model it names stays the one the machine pulled when the default changes, until
+`--local-llm ollama` writes the preset again.
 
 | Setting                                       | Value                        | Why                                                                  |
 | --------------------------------------------- | ---------------------------- | -------------------------------------------------------------------- |

@@ -520,13 +520,15 @@ setting names the same model.
 #### On Loom Lite
 
 Loom Lite writes the same preset into its data directory's `loom.env`.
-`loom lite --local-llm ollama` writes it, as do `LOOM_LOCAL_MODELS=ollama` in Lite's
-environment and `local_llm="ollama"` passed to `loom.lite.start()` in the Python SDK;
-`--local-llm off` never offers it. With neither, the first start of a new data directory
-run from a terminal asks when Ollama answers on `localhost:11434` and no LLM is chosen
-(no `LOOM_LLM_PROVIDER`, `LOOM_LLM_MODEL` or provider key in the environment or in
-`loom.env`). A "no" writes nothing, and a start without a terminal, such as the user
-service or the SDK's, never asks.
+`loom lite --local-llm ollama` writes it, over any LLM `loom.env` chooses;
+`--local-llm off` never offers it. `LOOM_LOCAL_MODELS=ollama` in Lite's environment, and
+`local_llm="ollama"` passed to `loom.lite.start()` in the Python SDK, write it only while
+no LLM is chosen (no `LOOM_LLM_PROVIDER`, `LOOM_LLM_MODEL` or provider key in the
+environment or in `loom.env`). Once written, the preset is that choice, so a start that
+passes them again keeps your edits to its lines and the model you pulled. With neither,
+the first start of a new data directory run from a terminal asks when Ollama answers on
+`localhost:11434` and no LLM is chosen. A "no" writes nothing, and a start without a
+terminal, such as the user service or the SDK's, never asks.
 
 Lite's server runs on the machine, so its preset sets
 `LOOM_LOCAL_LLM_BASE_URL=http://localhost:11434/v1` and adds no
