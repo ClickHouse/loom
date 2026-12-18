@@ -59,14 +59,9 @@ type Error struct {
 	// RetryAfter is how long to wait before resending; zero when the server named no wait.
 	RetryAfter time.Duration
 	// RequestID is the server's X-Request-Id; quote it in a bug report.
-	RequestID string
-	// Fields names the request fields a CodeNotApplied answer shows were not applied, in
-	// the order the operation lists them; nil for every other code.
-	Fields []string
-	// Stored is true when a CodeNotApplied write was stored without Fields: sending it
-	// again writes it again.
-	Stored         bool
+	RequestID      string
 	cause          error
+	notApplied     *notAppliedDetail
 	retryHint      *time.Duration
 	retryableNamed bool
 	redirected     bool
@@ -183,6 +178,10 @@ func networkError(op, requestID string, cause error) *Error {
 }
 
 func (e *Error) Error() string {
+	if e.notApplied != nil {
+		// The message names the op, and the answer was a success.
+		return e.Message
+	}
 	if e.Code == "" {
 		return fmt.Sprintf("%s: HTTP %d: %s", e.Op, e.Status, e.Message)
 	}

@@ -435,8 +435,7 @@ func (c *clientTransport) postOnce(
 		return invalidResponse(op, resp.StatusCode, raw, requestID)
 	}
 	// A nil *Error is never returned as an error: that error would not be nil.
-	if e := notApplied(op, body, raw, req.Header); e != nil {
-		e.Status, e.RequestID = resp.StatusCode, requestID
+	if e := notApplied(op, resp.StatusCode, body, raw, req.Header, requestID); e != nil {
 		return e
 	}
 	responseCapture(ctx).store(responseMetadata(resp, requestID, rate, attempts.sent-1))

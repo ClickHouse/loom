@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"os"
 	"reflect"
-	"strings"
 	"testing"
 )
 
@@ -19,14 +18,14 @@ type notAppliedVectors struct {
 }
 
 type notAppliedVector struct {
-	Name     string            `json:"name"`
-	Op       string            `json:"op"`
-	ReadOnly bool              `json:"read_only"`
-	Applied  appliedRow        `json:"applied"`
-	Payload  map[string]any    `json:"payload"`
-	Headers  map[string]string `json:"headers"`
-	Answer   map[string]any    `json:"answer"`
-	Raises   *notAppliedRaises `json:"raises"`
+	Name     string                     `json:"name"`
+	Op       string                     `json:"op"`
+	ReadOnly bool                       `json:"read_only"`
+	Applied  appliedRow                 `json:"applied"`
+	Payload  map[string]json.RawMessage `json:"payload"`
+	Headers  map[string]string          `json:"headers"`
+	Answer   map[string]json.RawMessage `json:"answer"`
+	Raises   *notAppliedRaises          `json:"raises"`
 }
 
 type notAppliedRaises struct {
@@ -90,11 +89,7 @@ func TestNotAppliedVectors(t *testing.T) {
 				// As sent: a name keeps its case, which the check must not depend on.
 				header[name] = append(header[name], value)
 			}
-			missing := missingFields(vector.Applied, vector.Payload, vector.Answer, audienceSent(header))
-			fields := []string{}
-			for _, field := range missing {
-				fields = append(fields, strings.TrimPrefix(field, eachEntry))
-			}
+			fields := missingFields(sentFields(vector.Applied, vector.Payload, audienceSent(header)), vector.Answer)
 			if vector.Raises == nil {
 				if len(fields) != 0 {
 					t.Fatalf("missing = %v, want none", fields)

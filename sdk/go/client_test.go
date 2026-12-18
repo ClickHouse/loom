@@ -578,20 +578,27 @@ func TestAnOlderServerThatDroppedASentFieldIsNotApplied(t *testing.T) {
 	}
 	want := Error{
 		Op: "erasure.list", Status: 200, Code: CodeNotApplied, Category: CategoryDependency, Retryable: true,
-		RequestID: rec.header.Get("X-Request-Id"), Fields: []string{"person_email"},
-		Message: "erasure.list: this server does not support person_email; it answered without it",
+		RequestID: rec.header.Get("X-Request-Id"),
+		Message:   "erasure.list: this server does not support person_email; it answered without it",
 	}
 	if e.Op != want.Op || e.Status != want.Status || e.Code != want.Code || e.Category != want.Category ||
 		e.Retryable != want.Retryable || e.RequestID != want.RequestID || e.Message != want.Message ||
-		e.Stored || !reflect.DeepEqual(e.Fields, want.Fields) {
-		t.Fatalf("error = %+v, want %+v", *e, want)
+		e.Stored() || !reflect.DeepEqual(e.Fields(), []string{"person_email"}) {
+		t.Fatalf("error = %+v, want %+v naming person_email", *e, want)
+	}
+	if e.Error() != want.Message {
+		t.Fatalf("Error() = %q, want the message once", e.Error())
+	}
+	// An Error stays comparable: a caller may compare one or key a map by it.
+	if seen := map[Error]bool{*e: true}; !seen[*e] {
+		t.Fatal("a NOT_APPLIED Error is not found under itself")
 	}
 
 	srv, _ = fakeServer(t, 200, `{"deleted":true,"chunks_tombstoned":1,"ignored_args":["expected_revision"]}`, nil)
 	_, err = newClient(srv).Knowledge.Delete(context.Background(), "https://example.com/a",
 		WithInput(KnowledgeDeleteInput{ExpectedRevision: Some[int64](6)}))
-	if !errors.As(err, &e) || e.Code != CodeNotApplied || !e.Stored || e.Retryable ||
-		!reflect.DeepEqual(e.Fields, []string{"expected_revision"}) {
+	if !errors.As(err, &e) || e.Code != CodeNotApplied || !e.Stored() || e.Retryable ||
+		!reflect.DeepEqual(e.Fields(), []string{"expected_revision"}) {
 		t.Fatalf("err = %v, want a stored NOT_APPLIED naming expected_revision", err)
 	}
 }
@@ -627,17 +634,20 @@ func TestTheAudienceHeaderCountsInAnyCase(t *testing.T) {
 		t.Fatal("the audience header is read by its name in any case, and only when it is not blank")
 	}
 	request := []byte(`{"query":"q"}`)
-	if e := notApplied("memory.search", request, []byte(`{"results":[]}`), header); e != nil {
+	check := func(answer string) *Error {
+		return notApplied("memory.search", 200, request, []byte(answer), header, "rid")
+	}
+	if e := check(`{"results":[]}`); e != nil {
 		t.Fatalf("memory.search names no audience in its row, so it is not checked: %v", e)
 	}
 	kept := appliedFieldOperations["memory.search"]
 	appliedFieldOperations["memory.search"] = []appliedField{{"audience", "audience"}}
 	t.Cleanup(func() { appliedFieldOperations["memory.search"] = kept })
-	e := notApplied("memory.search", request, []byte(`{"results":[]}`), header)
-	if e == nil || !reflect.DeepEqual(e.Fields, []string{"audience"}) || e.Stored {
+	e := check(`{"results":[]}`)
+	if e == nil || !reflect.DeepEqual(e.Fields(), []string{"audience"}) || e.Stored() || e.Status != 200 || e.RequestID != "rid" {
 		t.Fatalf("error = %+v, want audience not applied on a read", e)
 	}
-	if e := notApplied("memory.search", request, []byte(`{"results":[],"audience":["group:g1"]}`), header); e != nil {
+	if e := check(`{"results":[],"audience":["group:g1"]}`); e != nil {
 		t.Fatalf("an echoed audience was applied: %v", e)
 	}
 }

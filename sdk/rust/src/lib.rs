@@ -100,9 +100,10 @@
 //! Both carry final-attempt metadata; validation failures have no attempt metadata.
 //! The original methods return their typed response and [`Error`].
 //! [`CallMetadata::degraded`] and [`CallMetadata::ignored_args`] hold the notes of an
-//! op answer, whether or not its output type declares them. An answer that shows the
-//! server did not apply a request field the operation checks fails with
-//! [`Error::NotApplied`], and its [`CallFailure`] metadata keeps the notes.
+//! op answer that is returned or fails with [`Error::NotApplied`], whether or not its
+//! output type declares them, and are empty otherwise. [`Error::NotApplied`] is the
+//! failure of an answer that shows the server did not apply a request field the
+//! operation checks.
 //!
 //! ```
 //! use clickhouse_loom::{CallFailure, CallOptions, Client, RetryPolicy};

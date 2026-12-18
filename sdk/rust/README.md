@@ -578,9 +578,9 @@ final attempt. Missing or invalid headers stay absent. Without an echoed ID,
 `CallMetadata` also contains the answer's `degraded` and `ignored_args` notes:
 the fallbacks the answer was served from, and the request fields the server
 served the call without. Both are read from the body of a 2xx answer of any
-operation and are empty otherwise. Methods without options return the response
-alone: call the `*_with_options` method or `send` to read the notes. Routes
-outside the op registry carry none.
+operation that is returned or fails as not applied, and are empty otherwise.
+Methods without options return the response alone: call the `*_with_options`
+method or `send` to read the notes. Routes outside the op registry carry none.
 
 A 2xx answer that shows the server did not apply a request field the operation
 checks returns `Error::NotApplied { op, fields, stored }` in place of the

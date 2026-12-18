@@ -28,34 +28,58 @@ const (
 // field only a server that applied it sends ("": ignored_args alone tells).
 type appliedField struct{ name, proof string }
 
-// sentField reports whether the request sent field: a top-level field not null,
-// entries[].f when some entry carries f not null, and audience also when the request
-// carried the audience header.
-func sentField(payload map[string]any, field string, audience bool) bool {
-	name, each := strings.CutPrefix(field, eachEntry)
-	if !each {
-		return payload[field] != nil || field == audienceField && audience
-	}
-	entries, _ := payload["entries"].([]any)
-	return slices.ContainsFunc(entries, func(entry any) bool {
-		item, ok := entry.(map[string]any)
-		return ok && item[name] != nil
-	})
+// notAppliedDetail is what a CodeNotApplied Error adds. It sits behind a pointer, so an
+// Error stays comparable.
+type notAppliedDetail struct {
+	fields []string
+	stored bool
 }
 
-// missingFields returns the fields of checked that payload sent and answer shows were not
-// applied, in checked's order, each with its entries[]. prefix: ignored_args names it (the
-// bare name of entries[].f), or its proof is absent or null. A JSON null decodes to nil.
-func missingFields(checked []appliedField, payload, answer map[string]any, audience bool) []string {
-	ignored, _ := answer["ignored_args"].([]any)
-	var missing []string
+// Fields names the request fields a CodeNotApplied answer shows were not applied, in the
+// order the operation lists them; nil for every other code.
+func (e *Error) Fields() []string {
+	if e.notApplied == nil {
+		return nil
+	}
+	return slices.Clone(e.notApplied.fields)
+}
+
+// Stored reports whether a CodeNotApplied write was stored without Fields: sending it
+// again writes it again. It is false for every other code.
+func (e *Error) Stored() bool { return e.notApplied != nil && e.notApplied.stored }
+
+// sentFields returns the fields of checked that request sent, in checked's order: a
+// top-level field not null, entries[].f when some entry carries f not null, and audience
+// also when the request carried the audience header. The entries items are decoded only
+// for a row that names a field of them.
+func sentFields(checked []appliedField, request map[string]json.RawMessage, audience bool) []appliedField {
+	var entries []map[string]json.RawMessage
+	if slices.ContainsFunc(checked, func(field appliedField) bool { return strings.HasPrefix(field.name, eachEntry) }) {
+		// Entries that are not an array of objects send no field of them.
+		_ = json.Unmarshal(request["entries"], &entries)
+	}
+	var sent []appliedField
 	for _, field := range checked {
-		if !sentField(payload, field.name, audience) {
-			continue
+		name, each := strings.CutPrefix(field.name, eachEntry)
+		if each && slices.ContainsFunc(entries, func(item map[string]json.RawMessage) bool { return present(item[name]) }) ||
+			!each && (present(request[name]) || name == audienceField && audience) {
+			sent = append(sent, field)
 		}
+	}
+	return sent
+}
+
+// missingFields returns the names of the sent fields that answer shows were not applied,
+// each without its entries[]. prefix: ignored_args names it, or its proof is absent or null.
+func missingFields(sent []appliedField, answer map[string]json.RawMessage) []string {
+	var ignored []string
+	// An absent or malformed ignored_args names nothing.
+	_ = json.Unmarshal(answer["ignored_args"], &ignored)
+	var missing []string
+	for _, field := range sent {
 		bare := strings.TrimPrefix(field.name, eachEntry)
-		if slices.Contains(ignored, any(bare)) || field.proof != "" && answer[field.proof] == nil {
-			missing = append(missing, field.name)
+		if slices.Contains(ignored, bare) || field.proof != "" && !present(answer[field.proof]) {
+			missing = append(missing, bare)
 		}
 	}
 	return missing
@@ -86,39 +110,36 @@ func audienceSent(header http.Header) bool {
 	return false
 }
 
-// notApplied returns the Error for a 2xx answer of op that shows a field of its row in
-// appliedFieldOperations, sent in payload with header, was not applied; nil for an
+// notApplied returns the Error for a status 2xx answer of op that shows a field of its row
+// in appliedFieldOperations, sent in payload with header, was not applied; nil for an
 // operation with no row, a request that sent none of its fields, and a body that is not a
-// JSON object. It decodes the raw answer, which a typed output may not hold all of.
-// Stored is true unless the operation is read-only.
-func notApplied(op string, payload, answer []byte, header http.Header) *Error {
+// JSON object. It decodes the raw answer, which a typed output may not hold all of, and
+// only once a checked field was sent. Stored is true unless the operation is read-only.
+func notApplied(op string, status int, payload, answer []byte, header http.Header, requestID string) *Error {
 	checked, ok := appliedFieldOperations[op]
 	if !ok {
 		return nil
 	}
-	var request map[string]any
+	var request map[string]json.RawMessage
 	if json.Unmarshal(payload, &request) != nil {
 		return nil
 	}
-	audience := audienceSent(header)
-	if !slices.ContainsFunc(checked, func(field appliedField) bool { return sentField(request, field.name, audience) }) {
+	sent := sentFields(checked, request, audienceSent(header))
+	if len(sent) == 0 {
 		return nil
 	}
-	var decoded map[string]any
+	var decoded map[string]json.RawMessage
 	if json.Unmarshal(answer, &decoded) != nil {
 		return nil
 	}
-	missing := missingFields(checked, request, decoded, audience)
-	if len(missing) == 0 {
+	fields := missingFields(sent, decoded)
+	if len(fields) == 0 {
 		return nil
-	}
-	fields := make([]string, len(missing))
-	for i, field := range missing {
-		fields[i] = strings.TrimPrefix(field, eachEntry)
 	}
 	stored := !operationPolicies[op].readOnly
 	return &Error{
-		Op: op, Status: http.StatusOK, Code: CodeNotApplied, Message: notAppliedMessage(op, fields, stored),
-		Category: CategoryDependency, Retryable: !stored, Fields: fields, Stored: stored,
+		Op: op, Status: status, Code: CodeNotApplied, Message: notAppliedMessage(op, fields, stored),
+		Category: CategoryDependency, Retryable: !stored, RequestID: requestID,
+		notApplied: &notAppliedDetail{fields: fields, stored: stored},
 	}
 }
