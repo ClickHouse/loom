@@ -10,6 +10,7 @@ import uuid
 from typing import Any
 
 from server.core import pg
+from server.knowledge.app.sources_boot import SOURCES
 from server.knowledge.store import pg_sources
 from tests.integration._resources import in_postgres
 
@@ -17,11 +18,7 @@ NAME = "design-decks"
 CONFIG = {"folder_ids": ["1AbCdEfGhIjKlMnOp"], "include": ["slides"]}
 
 _STORED = (
-    "SELECT "
-    + ", ".join(
-        "toString(source_id) AS source_id" if c == "source_id" else c for c in pg_sources.COLUMNS
-    )
-    + " FROM loom.knowledge_sources FINAL"
+    f"SELECT {', '.join(SOURCES.columns)} FROM loom.knowledge_sources FINAL"
     " WHERE org = {org:String} AND namespace = {ns:String} AND name = {name:String}"
 )
 
@@ -65,21 +62,22 @@ def put_source(ch: Any, row: dict[str, Any]) -> None:
     in_postgres(copy)
 
 
-def retirement(ch: Any, org: str, ns: str) -> list[tuple[bool, str]]:
-    """Each source row of the namespace as (active, credential_enc)."""
+def retirement(
+    ch: Any, org: str, ns: str, columns: str = "active, credential_enc"
+) -> list[tuple[Any, ...]]:
+    """Each source row of the namespace as its `columns`, read where the server keeps it."""
     if pg.enabled():
         rows = in_postgres(
             lambda conn: conn.fetch(
-                f"SELECT active, credential_enc FROM {pg_sources.TABLE}"
-                " WHERE org = $1 AND namespace = $2",
+                f"SELECT {columns} FROM {pg_sources.TABLE} WHERE org = $1 AND namespace = $2",
                 org,
                 ns,
             )
         )
     else:
         rows = ch.query(
-            "SELECT active, credential_enc FROM loom.knowledge_sources FINAL"
+            f"SELECT {columns} FROM loom.knowledge_sources FINAL"
             " WHERE org = {org:String} AND namespace = {ns:String}",
             parameters={"org": org, "ns": ns},
         ).result_rows
-    return [(bool(r[0]), str(r[1])) for r in rows]
+    return [tuple(r) for r in rows]
