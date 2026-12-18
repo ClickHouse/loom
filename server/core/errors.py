@@ -1853,7 +1853,11 @@ def _listed_error(error: dict[str, Any]) -> dict[str, Any]:
     if "loc" in error:
         listed["loc"] = _listed_loc(error["loc"])
     if "msg" in error:
-        listed["msg"] = cut_text(str(error["msg"]), ERROR_TEXT_CHARS)
+        msg = str(error["msg"])
+        if error.get("type") == "value_error":
+            # A validator's own sentence, without the prefix pydantic puts before it.
+            msg = msg.removeprefix("Value error, ")
+        listed["msg"] = cut_text(msg, ERROR_TEXT_CHARS)
     ctx = {
         name: cut_text(value, ERROR_TEXT_CHARS) if isinstance(value, str) else value
         for name, value in (error.get("ctx") or {}).items()
@@ -1867,7 +1871,8 @@ def _listed_error(error: dict[str, Any]) -> dict[str, Any]:
 def listed_errors(errors: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     """The errors a validation refusal lists: the first `ERRORS_LISTED` of `errors`,
     each with its `type`, its `loc` (at most `LOC_SEGMENTS` segments, a string one at
-    most `LOC_SEGMENT_CHARS` characters), its `msg` and the scalar values of its `ctx`
+    most `LOC_SEGMENT_CHARS` characters), its `msg` (a validator's sentence as raised)
+    and the scalar values of its `ctx`
     (each text at most `ERROR_TEXT_CHARS` characters). A cut is marked `…`. No error
     has `input`, and a `msg` or `ctx` text that quotes a value of the call is cut like
     any other."""
