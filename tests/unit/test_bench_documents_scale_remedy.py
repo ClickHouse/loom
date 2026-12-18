@@ -5,9 +5,12 @@ without it."""
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import random
+import subprocess
+import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
@@ -53,7 +56,7 @@ def _run(
 
 
 def _bench(run: ds.Run, kind: cf.AccessKind = "grouped", queries: int = 3) -> rm.Bench:
-    lay, readers = cf.layout(kind, ROWS)
+    lay, readers = cf.layout(kind)
     probes = [r for r in readers if not r.sweep]
     return rm.Bench(
         run,
@@ -284,6 +287,7 @@ def test_a_planted_row_returned_to_another_reader_fails_the_leg(
         return b
 
     monkeypatch.setattr(rm, "measure_model", measure)
+    monkeypatch.setattr(rm, "served_store", lambda run: "")
     monkeypatch.setattr(rm, "index_row", lambda run, workers: {"misses": []})
     monkeypatch.setattr(rm.cf, "stage", lambda ch, spec: 0)
     monkeypatch.setattr(rm.cf, "require_rows", lambda *a: None)
@@ -328,7 +332,7 @@ def test_a_failed_positive_control_marks_the_remedy_not_evidence() -> None:
 
 
 def test_shares_off_target_refuse_the_run() -> None:
-    _lay, readers = cf.layout("grouped", 100_000)
+    _lay, readers = cf.layout("grouped")
     r1 = next(r for r in readers if r.name == "R1")
     ch = _CH(lambda sql, p: [(100_000, 1_070)])
     with pytest.raises(SystemExit, match=r"R1 reads 1\.07% of rows; the model asks for 1\.00%"):
@@ -367,11 +371,14 @@ def test_the_index_row_misses_when_a_statement_searched_no_graph(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     paths: list[str] = []
+    search: list[Callable[[], httpx.Response]] = [lambda: httpx.Response(200, json={})]
 
     def answer(request: httpx.Request) -> httpx.Response:
         paths.append(request.url.path)
         if request.url.path.endswith("vector_search_status"):
             return httpx.Response(200, json={"eligible": True, "serving": True})
+        if request.url.path.endswith("knowledge.search"):
+            return search[0]()
         return httpx.Response(200, json={"results": []})
 
     transport = httpx.MockTransport(answer)
@@ -398,6 +405,19 @@ def test_the_index_row_misses_when_a_statement_searched_no_graph(
     run.ch = _CH(lambda sql, p: [(60, 0)])
     assert rm.index_row(run, {rm.INDEX_WORKER})["misses"] == []
     assert "not registered" in rm.index_row(run, set())["not_built"]
+
+    # a search that timed out or was refused is a miss of the row, not the end of the run
+    def timed_out() -> httpx.Response:
+        raise httpx.ReadTimeout("slow")
+
+    search[0] = timed_out
+    assert rm.index_row(run, {rm.INDEX_WORKER})["misses"] == [
+        "1 of 1 searches failed (1 ReadTimeout)"
+    ]
+    search[0] = lambda: httpx.Response(503, json={"detail": {"code": "BACKEND_UNAVAILABLE"}})
+    row = rm.index_row(run, {rm.INDEX_WORKER})
+    assert row["misses"] == ["1 of 1 searches failed (1 503:BACKEND_UNAVAILABLE)"]
+    assert row["failed"] == {"503:BACKEND_UNAVAILABLE": 1}
 
 
 def _listed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: bytes) -> str:
@@ -461,7 +481,7 @@ def test_the_mirror_row_sql_matches_to_json() -> None:
 @pytest.mark.parametrize("kind", cf.ACCESS_KINDS)
 def test_each_reader_reads_its_share_to_one_row(kind: cf.AccessKind) -> None:
     rows = 1_000_000  # the grouped model's small rows split evenly over its 1,000 teams
-    lay, readers = cf.layout(kind, rows)
+    lay, readers = cf.layout(kind)
     counted = ", ".join(
         f"countIf(hasAny(acl_keys, {{k{i}:Array(String)}})) AS n{i}" for i in range(len(readers))
     )
@@ -476,3 +496,245 @@ def test_each_reader_reads_its_share_to_one_row(kind: cf.AccessKind) -> None:
         assert abs(int(row[f"n{i}"]) - r.share * rows) <= 1, r.name
     # a grouped row is in one of 1,003 sets; most random-list rows are a set of their own
     assert int(row["sets"]) == 1003 if kind == "grouped" else int(row["sets"]) > 0.7 * rows
+
+
+def test_only_the_c_statement_is_sent_the_readers_sets(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The driver sends every parameter it is given, and a random-list reader's sets run to
+    # one id per few rows: a statement that does not name them must not carry them.
+    b = _bench(_run(_CH(lambda sql, p: [(0,)])))
+    sent: dict[str, dict[str, Any]] = {}
+
+    def send(env: Any, sql: str, params: Callable[[int], dict[str, Any]], *a: Any) -> rm.Sent:
+        sent[sql] = params(0)
+        return rm.Sent([1.0])
+
+    monkeypatch.setattr(rm, "send_statements", send)
+    monkeypatch.setattr(rm, "flush_logs", lambda ch, log: None)
+    monkeypatch.setattr(rm, "logged", lambda ch, comment, since: dict.fromkeys(_LOGGED, 1.0))
+    for v in rm.variants("grouped", ROWS):
+        rm.measure_cell(b, v, b.readers[1], 0)
+        assert ("sets" in sent[rm.statement(v, "grouped")]) == (v.remedy == "C"), v.name
+    asked: list[dict[str, Any]] = []
+
+    def answer(sql: str, params: dict[str, Any]) -> list[tuple[Any, ...]]:
+        asked.append(params)
+        return [(b.planted(0),)]
+
+    b.run.ch = _CH(answer)
+    for v in rm.variants("grouped", ROWS):
+        asked.clear()
+        rm.control(b, v, 7)
+        assert ("sets" in asked[0]) == (v.remedy == "C"), v.name
+
+
+def test_the_granule_share_leaves_out_the_access_set_table(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A′ reads its access-set table whole to resolve the reader's sets: those marks are
+    # not the remedy table's.
+    marks = {"mirror_by_set_grouped": 100, "mirror_doc_grouped": 100, "access_sets_grouped": 4}
+    b = _bench(_run(_CH(lambda sql, p: [(marks[p["t"]],)])))
+    monkeypatch.setattr(rm, "send_statements", lambda *a, **kw: rm.Sent([1.0]))
+    monkeypatch.setattr(rm, "flush_logs", lambda ch, log: None)
+    logged = {**dict.fromkeys(_LOGGED, 1.0), "marks": 30.0}
+    monkeypatch.setattr(rm, "logged", lambda ch, comment, since: logged)
+    vs = {(v.remedy, v.name): v for v in rm.variants("grouped", ROWS)}
+    prime, _sent = rm.measure_cell(b, vs[("A'", "codes x3, x5")], b.readers[1], 0)
+    plain, _sent = rm.measure_cell(b, vs[("A", "codes x3, x5")], b.readers[1], 0)
+    assert (prime.granule_share, plain.granule_share) == (0.26, 0.3)
+
+
+def _served(reader: str, share: float, p95: tuple[tuple[float, float], ...]) -> rm.Cell:
+    """A served row of `reader`: (request p95, statement p95) at each rate."""
+    rates = [
+        rm.RateRow(rate, 300, {}, request, request, statement)
+        for rate, (request, statement) in zip(ds.RATES, p95, strict=True)
+    ]
+    return rm.Cell("A_served", "served", "grouped", reader, share, 0, rates)
+
+
+def test_a_statement_p95_is_judged_with_the_served_overhead() -> None:
+    own = _served("R10", 0.1, ((300.0, 100.0), (900.0, 300.0)))
+    answered_nothing = _served("R10m", 0.1, ((0.0, 0.0), (0.0, 0.0)))
+    no_statement = _served("R1", 0.01, ((400.0, 0.0), (500.0, 0.0)))
+    mine = _cell("A'", "grouped", 0.1, p95=(50.0, 60.0), reader="R10")
+    fallback = _cell("A'", "grouped", 0.1, p95=(70.0, 80.0), reader="R10m")
+    unserved = _cell("A'", "grouped", 0.1, p95=(70.0, 80.0), reader="R10x")
+    alone = _cell("A'", "grouped", 0.01, p95=(90.0, 95.0), reader="R1")
+    sweep = _cell("A'", "grouped", 0.01, p95=(90.0, 95.0), reader="S16", sweep=True)
+    rm.judge([own, answered_nothing, no_statement, mine, fallback, unserved, alone, sweep])
+
+    def judged(c: rm.Cell) -> list[float]:
+        return [r.judged_p95_ms for r in c.rates]
+
+    # its own reader's overhead at each rate: 200 ms and 600 ms
+    assert judged(mine) == [250.0, 660.0] and mine.evidence == ""
+    # a reader whose served row answered nothing, or that has none, takes the largest
+    # overhead of its share
+    assert judged(fallback) == judged(unserved) == [270.0, 680.0]
+    # a served row whose statement was not found gives no overhead, and with none of its
+    # share left the probe row is judged on its statement alone and is not evidence
+    assert judged(alone) == [90.0, 95.0] and alone.evidence == rm.NO_OVERHEAD
+    assert sweep.evidence == ""
+
+
+def test_a_served_row_that_found_nothing_is_not_evidence(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A stale listing admits nobody: its searches answer fast and empty, and such a row
+    # would judge every statement cell's p95 without the server's time.
+    b = _bench(_run(_CH(lambda sql, p: [(0,)])))
+    mirror = rm.Mirror("grouped", "m-grouped", "acl-x", "s", {r.name: {} for r in b.readers})
+    got = rm._Served(lat=[10.0, 12.0], empty=2)
+    log = dict.fromkeys(("statements", "p95_ms", "cpu_us", "bytes", "rows", "graph"), 4.0)
+    log.update(misses=0.0, cache=0.0)
+
+    async def drive(*_a: Any) -> rm._Served:
+        return got
+
+    monkeypatch.setattr(rm, "_drive_served", drive)
+    monkeypatch.setattr(rm, "flush_logs", lambda ch, log: None)
+    monkeypatch.setattr(rm, "served_statements", lambda ch, m, since, until: log)
+    reader = b.readers[0]
+    assert rm.served_cell(b, mirror, reader).evidence == (
+        "not evidence: 2 of 2 served searches at 1/s found no hit, so the mirror admitted nobody"
+    )
+    got.empty, log["statements"] = 0, 0.0
+    assert rm.served_cell(b, mirror, reader).evidence == (
+        "not evidence: no mirror candidate statement at 1/s is in the query log"
+    )
+    got.lat = []
+    assert rm.served_cell(b, mirror, reader).evidence == (
+        "not evidence: no served search answered at 1/s"
+    )
+    got.lat, log["statements"] = [10.0], 4.0
+    assert rm.served_cell(b, mirror, reader).evidence == ""
+
+
+def test_the_leg_is_not_built_where_its_served_statements_cannot_be_found(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core import ch_target
+
+    health = {"storage_authority": "postgres"}
+    monkeypatch.setattr(rm.httpx, "get", lambda url, timeout: httpx.Response(200, json=health))
+    monkeypatch.setattr(ch_target, "connection_kwargs", lambda: {"host": "localhost", "port": 8123})
+    run = _run()
+    assert rm.served_store(run).startswith("the server runs the postgres storage authority")
+    health["storage_authority"] = "clickhouse"
+    assert rm.served_store(run) == ""
+    # the mirror's source rows go through the server's client: it must reach the run's
+    run.env = {"LOOM_CH_PORT": "18123"}
+    assert rm.served_store(run) == (
+        "this checkout's settings name ClickHouse localhost:8123, the run's --env localhost:18123"
+    )
+
+
+def test_the_listing_is_written_at_once_and_after_a_failed_refresh(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls: list[int] = []
+
+    def refresh(write: Any) -> None:
+        calls.append(len(calls))
+        if len(calls) == 1:
+            raise RuntimeError("the server is down")
+
+    monkeypatch.setattr(rm, "with_server_client", refresh)
+    monkeypatch.setattr(rm.Listing, "EVERY_S", 0.01)
+    with rm.Listing(rm.Mirror("grouped", "m-grouped", "acl-x", "s"), []):
+        deadline = time.monotonic() + 10
+        while len(calls) < 2 and time.monotonic() < deadline:
+            time.sleep(0.01)
+    assert len(calls) >= 2
+    assert "the listing of m-grouped was not refreshed: the server is down" in (
+        capsys.readouterr().out
+    )
+
+
+def test_merges_left_after_the_wait_mark_the_cells_measured_beside_them(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    slept: list[float] = []
+    monkeypatch.setattr(rm, "SETTLE_S", 20)
+    monkeypatch.setattr(time, "sleep", slept.append)
+    assert rm.settle(_CH(lambda sql, p: [(3,)])) == 3
+    assert slept == [10, 10]
+    assert "3 merges of bench_remedy still run after 20 s" in capsys.readouterr().out
+    assert rm.settle(_CH(lambda sql, p: [(0,)])) == 0
+    assert rm.merging(3) == "not evidence: measured beside 3 merges of bench_remedy"
+    assert rm.merging(0) == ""
+
+
+def test_a_bad_distribution_stops_the_run_before_it_loads(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    bad = tmp_path / "readers.json"
+    bad.write_text("{}")
+
+    def reached(*_a: Any, **_kw: Any) -> dict[str, Any]:
+        raise AssertionError("the run reached the server")
+
+    monkeypatch.setattr(ds, "free_server", reached)
+    argv = ["--size", "fifth", "--base-url", "http://x", "--env", str(tmp_path / "none")]
+    with pytest.raises(SystemExit, match="readers.json is not a reader distribution"):
+        ds.main([*argv, "--leg", "permissioned", "--distribution", str(bad)])
+    bad.write_text(json.dumps({"mirror_rows": 10, "readers": [{"set_rows": [5], "count": 2}]}))
+    args = argparse.Namespace(**{**vars(_defaults()), "distribution": bad})
+    assert ds._permissioned(args, None).distribution == rm.Distribution(
+        10, (rm.ReaderSets((5,), 2),)
+    )
+
+
+def _defaults() -> argparse.Namespace:
+    p = argparse.ArgumentParser()
+    ds._permissioned_args(p)
+    return p.parse_args([])
+
+
+class _Local:
+    """`stage`'s client on clickhouse-local, its databases kept under `path`."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+
+    def command(self, sql: str, data: bytes | None = None, **_kw: Any) -> None:
+        out = subprocess.run(
+            [CLICKHOUSE or "clickhouse", "local", "--path", str(self.path), "--query", sql],
+            input=data,
+            capture_output=True,
+        )
+        assert out.returncode == 0, out.stderr.decode(errors="replace")[-2000:]
+
+    def query(self, sql: str, parameters: dict[str, Any] | None = None, **_kw: Any) -> _Result:
+        return _Result([tuple(r.values()) for r in run([], sql, parameters, path=self.path)])
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_a_listed_parquet_file_is_staged_and_numbered(tmp_path: Path) -> None:
+    # A listed file names its columns as its maker did (`_id`, a dashed embedding column)
+    # and holds 64-bit floats; ClickHouse decodes it under the stage's own types.
+    parquet = subprocess.run(
+        [
+            CLICKHOUSE or "clickhouse",
+            "local",
+            "--query",
+            "SELECT 'a1' AS _id, 'first text' AS text, CAST([0.5, 0.25] AS Array(Float64)) "
+            "AS `emb-col` UNION ALL SELECT 'b2', 'second text', [1.5, -2.0] FORMAT Parquet",
+        ],
+        capture_output=True,
+        check=True,
+    ).stdout
+    (tmp_path / "f.parquet").write_bytes(parquet)
+    columns = {"id": "_id", "text": "text", "embedding": "emb-col"}
+    spec = cf.CorpusSpec("tiny", "m", 2, 2, {"f.parquet": "0"}, columns)
+    (tmp_path / "db").mkdir()
+    ch = _Local(tmp_path / "db")
+    assert cf.stage(ch, spec, tmp_path) == 2
+    numbered = f"SELECT r, id, text, embedding FROM {spec.numbered} ORDER BY id"
+    rows = ch.query(numbered).result_rows
+    assert sorted(int(r) for r, *_ in rows) == [0, 1]  # JSON quotes a UInt64
+    assert [tuple(rest) for _r, *rest in rows] == [
+        ("a1", "first text", [0.5, 0.25]),
+        ("b2", "second text", [1.5, -2]),
+    ]
+    assert cf.stage(ch, spec, tmp_path) == 2  # a staged corpus is left as it is
+    assert int(ch.query(f"SELECT count() FROM {spec.table}").result_rows[0][0]) == 2

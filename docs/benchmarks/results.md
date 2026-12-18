@@ -2184,15 +2184,21 @@ more than 2% off its model's share, or one row per group it is in where that is 
 | C        | one HNSW graph per access set of `--c-min-set-rows` rows or more (100,000), for a reader whose every set is that large                                                                                               |
 | B        | one HNSW graph over the mirror, filtered after the graph search, at fetch multipliers 10 and 100, and 1,000 on a one-part copy of at most 1,000,000 rows with `max_limit_for_vector_search_queries` raised to 10,000 |
 
+C here is one graph per large set: an IVF layout inside the large sets is not measured.
+
 A statement's p95 is judged with the server's own time added: the served row's request
 p95 less the p95 of its candidate statement, for the same access model, reader and rate.
+A served row in which no search answered, a search found no hit, or no candidate
+statement is in the query log is not evidence, and neither is a statement row with no
+served row of its share to judge it by.
 
 **A cell** is one remedy, variant, access model and reader. It sends a warm-up pass of
 its queries, then one statement a second for `--seconds`, then ten a second, open loop;
 A and A′ run with the query condition cache off and then on. Its row has recall@10
 against exact search under the same filter, p50 and p95 at both rates, and, from
-`system.query_log`, the CPU, bytes and rows a search read, the share of the table's
-granules it read (`SelectedMarks`) and its graph searches (`USearchSearchCount`). Past
+`system.query_log`, the CPU, bytes and rows a search read, the share of the remedy
+table's granules it read (`SelectedMarks`; A′ also reads its access-set table whole, and
+those marks are left out) and its graph searches (`USearchSearchCount`). Past
 `max_limit_for_vector_search_queries` the engine scans without saying so, so a B x1000
 row is "not measured" when the server does not take the raised cap or a statement
 searched no graph.
@@ -2231,8 +2237,9 @@ Without it they are the probe readers, and the report says the choice is for the
 own.
 
 **Evidence.** A run on random vectors (no `--corpus`), at `--size fifth`, with
-`--mirror-rows` below `--target-rows` (by default the 1,500,000 chunks of `a` at full
-size), or with a failed control, prints every row and chooses nothing. A corpus is listed
+`--mirror-rows` below `--target-rows` (by default 3,000,000), with a failed control, or
+with cells measured beside merges of the remedy tables still running after a 30-minute
+wait, prints every row and chooses nothing. A corpus is listed
 in `bench/corpora/documents_scale.json` by its content: a name, the label of the model
 its vectors were made with, their dimensions, its rows, the file column of each field
 and each file's SHA-256. The run refuses a corpus that is not listed and a file whose
@@ -2247,10 +2254,10 @@ therefore streams candidates past the rows of groups the reader is not in, until
 strict check admits ten. The statement cells' `acl_keys` hold the group addresses
 themselves: they model a per-row check, not that coarse key.
 
-**Seed.** Measured with one client before the leg existed, on ClickHouse 26.8 with
-998,952 public text vectors at 1,536 dimensions; the host was shared, so wall-clock
-latency is not given. The first four rows are CPU ms / MiB read a search, the last
-three recall@10. A full run of the leg replaces these figures.
+**Seed.** Measured with one client, outside this leg, on ClickHouse 26.8 with 998,952
+public text vectors at 1,536 dimensions; the host was shared, so wall-clock latency is
+not given. The first four rows are CPU ms / MiB read a search, the last three
+recall@10. The class run at a capacity class replaces this seed.
 
 | Remedy, variant        | 100%      | 10%       | 1%        | 0.1%      | random 10% | random 1% | random 0.1% |
 | ---------------------- | --------- | --------- | --------- | --------- | ---------- | --------- | ----------- |
@@ -2266,11 +2273,14 @@ B at x1000 raised recall at 1% from 0.837 to 0.973 at four times the CPU. C's re
 stays at 0.96 with rescoring. The condition cache changed A codes x5 only at 0.1% (214 →
 73 MiB read a search), and A′ not at all.
 
-Reproduce on a ClickHouse the run may load, with a server from source with auth on: the
-run signs its tokens with this checkout's `.env` key. With `--corpus` the server must
-embed with the corpus's model, and the served cells and the other legs pay that provider
-for each query. Without `--corpus` the run is free and on random vectors, so it is a dry
-run that chooses nothing:
+Reproduce on a ClickHouse the run may load, with a server from source with auth on and
+the ClickHouse storage authority (under Postgres the leg is "not built": its mirror
+statements send no access key filter to find them by). The run signs its tokens with
+this checkout's `.env` key, and this checkout's settings must name the run's ClickHouse,
+since the mirror's source rows are written with the server's client. With `--corpus`
+the server must embed with the corpus's model, and the served cells and the other legs
+pay that provider for each query. Without `--corpus` the run is free and on random
+vectors, so it is a dry run that chooses nothing:
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python -m bench.documents_scale --size full --leg permissioned \

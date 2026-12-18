@@ -261,14 +261,13 @@ class SetLayout:
 @dataclass(frozen=True)
 class Reader:
     """A probe principal: the addresses that admit it (its groups, then its own address,
-    which admits nothing the load writes but what is planted for it), the share of rows
-    the model gives it, and the access sets it is in. A `sweep` reader measures the
-    granule cut and is held to no bar."""
+    which admits nothing the load writes but what is planted for it) and the share of
+    rows the model gives it. A `sweep` reader measures the granule cut and is held to no
+    bar."""
 
     name: str
     keys: tuple[str, ...]
     share: float
-    sets: int
     sweep: bool = False
 
     @property
@@ -293,10 +292,10 @@ def _team(t: int) -> str:
     return f"team-{t}@{DOMAIN}"
 
 
-def grouped(rows: int, teams: int = 1000) -> tuple[SetLayout, list[Reader]]:
-    """The grouped model of `rows` rows and its readers: R100 reads every row, R10, R1
-    and R0.1 one large set each, R10m 112 small sets and R1m 11; sweep readers S1 to
-    S1000 read 1 to 1,000 small sets."""
+def grouped(teams: int = 1000) -> tuple[SetLayout, list[Reader]]:
+    """The grouped model and its readers: R100 reads every row, R10, R1 and R0.1 one
+    large set each, R10m 112 small sets and R1m 11; sweep readers S1 to S1000 read 1 to
+    1,000 small sets."""
     # A small row's team is its rank among the small rows, dealt in turn: every team
     # holds as many rows as any other, to one.
     rank = "(r - intDiv(r + 9, 10) - intDiv(r + 98, 100) - intDiv(r + 997, 1000))"
@@ -305,8 +304,7 @@ def grouped(rows: int, teams: int = 1000) -> tuple[SetLayout, list[Reader]]:
     lay = SetLayout("grouped", f"['{EVERYONE}', multiIf({large}, {team})]", "[]")
 
     def reader(name: str, groups: Sequence[str], share: float, sweep: bool = False) -> Reader:
-        sets = teams + len(LARGE) if groups == [EVERYONE] else len(groups)
-        return Reader(name, (*groups, own_address("grouped", name)), share, sets, sweep)
+        return Reader(name, (*groups, own_address("grouped", name)), share, sweep)
 
     readers = [
         reader("R100", [EVERYONE], 1.0),
@@ -321,10 +319,10 @@ def grouped(rows: int, teams: int = 1000) -> tuple[SetLayout, list[Reader]]:
     return lay, readers
 
 
-def random_lists(rows: int, people: int = 50_000) -> tuple[SetLayout, list[Reader]]:
-    """The random model of `rows` rows and its readers R10, R1 and R0.1, members of
-    `g10`, `g1` and `g01`. A reader of every row is not run here: it reads what the
-    grouped model's R100 reads."""
+def random_lists(people: int = 50_000) -> tuple[SetLayout, list[Reader]]:
+    """The random model and its readers R10, R1 and R0.1, members of `g10`, `g1` and
+    `g01`. A reader of every row is not run here: it reads what the grouped model's R100
+    reads."""
     person = f"concat('p', toString(cityHash64(r, {{salt}}) % {people}), '@{DOMAIN}')"
     owner = person.format(salt="'owner'")
     shared = person.format(salt="'shared', j")
@@ -332,14 +330,14 @@ def random_lists(rows: int, people: int = 50_000) -> tuple[SetLayout, list[Reade
     groups = ", ".join(f"if(r % {m} = {k}, ['{g}'], [])" for (m, k), g in RANDOM_GROUPS.items())
     lay = SetLayout("random", f"arrayConcat({groups})", emails)
     readers = [
-        Reader(name, (g, own_address("random", name)), 1 / m, round(rows / m))
+        Reader(name, (g, own_address("random", name)), 1 / m)
         for name, ((m, _k), g) in zip(("R10", "R1", "R0.1"), RANDOM_GROUPS.items(), strict=True)
     ]
     return lay, readers
 
 
-def layout(kind: AccessKind, rows: int) -> tuple[SetLayout, list[Reader]]:
-    return grouped(rows) if kind == "grouped" else random_lists(rows)
+def layout(kind: AccessKind) -> tuple[SetLayout, list[Reader]]:
+    return grouped() if kind == "grouped" else random_lists()
 
 
 def assert_shares(

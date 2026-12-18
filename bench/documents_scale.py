@@ -61,7 +61,7 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
 
@@ -82,6 +82,9 @@ from bench.scale_load import (
     open_loop,
     own_stores,
 )
+
+if TYPE_CHECKING:
+    from bench.documents_scale_remedy import Distribution
 
 ORG = "scale-docs"
 NS_A, NS_B, NS_B0, NS_C, NS_BACKFILL = "a", "b", "b0", "c", "backfill"
@@ -479,9 +482,9 @@ class Tokens:
         return bool(self.ops)
 
 
-# The mirror rows below which no row of the leg is evidence: as many as `a` holds at
-# full size, until an operator passes a deployment's own with `--target-rows`.
-TARGET_ROWS = SIZES["full"].a_chunks
+# The mirror rows below which no row of the leg is evidence: 3,000,000 chunks in one
+# namespace, until an operator passes a deployment's own count with `--target-rows`.
+TARGET_ROWS = 3_000_000
 TOKEN_TTL_S = 7 * 86400  # a run of every leg takes days at its longest
 
 
@@ -490,9 +493,8 @@ class Permissioned:
     """The options of the `permissioned` leg."""
 
     corpus: CorpusSpec | None = None
-    corpus_dir: Path | None = None
     access: tuple[AccessKind, ...] = ACCESS_KINDS
-    distribution: Path | None = None
+    distribution: Distribution | None = None  # None: the corpora's own readers
     mirror_rows: int = TARGET_ROWS
     target_rows: int = TARGET_ROWS
     queries: int = 100
@@ -1180,6 +1182,7 @@ def run_legs(run: Run, legs: list[str], out: str, result: dict[str, Any]) -> int
 
 
 def _permissioned_args(p: argparse.ArgumentParser) -> None:
+    default = Permissioned()
     g = p.add_argument_group("the permissioned leg")
     g.add_argument("--corpus", help="a corpus of bench/corpora/documents_scale.json")
     g.add_argument("--corpus-dir", type=Path, help="the directory holding the corpus's files")
@@ -1191,35 +1194,45 @@ def _permissioned_args(p: argparse.ArgumentParser) -> None:
         type=Path,
         help="the deployment's readers as JSON (counts only); default: the corpora's own",
     )
-    g.add_argument("--mirror-rows", type=int, default=TARGET_ROWS, help="rows of each mirror")
+    g.add_argument(
+        "--mirror-rows", type=int, default=default.mirror_rows, help="rows of each mirror"
+    )
     g.add_argument(
         "--target-rows",
         type=int,
-        default=TARGET_ROWS,
+        default=default.target_rows,
         help="the mirror size below which no row is evidence",
     )
-    g.add_argument("--queries", type=int, default=100, help="held-out queries a cell sends")
+    g.add_argument(
+        "--queries", type=int, default=default.queries, help="held-out queries a cell sends"
+    )
     g.add_argument(
         "--c-min-set-rows",
         type=int,
-        default=100_000,
+        default=default.c_min_set_rows,
         help="the rows of an access set that gets a graph partition of its own",
     )
     g.add_argument(
         "--keep-remedy-tables", action="store_true", help="leave the bench_remedy database"
     )
     g.add_argument(
-        "--index-wait", type=float, default=7200, help="seconds to wait for a's graph to serve"
+        "--index-wait",
+        type=float,
+        default=default.index_wait_s,
+        help="seconds to wait for a's graph to serve",
     )
     g.add_argument("--keep-index", action="store_true", help="leave a's method at hnsw")
 
 
 def _permissioned(args: argparse.Namespace, corpus: CorpusSpec | None) -> Permissioned:
+    """The leg's options; a `--distribution` file that is not one stops the run here,
+    before anything is loaded."""
+    from bench.documents_scale_remedy import read_distribution
+
     return Permissioned(
         corpus=corpus,
-        corpus_dir=args.corpus_dir,
         access=tuple(dict.fromkeys(args.access or ACCESS_KINDS)),
-        distribution=args.distribution,
+        distribution=read_distribution(args.distribution) if args.distribution else None,
         mirror_rows=args.mirror_rows,
         target_rows=args.target_rows,
         queries=args.queries,
@@ -1248,6 +1261,7 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("--corpus needs --corpus-dir, the directory holding its files")
     legs = args.leg or list(LEGS)
     corpus = corpus_files.check(args.corpus, args.corpus_dir) if args.corpus else None
+    options = _permissioned(args, corpus)
     out = args.out or f"bench/out/documents_scale/{args.size}.json"
     server = free_server(base_url, corpus)
     ch = ch_client(env)
@@ -1255,7 +1269,7 @@ def main(argv: list[str] | None = None) -> int:
     shape = SIZES[args.size]
     if corpus is not None:
         corpus_files.stage(ch, corpus, args.corpus_dir)
-        mirror = args.mirror_rows if "permissioned" in legs else 0
+        mirror = options.mirror_rows if "permissioned" in legs else 0
         corpus_files.require_rows(
             ch, corpus, max(shape.a_chunks, mirror), f"--size {shape.name} with this mirror"
         )
@@ -1284,7 +1298,7 @@ def main(argv: list[str] | None = None) -> int:
         random.Random(),
         result.setdefault("load", {}),
         tokens,
-        _permissioned(args, corpus),
+        options,
     )
     missed = run_legs(run, legs, out, result)
     print(f"--size {shape.name}: {missed} rows missed a bar; wrote {out}")

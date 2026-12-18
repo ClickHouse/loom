@@ -50,7 +50,7 @@ import re
 import threading
 import time
 from collections import Counter, defaultdict
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Final, Literal
@@ -64,7 +64,7 @@ from bench.scale_load import (
     EMBED_MODEL,
     _error_code,
     _pct,
-    ch_client,
+    ch_kwargs,
     flush_logs,
     open_loop,
 )
@@ -96,6 +96,7 @@ RANDOM_VECTORS: Final = "not evidence: random vectors"
 BELOW_TARGET: Final = "not evidence: below the target size"
 NO_CAP: Final = "not measured: the server did not take max_limit_for_vector_search_queries"
 NO_LARGE_SET: Final = "not measured: no large set; A′ serves"
+NO_OVERHEAD: Final = "not evidence: no served row of its share to judge its p95 by"
 # The coarse access filter of the server's mirror candidate statement, as the query log
 # holds it: those statements carry no `log_comment`, so the served cell finds them by
 # this text, the vector leg's order and the mirror's namespace.
@@ -248,6 +249,18 @@ def statement(v: Variant, kind: cf.AccessKind) -> str:
     )
 
 
+def bound(
+    sql: str, vector: list[float], keys: Sequence[str], sets: Sequence[int]
+) -> dict[str, Any]:
+    """The parameters of `sql`. The driver sends every key it is given, and a random-list
+    reader's sets run to one id per few rows, past what the server takes in one field:
+    they go only to a statement that names them."""
+    params: dict[str, Any] = {"q": vector, "keys": list(keys)}
+    if "{sets:" in sql:
+        params["sets"] = list(sets)
+    return params
+
+
 # --- the remedy tables ------------------------------------------------------------------
 
 
@@ -306,10 +319,10 @@ def fill_scan_tables(
     )
 
 
-def fill_graph_tables(ch: Any, kind: cf.AccessKind, dims: int, rows: int, c_min_rows: int) -> None:
+def fill_graph_tables(ch: Any, kind: cf.AccessKind, dims: int, rows: int, c_min_rows: int) -> int:
     """The tables of C and B. C holds the rows of the large sets and the planted rows'
     set, a partition each; the x1000 table holds at most `X1000_ROWS` mirror rows and the
-    planted ones, merged to one part."""
+    planted ones, merged to one part. The merges still running after `settle`."""
     plain = table("mirror_plain", kind)
     _create(
         ch,
@@ -336,19 +349,36 @@ def fill_graph_tables(ch: Any, kind: cf.AccessKind, dims: int, rows: int, c_min_
         f"OPTIMIZE TABLE {table('mirror_graph_1m', kind)} FINAL",
         settings={"alter_sync": 2, "optimize_throw_if_noop": 0},
     )
-    settle(ch)
+    return settle(ch)
 
 
-def settle(ch: Any) -> None:
+def settle(ch: Any) -> int:
     """Wait, up to `SETTLE_S`, for the merges of the remedy tables to end: a merge
-    rebuilds a part's graph on the cores the cells are measured on."""
-    for _ in range(SETTLE_S // 10):
-        if not ch.query(
-            "SELECT count() FROM system.merges WHERE database = {db:String}",
-            parameters={"db": DB},
-        ).result_rows[0][0]:
-            return
+    rebuilds a part's graph on the cores the cells are measured on. The merges still
+    running when the wait ends, 0 when they all ended."""
+    running = 0
+    for tick in range(SETTLE_S // 10 + 1):
+        running = int(
+            ch.query(
+                "SELECT count() FROM system.merges WHERE database = {db:String}",
+                parameters={"db": DB},
+            ).result_rows[0][0]
+        )
+        if not running or tick == SETTLE_S // 10:
+            break
         time.sleep(10)
+    if running:
+        print(
+            f"  {running} merges of {DB} still run after {SETTLE_S:,} s: the cells measured "
+            "beside them are not evidence",
+            flush=True,
+        )
+    return running
+
+
+def merging(running: int) -> str:
+    """The evidence mark of a cell measured beside `running` merges of the remedy tables."""
+    return f"not evidence: measured beside {running} merges of {DB}" if running else ""
 
 
 def table_marks(ch: Any, name: str) -> int:
@@ -414,16 +444,6 @@ class Sent:
     leaked: set[int] = field(default_factory=set)
 
 
-def _ch_kwargs(env: dict[str, str]) -> dict[str, Any]:
-    return {
-        "host": env.get("LOOM_CH_HOST", "localhost"),
-        "port": int(env.get("LOOM_CH_PORT", "8123")),
-        "username": env.get("LOOM_CH_USER", "loom"),
-        "password": env.get("LOOM_CH_PASSWORD", "loomdev"),
-        "send_receive_timeout": 3600,
-    }
-
-
 def _code(e: BaseException) -> str:
     found = re.search(r"Code: (\d+)", str(e))
     return f"code {found.group(1)}" if found else type(e).__name__
@@ -448,7 +468,7 @@ def send_statements(
 
     async def drive() -> None:
         client = await clickhouse_connect.get_async_client(
-            **_ch_kwargs(env), connector_limit=ds.MAX_IN_FLIGHT + 8
+            **ch_kwargs(env), connector_limit=ds.MAX_IN_FLIGHT + 8
         )
 
         async def one(i: int) -> None:
@@ -531,7 +551,7 @@ def measure_cell(b: Bench, v: Variant, reader: cf.Reader, cache: int) -> tuple[C
     }
 
     def params(q: int) -> dict[str, Any]:
-        return {"q": b.queries[q].vector, "keys": list(reader.keys), "sets": sets}
+        return bound(sql, b.queries[q].vector, reader.keys, sets)
 
     def planted(doc: int) -> bool:
         return doc > b.rows
@@ -587,8 +607,12 @@ def measure_cell(b: Bench, v: Variant, reader: cf.Reader, cache: int) -> tuple[C
         if rate == ds.RATES[0]:
             cell.cpu_ms = round(log["cpu_us"] / 1000, 1)
             cell.read_bytes, cell.read_rows = round(log["bytes"]), round(log["rows"])
+            # The share of the remedy table's granules: A′ also reads its access-set
+            # table whole, to resolve the reader's sets, and those marks are left out.
             marks = table_marks(run.ch, table(v.table, b.kind))
-            cell.granule_share = round(log["marks"] / marks, 4) if marks else None
+            resolved = table_marks(run.ch, table("access_sets", b.kind)) if v.remedy == "A'" else 0
+            selected = max(0.0, log["marks"] - resolved)
+            cell.granule_share = round(selected / marks, 4) if marks else None
             cell.graph_searches, cell.cache_misses = int(log["graph"]), int(log["misses"])
     for q in sorted(kept.leaked):
         line = f"LEAK {v.remedy} {v.name} {b.kind} {reader.name} {b.queries[q].id}"
@@ -613,25 +637,23 @@ class Mirror:
     headers: dict[str, dict[str, str]] = field(default_factory=dict)
 
 
-class _Inserts:
-    """The harness's client where a server store function takes the server's: the
-    functions called through it write with `insert` alone."""
+def with_server_client(write: Callable[[Any], Awaitable[None]]) -> None:
+    """`write(ch)` with the server's own ClickHouse client, for the server store functions:
+    it writes a naive datetime as UTC, as the server does, where the harness's driver
+    would write it in the host's zone. It is the process's client, which the write path's
+    own checks read through, so one caller at a time: the mirror's registration, then
+    `Listing`. `served_store` holds it to the run's ClickHouse."""
+    from server.core.ch import get_client
 
-    def __init__(self, ch: Any) -> None:
-        self.ch = ch
+    async def go() -> None:
+        ch = get_client()
+        await ch.connect()
+        try:
+            await write(ch)
+        finally:
+            await ch.disconnect()
 
-    async def insert(
-        self, table: str, rows: list[dict[str, Any]], settings: Any = None, **_kw: Any
-    ) -> None:
-        cols = list(rows[0])
-        self.ch.insert(
-            table, [[row[c] for c in cols] for row in rows], column_names=cols, settings=settings
-        )
-
-
-def inserts(ch: Any) -> Any:
-    """`ch` as the `ch=` of a server store function that only inserts."""
-    return _Inserts(ch)
+    asyncio.run(go())
 
 
 def _mirror_rows(mirror: Mirror, prefix: str) -> str:
@@ -654,12 +676,11 @@ def _installed(ch: Any, namespace: str) -> tuple[str, str] | None:
     return (str(rows[0][0]), str(rows[0][1])) if rows else None
 
 
-def install_mirror(
-    ch: Any, kind: cf.AccessKind, rows: int, spec: cf.CorpusSpec, readers: Sequence[cf.Reader]
-) -> Mirror:
-    """An active mirrored source of `m-<kind>`, its mirror, a fresh listing, and the
-    mirror's documents and chunks of corpus rows 0 to `rows - 1` under the model's lists,
-    each loaded unless an earlier run left it; a mirror of another size stops the run."""
+def install_mirror(ch: Any, kind: cf.AccessKind, rows: int, spec: cf.CorpusSpec) -> Mirror:
+    """An active mirrored source of `m-<kind>`, its mirror, and the mirror's documents and
+    chunks of corpus rows 0 to `rows - 1` under the model's lists, each loaded unless an
+    earlier run left it; a mirror of another size stops the run. Its listing is
+    `Listing`'s."""
     from uuid import uuid4
 
     from server.core.naming import new_mirror_name
@@ -681,13 +702,12 @@ def install_mirror(
             active=True,
         )
 
-        async def register() -> None:
-            await sources.insert_source(source, ch=inserts(ch))
-            await mirrors.add_mirror(ds.ORG, namespace, held[0], ch=inserts(ch))
+        async def register(server: Any) -> None:
+            await sources.insert_source(source, ch=server)
+            await mirrors.add_mirror(ds.ORG, namespace, held[0], ch=server)
 
-        asyncio.run(register())
+        with_server_client(register)
     mirror = Mirror(kind, namespace, *held)
-    refresh_listing(ch, mirror, readers)
     where = _mirror_rows(mirror, DOC_URI)
     loaded = int(ch.query(f"SELECT count() FROM loom.chunks WHERE {where}").result_rows[0][0])
     if loaded not in (0, rows):
@@ -696,7 +716,7 @@ def install_mirror(
             "start from an empty store"
         )
     if not loaded:
-        lay, _ = cf.layout(kind, rows)
+        lay, _ = cf.layout(kind)
         batch = 100_000
         for first in range(0, rows, batch):
             selected = (
@@ -742,9 +762,10 @@ def plant_served(ch: Any, mirror: Mirror, spec: cf.CorpusSpec, nq: int, rows: in
     write_documents(ch, mirror, selected, spec, cf.access_json_sql(f"['{LEAK_PRINCIPAL}']", "[]"))
 
 
-def refresh_listing(ch: Any, mirror: Mirror, readers: Sequence[cf.Reader]) -> None:
+async def refresh_listing(server: Any, mirror: Mirror, readers: Sequence[cf.Reader]) -> None:
     """A listing of the mirror's source that starts now, and each group's members as read
-    now: one row per group a reader is in, naming the readers in it."""
+    now: one row per group a reader is in, naming the readers in it. `server` is the
+    server's own client (`with_server_client`)."""
     from datetime import UTC, datetime
 
     from server.knowledge.store import mirrors
@@ -756,38 +777,25 @@ def refresh_listing(ch: Any, mirror: Mirror, readers: Sequence[cf.Reader]) -> No
             members[group].append(r.email)
     if members:
         version = time.time_ns()
-        ch.insert(
+        await server.insert(
             "loom.knowledge_group_members",
             [
-                [
-                    ds.ORG,
-                    mirror.mirror,
-                    mirror.source,
-                    g,
-                    "bench-mirror",
-                    sorted(e),
-                    now,
-                    False,
-                    version,
-                ]
+                {
+                    "org": ds.ORG,
+                    "namespace": mirror.mirror,
+                    "source_id": mirror.source,
+                    "group": g,
+                    "name": "bench-mirror",
+                    "members": sorted(e),
+                    "read_at": now,
+                    "deleted": False,
+                    "version": version,
+                }
                 for g, e in sorted(members.items())
             ],
-            column_names=[
-                "org",
-                "namespace",
-                "source_id",
-                "group",
-                "name",
-                "members",
-                "read_at",
-                "deleted",
-                "version",
-            ],
         )
-    asyncio.run(
-        mirrors.record_listing(
-            ds.ORG, mirror.mirror, mirror.source, "bench-mirror", now, ch=inserts(ch)
-        )
+    await mirrors.record_listing(
+        ds.ORG, mirror.mirror, mirror.source, "bench-mirror", now, ch=server
     )
 
 
@@ -801,7 +809,7 @@ def write_principals(ch: Any, mirror: Mirror, readers: Sequence[cf.Reader]) -> N
     from server.auth.jwt import mint_token
 
     keyring.load_for_offline_mint()
-    now = datetime.now(UTC).replace(microsecond=0, tzinfo=None)
+    now = datetime.now(UTC).replace(microsecond=0)
     ch.insert(
         "loom.namespaces",
         [
@@ -833,25 +841,24 @@ def write_principals(ch: Any, mirror: Mirror, readers: Sequence[cf.Reader]) -> N
 
 
 class Listing:
-    """Rewrites the mirror's listing and group members every `EVERY_S` while the leg
-    runs: a listing past the server's stale bound admits nobody."""
+    """Rewrites the mirror's listing and group members now and every `EVERY_S` after,
+    while the leg runs: a listing past the server's stale bound (an hour by default)
+    admits nobody."""
 
     EVERY_S: Final = 1200
 
-    def __init__(
-        self, ch_factory: Callable[[], Any], mirror: Mirror, readers: Sequence[cf.Reader]
-    ) -> None:
+    def __init__(self, mirror: Mirror, readers: Sequence[cf.Reader]) -> None:
         self.stop = threading.Event()
-        self.thread = threading.Thread(
-            target=self._loop, args=(ch_factory, mirror, list(readers)), daemon=True
-        )
+        self.thread = threading.Thread(target=self._loop, args=(mirror, list(readers)), daemon=True)
 
-    def _loop(
-        self, ch_factory: Callable[[], Any], mirror: Mirror, readers: list[cf.Reader]
-    ) -> None:
-        ch = ch_factory()  # its own client: the cells' reads use the run's
-        while not self.stop.wait(self.EVERY_S):
-            refresh_listing(ch, mirror, readers)
+    def _loop(self, mirror: Mirror, readers: list[cf.Reader]) -> None:
+        while True:
+            try:
+                with_server_client(lambda server: refresh_listing(server, mirror, readers))
+            except Exception as e:  # noqa: BLE001 — a failed refresh must not end the refresher
+                print(f"  the listing of {mirror.namespace} was not refreshed: {e}", flush=True)
+            if self.stop.wait(self.EVERY_S):
+                return
 
     def __enter__(self) -> Listing:
         self.thread.start()
@@ -874,6 +881,7 @@ class _Served:
     lat: list[float] = field(default_factory=list)
     failed: Counter[str] = field(default_factory=Counter)
     refused: int = 0
+    empty: int = 0  # answers that held no hit: every probe reader reads ten rows or more
     leaked: set[int] = field(default_factory=set)
 
 
@@ -900,6 +908,7 @@ async def _drive_served(
                 return
             out.lat.append((time.perf_counter() - t) * 1000)
             uris = [h.get("source_uri", "") for h in r.json().get("results") or []]
+            out.empty += not uris
             if any(u.startswith(LEAK_URI) for u in uris):
                 out.leaked.add(i % nq)
 
@@ -935,8 +944,9 @@ def served_cell(b: Bench, mirror: Mirror, reader: cf.Reader) -> Cell:
         )
         row.judged_p95_ms = row.p95_ms
         cell.rates.append(row)
-        if not log["statements"] and got.lat:
-            print(f"A_served {b.kind} {reader.name}: no candidate statement in the query log")
+        if (why := served_gap(got, int(log["statements"]), rate)) and not cell.evidence:
+            print(f"A_served {b.kind} {reader.name}: {why}", flush=True)
+            cell.evidence = why
         if rate == ds.RATES[0]:
             searches = max(1, len(got.lat))  # a search's statements, summed
             cell.cpu_ms = round(log["cpu_us"] / 1000 / searches, 1)
@@ -950,6 +960,22 @@ def served_cell(b: Bench, mirror: Mirror, reader: cf.Reader) -> Cell:
         b.leaks.append(line)
     cell.leaked = bool(leaked)
     return cell
+
+
+def served_gap(got: _Served, statements: int, rate: float) -> str:
+    """Why a served rate row cannot stand for the server's time over its statement, or
+    '': every statement cell's judged p95 adds that time."""
+    at = f"at {rate:g}/s"
+    if not got.lat:
+        return f"not evidence: no served search answered {at}"
+    if got.empty:
+        return (
+            f"not evidence: {got.empty} of {len(got.lat)} served searches {at} found no hit, "
+            "so the mirror admitted nobody"
+        )
+    if not statements:
+        return f"not evidence: no mirror candidate statement {at} is in the query log"
+    return ""
 
 
 def _served_body(b: Bench, mirror: Mirror, q: int) -> dict[str, Any]:
@@ -1057,9 +1083,7 @@ def control(b: Bench, v: Variant, leak_set: int) -> str:
     }
     for i, q in enumerate(b.queries):
         rows = b.run.ch.query(
-            sql,
-            parameters={"q": q.vector, "keys": [LEAK_PRINCIPAL], "sets": [leak_set]},
-            settings=settings,
+            sql, parameters=bound(sql, q.vector, [LEAK_PRINCIPAL], [leak_set]), settings=settings
         ).result_rows
         if not rows or int(rows[0][0]) != b.planted(i):
             return f"query {q.id} returned {rows[0][0] if rows else 'nothing'} first"
@@ -1071,35 +1095,41 @@ def control(b: Bench, v: Variant, leak_set: int) -> str:
 
 def overheads(cells: Sequence[Cell]) -> dict[tuple[str, str, float], float]:
     """The server's time over its mirror statement, per access model, reader and rate:
-    the served row's request p95 less its statement p95, at least zero."""
+    the served row's request p95 less its statement p95, at least zero. A rate with no
+    answered search or no statement found gives none."""
     return {
         (c.corpus, c.reader, row.rate): max(0.0, row.p95_ms - row.statement_p95_ms)
         for c in cells
         if c.remedy == "A_served"
         for row in c.rates
+        if row.p95_ms and row.statement_p95_ms
     }
 
 
 def judge(cells: Sequence[Cell]) -> None:
     """Each statement cell's judged p95: its statement p95 plus the served overhead at
     the same access model, reader and rate, or, for a reader with no served row, the
-    largest overhead of its share."""
+    largest overhead of its share. A probe cell with neither is judged on its statement
+    alone, which leaves the server out, so it is not evidence."""
     over = overheads(cells)
     by_share: dict[tuple[str, float, float], float] = {}
     for c in cells:
-        if c.remedy == "A_served":
-            for row in c.rates:
+        if c.remedy != "A_served":
+            continue
+        for row in c.rates:
+            if (extra := over.get((c.corpus, c.reader, row.rate))) is not None:
                 key = (c.corpus, bucket(c.share), row.rate)
-                by_share[key] = max(by_share.get(key, 0.0), over[(c.corpus, c.reader, row.rate)])
+                by_share[key] = max(by_share.get(key, 0.0), extra)
     for c in cells:
         if c.remedy == "A_served":
             continue
         for row in c.rates:
-            extra = over.get(
-                (c.corpus, c.reader, row.rate),
-                by_share.get((c.corpus, bucket(c.share), row.rate), 0.0),
-            )
-            row.judged_p95_ms = round(row.statement_p95_ms + extra, 1)
+            extra = over.get((c.corpus, c.reader, row.rate))
+            if extra is None:
+                extra = by_share.get((c.corpus, bucket(c.share), row.rate))
+            if extra is None and not c.sweep:
+                c.evidence = c.evidence or NO_OVERHEAD
+            row.judged_p95_ms = round(row.statement_p95_ms + (extra or 0.0), 1)
 
 
 def granule_cut(points: Sequence[tuple[float, float, float]]) -> float:
@@ -1270,6 +1300,14 @@ class _Rows:
             best.append(min(passing, key=lambda c: c.cpu_ms))
         return max(best, key=lambda c: c.cpu_ms), ""
 
+    def first_failure(self, remedy: str, corpus: str, shares: Iterable[float]) -> str:
+        """Why `remedy` fails on `corpus` at the first of `shares` it fails at, or ''."""
+        for share in shares:
+            cell, why = self.passes(remedy, corpus, share)
+            if cell is None:
+                return why
+        return ""
+
     def cpu(self, remedy: str, corpus: str, share: float) -> float:
         cell, _why = self.passes(remedy, corpus, share)
         if cell is not None:
@@ -1286,7 +1324,11 @@ def x1000_missing(cells: Sequence[Cell]) -> str:
 
 
 def choose(
-    cells: Sequence[Cell], distribution: Distribution, *, cut: float, c_min_rows: int = 100_000
+    cells: Sequence[Cell],
+    distribution: Distribution,
+    *,
+    cut: float,
+    c_min_rows: int = ds.Permissioned.c_min_set_rows,
 ) -> Choice:
     """The fixed rule. A′ with its fallback A serves every class when A′ passes on the
     grouped model at every `ranges` share and A on the random model at every `fallback`
@@ -1310,10 +1352,8 @@ def choose(
     # 1. A′ with its fallback
     ranges = sorted({k.share for k in classes if k.structure == "ranges"})
     falls = sorted({k.share for k in classes if k.structure == "fallback"} | {0.1, 0.01, 0.001})
-    bad_ranges = next(
-        (w for s in ranges for c, w in [rows.passes("A'", "grouped", s)] if not c), ""
-    )
-    bad_falls = next((w for s in falls for c, w in [rows.passes("A", "random", s)] if not c), "")
+    bad_ranges = rows.first_failure("A'", "grouped", ranges)
+    bad_falls = rows.first_failure("A", "random", falls)
     if not bad_ranges and not bad_falls:
         for k in classes:
             chosen[k.label] = "A'" if k.structure == "ranges" else "A"
@@ -1422,6 +1462,8 @@ def _index_window(run: ds.Run, http: httpx.Client, scope: dict[str, str]) -> dic
         waited += POLL_S
     skipped: list[int] = []
     lat: list[float] = []
+    failed: Counter[str] = Counter()
+    total = max(1, int(run.seconds))
 
     async def drive() -> None:
         async with httpx.AsyncClient(
@@ -1430,13 +1472,23 @@ def _index_window(run: ds.Run, http: httpx.Client, scope: dict[str, str]) -> dic
 
             async def one(i: int) -> None:
                 t = time.perf_counter()
-                r = await client.post(f"/v1/{ds.SEARCH}", json=ds.CASES["semantic"][0].body(run))
-                if r.status_code == 200:
-                    lat.append((time.perf_counter() - t) * 1000)
-                    if r.json().get("vector_index_skipped"):
-                        skipped.append(i)
+                try:
+                    r = await client.post(
+                        f"/v1/{ds.SEARCH}", json=ds.CASES["semantic"][0].body(run)
+                    )
+                except httpx.HTTPError as e:
+                    failed[type(e).__name__] += 1
+                    return
+                if r.status_code != 200:
+                    failed[f"{r.status_code}:{_error_code(r)}"] += 1
+                    return
+                lat.append((time.perf_counter() - t) * 1000)
+                if r.json().get("vector_index_skipped"):
+                    skipped.append(i)
 
-            await open_loop(max(1, int(run.seconds)), ds.RATES[0], ds.MAX_IN_FLIGHT, one)
+            unsent, _took = await open_loop(total, ds.RATES[0], ds.MAX_IN_FLIGHT, one)
+            if unsent:
+                failed["not sent at the in-flight cap"] += unsent
 
     t0 = time.time()
     asyncio.run(drive())
@@ -1444,6 +1496,9 @@ def _index_window(run: ds.Run, http: httpx.Client, scope: dict[str, str]) -> dic
     flush_logs(run.ch, log="query_log")
     statements, no_graph = graph_use(run.ch, t0, t1)
     misses = []
+    if failed:
+        causes = ", ".join(f"{n} {cause}" for cause, n in sorted(failed.items()))
+        misses.append(f"{sum(failed.values())} of {total} searches failed ({causes})")
     if skipped:
         misses.append(f"{len(skipped)} of {len(lat)} answers name vector_index_skipped")
     if no_graph or not statements:
@@ -1451,6 +1506,7 @@ def _index_window(run: ds.Run, http: httpx.Client, scope: dict[str, str]) -> dic
     return {
         "status": status,
         "answered": len(lat),
+        "failed": dict(failed),
         "p95_ms": round(_pct(lat, 0.95), 1),
         "statements": statements,
         "no_graph": no_graph,
@@ -1482,6 +1538,28 @@ def evidence_of(run: ds.Run) -> str:
         return RANDOM_VECTORS
     if run.shape.name != "full" or opts.mirror_rows < opts.target_rows:
         return BELOW_TARGET
+    return ""
+
+
+def served_store(run: ds.Run) -> str:
+    """Why the served cells cannot be measured on this server, or ''. They find the
+    server's mirror candidate statements by their access key filter, which only the
+    ClickHouse authority sends, and the mirror's source rows are written with the
+    server's client, which must reach the run's own ClickHouse."""
+    from server.core.ch_target import connection_kwargs
+
+    authority = httpx.get(f"{run.base_url}/v1/health", timeout=30).json().get("storage_authority")
+    if authority != "clickhouse":
+        return (
+            f"the server runs the {authority} storage authority, whose mirror candidate "
+            "statement sends no access key filter to find it by"
+        )
+    theirs, ours = connection_kwargs(), ch_kwargs(run.env)
+    if (str(theirs["host"]), int(theirs["port"])) != (ours["host"], ours["port"]):
+        return (
+            f"this checkout's settings name ClickHouse {theirs['host']}:{theirs['port']}, "
+            f"the run's --env {ours['host']}:{ours['port']}"
+        )
     return ""
 
 
@@ -1517,37 +1595,39 @@ def measure_model(
     """Every cell of one access model, appended to `cells` as it is measured."""
     opts, ch = run.permissioned, run.ch
     rows = opts.mirror_rows
-    lay, readers = cf.layout(kind, rows)
-    leak = cf.Reader("leak", (LEAK_PRINCIPAL,), 0.0, 1)
-    mirror = install_mirror(ch, kind, rows, spec, readers)
-    plant_served(ch, mirror, spec, opts.queries, rows)
-    write_principals(ch, mirror, [*readers, leak])
-    fill_scan_tables(ch, kind, lay, spec, rows, opts.queries)
-    settle(ch)
-    shares = cf.assert_shares(ch, table("mirror_plain", kind), readers, f"doc_id <= {rows}")
-    b = Bench(
-        run,
-        kind,
-        rows,
-        cf.queries(ch, spec, opts.queries),
-        readers,
-        shares,
-        reader_sets(ch, kind, readers),
-        evidence_of(run),
-    )
-    leak_set = cityhash_of(ch, [LEAK_PRINCIPAL])
-    probes = [r for r in readers if not r.sweep]
+    lay, readers = cf.layout(kind)
+    principals = [*readers, cf.Reader("leak", (LEAK_PRINCIPAL,), 0.0)]
+    mirror = install_mirror(ch, kind, rows, spec)
+    write_principals(ch, mirror, principals)
+    # The listing from here on: the loads and merges before the served cells can take
+    # longer than its stale bound.
+    with Listing(mirror, principals):
+        plant_served(ch, mirror, spec, opts.queries, rows)
+        fill_scan_tables(ch, kind, lay, spec, rows, opts.queries)
+        running = settle(ch)
+        shares = cf.assert_shares(ch, table("mirror_plain", kind), readers, f"doc_id <= {rows}")
+        b = Bench(
+            run,
+            kind,
+            rows,
+            cf.queries(ch, spec, opts.queries),
+            readers,
+            shares,
+            reader_sets(ch, kind, readers),
+            evidence_of(run) or merging(running),
+        )
+        leak_set = cityhash_of(ch, [LEAK_PRINCIPAL])
 
-    def add(cell: Cell) -> None:
-        if b.evidence:
-            cell.evidence = cell.evidence or b.evidence
-        cells.append(cell)
-        save()
+        def add(cell: Cell) -> None:
+            if b.evidence:
+                cell.evidence = cell.evidence or b.evidence
+            cells.append(cell)
+            save()
 
-    with Listing(lambda: ch_client(run.env), mirror, [*readers, leak]):
-        for r in probes:
-            warm_served(b, mirror, r)
-            add(served_cell(b, mirror, r))
+        for r in readers:
+            if not r.sweep:
+                warm_served(b, mirror, r)
+                add(served_cell(b, mirror, r))
         if why := served_control(b, mirror):
             _not_evidence(cells, kind, "A_served", why)
         scan: list[Variant] = []
@@ -1555,7 +1635,8 @@ def measure_model(
         for v in variants(kind, rows):
             (scan if v.remedy in ("A", "A'") else graph).append(v)
         _measure_variants(b, scan, cells, add)
-        fill_graph_tables(ch, kind, spec.dims, rows, opts.c_min_set_rows)
+        running = fill_graph_tables(ch, kind, spec.dims, rows, opts.c_min_set_rows)
+        b.evidence = b.evidence or merging(running)
         _measure_variants(b, graph, cells, add)
         measured = {(c.remedy, c.variant) for c in cells if c.corpus == kind and c.rates}
         for v in _controlled([v for v in scan + graph if (v.remedy, v.name) in measured]):
@@ -1656,6 +1737,8 @@ def permissioned_leg(run: ds.Run, keep: ds.Keep) -> dict[str, Any]:
     choice. Its row misses when the index row does or a planted row leaked."""
     if not run.tokens.on:
         return {"not_built": "mirror reads need auth on"}
+    if refused := served_store(run):
+        return {"not_built": refused}
     opts = run.permissioned
     spec = opts.corpus or cf.random_corpus(EMBED_MODEL, EMBED_DIM, opts.mirror_rows, opts.queries)
     if spec.random:
@@ -1679,9 +1762,7 @@ def permissioned_leg(run: ds.Run, keep: ds.Keep) -> dict[str, Any]:
             run.ch.command(f"DROP DATABASE IF EXISTS {DB} SYNC")
     judge(cells)
     cut, cut_note = _cut(cells)
-    distribution = (
-        read_distribution(opts.distribution) if opts.distribution else corpus_distribution(benches)
-    )
+    distribution = opts.distribution or corpus_distribution(benches)
     choice = choose(cells, distribution, cut=cut, c_min_rows=opts.c_min_set_rows)
     leaks = [line for b in benches for line in b.leaks]
     out.update(
@@ -1746,6 +1827,15 @@ def report(cells: Sequence[Cell], choice: Choice, cut_note: str) -> None:
                 f"{c.graph_searches:>6}{'  ' + c.evidence if c.evidence else ''}",
                 flush=True,
             )
+    print(
+        "granules: the share of the remedy table's granules a search selected; A' reads "
+        "its access-set table whole as well, and those are left out",
+        flush=True,
+    )
+    print(
+        "C: one graph per large set; an IVF layout inside the large sets is not measured here",
+        flush=True,
+    )
     print(cut_note, flush=True)
     if choice.evidence:
         print(f"no remedy is chosen: {choice.evidence}", flush=True)
