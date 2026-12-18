@@ -1,4 +1,5 @@
-// Finding, joining and leaving a namespace, and its guide, behind the `api.ts` barrel.
+// Finding, joining and leaving a namespace, its guide and its taxonomy, behind the `api.ts`
+// barrel.
 // The namespace reads the shell makes (`listMine`, `markNamespaceSeen`) stay in `api.ts`.
 import { post } from "../api";
 import type { BrowseEntry, GuideRevision, GuideSaveResult, JoinResponse, NamespaceGuide, RequestOpts } from "../api";
@@ -82,4 +83,40 @@ export async function cancelNamespaceRequest(
  *  revoked; nothing else changes). Every leave goes through `leaveMembership`. */
 export async function leaveNamespace(org: string, namespace: string): Promise<{ left: boolean; namespace: string }> {
   return post("/v1/namespace.leave", { org, namespace });
+}
+
+export interface TaxonomyEntry {
+  value: string;
+  count: number;
+}
+export interface TaxonomyCommunity {
+  community_id: number;
+  label: string;
+  size: number;
+  top_entities: string[];
+}
+export interface TaxonomyResponse {
+  tags: TaxonomyEntry[];
+  entities: TaxonomyEntry[];
+  memory_types: TaxonomyEntry[];
+  memory_count: number;
+  communities: TaxonomyCommunity[];
+  communities_computed_at: string;
+}
+
+export async function getTaxonomy(
+  id: { org: string; namespace: string },
+  opts: { top_n_tags?: number; top_n_entities?: number; top_n_communities?: number } & RequestOpts = {},
+): Promise<TaxonomyResponse> {
+  return post<TaxonomyResponse>(
+    "/v1/namespace.taxonomy",
+    {
+      org: id.org,
+      namespace: id.namespace,
+      top_n_tags: opts.top_n_tags ?? 20,
+      top_n_entities: opts.top_n_entities ?? 40,
+      top_n_communities: opts.top_n_communities ?? 12,
+    },
+    opts.signal,
+  );
 }

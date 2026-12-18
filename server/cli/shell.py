@@ -825,9 +825,10 @@ def _add_memory_search_parser(sub: Any) -> None:
     p_msearch = sub.add_parser(
         "memory-search",
         help=(
-            "Run a memory.search from the shell. Default human output; "
-            "--json-agent emits a structured envelope agents can pipe "
-            "through (a `{command, results}` JSON shape)."
+            "Print one line per memory.search hit, with filter flags; --json-agent emits a "
+            "`{command, results}` JSON envelope for agent pipelines. `loom memory search` "
+            "sends the same operation with `name=value` fields and the token's default "
+            "namespace."
         ),
     )
     add_client_options(p_msearch)

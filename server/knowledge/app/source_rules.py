@@ -87,8 +87,7 @@ async def require_rules_fleet() -> None:
     before it would fetch an item a rule refuses."""
     if not await machines.fleet_at(ch.get_client(), SOURCE_RULES_MIGRATION):
         raise OverloadedError(
-            "not every Loom server runs this version yet; try again in a minute",
-            retry_after_s=30,
+            machines.ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete"
         )
 
 

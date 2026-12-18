@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import importlib
 import json
 import logging
 import random
@@ -23,7 +24,7 @@ import pytest
 
 from server.core.errors import LegalHoldError, OverloadedError
 from server.knowledge.app import document_removals, hold_release, legal_holds, slack_release
-from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
+from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, held_params
 from server.knowledge.domain.removals import TRANSITIONS, Removal
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource, source_tag
 from server.knowledge.workers import source_governance
@@ -95,6 +96,7 @@ class Leg:
     audits: list[dict[str, Any]] = field(default_factory=list)
     privacy: list[dict[str, Any]] = field(default_factory=list)
     reads: list[tuple[tuple[str, str], str, int]] = field(default_factory=list)
+    param_reads: list[tuple[str, ...]] = field(default_factory=list)
     source_reads: list[str] = field(default_factory=list)
     versions: dict[tuple[str, str], int] = field(default_factory=dict)
     scrubbed: list[tuple[str, str, int, int]] = field(default_factory=list)
@@ -118,7 +120,15 @@ class Leg:
         return self.holds.get((org, ns), HeldSet({}, {}))
 
     async def free_deferred(
-        self, org: str, ns: str, *, after: tuple[str, str], upto: str, limit: int, ch: Any = None
+        self,
+        org: str,
+        ns: str,
+        *,
+        holds: Any,
+        after: tuple[str, str],
+        upto: str,
+        limit: int,
+        ch: Any = None,
     ) -> list[Removal]:
         self.reads.append((after, upto, limit))
         held = self.holds.get((org, ns), HeldSet({}, {}))
@@ -205,6 +215,10 @@ class Leg:
     async def holds_versions(self, pairs: Sequence[tuple[str, str]]) -> dict[tuple[str, str], int]:
         return {}
 
+    async def held_params_of(self, org: str, namespaces: Sequence[str]) -> dict[str, Any]:
+        self.param_reads.append(tuple(namespaces))
+        return held_params(org, namespaces, owners={})
+
     async def scrubbed_with_older(self, limit: int) -> list[tuple[str, str, int, int]]:
         return list(self.scrubbed)
 
@@ -229,6 +243,7 @@ def leg(monkeypatch: pytest.MonkeyPatch) -> Leg:
     monkeypatch.setattr(hold_release.audit, "emit", w.emit)
     monkeypatch.setattr(hold_release.document_state, "head_facts", w.head_facts)
     monkeypatch.setattr(hold_release.holds_store, "holds_versions", w.holds_versions)
+    monkeypatch.setattr(hold_release.holds_store, "held_params_of", w.held_params_of)
     monkeypatch.setattr(hold_release.holds_store, "scrubbed_with_older", w.scrubbed_with_older)
     monkeypatch.setattr(hold_release.holds_store, "delete_older_versions", w.delete_older_versions)
     return w
@@ -275,6 +290,20 @@ def test_register_refuses_a_duplicate_and_an_unknown_cause() -> None:
         hold_release.register("*", "store_retired", ev)
     with pytest.raises(ValueError):
         hold_release.register("*", "not_a_cause", ev)
+
+
+def test_a_module_run_again_replaces_its_own_evaluators(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The unit conftest drops a module from sys.modules after a test leaves a double
+    # bound in it; the next import runs it again while hold_release keeps its entries.
+    import server.knowledge.app as app_package
+    from server.knowledge.app import source_governance as first
+
+    monkeypatch.setattr(hold_release, "_EVALUATORS", dict(hold_release._EVALUATORS))
+    monkeypatch.delitem(sys.modules, first.__name__)
+    monkeypatch.setattr(app_package, "source_governance", first)
+    again = importlib.import_module(first.__name__)
+    assert again is not first
+    assert hold_release._EVALUATORS[("*", "retention")] is again.retention_verdicts
 
 
 def test_a_kinds_own_evaluator_beats_every_kinds(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -539,6 +568,7 @@ def test_a_short_page_wraps_round_to_the_first_key(leg: Leg) -> None:
     leg.add(record("u1"))
     run_ns(leg, start="8" * 64)
     assert [(a, u) for a, u, _ in leg.reads] == [(("8" * 64, ""), "g"), (("", ""), "8" * 64)]
+    assert leg.param_reads == [(NS,)]  # the hold parameters, read once for both pages
 
 
 def test_unread_holds_run_nothing(leg: Leg) -> None:
@@ -560,7 +590,10 @@ def test_free_deferred_reads_only_what_no_hold_covers() -> None:
             seen.append((sql, params))
             return []
 
-    asyncio.run(real.free_deferred(ORG, NS, after=("a", "b"), upto="g", limit=5, ch=Client()))
+    holds = held_params(ORG, [NS], owners={})
+    asyncio.run(
+        real.free_deferred(ORG, NS, holds=holds, after=("a", "b"), upto="g", limit=5, ch=Client())
+    )
     ((sql, params),) = seen
     assert "NOT ((namespace, source_uri) IN" in sql and "address_sha256 < {upto:String}" in sql
     assert params["held_ns"] == [NS] and params["upto"] == "g"
@@ -1070,6 +1103,7 @@ def test_the_worker_marks_a_behind_pass_despite_failures(monkeypatch: pytest.Mon
     assert ctx.public_counts == {
         "removed": 3,
         "deferred": 0,
+        "shortened": 0,
         "candidates_cancelled": 0,
         "sources": 0,
         "blocked": 0,

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from server.core.listed_names import quoted_name
 from server.core.tag_sql import tag_predicate
 from server.memory.domain.search_types import SearchQuery
 from server.memory.domain.temporal_sql import served_status_sql
@@ -41,6 +42,19 @@ def agent_filter(agent: Any) -> str:
     the `*` wildcard and the `-` identity default `_build_where` also skips."""
     value = str(agent or "")
     return "" if value in ("*", "-") else value
+
+
+def agent_filter_note(agent: Any, scope: str) -> str:
+    """What an abstaining `memory.search` adds to its reason when an agent filter narrowed
+    it (a concrete agent under `scope="private"`): an empty answer otherwise reads as the
+    namespace holding nothing on the query. '' when the search read every agent."""
+    named = agent_filter(agent) if scope == "private" else ""
+    if not named:
+        return ""
+    return (
+        f'; it was narrowed to agent {quoted_name(named)}: leave out agent, or send "*", '
+        "to read every agent's rows"
+    )
 
 
 def agent_or_shared_predicate(alias: str = "e") -> str:
@@ -127,6 +141,9 @@ def _build_where(q: SearchQuery, *, ranked: bool = True) -> tuple[list[str], dic
     if q.memory_type:
         where.append("e.memory_type = {type:String}")
         params["type"] = q.memory_type
+    elif q.memory_types:
+        where.append("e.memory_type IN {types:Array(String)}")
+        params["types"] = list(q.memory_types)
     else:
         # NON_SEARCHABLE_TYPES (episodic = session replay, profile =
         # always-loaded context) pollute NL-query ranking, and

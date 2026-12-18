@@ -519,22 +519,23 @@ async def stored_spellings(
     return [str(r["subject"]) for r in found]
 
 
-async def held_by_another(
-    org: str, namespace: str, subjects: list[str], *, ch: _CHClient | None = None
-) -> bool:
-    """Whether a subject other than `subjects` (one person's spellings) holds a live
-    grant, any role, on (org, namespace)."""
+async def held_by_others(
+    org: str, namespaces: list[str], subjects: list[str], *, ch: _CHClient | None = None
+) -> set[str]:
+    """Those of `namespaces` on which a subject other than `subjects` (one person's
+    spellings) holds a live grant, any role, in one read."""
+    if not namespaces:
+        return set()
     ch = ch or _default_client()
-    row = await ch.query_one(
+    rows = await ch.query_all(
         """
-        SELECT 1 AS held FROM loom.namespace_grants FINAL
-        WHERE org = {org:String} AND namespace = {ns:String}
+        SELECT DISTINCT namespace FROM loom.namespace_grants FINAL
+        WHERE org = {org:String} AND namespace IN {ns:Array(String)}
           AND lower(subject) NOT IN {subs:Array(String)} AND {live}
-        LIMIT 1
         """.replace("{live}", LIVE_GRANT),
-        params={"org": org, "ns": namespace, "subs": [s.lower() for s in subjects]},
+        params={"org": org, "ns": namespaces, "subs": [s.lower() for s in subjects]},
     )
-    return row is not None
+    return {str(r["namespace"]) for r in rows}
 
 
 async def count_active_admins(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:

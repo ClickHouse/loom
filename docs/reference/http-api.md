@@ -19,20 +19,26 @@ auth on, call the API with `curl`, an SDK or MCP.
 
 ### Operations and discovery
 
-| Method and path                                | Auth            | What it is                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| ---------------------------------------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `POST /v1/<operation>`                         | bearer          | One registry operation (`memory.set`, `memory.search`, `code.search`, `tracker.item`, …). The body is the op's input model; a 200 carries its output model.                                                                                                                                                                                                                                                                                                                          |
-| `GET /v1/operations`                           | none            | Every op: `name`, `path`, `mcp_tool`, `idempotent`, `budget_p99_ms`, `shape_budgets_p99_ms`, `required_role`.                                                                                                                                                                                                                                                                                                                                                                        |
-| `GET /v1/api/openapi.json`                     | none            | An OpenAPI document with the input and output JSON Schema of every op, pinned to `v1` for code generation.                                                                                                                                                                                                                                                                                                                                                                           |
-| `GET /openapi.json`, `GET /docs`, `GET /redoc` | none            | The framework's own unversioned copy of the same OpenAPI document and its two browsable renderings. Pin code generation to `/v1/api/openapi.json` instead.                                                                                                                                                                                                                                                                                                                           |
-| `POST /v1/ops.capabilities`                    | bearer (viewer) | The deployment's catalogue: `build_commit`, `schema_version`, `consumer_field` and, per op, `required_role`, `budget_p99_ms`, `shape_budgets_p99_ms`, `held_budget_ms`, `held_shape_budgets_ms`, `idempotent`, `audit`, `request_fields`, `response_fields`, `mcp_tier`, `toolsets`.                                                                                                                                                                                                 |
-| `GET /v1/whoami`                               | bearer          | The verified token: `subject`, `org`, `namespaces`, `roles` (as minted), `wielded_roles` (the flat roles the checks count: `roles` with a `platform_admin` the token does not [wield](../architecture/security.md#who-wields-platform_admin) counted as `writer`; a token with `ns_roles` acts by those), `is_service_account`, `delegated` (the token carries a `creator` and acts within that account's live grants), `kid`, `exp`, `iat`; `{"authenticated": false}` without one. |
+| Method and path                                | Auth            | What it is                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| ---------------------------------------------- | --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /v1/<operation>`                         | bearer          | One registry operation (`memory.set`, `memory.search`, `code.search`, `tracker.item`, …). The body is the op's input model; a 200 carries its output model.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `GET /v1/operations`                           | none            | Every op: `name`, `path`, `mcp_tool`, `idempotent`, `budget_p99_ms`, `shape_budgets_p99_ms`, `required_role`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `GET /v1/api/openapi.json`                     | none            | An OpenAPI document with the input and output JSON Schema of every op, pinned to `v1` for code generation.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `GET /openapi.json`, `GET /docs`, `GET /redoc` | none            | The framework's own unversioned copy of the same OpenAPI document and its two browsable renderings. Pin code generation to `/v1/api/openapi.json` instead.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `POST /v1/ops.capabilities`                    | bearer (viewer) | The deployment's catalogue: `build_commit`, `schema_version`, `consumer_field` and, per op, `required_role`, `budget_p99_ms`, `shape_budgets_p99_ms`, `held_budget_ms`, `held_shape_budgets_ms`, `idempotent`, `audit`, `request_fields`, `response_fields`, `mcp_tier`, `toolsets`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `GET /v1/whoami`                               | bearer          | The verified token: `subject`, `org`, `namespaces`, `roles` (as minted), `wielded_roles` (the flat roles the checks count: `roles` with a `platform_admin` the token does not [wield](../architecture/security.md#who-wields-platform_admin) counted as `writer`; a token with `ns_roles` acts by those), `ns_roles` (on a token scoped per namespace: namespace → role, as minted; the gate caps each at a grant the subject holds there), `saves_to` (where a call that names no namespace saves, when the token records one), `is_service_account`, `delegated` (the token carries a `creator` and acts within that account's live grants), `reads_org` (the gate admits the token in its own org past its claim and grants: an org or platform admin's own reach, or a flat `*` claim), `kid`, `exp`, `iat`; `{"authenticated": false}` without one. |
 
 When the token [limits reads](../concepts/identities-and-namespaces.md#read-scope-inside-a-namespace)
 to one user or session, `GET /v1/whoami` also returns `read_scope` (`own_user` or
 `own_session`) and `read_user_pinned`. If `read_user_pinned` is true, omit `user_id`
 on reads and the server supplies it. The response leaves out the pinned ID.
 For `own_session`, supply a `session_id` as well.
+
+`GET /v1/whoami` also returns `effective_subject` and `impersonated_by`: the subject a
+call sent with the request's `X-Loom-On-Behalf-Of` runs as, and the trusted caller acting
+for it. `impersonated_by` is `""` when the header is ignored, as it is from a bearer outside
+`LOOM_TRUSTED_CALLERS`, and an end-user token reports the service that signed it, with or
+without the header. A server that predates them returns neither.
 
 ### Health and keys
 
@@ -87,12 +93,13 @@ These routes serve the dashboard: the page itself and the caller API (`/v1/me/*`
 authenticated caller). They are not an integration surface. They are not registry ops and can
 change in any release.
 
-| Method and path                                                                 | Auth   | What it is                                                                                                                                                                                                                                                                                                                                                 |
-| ------------------------------------------------------------------------------- | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /`, `/{page}`, `/me`, `/assets/*`, `/favicon.svg`                          | none   | The dashboard single-page app and its assets, served from `frontend/dist/` (503 when not built). `/me` is where a sign-in lands with its token in the URL fragment: it serves the page even when `LOOM_DASHBOARD_REDIRECT_URL` sends the others away. A path under `/v1`, `/mcp`, `/oauth`, `/.well-known` or any other route never answers with the page. |
-| `GET /v1/me/service_accounts`, `POST /v1/me/service_accounts.create`, `.revoke` | bearer | The caller's tokens: list, mint (with every MCP client's setup, and `saves_to`: it takes one for a list token and answers where the token saves; a list names at most 500 namespaces) and revoke, for **Settings → Tokens**.                                                                                                                               |
-| `POST /v1/me/set-default-namespace`                                             | bearer | Save the caller's default namespace, which a call that names none may use only where the token making the call reaches it by its claims and the caller's grants.                                                                                                                                                                                           |
-| `GET /v1/me/sharing-summary`                                                    | bearer | Memory sharing across the namespaces the caller can read, as one dashboard payload.                                                                                                                                                                                                                                                                        |
+| Method and path                                                                 | Auth   | What it is                                                                                                                                                                                                                                                                                                                                                    |
+| ------------------------------------------------------------------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /`, `/{page}`, `/me`, `/assets/*`, `/favicon.svg`                          | none   | The dashboard single-page app and its assets, served from `frontend/dist/` (503 when not built). `/me` is where a sign-in lands with its token in the URL fragment: it serves the page even when `LOOM_DASHBOARD_REDIRECT_URL` sends the others away. A path under `/v1`, `/mcp`, `/oauth`, `/.well-known` or any other route never answers with the page.    |
+| `GET /v1/me/service_accounts`, `POST /v1/me/service_accounts.create`, `.revoke` | bearer | The caller's tokens: list, mint (with every MCP client's setup, and `saves_to`: it takes one for a list token and answers where the token saves; a list names at most 500 namespaces) and revoke, for **Settings → Tokens**.                                                                                                                                  |
+| `POST /v1/me/set-default-namespace`                                             | bearer | Save the caller's default namespace, which a call that names none may use only where the token making the call reaches it by its claims and the caller's grants. `*` answers 422.                                                                                                                                                                             |
+| `GET /v1/me/default-namespace`                                                  | bearer | Where a call from the token that names no namespace lands: `{"org", "namespace", "readable"}`, in the token's org, or for a `*` or org-less token the request host's org, else the sign-up org; the namespace MCP fills into such a call, never `*`; `namespace` is `""` when the token has none there, and `readable` then lists the namespaces it may name. |
+| `GET /v1/me/sharing-summary`                                                    | bearer | Memory sharing across the namespaces the caller can read, as one dashboard payload.                                                                                                                                                                                                                                                                           |
 
 ### Operator routes
 
@@ -151,7 +158,7 @@ the same routes), and the curated `agent.deployment` methods over them.
 | `POST /v1/admin/revoke_subject` | `platform_admin` | Revoke every token and sign-in session of a subject, in every org and for good, and list the tokens it made revoked (see `loom revoke-token --subject`). |
 | `GET /v1/admin/schema.status` | `platform_admin` | Report the gap between what migrations expect and what's in CH. |
 | `POST /v1/admin/settings.history` | `platform_admin` | The recorded changes of one setting, or of every setting, newest first: who made each, the value before and after. |
-| `POST /v1/admin/settings.list` | `platform_admin` | Every setting with its value in force in this process, its default, where the value came from (override, dashboard, env, env_file, settings_file, inferred, default) and whether it is live. |
+| `POST /v1/admin/settings.list` | `platform_admin` | Every setting with its value in force in this process, its default, where the value came from (override, dashboard, env, env_file, settings_file, inferred, default) and whether it is live; and the oldest ClickHouse replica's version against Loom's floor. |
 | `POST /v1/admin/settings.set` | `platform_admin` | Install a deployment-wide override of a live setting ({name, value}) or remove it ({name, clear: true}); with `expected`, only while that is the value in force. |
 | `POST /v1/admin/sso.adopt` | `platform_admin` | The password accounts at a domain and why any is skipped; with `apply`, links the rest (see `loom sso adopt`). |
 | `POST /v1/admin/sso.link` | `platform_admin` | Point one password account at the address its owner signs in with (see `loom sso link`). |
@@ -199,9 +206,9 @@ The route's own 403, 413 and 200 have an empty body, so a refused delivery learn
 nothing about the setup. The 422 before the handler lists the failed checks in
 `detail`. The coded 409 and 422 answers, and other refusals such as a 503 while a
 store the handler reads does not answer, carry their code in the
-[error envelope](./errors.md#the-error-envelope-over-http). A delivery the handler has
-not answered within 4 seconds fails with 500 and no error code, including one still
-waiting for the lease that serializes writes to the namespace's sources.
+[error envelope](./errors.md#the-error-envelope-over-http). If the callback's
+4-second deadline expires, the route returns 503 `OVERLOADED` with `Retry-After: 1`,
+including when it is still waiting for the namespace's sources lease.
 
 ## Request
 
@@ -221,8 +228,10 @@ curl -sX POST "$LOOM/v1/memory.set" \
   that write or address a memory by its identity, an empty `user_id` or `session_id` is
   the same as leaving it out. The token decides which of them the caller
   may address. `code.*` and `tracker.*` ops default `org` and `namespace` to the
-  deployment's code or tracker plane when the body omits them, and a token call's
-  blank or `"-"` org is the token's own. On a single-user server, a call with no token
+  deployment's code or tracker plane when the body omits them. A token call that leaves
+  out `org`, or sends a blank or `"-"` one, runs in the token's own org. A token of
+  every org (`*`) has no org of its own, so its call names one, except on an
+  [org host](../architecture/cells.md#org-hosts), whose org it takes. On a single-user server, a call with no token
   that names no `org`, or a blank or `"-"` one, runs in the install's org
   (`LOOM_SELF_SIGNUP_ORG`), the one MCP and the dashboard use; a code or tracker op
   keeps its plane org. A call with no token to `memory.set`, `memory.append_batch`,
@@ -246,8 +255,8 @@ curl -sX POST "$LOOM/v1/memory.set" \
   key that misspells one of these (`namepsace`) is taken as naming it, so that field
   is not filled and, where the op requires it, the call is refused. Every other op
   names its own namespace and agent. A call with a token (one the Python SDK finds by
-  itself included: [Credentials](python-sdk.md#credentials)) gets nothing filled, and
-  neither does any call in another identity mode.
+  itself included: [Credentials](python-sdk.md#credentials)) gets no namespace or agent
+  filled, and neither does any call in another identity mode.
 - **`consumer`.** Any body may carry `consumer`, a short tag for the product or
   module calling; it is stored on the request and audit ledgers. A token minted
   with a consumer overrides it. See
@@ -290,12 +299,20 @@ MCP `tools/call` runs the same sequence, but for the single-user fill, which is 
 - A deployment that requires a token answers an anonymous request 401 whatever
   its body holds, and the anonymous check runs before the rate limiter, so an
   unauthenticated caller can never drain a tenant's bucket.
-- An empty, blank or `"-"` `org` or `namespace` is treated as absent: a code
+- An empty, blank or `"-"` `org` or `namespace` is treated as absent, as is an `org`
+  the body leaves out where the op requires one: a code
   or tracker op takes its plane's org (and a code op the code namespace,
   except the `code.repo.*` writes, which must name their repository), any other
   op the token's own org (on a single-user server with no token, the install's
   org and, on the ops listed under Identity above, its namespace), and a
-  namespace with no org to pair it with is `400 IDENTITY_INCOMPLETE`. A blank or
+  namespace with no org to pair it with is `400 IDENTITY_INCOMPLETE`. Over HTTP, a
+  `*` token's call that leaves out `org`, where no plane or org host fills it, answers
+  `422 VALIDATION_FAILED` naming `org` (MCP fills the sign-up org). On HTTP, on a
+  single-user server and over MCP alike, a body with another key that has a word
+  starting `org` (`Org`, `orgId`, `organization`, `tenant_org`) is taken as naming an
+  org: no default fills `org`, so an op that requires it answers `VALIDATION_FAILED`
+  naming it, and a write op refuses a key close to `org` first with
+  `UNKNOWN_ARGUMENT` (over HTTP a 422, over MCP a tool error with that code). A blank or
   `"-"` namespace that nothing fills is left out of the body before validation: an
   op that requires one answers `422 VALIDATION_FAILED` naming `namespace`; one where
   it is optional runs without it, except a `code.*` op, which takes the code
@@ -339,8 +356,8 @@ each gate and the handler do.
 | --------- | ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | request   | `Authorization: Bearer <jwt>`                         | The token.                                                                                                                                                                                                                                                                                                                                                                                                           |
 | request   | `Idempotency-Key: <string>`                           | Replay key for an idempotent op; see [Idempotency](#idempotency).                                                                                                                                                                                                                                                                                                                                                    |
-| request   | `X-Request-Id`                                        | Your request id, 1 to 64 letters, digits, `.`, `_` or `-`; echoed back and stamped on every ledger row and ClickHouse query of the call. A fresh UUID when absent or of any other form.                                                                                                                                                                                                                              |
-| request   | `X-Loom-On-Behalf-Of: <subject>`                      | Act as another subject. Honoured only for a token whose subject is in `LOOM_TRUSTED_CALLERS`; the real caller is recorded as `impersonated_by`.                                                                                                                                                                                                                                                                      |
+| request   | `X-Request-Id`                                        | Your request id, 1 to 64 letters, digits, `.`, `_` or `-`; echoed back and stamped on every ledger row and ClickHouse query of the call, on an op and on the assistant's chat route alike. A fresh UUID when absent or of any other form.                                                                                                                                                                            |
+| request   | `X-Loom-On-Behalf-Of: <subject>`                      | Act as another subject. Honoured only for a token whose subject is in `LOOM_TRUSTED_CALLERS`; the real caller is recorded as `impersonated_by`. `GET /v1/whoami` with it reports the subject the call runs as.                                                                                                                                                                                                       |
 | request   | `X-Loom-Run-Id: <run_id>`                             | Label the call's ledger rows with a run without filtering the read. A body `run_id` on a read filters to that run's rows instead. On `run.intent` it also names the caller's run when the body names none, over HTTP and MCP, for a run active in the call's namespace ([how a call names its run](../features/runs.md#how-a-call-names-its-run)).                                                                   |
 | request   | `X-Loom-Repo: repo:<10 hex>`                          | The repository the call works in, as the coding-agent plugins tag it: a memory search, `context.pack` and `memory.for_file` leave out the memories an instruction file there already carries at their current text. Any other value names none.                                                                                                                                                                      |
 | request   | `X-Loom-Client: <client>`                             | The calling client, such as `claude-code` or `codex`, recorded on the call's trace. With `X-Loom-Repo`, a memory is left out only for a client (`claude-code` or `codex`) that loads the file holding it; without the header, only what both load is left out.                                                                                                                                                       |
@@ -370,9 +387,11 @@ the key instead of dropping it silently (`server/transport/arg_check.py`):
 
 - A successful response carries `ignored_args` (the top-level keys the op did
   not apply) and, when one is a near miss for a real field, `did_you_mean`
-  (`{"namepsace": "namespace"}`). The identity keys (`org`, `namespace`,
-  `agent`, `user_id`, `session_id`, `run_id`), `consumer`, `traffic_class`,
-  `explain` and the idempotency keys are never reported.
+  (`{"namepsace": "namespace"}`). A `422 VALIDATION_FAILED` carries the same two
+  fields in `detail`, and its message names each guess: `memory.get` with `key`
+  is told `did you mean 'memory_key' for 'key'?`. The identity keys (`org`,
+  `namespace`, `agent`, `user_id`, `session_id`, `run_id`), `consumer`,
+  `traffic_class`, `explain` and the idempotency keys are never reported.
 - An op that **changes state** (role `writer` or higher, or a viewer op that
   is audited or records state: any op the catalogue does not mark read-only)
   refuses a near-miss key with `422 UNKNOWN_ARGUMENT` and writes nothing: the
@@ -580,9 +599,14 @@ read it through `POST /v1/admin/consumers`.
 
 The server does not gate on client versions: an SDK or plugin of any version calls what the
 server serves, and the catalogue above says what that is. A removed op is the exception: the
-server answers it as an unknown operation (404), whichever SDK sends it. `decision.chain` is
+server answers it as an unknown operation, whichever SDK sends it: a POST to `/v1/<name>`
+that names no operation answers `404 UNKNOWN_OP` with `did_you_mean`, the closest operation
+names, as `loom_op` answers over MCP. `decision.chain` is
 removed, so an SDK from an earlier release that calls it gets that answer; call
-`memory.chain` instead. The SDKs name themselves in
+`memory.chain` instead. One more exception: a Rust SDK client whose upstream change-kind
+enum has no `Unknown` variant fails to read an answer that carries an upstream change of
+kind `refuted` or `set_aside` ([rolling upgrades](../architecture/rolling-upgrades.md)), so
+upgrade Rust SDK clients together with the server. The SDKs name themselves in
 `User-Agent` and `X-Loom-SDK` (`loom-py/<version>`, `loom-ts/<version>`) for proxy logs; the
 server does not read them, so attribute calls with the [consumer tag](#the-consumer-tag).
 An op an SDK has no method for is still reachable by name (`call` in Python, `callRaw` in
@@ -708,7 +732,8 @@ admin reads `knowledge.suites.get`, `knowledge.suites.list`,
   namespace override applies to calls that name that namespace, and sizes no slot. A
   `namespace` override names no org and applies to the namespace of that name in every
   org: it is installed or cleared with auth off, or by a caller that every org of the
-  namespace directory admits, and any other caller answers 403 `AUTH_INSUFFICIENT`. It is
+  namespace directory, and on a cell every org the cell holds, admits, and any other
+  caller answers 403 `AUTH_INSUFFICIENT`. It is
   stored in `loom.runtime_overrides` and every process adopts it within
   `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS` (default 10), so it survives a restart;
   `clear: true` removes it. Bucket fill stays per host.

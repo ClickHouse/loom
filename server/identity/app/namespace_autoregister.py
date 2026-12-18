@@ -28,7 +28,13 @@ The row also opts into nothing an absent row did not: every column reader
 treats "no row" and the register defaults alike.
 
 Runs from both transports after authorization, before the handler.
-Best-effort: a registry failure never fails the write, and the process
+A new name of another alphabet than the rule's (`naming.fits_rule`) is registered only
+where rows are already stored under it; otherwise the write is refused
+(`refuse_new_name`), and the refusal is kept for a short while. With auth off, with
+`namespace_autoregister_enabled` off and for the planes
+`namespace_autoregister_skip_prefixes` names, nothing is registered, so nothing is
+refused here either.
+Best-effort otherwise: a registry failure never fails the write, and the process
 cache is filled only on success so the next write retries; a retry that finds
 the earlier write's data records no owner. One point read per (org, namespace) per
 process, plus the in-use check when no row exists and `row_owner` names someone (one
@@ -40,16 +46,18 @@ from __future__ import annotations
 
 import logging
 import math
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final
 
+from server.core.errors import ValidationError
 from server.core.logging_config import log_value
-from server.core.naming import reserved_for_sso
+from server.core.naming import NEW_NAME_REFUSED, fits_rule, reserved_for_sso
 from server.core.ttl_cache import TtlCache
 from server.identity.api.models import NamespaceRegisterInput
 from server.identity.app.directory import IdentityDirectory
 from server.identity.store.namespace_census import REQUEST_TRACES
-from server.operations.base import Operation, Role
+from server.operations.base import Operation
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -69,10 +77,28 @@ AUTO_ROW_VERSION = datetime(1970, 1, 1, 0, 0, 1, tzinfo=UTC)
 # race, the owned row of the one that found the name free wins.
 OWNERLESS_ROW_VERSION = datetime(1970, 1, 1, tzinfo=UTC)
 _MISSING = ("", "-", "*")
+# The (org, namespace) this request's first write registered with no owner, which the
+# write's answer names (`ownerless_advisory`).
+_ownerless: ContextVar[tuple[str, str] | None] = ContextVar("ownerless_registration", default=None)
 # The census tables a read or a run writes under a name (telemetry, a query, a run's
 # ledger row with its request and response), so a writer who searched first still owns
 # the name; a name holding only these rows goes to its first writer.
 READ_TRACES: Final = REQUEST_TRACES | {"loom.agent_runs"}
+# What does not make a name of another alphabet stored (`refuse_new_name`): a request's
+# traces and an open erasure name a namespace and hold nothing in it. A live grant does
+# count: a name shared before the rule keeps taking writes and grants.
+_NOT_STORED: Final = READ_TRACES | {"loom.erasure_requests"}
+# Seconds a refused new name stays refused before the next write reads the census again,
+# in case a build without the rule has stored rows under it since.
+_REFUSED_TTL_S: Final = 30.0  # not a setting: a refusal cache's lifetime, which no operator tunes
+
+
+class NewNameRefused(ValidationError):
+    """VALIDATION_FAILED for a registry row of a new name of another alphabet than the
+    rule's (`refuse_new_name`)."""
+
+    def __init__(self) -> None:
+        super().__init__(NEW_NAME_REFUSED)
 
 
 def _csv(value: str) -> tuple[str, ...]:
@@ -104,7 +130,7 @@ def should_autoregister(op: Operation, org: str | None, namespace: str | None) -
         return False
     if not org or not namespace or org in _MISSING or namespace in _MISSING:
         return False
-    if not Role.WRITER <= op.required_role < Role.ORG_ADMIN:
+    if not op.writes_in_namespace:
         return False
     skip = _csv(settings.namespace_autoregister_skip_prefixes)
     return not any(op.name.startswith(p) for p in skip)
@@ -117,6 +143,59 @@ def _remember(org: str, namespace: str) -> None:
 def forget_all() -> None:
     """Test seam: drop the process cache."""
     _known.clear()
+
+
+async def refuse_new_name(org: str, namespace: str, *, ch: Any | None = None) -> None:
+    """Refuse a registry row, a grant, a copy's target or a saved default that would start
+    `namespace`: raises NewNameRefused when the name is of another alphabet than the
+    rule's (`naming.fits_rule`), no registry row holds it, and neither rows nor a live
+    grant are stored under it (`_refuse_unstored`). A name that fits reads nothing; a
+    registered one is read once per process, a refused one once per `_REFUSED_TTL_S`."""
+    if fits_rule(namespace):
+        return
+    known = _known.get((org, namespace))
+    if known is False:
+        raise NewNameRefused()
+    if known or await _registered(org, namespace, ch or _client()):
+        _remember(org, namespace)
+        return
+    await _refuse_unstored(org, namespace, ch)
+
+
+async def _refuse_unstored(org: str, namespace: str, ch: Any | None) -> None:
+    """Raise NewNameRefused unless rows are stored under (org, namespace) (the census
+    less `_NOT_STORED`): a name that already holds rows stays writable."""
+    if await IdentityDirectory().in_use(org, namespace, ch=ch, skip=_NOT_STORED):
+        return
+    _known.put((org, namespace), False, ttl_s=_REFUSED_TTL_S)
+    raise NewNameRefused()
+
+
+def _client() -> Any:
+    from server.core.ch import get_client
+
+    return get_client()
+
+
+async def _registered(org: str, namespace: str, ch: Any) -> bool:
+    """Whether a registry row of (org, namespace) exists, one another replica wrote a
+    moment ago included."""
+    from server.core import pg, pg_registry
+    from server.core.ch import sequential_reads
+
+    if pg.enabled():
+        return bool(await pg_registry.exists(org, namespace))
+    with sequential_reads():
+        found = await ch.query_one(
+            """
+            SELECT 1 AS present
+            FROM loom.namespaces
+            WHERE org = {org:String} AND namespace = {ns:String}
+            LIMIT 1
+            """,
+            params={"org": org, "ns": namespace},
+        )
+    return found is not None
 
 
 def row_owner(org: str, auth: AuthInfo) -> str:
@@ -155,35 +234,22 @@ async def ensure_registered(
     ch: Any | None = None,
 ) -> bool:
     """Insert the registry row for (org, namespace) if none exists. Returns
-    True when a row was inserted. Never raises. The row names the token `auth` as its first
-    writer and `row_owner(org, auth)` as its owner."""
+    True when a row was inserted. The row names the token `auth` as its first writer and
+    `row_owner(org, auth)` as its owner. Raises NewNameRefused for a new name of another
+    alphabet than the rule's with no rows stored under it (`refuse_new_name`); nothing
+    else: a failed read or write registers nothing and leaves the write to go on."""
     from server.auth.authz import identity_write
 
-    if (org, namespace) in _known or reserved_for_sso(namespace):
+    known = _known.get((org, namespace))
+    if known or reserved_for_sso(namespace):
         return False  # an SSO account's row is single sign-on's to create
+    if known is False:
+        raise NewNameRefused()
     try:
-        if ch is None:
-            from server.core.ch import get_client
-
-            ch = get_client()
+        ch = ch or _client()
         from server.core import pg, pg_registry
-        from server.core.ch import sequential_reads
 
-        if pg.enabled():
-            present = await pg_registry.exists(org, namespace)
-        else:
-            with sequential_reads():  # a row `namespace.register` just wrote on another replica
-                found = await ch.query_one(
-                    """
-                    SELECT 1 AS present
-                    FROM loom.namespaces
-                    WHERE org = {org:String} AND namespace = {ns:String}
-                    LIMIT 1
-                    """,
-                    params={"org": org, "ns": namespace},
-                )
-            present = found is not None
-        if present:
+        if await _registered(org, namespace, ch):
             _remember(org, namespace)
             return False
         import server.operations  # noqa: F401 — wires handlers before importing one
@@ -192,8 +258,12 @@ async def ensure_registered(
         owner = row_owner(org, auth)
         # A name that already holds state (data written with auth off, a grant) is not its
         # first writer's to own: the row names no owner, so only an admin completes it.
-        # Identity's own directory: the gate's seam takes no `skip`.
-        if owner and await IdentityDirectory().in_use(org, namespace, ch=ch, skip=READ_TRACES):
+        # Identity's own directory: the gate's seam takes no `skip`. A name of another
+        # alphabet is registered only where rows are stored under it, so it has none.
+        if not fits_rule(namespace):
+            await _refuse_unstored(org, namespace, ch)
+            owner = ""
+        elif owner and await IdentityDirectory().in_use(org, namespace, ch=ch, skip=READ_TRACES):
             owner = ""
         kind = classify_kind(namespace)
         now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
@@ -220,6 +290,8 @@ async def ensure_registered(
             with identity_write(org):
                 await ch.insert("loom.namespaces", [row])
         _remember(org, namespace)
+        if not owner:
+            _ownerless.set((org, namespace))
         from server.identity.app.traffic_class_registry import note_registered
 
         note_registered(org, namespace, row)
@@ -232,6 +304,8 @@ async def ensure_registered(
             log_value(op_name),
         )
         return True
+    except NewNameRefused:
+        raise
     except Exception as e:  # noqa: BLE001 — never fail the write it rides on
         log.warning(
             "namespace auto-register failed for %s/%s: %s",
@@ -240,6 +314,19 @@ async def ensure_registered(
             log_value(e),
         )
         return False
+
+
+def ownerless_advisory(org: str, namespace: str) -> str | None:
+    """The advisory a write's answer carries when this request registered `namespace` with
+    no owner, else None: nobody may then change its settings or decide who joins but an
+    admin, which the writer would not otherwise learn."""
+    if _ownerless.get() != (org, namespace):
+        return None
+    return (
+        f"ownerless_namespace: this first write registered {namespace!r} with no owner. An"
+        " admin of this namespace or of the org can change its settings (namespace.register)"
+        " and choose who manages it (grants.create)."
+    )
 
 
 async def maybe_autoregister(

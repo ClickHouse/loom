@@ -95,6 +95,8 @@ class TableStats:
     # None with no vacuum on record since the statistics started.
     vacuum_age_s: float | None
     xid_age: int
+    # The table's bytes with its indexes and TOAST (pg_total_relation_size).
+    bytes: int
 
 
 def table_stats_from(row: Any) -> TableStats:
@@ -106,6 +108,7 @@ def table_stats_from(row: Any) -> TableStats:
         None if reltuples < 0 else dead / max(reltuples, 1.0),
         None if row["vacuum_age"] is None else float(row["vacuum_age"]),
         int(row["xid_age"]),
+        int(row["bytes"]),
     )
 
 
@@ -368,8 +371,8 @@ def register(meter: Any) -> None:
         name="loom.pg.backlog",
         callbacks=[_backlog],
         description="Deliveries owed to ClickHouse by source "
-        "(memory|audit_outbox|knowledge|task_outbox|conversation_threads|conversation_states) "
-        "and state (pending|parked), from the last delivery pass",
+        "(memory|audit_outbox|knowledge|task_outbox|conversation_threads|conversation_states|"
+        "record) and state (pending|parked), from the last delivery pass",
         unit="1",
     )
     meter.create_observable_gauge(
@@ -380,8 +383,8 @@ def register(meter: Any) -> None:
         "each among the first LOOM_PG_BACKLOG_COUNT_CAP by lease; the audit outbox's in "
         "seconds past due, over every row past due; the task outbox's from its event's "
         "seq, over every event not parked of an org that takes work; a publish kind's "
-        "(conversation_threads, conversation_states) from its job's enqueue, among the first "
-        "LOOM_PG_BACKLOG_COUNT_CAP it counts",
+        "(conversation_threads, conversation_states, record) from its job's enqueue, among the "
+        "first LOOM_PG_BACKLOG_COUNT_CAP it counts",
         unit="s",
     )
     meter.create_observable_gauge(
@@ -565,6 +568,13 @@ def _register_retention(meter: Any) -> None:
         "1",
         "Age of a swept table's oldest unfrozen transaction id",
         by_table("xid_age"),
+    )
+    _gauge(
+        meter,
+        "loom.pg.table.bytes",
+        "By",
+        "Bytes of a swept table with its indexes and TOAST (pg_total_relation_size)",
+        by_table("bytes"),
     )
     _gauge(
         meter,

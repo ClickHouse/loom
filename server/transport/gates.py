@@ -2,8 +2,9 @@
 
 authn → early rate charge (`charge_call`) and one of the org's in-flight slots
 (`tenant_slot`; a call whose token names no org takes its slot once authorized)
-→ authz target → authz → traffic class → namespace rate tier → what an admitted
-call leaves (`admitted`) → read scope → history policy → dispatch. HTTP and MCP
+→ authz target → authz → the namespace `*` refusal (`wildcard_refusal`) → traffic
+class → namespace rate tier → what an admitted call leaves (`admitted`) → read scope →
+history policy → dispatch. HTTP and MCP
 each verify the token and render refusals in their own protocol (a status +
 detail, an `isError` tool result); the decisions in between are made here, once:
 
@@ -41,6 +42,9 @@ detail, an `isError` tool result); the decisions in between are made here, once:
   refused default's own refusal instead, and where the deployment sets no default, its
   code call that names no namespace is told which code namespaces it reads; a refusal
   of a caller that reads the namespace ends with the op's `refused_instead`).
+- `wildcard_refusal`: right after `authorize`, VALIDATION_FAILED for a write-shaped op
+  whose namespace is `*` (`Operation.refuses_wildcard_namespace`), so a caller the gate
+  refuses gets its 403 first.
 - `admitted`: after the namespace rate tier, the restricted-access audit row and the
   first-write registration, so a call the limiter refuses leaves neither.
 - `handled`: the dispatch, then the restricted-access audit row of the namespace the
@@ -97,10 +101,16 @@ from server.code.app.common import (
     plane_org_for,
 )
 from server.core import fail_open, request_work
-from server.core.errors import IdentityIncompleteError, ProviderRefusedError
+from server.core.errors import IdentityIncompleteError, ProviderRefusedError, ValidationError
 from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
-from server.core.naming import RESERVED_REFUSED, SENTINEL, is_reserved_name, present
+from server.core.naming import (
+    RESERVED_REFUSED,
+    SENTINEL,
+    WILDCARD_REFUSED,
+    is_reserved_name,
+    present,
+)
 
 if TYPE_CHECKING:
     from server.auth.jwt import AuthInfo
@@ -191,7 +201,6 @@ def _plane_default(op: Operation, org: str | None) -> str:
     request: an op that skips the namespace check never needs the default, and one
     that reads it refuses (`resolve_code_identity`, `authorize`)."""
     from server.code.domain.index.repos import RegistryUnread
-    from server.core.errors import ValidationError
 
     try:
         return plane_namespace_for(op.name, org)
@@ -211,24 +220,28 @@ def resolve_org(op: Operation, org: Any, auth: AuthInfo | None) -> str | None:
     return org_for_op(op.name, org, auth)
 
 
-def with_resolved_org(op: Operation, args: dict[str, Any], auth: AuthInfo | None) -> dict[str, Any]:
+def with_resolved_org(
+    op: Operation, args: dict[str, Any], auth: AuthInfo | None, *, fill_missing: bool = False
+) -> dict[str, Any]:
     """The arguments to validate, with `org` and `namespace` as the gate reads
-    them: an org sent as a blank or "-" string is the org the call acts in, a
-    namespace sent as one is left out, and a padded org or namespace is stripped.
-    The handler, and a validator that reads the org (an inbox's webhook secret
-    names it), then see the tenant the gate authorizes, never the literal "-"
-    every token reaches or a padded name an erasure of the org would miss. The
-    gate checks no namespace for a blank one, so an op that requires one answers
-    VALIDATION_FAILED naming it; one where it is optional runs without it, except
-    a `code.*` op, which takes the code namespace (`with_target`). A copy:
-    validation, and its own refusal row, read it; every later refusal's ledger
-    row reads the arguments as admitted (over HTTP, after the single-user fill
-    and the `@me` mapping). A missing, null or non-string value is left for
-    validation."""
+    them: an org sent as a blank or "-" string, or with `fill_missing` (HTTP) left
+    out where the op requires one, is the org the call acts in, a namespace sent as
+    one is left out, and a padded org or namespace is stripped. MCP fills a missing
+    org from the caller's defaults before this (`mcp_identity.filled_org`). The
+    handler, and a validator that reads the org (an inbox's webhook secret names
+    it), then see the tenant the gate authorizes, never the literal "-" every token
+    reaches or a padded name an erasure of the org would miss. The gate checks no
+    namespace for a blank one, so an op that requires one answers VALIDATION_FAILED
+    naming it; one where it is optional runs without it, except a `code.*` op,
+    which takes the code namespace (`with_target`). A copy: validation, and its own
+    refusal row, read it; every later refusal's ledger row reads the arguments as
+    admitted (over HTTP, after the single-user fill and the `@me` mapping). A null
+    or non-string value is left for validation, as is a missing org that nothing
+    fills (a `*` token's) or that another key names (`arg_check.names_an_org`)."""
     update: dict[str, str] = {}
-    if isinstance(args.get("org"), str):
-        org = resolve_org(op, args["org"], auth)
-        if org and org != args["org"]:
+    if isinstance(args.get("org"), str) or (fill_missing and _fills_missing_org(op, args)):
+        org = resolve_org(op, args.get("org"), auth)
+        if org and org != args.get("org"):
             update["org"] = org
     blank_namespace = False
     if isinstance(args.get("namespace"), str):
@@ -239,6 +252,18 @@ def with_resolved_org(op: Operation, args: dict[str, Any], auth: AuthInfo | None
     if blank_namespace:
         return {**{k: v for k, v in args.items() if k != "namespace"}, **update}
     return {**args, **update} if update else args
+
+
+def _fills_missing_org(op: Operation, args: dict[str, Any]) -> bool:
+    """Whether a call that left out `org` takes the org it acts in, as a "-" one does: the
+    op requires an org, and no other key names one (`arg_check.names_an_org`). An optional
+    org keeps its default for `with_target`."""
+    from server.transport.arg_check import names_an_org
+
+    field = op.input_model.model_fields.get("org")
+    if "org" in args or field is None or not field.is_required():
+        return False
+    return not names_an_org(op.input_model, args)
 
 
 async def may_read(auth: AuthInfo, org: str, namespace: str) -> tuple[bool, bool]:
@@ -326,7 +351,7 @@ async def with_single_user_identity(
     from server.auth.context import caller_org
     from server.identity.app.caller_home import default_namespace
     from server.settings import settings
-    from server.transport.arg_check import did_you_mean, unknown_args
+    from server.transport.arg_check import did_you_mean, names_an_org, unknown_args
 
     if auth is not None or settings.effective_identity_provider() != "single-user":
         return args
@@ -344,10 +369,12 @@ async def with_single_user_identity(
         if op.name != "memory.history" or not names_scope:
             fill["agent"] = SINGLE_USER_FILLED_OPS[op.name]
     fields = op.input_model.model_fields
-    # A key that misspells a field this would fill (`namepsace`) means the call
-    # named one: it is not filled, so validation names it instead of the call
-    # running in the install's namespace.
+    # A key that misspells a field this would fill (`namepsace`), or names an org under
+    # another key (`organization`), means the call named one: it is not filled, so
+    # validation names it instead of the call running in the install's identity.
     meant = set(did_you_mean(op.input_model, unknown_args(op.input_model, args)).values())
+    if names_an_org(op.input_model, args):
+        meant.add("org")
     update = {
         name: value
         for name, value in fill.items()
@@ -398,6 +425,15 @@ def with_target(op: Operation, input_obj: Any, target: Target) -> Any:
     ):
         update["namespace"] = target.register_namespace
     return input_obj.model_copy(update=update) if update else input_obj
+
+
+def wildcard_refusal(op: Operation, target: Target) -> ValidationError | None:
+    """VALIDATION_FAILED for a write-shaped op whose namespace is `*`
+    (`Operation.refuses_wildcard_namespace`), None for any other call. A string check: it
+    reads nothing."""
+    if target.register_namespace == "*" and op.refuses_wildcard_namespace:
+        return ValidationError(WILDCARD_REFUSED)
+    return None
 
 
 async def authorize(
@@ -561,8 +597,10 @@ async def admitted(op: Operation, auth: AuthInfo | None, target: Target, *, tran
     `namespace.restricted_access` audit row when the target is restricted, then the
     first-write registration of the namespace `authorize` checked (best-effort, so an
     unauthorized or rate-limited write registers nothing; an op that skips the namespace
-    check registers nothing here, its handler authorizes what it names). Nothing with auth
-    off. Both are waits the op's budget does not price (`request_work.gate_wait`)."""
+    check registers nothing here, its handler authorizes what it names). The registration
+    raises NewNameRefused for a new name of another alphabet than the rule's
+    (`namespace_autoregister.refuse_new_name`), which each transport answers. Nothing with
+    auth off. Both are waits the op's budget does not price (`request_work.gate_wait`)."""
     if auth is None:
         return
     from server.identity.app.namespace_autoregister import maybe_autoregister

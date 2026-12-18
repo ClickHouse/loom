@@ -776,12 +776,12 @@ async def beside_holds(
     under it; else once outside the held namespaces and once per page of their erasable
     documents. HoldsUnreadable when the holds cannot be read: the step fails, and the
     saga runs it again. `ch`: the client the step itself writes through."""
-    held_ns = await held_steps.held_namespaces(org, scope_type, scope, ch=ch)
-    if not held_ns:
+    holders = await held_steps.scope_holders(org, scope_type, scope, ch=ch)
+    if not holders[0]:
         return await run()
     spellings = await folded_spellings(org, user_id) if scope_type == "user_id" else []
     held = await held_steps.held_scope(
-        org, scope_type, scope, user_id=user_id, spellings=spellings, held_ns=held_ns, ch=ch
+        org, scope_type, scope, user_id=user_id, spellings=spellings, holders=holders, ch=ch
     )
     if held.empty():
         return await run()
@@ -814,12 +814,12 @@ async def record_held_waits(
 
     user = scope_type == "user_id"
     kind = "user_id" if user else "namespace"
-    held_ns = await held_steps.held_namespaces(org, kind, scope)
-    if not held_ns:
+    holders = await held_steps.scope_holders(org, kind, scope)
+    if not holders[0]:
         return 0
     spellings = await folded_spellings(org, user_id) if user else []
     held = await held_steps.held_scope(
-        org, kind, scope, user_id=user_id, spellings=spellings, held_ns=held_ns
+        org, kind, scope, user_id=user_id, spellings=spellings, holders=holders
     )
     written = 0
     for ns in held.namespaces:
@@ -1008,6 +1008,7 @@ PG_ONLY_STEPS = frozenset(
         "pg_knowledge.delete",
         "pg_threads.delete",
         "pg_conversation_states.delete",
+        "pg_context_offloads.delete",
         "pg_cell_jobs.delete",
         "pg_suites.delete",
         "pg_learnings.delete",
@@ -1022,6 +1023,7 @@ PG_ONLY_STEPS = frozenset(
         "pg_knowledge_sources.retire",
         "pg_source_push.delete",
         "pg_knowledge_mirrors.forget",
+        "pg_records.delete",
     }
 )
 
@@ -1060,6 +1062,11 @@ USER_STEPS: tuple[UserStep, ...] = (
     # Before the jobs step, which fences the publications of the heads they delete.
     ("pg_threads.delete", pg_steps.delete_pg_threads_by_user),
     ("pg_conversation_states.delete", pg_steps.delete_pg_conversation_states_by_user),
+    # Before `context_blobs.tombstone`, which deletes the rows a head names.
+    ("pg_context_offloads.delete", pg_steps.delete_pg_context_offloads_by_user),
+    # The user's record heads, before the jobs step, which waits out every send of a record
+    # job, and before `records.tombstone`, which then finds every row a send landed.
+    ("pg_records.delete", pg_steps.delete_pg_records_by_user),
     # The jobs carrying the user's content, before any ClickHouse step: it waits out the
     # leases of the runs it fences.
     ("pg_cell_jobs.delete", pg_steps.delete_pg_cell_jobs_by_user),
@@ -1198,6 +1205,9 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("pg_knowledge.delete", pg_steps.delete_pg_knowledge_by_namespace),
     ("pg_threads.delete", pg_steps.delete_pg_threads_by_namespace),
     ("pg_conversation_states.delete", pg_steps.delete_pg_conversation_states_by_namespace),
+    ("pg_context_offloads.delete", pg_steps.delete_pg_context_offloads_by_namespace),
+    # As for a user: the heads before the jobs step and `records.tombstone`.
+    ("pg_records.delete", pg_steps.delete_pg_records_by_namespace),
     ("pg_cell_jobs.delete", pg_steps.delete_pg_cell_jobs_by_namespace),
     ("pg_tasks.delete", pg_steps.delete_pg_tasks_by_namespace),
     # After the tasks, so no transition commits another event: the events not yet sent,

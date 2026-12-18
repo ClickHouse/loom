@@ -1,8 +1,8 @@
 """The documents an erasure skipped because a legal hold covered them: recorded by the
 saga's `erasure_hold_waits.record` step, shown to the admins of their namespaces on
-`erasure.status` and `erasure.list`, and finished by the release leg once no active hold
-covers them (`run_released`), which runs the erasure's document steps for exactly those
-documents. docs/architecture/legal-holds.md, "Erasures and legal holds".
+`erasure.request`, `erasure.status` and `erasure.list`, and finished by the release leg
+once no active hold covers them (`run_released`), which runs the erasure's document steps
+for exactly those documents. docs/architecture/legal-holds.md, "Erasures and legal holds".
 """
 
 from __future__ import annotations
@@ -290,10 +290,12 @@ def _keeper(name: str, stored: Sequence[int], held: HeldSet | None) -> int | Non
 
 def _read_apart(held: HeldSet, names: Collection[str]) -> bool:
     """Whether a waiting document of the namespace may be kept otherwise than through the
-    source it recorded (`names`: the sources its rows recorded): a hold names a document,
-    or names a source while some row recorded one no hold names, whose head may carry
-    the held one too."""
-    return bool(held.docs) or (held.has_sources() and any(n not in held.sources for n in names))
+    source it recorded (`names`: the sources its rows recorded): a hold names a document
+    or a repository, whose document set's rows record no source, or names a source while
+    some row recorded one no hold names, whose head may carry the held one too."""
+    if held.docs or held.repos:
+        return True
+    return held.has_sources() and any(n not in held.sources for n in names)
 
 
 async def _holds_keeping(

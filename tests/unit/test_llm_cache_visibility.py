@@ -170,6 +170,9 @@ def test_events_scan_path_folds_the_cache_columns_into_its_statement(monkeypatch
                 "lat_q": [1.0, 2.0, 3.0],
                 "cache_hits": 2,
                 "cache_saved_usd": 0.1,
+                # Grouped by model, the ops each row's model was the costliest of.
+                "primary_ops": 2,
+                "primary_errors": 0,
             },
             {
                 "model": "m2",
@@ -181,6 +184,9 @@ def test_events_scan_path_folds_the_cache_columns_into_its_statement(monkeypatch
                 "lat_q": [1.0, 2.0, 3.0],
                 "cache_hits": 3,
                 "cache_saved_usd": 0.2,
+                # Grouped by model, the ops each row's model was the costliest of.
+                "primary_ops": 2,
+                "primary_errors": 0,
             },
         ]
     )

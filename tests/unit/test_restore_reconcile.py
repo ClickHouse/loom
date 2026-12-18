@@ -37,7 +37,7 @@ from server.knowledge.app import (
 from server.knowledge.app import restore_reconcile as knowledge_reconcile
 from server.knowledge.domain.restore import RestoreRefused
 from server.knowledge.domain.sources import KnowledgeSource
-from server.memory.app import code_link_cursors
+from server.memory.app import code_link_cursors, offload_restore
 from server.memory.store import restore_backlog
 from server.settings import settings
 from tests.unit import clickhouse_local
@@ -612,12 +612,13 @@ def test_pg_written_after_counts_only_the_tables_the_steps_delete(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Each step's tables, by when a row was written, a namespace's source worker and suite
-    rows only in a namespace's scope, and the jobs by their enqueue. The learnings step
-    counts a namespace's candidates by their proposal or decision and its supporters by
-    their creation; in a user scope, the user's supporters and the org's curator drafts
-    whose report is gone, whatever the user id. The memory steps' count is None when the
-    journal dropped a row dated after the cut. A scope Postgres cannot store holds nothing,
-    and no step left to run counts nothing, both without a connection."""
+    rows only in a namespace's scope, the offload heads by their last write, and the jobs by
+    their enqueue. The learnings step counts a namespace's candidates by their proposal or
+    decision and its supporters by their creation; in a user scope, the user's supporters
+    and the org's curator drafts whose report is gone, whatever the user id. The memory
+    steps' count is None when the journal dropped a row dated after the cut. A scope
+    Postgres cannot store holds nothing, and no step left to run counts nothing, both
+    without a connection."""
     import contextlib
 
     from server.core import pg
@@ -707,6 +708,13 @@ def test_pg_written_after_counts_only_the_tables_the_steps_delete(
     for table, at in namespace_rows.items():
         assert f"{table} t WHERE org = $1 AND namespace = ANY($2::text[]) AND {at} > $3" in sql
     assert jobs.NAMESPACE_ENQUEUED_AFTER in sql
+    offloads = {"pg_context_offloads.delete"}
+    assert asyncio.run(count("o", "user_id", "u1", after, offloads)) == 2
+    sql, _ = asked.pop()
+    assert sql == (
+        "SELECT (SELECT count(*) FROM loom.context_offloads t "
+        "WHERE org = $1 AND user_id = $2 AND created_at > $3)"
+    )
     assert asyncio.run(count("o", "user_id", "u1", after, {"pg_cell_jobs.delete"})) == 2
     sql, args = asked.pop()
     assert sql == f"SELECT ({jobs.USER_ENQUEUED_AFTER})" and args == ("o", "u1", after)
@@ -1018,8 +1026,10 @@ def test_a_restore_asks_every_document_index_to_be_built_again_after_the_erasure
         return 0
 
     monkeypatch.setattr(index_state, "request_restore_reset", reset)
-    # The conversation steps work from the Postgres heads; they have tests of their own.
+    # The conversation and offload steps work from the Postgres heads; they have tests of
+    # their own.
     monkeypatch.setattr(cli_restore, "_conversations", no_projection)
+    monkeypatch.setattr(cli_restore, "_context_offloads", no_projection)
     rc = asyncio.run(cli_restore.reconcile(restored, _now(), apply=True, ch=_CH(), steps=[]))
     assert rc == 0
     assert [n for n in order if n in ("erase", "requeue", "reset")] == ["erase", "requeue", "reset"]
@@ -1218,6 +1228,7 @@ def _timed_steps(monkeypatch: pytest.MonkeyPatch, clock: ManualClock) -> None:
     rebuilt = thread_rebuild.Rebuilt(4, "loom.conversation_threads: rebuilt from 4 heads")
     monkeypatch.setattr(thread_rebuild, "rebuild", taking(2, rebuilt))
     monkeypatch.setattr(state_restore, "reconcile", taking(1, state_restore.Reconciled(sent=3)))
+    monkeypatch.setattr(offload_restore, "reconcile", taking(0, offload_restore.Reconciled()))
     # The shared copies are not in Postgres yet: their step does not run.
     monkeypatch.setattr(restore_reconcile, "shared_heads_follow", taking(0, False))
 
@@ -1516,17 +1527,18 @@ def test_json_prints_the_step_times_before_a_step_that_raises(
     ]
 
 
-def test_the_thread_projection_is_rebuilt_last_once_everything_else_completed(
+def test_the_thread_projection_is_rebuilt_once_the_erasures_redactions_and_index_reset_completed(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A rebuild after a failed erasure would copy a head it left back into the projection,
-    so a run with any failure leaves the rebuild, and the message states after it, to the
-    run again, and says so."""
+    """The thread rebuild and the message states run last. A rebuild after a failed erasure
+    would copy a head it left back into the projection, so a failed erasure, redaction or
+    index reset leaves both to the run again, and says so."""
     _timed_steps(monkeypatch, ManualClock(t=100.0))
     assert _reconcile_json(monkeypatch, apply=True) == 0
     steps = json.loads(capsys.readouterr().out)["steps"]
-    assert [s["step"] for s in steps][-3:] == [
+    assert [s["step"] for s in steps][-4:] == [
         "redactions",
+        "context_offloads",
         "thread_projection",
         "conversation_states",
     ]
@@ -3168,7 +3180,7 @@ def test_a_partitioned_loom_shared_is_rebuilt_before_any_key_is_read(
     exchange = statements.index("EXCHANGE TABLES loom.shared AND loom.shared_rebuild")
     first_read = next(i for i, sql in enumerate(statements) if "FROM loom.shared FINAL" in sql)
     assert exchange < first_read
-    assert statements[exchange + 2] == "DROP TABLE loom.shared_rebuild SYNC"
+    assert statements[exchange + 2] == "DROP TABLE IF EXISTS loom.shared_rebuild SYNC"
 
 
 def test_the_step_runs_only_once_the_boot_copy_has_passed(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -3251,6 +3263,29 @@ def test_allow_live_leaves_the_shared_step_out_and_fails_naming_it(
     assert names[-1] == "redactions" and "erasures" in names
     follow.assert_not_awaited()
     assert cli_restore.SHARED_NOT_FOLLOWED_LIVE in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("postgres", [True, False])
+def test_allow_live_leaves_the_offload_step_out_and_fails_naming_it(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], postgres: bool
+) -> None:
+    """An offload written between the bucket listing and the read of the heads would lose
+    its head, so a live reconcile leaves the step out and exits 1. ClickHouse-only has no
+    offload step."""
+    from server.core import pg
+
+    _timed_steps(monkeypatch, ManualClock(t=100.0))
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    monkeypatch.setattr(offload_restore, "reconcile", AsyncMock(side_effect=AssertionError))
+    steps: list[cli_restore.StepTime] = []
+    rc = asyncio.run(
+        cli_restore.reconcile("postgres", _now(), apply=True, live=True, ch=_CH(), steps=steps)
+    )
+    err = capsys.readouterr().err
+    names = [step.step for step in steps]
+    assert "context_offloads" not in names and "redactions" in names
+    assert (cli_restore.OFFLOADS_NOT_RECONCILED_LIVE in err) is postgres
+    assert rc == (1 if postgres else 0)
 
 
 def test_the_republication_names_no_shared_table() -> None:

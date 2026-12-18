@@ -33,8 +33,8 @@ from server.insights.store import cost as cost_store
 log = logging.getLogger(__name__)
 
 # The events-only dimensions (memory_key, user_id, model, traffic_class,
-# instance_label, build_commit) and the cache columns exist only on the direct
-# scan; a roll-up row reads them as None / 0.
+# instance_label, build_commit), the cache columns and `response_tokens` exist only
+# on the direct scan; a roll-up row reads them as None / 0.
 _SCAN_DIMS = ("memory_key", "user_id", "model", "traffic_class", "instance_label", "build_commit")
 
 # Ordinary clock skew; a turn dated further ahead counts in turns_dated_ahead.
@@ -77,7 +77,7 @@ def _marked_costs_allowed(input: CostSummaryInput) -> bool:
 def _summary_row(r: dict[str, Any], *, scan: bool) -> CostSummaryRow:
     # A marked-only total has no ordinary latency samples.
     lat_q = [float(q) if math.isfinite(float(q)) else 0.0 for q in (r["lat_q"] or [])]
-    dims = {d: r.get(d) for d in _SCAN_DIMS} if scan else {}
+    dims: dict[str, Any] = {d: r.get(d) for d in _SCAN_DIMS} if scan else {}
     return CostSummaryRow(
         namespace=r.get("namespace"),
         agent=r.get("agent"),
@@ -94,6 +94,7 @@ def _summary_row(r: dict[str, Any], *, scan: bool) -> CostSummaryRow:
         latency_p99_ms=float(lat_q[2]) if lat_q else 0.0,
         cache_hits=int(r.get("cache_hits") or 0) if scan else 0,
         cache_saved_usd=float(r.get("cache_saved_usd") or 0.0) if scan else 0.0,
+        response_tokens=int(r.get("response_tokens") or 0) if scan else None,
     )
 
 
@@ -160,6 +161,9 @@ async def handle_cost_summary(input: CostSummaryInput) -> CostSummaryOutput:
             where, params, ch=ch
         )
 
+    # By model, an op of two models counts in both rows' `ops`: the totals count each op
+    # once, under its costliest model.
+    by_model = "model" in dim_cols
     rows: list[CostSummaryRow] = []
     total_ops = 0
     total_errors = 0
@@ -167,8 +171,8 @@ async def handle_cost_summary(input: CostSummaryInput) -> CostSummaryOutput:
     for r in raw_rows:
         row = _summary_row(r, scan=needs_events_scan)
         rows.append(row)
-        total_ops += row.ops
-        total_errors += row.errors
+        total_ops += int(r["primary_ops"]) if by_model else row.ops
+        total_errors += int(r["primary_errors"]) if by_model else row.errors
         total_cost += row.cost_usd
         if needs_events_scan:
             cache_hits_total += row.cache_hits

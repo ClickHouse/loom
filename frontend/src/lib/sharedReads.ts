@@ -18,8 +18,7 @@ import {
   type CodeIndexStatus,
   type CodeRepoSummary,
   type Identity,
-  type MyNamespaceEntry,
-  getTaxonomy,
+  type MineRows,
   getBudgetStatus,
   type BudgetStatus,
   type ReviewCounts,
@@ -54,7 +53,7 @@ export function invalidateShared(prefix = ""): void {
 
 /** The caller's memberships: the store's copy when present, else one
  *  list_mine per org per 30 s shared by every asker. */
-export function sharedMine(org: string): Promise<MyNamespaceEntry[]> {
+export function sharedMine(org: string): Promise<MineRows> {
   return shared(`mine:${org}`, 30_000, () => listMine(org));
 }
 
@@ -66,17 +65,6 @@ export function sharedCodeRepos(org: string): Promise<CodeRepoSummary[]> {
 /** One repository's index status, shared between the Health and Access tabs. */
 export function sharedIndexStatus(id: Pick<Identity, "org" | "namespace">): Promise<CodeIndexStatus> {
   return shared(`index_status:${id.org}/${id.namespace}`, 60_000, () => codeIndexStatus(id));
-}
-
-/** The namespace's tag vocabulary for autocomplete, once per namespace per
- * five minutes: the taxonomy's tag list, which the server remembers per namespace version
- *  — not a memory.list of 500 rows (previews and all, ~1 MB) read to collect their tags.
- *  */
-export function sharedTagVocabulary(id: Identity): Promise<string[]> {
-  return shared(`tags:${id.org}/${id.namespace}`, 300_000, async () => {
-    const t = await getTaxonomy(id, { top_n_tags: 500, top_n_entities: 1, top_n_communities: 0 });
-    return (t.tags || []).map((e) => e.value).sort();
-  });
 }
 
 /** `/v1/health` once per minute for every asker — the problems banner and

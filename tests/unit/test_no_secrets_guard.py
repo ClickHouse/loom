@@ -46,6 +46,10 @@ _VALUE = "Xk92mQ7vLp3RtY8w"
 _SLACK_BOT = "xox" + "b-" + "123456789012-" + "1234567890123-" + _BODY[:24]
 _SLACK_USER = "xox" + "p-" + "123456789012-" + "1234567890123-" + "1234567890124-" + _HEX
 _LINEAR = "lin_" + "api_" + _BODY
+# An app-level chat token: an app id, a team id, then 64 hex digits.
+_CHAT_APP = "xa" + "pp-" + "1-" + "A0B1C2D3E4F-" + "2345678901234-" + _HEX * 2
+# A password with a digit and a letter, as a URL or a command line carries one.
+_PASSWORD = "Zq8wV3nT5kLm"
 
 
 def _line(var: str, *parts: str) -> str:
@@ -73,6 +77,17 @@ CAUGHT = [
     ("webhook.txt", _line("LOOM_WEBHOOK_SECRET_ACME__CHAT", _VALUE)),
     # A webhook secret's NAME may hold lower-case letters.
     ("webhook_lower.txt", _line("LOOM_WEBHOOK_SECRET_ACME__alerts", _VALUE)),
+    # The credentials a URL or a command line carries.
+    ("password_arg.sh", "mysql -h db.internal -u app -p" + _PASSWORD + " app"),
+    ("cred_url.env", "DATABASE_URL=postgres://app:" + _PASSWORD + "@db.internal/app"),
+    ("cred_url_json.txt", '{"dsn": "mysql:\\/\\/svc:' + _PASSWORD + '@db.internal"}'),
+    ("chat_app.txt", "token " + _CHAT_APP),
+    ("signed_link.md", "<https://files.example/o?X-Store-Signature=" + _HEX + ">"),
+    ("webhook.md", "post to https://hooks.chat.example/services/T0/B0/" + _BODY[:24]),
+    ("webhook_host.md", "notify https://webhook.ci.example/t/" + _BODY[:20]),
+    ("webhook_path.md", "notify https://ci.example/api/webhook/" + _BODY[:20]),
+    ("password_only_url.txt", "REDIS_URL=redis://:" + _PASSWORD + "@cache.internal:6379/0"),
+    ("capability.md", "https://files.example/d/1?token=" + _BODY[:32]),
 ]
 
 
@@ -116,6 +131,20 @@ IGNORED = [
         "placeholder.txt",
         _line("LOOM_DOCUMENT_EXTRACTOR_TOKEN", "__LOOM_DOCUMENT_EXTRACTOR_TOKEN__"),
     ),
+    # A URL's or a command line's password must have a password's shape: no word alone,
+    # no template, no prompt for one, no fake word and no fixture's short value.
+    ("smtp_help.txt", "smtps://user:password@host"),
+    ("dsn_template.txt", "postgres://loom:{PG_PASSWORD}@127.0.0.1"),
+    ("short_fixture.txt", "https://robot:s3cret@loom.example"),
+    ("prompt.sh", "mysql -h db.internal -u app -p"),
+    ("env_flag.sh", "mysql -p$MYSQL_PASSWORD"),
+    ("fake_env.txt", "DB_PASSWORD=changeme"),
+    ("fake_query.md", "https://files.example/d/1?token=example-token-value-0001"),
+    # a flag that starts with `-p` after no database client
+    ("sort.txt", "sort by -prior.distance, then -pair[0]"),
+    # a chat token prefix in prose, and an id-only fixture
+    ("prefix.md", "bot tokens start with xoxb- and app tokens with xapp-"),
+    ("chat_fixture.txt", "xox" + "b-1234567890-abcdefghij"),
 ]
 
 
@@ -131,8 +160,11 @@ def test_placeholders_do_not_fire(tmp_path: Path, monkeypatch, name: str, conten
         (_line("X", "sk-", "ant-api03-", _BODY[:28]), "Anthropic API key"),
         (_line("X", "sk-", "lf-", _HEX), "Langfuse secret key"),
         (_line("X", "sk-", "proj-", _BODY), "OpenAI API key"),
-        (_line("X", _SLACK_BOT), "Slack token"),
-        (_line("X", _SLACK_USER), "Slack token"),
+        (_line("X", _SLACK_BOT), "chat token"),
+        (_line("X", _SLACK_USER), "chat token"),
+        (_line("X", _CHAT_APP), "chat token"),
+        ("mysql -u app -p" + _PASSWORD, "client password argument"),
+        (_line("LOOM_CH_PASSWORD", _BODY), "loom secret assignment"),
         (_line("X", _LINEAR), "Linear API key"),
         (_line("LOOM_SCIM_TOKEN", _LINEAR), "Linear API key"),
     ],
@@ -142,11 +174,39 @@ def test_one_key_is_one_finding(tmp_path: Path, monkeypatch, content: str, label
     assert [h.label for h in hits] == [label]
 
 
-def test_findings_are_redacted(tmp_path: Path, monkeypatch) -> None:
+def test_findings_name_no_part_of_the_value(tmp_path: Path, monkeypatch) -> None:
     secret = "sk-" + "proj-" + _BODY
     (hit,) = _findings(tmp_path, "r.txt", "OPENAI_API_KEY=" + secret, monkeypatch)
-    assert secret not in str(hit) and _BODY[4:-2] not in str(hit)
-    assert str(hit).startswith("r.txt:1: OpenAI API key (")
+    assert str(hit) == "r.txt:1: OpenAI API key"
+    (hit,) = _findings(tmp_path, "p.sh", "psql postgres://app:" + _PASSWORD + "@db", monkeypatch)
+    assert str(hit) == "p.sh:1: credentialed URL"
+
+
+def test_each_pattern_names_what_a_file_must_hold_for_it() -> None:
+    assert set(mod._NEEDLES) == {label for label, _ in mod.SECRET_PATTERNS}
+    assert all(n == n.lower() for needles in mod._NEEDLES.values() for n in needles)
+
+
+@pytest.mark.parametrize("name,content", CAUGHT + IGNORED)
+def test_reading_only_the_patterns_a_file_holds_drops_no_finding(
+    tmp_path: Path, monkeypatch, name: str, content: str
+) -> None:
+    # a file is read only for the patterns whose text it holds (`_NEEDLES`); read for every
+    # pattern, each row has the same findings
+    found = _findings(tmp_path, name, content, monkeypatch)
+    monkeypatch.setattr(mod, "_NEEDLES", dict.fromkeys(mod._NEEDLES, ("",)))
+    assert _scan(name) == found
+
+
+def test_password_gate_requires_a_passwords_shape() -> None:
+    assert mod._looks_like_a_password(_PASSWORD)
+    assert mod._looks_like_a_password("Qm9Lp2Xr8Tz4%3D")  # a percent-encoded byte
+    assert not mod._looks_like_a_password("s3cr%2Ft")  # 7 characters once decoded
+    assert not mod._looks_like_a_password("password")  # no digit
+    assert not mod._looks_like_a_password("{password1}")  # a template
+    assert not mod._looks_like_a_password("pass%s1234")  # a format marker
+    assert not mod._looks_like_a_password("xxxx1234")  # a mask
+    assert not mod._looks_like_a_password("example-pass-0001")  # a fake word
 
 
 def test_shape_gate_requires_letters_digits_and_length() -> None:

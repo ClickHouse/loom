@@ -265,7 +265,9 @@ export function summarize(event_type: string, subject: Record<string, unknown>, 
       return `Kept ${n} turn${n === 1 ? "" : "s"} of an erased person out of a document`;
     }
     case "knowledge.document.rewritten":
-      return "Document rewritten by a speaker erasure";
+      return s("cause") === "retention"
+        ? "Older messages removed from a thread for retention"
+        : "Document rewritten by a speaker erasure";
     case "erasure.suppressions_remove":
       // `removed: false`: the entry was already removed, and the call changed nothing.
       return subject["removed"] === false ? "Words-kept-out entry already removed" : "Words-kept-out entry removed";

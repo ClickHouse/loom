@@ -304,36 +304,80 @@ def test_without_a_kind_it_prints_each_kind_and_lists_nothing(
     assert "deploy/window" not in out
 
 
-def test_by_default_a_kind_with_nothing_waiting_is_named_on_one_line(
+def test_by_default_the_kinds_with_nothing_waiting_are_counted_on_one_line(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when a kind with nothing waiting prints its three lines without `-v`, or is
-    not named at all, and when a kind `--kind` names is left out for waiting nothing."""
+    not counted, when the count names each kind (a line of internal names), and when a
+    kind `--kind` names is left out for waiting nothing."""
     _wired(monkeypatch, tmp_path, _Server())
     code, out, err = _run(capsys)
     assert (code, err) == (0, "")
-    assert list(_headers(out)) == ["conflict", "evidence_changed", "proposal", "nothing waiting"]
-    assert out.split("\n")[-2:] == [
-        "nothing waiting: stale_verification, duplicate (-v prints each)",
-        "",
+    assert list(_headers(out)) == [
+        "conflict",
+        "evidence_changed",
+        "proposal",
+        "nothing waiting in the other 2 kinds (-v prints each)",
     ]
     _, out, _ = _run(capsys, "--kind", "stale_verification")
     assert out.startswith("conflict: ") and "\nstale_verification: 0 waiting, " in out
     # The kind it names is no longer idle; the other idle kind still is.
-    assert "nothing waiting: duplicate (-v prints each)" in out.split("\n")
+    assert "nothing waiting in the other kind (-v prints it)" in out.split("\n")
 
 
-def test_without_a_namespace_it_reads_the_tokens_first(
+def test_with_nothing_waiting_one_line_names_the_namespace_read(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Fails when `--namespace` is required, or its default is not the token's first
-    namespace, which `loom call` reads, in the call and in the printed commands."""
-    server = _wired(monkeypatch, tmp_path, _Server())
-    claims = base64.urlsafe_b64encode(json.dumps({"namespaces": ["team-a", "b"]}).encode())
-    monkeypatch.setenv("LOOM_API_KEY", "e30." + claims.decode().rstrip("=") + ".sig")
-    assert cli.main(["worklist", "--org", "acme"]) == 0
-    assert server.calls == [{"org": "acme", "namespace": "team-a", "kinds": []}]
-    assert "proposals show REF --namespace team-a --org acme" in capsys.readouterr().out
+    """Fails when an empty worklist does not say which namespace it read."""
+    idle = (BY_NAME["stale_verification"], BY_NAME["duplicate"])
+    _wired(monkeypatch, tmp_path, _Server(kinds=idle))
+    code, out, err = _run(capsys)
+    assert (code, out, err) == (
+        0,
+        "nothing waiting in the 2 kinds read in team (-v prints each)\n",
+        "",
+    )
+
+
+def test_a_waiting_kind_prints_its_whole_reason(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a kind with something waiting prints less than its reason: a waiting
+    review would read as one the header's role settles, and an agent's token cannot."""
+    monkeypatch.setitem(TOTALS, "review", 1)
+    _wired(monkeypatch, tmp_path, _Server(kinds=(BY_NAME["review"],)))
+    code, out, err = _run(capsys)
+    assert (code, err) == (0, "")
+    header, reason = out.split("\n")[:2]
+    assert header == "review: 1 waiting, settled by writer (stewardship.review)"
+    assert "A signed-in person who can write the namespace records a review; an agent's" in reason
+    assert "token cannot." in reason
+
+
+def test_without_a_namespace_it_reads_the_tokens_default_and_says_so(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--namespace` is required, or its default is the token's first claim and
+    not the namespace the server names for the token (its `saves_to` here), in the call and
+    in the printed commands, or when the command does not say which namespace it read."""
+    worklist = _Server()
+
+    def server(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/me/default-namespace":
+            return httpx.Response(200, json={"org": "acme", "namespace": "b", "readable": []})
+        return worklist(request)
+
+    _wired(monkeypatch, tmp_path, server)
+    claims = {"namespaces": ["team-a", "b"], "saves_to": "b", "org": "acme"}
+    payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+    monkeypatch.setenv("LOOM_API_KEY", f"e30.{payload}.sig")
+    assert cli.main(["worklist"]) == 0
+    assert worklist.calls == [{"org": "acme", "namespace": "b", "kinds": []}]
+    printed = capsys.readouterr()
+    assert "proposals show REF --namespace b" in printed.out
+    assert printed.err.splitlines()[0] == (
+        "loom worklist: namespace b, this token's default (--namespace names another)"
+    )
 
 
 def test_a_kind_that_was_not_read_is_named_with_its_cause_and_no_number(

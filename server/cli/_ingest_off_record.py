@@ -4,6 +4,7 @@ read or does not match the run ledger."""
 
 from __future__ import annotations
 
+import hashlib
 import os
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -24,6 +25,7 @@ from server.cli.client_state import (
     turn_ms,
 )
 from server.cli.doctor_client import intended_namespace
+from server.core.naming import NAMESPACE_MAX_LEN, slugify
 
 UNREADABLE_RECORD = "its off-the-record record under ~/.loom/state cannot be read ({reason})"
 NOT_DURABLE = "Loom could not record its off-the-record span durably"
@@ -167,7 +169,8 @@ class LedgerScope:
     """The run ledgers an import reads, resolved once per command: its target, then the
     namespace the plugin hooks record to when it differs (`scopeFor` in the plugin's
     loom-client.mjs). `plugin` is "" when the plugin names that namespace after each
-    session's project (`LOOM_PROJECT_SCOPE=namespace` without `LOOM_PROJECT_NAME`)."""
+    session's project folder (`LOOM_PROJECT_SCOPE=namespace` without `LOOM_PROJECT_NAME`),
+    as a namespace name takes it (`project_namespace`)."""
 
     target: str
     plugin: str
@@ -175,15 +178,30 @@ class LedgerScope:
     def plugin_for(self, project: str) -> str:
         """The namespace the plugin hooks record to from `project`; "" when the plugin
         names it after a project that is not known."""
-        return self.plugin or (checkout_root(Path(project)).name if project else "")
+        if self.plugin or not project:
+            return self.plugin
+        return project_namespace(checkout_root(Path(project)).name)
 
     def namespaces(self, project: str) -> tuple[str, ...] | None:
         """The ledgers of a session of `project`. None: the plugin names its namespace
-        after a project this session does not record."""
+        after a project this session does not record. A namespace named after the
+        folder also reads the folder's name as given, where an older plugin recorded."""
         plugin = self.plugin_for(project)
         if not plugin:
             return None
-        return (self.target,) if plugin == self.target else (self.target, plugin)
+        names = [self.target, plugin]
+        if not self.plugin:
+            names.append(checkout_root(Path(project)).name)
+        return tuple(dict.fromkeys(names))
+
+
+def project_namespace(folder: str) -> str:
+    """The namespace the plugin's LOOM_PROJECT_SCOPE=namespace mode writes to from a
+    project folder's name (`projectNamespace` in the plugin's loom-client.mjs): its slug,
+    else `p-` and 10 hex digits of its sha256, so two names with no ASCII letter or digit
+    do not share one namespace."""
+    slug = slugify(folder, max_len=NAMESPACE_MAX_LEN)
+    return slug or "p-" + hashlib.sha256(folder.encode()).hexdigest()[:10]
 
 
 def ledger_scope(

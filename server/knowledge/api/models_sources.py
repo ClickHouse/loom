@@ -122,6 +122,17 @@ class WouldDelete(BaseModel):
     unknown_time: int = Field(
         ..., description="Documents in scope with no item time, which retention never deletes."
     )
+    shortened: int = Field(
+        0,
+        description="Chat threads kept with their newer messages that lose those past "
+        "retention when the change applies, every earlier version included; held threads "
+        "are counted in shortened_on_hold instead.",
+    )
+    shortened_on_hold: int | None = Field(
+        None,
+        description="Chat threads under a legal hold that lose their messages past "
+        "retention when the hold is released; namespace admins only.",
+    )
     as_of: AwareDatetime = Field(..., description="The moment the counts describe, UTC.")
     expires_at: AwareDatetime = Field(
         ..., description="When the preview's hash stops confirming the change, UTC."
@@ -197,11 +208,11 @@ class SourceRetentionInput(BaseModel):
 
 class KnowledgeSourceSetRetentionInput(BaseModel):
     """Set, preview or cancel one source's retention: a partial update. A change that
-    deletes stored documents needs `confirm` equal to the source's name and the
-    `preview_sha256` of an unexpired dry run, and waits one hour as a pending change that
-    `cancel_pending` cancels. Turning `follow_store` on takes two steps: `start_store_check`
-    first, then, once the check is done, a dry run and a confirm of the transcripts it found
-    Zoom deleted. Namespace admin; not served on MCP."""
+    deletes stored documents, or older messages of a chat thread it keeps, needs `confirm`
+    equal to the source's name and the `preview_sha256` of an unexpired dry run, and waits
+    one hour as a pending change that `cancel_pending` cancels. Turning `follow_store` on
+    takes two steps: `start_store_check` first, then, once the check is done, a dry run and
+    a confirm of the transcripts it found Zoom deleted. Namespace admin; not served on MCP."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -228,7 +239,8 @@ class KnowledgeSourceSetRetentionInput(BaseModel):
     confirm: str = Field(
         "",
         max_length=64,
-        description="The source's name; needed when the change deletes at least one document.",
+        description="The source's name; needed when the change deletes at least one document "
+        "or older messages of a chat thread.",
     )
     preview_sha256: str = Field(
         "", max_length=64, description="The hash of an unexpired dry run of the same values."
@@ -977,8 +989,9 @@ class KnowledgeSourceEntry(BaseModel):
     )
     retention_pending: int = Field(
         0,
-        description="Documents past retention and not deleted yet, as of the source's last "
-        "governance pass; held documents count for namespace admins only.",
+        description="Documents past retention and not deleted yet, and held chat threads "
+        "that lose their messages past it once the hold ends, as of the source's last "
+        "governance pass; held ones count for namespace admins only.",
     )
     pending_changes: list[PendingChange] = Field(
         default_factory=list,
@@ -1670,8 +1683,9 @@ class KnowledgeSourceInspectOutput(BaseModel):
     )
     retention_pending: int = Field(
         0,
-        description="Documents past retention and not deleted yet, as of the source's last "
-        "governance pass; held documents count for namespace admins only.",
+        description="Documents past retention and not deleted yet, and held chat threads "
+        "that lose their messages past it once the hold ends, as of the source's last "
+        "governance pass; held ones count for namespace admins only.",
     )
     pending_changes: list[PendingChange] = Field(
         default_factory=list,

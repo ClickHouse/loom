@@ -18,7 +18,12 @@ import httpx
 import pytest
 
 from tests.integration._eventually import wait_until
-from tests.integration._resources import past_rate_limit, past_rate_limit_sync, unique_org
+from tests.integration._resources import (
+    past_rate_limit,
+    past_rate_limit_sync,
+    seed_namespaces,
+    unique_org,
+)
 from tests.integration._sources import seed_source
 
 WORKER = "sa:fleet:scout"
@@ -185,10 +190,9 @@ def test_an_administrator_assigns_a_source_and_a_reader_is_shown_it(
     org = worker_source_org(unique_org("assigned-op"))
     # The agent's home as its first exchange leaves it (`provision_account`): the
     # directory row and the agent's own admin grant.
-    ch_client.insert(
-        "loom.namespaces",
-        [[org, HOME, WORKER, ["machine:fleet"]]],
-        column_names=["org", "namespace", "owner_email", "tags"],
+    seed_namespaces(
+        ch_client,
+        [{"org": org, "namespace": HOME, "owner_email": WORKER, "tags": ["machine:fleet"]}],
     )
     ch_client.insert(
         "loom.namespace_grants",
@@ -300,10 +304,12 @@ def test_a_namespace_claimed_at_sign_up_is_refused_as_a_persons_own_place(
     claimed = "agent-quill"
     # An agent's home as its trust leaves it, and a namespace as agent sign-up and its
     # claim leave it: its own owner, carrying the claim's mark.
-    ch_client.insert(
-        "loom.namespaces",
-        [[org, HOME, WORKER, ["machine:fleet"]], [org, claimed, claimed, [CLAIMED_TAG]]],
-        column_names=["org", "namespace", "owner_email", "tags"],
+    seed_namespaces(
+        ch_client,
+        [
+            {"org": org, "namespace": HOME, "owner_email": WORKER, "tags": ["machine:fleet"]},
+            {"org": org, "namespace": claimed, "owner_email": claimed, "tags": [CLAIMED_TAG]},
+        ],
     )
     host = mint_test_token(org=org, namespaces=[HOME, claimed], roles=["admin"], subject=HOST)
     body = {
@@ -331,10 +337,9 @@ def test_a_namespace_claimed_at_sign_up_is_refused_as_a_persons_own_place(
 def _agent_home(ch_client: Any, org: str) -> None:
     """The agent's home as its first exchange leaves it: the directory row and the
     agent's own admin grant."""
-    ch_client.insert(
-        "loom.namespaces",
-        [[org, HOME, WORKER, ["machine:fleet"]]],
-        column_names=["org", "namespace", "owner_email", "tags"],
+    seed_namespaces(
+        ch_client,
+        [{"org": org, "namespace": HOME, "owner_email": WORKER, "tags": ["machine:fleet"]}],
     )
     ch_client.insert(
         "loom.namespace_grants",

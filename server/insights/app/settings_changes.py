@@ -14,6 +14,7 @@ from server.core import settings_overrides
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
 from server.core.repo_base import _CHClient
+from server.insights.app import setting_gates
 from server.insights.store import admin as admin_repo
 from server.observability import audit
 
@@ -32,11 +33,13 @@ async def change(
     ch: _CHClient | None = None,
 ) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
     """`settings_overrides.change`, audited; returns the setting's row after and the
-    warnings of the change. A warning never refuses or fails a change: the advice runs
-    after the value is stored and audited, and advice that cannot be computed is the
-    warning `advice_unavailable`."""
+    warnings of the change. A value that waits for the fleet is refused first, with
+    nothing stored or audited (`setting_gates.refuse_early`). A warning never refuses or
+    fails a change: the advice runs after the value is stored and audited, and advice
+    that cannot be computed is the warning `advice_unavailable`."""
     from server.knowledge.app import copy_bounds
 
+    await setting_gates.refuse_early(name, value, clear=clear, ch=ch)
     before, row = await settings_overrides.change(
         name, value, clear=clear, expected=expected, ch=ch
     )

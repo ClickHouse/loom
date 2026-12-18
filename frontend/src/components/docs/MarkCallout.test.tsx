@@ -5,7 +5,8 @@ import type { MarkOut, PartOut } from "../../api/knowledge";
 import { confirmSections } from "../../api/livingDocs";
 import { decisionKindWords, forgetDecisionVersions, rememberDecisionVersion } from "../../lib/decisionParts";
 import { ApiError } from "../../lib/errors";
-import { needsRole, resetNamespaceRoleCache, useWriterReason } from "../../lib/namespaceRole";
+import { needsRole, resetNamespaceRoleCache } from "../../lib/namespaceRole";
+import { useWriterReason } from "../../lib/callReason";
 import { useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
 import { cleanup, render, screen, within } from "../../test/rtl";
@@ -122,7 +123,7 @@ describe("MarkCallout", () => {
   it("gives a known viewer the controls with the writer role they need", async () => {
     viewer();
     render(<Callout m={mark()} />);
-    const reason = needsRole("writer", "team");
+    const reason = needsRole("writer", "team", null);
     const still = await screen.findByRole("button", { name: "Still accurate" });
     await vi.waitFor(() => expect(still).toHaveAttribute("aria-disabled", "true"));
     expect(still).toHaveAccessibleDescription(reason);

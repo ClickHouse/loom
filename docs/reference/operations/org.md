@@ -241,6 +241,7 @@ Register or change one of the org's own end-user token issuers.
 | `jwks_url` | `str \| None` | `None` | Where its signing keys are published (an https JWKS URL at a public host); required to create. |
 | `audiences` | `list[str] \| None` | `None` | The `aud` values its tokens may carry; empty takes the deployment's audience, the default. |
 | `enabled` | `bool \| None` | `None` | Whether its tokens are accepted; default true. |
+| `required_claims` | `dict[str, str] \| None` | `None` | Claims every token of this issuer must carry, as claim name to the exact value or a prefix ending in `*`, at most 16; omit to keep the stored conditions (none on a create), `{}` clears them. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -265,6 +266,7 @@ Register or change one of the org's own end-user token issuers.
 | --- | --- | --- |
 | `orgs` | `list[Org]` | The page, in name order. |
 | `next_cursor` | `str` | Pass as `cursor` for the next page; empty at the end. |
+| `unregistered` | `list[str]` | With no router: orgs that hold namespaces and have no directory row, since such an org serves as its tokens' claim. |
 
 ## `org.model_calls`
 

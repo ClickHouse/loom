@@ -6,6 +6,7 @@ import { noteCallEnd, noteCallStart } from "./lib/vitalsCounter";
 import { claimsFromToken } from "./lib/boot";
 import { ApiError, apiErrorFromResponse } from "./lib/errors";
 import { DECLARATION, observe } from "./lib/sessionProtection";
+import { wait } from "./lib/wait";
 export { ApiError } from "./lib/errors";
 // The two code-plane shapes the shell reads; the plane itself lives in api/code.ts and rides with the Repositories view.
 import type { CodeIndexStatus, CodeRepoSummary } from "./api/code";
@@ -222,6 +223,15 @@ export interface WhoAmI {
   /** The token carries a `creator` and acts within that account's live grants; absent from
    *  an older replica. */
   delegated?: boolean;
+  /** A token scoped per namespace: its role on each, as minted (the gate caps each at a grant
+   *  the subject holds there); absent for a flat token and from an older replica. */
+  ns_roles?: Record<string, string>;
+  /** Where a call that names no namespace saves, when the token records one. */
+  saves_to?: string;
+  /** The server admits the token in its own org past the namespaces its claim names and its
+   *  grants: an org or platform admin's reach, or a `*` claim (`readsOrg`); absent from an
+   *  older replica. */
+  reads_org?: boolean;
   kid?: string;
   exp?: number;
   iat?: number;
@@ -565,9 +575,10 @@ function asDashboardCall(path: string, body: unknown): unknown {
 }
 
 /** The one request path every authenticated call rides: the inflight counter, the view's
- *  call count, the bounded signal, the session protection declaration, and a typed ApiError
- *  (status, server code, message, request id) for any non-2xx — never a "403: {json}"
- *  string. Answers the ok Response. */
+ *  call count, the bounded signal, the session protection declaration, one resend of a
+ *  call the server's request pool refused, and a typed ApiError (status, server code,
+ *  message, request id) for any non-2xx — never a "403: {json}" string. Answers the ok
+ *  Response. */
 async function request(
   method: "GET" | "POST",
   path: string,
@@ -578,11 +589,27 @@ async function request(
   _bump(+1);
   noteCallStart(); // the view's call count and span
   try {
-    return await send(method, path, body, signal, false, headers);
+    try {
+      return await send(method, path, body, signal, false, headers);
+    } catch (e) {
+      const pause = refusedPauseMs(e);
+      if (pause === null) throw e;
+      await wait(pause, signal);
+      return await send(method, path, body, signal, false, headers);
+    }
   } finally {
     _bump(-1);
     noteCallEnd();
   }
+}
+
+/** The wait before a call the server's request pool refused goes once more: its
+ *  `SERVER_BUSY` names the call's `criticality` and nothing ran. Bulk actions are refused
+ *  before the pool is full, so without it a person's click fails on a short burst. null
+ *  for any other failure. */
+function refusedPauseMs(e: unknown): number | null {
+  if (!(e instanceof ApiError) || e.code !== "SERVER_BUSY" || typeof e.detail.criticality !== "string") return null;
+  return (Number(e.detail.retry_after_s) || e.retryAfter || 1) * 1000;
 }
 
 async function send(
@@ -1143,8 +1170,8 @@ export async function listGrants(
 }
 
 /** The newest pending requests in the namespaces the caller administers, org-wide, in one call
- *  — instead of a `grants.list` per administered namespace. An org admin also gets the
- *  requests on namespaces with no admin that they may decide (`has_admin: false`). */
+ *  — instead of a `grants.list` per administered namespace. A flat admin token, an org admin's
+ *  too, also gets the requests on namespaces with no admin that it may decide (`has_admin: false`). */
 export interface PendingApproval {
   namespace: string;
   kind?: string;
@@ -1238,12 +1265,6 @@ export interface ReviewCounts {
   backlog?: ConflictBacklog | null;
 }
 
-/** The open conflicts a count says wait, as a person counts them, or the conflicted rows
- *  from a replica a release behind, which answers no `open_conflicts`; null when it says
- *  neither. */
-export const openConflicts = (r: Pick<ReviewCounts, "total" | "open_conflicts">): number | null =>
-  r.open_conflicts ?? r.total ?? null;
-
 export interface ConflictSourceCounts {
   plugin_captured: number;
   caller_written: number;
@@ -1297,7 +1318,9 @@ export interface ClaimReleaseResponse {
 export interface MyNamespaceEntry {
   namespace: string;
   role: "viewer" | "writer" | "admin" | "jwt";
-  /** On a `jwt` row, the role the token holds there; null when it holds none or it was not read. */
+  /** The role the token holds there, as the server's gate answers it: on a `jwt` row, and on
+   *  every active row of a token scoped per namespace or delegated, whose own role can be
+   *  below the grant's. Null on other rows, and when it holds none or it was not read. */
   token_role?: "viewer" | "writer" | "admin" | null;
   status?: "active" | "pending";
   pending_role?: "viewer" | "writer" | "admin" | null;
@@ -1325,15 +1348,34 @@ export interface MyNamespaceEntry {
   in_sessions?: boolean | null;
 }
 
+/** A namespace whose registration the caller may complete as the owner a first write
+ *  named, whether or not it holds a role there (list_mine's `completes_registration`). */
+export interface CompletableEntry {
+  namespace: string;
+  kind: string;
+  visibility: Visibility;
+  title: string;
+  description: string;
+}
+
+/** list_mine's rows, with its `completes_registration` beside them on the array: one read
+ *  answers both, and a caller that reads only the rows sees an array. Absent from a server
+ *  a release behind. */
+export type MineRows = MyNamespaceEntry[] & { completes_registration?: CompletableEntry[] };
+
 /** POST /v1/namespace.mark_seen: the caller's visit to `namespace`, which takes it up:
  *  list_mine stops calling it new and answers it as in the caller's sessions. */
 export async function markNamespaceSeen(org: string, namespace: string): Promise<void> {
   return post("/v1/namespace.mark_seen", { org, namespace });
 }
 
-export async function listMine(org: string, opts: RequestOpts = {}): Promise<MyNamespaceEntry[]> {
-  const r = await post<{ rows: MyNamespaceEntry[] }>("/v1/namespace.list_mine", { org }, opts.signal);
-  return r.rows;
+export async function listMine(org: string, opts: RequestOpts = {}): Promise<MineRows> {
+  const r = await post<{ rows: MyNamespaceEntry[]; completes_registration?: CompletableEntry[] }>(
+    "/v1/namespace.list_mine",
+    { org },
+    opts.signal,
+  );
+  return Object.assign(r.rows, { completes_registration: r.completes_registration });
 }
 
 export interface MemoryProvenanceLink {
@@ -1346,7 +1388,7 @@ export interface MemoryProvenanceLink {
 export interface MemoryProvenance {
   found: boolean;
   source_trace: string;
-  source_kind: string; // conversation | learning | run | contrast | document | extracted | observed | consolidated | app | manual | other
+  source_kind: string; // conversation | learning | run | contrast | document | memory | extracted | observed | consolidated | app | manual | other
   source_label: string;
   thread_id: string;
   thread_exists: boolean; // is the source conversation live for the caller (retained, in read scope and session reach)?
@@ -1357,6 +1399,12 @@ export interface MemoryProvenance {
   written_at: string;
   source_resource_id: string; // primary cited source (file/doc/URL), if stamped
   links: MemoryProvenanceLink[]; // authored derived_from/etc. edges (memory.link)
+  /** The namespace a copy wrote this key from, which later writes to the key keep; "" for a
+   *  key no copy wrote or a namespace the caller does not read, and absent from a server a
+   *  release behind. */
+  copied_from_namespace?: string;
+  /** The source memory's key while it is live where the caller reads it; "" otherwise. */
+  copied_from_key?: string;
 }
 
 export interface CopyToResult {
@@ -1600,42 +1648,6 @@ export async function listCodeRepos(org: string, opts: RequestOpts = {}): Promis
 
 export async function codeIndexStatus(id: CodeId, opts: RequestOpts = {}): Promise<CodeIndexStatus> {
   return post<CodeIndexStatus>("/v1/code.index_status", id, opts.signal);
-}
-
-export interface TaxonomyEntry {
-  value: string;
-  count: number;
-}
-export interface TaxonomyCommunity {
-  community_id: number;
-  label: string;
-  size: number;
-  top_entities: string[];
-}
-export interface TaxonomyResponse {
-  tags: TaxonomyEntry[];
-  entities: TaxonomyEntry[];
-  memory_types: TaxonomyEntry[];
-  memory_count: number;
-  communities: TaxonomyCommunity[];
-  communities_computed_at: string;
-}
-
-export async function getTaxonomy(
-  id: { org: string; namespace: string },
-  opts: { top_n_tags?: number; top_n_entities?: number; top_n_communities?: number } & RequestOpts = {},
-): Promise<TaxonomyResponse> {
-  return post<TaxonomyResponse>(
-    "/v1/namespace.taxonomy",
-    {
-      org: id.org,
-      namespace: id.namespace,
-      top_n_tags: opts.top_n_tags ?? 20,
-      top_n_entities: opts.top_n_entities ?? 40,
-      top_n_communities: opts.top_n_communities ?? 12,
-    },
-    opts.signal,
-  );
 }
 
 // The planes the shell does not call live in api/*.ts; the barrel re-exports them for every importer.

@@ -27,6 +27,7 @@ from server.identity.api.models_grants import (
     _GrantEntry,
     _PendingForMeEntry,
 )
+from server.identity.app.namespace_autoregister import refuse_new_name
 from server.identity.domain.grants import GrantState, PendingGrant
 from server.identity.store import grants as grants_repo
 from server.operations.base import Role, grant_rank
@@ -218,7 +219,8 @@ async def store_grant(
     issuer: str | None = None,
 ) -> tuple[datetime, str]:
     """`grants.create`'s checks and write: the code-namespace role ceiling, the principal
-    target and a group's claim, then the row under the subject's canonical spelling.
+    target, a new name of another alphabet (`refuse_new_name`) and a group's claim, then
+    the row under the subject's canonical spelling.
     Returns when it was granted and the subject the row is stored under, which
     `grants.create` does not answer. `issuer` is stamped as `granted_by` in place of the
     caller: the maker of an invitation the caller accepts. A row stored under an email,
@@ -228,6 +230,9 @@ async def store_grant(
 
     await _enforce_code_ceiling(input.org, input.namespace, input.role)
     enforce_principal_target(input.namespace, input.subject)
+    # A grant names a namespace without storing anything in it, so it never starts one of
+    # another alphabet than the rule's.
+    await refuse_new_name(input.org, input.namespace)
     async with _group_held(input.org, input.subject):
         granted, subject = await _create_grant(input, may_replace, issuer)
     if "@" in subject:
@@ -363,10 +368,11 @@ async def handle_grants_pending_for_me(
 ) -> GrantsPendingForMeOutput:
     """The pending requests the caller can decide, newest first.
 
-    Up to `limit` of them: those in the namespaces they administer and, for an org admin
-    on a token with no per-namespace roles, those on a namespace with no admin where the
-    gate admits them as its admin. `grants_repo.pending_to_decide` reads both, a window at
-    a time (`_decidable`). The caller is the request's principal (all spellings); their
+    Up to `limit` of them: those in the namespaces they administer and, for a token with
+    no per-namespace roles holding admin or above (a flat admin token, an org admin), those
+    on a namespace with no admin where the gate admits them as its admin, as
+    `grants.approve` does. `grants_repo.pending_to_decide` reads both, a window at a time
+    (`_decidable`). The caller is the request's principal (all spellings); their
     own requests are not approvals."""
     from server.auth.aliases import subject_aliases
     from server.auth.context import current_auth
@@ -375,8 +381,8 @@ async def handle_grants_pending_for_me(
     if auth is None or not auth.subject:
         return GrantsPendingForMeOutput(rows=[])
     subjects = await subject_aliases(input.org, auth.subject)
-    org_admin = auth.has_role(Role.ORG_ADMIN) and not auth.has_ns_roles()
-    claim = _claim_names(auth, input.org) if org_admin else []
+    flat_admin = auth.has_role(Role.ADMIN) and not auth.has_ns_roles()
+    claim = _claim_names(auth, input.org) if flat_admin else []
     rows = await _decidable(auth, input.org, subjects, claim=claim, limit=input.limit)
     return GrantsPendingForMeOutput(rows=[_pending_entry(r) for r in rows])
 
@@ -420,10 +426,11 @@ async def _decidable(
 ) -> list[PendingGrant]:
     """The requests the caller decides: those in the namespaces they administer, and those
     on the namespaces with no admin that `claim` reaches (`_claim_names`). One on a
-    namespace with no admin waits on the org's admins, whom `namespace.adopt` also
-    admits: it is kept only where the gate admits the caller as the namespace's admin,
-    the check `grants.approve` makes, so a restricted namespace, which no org authority
-    reaches, is never named to them. The gate runs after the read, so windows are read
+    namespace with no admin waits on whoever the gate admits as its admin (the org's
+    admins, whom `namespace.adopt` also admits, and a flat admin token whose claim covers
+    it): it is kept only where the gate admits the caller as the namespace's admin, the
+    check `grants.approve` makes, so a restricted namespace, which no org authority or
+    claim of `*` reaches, is never named to them. The gate runs after the read, so windows are read
     until `limit` rows pass, the rows run out or `_MAX_WINDOWS` were read; then one more
     read takes the requests in the caller's own namespaces, which need no gate. One
     `CachedGate` hands every check the caller's grants from the cached grant map, and one

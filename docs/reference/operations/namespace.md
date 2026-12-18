@@ -139,6 +139,7 @@ Fetch one namespace's metadata + settings (owner, visibility, feature flags, ret
 | `logging_never_set` | `bool` | True only when the namespace is `own`, its recording is off and nobody ever set the switch: the one case a coding-agent plugin may turn recording on by itself. |
 | `own` | `bool` | True when this namespace is the caller's own: a personal or sign-up namespace this credential's person owns, an agent sign-up's namespace to its agent, or any namespace of a server without sign-in. |
 | `own_with_personal_token` | `bool` | True when `own` is false but the person who made this token (or whom a default `loom mint-token` token names) owns the namespace: a "My coding agent" token would be own here. |
+| `completes_registration` | `bool` | True when the caller may complete the registration as the owner a first write named (`namespace.owner_completes`): it changes the settings without an admin grant, until someone else joins. |
 | `capture_generation_io` | `bool \| None` | Whether prompt/completion text goes to Langfuse; None inherits the server default. |
 | `coverage_sweep` | `bool \| None` | Forces the extraction coverage sweep on or off; None lets the density gates decide. |
 | `user_corrections` | `bool \| None` | False when an administrator turned user-correction counting off here; None when never set (counted while the server setting is on). |
@@ -374,6 +375,8 @@ List namespaces the caller is a member of (own + granted).
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `rows` | `list[_MineEntry]` | The caller's grant rows (newest first), then namespaces named only by the token (role `jwt`), then those a client token reads through its creator. |
+| `token_roles_read` | `bool` | True when the gate answered `token_role` on each row it is asked on (a `jwt` row, and every row but a pending one of a token scoped per namespace or delegated): a null there is no role. |
+| `completes_registration` | `list[_CompletableEntry]` | The namespaces whose registration the caller may complete as the owner a first write named (`namespace.owner_completes`), whether or not it holds a role there: a first write grants nothing. |
 
 ## `namespace.list_ontology`
 
@@ -413,18 +416,18 @@ Record a visit to a namespace, clearing its new mark.
 
 ## `namespace.register`
 
-Create a shared memory workspace within an org; caller (a delegated token: its creator) becomes admin.
+Create a shared memory workspace within an org; on a new name the caller (a delegated token: its creator) becomes admin.
 
 `POST /v1/namespace.register` · MCP `loom_namespace_register` · role `viewer` · idempotent · audited
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
-| `namespace` | `str` | required | Recommend kebab-case, e.g. eng-tooling |
+| `namespace` | `str` | required | Lowercase letters, digits and hyphens, starting with a letter or digit, e.g. eng-tooling; a name of another form is taken only where rows are stored under it |
 | `owner_email` | `str` | required | The namespace's owner; an account with a login (an email, or an agent's claim code) keeps its stored owner exactly, so send that value back to update settings. |
 | `description` | `str \| None` | `None` | Every setting left None (or omitted) keeps the stored value, and a fresh row takes the default named here, so a re-register that sends only what it changes resets nothing. |
 | `kind` | `Literal['memory', 'code', 'bench'] \| None` | `None` | None = keep the existing row's kind (a fresh row is classified by name: `bench` under a bench prefix, else `memory`), so a settings-only re-register never demotes a code namespace to memory. |
-| `tags` | `list[str]` | *(computed)* | Labels on the namespace; the list is replaced whole, so a register that omits it clears the stored tags. |
+| `tags` | `list[str] \| None` | `None` | Labels on the namespace: omitted or null keeps the stored ones, a list sent replaces them whole and `[]` clears them. |
 | `traffic_class` | `Literal['production', 'interactive', 'bench'] \| None` | `None` | The class requests into this namespace run as when the token carries no `traffic_class` claim. |
 | `active` | `bool \| None` | `None` | fresh: True; True reactivates a soft-deleted row |
 | `conversation_logging_enabled` | `bool \| None` | `None` | None = preserve the current value (a privacy toggle must not be silently re-enabled by a settings-form re-register that omits it), and False for a namespace that doesn't exist yet — transcript capture is opt-in. |

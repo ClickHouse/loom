@@ -119,6 +119,10 @@ class RequestWork:
     # acts on and asks the gate there. It holds the call's arguments: kept out of the
     # repr, and None again once the call ends (`drop_policy_call`).
     policy_call: object | None = field(default=None, repr=False)
+    # The agent of the MCP connection the call came over, for a call that names no agent
+    # or names the connection's (`note_connection_agent`): the agent its ledger row is
+    # filed under, whatever the op. None over HTTP and for a call that names another.
+    connection_agent: str | None = None
     # The call was answered from a stored idempotent result: no handler ran, so the usage
     # meter does not bill it again (`server.observability.usage_meter`).
     replayed: bool = False
@@ -137,6 +141,9 @@ class RequestWork:
     # nothing. Diagnostic suppression must not hide this authorization state.
     mirror_marked: bool = False
     mirror_event_registered: bool = False
+    # The counts made once a request (`count_once`): a search's scoped and wider passes
+    # reach the same count, which the first of them makes.
+    counted: set[str] = field(default_factory=set)
 
     def mark(self, name: str) -> float:
         now = time.perf_counter()
@@ -401,6 +408,22 @@ def policy_call() -> object | None:
     return bag.policy_call if bag is not None else None
 
 
+def note_connection_agent(agent: str) -> None:
+    """Note the agent of the MCP connection this call came over. The transport calls it
+    for a call that names no agent, or the connection's own: the call's ledger row is
+    filed under it."""
+    bag = _current.get()
+    if bag is not None:
+        bag.connection_agent = agent
+
+
+def connection_agent() -> str | None:
+    """What `note_connection_agent` kept for this request, also when diagnostics hide
+    the bag; None over HTTP, for a call that names another agent, or outside a request."""
+    bag = _current.get()
+    return bag.connection_agent if bag is not None else None
+
+
 def mark_replayed() -> None:
     """Note that the call is answered from a stored idempotent result."""
     bag = _current.get()
@@ -411,6 +434,18 @@ def mark_replayed() -> None:
 def replayed() -> bool:
     bag = _current.get()
     return bag is not None and bag.replayed
+
+
+def count_once(name: str) -> bool:
+    """Whether this is the request's first `count_once(name)`: a count that several
+    passes of one request reach is made once. True each time outside a request."""
+    bag = _current.get()
+    if bag is None:
+        return True
+    if name in bag.counted:
+        return False
+    bag.counted.add(name)
+    return True
 
 
 def bound() -> bool:
@@ -633,6 +668,8 @@ __all__ = [
     "RequestWork",
     "admitted_scope",
     "begin",
+    "connection_agent",
+    "count_once",
     "current",
     "drop_policy_call",
     "drop_row_namespace",
@@ -641,6 +678,7 @@ __all__ = [
     "next_query_seq",
     "note_ch_refused",
     "note_ch_summary",
+    "note_connection_agent",
     "note_document_section",
     "note_injected",
     "note_lowered_hit",

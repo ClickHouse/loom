@@ -41,6 +41,7 @@ from server.core.listed_names import quoted_name, quoted_scope
 from server.core.naming import (
     RESERVED_REFUSED,
     SSO_NAMESPACE_PREFIX,
+    WILDCARD_REFUSED,
     is_reserved_name,
     reserved_for_sso,
 )
@@ -66,6 +67,7 @@ from server.identity.app import (
     registration,
     retention_stamp,
 )
+from server.identity.app.namespace_autoregister import refuse_new_name
 from server.identity.app.policy_gate import gate_row
 from server.identity.domain import join_policy as _jp
 from server.identity.domain.account_ties import owner_moved
@@ -199,14 +201,25 @@ def registry_row(
     # the namespace as bench, so the namespace gc worker retires it by idleness.
     # Lazy: the auto-register module imports the operation registry, which imports this one.
     from server.auth.agents import TAG_PREFIX as MACHINE_TAG
-    from server.identity.app.namespace_autoregister import classify_kind
+    from server.identity.app.namespace_autoregister import AUTO_REGISTER_TAG, classify_kind
 
     # A workload trust's mark is the trust's to give, and an agent claim's mark the
     # claim's: dropped from the form, carried forward from the row. Only a trust's
     # mark binds the owner.
     stored = [str(t) for t in (existing or {}).get("tags") or [] if str(t).startswith(MACHINE_TAG)]
     trust_made = [t for t in stored if t != CLAIMED_TAG]
-    tags = [t for t in input.tags if not str(t).startswith(MACHINE_TAG)] + stored
+    # Omitted tags keep the row's; a list sent replaces them.
+    sent = input.tags if input.tags is not None else (existing or {}).get("tags") or []
+    tags = [str(t) for t in sent if not str(t).startswith(MACHINE_TAG)] + stored
+    owner = existing["owner_email"] if existing and trust_made else input.owner_email
+    if existing:
+        # The `auto-registered` marker, the owner a first write named's right to edit the
+        # row (`owner_completes`), is the row's like a machine mark: never taken from the
+        # form, carried forward until the owner changes, as a corrected owner does not
+        # inherit the right of the one a first write named.
+        marked = AUTO_REGISTER_TAG in (existing.get("tags") or [])
+        kept = marked and owner == str(existing.get("owner_email") or "")
+        tags = [t for t in tags if t != AUTO_REGISTER_TAG] + ([AUTO_REGISTER_TAG] if kept else [])
     kind = input.kind
     if input.traffic_class:
         from server.observability.traffic_class import TAG_PREFIX
@@ -228,7 +241,7 @@ def registry_row(
         "org": input.org,
         "namespace": input.namespace,
         # An agent's namespace is bound to the agent (its exchange checks it).
-        "owner_email": existing["owner_email"] if existing and trust_made else input.owner_email,
+        "owner_email": owner,
         "description": _set_or_stored(input.description, existing, "description", ""),
         # A collection's title is collection.create's to set; never from this form.
         "title": str((existing or {}).get("title") or ""),
@@ -574,21 +587,45 @@ async def require_admin_of_existing(
             raise AuthInsufficientError(
                 f"{quoted_scope(org, namespace)} is restricted and cannot be made public"
             )
-    # A first write's row names the person who used the token as owner (none on a name in
-    # use, or for a service account's token: `namespace_autoregister.row_owner`), who may
-    # complete the form while nobody else holds a live grant there (the form sets who may
-    # join); anyone else needs admin. A token with a role map completes it only where it
-    # writes, as the first write that registered the name did.
-    owner_completes = (
-        owner_may_complete
-        and _is_auto_registered_owner(existing, caller)
-        and await scoped_token_reaches(org, namespace, Role.WRITER)
-        and not await grants_repo.held_by_another(
-            org, namespace, await subject_aliases(org, caller), ch=get_client()
-        )
-    )
-    if not owner_completes and not await _is_admin(auth, org, namespace, caller):
+    completes = owner_may_complete and await owner_completes(existing, org, namespace, caller)
+    if not completes and not await _is_admin(auth, org, namespace, caller):
         raise await registration.not_admin_error(org, namespace, caller)
+
+
+async def owner_completes(existing: dict[str, Any], org: str, namespace: str, caller: str) -> bool:
+    """Whether `caller` may complete the registration of `existing` without admin
+    (`owners_complete`, for one row)."""
+    return namespace in await owners_complete(org, {namespace: existing}, caller)
+
+
+async def owners_complete(org: str, rows: dict[str, dict[str, Any]], caller: str) -> set[str]:
+    """The namespaces of `rows` (registry rows by name) whose registration `caller` may
+    complete without admin. A first write's row names the person who used the token as
+    owner (none on a name in use, or for a service account's token:
+    `namespace_autoregister.row_owner`), who may complete the form while nobody else holds
+    a live grant there (the form sets who may join), one read for every row. A restricted
+    row is never completed so: only its two-factor admin updates it. Only a token its
+    principal uses itself completes it (`principal_own`): a role map, a delegated token, a
+    subject acted for and a third-party client's session reach no further than their
+    claim. A write claim bounds it as it bounded the first write."""
+    from server.auth.context import current_auth
+
+    auth = current_auth()
+    if auth is not None and not auth.principal_own:
+        return set()
+    asked = [
+        ns
+        for ns, row in rows.items()
+        if _is_auto_registered_owner(row, caller)
+        and str(row.get("classification") or "standard") != "restricted"
+        and await scoped_token_reaches(org, ns, Role.WRITER)
+    ]
+    if not asked:
+        return set()
+    held = await grants_repo.held_by_others(
+        org, asked, await subject_aliases(org, caller), ch=get_client()
+    )
+    return set(asked) - held
 
 
 def refuse_sso_name(namespace: str) -> None:
@@ -603,7 +640,9 @@ def refuse_unwritable_name(namespace: str) -> None:
     """A collection, an end user's personal one included, is reached only through its
     grants; no namespace operation writes its rows. `@me` names one only once the gate
     maps it, so the literal name is refused too. A mirror's or a code store's name is the
-    index's alone."""
+    index's alone. `*` names every namespace a token reaches, never one."""
+    if namespace == "*":
+        raise ValidationError(WILDCARD_REFUSED)
     if is_collection(namespace) or namespace == PERSONAL_ALIAS:
         raise ValidationError("a collection is changed with the collection operations only")
     if is_reserved_name(namespace):
@@ -771,14 +810,16 @@ def _reactivated(existing: dict[str, Any] | None, row: dict[str, Any]) -> dict[s
 
 async def refuse_taken_name(org: str, namespace: str, caller: str, ch: Any) -> None:
     """Refuse a first registration of, or a restore into, a name a scoped token does not
-    write, one single sign-on reserves, or one in use. The scoped token's refusal comes
-    first and gives the in-use answer, so it does not tell whether the name is in use, a
+    write, one single sign-on reserves, one in use, or one of another alphabet than the
+    rule's that holds no rows (`refuse_new_name`). The scoped token's refusal comes first
+    and gives the in-use answer, so it does not tell whether the name is in use, a
     reserved name included."""
     if not await scoped_token_reaches(org, namespace, Role.WRITER):
         raise await registration.not_admin_error(org, namespace, caller)
     refuse_sso_name(namespace)
     if await registration.refused_as_in_use(org, namespace, ch=ch):
         raise await registration.not_admin_error(org, namespace, caller)
+    await refuse_new_name(org, namespace, ch=ch)
 
 
 async def _write_registered(
@@ -988,6 +1029,7 @@ _LISTED = (
     "review_policy",
     "user_corrections",
     "link_suggestions",
+    "classification",
     "created_at",
     "updated_at",
 )
@@ -1040,7 +1082,7 @@ async def _listed_in_clickhouse(
         where.append("hasAny(tags, {tags:Array(String)})")
         params["tags"] = input.tags
     columns = ", ".join(
-        "toString(visibility) AS visibility" if c == "visibility" else c for c in _LISTED
+        f"toString({c}) AS {c}" if c in ("visibility", "classification") else c for c in _LISTED
     )
     return await get_client().query_all(
         f"""
@@ -1104,6 +1146,9 @@ async def handle_namespace_list(input: NamespaceListInput) -> NamespaceListOutpu
                 review_policy=review_policy.served(r.get("review_policy")),
                 user_corrections=_switch(r.get("user_corrections")),
                 link_suggestions=_switch(r.get("link_suggestions")),
+                classification=(
+                    "restricted" if r.get("classification") == "restricted" else "standard"
+                ),
                 created_at=r["created_at"],
                 # An auto-registered row's version is the epoch; it was last changed when made.
                 updated_at=max(r["updated_at"], r["created_at"]),
@@ -1228,11 +1273,12 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
         or max(0, settings.retention_conversations_days)
     )
 
-    tag_registry, guides, ownership, rules = await asyncio.gather(
+    tag_registry, guides, ownership, rules, completes = await asyncio.gather(
         list_type_configs(input.org, input.namespace),
         namespace_guides.summaries(input.org, [input.namespace]),
         _ownership(input.org, input.namespace, row),
         document_rules.served_of(input.org, input.namespace),
+        _caller_completes(input.org, input.namespace, row),
     )
     guide = guides.get(input.namespace) or {"revision": 0, "summary": ""}
     rules_note = await document_rules.rules_note(input.org, input.namespace, rules)
@@ -1260,6 +1306,7 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
         conversation_logging_set_at=int(row.get("conversation_logging_set_at") or 0),
         own=ownership.own,
         own_with_personal_token=ownership.own_with_personal_token,
+        completes_registration=completes,
         logging_never_set=ownership.logging_never_set,
         consolidation_enabled=bool(row.get("consolidation_enabled") or False),
         daily_cost_cap_usd=float(row.get("daily_cost_cap_usd") or 0.0),
@@ -1304,6 +1351,68 @@ class _Ownership:
     own: bool
     own_with_personal_token: bool
     logging_never_set: bool
+
+
+async def _caller_completes(org: str, namespace: str, row: dict[str, Any]) -> bool:
+    """Whether the caller may complete the registration of `row` without admin
+    (`owner_completes`). With sign-in off, for a token with no subject, and when the
+    grants cannot be read, False: `namespace.register` decides again."""
+    from server.auth.context import current_auth
+
+    auth = current_auth()
+    if auth is None or not auth.subject:
+        return False
+    try:
+        return await owner_completes(row, org, namespace, auth.subject)
+    except Exception as e:  # noqa: BLE001 — the settings answer without the owner's flag
+        degradations.partial("namespace.get", "owner_unread", e)
+        return False
+
+
+# The ops the owner a first write named calls with no role while it may complete the
+# registration: it reads the row `namespace.register` lets it update.
+OWNER_READ_OPS = frozenset({"namespace.get"})
+
+
+async def owner_reads(auth: Any, op_name: str, org: str | None, namespace: str | None) -> bool:
+    """True when `auth` is the owner a first write named who may complete the registration
+    of (org, namespace)'s live row (`owner_completes`), calling an op that reads it. Asked
+    once the role gate refused; the token must still pass the gate on the org alone at
+    the viewer role, as `namespace.register` does, so every refusal but the namespace's
+    stands (another org, an ended subject, an end user). An unread row admits nobody, and
+    the refusal is counted as the server's (`fail_closed.note_unreadable`)."""
+    from server.auth.authz import check_authorized
+    from server.auth.fail_closed import note_unreadable
+    from server.auth.gateway import is_end_user
+    from server.core.errors import IdentityIncompleteError
+
+    if auth is None or not org or not namespace or op_name not in OWNER_READ_OPS:
+        return False
+    # Only a token its principal uses itself (`owners_complete`), asked of `auth` itself.
+    if auth.org != org or not auth.subject or is_end_user(auth) or not auth.principal_own:
+        return False
+    try:
+        await check_authorized(auth, Role.VIEWER, org=org, deployment_scoped=True)
+    except (PermissionError, IdentityIncompleteError):
+        return False
+    try:
+        row = await _registry_row(org, namespace)
+        return (
+            row is not None
+            and bool(row.get("active"))
+            and await owner_completes(row, org, namespace, auth.subject)
+        )
+    except Exception as e:  # noqa: BLE001 — an unread owner admits nobody: the refusal stands
+        from server.core.logging_config import log_value
+
+        note_unreadable()
+        log.warning(
+            "namespace owner read check failed for %s/%s: %s",
+            log_value(org),
+            log_value(namespace),
+            log_value(e),
+        )
+        return False
 
 
 async def _ownership(org: str, namespace: str, row: dict[str, Any]) -> _Ownership:

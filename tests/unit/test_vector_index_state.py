@@ -33,7 +33,7 @@ from server.knowledge.domain import vector_index as docs
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_index as repo
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
-from tests.unit.schema_ddl import column_names
+from tests.unit.schema_ddl import column_names, columns
 
 ROOT = Path(__file__).resolve().parents[2]
 S = index_state.sql(DOCUMENT_INDEX)
@@ -333,9 +333,15 @@ def test_a_reset_replaces_one_written_by_a_clock_that_is_ahead(tmp_path: Path) -
 
 def test_a_state_write_names_every_column_of_the_table() -> None:
     """Under `FINAL` the newest row of a slot is served whole, so a write that left a
-    column out would land that column's default over the value the slot held."""
+    column out would land that column's default over the value the slot held. The one
+    column left to its default is the document table's `vector_class`: every slot these
+    statements write is a bare name, the documents class's, which is that default, and
+    the memory table has no such column."""
     named = re.findall(r"\w+", index_state._STATE_COLUMNS)
-    assert named == column_names("chunk_vector_state")
+    assert named == column_names("memory_vector_state")
+    assert named == [c for c in column_names("chunk_vector_state") if c != "vector_class"]
+    declared = columns("chunk_vector_state")["vector_class"]
+    assert declared == "LowCardinality(String) DEFAULT 'documents'"
     for statement in (S.write_method, S.write_reset, S.write_reset_every_index):
         assert statement.startswith(
             f"INSERT INTO loom.chunk_vector_state {index_state._STATE_COLUMNS} "

@@ -117,6 +117,25 @@ async def test_embedder_down_words_leg_answers(monkeypatch: pytest.MonkeyPatch) 
     assert out.coverage is not None and out.coverage.complete is True
 
 
+@pytest.mark.parametrize(("agent", "noted"), [("*", False), ("-", False), ("cc", True)])
+async def test_a_past_time_search_narrowed_to_an_agent_says_so_when_it_abstains(
+    monkeypatch: pytest.MonkeyPatch, agent: str, noted: bool
+) -> None:
+    from tests.unit.test_search_abstain_score_contract import AGENT_NOTE
+
+    _one_key_held(monkeypatch, _Embedder(fails=False))
+
+    async def _nothing(sql: str, params: dict[str, Any], measure: str) -> list[Candidate]:
+        return []
+
+    monkeypatch.setattr(store, "candidates", _nothing)
+    with degradations.unit():
+        out = await past_time.search_at(_input(agent=agent), INSTANTS)
+    base = "nothing recorded at the time asked matches the query"
+    assert (out.abstain, out.abstain_code) == (True, "no_match")
+    assert out.abstain_reason == (base + AGENT_NOTE if noted else base)
+
+
 async def test_a_search_counts_a_head_the_history_holds_no_row_of(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

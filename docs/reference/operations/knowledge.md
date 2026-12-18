@@ -33,8 +33,8 @@ WHAT: Ingest a document into the knowledge base for later retrieval via loom_sea
 | `session_id` | `str` | `''` | The session the document was written in (a chat, an agent run): stored on it and on every chunk, and `knowledge.search` filters on it. |
 | `source_class` | `str \| None` | `None` | What the content is, when it is not the writer's own: `derived` (an agent wrote it from other content), `external` (fetched: a page, a tool's result) or `imported`. |
 | `expected_revision` | `int \| None` | `None` | Store only over this live revision, the `revision` knowledge.get answered: 0 stores only when no document is live at `source_uri`, another number only when the live revision is that number. |
-| `derived_from` | `list[DerivedFromIn] \| None` | `None` | Built from: up to 50 source documents and the revision of each this text was made from; the page is marked when one changes or is deleted. |
-| `replaces` | `list[str] \| None` | `None` | Documents this one replaces (supersession, renames): up to 10 addresses in this namespace, or knowledge:<namespace>/<source_uri> in another you can write. |
+| `derived_from` | `list[DerivedFromIn] \| None` | `None` | Built from: up to knowledge_derived_from_max (50 by default) source documents and the revision of each this text was made from; the page is marked when one changes or is deleted. |
+| `replaces` | `list[str] \| None` | `None` | Documents this one replaces (supersession, renames): up to knowledge_replaces_max (10 by default) addresses in this namespace, or knowledge:<namespace>/<source_uri> in another you can write. |
 | `decisions` | `list[str]` | *(computed)* | Decisions this document rests on, merged into the decisions: list of its frontmatter (each once, comments kept): decision:<16 hex> (this namespace), <namespace>/decision:<16 hex> or memory:<namespace>/decision:<16 hex>, optionally followed… |
 | `change_note` | `str` | `''` | What this write changes and why, up to 500 characters; kept on the revision (or the draft) and shown to reviewers. |
 | `expected_draft_sha256` | `str \| None` | `None` | Under Agent drafts: the content_sha256 of your open draft of this document, which this write then replaces. |
@@ -478,7 +478,7 @@ The questions people keep asking in a namespace that nothing answers.
 
 Fetch a single document by source_uri.
 
-`POST /v1/knowledge.get` · MCP `loom_knowledge_get` · role `viewer` · read
+`POST /v1/knowledge.get` · MCP `loom_fetch` · role `viewer` · read
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -750,7 +750,7 @@ A namespace's legal holds, newest first, with what each covers.
 
 ## `knowledge.legal_hold.place`
 
-Preserve a namespace's documents for a legal matter: the documents of each source target (now and while it writes) and each document target stay undeletable and unmovable until a namespace admin…
+Preserve a namespace's documents for a legal matter: the documents of each source target (now and while it writes, a mirrored source's copies in the namespace's mirror included), each document target…
 
 `POST /v1/knowledge.legal_hold.place` · MCP `loom_knowledge_legal_hold_place` · role `admin` · write · audited · not listed under the MCP `all` toolset
 
@@ -759,7 +759,7 @@ Preserve a namespace's documents for a legal matter: the documents of each sourc
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `reason` | `str` | required | The matter, 1-500 characters, shown to namespace admins only. |
-| `targets` | `list[HoldTargetInput]` | required | What to preserve: sources by name, documents by address (1-500 once repeats are dropped; more answers BAD_CONFIG `target_limit`; at most 1,000 entries sent). |
+| `targets` | `list[HoldTargetInput]` | required | What to preserve: sources by name, documents by address, repositories' document sets (1-500 once repeats are dropped; more answers BAD_CONFIG `target_limit`; at most 1,000 entries sent). |
 | `dry_run` | `bool` | `False` | Answer what the hold would cover; write nothing. |
 
 | Output field | Type | Meaning |
@@ -1293,13 +1293,14 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `since` | `AwareDatetime \| None` | `None` | Keep only chunks of documents dated at or after this time, ISO 8601 with an offset: a document's date is its `source_modified_at`, or its write time when it has none. |
 | `until` | `AwareDatetime \| None` | `None` | Keep only chunks of documents dated at or before this time, by the date `since` compares; one earlier than `since` is refused (DATE_RANGE_EMPTY). |
 | `top_k` | `int` | `5` | At most this many hits are returned (1-100). |
-| `namespace_scope` | `Literal['this', 'all_mine']` | `'all_mine'` | "this" → input.namespace only; "all_mine" → also the caller's own namespaces, up to `knowledge_search_max_namespaces`. |
+| `namespace_scope` | `Literal['this', 'all_mine']` | `'all_mine'` | "this" → input.namespace only, and for a collection the collections inside it the caller reads, up to `knowledge_search_max_namespaces` (with `known_as_of`, the collection alone); "all_mine" → also the caller's own namespaces, up to the… |
 | `namespaces` | `list[str]` | *(computed)* | Search `namespace` and exactly these (an agent's collection, `@me`) instead of a fan-out; each must be one the caller may read, else the call is refused (403). |
 | `search_mode` | `Literal['hybrid', 'semantic', 'lexical']` | `'hybrid'` | hybrid: the vector leg, the BM25 lexical leg and the exact-key leg (the query's identifiers looked up in an extracted file's chunk keys) fused by reciprocal rank; semantic: vector only; lexical: BM25 only. |
 | `order` | `Literal['relevance', 'recent']` | `'relevance'` | recent: the documents that hold a word of the query, newest first by the date `since` compares, one unscored hit per document; it needs `search_mode: "lexical"` and takes no `rerank` or `narrow_spans`. |
 | `cursor` | `str \| None` | `None` | The `next_cursor` of the page before, to read the next page of a search with `order: "recent"`; send it with the same query and filters (`top_k` may change). |
 | `match` | `Literal['any', 'all']` | `'any'` | all: keep only chunks whose text or context holds every word of the query (a run of letters or digits of three bytes or more), in every mode; a query of more than 32 words is refused (TOO_MANY_TOKENS). |
 | `contains` | `str \| None` | `None` | Keep only chunks whose text holds this exact string, in any case (1-200 characters): an error code, a UUID, a hyphenated name, a quoted line, which words would split. |
+| `contains_whole` | `bool` | `False` | With contains: match the literal only where no ASCII letter, digit, '_', '-', or '.' or ':' before a letter or digit continues it on either side; default false. |
 | `lexical_weight` | `float` | `1.0` | Weight of the lexical leg in reciprocal-rank fusion (hybrid mode). 1.0 = equal weight; lower it for queries whose tokens are ubiquitous in the corpus (paths, boilerplate) where the lexical leg cannot discriminate. |
 | `narrow_spans` | `bool` | `False` | Needle reads: also return, per hit, the two-sentence window of the chunk nearest the query as `span`, so a caller after one fact reads a sentence instead of a 1,500-character section. |
 | `include_turns` | `bool` | `False` | List every cited turn of a meeting or chat hit, up to 20, instead of the first and last; default false. |
@@ -1322,7 +1323,7 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `results` | `list[_SearchHit]` | Hits best first (empty when nothing matched): when `reranked_by` is set, the reranked head in the reranker's order, then the rest by `score`; else by `score` (then similarity). |
 | `reranked_by` | `str` | The reranker that ordered `results`; empty when no reranker ran, it failed, it ran past its time limit, or it kept the fused order. |
 | `embedding_model` | `str` | Embedding model the query was embedded with; only chunks of this model are searched. |
-| `namespaces_skipped` | `list[str]` | Namespaces of the caller an all_mine search did not read because it stops at `knowledge_search_max_namespaces`; address one by name to search it. |
+| `namespaces_skipped` | `list[str]` | Namespaces of the caller an all_mine search, or the collections inside a collection a "this" search, did not read because it stops at `knowledge_search_max_namespaces`; address one by name to search it. |
 | `stale_dropped` | `int` | Candidates left out as not served: under the Postgres authority an older version being retired, a deleted document or a write not committed; under the ClickHouse authority the older version of a document being replaced. |
 | `vector_methods` | `list[str]` | The methods that ranked the vector leg: `brute_force` (exact), `hnsw` (a namespace's vector index, approximate) or both; empty when no vector leg ran. |
 | `vector_index_skipped` | `list[VectorIndexSkip]` | Each searched namespace whose method is `hnsw` that this search ranked by brute force, as `{namespace, reason}` with the reason `building`, `merging`, `filtered`, `page_size`, `requested`, `unverified` or `failed`; empty when there is none. |
@@ -1330,7 +1331,7 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `tie_shortlisted_legs` | `list[str]` | The legs (`lexical`, `keys`) whose chunks of one score at the end of the page outnumbered the rows the ranking read, so the vector read's short list chose which of them the page holds; empty when there is none. |
 | `next_cursor` | `str \| None` | With `order: "recent"`: the `cursor` that reads the next page, or null when no document follows this page. |
 | `live` | `KnowledgeLiveResults \| None` | What the request's `live_sources` returned and one outcome per source; absent when the request named none. |
-| `coverage` | `Coverage \| None` | What an answer for a past record time covers and what it may leave out; only on an answer to a request that sent `known_as_of`. |
+| `coverage` | `Coverage \| None` | What an answer covers and may leave out; only on an answer to a request that sent `known_as_of`, or one whose keyword ranking read a sample (`lexical_capped`). |
 | `code_note` | `str` | What the served hits' code states compare and, when a repository document's section is marked, that a branch fix clears at the merge; '' when no hit names code. |
 | `glossary` | `GlossaryResult \| None` | What the request's `glossary` did; absent when the request did not send it. |
 
@@ -1479,7 +1480,7 @@ One document source: its items, sync state, documents and who reads its copies.
 | `retention_scope` | `str` | What retention reaches: discussions or all; '' for a source that takes no retention. |
 | `effective_retention` | `EffectiveRetention \| None` | The retention that deletes the source's documents first: its own, its namespace's or its org's; null: none. |
 | `retention_unknown_time` | `int` | Documents in scope with no item time, which retention never deletes, as of the source's last governance pass. |
-| `retention_pending` | `int` | Documents past retention and not deleted yet, as of the source's last governance pass; held documents count for namespace admins only. |
+| `retention_pending` | `int` | Documents past retention and not deleted yet, and held chat threads that lose their messages past it once the hold ends, as of the source's last governance pass; held ones count for namespace admins only. |
 | `pending_changes` | `list[PendingChange]` | Confirmed changes that delete the source's documents when their hour has passed; previous, next and confirmed_by for namespace admins only. |
 | `retention_unreadable` | `bool` | True when Loom could not read the source's stored retention: retention_days and retention_scope then show the defaults, not the stored values, and the source stays blocked until its retention is saved again. |
 | `follow_store` | `bool` | Recording sources: whether Loom deletes its copies of transcripts Zoom deleted; false for every other kind, whose documents deleted at the store are always removed. |
@@ -1690,7 +1691,7 @@ Set, preview or cancel one source's retention: a partial update.
 | `retention_scope` | `Literal['discussions', 'all'] \| None` | `None` | discussions or all; unset leaves it. |
 | `cancel_pending` | `str` | `''` | The id of the source's pending retention change to cancel; nothing else may be sent with it; default none. |
 | `dry_run` | `bool` | `False` | Answer would_delete and a preview_sha256, and write nothing. |
-| `confirm` | `str` | `''` | The source's name; needed when the change deletes at least one document. |
+| `confirm` | `str` | `''` | The source's name; needed when the change deletes at least one document or older messages of a chat thread. |
 | `preview_sha256` | `str` | `''` | The hash of an unexpired dry run of the same values. |
 | `follow_store` | `bool \| None` | `None` | Recording sources: delete copies of transcripts Zoom deleted; turning it on needs a finished store check; unset leaves it. |
 | `start_store_check` | `bool` | `False` | Recording sources: start a store check, or answer the one running; writes nothing else; default false. |
@@ -2486,8 +2487,8 @@ Same fields as knowledge.add.
 | `session_id` | `str` | `''` | The session the document was written in (a chat, an agent run): stored on it and on every chunk, and `knowledge.search` filters on it. |
 | `source_class` | `str \| None` | `None` | What the content is, when it is not the writer's own: `derived` (an agent wrote it from other content), `external` (fetched: a page, a tool's result) or `imported`. |
 | `expected_revision` | `int \| None` | `None` | Store only over this live revision, the `revision` knowledge.get answered: 0 stores only when no document is live at `source_uri`, another number only when the live revision is that number. |
-| `derived_from` | `list[DerivedFromIn] \| None` | `None` | Built from: up to 50 source documents and the revision of each this text was made from; the page is marked when one changes or is deleted. |
-| `replaces` | `list[str] \| None` | `None` | Documents this one replaces (supersession, renames): up to 10 addresses in this namespace, or knowledge:<namespace>/<source_uri> in another you can write. |
+| `derived_from` | `list[DerivedFromIn] \| None` | `None` | Built from: up to knowledge_derived_from_max (50 by default) source documents and the revision of each this text was made from; the page is marked when one changes or is deleted. |
+| `replaces` | `list[str] \| None` | `None` | Documents this one replaces (supersession, renames): up to knowledge_replaces_max (10 by default) addresses in this namespace, or knowledge:<namespace>/<source_uri> in another you can write. |
 | `decisions` | `list[str]` | *(computed)* | Decisions this document rests on, merged into the decisions: list of its frontmatter (each once, comments kept): decision:<16 hex> (this namespace), <namespace>/decision:<16 hex> or memory:<namespace>/decision:<16 hex>, optionally followed… |
 | `change_note` | `str` | `''` | What this write changes and why, up to 500 characters; kept on the revision (or the draft) and shown to reviewers. |
 | `expected_draft_sha256` | `str \| None` | `None` | Under Agent drafts: the content_sha256 of your open draft of this document, which this write then replaces. |
@@ -2554,6 +2555,7 @@ Set a namespace's document vector search method.
 | `reference` | `VectorSearchReference \| None` | Null until the benchmark has a row at the deployment's vector width. |
 | `eligible` | `bool` | Whether 'hnsw' may be set now. |
 | `refusal` | `str` | The sentence a set to 'hnsw' is refused with; '' when eligible. |
+| `class_defaults` | `list[VectorClassDefault]` | Every vector class with its default method, in the order documents, memory, code, conversations, entities, tracker, other. |
 | `changed` | `bool` | Whether the call wrote a state row; always false on a dry run. |
 
 ## `knowledge.vector_search_status`
@@ -2589,5 +2591,6 @@ Read a namespace's document vector search method and the status of its index.
 | `reference` | `VectorSearchReference \| None` | Null until the benchmark has a row at the deployment's vector width. |
 | `eligible` | `bool` | Whether 'hnsw' may be set now. |
 | `refusal` | `str` | The sentence a set to 'hnsw' is refused with; '' when eligible. |
+| `class_defaults` | `list[VectorClassDefault]` | Every vector class with its default method, in the order documents, memory, code, conversations, entities, tracker, other. |
 
 <!-- prettier-ignore-end -->

@@ -29,7 +29,8 @@ from __future__ import annotations
 import difflib
 import re
 import textwrap
-from collections.abc import Set
+from collections.abc import Mapping, Set
+from types import MappingProxyType
 from typing import Any
 
 from server.core.invisible_chars import json_literal
@@ -142,9 +143,18 @@ def callable_on_listing(op: Operation, listed: Set[str], *, writes: bool) -> boo
     return op.mcp_tool_name in listed or (LOOM_OP_TOOL_NAME in listed and _routed(op, writes))
 
 
+# A tool's former name → the op that now serves it under another. A call to the former
+# name runs as the op's tool, and no listing names it, so a client listed by a replica
+# that still lists the old name keeps working while both builds serve (rule 457 of
+# docs/architecture/rolling-upgrades.md). The release after the rename removes it.
+RENAMED_TOOLS: Mapping[str, str] = MappingProxyType({"loom_knowledge_get": "knowledge.get"})
+
 # Tool name → op: how a `tools/call` resolves its op, and how prose naming a
-# tool is read back to its op.
-TOOLS_BY_NAME: dict[str, Operation] = {op.mcp_tool_name: op for op in ALL_OPERATIONS}
+# tool is read back to its op. A former name resolves too; listings read the registry.
+TOOLS_BY_NAME: dict[str, Operation] = {
+    **{old: OPERATIONS_BY_NAME[op] for old, op in RENAMED_TOOLS.items()},
+    **{op.mcp_tool_name: op for op in ALL_OPERATIONS},
+}
 # A dotted op name as prose spells it (`memory.set`, `knowledge.source.add`).
 OP_MENTION = r"[a-z_]+(?:\.[a-z_]+){1,2}"
 # What may follow a name before its marker: a closing backtick, a possessive.
@@ -695,6 +705,10 @@ def route(
         emit_token_refusal(op.name, auth, error_code=code)
         # The op's arguments ride the refusal, so the retry needs no help call.
         row = {k: v for k, v in _row(op).items() if k != "purpose"}
-        return req, _result(req.get("id"), {**body, **row}, error=True)
+        body = {**body, **row}
+        if op.error_detail is not None:
+            # The op's own fields, as on its other refusals, before the text is rendered.
+            body = op.error_detail(body, 0)
+        return req, _result(req.get("id"), body, error=True)
     rewritten = {**req, "params": {**params, "name": op.mcp_tool_name, "arguments": dict(raw)}}
     return rewritten, None

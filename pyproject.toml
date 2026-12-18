@@ -65,7 +65,11 @@ dependencies = [
   # RE2 (linear-time, no backtracking) for caller-supplied regexes matched in
   # Python: code.grep's line step and context.fetch. Same engine as ClickHouse's
   # match(), so a pattern means the same thing in both places.
-  "google-re2>=1.1",
+  # server/knowledge/domain/reference_rules.py also reads its private binding
+  # (`re2._re2`): the floor is the release it was written against, and the lock pins
+  # the release the unit tests check it on. Every build of a release line is numbered
+  # 1.1.<date>, so `<1.2` only keeps a new line out; the lock and the tests are the check.
+  "google-re2>=1.1.20251105,<1.2",
   # Postgres for the Postgres storage profile (LOOM_STORAGE_AUTHORITY=postgres): the async
   # driver and its pool. Imported only when that profile is configured.
   "asyncpg>=0.30",
@@ -91,11 +95,12 @@ lemma = [
   "lemmagen3>=3.3",
 ]
 dev = [
-  "lemmagen3>=3.3",                    # the server's own lexical leg; tests exercise it
-  "clickhouse-loom-server[aws]",       # the export-analytics tests exercise boto3
-  "clickhouse-loom-server[extractor]", # the extractor's parser tests parse every format
+  "lemmagen3>=3.3",                      # the server's own lexical leg; tests exercise it
+  "clickhouse-loom-server[aws]",         # the export-analytics tests exercise boto3
+  "clickhouse-loom-server[extractor]",   # the extractor's parser tests parse every format
+  "clickhouse-loom-server[transcriber]", # the transcriber's tests decode real media
   "pytest>=8.0",
-  "hypothesis>=6.170.17,<7",           # bounded domain properties; no service or runtime dependency
+  "hypothesis>=6.170.17,<7",             # bounded domain properties; no service or runtime dependency
   "pytest-asyncio>=0.24",
   "pytest-httpx>=0.32",
   "pytest-rerunfailures>=15.0",
@@ -136,6 +141,16 @@ extractor = [
   "pypdf>=6.21,<7",
   "sqlglot>=30.27,<31",              # imports sqlglot.tokenizer_core, which a major may move
   "tzdata; sys_platform == 'win32'", # Named time zones in Parquet timestamps
+]
+# The reference extractor's transcriber mode (extractor/loom_extractor/stt/), for its tests in
+# this environment and so the image lock holds what they ran; the extractor's `stt` extra
+# holds the same list. The server never imports them.
+transcriber = [
+  "av>=19.1,<20",          # decoding; the image builds it from source on a decoders-only LGPL FFmpeg
+  "numpy>=2.5,<3",
+  "onnx-asr>=0.13,<0.14",  # the transducer runtime; its feature extraction is part of what a profile runs
+  "onnxruntime==1.30.0",
+  "sherpa-onnx>=2.0.4,<3", # the offline speaker diarizer
 ]
 # `loom export-analytics` uploads to S3 under an assumed role, and
 # LOOM_DOCUMENT_OBJECT_STORE=s3 keeps document originals in a bucket; native Bedrock
@@ -180,7 +195,8 @@ scip = [
 # Lazy-imported by server/embedding/local.py with an actionable error
 # message when missing.
 local-embedder = [
-  "fastembed>=0.9.1", # the first to allow pillow 13, which fixes critical CVEs in 12.x
+  "fastembed>=0.9.1",   # the first to allow pillow 13, which fixes critical CVEs in 12.x
+  "tokenizers>=0.23.2", # counts an input in the model's own tokens before inference
 ]
 
 [project.scripts]
@@ -265,18 +281,32 @@ exclude = ["tests/"]
 
 # Optional packages imported lazily with a fallback, present in some
 # environments and not others: lemmagen3 comes with `[dev]` and `[lemma]`,
-# fastembed with `[local-embedder]`, and tiktoken is undeclared (the
-# embedders approximate token counts without it). mypy's error for them
-# would differ by environment; their call sites are typed through local
-# Protocols.
+# fastembed and tokenizers with `[local-embedder]`, and tiktoken is
+# undeclared (the embedders approximate token counts without it). mypy's error
+# for them would differ by environment; their call sites are typed through
+# local Protocols.
 [[tool.mypy.overrides]]
-module = ["fastembed", "fastembed.*", "lemmagen3", "tiktoken", "tiktoken.*"]
+module = [
+  "fastembed",
+  "fastembed.*",
+  "lemmagen3",
+  "tiktoken",
+  "tiktoken.*",
+  "tokenizers",
+  "tokenizers.*",
+]
 ignore_missing_imports = true
 
 # chDB (the engine Loom Lite runs in-process, `server/core/chdb.py`) is installed only with
 # Loom Lite; the server imports it only to refuse a missing one with the fix.
 [[tool.mypy.overrides]]
 module = ["chdb", "chdb.*"]
+ignore_missing_imports = true
+
+# The transcriber's model runtimes ship no type information; its model process types what
+# they answer through its own dataclasses.
+[[tool.mypy.overrides]]
+module = ["onnxruntime", "onnxruntime.*", "sherpa_onnx", "sherpa_onnx.*"]
 ignore_missing_imports = true
 
 # pyarrow ships no type information; the extractor's Parquet reader types what it reads as Any.

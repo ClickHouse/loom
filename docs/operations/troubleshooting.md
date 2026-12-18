@@ -71,6 +71,12 @@ each field means is in [monitoring](./monitoring.md#health-checks).
     exclude_materialize_skip_indexes_on_merge = '<existing list>,<index name>';
   ```
 
+  For `content_text` or `context_text` on `loom.chunks`, set
+  `LOOM_KNOWLEDGE_TEXT_INDEX_MERGES=false` on every process and run `loom migrate` instead:
+  each run adds or removes those two names from the setting and would undo an edit of them
+  by hand ([text indexes through merges](upgrades.md#text-indexes-on-document-chunks-through-merges)).
+  Any other `chunks` index is excluded as above, and `loom migrate` keeps it.
+
   Part counts fall within minutes once merges succeed. Do not drop the index first
   (rebuilding it later rewrites the table), and do not only raise
   `parts_to_throw_insert`: with merges stopped the count keeps growing. If no merge is
@@ -106,10 +112,16 @@ each field means is in [monitoring](./monitoring.md#health-checks).
   downloads and long-polls), `body_bytes` (`LOOM_MAX_IN_FLIGHT_BODY_BYTES`, 192 MiB of JSON
   bodies counted at their parsed size), `upload_bytes` or `uploads`
   (`LOOM_MAX_IN_FLIGHT_UPLOAD_BYTES`, `LOOM_MAX_IN_FLIGHT_UPLOADS`). A body that needs more
-  than its whole pool gets 413 `PAYLOAD_TOO_LARGE` instead: send it in parts.
-- **Check:** `loom.admission.in_use` by pool and `loom.admission.refused_total` by reason;
-  the [process admission](../architecture/failure-and-recovery.md#process-admission) page
-  says what each pool counts.
+  than its whole pool gets 413 `PAYLOAD_TOO_LARGE` instead: send it in parts. A refused
+  request's `detail.criticality` names its op's class: bulk writes, imports and re-embeds
+  (`batch`) are refused once `LOOM_ADMISSION_SHARE_BATCH` (0.5) of the request pool is in
+  flight, the source worker protocol and work handed off after a session (`background`)
+  at `LOOM_ADMISSION_SHARE_BACKGROUND` (0.8), and every other op only when the pool is
+  full.
+- **Check:** `loom.admission.in_use` by pool, `loom.admission.refused_total` by reason and
+  `loom.admission.shed_total` by criticality; the [process
+  admission](../architecture/failure-and-recovery.md#process-admission) page says what
+  each pool counts and how each class is shed.
 - **Fix:** more web processes or replicas for sustained refusals. Raise a limit live
   (`loom settings set max_in_flight_requests <n>`) only where the process has the memory:
   the server warns at startup when the two byte pools exceed half of a process's share.

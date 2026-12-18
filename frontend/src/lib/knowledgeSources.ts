@@ -5,7 +5,8 @@
  */
 
 import { PROVIDER_LABELS } from "./connections";
-import { listTimeTitle, momentAhead, relativeTime, utcDate } from "./format";
+import { NotAppliedError, notApplied } from "./notApplied";
+import { listTimeTitle, momentAhead, relativeTime, sentenceCase, utcDate } from "./format";
 import { parseChTime } from "./chTime";
 import { wieldedRoles } from "./role";
 import type { AppState } from "./state";
@@ -169,6 +170,12 @@ export interface WouldDelete {
   decisions_exact: boolean;
   /** Counted documents under a legal hold: namespace admins only. */
   documents_on_hold?: number | null;
+  /** Chat threads kept with their newer messages that lose those past retention, every
+   *  earlier version included; held threads are counted in shortened_on_hold. */
+  shortened?: number | null;
+  /** Chat threads under a legal hold that lose them when the hold is released: namespace
+   *  admins only. */
+  shortened_on_hold?: number | null;
   unknown_time: number;
   as_of: string;
   expires_at: string;
@@ -352,6 +359,12 @@ export interface KnowledgeSource {
   /** Whether decisions are mined from the source's documents; false on a mirrored or
    *  assigned source, which is never mined. Absent from an older server. */
   mine_decisions?: boolean;
+  /** How the source is read: indexed, a rolling window, a cache or live; a server without
+   *  the field sends none. */
+  mode?: string;
+  /** How far the source's import has come, in the server's words; a server without the
+   *  field sends none. */
+  progress?: { summary: string } | null;
   /** Only on a source worker's registration: how it reads, its refresh interval and how
    *  many resources it selected, as the server answers every reader of the place. Null or
    *  absent on any other source, and on a registration the server cannot read. */
@@ -662,6 +675,21 @@ const POLICY_WORDS = new Map<string, (noun: PlaceNoun) => string>([
       `The source's owner reads it, and each member of this ${noun} who links their own account reads it through that account.`,
   ],
 ]);
+
+// The same rules in a list's few words: who reads the copies.
+const POLICY_SHORT = new Map<string, string>([
+  ["collection_wide", "Everyone here"],
+  ["source_permission_checked", "Per provider permissions"],
+  ["owner_only", "Its owner"],
+  ["current_team_access", "Its owner and linked members"],
+  ["unavailable", "Nobody for now"],
+]);
+
+/** Who reads a source's copies, in a list column's few words; "—" where the server states
+ *  no rule, or one this dashboard does not know. */
+export function readerPolicyShort(rule: AccessRule | null | undefined): string {
+  return POLICY_SHORT.get(rule?.reader_policy ?? "") ?? "—";
+}
 
 const UNAVAILABLE_WORDS = new Map([
   ["auth_off", "Nobody can read the copies while sign-in is off on this deployment."],
@@ -1066,8 +1094,24 @@ export const STORE_WORDS = {
   required: "Loom needs a finished Zoom check first.",
   stale: "The Zoom check is older than 7 days.",
   notApplied: "This server can't apply follow-the-store yet. Turn it on in Privacy and retention… after the upgrade.",
-  unsupported: "Not changed: the server that answered does not check Zoom yet. Try again after the upgrade.",
 } as const;
+
+/** The words of the follow-the-store fields, for a write an older server did not apply. */
+export const STORE_FIELD_LABELS: Readonly<Record<string, string>> = {
+  follow_store: STORE_WORDS.label,
+  start_store_check: "the Zoom check",
+};
+
+/** The Zoom check a `start_store_check` write started. An older server answers without
+ *  one, naming the field as ignored or not: a NotAppliedError, never a check. */
+export function startedStoreCheck(out: {
+  store_check?: StoreCheck | null;
+  ignored_args?: string[] | null;
+}): StoreCheck {
+  const sent = ["start_store_check"];
+  if (out.store_check && !notApplied(out, sent).length) return out.store_check;
+  throw new NotAppliedError("knowledge.source.set_retention", sent, { labels: STORE_FIELD_LABELS });
+}
 
 /** The read-only line of a kind whose documents deleted at the store always go; "" for a
  *  recording source, which has a switch, and for a kind that names none. */
@@ -1254,6 +1298,21 @@ export function previewSentences(
       `${plural(held, noun)} ${held === 1 ? "is" : "are"} on legal hold and will be deleted when the hold is released.`,
     );
   }
+  const shortened = w.shortened ?? 0;
+  if (shortened > 0) {
+    const one = shortened === 1;
+    // The line of deleted documents says how to stop the change; without one, this does.
+    const stop = w.documents > 0 ? "" : " Until then, Cancel on the source's row stops it.";
+    lines.push(
+      `${plural(shortened, "thread")} ${one ? "keeps its" : "keep their"} newer messages. ${one ? "Its" : "Their"} messages older than ${plural(days, "day")} will be deleted 1 hour after you confirm, from every earlier version too, and cannot be restored.${stop}`,
+    );
+  }
+  const heldThreads = w.shortened_on_hold ?? 0;
+  if (heldThreads > 0) {
+    lines.push(
+      `${plural(heldThreads, "thread")} on legal hold ${heldThreads === 1 ? "loses its" : "lose their"} messages older than ${plural(days, "day")} when the hold is released.`,
+    );
+  }
   if (w.unknown_time > 0)
     lines.push(
       `${documentsWord(w.unknown_time)} ${w.unknown_time === 1 ? "has" : "have"} no date and ${w.unknown_time === 1 ? "is" : "are"} kept.`,
@@ -1261,10 +1320,10 @@ export function previewSentences(
   return lines;
 }
 
-/** Whether a preview asks for the typed confirm: it deletes at least one document, a held
- *  one included. */
+/** Whether a preview asks for the typed confirm: it deletes at least one document, or
+ *  older messages of a chat thread, held ones included. */
 export function previewDeletes(w: WouldDelete): boolean {
-  return w.documents + (w.documents_on_hold ?? 0) > 0;
+  return w.documents + (w.documents_on_hold ?? 0) + (w.shortened ?? 0) + (w.shortened_on_hold ?? 0) > 0;
 }
 
 /** A preview that deletes nothing now: "No meeting transcript is older than 30 days. They
@@ -1280,17 +1339,34 @@ export function quietSentence(kind: string, scope: RetentionScope, days: number)
   return `No ${noun} is older than ${span}. They will be deleted as they pass ${span}.`;
 }
 
+type ChangeCounts = Pick<PendingChange, "cause" | "by_type" | "documents" | "deletes_at">;
+
+/** What a pending change deletes: its documents by type, or, for a chat source's retention
+ *  change that deletes none, the older messages of the threads it cuts (`threads`, when a
+ *  preview counted them). */
+function changeCounts(change: ChangeCounts, kind: string, threads = 0): string {
+  if (change.documents > 0 || change.cause !== "retention" || kind !== "slack") {
+    return typedCounts(change.by_type, change.documents);
+  }
+  return `older messages of ${threads > 0 ? plural(threads, "thread") : "chat threads past retention"}`;
+}
+
 /** A retention change already waits: what it deletes, when, and what the person may do. */
-export function waitingLine(change: Pick<PendingChange, "by_type" | "documents" | "deletes_at">): string {
-  return `A deletion is pending: ${typedCounts(change.by_type, change.documents)} will be deleted ${momentAhead(change.deletes_at)}. Stop it, or wait until it applies.`;
+export function waitingLine(change: ChangeCounts, kind: string): string {
+  return `A deletion is pending: ${changeCounts(change, kind)} will be deleted ${momentAhead(change.deletes_at)}. Stop it, or wait until it applies.`;
 }
 
 /** The toast after a retention was saved: the days, and the deletion it opened, which the
- *  row's Cancel stops. */
-export function retentionSavedToast(days: number, change: PendingChange | null | undefined): string {
+ *  row's Cancel stops; `shortened`, the chat threads its preview said lose older messages. */
+export function retentionSavedToast(
+  days: number,
+  change: PendingChange | null | undefined,
+  kind: string,
+  shortened = 0,
+): string {
   const set = `Retention set to ${plural(days, "day")}.`;
   if (!change) return set;
-  return `${set} ${typedCounts(change.by_type, change.documents)} will be deleted ${momentAhead(change.deletes_at)}. Until then, Cancel on the source's row stops it.`;
+  return `${set} ${sentenceCase(changeCounts(change, kind, shortened))} will be deleted ${momentAhead(change.deletes_at)}. Until then, Cancel on the source's row stops it.`;
 }
 
 /** What retiring a source keeps of its retention when its documents stay: the retention
@@ -1309,11 +1385,6 @@ export function retireRetentionLines(days: number, changes: readonly PendingChan
   );
   return lines;
 }
-
-/** The answer of a server a release behind, which added a source without the retention it
- *  was sent: no value is shown as saved. */
-export const RETENTION_NOT_APPLIED =
-  "This server can't apply retention yet. Open Privacy and retention… after the upgrade.";
 
 /** Privacy and retention…'s words, by step. */
 export const PRIVACY_WORDS = {
@@ -1351,8 +1422,6 @@ export const OPTOUT_WORDS = {
   cleared:
     "Loom stops removing threads for the reaction. Removals waiting on a legal hold are cancelled when the hold ends; removed threads come back at their channel's next read.",
   scope: "This token lacks reactions:read. Add the scope to the app, reinstall it, then rotate the credential.",
-  notApplied:
-    "The server that answered did not apply optout_reaction: a Loom process runs an older build; retry once the rollout is done.",
 } as const;
 
 /** A reaction as the server stores it (`slack.optout_name`): colons and spaces stripped,
@@ -1389,6 +1458,11 @@ export function optoutRow(reaction: string): string {
   return `Threads with the :${reaction}: reaction`;
 }
 
+/** What every reader of a Slack source is told of its opt-out reaction. */
+export function optoutLine(reaction: string): string {
+  return `To leave out your messages, add the :${reaction}: reaction to a message, or to the first message of its thread.`;
+}
+
 /** The button on the opt-out row: it opens Privacy and retention… at the reaction field. */
 export const OPEN_THE_SETTING = "Open the setting";
 
@@ -1413,8 +1487,8 @@ export function linksToast(name: string, on: boolean): string {
 
 /** A pending change as Source details lists it: "214 meeting transcripts will be deleted
  *  at 14:00 UTC (in 58 min)." */
-export function pendingChangeLine(change: Pick<PendingChange, "by_type" | "documents" | "deletes_at">): string {
-  return `${typedCounts(change.by_type, change.documents)} will be deleted ${momentAhead(change.deletes_at)}.`;
+export function pendingChangeLine(change: ChangeCounts, kind: string): string {
+  return `${sentenceCase(changeCounts(change, kind))} will be deleted ${momentAhead(change.deletes_at)}.`;
 }
 
 /** A source's retention as its row and its details state it, "" when the server answered
@@ -2392,20 +2466,60 @@ export function slackErrorShown(
   return !channels.some((c) => c.status === "not_in_channel" && sync.error === `not_in_channel: #${c.name || c.id}`);
 }
 
-/** Read again answered by an older build, which does not read `read_again` and refuses an
- *  update that changes nothing else. */
-export const READ_AGAIN_NOT_APPLIED =
-  "The server that answered did not apply read_again: a Loom process runs an older build; retry once the rollout is done.";
+/** The words a source form shows for each field it sends that an older server may not
+ *  apply. */
+export const SOURCE_FIELD_LABELS: Readonly<Record<string, string>> = {
+  repo: "the repository",
+  members_notified: "the statement that members were told",
+  recording_links: "recording links",
+  retention: "retention",
+  optout_reaction: "the opt-out reaction",
+  read_again: "reading the channel again",
+  add_links: "the links to add",
+  remove_items: "the items to remove",
+  mine_decisions: MINE_DECISIONS_LABEL,
+  backfill_days: "the days of earlier threads to read",
+  include: "the file kinds to pull",
+};
 
-/** The answer a server that did not apply the members' statement gave: an older build
- *  names it in `ignored_args`. */
-export const MEMBERS_NOTIFIED_NOT_APPLIED =
-  "The server that answered did not apply members_notified: a Loom process runs an older build; retry once the rollout is done.";
+/** An add's words: it sends the mining switch only to turn mining off. */
+export const SOURCE_ADD_LABELS: Readonly<Record<string, string>> = {
+  ...SOURCE_FIELD_LABELS,
+  mine_decisions: "decision mining off",
+};
 
-/** The answer of a server that added a recording source without the links switch the form
- *  sent on: a build a release behind names `recording_links` in `ignored_args`. */
-export const RECORDING_LINKS_NOT_APPLIED =
-  "Added without recording links: the server that answered does not support them yet. Turn them on once every replica runs this build.";
+/** The next step after an add stored without the field: the source exists, so adding it
+ *  again answers 409. A field no dashboard control sets on every source that exists (the
+ *  repository, the members' statement, the mining switch, the days of earlier threads, the
+ *  file kinds) has none: its line ends at what the source lacks. */
+export const SOURCE_FIELD_THEN: Readonly<Partial<Record<string, string>>> = {
+  recording_links: "Turn recording links on once every replica runs this build.",
+  retention: "Open Privacy and retention… after the upgrade.",
+};
+
+/** The keys every add carries, which any server reads: where the source goes, its name and
+ *  kind, how it reads (a credential or the person's connection), what it reads, and
+ *  whether the add is a check. */
+const SOURCE_ADD_FRAME: ReadonlySet<string> = new Set([
+  "org",
+  "namespace",
+  "name",
+  "kind",
+  "credential",
+  "credential_mode",
+  "items",
+  "links",
+  "config",
+  "dry_run",
+]);
+
+/** The fields of an add that an older server may store the source without: every field of
+ *  the body `sourceAddBody` builds beside its frame. Recording links sent off are not
+ *  counted: off is the server's default, so the source stands as asked without them. */
+export function sourceAddSent(f: SourceForm): string[] {
+  const body: Record<string, unknown> = sourceAddBody("", "", f, false);
+  return Object.keys(body).filter((k) => !SOURCE_ADD_FRAME.has(k) && !(k === "recording_links" && body[k] === false));
+}
 
 /** The add form's Recording links switch: its label and its help. */
 export const RECORDING_LINKS_LABEL = "Recording links";

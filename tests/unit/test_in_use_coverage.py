@@ -172,7 +172,7 @@ EXEMPT: dict[str, str] = {
         "namespace's administrators decide, and any administrator deletes it"
     ),
     "loom.memory_copy_rule_runs": (
-        "the last unattended run of a rule: times, counts and codes, read only beside a "
+        "the last run of a rule: times, counts and codes, read only beside a "
         "live rule of the name, and a run that started before its rule was saved is ignored"
     ),
     # the code index: every purged table is a census row but the one a view rebuilds
@@ -191,6 +191,12 @@ PG_EXEMPT: dict[str, str] = {
         "the map entries of a loom.cursors row, read only through that row once its source "
         "id matches, replaced by the next write of the current source, and deleted with it "
         "by the namespace erasure"
+    ),
+    "loom.record_schemas": _CONFIG,
+    "loom.knowledge_source_exclusions": (
+        "a source's exclusion list; each row names the source id it was written for and a "
+        "source reads only a list written for its own id, so a later owner of the name "
+        "reads none of an earlier source's, and the namespace erasure deletes them"
     ),
     "loom.memory_refusals": "hash-only refusal policy intentionally survives namespace reuse; no content or outside target",
     "loom.namespaces": "the registry's head, which every path reads before the check",
@@ -222,6 +228,8 @@ PG_EXEMPT: dict[str, str] = {
         "name's own chunks"
     ),
     "loom.threads_backfill": "the thread copy's one row: the last thread its walk copied",
+    "loom.saved_states_backfill": "the saved-state copy's one row: the last thread it copied",
+    "loom.offloads_backfill": "the offload copy's one row: the last key it copied",
     # A namespace whose messages are gone has nothing left these rows describe.
     "loom.conversation_states": "a message's saved state and saver; holds no content",
     "loom.erased_messages": "the message keys an erasure took; holds no content",
@@ -234,6 +242,7 @@ PG_EXEMPT: dict[str, str] = {
     ),
     "loom.authority_mover_scopes": "a pre-copy's progress per scope; holds no content",
     "loom.job_memories": "which memories a job names; its job's own namespace is read",
+    "loom.record_fields": "a record head's field rows; held through their head, which is read",
     "loom.run_claims": "a run id claimed until its run row is written; ids, no content",
     "loom.task_counts": "counts of loom.tasks rows, which the in-use check reads; no content",
     "loom.task_outbox": "task events not yet sent, each beside its task in loom.tasks",

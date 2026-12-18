@@ -8,11 +8,11 @@ the restore, and nothing erased or redacted after the copy is back.
 The Postgres authority job runs this file with no background workers, so the reconcile is
 the only publisher; it runs in this process. After a Postgres restore it runs with
 `--allow-live` (the server under test is up), which leaves out and fails the steps that need
-every server stopped: the conversation thread projection's rebuild and, once the shared
-copies are in Postgres, the `shared_heads` step (`reconciled_live`). After a ClickHouse
-restore, which refuses it, it runs as with every worker stopped, then one embedding pass
-gives the search documents it sent their vectors, as the embedding worker does once the
-deployment starts.
+every server stopped: the context offload step, the conversation thread projection's rebuild
+and, once the shared copies are in Postgres, the `shared_heads` step (`reconciled_live`).
+After a ClickHouse restore, which refuses it, it runs as with every worker stopped, then one
+embedding pass gives the search documents it sent their vectors, as the embedding worker
+does once the deployment starts.
 """
 
 from __future__ import annotations
@@ -233,7 +233,11 @@ async def reconciled_live(restored: str, point: datetime, *, apply: bool, ch: An
         rc = await cli_restore.reconcile(restored, point, apply=apply, live=True, ch=ch, steps=[])
     sys.stderr.write(err.getvalue())
     failures = [line for line in err.getvalue().splitlines() if line.startswith("loom reconcile:")]
-    left_out = {cli_restore.THREADS_NOT_REBUILT_LIVE, cli_restore.SHARED_NOT_FOLLOWED_LIVE}
+    left_out = {
+        cli_restore.THREADS_NOT_REBUILT_LIVE,
+        cli_restore.SHARED_NOT_FOLLOWED_LIVE,
+        cli_restore.OFFLOADS_NOT_RECONCILED_LIVE,
+    }
     if failures and set(failures) <= left_out:
         assert rc == 1
         return 0

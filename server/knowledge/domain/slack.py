@@ -24,6 +24,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, urlsplit
 
+from server.core.hashing import sha256_text
 from server.knowledge.domain.discussion import ItemMeta, Participant, Turn, TurnMap
 from server.memory.domain.lineage import item_time_of
 
@@ -599,6 +600,29 @@ def listing_sha256(title: str, messages: Sequence[Mapping[str, Any]]) -> str:
             put(value)
         put("\x1f".join(names))
     return digest.hexdigest()
+
+
+def text_sha256(title: str, text: str) -> str:
+    """A written item's `text_sha256`, over its title and text: an equal one is not
+    written again."""
+    return sha256_text(f"{title}\n{text}")
+
+
+def kept_metadata(
+    metadata: Mapping[str, Any], title: str, text: str, turn_map: TurnMap
+) -> dict[str, Any]:
+    """A stored thread's metadata once retention cut its older messages from its text
+    and map: its first kept message's time, the kept count and the new text's key, as a
+    write of the kept messages stores them. The sync then rewrites it only when it
+    changes, and retention selects it again only once another message passes."""
+    times = [t.said_at for t in turn_map.turns if t.said_at is not None]
+    first = min(times).isoformat() if times else metadata.get("source_first_message_at")
+    return {
+        **metadata,
+        "source_first_message_at": first,
+        "source_message_count": len(turn_map.turns),
+        "text_sha256": text_sha256(title, text),
+    }
 
 
 def lost_content(

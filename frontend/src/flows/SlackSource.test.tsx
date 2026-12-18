@@ -188,6 +188,26 @@ describe("adding a slack source", () => {
     });
   });
 
+  // Fails when an add an older server stored without the statement or the window reads as a
+  // success, offers a retry of an add the server would now refuse, or names a step no
+  // control takes.
+  it("says an add stored without the window and the statement, and offers no step", async () => {
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => ({
+      ...addAnswer(dryRun),
+      ...(dryRun ? {} : { ignored_args: ["members_notified", "backfill_days"] }),
+    }));
+    await fillSlack();
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    fireEvent.click(await screen.findByRole("checkbox", { name: /I've told the members/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Add source" }));
+    const line = await screen.findByText(
+      "Added without the days of earlier threads to read and the statement that members were told.",
+    );
+    expect(line.closest('[role="status"]')).not.toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add source" })).toBeNull();
+  });
+
   it("ties each slack field to its help, and a changed contact clears the statement", async () => {
     vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => addAnswer(dryRun));
     await fillSlack();
@@ -402,6 +422,20 @@ describe("editing a slack source's channels", () => {
     expect(screen.queryByText(/^The notice changed/)).toBeNull();
   });
 
+  // Fails when a switch an older server ignored reads as saved, or its line shows the wire name.
+  it("says a mining switch the server did not apply in the switch's own words", async () => {
+    vi.mocked(updateKnowledgeSource).mockResolvedValueOnce({ ...UPDATED, ignored_args: ["mine_decisions"] } as never);
+    const { onClose, onUpdated } = editSlack();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("switch", { name: "Mine decisions from these documents" }));
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "Not applied by this server: Mine decisions from these documents. Try again after the upgrade.",
+    );
+    expect(onUpdated).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
   it("checks added links with a changed switch, so the notice is the one the save makes true", async () => {
     const mined = `${NOTICE} A language model reads them to find decisions.`;
     vi.mocked(parseKnowledgeSourceLinks).mockResolvedValue({
@@ -497,7 +531,9 @@ describe("editing a slack source's channels", () => {
     expect(screen.queryByRole("checkbox", { name: /I've told the members/ })).toBeNull();
   });
 
-  it("keeps the dialog when the server did not apply the statement", async () => {
+  // Fails when an update an older server stored without the statement keeps the links it
+  // stored for another Save, offers a retry no control can make, or says it was saved.
+  it("takes the channels a save stored without the statement, and offers no step", async () => {
     vi.mocked(parseKnowledgeSourceLinks).mockResolvedValue({
       links: [{ link: NEW_LINK, kind: "slack", item: { type: "channel", id: "C0789IJKL" }, unreadable: "" }],
     });
@@ -510,18 +546,60 @@ describe("editing a slack source's channels", () => {
           detail: { reason: "members_not_notified", notice: NOTICE, channels: [channel("C0789IJKL", "ops")] },
         }),
       )
-      .mockResolvedValueOnce({ ...UPDATED, ignored_args: ["members_notified"] });
-    const { onClose } = editSlack();
-    await userEvent.setup().type(screen.getByRole("textbox", { name: "Channel links to add, one per line" }), NEW_LINK);
+      .mockResolvedValueOnce({
+        ...UPDATED,
+        channels: [...SOURCE.channels!, channel("C0789IJKL", "ops")],
+        ignored_args: ["members_notified"],
+      });
+    const { onClose, onUpdated } = editSlack();
+    const links = screen.getByRole("textbox", { name: "Channel links to add, one per line" });
+    await userEvent.setup().type(links, NEW_LINK);
     fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
     fireEvent.click(await screen.findByRole("checkbox", { name: /I've told the members/ }));
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
-    expect(
-      await screen.findByText(
-        "The server that answered did not apply members_notified: a Loom process runs an older build; retry once the rollout is done.",
-      ),
-    ).toBeInTheDocument();
+    const line = await screen.findByText(/^Saved without the statement that members were told\.$/);
+    // A warning, not a failure: the channels stand, and the form holds nothing to save.
+    expect(line.closest('[role="status"]')).not.toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(links).toHaveValue("");
+    expect(screen.getByRole("checkbox", { name: /^#ops/ })).not.toBeChecked();
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
+    expect(onUpdated).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  // Fails when a switch an older server missed beside links it stored is dropped from the
+  // form, or Save sends the stored links again.
+  it("keeps a switch a save stored without, and sends it alone again", async () => {
+    vi.mocked(parseKnowledgeSourceLinks).mockResolvedValue({
+      links: [{ link: NEW_LINK, kind: "slack", item: { type: "channel", id: "C0789IJKL" }, unreadable: "" }],
+    });
+    const added = [...SOURCE.channels!, channel("C0789IJKL", "ops")];
+    vi.mocked(updateKnowledgeSource)
+      .mockRejectedValueOnce(
+        new ApiError({
+          status: 422,
+          code: "BAD_CONFIG",
+          message: "members_notified: true is required",
+          detail: { reason: "members_not_notified", notice: NOTICE, channels: [channel("C0789IJKL", "ops")] },
+        }),
+      )
+      .mockResolvedValueOnce({ ...UPDATED, channels: added, ignored_args: ["mine_decisions"] })
+      .mockResolvedValueOnce({ ...UPDATED, channels: added });
+    const { onClose } = editSlack();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("switch", { name: "Mine decisions from these documents" }));
+    await user.type(screen.getByRole("textbox", { name: "Channel links to add, one per line" }), NEW_LINK);
+    await user.click(screen.getByRole("button", { name: "Review changes" }));
+    await user.click(await screen.findByRole("checkbox", { name: /I've told the members/ }));
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "Saved without Mine decisions from these documents. Try again after the upgrade.",
+    );
+    expect(screen.getByRole("switch", { name: "Mine decisions from these documents" })).not.toBeChecked();
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(vi.mocked(updateKnowledgeSource).mock.calls.at(-1)?.[2]).toEqual({ mine_decisions: false });
   });
 });
 
@@ -600,10 +678,13 @@ describe("a slack source's stopped channels", () => {
     expect(await axeViolations(document.body)).toEqual([]);
   });
 
-  it("offers a reader no action", async () => {
+  it("offers a reader no action: Coverage shows the progress line alone", async () => {
     vi.mocked(inspectKnowledgeSource).mockResolvedValue(STOPPED);
     details({ ...ADMIN, admin: false, writer: false });
-    await screen.findByText(`#design (${DESIGN})`);
+    const coverage = (await screen.findByRole("heading", { name: "Coverage" })).closest("section") as HTMLElement;
+    expect(within(coverage).getByText("Progress", { selector: "dt" })).toBeInTheDocument();
+    expect(within(coverage).queryByRole("heading", { name: /^Channels/ })).toBeNull();
+    expect(screen.queryByText(`#design (${DESIGN})`)).toBeNull();
     expect(screen.queryByRole("button", { name: /^Read .* again$/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /from this source$/ })).toBeNull();
   });

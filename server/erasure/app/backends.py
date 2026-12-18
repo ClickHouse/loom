@@ -18,6 +18,7 @@ from typing import Any, ClassVar, Protocol
 
 import httpx
 
+from server.clients._http import new_client
 from server.core.ch_errors import error_code
 from server.observability.otel import SERVICE_NAMESPACE
 from server.settings import settings
@@ -401,7 +402,7 @@ class LangfuseBackend:
         trace removes its observations and scores with it.
         """
         try:
-            async with httpx.AsyncClient(timeout=self._timeout) as c:
+            async with new_client(timeout=self._timeout) as c:
                 # Scoped to the org, exactly as `delete_namespace` is: `user_id`
                 # is a caller-supplied opaque string and every org writes into
                 # one Langfuse project, so `userId` alone would erase another
@@ -426,7 +427,7 @@ class LangfuseBackend:
         names are unique per org, not globally.
         """
         try:
-            async with httpx.AsyncClient(timeout=self._timeout) as c:
+            async with new_client(timeout=self._timeout) as c:
                 # Both lookups AND the tags server-side, so a nonexistent org
                 # tag matches nothing.
                 ids = await self.find_trace_ids(c, tags=[f"namespace:{namespace}", f"org:{org}"])
@@ -447,7 +448,7 @@ class LangfuseBackend:
     async def delete_namespaces(self, org: str, namespaces: Sequence[str]) -> int:
         # Probed before the concurrent lookups, so they share one answer.
         try:
-            async with httpx.AsyncClient(timeout=self._timeout) as c:
+            async with new_client(timeout=self._timeout) as c:
                 await self.api_major(c)
         except httpx.HTTPError as e:
             raise ErasureBackendError(

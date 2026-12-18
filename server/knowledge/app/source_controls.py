@@ -52,7 +52,12 @@ from server.knowledge.app import document_removals, legal_holds, source_rules, s
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain import store_check as check
-from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, unreadable_message
+from server.knowledge.domain.legal_holds import (
+    HeldSet,
+    HoldsUnreadable,
+    source_names_of,
+    unreadable_message,
+)
 from server.knowledge.domain.source_controls import (
     ACTING_STATES,
     CHANGE_CAUSES,
@@ -72,6 +77,7 @@ from server.knowledge.domain.source_controls import (
     RetentionRequest,
     StateDelta,
     StoredControls,
+    Thread,
     bucket_of,
     by_type_of,
     counts_of,
@@ -86,6 +92,7 @@ from server.knowledge.domain.source_controls import (
     merge_blocked,
     not_governable,
     restored_sentence,
+    shortened,
     store_kind_refused,
     utc_instant,
 )
@@ -132,8 +139,7 @@ async def require_controls_fleet() -> None:
     migration: a build before it would fetch an item past a retention it does not read."""
     if not await machines.fleet_at(ch.get_client(), SOURCE_CONTROLS_MIGRATION):
         raise OverloadedError(
-            "not every Loom server runs this version yet; try again in a minute",
-            retry_after_s=30,
+            machines.ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete"
         )
 
 
@@ -289,7 +295,8 @@ async def read_state(src: KnowledgeSource) -> SourceState:
 @dataclass(slots=True)
 class Plan:
     """The source's items past the new cut-off at `now`, read once: every live bucket's
-    set is a subset of it (an earlier bucket's cut-off is earlier)."""
+    set is a subset of it (an earlier bucket's cut-off is earlier). For a chat source,
+    also every thread a live bucket may count as shortened."""
 
     src: KnowledgeSource
     before: Controls
@@ -299,6 +306,7 @@ class Plan:
     unknown_time: int
     values: dict[str, Any]  # the hash's `values`
     fingerprint: tuple[Any, ...]  # SourceState.fingerprint() the plan was read on
+    threads: list[Thread] = field(default_factory=list)  # in address order
     _encoded: list[bytes] = field(init=False, repr=False)
     _times: list[datetime] = field(init=False, repr=False)
     _was_in: list[bool] = field(init=False, repr=False)
@@ -313,8 +321,20 @@ class Plan:
         """The items the change deletes at `as_of`, in address order."""
         return self._select(as_of, self.items)
 
+    def shortened(self, as_of: datetime) -> list[Thread]:
+        """The threads the change removes older messages from at `as_of`."""
+        return shortened(self.threads, self.src.kind, self.before, self.after, as_of)
+
+    def shortened_held(self, as_of: datetime, held: HeldSet) -> tuple[int, int]:
+        """`shortened(as_of)` counted (no hold keeps, a hold keeps): by address or by any
+        source the thread is tagged with, as the governance pass tests them."""
+        threads = self.shortened(as_of)
+        kept = sum(1 for t in threads if held.covers(source_names_of(t.tags), t.uri))
+        return len(threads) - kept, kept
+
     def preview(self, as_of: datetime) -> str:
-        return digest_sorted(self.values, as_of, self._select(as_of, self._encoded))
+        n = len(self.shortened(as_of))
+        return digest_sorted(self._hashed(n), as_of, self._select(as_of, self._encoded))
 
     async def match(self, sha: str) -> datetime | None:
         """The bucket whose preview `sha` is, or None: newest first, stopping at the first
@@ -324,11 +344,18 @@ class Plan:
         return await asyncio.to_thread(self._match, sha)
 
     def _match(self, sha: str) -> datetime | None:
+        """A bucket whose preview deletes or shortens something, as a confirm needs."""
         for b in live_buckets(self.now):
             chosen = self._select(b, self._encoded)
-            if chosen and digest_sorted(self.values, b, chosen) == sha:
+            n = len(self.shortened(b))
+            if (chosen or n) and digest_sorted(self._hashed(n), b, chosen) == sha:
                 return b
         return None
+
+    def _hashed(self, shortened: int) -> dict[str, Any]:
+        """The hash's `values` with the count of `shortened` threads, held ones included,
+        when there are any, so a preview made before it moved no longer confirms."""
+        return {**self.values, "shortened": shortened} if shortened else self.values
 
     def _select(self, at: datetime, column: Sequence[T]) -> list[T]:
         """Entries of `column` (parallel to `items`) newly past retention at `at`: the
@@ -368,6 +395,16 @@ async def plan_retention(
         cutoff=after.cutoff(now) or _EPOCH,
     )
     items = [r for r in rows if r.item_time is not None]
+    threads: list[Thread] = []
+    if (cut := after.cutoff(now)) is not None and after.rewrites_threads(src.kind):
+        oldest = min(live_buckets(now))
+        threads = await gov_store.plan_threads(
+            src.org,
+            src.namespace,
+            domain.source_tag(src.name),
+            first_before=cut,
+            last_from=after.cutoff(oldest) or cut,
+        )
     return Plan(
         src,
         before,
@@ -377,6 +414,7 @@ async def plan_retention(
         len(rows) - len(items),
         _values(src, after),
         state.fingerprint(),
+        threads,
     )
 
 
@@ -393,6 +431,7 @@ async def would_delete_answer(
         )
         for a, b in effects.values():
             unfrozen, frozen = unfrozen + a, frozen + b
+    shortened_n, shortened_held = await asyncio.to_thread(plan.shortened_held, as_of, held)
     return WouldDelete(
         documents=len(unheld),
         by_type=RetentionByType(**by_type_of(i.item_type for i in unheld)),
@@ -402,6 +441,8 @@ async def would_delete_answer(
         decisions_exact=len(unheld) <= DECISION_COUNT_MAX,
         documents_on_hold=len(items) - len(unheld),
         unknown_time=plan.unknown_time,
+        shortened=shortened_n,
+        shortened_on_hold=shortened_held,
         as_of=as_of,
         expires_at=as_of + PREVIEW_TTL,
         preview_sha256=await asyncio.to_thread(plan.preview, as_of) if with_hash else "",
@@ -708,8 +749,8 @@ async def handle_knowledge_source_set_retention(
         return await _answer(
             src, before, changed=False, unreadable=state.stored is None, would_delete=would
         )
-    deletes = bool(await asyncio.to_thread(plan.at, as_of))
-    matched = await _confirmed(src, input, plan, as_of, held) if deletes else None
+    deletes, confirms = await _takes_confirm(plan, as_of)
+    matched = await _confirmed(src, input, plan, as_of, held, deletes=deletes) if confirms else None
     chosen = await asyncio.to_thread(plan.at, matched) if matched is not None else []
     change: Change | None = None
     async with source_ops.sources_lease(input.org, input.namespace):  # re-read, compare, write
@@ -717,7 +758,7 @@ async def handle_knowledge_source_set_retention(
             again = await source_ops._source_or_404(input.org, input.namespace, name)
         fresh = await read_state(again)
         moved = fresh.fingerprint() != plan.fingerprint
-        if not moved and not deletes:  # deletes nothing: in force at once
+        if not moved and not confirms:  # deletes nothing: in force at once
             await write_controls(src, after, actor=writer_actor(), raw_scope=_raw(stored, input))
             await _clear_blocked(src, (RETENTION_UNREADABLE,))
         elif not moved:
@@ -745,6 +786,14 @@ async def handle_knowledge_source_set_retention(
         changed=True,
         previous=RetentionValues(**before.retention_values()),
     )
+
+
+async def _takes_confirm(plan: Plan, as_of: datetime) -> tuple[bool, bool]:
+    """(deletes, confirms): a change that deletes documents or cuts messages from threads,
+    held ones included as they go once the hold ends, takes the typed confirm and the
+    pending hour; any other is in force at once."""
+    deletes = bool(await asyncio.to_thread(plan.at, as_of))
+    return deletes, deletes or bool(await asyncio.to_thread(plan.shortened, as_of))
 
 
 def _request(input: KnowledgeSourceSetRetentionInput) -> RetentionRequest:
@@ -1083,14 +1132,16 @@ async def _confirmed(
     plan: Plan,
     as_of: datetime,
     held: HeldSet,
+    *,
+    deletes: bool = True,
 ) -> datetime:
-    """The bucket of the dry run a deleting change confirms: the source's name typed in
-    `confirm`, and a hash one of the live buckets still answers."""
+    """The bucket of the dry run a deleting or shortening change confirms: the source's
+    name typed in `confirm`, and a hash one of the live buckets still answers."""
     if domain.normalize_name(input.confirm) != src.name:
         would = await would_delete_answer(plan, as_of, held, with_hash=False)
+        what = "these documents" if deletes else "these messages"
         raise ValidationError(
-            f"Type the source's name ({domain.shown(src.name)}) in `confirm` to delete "
-            "these documents.",
+            f"Type the source's name ({domain.shown(src.name)}) in `confirm` to delete {what}.",
             code="CONFIRM_REQUIRED",
             would_delete=would.model_dump(mode="json"),
         )
@@ -1228,7 +1279,7 @@ async def _record_change_candidates(
 
 async def recount(src: KnowledgeSource, controls: Controls, held: HeldSet | None) -> dict[str, int]:
     """The governance row's counts under `controls`: one statement (and one more per
-    further list of held addresses one parameter carries)."""
+    further list of held addresses one parameter carries, twice for a chat source)."""
     found = await gov_store.counts(
         src.org,
         src.namespace,
@@ -1237,10 +1288,13 @@ async def recount(src: KnowledgeSource, controls: Controls, held: HeldSet | None
         cutoff=controls.cutoff(utc_now()) or _EPOCH,
         held=sorted(held.docs) if held is not None else (),
         whole_source_held=held is not None and src.name in held.sources,
+        threads=controls.rewrites_threads(src.kind),
+        held_tags=held.source_tags() if held is not None else (),
     )
+    # A held thread with messages past retention keeps them while held: pending, held.
     return {
-        "retention_pending": found.past,
-        "retention_pending_held": found.past_held,
+        "retention_pending": found.past + found.straddling_held,
+        "retention_pending_held": found.past_held + found.straddling_held,
         "retention_unknown_time": found.unknown_time,
     }
 

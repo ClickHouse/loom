@@ -14,15 +14,19 @@ module ClickHouse
     CODE_NETWORK = "NETWORK"
 
     # 5xx codes never resent, with their category (the TypeScript SDK's NEVER_RETRIED):
-    # a deployment's configuration, a model call that names no customer, and a write
-    # already committed whose rows are still on their way.
+    # a deployment's configuration, a model call that names no customer, a write already
+    # committed whose rows are still on their way, and a model provider past the server's
+    # retry share (a resend adds to the load the share sheds).
     NEVER_RETRIED = {
       "ANALYSIS_UNAVAILABLE" => "configuration",
       "ASSISTANT_UNAVAILABLE" => "configuration",
       "CODED_WIDTH_MISMATCH" => "configuration",
+      "EGRESS_REFUSED" => "configuration",
       "GATEWAY_REQUIRED" => "configuration",
       "MODEL_CALL_UNATTRIBUTED" => "internal",
+      "MODEL_ENDPOINT_INSECURE" => "configuration",
       "PUBLICATION_PENDING" => "dependency",
+      "RETRY_BUDGET_EXHAUSTED" => "dependency",
       "TENANCY_REFUSED" => "configuration"
     }.freeze
 
@@ -176,6 +180,36 @@ module ClickHouse
               "rolling upgrade an older build answers this way.",
               op: op, status: status, code: CODE, category: "dependency", retryable: true, request_id: request_id)
         @fields = fields
+      end
+    end
+
+    # A 2xx answer shows the server did not apply fields the request sent: it does not know
+    # them, as an older build during a rolling upgrade does not (see NotApplied). +fields+
+    # names them; +stored+ is true when a write was stored without them, and then a resend
+    # writes it again. Retryable only when nothing was stored.
+    class NotAppliedError < Error
+      CODE = "NOT_APPLIED"
+
+      # The request fields the answer shows were not applied, in the order the op lists them.
+      attr_reader :fields
+      # Whether the write was stored without them.
+      attr_reader :stored
+
+      alias stored? stored
+
+      def initialize(op, fields, stored, status:, request_id:)
+        done = stored ? "stored the write" : "answered"
+        @text = "#{op}: this server does not support #{fields.join(", ")}; it #{done} without " \
+                "#{fields.size == 1 ? "it" : "them"}"
+        super(@text, op: op, status: status, code: CODE, category: "dependency", retryable: !stored,
+                     request_id: request_id)
+        @fields = fields.freeze
+        @stored = stored
+      end
+
+      # The message every Loom SDK prints: it names the op, and the answer was a 2xx.
+      def to_s
+        @text
       end
     end
   end

@@ -1162,7 +1162,7 @@ def test_a_document_says_which_agent_and_session_wrote_it_and_what_it_is(gw: Gat
 
 
 def test_only_collection_admins_change_its_spend_policy_and_keep_other_settings(
-    gw: Gateway,
+    gw: Gateway, mint_test_token: Any
 ) -> None:
     tag = uuid.uuid4().hex[:8]
     collection = _collection(gw, "alice", f"col-budget-{tag}")
@@ -1200,6 +1200,25 @@ def test_only_collection_admins_change_its_spend_policy_and_keep_other_settings(
     assert gw.ok("alice", "namespace.get", {"namespace": collection}) == before
     changed = gw.ok("alice", "collection.budget_set", {**patch, "budget_alert_inbox": own_inbox})
     assert changed["changed"] and changed["daily_cost_cap_usd"] == 0.25
+    # The policy change is audited under the collection admin who made it. audit.list is
+    # not open to an end user, and an org admin reads no collection it holds no grant on.
+    audit = {"org": gw.org, "namespace": collection, "event_type": "collection.budget_set"}
+    auditor = mint_test_token(
+        org=gw.org, namespaces=["*"], roles=["platform_admin"], subject="auditor"
+    )
+
+    def audited() -> list[dict[str, Any]]:
+        r = httpx.post(
+            f"{gw.base}/v1/audit.list",
+            json=audit,
+            headers={"Authorization": f"Bearer {auditor}"},
+            timeout=60,
+        )
+        assert r.status_code == 200, r.text
+        return list(r.json()["rows"])
+
+    (row,) = wait_until(audited, max_wait=30, description="the budget write's audit row")
+    assert (row["actor"], row["namespace"]) == ("user:alice", collection)
     after = gw.ok("alice", "namespace.get", {"namespace": collection})
     expected = {
         **before,

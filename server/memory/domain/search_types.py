@@ -71,6 +71,8 @@ class SearchQuery:
     query_vec: list[float]
     top_k: int
     memory_type: str | None = None
+    # Internal, never on the wire: rows of any of these types, when `memory_type` is unset.
+    memory_types: tuple[str, ...] = ()
     user_id: str | None = None
     run_id: str | None = None
     # Read scope (server/identity/domain/read_scope.py): when set, only rows written

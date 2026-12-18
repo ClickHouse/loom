@@ -91,7 +91,8 @@ from server.knowledge.domain.sources import (
     stored_items,
     worker_source_marker,
 )
-from server.knowledge.store import pg_sources
+from server.knowledge.store import pg_source_retirements, pg_sources, source_retirements
+from server.knowledge.store.source_retirements import Retirement
 from server.settings import settings
 
 TABLE = "loom.knowledge_sources"
@@ -757,6 +758,17 @@ async def insert_source(src: KnowledgeSource, *, ch: _CHClient | None = None) ->
     await _insert(src, _raw_columns(src), ch=ch)
 
 
+async def insert_retired(src: KnowledgeSource, queued: Retirement) -> None:
+    """Under the Postgres authority, the inactive row of a source a removal retires and
+    `queued`, the entry that queues the retirement of its copies, in one transaction: the
+    removal and its entry commit together, or neither does."""
+    source_retirements.check(queued)
+    row = _row(src, _raw_columns(src))
+    async with pg.transaction() as conn:
+        await pg_source_retirements.put(queued, conn=conn)
+        await pg_sources.upsert(row, conn=conn)
+
+
 async def insert_worker_registration(src: KnowledgeSource, *, ch: _CHClient | None = None) -> None:
     """Write a new worker source registration: the only active worker row any path
     writes, and only one that decodes as a current registration. Every other write of a
@@ -1270,30 +1282,28 @@ async def slack_team_ids(
     """The distinct team ids of the namespace's Slack sources, sorted, MAX_SLACK_TEAMS at
     most: a source's row's and its sync state's copy, the empty one left out. On ClickHouse
     one statement over both tables, each leg on its sorting-key prefix; the prefix's colon
-    keeps out the governance, exclusions and retirement rows. In Postgres mode the copies
-    are read from the namespace's heads of loom.cursors."""
-    params: dict[str, Any] = {"org": org, "ns": namespace, "lim": MAX_SLACK_TEAMS}
-    legs = _ROW_TEAMS
-    if not pg.enabled():
-        legs += f" UNION ALL {_STATE_TEAMS}"
-        params["p"] = STATE_KEY_PREFIX
-    rows = await (ch or _default_client()).query_all(
-        f"SELECT DISTINCT team_id FROM ({legs}) WHERE team_id != '' "
-        "ORDER BY team_id LIMIT {lim:UInt32}",
-        params=params,
-    )
-    teams = {str(r["team_id"]) for r in rows}
+    keeps out the governance, exclusions and retirement rows. In Postgres mode the rows
+    are the namespace's source heads and the copies its heads of loom.cursors."""
     if pg.enabled():
         await pg_cursors.require_done(SYNC_STATE_COPY)
+        configs = await pg_sources.configs(org, namespace)
         details = await pg_cursors.details(SYNC_STATE_CONSUMER, org, namespace)
-        teams.update(map(_state_team, details))
+        teams = {_team(json_object(c)) for c in configs}
+        teams.update(_team(json_object(d).get("slack_config")) for d in details)
+    else:
+        rows = await (ch or _default_client()).query_all(
+            f"SELECT DISTINCT team_id FROM ({_ROW_TEAMS} UNION ALL {_STATE_TEAMS}) "
+            "WHERE team_id != '' ORDER BY team_id LIMIT {lim:UInt32}",
+            params={"org": org, "ns": namespace, "lim": MAX_SLACK_TEAMS, "p": STATE_KEY_PREFIX},
+        )
+        teams = {str(r["team_id"]) for r in rows}
     return tuple(sorted(teams - {""})[:MAX_SLACK_TEAMS])
 
 
-def _state_team(detail: str) -> str:
-    """The team id of a sync state's `slack_config` copy; '' when it holds none."""
-    copy = json_object(detail).get("slack_config")
-    team = copy.get("team_id") if isinstance(copy, dict) else None
+def _team(config: Any) -> str:
+    """The team id of a Slack config, a source row's or its sync state's copy; '' when it
+    holds none."""
+    team = config.get("team_id") if isinstance(config, dict) else None
     return team if isinstance(team, str) else ""
 
 
@@ -1627,8 +1637,9 @@ async def sources_changed_since(
     """The active sources whose registry row, exclusion list or sync row (under its name,
     or under its mirror and id) ClickHouse wrote at or after `after`, by org, namespace and
     name: what a Postgres restore to before then may have lost the full request of. In
-    Postgres mode the registry row is in Postgres and rewinds with the restore, so only the
-    ClickHouse rows written since name the sources, which Postgres then answers."""
+    Postgres mode the registry row and the exclusion list are in Postgres and rewind with
+    the restore, so only the ClickHouse sync rows written since name the sources, which
+    Postgres then answers."""
     if pg.enabled():
         names, ids = await _state_written_since(after, ch)
         return [_source(r) for r in await pg_sources.active_by(names, ids)]
@@ -1658,29 +1669,21 @@ async def sources_changed_since(
 async def _state_written_since(
     after: datetime, ch: _CHClient | None
 ) -> tuple[list[tuple[str, str, str]], list[tuple[str, str]]]:
-    """The sources named by an exclusion list or a sync row ClickHouse wrote at or after
-    `after`: (org, namespace, name) by a list or a row under its name, and (org, source id)
-    by a row under its mirror and id."""
+    """The sources named by a sync row ClickHouse wrote at or after `after`: (org,
+    namespace, name) by a row under its name, and (org, source id) by a row under its
+    mirror and id."""
     with sequential_reads():
         rows = await (ch or _default_client()).query_all(
             f"SELECT org, namespace, state_key FROM {STATE_TABLE} FINAL "
-            "WHERE (startsWith(state_key, {lists:String}) "
-            "OR startsWith(state_key, {states:String})) AND updated_at >= {after:DateTime}",
-            params={
-                "after": to_naive_utc(after),
-                "lists": EXCLUSIONS_PREFIX,
-                "states": STATE_KEY_PREFIX,
-            },
+            "WHERE startsWith(state_key, {states:String}) AND updated_at >= {after:DateTime}",
+            params={"after": to_naive_utc(after), "states": STATE_KEY_PREFIX},
         )
     names: list[tuple[str, str, str]] = []
     ids: list[tuple[str, str]] = []
     for r in rows:
         org, namespace, key = str(r["org"]), str(r["namespace"]), str(r["state_key"])
-        if key.startswith(EXCLUSIONS_PREFIX):
-            names.append((org, namespace, key.removeprefix(EXCLUSIONS_PREFIX)))
-        else:
-            names.append((org, namespace, key.removeprefix(STATE_KEY_PREFIX)))
-            ids.append((org, key.removeprefix(STATE_KEY_PREFIX)))
+        names.append((org, namespace, key.removeprefix(STATE_KEY_PREFIX)))
+        ids.append((org, key.removeprefix(STATE_KEY_PREFIX)))
     return names, ids
 
 

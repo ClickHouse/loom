@@ -16,9 +16,12 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from server.core import pg, pg_registry
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.grant_sql import LIVE_GRANT
+from server.core.naming import WILDCARD_REFUSED, fits_rule
 from server.identity.app import me_callers, me_service_accounts
+from server.identity.app.namespace_autoregister import NewNameRefused, refuse_new_name
 from server.memory.app import served_reads
 from server.observability.store.event_reads import MASKED_EVENTS
+from server.settings import settings
 
 me_router = APIRouter()
 
@@ -32,7 +35,9 @@ async def me_set_default_namespace(
 
     The MCP transport reads `loom.user_state` to resolve the caller's
     default workspace, so the dashboard's selection becomes the default for MCP
-    clients too — single source of truth across surfaces. The name is stored as
+    clients too — single source of truth across surfaces. A new name of another
+    alphabet than the rule's is refused as a first write into it is
+    (`namespace_autoregister.refuse_new_name`); any other name is stored as
     given: the read (`caller_home._gate_view`) counts it only where the token making
     the call reaches it by its claims and the caller's grants, never by platform
     reach, which also covers a grant revoked later.
@@ -49,6 +54,14 @@ async def me_set_default_namespace(
             status_code=422,
             detail={"code": "VALIDATION_FAILED", "message": "namespace required"},
         )
+    if namespace == "*":
+        raise HTTPException(
+            status_code=422, detail={"code": "VALIDATION_FAILED", "message": WILDCARD_REFUSED}
+        )
+    try:
+        await _refuse_new_name(request, org, namespace)
+    except NewNameRefused as e:  # a name no first write could start
+        raise HTTPException(status_code=422, detail={"code": e.code, "message": e.message}) from e
 
     now = naive_utc_now_seconds()
     # The row carries every column anything reads. `extraction_paused` is left to its
@@ -69,6 +82,44 @@ async def me_set_default_namespace(
         ],
     )
     return {"subject": subject, "org": org, "default_namespace": namespace}
+
+
+async def _refuse_new_name(request: Request, org: str, namespace: str) -> None:
+    """Raise NewNameRefused for a name of another alphabet than the rule's that is not in
+    use (`refuse_new_name`), and for one the bearer does not reach by its claims and grants
+    (`caller_home.reaches`) before anything is read of it, so the answer does not tell such
+    a token whether the name is in use."""
+    from server.auth.bearer import verify_bearer_header
+    from server.core.ch import get_client
+    from server.identity.app.caller_home import reaches
+
+    if fits_rule(namespace):
+        return
+    auth = await verify_bearer_header(
+        request.headers.get("Authorization"), fallback_org=settings.self_signup_org
+    )
+    if auth is not None and not await reaches(auth, org, namespace):
+        raise NewNameRefused()
+    await refuse_new_name(org, namespace, ch=get_client())
+
+
+@me_router.get("/v1/me/default-namespace")
+async def me_default_namespace(request: Request) -> dict[str, object]:
+    """Where a call from the bearer's token that names no namespace lands, in `org`, the
+    caller's (`caller_org`: the token's own, or for a `*` or org-less token the request
+    host's org, else the sign-up org): the namespace MCP fills into such a call
+    (`caller_home.default_and_readable`, none in an org this cell does not answer for:
+    `caller_home.answers_here`), never `*`. `namespace` is "" when the token has none
+    there; `readable` then lists the namespaces it names and may read, one of which such a
+    call names instead. The CLI asks this before a command that names no namespace."""
+    from server.auth.context import caller_org
+    from server.identity.app.caller_home import answers_here, default_and_readable
+
+    info = await me_callers.require_authed_info(request)
+    org = caller_org(info) or ""
+    here = bool(org) and await answers_here(info, org)
+    namespace, readable = await default_and_readable(info, org) if here else ("", [])
+    return {"org": org, "namespace": namespace, "readable": readable}
 
 
 _SHARING_WRITE_OPS = [

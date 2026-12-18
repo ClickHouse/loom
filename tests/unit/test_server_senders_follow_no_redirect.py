@@ -3,8 +3,9 @@ its body to the address it was given. One place asks a client to follow a redire
 factory of the shared clients in `server/clients/_http.py`, which follow one within the
 scheme, host and port of the request. One module reads an address a redirect names:
 `server/clients/recording.py`, a transcript link on the store's hosts, without the
-token. These scans read every module of the three packages but the client commands,
-which `test_cli_no_redirect.py` scans for the standard library's openers."""
+token. These scans read every module of the three packages, the client commands of
+`server/cli` with them; the commands' use of the standard library's openers is the one
+scan `test_cli_no_redirect.py` holds."""
 
 from __future__ import annotations
 
@@ -28,13 +29,11 @@ _OTHER_LIBRARIES = ("requests", "aiohttp", "urllib3", "httpcore", "http.client")
 
 
 def _modules() -> Iterator[tuple[str, str, ast.Module]]:
-    """Each module of the three packages outside `server/cli`: its path from the
-    repository root, its text and its tree."""
+    """Each module of the three packages: its path from the repository root, its text
+    and its tree."""
     for package in _PACKAGES:
         for path in sorted((ROOT / package).rglob("*.py")):
             name = path.relative_to(ROOT).as_posix()
-            if name.startswith("server/cli/"):
-                continue
             text = path.read_text(encoding="utf-8")
             yield name, text, ast.parse(text)
 
@@ -77,10 +76,16 @@ def _taken(tree: ast.Module) -> list[str]:
 def test_the_standard_library_opens_a_request_in_one_module_only() -> None:
     """Fails when a module names a function or class of the standard library that
     opens a request, called or not: such a request follows a redirect with every
-    header it holds. `local_models.py` reads pinned model files with no credential and
-    checks each by hash; `py_library_methods.py` holds the names as text, in a table
-    of library names."""
-    found = {name: names for name, _, tree in _modules() if (names := opener_names(tree))}
+    header it holds. `local_models.py` reads pinned model files with no credential,
+    checks each by hash and each redirect's host before it follows it;
+    `py_library_methods.py` holds the names as text, in a table
+    of library names. The client commands are left to the scan of
+    `test_cli_no_redirect.py`, which holds the openers they name."""
+    found = {
+        name: names
+        for name, _, tree in _modules()
+        if not name.startswith("server/cli/") and (names := opener_names(tree))
+    }
     assert found == {
         "server/code/domain/extract/py_library_methods.py": [
             "build_opener",
@@ -88,7 +93,7 @@ def test_the_standard_library_opens_a_request_in_one_module_only() -> None:
             "urlopen",
             "urlretrieve",
         ],
-        "server/embedding/local_models.py": ["urlopen()"],
+        "server/embedding/local_models.py": ["build_opener()"],
     }
 
 
@@ -124,12 +129,26 @@ def test_only_the_shared_client_factory_asks_a_client_to_follow_a_redirect() -> 
 
 def test_no_other_http_client_library_is_imported() -> None:
     """Fails when a module takes a name from a client library whose senders these
-    scans do not read, or one of the two modules that do takes another name or uses
+    scans do not read, or one of the four modules that do takes another name or uses
     its name once more. The cloud credential refresh opens the one session its
     credential library sends with, and the query-history reader names one error class
-    of its driver."""
+    of its driver. The two command modules name error and message classes of the
+    standard library's client and open no connection with it."""
     found = {name: names for name, _, tree in _modules() if (names := _taken(tree))}
     assert found == {
+        "server/cli/_client.py": [
+            "http.client",
+            "http.client.HTTPException",
+            "http.client.HTTPMessage",
+            "http.client.InvalidURL",
+            "http.client.InvalidURL.__name__",
+        ],
+        "server/cli/_ingest_http.py": [
+            "http.client",
+            "http.client.InvalidURL",
+            "http.client.InvalidURL",
+            "http.client.InvalidURL.__name__",
+        ],
         "server/knowledge/app/query_history_sources.py": [
             "aiohttp",
             "aiohttp.ClientConnectionError",

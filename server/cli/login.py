@@ -2,7 +2,7 @@
 copy-rule | proposals | review | history | corrections | reports | worklist | holds | audit |
 erasure | sources | memory | namespace | instructions | repo-group | docs | agent-use |
 rename-plan | lookup | suites | definitions | learnings | stewardship | tasks | git-hook |
-runs | guardrails | why | pr | catch-up | questions`:
+runs | guardrails | why | pr | catch-up | questions | parity`:
 use a Loom server from the terminal with the session `loom login` stores. They are the
 Python SDK's commands (`loom.cli`), so the CLI and `loom.login()` share one implementation and one
 credentials file; `main` hands their arguments straight to the SDK's parser.
@@ -46,17 +46,20 @@ SDK_COMMANDS = {
     "holds": "Place, change, list, read and release a namespace's legal holds, with what each "
     "covers and what a release lets run (`loom holds --help`).",
     "audit": "Check whether and why one document was deleted (`loom audit --help`).",
-    "erasure": "Preview one person's words in a namespace's meetings and chats, with what "
-    "could not be checked, names they may appear under and titles that name them, erase "
-    "what the preview answered, follow the erasures, and list or remove the words they keep "
-    "out of later syncs (`loom erasure --help`).",
+    "erasure": "Erase or export what is filed under a user id or namespaces; preview one "
+    "person's words in a namespace's meetings and chats, with what could not be checked, "
+    "names they may appear under and titles that name them, and erase what the preview "
+    "answered; follow the erasures, and list or remove the words they keep out of later "
+    "syncs (`loom erasure --help`).",
     "sources": "Read and change one source's retention and exclusion rules, previewed and "
     "confirmed, and turn a Zoom source's recording links on or off (`loom sources --help`); "
     "adding a source or its channels is the server CLI's `loom knowledge source`.",
-    "memory": "Preview one change over a set of memories and apply a plan file; preview the "
-    "merges of an agent's near-duplicates and merge the clusters named by hash; make a "
-    "memory kept for one session, branch or person apply everywhere; list, dismiss and "
-    "undecline user corrections; copy a memory into another namespace (`loom memory --help`).",
+    "memory": "Write, read and search memories (`loom memory set|get|search`, as `loom call "
+    "memory.set|get|search`); preview one change over a set of memories and apply a plan "
+    "file; preview the merges of an agent's near-duplicates and merge the clusters named by "
+    "hash; make a memory kept for one session, branch or person apply everywhere; list, "
+    "dismiss and undecline user corrections; copy a memory into another namespace "
+    "(`loom memory --help`).",
     "namespace": "List the namespaces you reach, show and set a namespace's settings, list "
     "and apply its tune drafts, take a namespace up and join one (`loom namespace --help`).",
     "instructions": "Render one instruction file into the files other coding agents read, "
@@ -101,6 +104,8 @@ SDK_COMMANDS = {
     "there, with the runs behind each pull request (`loom catch-up --help`).",
     "questions": "List the agent questions for you, read one, answer it or dismiss it "
     "(`loom questions --help`).",
+    "parity": "Replay a baseline system's recorded queries under read-only tokens and report "
+    "coverage, recall and identifier parity (`loom parity --help`).",
 }
 
 

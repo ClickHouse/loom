@@ -51,6 +51,12 @@ _NOT_READS = {
     # what it removed, `forget_published` also the snapshots later rows serve, which only
     # keep rows from a ClickHouse delete), and the check of what Postgres can store.
     "pg_datasets": {"storable", "upsert", "approve", "forget", "forget_published"},
+    # The payload's encoding, the ClickHouse projection of a claimed job, the record
+    # locks a caller's transaction takes, and purges, each in its own transaction.
+    "pg_records": {
+        "encode_payload", "decode_payload", "publish_rows", "lock_keys", "purge_records",
+        "purge_decision_heads",
+    },
 }  # fmt: skip
 
 _STORES = {
@@ -58,6 +64,7 @@ _STORES = {
     "pg_documents": "server/knowledge/store/pg_documents.py",
     "pg_jobs": "server/knowledge/store/pg_jobs.py",
     "pg_datasets": "server/knowledge/store/pg_datasets.py",
+    "pg_records": "server/memory/store/pg_records.py",
 }
 
 # Every module that calls a read of the journal stores, and why what it reads reaches

@@ -13,14 +13,17 @@ import logging
 from contextlib import nullcontext, suppress
 from typing import TYPE_CHECKING, Any
 
+from server.auth import sharing
 from server.auth.fanout import namespaces_to_search
 from server.core import request_work, scan_slots
 from server.core.cursor_envelope import filters_digest
 from server.core.diagnostics import private_work
 from server.core.errors import ValidationError
+from server.core.read_envelope import Coverage, LegCoverage, finish_coverage
 from server.core.vectors.private_first import search_private_first
 from server.embedding import get_embedder
 from server.embedding.bound import bounded_embed
+from server.embedding.documents import fit_inputs
 from server.identity.app import namespace_visibility
 from server.knowledge.api.models_knowledge import (
     KnowledgeSearchInput,
@@ -46,13 +49,14 @@ from server.knowledge.app import (
 )
 from server.knowledge.app import gaps as gaps_app
 from server.knowledge.app.marks_read import Key
-from server.knowledge.app.readable import readable_namespaces
+from server.knowledge.app.readable import readable_namespaces, readable_subset
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.app.source_corpus import LostCorpus
 from server.knowledge.app.source_search_proofs import SearchProofs
 from server.knowledge.domain import mark_notes, search_cursor
 from server.knowledge.domain.chunking import embedding_text
 from server.knowledge.domain.date_range import date_range
+from server.knowledge.domain.docset import DocSetFilter
 from server.knowledge.domain.document_review import ReviewRules
 from server.knowledge.domain.search_cursor import PageEdge, Position
 from server.knowledge.domain.search_match import check_every_token
@@ -63,6 +67,7 @@ from server.knowledge.domain.search_order import (
     newest_first,
 )
 from server.knowledge.store.documents import PageDocument
+from server.llm import endpoint_posture
 from server.memory.app.log_once import LogOnce
 from server.memory.app.read_receipts import note_document
 from server.memory.domain.use_guidance import document_guidance
@@ -191,12 +196,25 @@ class _SearchRenderer:
             lexical_methods=self.lexical.lexical_methods(),
             tie_shortlisted_legs=self.lexical.tie_shortlisted_legs(),
         )
+        if self.lexical.lexical_path() == "capped":
+            output.coverage = _sampled_coverage()
         if self.input.order == "recent":
             # Set, null included, only by a search ordered by date: the answer of a
             # ranked search, which is not paged, carries no such key.
             output.next_cursor = next_cursor
         output._query_vec, output._missed = self.query_vec, missed
         return output
+
+
+def _sampled_coverage() -> Coverage:
+    """The coverage of an answer a keyword ranking over a sample of a large namespace's
+    postings served: the documents leg partly searched (`lexical_capped`), so the answer
+    is not complete and its sentence ends with `ABSENCE_SENTENCE` whatever it holds. An
+    answer merged from searches carries it when any of them does."""
+    leg = LegCoverage(leg="knowledge", state="partial", reason="lexical_capped", lexical="capped")
+    return finish_coverage(
+        Coverage(complete=False, legs=[leg], summary=""), empty=False, view="summary"
+    )
 
 
 async def _documented(
@@ -471,6 +489,19 @@ async def shared_passages(org: str, namespace: str, query: str, top_k: int) -> l
     return [h for h in hits[:top_k] if 1.0 - h.distance >= close or h.keys_matched]
 
 
+async def _collection_and_inside(org: str, collection: str) -> tuple[list[str], list[str]]:
+    """What a search of `collection` reads under `namespace_scope: "this"`: the collection
+    and the collections inside it the caller reads, as a search of a folder reads its
+    sub-folders, level by level. One the caller may not read, or whose check could not
+    run, is left out and never refuses the search. Past `knowledge_search_max_namespaces`
+    besides the collection, the rest are skipped."""
+    # ponytail: one gate check a collection inside; a wide tree pays one cached check each.
+    inside = (await sharing.tree(org)).below(collection)
+    read = await readable_subset(org, collection, inside)
+    cap = settings.knowledge_search_max_namespaces
+    return read[: cap + 1], read[cap + 1 :]
+
+
 async def resolve_search(input: KnowledgeSearchInput) -> SearchRequest:
     from server.auth.context import current_auth
     from server.auth.gateway import is_end_user
@@ -505,6 +536,12 @@ async def resolve_search(input: KnowledgeSearchInput) -> SearchRequest:
     skipped: list[str] = []
     if input.namespaces:
         namespaces = await readable_namespaces(input.org, input.namespace, input.namespaces)
+    elif (
+        input.namespace_scope == "this"
+        and input.known_as_of is None
+        and sharing.is_collection(input.namespace)
+    ):
+        namespaces, skipped = await _collection_and_inside(input.org, input.namespace)
     else:
         namespaces, skipped = await namespaces_to_search(
             input.org,
@@ -567,6 +604,10 @@ async def _run_search(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
         else:
             results_per_ns = await _search_private_first(input, namespaces, search)
             ordinary, ordinary_dropped = results_per_ns, dropped.count
+    if lexical.lexical_path() == "capped":
+        # Once a request: its passes record their pages in one report, and the other
+        # searches of its answer (a repository's, a wider one) count nothing more.
+        lexical_leg.count_lexical_capped()
     if checked is not None and recent:
         # The fused list is cut at the leg's width, like each pass behind it.
         cut = sum(len(hits) for _, hits in results_per_ns) >= input.top_k * 3
@@ -646,6 +687,13 @@ def _narrows(input: KnowledgeSearchInput, name: str) -> bool:
     if name == "contains":
         return input.contains is not None
     return gaps_app.filtered(input, (name,))
+
+
+def docset_of(input: KnowledgeSearchInput) -> DocSetFilter:
+    """The document-set filter the request names, which every leg applies. The
+    whole-identifier flag without a literal has no effect, so it is dropped."""
+    whole = input.contains_whole and input.contains is not None
+    return DocSetFilter(contains=input.contains, contains_whole=whole)
 
 
 def _missed(
@@ -730,8 +778,9 @@ async def _rerank(
     """The first `top` fused hits in the reranker's order, the rest after it, and
     whether the reranker produced the order. Each candidate shows the chunk's context
     (title, description, breadcrumb) before its text. A held or refused model call fails
-    the search; on a timeout, or any other failure (the rerank service hands back its
-    input), the fused order is kept."""
+    the search, except one held for its endpoint's posture (`ModelEndpointInsecure`),
+    which keeps the fused order like a timeout or any other failure (the rerank service
+    hands back its input)."""
     from server.memory.app.rerank import RerankCandidate, rerank
 
     chars = settings.knowledge_search_rerank_excerpt_chars
@@ -752,15 +801,17 @@ async def _rerank(
             )
         )
     try:
-        # A slow provider costs the page its rerank, never the search its answer.
+        # A slow provider costs the page its rerank, never the search its answer. The call
+        # is judged by the namespace storing each candidate, a mirror's included.
         async with asyncio.timeout(settings.knowledge_search_rerank_timeout_s):
-            ordered = await rerank(
-                endpoint=endpoint,
-                prompt_template="",
-                query=query,
-                candidates=candidates,
-                excerpt_chars=chars,
-            )
+            with endpoint_posture.carrying(hit_documents.stored_at(h)[0] for h in head):
+                ordered = await rerank(
+                    endpoint=endpoint,
+                    prompt_template="",
+                    query=query,
+                    candidates=candidates,
+                    excerpt_chars=chars,
+                )
     except TimeoutError as e:
         # The search's own deadline, not the provider's failure: no health record.
         degradations.partial("rerank", "input_order_kept", e)
@@ -796,6 +847,7 @@ def _cursor_digest(input: KnowledgeSearchInput) -> str:
     # In the digest only when the request sets one, so a cursor of a request that sets
     # neither reads the same on a build without these fields.
     exact = tuple(name for name in ("match", "contains") if _narrows(input, name))
+    exact += ("contains_whole",) if docset_of(input).contains_whole else ()
     exact += ("include_hidden",) if input.include_hidden else ()
     return filters_digest(
         {
@@ -923,7 +975,7 @@ def _namespaces_search(
             formats=list(input.formats),
             block_types=list(input.block_types),
             every_token=words if input.match == "all" else [],
-            contains=input.contains or "",
+            docset=docset_of(input),
             tokens=tokens,
             keys=keys,
             recent=recent,
@@ -1120,25 +1172,16 @@ async def _narrow_spans(
     try:
         from server.memory.app.spans import best_spans
 
-        many = getattr(embedder, "embed_many", None)
-
-        async def _embed_one(text: str) -> list[float]:
-            if proofs is not None:
-                await proofs.check()
-            vector = await embedder.embed(text)
-            if proofs is not None:
-                await proofs.check()
-            return vector
-
         async def _embed_many(texts: list[str]) -> list[list[float]]:
-            if many is not None:
-                if proofs is not None:
-                    await proofs.check()
-                vectors = list(await many(texts))
-                if proofs is not None:
-                    await proofs.check()
-                return vectors
-            return [await _embed_one(text) for text in texts]
+            if proofs is not None:
+                await proofs.check()
+            # A window of a chunk sized in characters can pass the embedder's limit.
+            vectors = list(
+                await embedder.embed_many(await fit_inputs(embedder, texts, path="knowledge"))
+            )
+            if proofs is not None:
+                await proofs.check()
+            return vectors
 
         with traced("embed.compute.spans", n=len(top)):
             spans = await best_spans(query_vec, [h.content for h in top], _embed_many)

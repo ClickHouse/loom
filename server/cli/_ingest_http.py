@@ -8,6 +8,7 @@ refusing. Each request is opened by `_client.open_request`, which follows no red
 from __future__ import annotations
 
 import http.client
+import io
 import json
 import sys
 import time
@@ -19,7 +20,14 @@ from email.message import Message
 from typing import Any, Final
 
 from server.cli import _client
-from server.cli._client import address_refusal, count_notes, error_line, renewed, server_shown
+from server.cli._client import (
+    address_refusal,
+    count_notes,
+    error_line,
+    renewed,
+    server_shown,
+    shed_wait_s,
+)
 from server.cli._ingest_off_record import LedgerMark
 
 # not a setting: a 429 is refused before any work, so a resend is safe
@@ -79,6 +87,28 @@ def _retry_after(headers: Mapping[str, str] | Message[str, str] | None) -> float
 
 
 def _open(req: urllib.request.Request, headers: dict[str, str], timeout: float) -> Any:
+    """Open `req` (`_open_signed`). A call the server's request pool refused before it
+    ran (`shed_wait_s`) is sent once more after the wait it names, and the second answer
+    stands: `conversation.import` and `memory.set_from_messages` are batch and background
+    ops, which the pool refuses before it is full."""
+    try:
+        return _open_signed(req, headers, timeout)
+    except urllib.error.HTTPError as e:
+        if e.code != 429:
+            raise
+        raw = _error_body(e)
+        wait = shed_wait_s(e.code, raw)
+        if wait is None:
+            # Its body was read to tell; the caller reads it again from this copy.
+            raise urllib.error.HTTPError(
+                req.full_url, e.code, e.msg, e.hdrs, io.BytesIO(raw)
+            ) from None
+        e.close()
+    time.sleep(wait)
+    return _open_signed(req, headers, timeout)
+
+
+def _open_signed(req: urllib.request.Request, headers: dict[str, str], timeout: float) -> Any:
     """Open `req`. A 401 to a `loom login` session's token is answered by one refresh
     and the same request once more, and the second answer stands; the renewed token is
     left in `headers`, the dict the run's later calls are built from."""

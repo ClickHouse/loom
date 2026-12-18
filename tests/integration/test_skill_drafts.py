@@ -28,7 +28,7 @@ import pytest
 
 from tests.integration._eventually import wait_until
 from tests.integration._resources import unique_org
-from tests.integration._skills import draft_hint, draft_no_publisher
+from tests.integration._skills import draft_hint
 
 SKILL_MD = "---\nname: {name}\ndescription: How this team deploys.\n---\n\n{body}\n"
 REFERENCE = "# Reference\n\nCall `memory.search` first, then `loom_search`.\n"
@@ -191,8 +191,9 @@ def test_a_save_is_read_back(space: _Space, ch_client: Any) -> None:
                 "note": "first cut",
             }
         ],
-        # A draft, read by a writer, in a namespace that holds no admin grant.
-        "no_publisher": draft_no_publisher(),
+        # A draft, read with a token by a writer, in a namespace that holds no admin
+        # grant: it waits for another administrator.
+        "no_publisher": "no_other_admin",
         "self_publish": False,
         # A save is no fork.
         "forked": False,

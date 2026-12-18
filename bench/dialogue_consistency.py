@@ -643,7 +643,8 @@ def run_dialogue(
 ) -> list[TurnRow]:
     """Autoregressive: loom's own answer is the assistant turn from then on."""
     # The run suffix survives the length cap, so two runs never share a namespace.
-    head = f"{namespace_prefix}-{d.dialogue_id}"[:53]
+    # A LongMemEval question id (`gpt4_2655b836`) takes hyphens, as a namespace name does.
+    head = f"{namespace_prefix}-{d.dialogue_id}".lower().replace("_", "-")[:53]
     ns = f"{head}-{run_id[:6]}"
     loom.mint(ns)
     transcript: list[tuple[str, str]] = []

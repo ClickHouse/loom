@@ -39,6 +39,30 @@ Connect Claude Code:
 claude mcp add --transport http loom http://127.0.0.1:7777/mcp -s user
 ```
 
+## Start at login
+
+For a solo coding agent that needs Loom across sessions, install the user service
+on macOS or Linux with `systemd --user`. Use a persistent installation such as
+`pipx install --python 3.13 clickhouse-loom-lite`. Stop any foreground Lite on the
+same directory first. Run these commands as your own user, without `sudo`.
+
+```bash
+clickhouse-loom-lite service install
+clickhouse-loom-lite service status
+clickhouse-loom-lite service logs --follow
+```
+
+Install waits for readiness and prints the loopback URL and where to find the logs.
+Use `service install --path DIR --port PORT` to change the directory or port.
+Save settings and keys in `loom.env` in that directory and run
+`clickhouse-loom-lite service restart` to read them. The service definition does
+not copy your shell environment.
+
+Use `service stop` and `service start` for a temporary stop.
+`clickhouse-loom-lite service uninstall` stops the service and removes its login
+entry. Your data, settings and key stay in place. On Windows or without a user
+service manager, run `clickhouse-loom-lite` in a terminal.
+
 ## Models
 
 Loom Lite embeds on the CPU with a local model, `bge-small-en-v1.5` (384 dimensions),

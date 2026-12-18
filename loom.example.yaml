@@ -277,8 +277,7 @@ settings:
 
   # Send `vector_search_use_quantized_codes = 1` on vector-ranked reads whose column has
   # a `Quantized(...)` codec and whose table has no patch parts: a codes-first scan plus
-  # full-precision rescore. A replica that rejects the setting (code 115) drops the
-  # fragment and retries. [restart]
+  # full-precision rescore. [restart]
   # vector_search_quantized_codes: true
 
   # Refuse a `loom migrate` run, and so the boot migration, while new vector tables
@@ -378,6 +377,11 @@ settings:
   # thresholds were set on this model; a cheaper one is only safe for clears. [restart]
   # conflict_resolver_model: "gpt-6.1-sol"
 
+  # Chat model of the link and kind suggestion pass over coding captures. Its recorded
+  # precision was measured on this model at a pinned reasoning effort; "" = `llm_model`.
+  # Without this model's provider key the pass is off. [restart]
+  # memory_link_suggestions_model: "gpt-6.1-sol"
+
   # Model of the profile fold, which consolidates an identity's memories into its
   # profile; "" = `llm_model`. [restart]
   # profile_consolidation_model: ""
@@ -474,11 +478,14 @@ settings:
   # its native output width; responses must still match embedding_dim. [restart]
   # embedding_send_dimensions: false
 
-  # Attempts an embedding call makes on a retryable failure. [live]
-  # embedding_retry_attempts: 3
+  # Tokens one input to a compatible endpoint may hold, as its model states its context:
+  # 0 = unknown, and no input is checked or cut; otherwise at least 64. [restart]
+  # embedding_max_input_tokens: 0
 
-  # Longest backoff, in seconds, between two attempts of an embedding call. [live]
-  # embedding_retry_max_wait_s: 10.0
+  # Seconds an embedding call and its retries may take before it fails
+  # PROVIDER_UNAVAILABLE; an attempt in flight keeps the embedder's own request timeout
+  # (http_client_timeout_s, or llm_request_timeout_s on Bedrock). [live]
+  # embedding_retry_total_s: 60.0
 
   # OpenAI's API root, for the Responses API (<root>/responses) and embeddings: point it
   # at an OpenAI-compatible inference gateway in front of OpenAI (its /v1 root).
@@ -676,18 +683,22 @@ settings:
   # the most it has spent) and capped here. [restart]
   # llm_hidden_reasoning_reserve_max: 16384
 
-  # Seconds an LLM call waits for its reply before the client retries. Generous for
-  # hosted models, where only a hung connection reaches it; a model server on a CPU can
-  # need longer (the local preset sets 900). Calls that must be fast set their own,
-  # shorter deadline (HyDE, search budgets). [restart]
+  # Seconds an LLM call waits for its reply. Generous for hosted models, where only a
+  # hung connection reaches it; a model server on a CPU can need longer (the local
+  # preset sets 900). It bounds each attempt, which llm_retry_total_s never cuts. Calls
+  # that must be fast set their own, shorter deadline (HyDE, search budgets). [restart]
   # llm_request_timeout_s: 300.0
 
-  # Attempts an LLM call makes on a retryable failure (a 429, a 5xx, a dropped
-  # connection) before the fallback model takes over. [live]
-  # llm_retry_attempts: 4
+  # Seconds an LLM call and its retries may take before it fails PROVIDER_UNAVAILABLE,
+  # the fallback model included; an attempt in flight keeps llm_request_timeout_s.
+  # [live]
+  # llm_retry_total_s: 120.0
 
-  # Longest backoff, in seconds, between two attempts of an LLM call. [live]
-  # llm_retry_max_wait_s: 20.0
+  # Retries one process sends to one model or embedding provider, as a share of its
+  # first attempts to it over the last 60 s, never fewer than 3 a minute (0 turns
+  # retries off); past it a call fails RETRY_BUDGET_EXHAUSTED and no retry is sent.
+  # [live]
+  # upstream_retry_budget_ratio: 0.1
 
   # JSON {call: tokens} over LLM_MAX_TOKENS (in server/settings/catalog.py): the most
   # tokens one kind of LLM call may write, keyed by its `llm_stage`. A count below 1 is
@@ -699,6 +710,10 @@ settings:
   # overrides the class's cache default (a per-request pin wins); `strong`/`mid` false
   # bars the cascade from that tier. Unlisted = every tier eligible. [restart]
   # llm_policy_by_traffic_class: '{"bench": {"llm_cache": true}}'
+
+  # JSON {host: reason}: the plain-HTTP or keyless model endpoints that may receive
+  # restricted content; '{}' allows none beyond loopback. [live]
+  # model_endpoint_insecure_allowed: "{}"
 
   # Skip the rerank when the vector top hit's cosine is ≥ this (strong matches rank
   # reliably; the rerank costs ~500 ms). Fallback when the adaptive gate has no probe.
@@ -975,8 +990,15 @@ settings:
 
   # Seconds the `loom.revoked_tokens` snapshot is cached; verify checks both jti and sub
   # against it, so a revocation takes effect on other processes within this TTL (at once
-  # on the one that wrote it). [restart]
+  # on the one that wrote it). Under the Postgres authority each refresh reads only the
+  # revocations written since the last. [restart]
   # jwt_revocation_cache_ttl_seconds: 30.0
+
+  # Under the Postgres authority, seconds between a process's full reads of the
+  # revocations, which drop a revocation no stored row holds any more; the refreshes
+  # between them read only what was written since. Unused under ClickHouse-only, whose
+  # every refresh reads them in full. [live]
+  # jwt_revocation_full_read_seconds: 3600.0
 
   # Oldest revocation snapshot a process still trusts, seconds. Past it (refreshes keep
   # failing) every bearer is refused with a retryable 503. A subject's cached grants are
@@ -1135,15 +1157,19 @@ settings:
 
   # The services that sign a short-lived token per end user (a chat app in front of
   # Loom): JSON (or base64 JSON) {issuer: {"orgs": [...], "jwks_url": "https://…",
-  # "keys": {kid: RS256 public PEM}}}. `orgs` lists the orgs its tokens may name (exact
-  # names, or `prefix*`); its keys come from `jwks_url` (fetched on first use, again
-  # past `jwt_end_user_jwks_refresh_seconds`) and/or `keys`. A key here verifies only
-  # its own issuer's tokens, and only as an end user (`sub: user:<id>`, one listed
-  # `org`, an optional `agent: agent:<id>`), never any other token. Under the Postgres
-  # authority an org's admin also registers the org's own issuers with org.issuers.set.
-  # Empty: no end-user tokens of the deployment's issuers. A non-loopback bind refuses
-  # an inline RSA key under 2048 bits; a fetched symmetric key, or RSA key under 2048
-  # bits, is dropped. [restart]
+  # "keys": {kid: RS256 public PEM}, "required_claims": {...}}}. `orgs` lists the orgs
+  # its tokens may name (exact names, or `prefix*`); its keys come from `jwks_url`
+  # (fetched on first use, again past `jwt_end_user_jwks_refresh_seconds`) and/or
+  # `keys`. `required_claims` maps a claim name to an exact value or `prefix*`, at most
+  # 16 and never a bare `*`: every token must meet all of them, or it is refused (401,
+  # reason `authorized_party`), so a token the service signed for another application
+  # (its `azp`, say) is not accepted. A key here verifies only its own issuer's tokens,
+  # and only as an end user (`sub: user:<id>`, one listed `org`, an optional `agent:
+  # agent:<id>`), never any other token. Under the Postgres authority an org's admin
+  # also registers the org's own issuers with org.issuers.set. Empty: no end-user tokens
+  # of the deployment's issuers. A non-loopback bind refuses an inline RSA key under
+  # 2048 bits; a fetched symmetric key, or RSA key under 2048 bits, is dropped.
+  # [restart]
   # jwt_end_user_issuers_json: ""
 
   # The longest an end-user token may live, from its `iat` to its `exp`. [restart]
@@ -1177,6 +1203,16 @@ settings:
   # Requests in flight in one process that are not held calls or uploads; past it a
   # request gets 429 SERVER_BUSY (server/core/admission.py). 0 = no limit. [live]
   # max_in_flight_requests: 512
+
+  # Share of max_in_flight_requests in flight at which batch requests (bulk writes,
+  # imports, re-embeds) get 429 SERVER_BUSY; 0 admits one only on an idle process.
+  # [live]
+  # admission_share_batch: 0.5
+
+  # Share of max_in_flight_requests in flight at which background requests (the source
+  # worker protocol, work handed off after a session) get 429; at least the batch share.
+  # [live]
+  # admission_share_background: 0.8
 
   # Held calls in flight: task.watch, assistant answers, knowledge.download and
   # task.pull / task.updates long-polls; a long-poll past it waits as a request. 0 = no
@@ -3296,7 +3332,7 @@ settings:
   # content-less and already distilled: loom's own MCP tools (observing one copies a
   # memory outside the key the user can delete) and the harness's meta tools, which say
   # nothing about the task. "" disables the skip. [live]
-  # observe_skip_tools: "mcp__loom__*,mcp__plugin_clickhouse-loom*,mcp__plugin_loom*,loom_memory_*,loom_knowledge_*,loom_search,loom_observe*,loom_procedure_*,loom_context_*,loom_ask,ToolSearch,ListAgents,ListMcpResourcesTool,ReadMcpResourceTool,ReadMcpResourceDirTool,AskUserQuestion,TodoWrite,Skill,EnterPlanMode,ExitPlanMode,EnterWorktree,ExitWorktree"
+  # observe_skip_tools: "mcp__loom__*,mcp__plugin_clickhouse-loom*,mcp__plugin_loom*,loom_memory_*,loom_knowledge_*,loom_search,loom_fetch,loom_observe*,loom_procedure_*,loom_context_*,loom_ask,ToolSearch,ListAgents,ListMcpResourcesTool,ReadMcpResourceTool,ReadMcpResourceDirTool,AskUserQuestion,TodoWrite,Skill,EnterPlanMode,ExitPlanMode,EnterWorktree,ExitWorktree"
 
   # --- extraction queue ---
 
@@ -3387,9 +3423,11 @@ settings:
 
   # --- search ---
 
-  # Namespaces an all_mine knowledge.search reads besides the addressed one, at most;
-  # the rest come back in `namespaces_skipped`. Each search leg is one statement over
-  # all of them (measured 110 ms at 10,000 collections). [live]
+  # Namespaces a knowledge.search reads besides the addressed one, at most, under
+  # all_mine or for a collection under this (the collections inside it); the rest come
+  # back in `namespaces_skipped`. Each search leg is one statement over all of them
+  # (measured 110 ms at 10,000 collections). Every collection inside one searched is
+  # gated before the cut, one check each. [live]
   # knowledge_search_max_namespaces: 10000
 
   # Namespace kinds an all_mine knowledge.search spans (comma list over
@@ -3417,6 +3455,11 @@ settings:
   # [live]
   # knowledge_search_rerank_timeout_s: 8.0
 
+  # Merges keep loom.chunks' two text indexes (true) or leave both out, so literal
+  # filters scan merged parts (false). Applied by `loom migrate`; set it the same on
+  # every process. [restart]
+  # knowledge_text_index_merges: false
+
   # Namespaces of one org whose document vector search method may be `hnsw`. 0 turns the
   # HNSW index off for the deployment: no search uses an index and the index worker
   # drops every partition. Set 0 and wait for loom.chunk_vectors to empty before a
@@ -3426,6 +3469,36 @@ settings:
   # Live chunks a namespace must hold before knowledge.vector_search_set accepts `hnsw`:
   # below it brute force is as fast. [live]
   # knowledge_vector_index_min_chunks: 200000
+
+  # The default vector search method of documents: `exact`, `codes_first` or `hnsw`.
+  # Reported only: a search reads the namespace's `method` row, brute force with none.
+  # [live]
+  # vector_method_default_documents: "hnsw"
+
+  # The default vector search method of memories: `exact` or `codes_first` (exact on a
+  # table without a codec). No search reads it. [live]
+  # vector_method_default_memory: "codes_first"
+
+  # The default vector search method of a code branch's chunks, summaries and answers:
+  # `exact` or `codes_first` (exact on a table without a codec). No search reads it.
+  # [live]
+  # vector_method_default_code: "codes_first"
+
+  # The default vector search method of conversations and session summaries: `exact` or
+  # `codes_first` (exact on a table without a codec). No search reads it. [live]
+  # vector_method_default_conversations: "codes_first"
+
+  # The default vector search method of entities: `exact` or `codes_first` (exact on a
+  # table without a codec). No search reads it. [live]
+  # vector_method_default_entities: "codes_first"
+
+  # The default vector search method of tracker items: `exact` or `codes_first` (exact
+  # on a table without a codec). No search reads it. [live]
+  # vector_method_default_tracker: "codes_first"
+
+  # The default vector search method of categories, query nodes and events: `exact` or
+  # `codes_first` (exact on a table without a codec). No search reads it. [live]
+  # vector_method_default_other: "codes_first"
 
   # Seconds a replaced chunk version of a document of class `imported` is kept before
   # knowledge_retired_purge deletes it (a deleted one's, at least 90 days after the
@@ -3616,6 +3689,16 @@ settings:
   # Seconds the BM25 corpus statistics of a knowledge namespace are cached. [live]
   # knowledge_bm25_corpus_ttl_s: 300.0
 
+  # Live chunks from which a namespace's keyword ranking reads only the postings that
+  # can reach the page, with the same results; a smaller namespace scores every posting.
+  # [live]
+  # knowledge_bm25_prune_min_chunks: 1000000
+
+  # Postings blocks (128 postings each) one word of a pruned keyword ranking reads in a
+  # namespace; a needed word with more ranks a sample (coverage `lexical: capped`).
+  # [live]
+  # knowledge_bm25_capped_blocks_max: 10000
+
   # Seconds a repository's document list is cached for the docs section of a brief.
   # [live]
   # knowledge_repo_docs_list_ttl_s: 60.0
@@ -3623,7 +3706,8 @@ settings:
   # --- document extraction ---
 
   # Seconds one call to an extractor may take as a whole: reading its capabilities, or
-  # sending the original and reading its artifact. [restart]
+  # sending the original and reading its artifact. A call given a deadline of its own (a
+  # transcription's, from the media's length bound) takes that instead. [restart]
   # document_extractor_timeout_s: 180.0
 
   # Bytes of an extractor's response the server reads; a larger artifact is refused.
@@ -3909,6 +3993,19 @@ settings:
   # documents for decisions, counted over its own calls; the rest stays for requests.
   # [live]
   # knowledge_source_sync_cap_share: 0.25
+
+  # --- links and relations ---
+
+  # The most `derived_from` sources one document write names (knowledge.add, upsert, a
+  # bulk_add entry), 1 to 1,000; a write naming more is refused with 422
+  # `derived_from_limit`. [live]
+  # knowledge_derived_from_max: 50
+
+  # The most documents one `replaces` list names (add, upsert, a bulk_add entry,
+  # update_metadata), 1 to 100; more is refused with 422 `replaces_limit`. Frontmatter
+  # `replaces` and `supersedes` entries past it are stored, not linked, with a warning.
+  # [live]
+  # knowledge_replaces_max: 10
 
   # ===== The MCP transport: tool listing, lean results, session runs =====
 
@@ -4229,6 +4326,32 @@ settings:
   # Seconds before the re-check of unjudged `conflicted` rows runs again once its read
   # came back short; the read scans every `conflicted` row. [live]
   # memory_conflict_resolver_recheck_idle_seconds: 300.0
+
+  # Suggest kinds and links for the rows coding captures write, for a person to accept
+  # or reject; off (the default) writes no job, runs no pass, and the suggestion list
+  # says off. [live]
+  # memory_link_suggestions_enabled: false
+
+  # Seconds the suggestion worker waits after a pass; at least 1. [restart]
+  # memory_link_suggestions_interval_seconds: 15.0
+
+  # Seconds a suggestion pass may run before the supervisor abandons it; under the 180 s
+  # lease a job is claimed for, so no other pass takes a job this one still runs.
+  # [restart]
+  # memory_link_suggestions_max_pass_seconds: 120.0
+
+  # Model calls a suggestion pass makes at once. [live]
+  # memory_link_suggestions_concurrency: 4
+
+  # Share (0, 0.5] of the namespace's daily cost cap the suggestion pass may spend, and
+  # the share it leaves to every other caller: it also stops once the namespace has
+  # spent all but this share. Above half, that stop would come before the suggestion
+  # pass's own share. [live]
+  # memory_link_suggestions_cap_share: 0.25
+
+  # USD a day the suggestion pass may spend in a namespace with no daily cost cap; 0
+  # leaves it unbounded. [live]
+  # memory_link_suggestions_fallback_cap_usd: 0.25
 
   # Entries per bulk call that get the conflict check; later entries are written
   # unchecked and counted. 0 = none are checked. memory.import checks every entry
@@ -5840,13 +5963,15 @@ settings:
   # A principal's first write into a namespace with no loom.namespaces row inserts one:
   # owner = the person whose own token wrote (none on a name already in use, for a
   # service account's or delegated token, or from a token of another org), `kind =
-  # 'bench'` under a bench prefix, `retention_days = 0` (never a TTL). No ALTER.
-  # [restart]
+  # 'bench'` under a bench prefix, `retention_days = 0` (never a TTL). No ALTER. A first
+  # write into a new name of another alphabet than lowercase letters, digits and
+  # hyphens, with no rows stored under it, answers 422; with this off, a write registers
+  # nothing, so that refusal does not apply. [restart]
   # namespace_autoregister_enabled: true
 
   # Op-name prefixes the auto-register hook ignores: ops on a namespace rather than into
   # it, the code plane (registers `kind = 'code'` itself), and the operator planes.
-  # [restart]
+  # Their writes are not refused for a new name's alphabet either. [restart]
   # namespace_autoregister_skip_prefixes: "namespace.,code.,admin.,ops.,grants.,policy.,blacklist.,erasure.,stewardship."
 
   # Comma-separated name prefixes of throwaway harness namespaces: stamped `kind =
@@ -6253,6 +6378,21 @@ settings:
   # [live]
   # tenant_pool_reserve: 0.0
 
+  # The rate of an upstream budget with no declared, header or learned limit, requests a
+  # second, shared by every process (docs/architecture/upstream-budgets.md). [live]
+  # upstream_budget_unknown_rps: 5.0
+
+  # Seconds a source worker's reservation lasts without a renewal; per-call grants are
+  # sent within it. [live]
+  # upstream_budget_lease_seconds: 5
+
+  # The sync principal's weight in an upstream budget's fair share; a live caller weighs
+  # 1. [live]
+  # upstream_budget_sync_weight: 1.0
+
+  # Off: one GCRA per budget, with no shares between principals. [live]
+  # upstream_budget_fair_share: true
+
   # ===== Process shape, deployment, event stream and cost budgets =====
 
   # Deployed git commit, stamped at image build (ARG LOOM_BUILD_COMMIT) and shown in
@@ -6452,6 +6592,16 @@ settings:
   # Idle connections each shared outbound HTTP client keeps for reuse. [restart]
   # http_client_max_keepalive_connections: 20
 
+  # Hosts outbound calls may reach under outbound_hosts_mode, comma-separated: a host, a
+  # .suffix (a domain and its subdomains) or a CIDR; endpoint settings' URL hosts are
+  # listed too. [live]
+  # outbound_hosts_allowlist: ""
+
+  # off: no check. report: a call to an unlisted host is logged and sent. enforce: it is
+  # refused (EGRESS_REFUSED); needs a list, and waits until every process runs the
+  # check. [live]
+  # outbound_hosts_mode: "off"
+
   # --- timeouts, budgets and caches ---
 
   # First wait, in seconds, after a worker's pass fails; it doubles per failure up to
@@ -6478,14 +6628,18 @@ settings:
   # The sweep that deletes originals no live document points at: those of deleted and
   # re-uploaded documents, and of documents that retention (retention_documents_days, a
   # namespace's retention_days; the ClickHouse authority only) aged out. Their bucket
-  # objects go with them; a walk of the bucket deletes any object left. [restart]
+  # objects go with them; a walk of the bucket deletes any object left. Under the
+  # Postgres authority it also switches the walk of the context offload objects (the
+  # context_offload_gc worker). [restart]
   # document_blob_gc_enabled: true
 
-  # Pages of 1,000 bucket keys the sweep's walk reads a pass, from where the last
-  # stopped: one walk takes a pass per this many thousand keys. [restart]
+  # Pages of 1,000 bucket keys each bucket walk (the originals', the offloads') reads a
+  # pass, from where the last stopped: one walk takes a pass per this many thousand
+  # keys. [restart]
   # document_blob_gc_object_pages: 20
 
-  # Seconds between document-original GC sweeps. [restart]
+  # Seconds between document-original GC sweeps, and between passes of the context
+  # offload objects' walk. [restart]
   # document_blob_gc_interval_seconds: 3600
 
   # Seconds an original must have gone unwritten before the sweep may remove it. A write
@@ -6501,19 +6655,23 @@ settings:
 
   # Where a new original's bytes go: `clickhouse` (the row's `data`) or `s3` (an object
   # in document_s3_bucket); an original is read from where its row says. Under the
-  # Postgres authority it also places a new compiler-tier upload's parts. [restart]
+  # Postgres authority it also places a new compiler-tier upload's parts, and a new
+  # context offload's bytes: an object with `s3`, a `loom.context_blobs` row of their
+  # own with `clickhouse`. [restart]
   # document_object_store: "clickhouse"
 
-  # The S3-compatible bucket originals are written to, read from and erased from;
-  # required with document_object_store=s3 and while any object is left under the prefix
-  # or the compiler-tier parts' root: an erasure of a namespace whose originals or parts
-  # lie elsewhere fails. [restart]
+  # The S3-compatible bucket originals, and context offloads under the Postgres
+  # authority, are written to, read from and erased from; required with
+  # document_object_store=s3 and while any object is left under the prefix, the
+  # compiler-tier parts' root or the context offloads' root: an erasure of a namespace
+  # whose originals or parts lie elsewhere fails. [restart]
   # document_s3_bucket: ""
 
-  # Key prefix inside document_s3_bucket; each object is
-  # `<prefix>/<org>/<namespace>/<sha256>/<write id>`. Compiler-tier upload parts sit
-  # beside it under `<prefix>-scip/`, which needs a lifecycle rule expiring them 7 days
-  # after they are written. [restart]
+  # Key prefix inside document_s3_bucket; each original is
+  # `<prefix>/<org>/<namespace>/<sha256>/<write id>`, and each context offload under the
+  # Postgres authority `<prefix>-offloads/<org>/<namespace>/<user_id>/<write id>`.
+  # Compiler-tier upload parts sit beside it under `<prefix>-scip/`, which needs a
+  # lifecycle rule expiring them 7 days after they are written. [restart]
   # document_s3_prefix: "loom/originals"
 
   # Endpoint of an S3-compatible store; empty is AWS S3 for document_s3_region.
@@ -6800,8 +6958,11 @@ settings:
   # lanes to publish its commit (on a replicated ClickHouse, with their confirm) before
   # it answers PUBLICATION_PENDING, holds the deliveries of a commit it writes
   # ClickHouse rows of its own for, and how long a knowledge write holds its document's
-  # delivery and a session digest its delivery rows. At least 5, so a memory write waits
-  # at least 5 seconds before it answers PUBLICATION_PENDING. [restart]
+  # delivery, a session digest its delivery rows, and a shared copy's promotion, demote
+  # or vector repair its `shared.publish` job for its own send (a demote adds its wait
+  # for the sends it scrubbed; a promotion or demote whose send outlasts the lease
+  # answers PUBLICATION_PENDING). At least 5, so a memory write waits at least 5 seconds
+  # before it answers PUBLICATION_PENDING. [restart]
   # pg_publish_lease_seconds: 5
 
   # Seconds the knowledge delivery worker holds a knowledge document's delivery, and a

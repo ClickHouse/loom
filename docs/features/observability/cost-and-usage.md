@@ -41,7 +41,8 @@ flowchart LR
    ([cost accounting](../../architecture/llm-architecture.md#cost-accounting)).
 2. **Ledger row.** When the op finishes, the accumulator drains into its `agent_events`
    row: `input_tokens`, `output_tokens`, `embedding_tokens`, `upstream_cost_usd`, `model`,
-   `llm_calls`, plus identity, latency and outcome ([the ledger](./telemetry.md#the-ledger)).
+   `llm_calls`, `unpriced_calls` and `cost_by_model`, plus identity, latency and outcome
+   ([the ledger](./telemetry.md#the-ledger)).
 3. **Worker spend.** A worker pass that spent calls `emit_worker_cost_event_for`
    (`server/workers/cost_event.py`): an `agent_events` row with `kind='worker'` under the
    `(org, namespace)` the work was for, plus the `loom.cost.usd` and `loom.tokens`
@@ -76,14 +77,31 @@ flowchart LR
 | `include_cache`                              | read the exact-prompt LLM response cache's totals (default on)                                                                                     |
 
 Each row carries `ops`, `errors`, `tokens` (LLM input plus output), `embed_tokens`,
-`cost_usd` and `latency_p50_ms` / `p95` / `p99`. The output adds `total_ops`,
+`cost_usd`, `latency_p50_ms` / `p95` / `p99`, `response_tokens` and
+`response_tokens_basis`. `response_tokens` is what the row's ops handed back to the
+agent, in estimated tokens: UTF-8 bytes divided by four, by content class
+([telemetry](telemetry.md#the-ledger)). `response_tokens_basis` names that basis,
+`estimated_bytes_by_class`; the figure is never a provider's count. Rows an older build
+wrote count JSON characters divided by four, so a window that spans an upgrade mixes
+the two (`build_commit` tells them apart). The output adds `total_ops`,
 `total_errors`, `total_cost_usd`, and `cache_hits` / `cache_saved_usd`: LLM calls served
 from the response cache and their estimated price-table savings. `total_cost_usd`
 sums recorded cost estimates, excluding those cache savings.
 
 Grouping or filtering by a dimension the roll-up lacks (`memory_key`, `user_id`, `model`,
 `traffic_class`, `instance_label`, `build_commit`) switches to a scan of `agent_events`:
-same shape, more reads. Per-row `cache_hits` are filled only on the scan path.
+same shape, more reads. Per-row `cache_hits` and `response_tokens` are filled only on
+the scan path; a roll-up row reads `response_tokens` as `null`.
+
+Grouped by `model`, each model an op called gets its own spend and tokens, read from the
+ledger row's `cost_by_model`: an op that answers on a cheap model and escalates to a
+stronger one books each model's share under that model, and its embedding calls under
+the embedding model, whose `embed_tokens` they fill. An op of two models counts in both
+rows' `ops` and `errors`, and once in `total_ops` and `total_errors`, under its costliest
+model, which also carries its `cache_hits` and `response_tokens`. An op that called no
+model reads under `''`.
+A row without `cost_by_model` (written by a build that does not fill it) books its whole
+spend, embedding included, under the row's `model`, the LLM model it spent most on.
 
 `traffic_class` is a token claim (`production`, `interactive`, `bench`); `instance_label`
 is the process that wrote the row. A bench run with a service-account token is
@@ -141,7 +159,7 @@ callers skip their paid step, or refuse where noted:
 
 | Where        | Gated                                                                                                                                                                      |
 | ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| workers      | entity extractor, code summarizer, code ingest, conflict resolver, knowledge gaps, query history, document source sync                                                     |
+| workers      | entity extractor, code summarizer, code ingest, conflict resolver, link suggestions, knowledge gaps, query history, document source sync                                   |
 | request path | `memory.ask` and `code.ask` synthesis (retrieval still answers), `knowledge.synthesize`, the `expand` leg and pick call of `code.search`, `knowledge.gaps.draft` (refuses) |
 
 Callers not in the table do not check the cap, for example embeddings in direct
@@ -150,6 +168,14 @@ Callers not in the table do not check the cap, for example embeddings in direct
 knowledge gaps, query history, document source sync and the definition drafting step
 that query history and `knowledge.gaps.draft` share pass `fail_open=False` and instead
 fail closed: a failed spend read skips that model work.
+
+The link suggestion pass checks its own share of the cap
+(`LOOM_MEMORY_LINK_SUGGESTIONS_CAP_SHARE`) and leaves the same share to every other caller:
+it skips its call once its own spend reaches its share or the namespace's spend reaches
+the rest of the cap, and, in an uncapped namespace, once its own spend reaches
+`LOOM_MEMORY_LINK_SUGGESTIONS_FALLBACK_CAP_USD`
+([link suggestions](../memory/link-suggestions.md#model-and-cost)). A failed spend read
+makes no call either, but is not a reached cap: the job waits for the next pass.
 
 The native assistant checks its own share of the cap (`LOOM_ASSISTANT_BUDGET_SHARE`)
 instead. It refuses a question with a retry hint once its share or the namespace's whole

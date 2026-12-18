@@ -97,8 +97,8 @@ and a loopback ClickHouse HTTP endpoint over the same engine
 chDB lets one process open a data directory; a second one is refused by the engine
 (`Cannot lock file`). Lite is therefore one local daemon per data directory, not a
 library that each client loads. `loom lite` (`server/cli/lite.py`) supervises two
-children. Each runs in its own process group so that the supervisor can stop both
-when it receives Ctrl-C.
+children. In the foreground each runs in its own process group so that the supervisor
+can stop both when it receives Ctrl-C.
 
 - It loads the settings first, so a refused setting stops it before anything starts.
 - On Linux and macOS it makes the directory owner-only (`0700`). On Windows it checks
@@ -158,6 +158,39 @@ when it receives Ctrl-C.
 The settings refuse what would open the directory from a second process:
 `LOOM_WEB_WORKERS` above 1, and workers in a child process
 (`LOOM_WORKERS_PROCESS=child` with `auto` workers in a deployment).
+
+## User service
+
+For a solo coding agent, use `clickhouse-loom-lite service install` to keep Lite
+available across terminal sessions. It runs the same supervisor at login on macOS
+and Linux with a systemd user manager. `loom lite service` accepts the same commands.
+Both entry points run in the foreground when called without a subcommand.
+
+`server/cli/lite_service.py` writes one service per user. Install records the absolute
+command and data directory and the loopback port. It refuses root, a directory held by
+a foreground supervisor and an occupied port. Stop that process first or pass
+`--path DIR --port PORT` to `service install`. Repeating the same install leaves a
+running supervisor in place. A changed definition replaces it. Settings and keys
+belong in the directory's `loom.env`. Install copies no shell variables into the
+definition.
+
+- On macOS, launchd loads `~/Library/LaunchAgents/com.clickhouse.loom-lite.plist`
+  in the user's graphical login session. It keeps the supervisor running and sends
+  both output streams to `logs/lite.log` under the data directory. The children stay
+  in the agent's process group so launchd can reap them if the supervisor dies.
+  A stop unloads the agent so launchd cannot immediately restart it.
+- On Linux, `systemctl --user` enables `loom-lite.service` for `default.target`.
+  The unit lives in `~/.config/systemd/user/` under the default configuration root.
+  It restarts on failure and logs to the user journal. `KillMode=mixed` sends
+  SIGTERM to the supervisor so it can drain both children itself.
+
+Install, start and restart wait for the supervisor PID from the service manager
+to match `lite.json`, the server PID to match `/v1/health` and `/v1/health/ready`
+to return 200. `service status` shows the manager state and server health.
+`service logs` prints recent output and `--follow` keeps it open.
+Both managers allow 35 seconds for the supervisor's 30-second shutdown.
+`service stop` leaves the login entry in place. `service uninstall` removes it and
+keeps the data directory, including `loom.env` and `loom.key`.
 
 ## Defaults
 
@@ -253,11 +286,15 @@ chdb-core release to install (`server.core.chdb.MIN_CHDB_CORE`).
 The server parses no original in its own process, on Lite as on a server. `loom lite`
 starts the reference extractor (`python -m loom_extractor`, in the server wheel) on a
 free loopback port with a token made for that start, and points the server at it, unless
-a setting names an extractor (`LOOM_DOCUMENT_EXTRACTOR_URL` or
-`LOOM_DOCUMENT_EXTRACTORS_JSON`). The extractor's environment holds its own
-`LOOM_EXTRACTOR_*` settings, from `loom.env` and the shell's over them, and nothing
-else, so a parser a hostile file takes over finds no provider key in it. Its log is
-`<data>/extractor.log`.
+a setting names a document extractor (`LOOM_DOCUMENT_EXTRACTOR_URL`, or a document
+format's route in `LOOM_DOCUMENT_EXTRACTORS_JSON`; a route for `audio` or `video` names
+a transcriber, which leaves the reference extractor in place). The server gets the
+start's token under the extractor's URL in `LOOM_DOCUMENT_EXTRACTOR_TOKENS_JSON`, beside
+the operator's entries, and `LOOM_DOCUMENT_EXTRACTOR_TOKEN` stays as the operator set
+it, so a transcriber's route keeps its token and no other service receives the start's
+token. The extractor's environment holds its own `LOOM_EXTRACTOR_*` settings, from
+`loom.env` and the shell's over them, and nothing else, so a parser a hostile file takes
+over finds no provider key in it. Its log is `<data>/extractor.log`.
 
 The extractor runs as the user, with no container around it, so `loom lite` names the
 data directory in `LOOM_EXTRACTOR_PRIVATE_DIR`. Each extraction runs in a confined

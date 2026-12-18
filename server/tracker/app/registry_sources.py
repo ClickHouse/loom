@@ -11,7 +11,7 @@ holds it (`registered`) and merges it UNDER the operator's JSON (a JSON entry wi
 
 The password is stored encrypted at rest (Fernet, key derived from the
 deployment's JWT secret — the code plane's shape) and never leaves this
-process except toward the source itself.
+process except toward the source itself. A retired row keeps no password.
 """
 
 from __future__ import annotations
@@ -177,7 +177,9 @@ def _row(src: DbSource, *, active: bool, now: Any) -> dict[str, Any]:
         "secure": bool(src.secure),
         "database": src.database,
         "user": src.user,
-        "password_enc": encrypt_password(src.password),
+        # No read returns a retired row's password, so the row keeps none: a sealed copy
+        # would outlive the source and be sealed again at every rotation.
+        "password_enc": encrypt_password(src.password) if active else "",
         "namespaces_json": json.dumps(src.namespaces, sort_keys=True),
         "created_by": src.created_by,
         "mapping_json": src.mapping_json,
@@ -198,8 +200,9 @@ async def insert_source(src: DbSource, *, active: bool = True, ch: Any | None = 
 
 
 async def deactivate_source(org: str, name: str, *, ch: Any | None = None) -> bool:
-    """Retire a source: a new version of its row with active=false, every
-    other column carried forward (ReplacingMergeTree). False when unknown."""
+    """Retire a source: a new version of its row with active=false and no
+    password, every other column carried forward (ReplacingMergeTree). False
+    when unknown."""
     src = find(org, name)
     if src is None:
         return False

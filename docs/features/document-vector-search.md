@@ -47,6 +47,7 @@ State: off
 The benchmark has no row at this vector width. Each build checks recall on the namespace's own chunks before a search uses the index.
 An HNSW index of this namespace's 1,200,000 chunks: about 7.5 GiB more storage, 754.2 MiB of ClickHouse index cache, about 29 min to build.
 hnsw may be set.
+Class defaults: documents hnsw; memory codes_first; code codes_first (exact: code_chunks_prefix); conversations codes_first; entities codes_first; tracker codes_first; other codes_first (exact: events, query_nodes)
 ```
 
 | Field              | Holds                                                                                                                                                                                                    |
@@ -68,6 +69,7 @@ hnsw may be set.
 | `reference`        | The benchmark row nearest the namespace's size at the deployment's vector width: recall@10 and p95 of both methods for the default search. Null when it has no row.                                      |
 | `eligible`         | Whether `hnsw` may be set now.                                                                                                                                                                           |
 | `refusal`          | The sentence a set to `hnsw` would be refused with; empty when `eligible`.                                                                                                                               |
+| `class_defaults`   | Every vector class with its default method ([vector classes](#vector-classes-and-their-default-method)).                                                                                                 |
 
 Recall is shown beside time: `reference` carries both methods' recall and both
 methods' p95, on synthetic vectors, and the command prints them in one sentence. At a
@@ -122,16 +124,16 @@ refusal a real call would get. The answer of a set carries the status fields and
 `hnsw` is refused, with `PRECONDITION_FAILED` (`reason: "not_eligible"`) and one
 sentence, while the deployment cannot serve an index of the namespace:
 
-| Refused while                                                                                          | Until                                                                   |
-| ------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------- |
-| the index is turned off for the deployment                                                             | an operator raises `LOOM_KNOWLEDGE_VECTOR_INDEX_MAX_NAMESPACES_PER_ORG` |
-| a server below this release is live                                                                    | the rolling upgrade is over and no such server is live                  |
-| a ClickHouse replica runs a release older than 26.4, the oldest Loom runs on, or its release is unread | ClickHouse is upgraded                                                  |
-| the namespace is an access mirror or a code store                                                      | never: Loom keeps those for its own rows                                |
-| the namespace has fewer live chunks than `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS`                      | it grows; below the minimum the scan is as fast                         |
-| chunks expire by a retention on the deployment or the namespace                                        | the retention is removed                                                |
-| the org already has as many indexed namespaces as it may                                               | one of them is set to `brute_force`                                     |
-| ClickHouse's vector index cache has no room for the graph                                              | an operator raises `vector_similarity_index_cache_size`                 |
+| Refused while                                                                                                | Until                                                                   |
+| ------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------- |
+| the index is turned off for the deployment                                                                   | an operator raises `LOOM_KNOWLEDGE_VECTOR_INDEX_MAX_NAMESPACES_PER_ORG` |
+| a server below this release is live                                                                          | the rolling upgrade is over and no such server is live                  |
+| a ClickHouse replica runs a release older than 26.8.66.20, the oldest Loom runs on, or its release is unread | ClickHouse is upgraded                                                  |
+| the namespace is an access mirror or a code store                                                            | never: Loom keeps those for its own rows                                |
+| the namespace has fewer live chunks than `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS`                            | it grows; below the minimum the scan is as fast                         |
+| chunks expire by a retention on the deployment or the namespace                                              | the retention is removed                                                |
+| the org already has as many indexed namespaces as it may                                                     | one of them is set to `brute_force`                                     |
+| ClickHouse's vector index cache has no room for the graph                                                    | an operator raises `vector_similarity_index_cache_size`                 |
 
 A fact that cannot be read refuses `hnsw`. `brute_force` is never refused.
 
@@ -143,14 +145,41 @@ drops the index's storage about 90 seconds later; the documents are untouched.
 [The index build](../architecture/clickhouse.md#the-index-row-is-written-first) has the
 statements.
 
+## Vector classes and their default method
+
+Every vector column Loom stores belongs to one of seven vector classes: `documents`
+(document chunks), `memory`, `code`, `conversations`, `entities`, `tracker` and
+`other` ([vector classes](../architecture/clickhouse.md#vector-classes) has the columns
+of each). Each class has a default method, a platform setting, and the status reports
+them all under `class_defaults`, each as `vector_class`, `method` and `exact_tables`:
+
+| Method        | What it does                                                                                                                                                   |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `exact`       | A full-precision scan.                                                                                                                                         |
+| `codes_first` | A scan of the column's Quantized codes, rescored at full precision. A table whose vector column carries no codec is read exactly, and `exact_tables` names it. |
+| `hnsw`        | A graph index. Documents only.                                                                                                                                 |
+
+The defaults are reported, and no search reads them: a namespace keeps the method
+its row stores, and one with no row is ranked by brute force. A default is changed by a
+platform administrator (`/v1/admin/settings.set`), and a method this release does not
+serve for the class is refused.
+
+A later release can store a method this one does not serve, such as `ivf`, or a method
+for another class or for a part of a namespace. This release ranks a namespace whose
+stored method is anything but `hnsw` by brute force, so while a fleet runs both releases
+a search returns the same rows from either. A set to `brute_force` over such a stored
+method writes `brute_force`.
+
 ## Settings
 
-Both are live settings ([configuration](../reference/configuration.md)).
+All are live settings ([configuration](../reference/configuration.md)).
 
-| Setting                                              | Default  | Meaning                                                                                       |
-| ---------------------------------------------------- | -------- | --------------------------------------------------------------------------------------------- |
-| `LOOM_KNOWLEDGE_VECTOR_INDEX_MAX_NAMESPACES_PER_ORG` | `4`      | The namespaces of one org that may have an index. `0` turns the index off for the deployment. |
-| `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS`             | `200000` | The live chunks a namespace needs before `hnsw` may be set.                                   |
+| Setting                                              | Default       | Meaning                                                                                                                               |
+| ---------------------------------------------------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `LOOM_KNOWLEDGE_VECTOR_INDEX_MAX_NAMESPACES_PER_ORG` | `4`           | The namespaces of one org that may have an index. `0` turns the index off for the deployment.                                         |
+| `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS`             | `200000`      | The live chunks a namespace needs before `hnsw` may be set.                                                                           |
+| `LOOM_VECTOR_METHOD_DEFAULT_DOCUMENTS`               | `hnsw`        | The default method of the documents class: `exact`, `codes_first` or `hnsw`.                                                          |
+| `LOOM_VECTOR_METHOD_DEFAULT_<CLASS>`                 | `codes_first` | The default method of each other class (`MEMORY`, `CODE`, `CONVERSATIONS`, `ENTITIES`, `TRACKER`, `OTHER`): `exact` or `codes_first`. |
 
 With the first at `0`, no server writes an index row or reads an index, `hnsw` is
 refused, and the index build drops every index's storage about 90 seconds after it

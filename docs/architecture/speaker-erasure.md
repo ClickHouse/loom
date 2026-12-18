@@ -357,7 +357,10 @@ write that an entry hits on a held document stores the person's turns: both writ
 row (`erasure_hold_waits`, with the entry id and the turns kept) with `reopen_done`, so
 turns stored again under a later hold are erased at its release too. A held write where
 the person only attends, or only a title names them, writes its wait row too, with no
-turn counted. On release the runner (`hold_waits.RELEASE_RUNNERS["speaker"]`,
+turn counted. A sync write reads the holds of where its document lives, a mirrored
+source's in its mirror: from its gate, or once per pass for a turn the gate does not
+serve. Holds that cannot be read fail a write an entry hits, so nothing is stored
+without turns a hold may keep. On release the runner (`hold_waits.RELEASE_RUNNERS["speaker"]`,
 `speaker_saga.erase_released`) reads the entry and, for each document no other hold
 keeps, purges the decisions that quote the person, rewrites the head, removes a deleted
 one for good and purges the versions below. The keys of the decisions it finds are

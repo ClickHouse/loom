@@ -96,8 +96,8 @@ process keeps one session whose inference holds every thread the process has.
 
 ### Protocol and paths
 
-The `Embedder` protocol is `model_name`, `dim`, `async embed(text)` and
-`async embed_many(texts)`.
+The `Embedder` protocol is `model_name`, `dim`, `max_input_tokens`, `count_tokens(text)`,
+`async embed(text)` and `async embed_many(texts)`.
 
 | Path                 | Sends                      | Used by                                                                  |
 | -------------------- | -------------------------- | ------------------------------------------------------------------------ |
@@ -129,14 +129,53 @@ The `Embedder` protocol is `model_name`, `dim`, `async embed(text)` and
   `LOOM_CODE_SEARCH_VECTOR_MODELS`. A secondary embedder never falls back to the fake; a
   missing key raises.
 
+### Input limits
+
+Every embedder counts an input's tokens its own way (`count_tokens`) and states the most
+one input may hold (`max_input_tokens`). Nothing past the limit is cut silently:
+
+| Embedder   | Counts with                                        | Limit                                                                                                   |
+| ---------- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| local      | the model's own tokenizer, special tokens counted  | pinned per model (`PinnedModel.max_input_tokens`): 512 for `bge-small` and `bge-base`, 256 for `minilm` |
+| openai     | cl100k (tiktoken), else about 4 characters a token | 8191, the stated limit: cl100k is the model's own tokenizer                                             |
+| gemini     | the same                                           | 0.8 of the stated 2048                                                                                  |
+| bedrock    | the same                                           | 0.8 of the stated 128,000                                                                               |
+| compatible | the same                                           | 0.8 of `LOOM_EMBEDDING_MAX_INPUT_TOKENS`; none when it is 0                                             |
+| fake       | the same                                           | 8191                                                                                                    |
+
+The 0.8 is a class constant (`COUNT_SHARE`): a provider whose tokenizer is not cl100k can
+count more tokens than Loom does for the same text, and every reader of the limit keeps
+that margin. The image build checks each local pin against the model's tokenizer files
+(`python -m server.embedding.local_models fetch`); the limit is known without the files,
+which only a count reads.
+
+- **Refused.** `embed_many` refuses an input past the limit with `EmbedderInputTooLarge`
+  before any call, never cutting it. A provider's answer to a request of one input whose
+  own words name its length (a bare 400 does not) is refused the same way, as that
+  input's failure, never retried. Its answer to a request of several inputs does not say
+  which one, so it is raised as the provider's error; `_provider.length_refusal` names
+  both kinds of length answer to a caller that sends many inputs. The Bedrock client
+  keeps none of the provider's words, so for `bedrock` the check before the call is the
+  only refusal. Each refusal counts `loom.embed.inputs_refused{model}`.
+- **Cut.** A query, a memory, a code chunk, a tracker item, a conversation excerpt and a
+  knowledge-gap head are cut to the limit before they are sent: the longest head that
+  holds the mark `…[truncated for embedding]` within the limit by the embedder's own
+  count (`server/core/token_counter.py`, `fit_text`). A document window and the sentence
+  window a search narrows a hit to, both sized in characters rather than in the
+  embedder's tokens, take the same cut. A cut counts its text many times, so a batch is
+  cut on a worker thread, off the event loop (`documents.fit_inputs`). Only what is
+  embedded is cut; the stored text keeps its whole content. Each cut counts
+  `loom.embed.inputs_cut{path}`, `path` naming who sent it (`query`, `memory`, `code`,
+  `tracker`, `conversation`, `knowledge`).
+
 ### Provider calls
 
 OpenAI and Gemini share `server/embedding/_provider.py`:
 
 | Concern      | Behaviour                                                                                                                                                                                                                   |
 | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Retry        | Transport errors and 408, 409, 425, 429, 500, 502, 503, 504; `LOOM_EMBEDDING_RETRY_ATTEMPTS` (3) attempts, exponential backoff (0.5 s base, `LOOM_EMBEDDING_RETRY_MAX_WAIT_S` cap, 10 s).                                   |
-| Input guard  | Inputs are token-counted first (8191 tokens for OpenAI, 2048 for Gemini); an oversize input raises instead of being truncated.                                                                                              |
+| Retry        | Transport errors and 408, 409, 425, 429, 500, 502, 503, 504, retried within `LOOM_EMBEDDING_RETRY_TOTAL_S` (60 s) and the retry share; the rules are those of [LLM retries](#retries-timeouts-fallback).                    |
+| Input guard  | Inputs are token-counted first against the embedder's limit ([input limits](#input-limits)); an oversize input raises instead of being truncated.                                                                           |
 | Output guard | An empty vector, a width mismatch or a non-finite value raises `MalformedEmbedding`.                                                                                                                                        |
 | Timeouts     | The shared HTTP client's `LOOM_HTTP_CLIENT_TIMEOUT_S` (20 s; `LOOM_HTTP_CLIENT_CONNECT_TIMEOUT_S`, 5 s, to connect). A search's embeds have their own bound: see [Search embeddings](failure-and-recovery.md#backpressure). |
 | Health       | Calls report to `/v1/health`. A cancellation is not a provider failure.                                                                                                                                                     |
@@ -485,20 +524,36 @@ them. `LOOM_LLM_ANTHROPIC_EFFORT` sends a thinking effort to Claude models.
 
 ### Retries, timeouts, fallback
 
-- **Retry** (`server/llm/_retry.py`): transport errors and 429, 500, 502, 503, 504, 529;
-  `LOOM_LLM_RETRY_ATTEMPTS` (4) attempts, exponential backoff (0.5 s base,
-  `LOOM_LLM_RETRY_MAX_WAIT_S` cap, 20 s). The request timeout,
-  `LOOM_LLM_REQUEST_TIMEOUT_S`, defaults to 300 s. OpenAI and Anthropic clients apply
-  HTTP request timeouts; Bedrock and Vertex AI also bound request and retry work with
-  an elapsed deadline. Slow inference or long outputs can hit these limits. Callers
-  that need less wrap the call (HyDE on `memory.search` waits
-  `LOOM_MEMORY_SEARCH_HYDE_TIMEOUT_S`, 6 s).
+- **Retry** (`server/clients/_retry.py`, through `server/llm/_retry.py`): transport
+  errors and 408, 409, 425, 429, 500, 502, 503, 504, 529. A call's retries must start
+  within `LOOM_LLM_RETRY_TOTAL_S` (120 s). The wait before a retry is the larger of an
+  exponential backoff (0.5 s, doubling, capped at a sixth of the budget) and the answer's
+  `Retry-After`; a wait that does not fit the budget ends the call at once with its last
+  failure. After a read timeout a call is resent once at most. Retries to one provider
+  also stay within its retry share (`LOOM_UPSTREAM_RETRY_BUDGET_RATIO`, see
+  [failure and recovery](failure-and-recovery.md#errors-retries-and-idempotency)); past
+  it the call fails `RETRY_BUDGET_EXHAUSTED` with no retry sent. Each retry decision
+  counts `loom.provider.retries{upstream, outcome}`.
+- **Timeouts.** The request timeout, `LOOM_LLM_REQUEST_TIMEOUT_S`, defaults to 300 s and
+  bounds each attempt; the retry budget never cuts an attempt in flight. OpenAI and
+  Anthropic clients apply HTTP request timeouts; Bedrock and Vertex AI also bound request
+  and retry work with an elapsed deadline. Slow inference or long outputs can hit these
+  limits. Callers that need less wrap the call (HyDE on `memory.search` waits
+  `LOOM_MEMORY_SEARCH_HYDE_TIMEOUT_S`, 6 s); a retry such a timeout cancels during its
+  wait was never sent, so it leaves the retry share as it was.
 - **Fallback model.** `LOOM_LLM_FALLBACK_MODEL` wraps the client in `FallbackLLMClient`
   (`server/llm/fallback.py`). It hands the call to the second model on an outage the
-  client's retries could not clear (`PROVIDER_UNAVAILABLE`: a transport error, a retryable
-  status or a timeout on the last try) or a rejected request (400, 413, 422);
-  401, 403 and 404 propagate. Each hand-over is logged and counted (`loom.llm.fallback`),
-  and the result names the model that answered. Fallbacks do not chain.
+  client's retries could not clear (`PROVIDER_UNAVAILABLE` or `RETRY_BUDGET_EXHAUSTED`: a
+  transport error, a retryable status or a timeout on the last try) or a rejected request
+  (400, 413, 422); 401, 403 and 404 propagate. Both models share the one retry budget:
+  the primary's retries end at half of it (`PRIMARY_SHARE`), so the second model has time
+  left, and the second model is not asked once the whole budget is spent. A provider
+  that fails fast therefore ends within `LOOM_LLM_RETRY_TOTAL_S` plus one attempt. The
+  one exception is a primary whose last attempt timed out: the request timeout (300 s) is
+  longer than the budget, so a provider that never answers spends the budget in one
+  attempt, and the second model is still asked, with no time left for its retries. Each
+  hand-over is logged and counted (`loom.llm.fallback`), and the result names the model
+  that answered. Fallbacks do not chain.
 - **Missing API key.** An OpenAI or Anthropic client without its key uses the fake
   (`_build_llm_client`), logged at WARNING, unless configured workload-token
   authentication supplies credentials. Native Bedrock credential failures propagate instead.
@@ -749,6 +804,7 @@ stays deterministic.
 | Conflict resolver (after the write)           | Yes           | `conflict_resolver` worker, `LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED` (on unless the LLM provider or the resolver model's provider is fake); `LOOM_CONFLICT_RESOLVER_MODEL` (`gpt-6.1-sol`)                                                                                                                    |
 | `memory.set_from_messages` extraction         | Yes           | Always; deferred runs through the `extraction_queue` worker                                                                                                                                                                                                                                                  |
 | Extraction verifier (coding captures)         | Yes           | `LOOM_MEMORY_EXTRACT_VERIFY_MODELS` (`claude-opus-5-5`; `""` turns it off); fails open                                                                                                                                                                                                                       |
+| Link and kind suggestions (coding captures)   | Yes           | `link_suggestions` worker, `LOOM_MEMORY_LINK_SUGGESTIONS_ENABLED` (off by default, and off without a key for `LOOM_MEMORY_LINK_SUGGESTIONS_MODEL`, `gpt-6.1-sol`) and the namespace's `link_suggestions` switch; [link suggestions](../features/memory/link-suggestions.md)                                  |
 | `memory.ask` synthesis                        | Yes           | `LOOM_MEMORY_ASK_SYNTH_MODEL`, `LOOM_MEMORY_ASK_SYNTH_MODEL_CHEAP`, `LOOM_MEMORY_ASK_MID_MODEL`                                                                                                                                                                                                              |
 | `memory.search` HyDE and fallback helpers     | Yes, bounded  | Per-request `hyde`; `LOOM_MEMORY_SEARCH_FALLBACK_MAX_LLM_CALLS` (2); [none](../features/memory/search-and-ask.md#modes-and-recipes) under `retrieval_budget: "fast"`, `recipe: "fast"` or in `context.pack`                                                                                                  |
 | `memory.search` rerank                        | Yes, opt-in   | Namespace `rerank_endpoint` or per-request `rerank` (`builtin:openai[:model]`, `builtin:cohere[:model]`, a `LOOM_RERANK_ENDPOINTS_JSON` name); `builtin:openai` makes [none](../features/memory/search-and-ask.md#modes-and-recipes) under `retrieval_budget: "fast"`, `recipe: "fast"` or in `context.pack` |
@@ -853,8 +909,13 @@ set `loom.embed.cost_unknown` or `loom.embed.usage_unknown` when price or usage 
 unavailable. Treat those gaps as unknown when comparing total deployment cost.
 
 The op's `loom.agent_events` row carries `upstream_cost_usd`, `embedding_tokens`,
-`input_tokens`, `output_tokens`, `llm_calls` and the dominant model (`emit_agent_event`
-in `server/observability/ledger.py`). Cache savings appear per answer
+`input_tokens`, `output_tokens`, `llm_calls`, the dominant model (`model`, the LLM model
+it spent most on) and `cost_by_model` (`emit_agent_event` in
+`server/observability/ledger.py`). `cost_by_model` holds one entry per model the op
+called, LLM or embedder, costliest first: its calls, its uncached input, cache reads and
+writes, its output and its cost (`_Accumulator.breakdown`). Past eight models the rest
+fold into one `(other)` entry, and the entries' costs sum to `upstream_cost_usd` to the
+micro-dollar. Cache savings appear per answer
 (`llm_cache_saved_usd` on `memory.ask`) and in the event's `args`
 (`out_llm_cache_saved_usd`). See [cost and usage](../features/observability/cost-and-usage.md).
 

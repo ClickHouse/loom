@@ -28,7 +28,7 @@ from pydantic import (
 )
 from typing_extensions import TypedDict
 
-from server.core.past_time import Coverage
+from server.core.read_envelope import Coverage
 from server.knowledge.api.models_discussion import DiscussionHit
 from server.memory.domain.use_guidance import UseGuidance
 
@@ -61,7 +61,8 @@ class SearchInput(BaseModel):
     # something other than rank), each group in rank order; empty = rank order.
     kinds_first: list[str] = Field(default_factory=list, max_length=16)
     # Memory, knowledge, profile and conversation scope: `this` reads the addressed
-    # namespace, `all_mine` adds readable memory-kind namespaces; unset is `all_mine`, or
+    # namespace (for knowledge, a collection and the collections inside it the caller
+    # reads), `all_mine` adds readable memory-kind namespaces; unset is `all_mine`, or
     # `this` with a time field. Tracker search independently reads authorized tracker
     # namespaces.
     namespace_scope: Literal["this", "all_mine"] | None = None

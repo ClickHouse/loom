@@ -21,8 +21,9 @@ from fastapi import HTTPException
 
 from server.auth import authz
 from server.auth import jwt as jwt_mod
+from server.auth.bearer import refused_token
 from server.auth.fail_closed import note_unreadable, unreadable
-from server.auth.jwt import AuthInfo, AuthorizationClaims, TokenError
+from server.auth.jwt import REVOKED_PRINCIPAL_NEXT, AuthInfo, AuthorizationClaims, TokenError
 from server.core import pg_mirrors
 from server.core.errors import LOC_SEGMENT_CHARS, cut_text
 from server.core.grant_sql import GRANT_RANK_SQL, LIVE_GRANT
@@ -178,14 +179,12 @@ async def _refuse_a_revoked_parent(parent: AuthInfo, issued_at: int, tokens: lis
     # The sign-in session, first-party too (a logout ends it), owed revocations included.
     ended = bool(parent.session_id) and await revocation.revoked_outright(parent.session_id)
     if by_subject or any(t in cut for t in tokens) or ended:
-        record_auth_refusal(TokenError(reason="revoked"), transport="http")
-        raise HTTPException(
-            status_code=401,
-            detail={
-                "code": "AUTH_INVALID",
-                "message": "this token or one it was made from is revoked",
-            },
+        refused = TokenError(
+            f"this token or one it was made from is revoked{REVOKED_PRINCIPAL_NEXT}",
+            reason="revoked",
         )
+        record_auth_refusal(refused, transport="http")
+        raise refused_token(refused)
 
 
 # Asks for a token that never expires: 0, in seconds and in days alike.

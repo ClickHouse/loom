@@ -1,5 +1,6 @@
 """The lines a command prints on standard error about an op's answer: the fields the
-server did not apply (`ignored_args`) and what the answer is missing (`degraded`); why a
+server did not apply (`ignored_args`) and what the answer is missing (`degraded`); a field
+the command sent that the server did not apply, which ends the command with 1; why a
 call failed, which every command reports alike; and a command line printed for the
 person to run next.
 
@@ -16,7 +17,7 @@ because it reads no stored session: it signs in at `--server`, else `LOOM_BASE_U
 else localhost, and replaces the session its profile holds. A printed `loom login` of a
 run given no `--server` names the server of the stored session that run asked: the
 session of its `--profile`, or the default profile's for a run given neither option
-and no `LOOM_BASE_URL` (`login_words`).
+and no `LOOM_BASE_URL`, else the client config file's `url` it called (`login_words`).
 
 A word of a printed command has its characters that are not printable escaped, as the
 text of an answer has. The words a command prints back as its run was given them are
@@ -46,10 +47,11 @@ from typing import Any
 import httpx
 
 from loom._address import server_shown
+from loom._not_applied import not_applied
 from loom.cli_declaration import WITHHELD_HINT, refusal_hint
 from loom.cli_docs import _escaped, refused_lines
-from loom.credentials import held_elsewhere, signed_in_server
-from loom.errors import LoomError
+from loom.credentials import config_value, held_elsewhere, signed_in_server
+from loom.errors import LoomError, NotAppliedError, OlderReplicaError
 from loom.session_protection import SessionProtectionUnavailable
 
 # What a request that fails raises, a declared command's withheld answer included.
@@ -98,11 +100,16 @@ def login_words(args: argparse.Namespace) -> list[str]:
     session, the server is that one: the session of its `--profile`, or, for a run given
     neither option and with `LOOM_BASE_URL` unset, the default profile's. The profile
     is named only when the run named it, and no server when the profile holds no
-    session or the run read its server from `LOOM_BASE_URL`, as `loom login` does."""
+    session or the run read its server from `LOOM_BASE_URL`, as `loom login` does. A run
+    given neither option whose default profile holds no session called the client config
+    file's `url` (`call_server`), which `loom login` does not read: that url is named."""
     profile = getattr(args, "profile", None)
     asked_a_session = profile or not os.environ.get("LOOM_BASE_URL")
     if asked_a_session and not getattr(args, "server", None):
-        if stored := signed_in_server(str(profile) if profile else None):
+        stored = signed_in_server(str(profile) if profile else None)
+        if not stored and not profile:
+            stored = config_value("url").rstrip("/")
+        if stored:
             return [*option("--server", server_shown(stored)), *server_words(args)]
     return server_words(args)
 
@@ -200,10 +207,61 @@ def print_notes(*answers: object) -> None:
     print_note_lines(line for answer in answers for line in notes(answer))
 
 
+# A server a release behind serves a call without the fields it does not know and names
+# them in `ignored_args`. A command that sent such a field reports it as not applied and
+# exits 1, never as a success; `print_notes` stays for the fields it did not send. The
+# server package's commands print the same words (`server.cli._client`); a test holds
+# the two equal.
+NOT_APPLIED_LINE = "not applied by this server: {fields}; {then}"
+THEN_RETRY = "try again after the upgrade"
+
+
+def stored_without(fields: Sequence[str], what: str = "the call") -> str:
+    """The end of the line for a write the server stored without `fields`, which a retry
+    would not change: 'the server stored the call without it' (one field) or '... without
+    them'."""
+    return f"the server stored {what} without {'them' if len(fields) > 1 else 'it'}"
+
+
+def not_applied_line(fields: Sequence[str], then: str = THEN_RETRY) -> str:
+    """`NOT_APPLIED_LINE` for `fields`, or for 'a field' when none is named."""
+    return NOT_APPLIED_LINE.format(fields=", ".join(fields) or "a field", then=then)
+
+
+def unapplied(answer: object, sent: Iterable[str]) -> list[str]:
+    """`not_applied` for an answer of any shape: none unless it is an object whose
+    `ignored_args` is a list."""
+    if isinstance(answer, Mapping) and isinstance(answer.get("ignored_args"), list):
+        return not_applied(answer, sent)
+    return []
+
+
+def refuse_unapplied(answer: object, sent: Iterable[str], *, then: str = THEN_RETRY) -> int | None:
+    """On standard error, `NOT_APPLIED_LINE` for the fields of `sent` the answer ignored,
+    and 1; None when every sent field was applied. A command whose write stands passes its
+    `then` (`stored_without(...)`), so it never tells the person to resend that write."""
+    missed = unapplied(answer, sent)
+    if not missed:
+        return None
+    # A script reads standard output alone, and reads it whole before this line.
+    sys.stdout.flush()
+    print(not_applied_line(missed, then), file=sys.stderr)
+    return 1
+
+
 def report(cmd: str, e: Exception) -> None:
     """Why `loom <cmd>` failed, on standard error: one line, then what the refusal's
     detail adds (its reason, each error it lists and how many more it counted), then the
-    hint of an answer withheld or of a call refused for want of a declaration."""
+    hint of an answer withheld or of a call refused for want of a declaration. A field the
+    call sent that the server did not apply is the one line of `NOT_APPLIED_LINE`; a write
+    left unguarded (`OlderReplicaError`) keeps its own words, since it means another thing."""
+    if isinstance(e, NotAppliedError) and not isinstance(e, OlderReplicaError):
+        then = stored_without(e.fields) if e.stored else THEN_RETRY
+        print(
+            f"loom {cmd}: {not_applied_line([_escaped(f) for f in e.fields], then)}",
+            file=sys.stderr,
+        )
+        return
     print(f"loom {cmd}: {_escaped(e)}", file=sys.stderr)
     if isinstance(e, SessionProtectionUnavailable):
         print(WITHHELD_HINT, file=sys.stderr)

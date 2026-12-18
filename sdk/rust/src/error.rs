@@ -120,13 +120,16 @@ impl ErrorKind {
 }
 
 /// 5xx codes the SDK never resends, with their class.
-const NEVER_RETRIED: [(&str, ErrorCategory); 7] = [
+const NEVER_RETRIED: [(&str, ErrorCategory); 10] = [
     ("ANALYSIS_UNAVAILABLE", ErrorCategory::Configuration),
     ("ASSISTANT_UNAVAILABLE", ErrorCategory::Configuration),
     ("CODED_WIDTH_MISMATCH", ErrorCategory::Configuration),
+    ("EGRESS_REFUSED", ErrorCategory::Configuration),
     ("GATEWAY_REQUIRED", ErrorCategory::Configuration),
     ("MODEL_CALL_UNATTRIBUTED", ErrorCategory::Internal),
+    ("MODEL_ENDPOINT_INSECURE", ErrorCategory::Configuration),
     ("PUBLICATION_PENDING", ErrorCategory::Dependency),
+    ("RETRY_BUDGET_EXHAUSTED", ErrorCategory::Dependency),
     ("TENANCY_REFUSED", ErrorCategory::Configuration),
 ];
 
@@ -388,6 +391,18 @@ pub enum Error {
     )]
     #[non_exhaustive]
     PastTimeNotAnswered { op: String, fields: String },
+    /// A 2xx answer shows the server did not apply request fields the operation checks:
+    /// it does not know them, as an older build during a rolling upgrade does not.
+    /// `fields` names them in the operation's order; `stored` is true when a write was
+    /// stored without them, and then a resend writes it again. The failure's metadata
+    /// carries the answer's `ignored_args`.
+    #[display("{}", crate::not_applied::message(op, fields, *stored))]
+    #[non_exhaustive]
+    NotApplied {
+        op: String,
+        fields: Vec<String>,
+        stored: bool,
+    },
     /// A client with a session protection store withheld an answer: the answer could
     /// not be checked for the server's `mirrored` mark, or the store did not confirm
     /// the protected state. Also returned for a call of
@@ -417,8 +432,9 @@ impl Error {
     /// `Dependency`, an invalid response `Internal`, and an invalid request or
     /// client configuration `Input`. Credential failures are `Auth` when a
     /// new login is needed and `Dependency` when renewal can be retried. A
-    /// withheld answer (`SessionProtectionUnavailable`) is `Dependency` and a
-    /// suppressed automatic call `Input`.
+    /// withheld answer (`SessionProtectionUnavailable`) and an answer that did
+    /// not apply a sent field (`NotApplied`) are `Dependency`, and a suppressed
+    /// automatic call `Input`.
     pub fn category(&self) -> ErrorCategory {
         match self {
             Self::Credentials { retryable, .. } => {
@@ -434,6 +450,7 @@ impl Error {
             | Self::Timeout
             | Self::FileIo(_)
             | Self::PastTimeNotAnswered { .. }
+            | Self::NotApplied { .. }
             | Self::SessionProtectionUnavailable => ErrorCategory::Dependency,
             Self::Protocol { .. } | Self::FileTask(_) | Self::Stream(_) => ErrorCategory::Internal,
             _ => ErrorCategory::Input,
@@ -448,7 +465,8 @@ impl Error {
     /// For file ingestion this describes the failed request, not permission
     /// to restart the workflow. Resume a known job before considering resubmission.
     /// Neither session protection error is retryable: a withheld answer of a
-    /// write may follow a write.
+    /// write may follow a write. An answer that did not apply a sent field is
+    /// retryable only when nothing was stored.
     pub fn retryable(&self) -> bool {
         match self {
             Self::Credentials { retryable, .. } => *retryable,
@@ -456,6 +474,7 @@ impl Error {
             Self::Ingest { source, .. } => source.retryable(),
             Self::Transport(source) => source.is_connect(),
             Self::PastTimeNotAnswered { .. } => true,
+            Self::NotApplied { stored, .. } => !*stored,
             _ => false,
         }
     }
@@ -768,9 +787,12 @@ mod tests {
             ("ANALYSIS_UNAVAILABLE", ErrorCategory::Configuration),
             ("ASSISTANT_UNAVAILABLE", ErrorCategory::Configuration),
             ("CODED_WIDTH_MISMATCH", ErrorCategory::Configuration),
+            ("EGRESS_REFUSED", ErrorCategory::Configuration),
             ("GATEWAY_REQUIRED", ErrorCategory::Configuration),
             ("MODEL_CALL_UNATTRIBUTED", ErrorCategory::Internal),
+            ("MODEL_ENDPOINT_INSECURE", ErrorCategory::Configuration),
             ("PUBLICATION_PENDING", ErrorCategory::Dependency),
+            ("RETRY_BUDGET_EXHAUSTED", ErrorCategory::Dependency),
             ("TENANCY_REFUSED", ErrorCategory::Configuration),
         ] {
             let error = api(503, json!({"code": code}));

@@ -37,7 +37,7 @@ it is optional runs without it, except a `code.*` op, which takes the code names
 | A collection is read without a grant                                  | Only grants of the request's principals, inherited down the tree, open one                                                                                                                                                                                                                                                                                                                               | `server/auth/sharing.py`, `server/auth/authz.py` (`check_authorized`)                                                             |
 | A hostile document takes over a parser                                | Parsing runs in the extractor service, never the server: each extraction in a child with no token, no environment, no socket (seccomp) while extractions run one at a time (the default), no new process and bounded memory and CPU; the server checks what it returns as untrusted                                                                                                                      | `extractor/loom_extractor/child.py`, `server/knowledge/domain/extract/validate.py`, [document extraction](document-extraction.md) |
 | A hostile repository file stalls a code parser or exhausts its memory | Every tree-sitter parse runs first in a child process (resource limits, not a sandbox) under `code_parse_timeout_s` and `code_parse_memory_mb`, and is parsed in the server, one parse at a time and off the event loop, only when it finished there within both; a PR overlay starts no overlay job later than one parse deadline past its window. The bounds and their overhead are in `bounded_parse` | `server/code/domain/extract/bounded_parse.py`, `server/code/domain/extract/parse_child.py`, `server/code/app/index/pr_overlay.py` |
-| A hostile chat export exhausts a server process                       | A workspace export's ZIP is opened in the server with the standard library alone: the end records and the directory's size and entry count are bounded before `zipfile` reads the directory, a member past its bound is refused from its directory sizes, inflation stops at the declared size and checks the CRC, and every step runs off the event loop                                                | `server/knowledge/app/archive_parts.py`, [document extraction](document-extraction.md#the-service-boundary)                       |
+| A hostile chat export exhausts a server process                       | A workspace export's ZIP is opened in the server with the standard library alone, one step at a time per process, off the event loop: part sizes, the end records and the directory are checked before `zipfile` reads it, each member's size and inflation ratio before it is read; inflation stops at the declared size and checks the CRC, and a member's JSON values are counted before it is parsed | `server/knowledge/app/archive_parts.py`, [document extraction](document-extraction.md#the-service-boundary)                       |
 
 Out of scope: an attacker who already operates the ClickHouse database, vulnerabilities
 in ClickHouse or the integrated backends, and third-party MCP clients.
@@ -123,11 +123,12 @@ the address a redirect names: a transcript's download link that
 answers a redirect to another of the store's hosts is read there once, without the token.
 Any other address that answers a redirect to another scheme, host or port fails as any
 status that is no success does; where it is a setting or a repository entry's remote,
-configure the address it redirects to. The rule does not
+configure the address it redirects to. The cloud credential refresh follows no redirect:
+one fails the refresh as a credential service that cannot be reached does. The rule does not
 cover the download of pinned model files, which holds no credential and checks each file by
-hash, or the senders inside libraries, such as the database driver, the cloud credential
-refresh and the object store. `tests/unit/test_server_senders_follow_no_redirect.py` reads
-the server, the extractor and the source worker for a sender that asks otherwise.
+hash, or the senders inside libraries, such as the database driver and the object store.
+`tests/unit/test_server_senders_follow_no_redirect.py` reads the server with its client
+commands, the extractor and the source worker for a sender that asks otherwise.
 
 **Model calls behind the gateway.** While the gateway is required
 (`LOOM_INFERENCE_GATEWAY_REQUIRED`, a token exchange, or the workload token sent as the
@@ -184,7 +185,18 @@ Loom mints carries a `jti`; an outside token without one is identified by its di
 subject under their org, `<org>/user:<id>`
 (`server.core.principals.end_user_revocation_subject`), since `user:<id>` names one person
 per org. Each process loads a snapshot at boot and refreshes it on its own loop every
-`LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS` (30 s).
+`LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS` (30 s). Under the Postgres authority a refresh reads
+only the revocations written since the last one: each write takes the next value of the one
+`loom.revocation_seq` row, locked to its commit, so the seqs have no gaps and commit in
+order, and the refresh reads past the last seq it applied, from the oldest of the rows it
+keeps: the last row it read of each of the last few keys. A row it finds at a seq it read
+must be the one it read there, at least one kept row must still be there, and one no longer
+there must have been swept (ten days past its expiry, an owed revocation at its expiry) or
+have its key written again since. A write stores an expiry already past as its own time, so
+no row counts as swept before it is ten days old. When the counter fell back or a check
+fails (a failover lost commits and new writes took their seqs), it reads every revocation
+again, as it does at boot and every `LOOM_JWT_REVOCATION_FULL_READ_SECONDS` (an hour). A
+full read keeps the revocations the process writes while it runs.
 
 Operator cutoffs only advance. Every cutoff writer holds the same subject lease while
 reading and writing the cutoff. Revoking an account records every directory spelling
@@ -317,10 +329,11 @@ Each op declares `required_role`.
   `/v1/admin/bots.create` refuses the flag to every service account's token, so a token
   holding the role cannot mint itself a lasting successor, and a third-party client's
   session reaches no admin route ([who wields the role](#who-wields-platform_admin)).
-  Over the API the person is one every org of the namespace directory admits, since the
-  bot's tokens act in every org: any other caller answers 403 `AUTH_INSUFFICIENT`, the
-  same for every body whose org admits the caller, and 503 while the orgs or a decision
-  cannot be read. `loom bot create --platform-admin` on the host asks no org.
+  Over the API the person is one every org of the namespace directory, and on a cell every
+  org the cell holds, admits, since the bot's tokens act in every org: any other caller
+  answers 403 `AUTH_INSUFFICIENT`, the same for every body whose org admits the caller,
+  and 503 while the orgs or a decision cannot be read.
+  `loom bot create --platform-admin` on the host asks no org.
   `loom mint-token --platform-admin` mints it only for a non-agent `sa:` subject, for at
   most 90 days, and audits each mint.
   Both token issuance paths require a fresh fleet view with every replica protecting
@@ -354,7 +367,10 @@ read `wielded_roles` too: the delegation ceiling (`delegation.ceiling_role`), th
 `/v1/whoami` lists the roles as minted in `roles` and the flat roles the checks count
 in `wielded_roles` (a token with `ns_roles` acts by those), which the dashboard's role
 checks read, so a token that holds `platform_admin` without wielding it is offered no
-platform page. A refusal that turns on the role says it counts as `writer` and why. One
+platform page. Its `reads_org` says whether the gate admits the token in its own org past
+its claim and grants (`context.reads_past_claims`: an org or platform admin's own reach,
+or a flat `*` claim in a tenant org); the dashboard then opens a link to a namespace its
+list does not hold. A refusal that turns on the role says it counts as `writer` and why. One
 rule decides where (`authz.wielding_admits`): the token
 holds the role without wielding it, and the role wielded would admit the call; a token
 that wields the role or never held it gets no note. Where no namespace binds the check
@@ -490,11 +506,13 @@ the org's other ops that name no namespace, such as its accounts, settings and p
 (`authz.org_admin_of`); a scoped token passes none of them, its authority being its
 namespaces, and Loom's delegation never gives a token `org_admin`. A token of `*` is the org
 admin of no org: it passes none of them, nor a handler's own check for an org admin of the
-org (the org's extraction rules, an org-scoped blacklist pattern's sweep or removal, a
-source's registration and its stored approval); on an org host, neither does a platform
-admin's token of `*`, which counts as `org_admin` there. The org-wide rollups show such a
-token what its claim and grants reach, and a token of `*` what they show a member, whatever
-its claim: the namespaces its claim names and its grants reach
+org (the org's extraction rules, the addition, sweep or removal of an org-scoped blacklist
+pattern, a global pattern's sweep, a source's registration and its stored approval); on an
+org host, neither does a platform admin's token of `*`, which counts as `org_admin` there,
+though a source it registered elsewhere keeps its approval, which is judged off any host
+(`source_registration.Approval.validate`). The org-wide rollups show a token its principal
+does not use itself what its claim and grants reach, and a token of `*` what they show a
+member, whatever its claim: the namespaces its claim names and its grants reach
 (`context.reads_every_namespace`). The reach never covers:
 
 - a restricted namespace, which is how an org keeps data from its own admins: the
@@ -528,9 +546,11 @@ rows of `erasure.export`, decide each `erasure.*` row there apart
 (`erasure_audit.erasure_rows_shown`). A saga's rows, tied by its erasure id, show only when
 its `erasure.started` row names no namespace left out, and a speaker `erasure.request`, an
 `erasure.speaker_preview` or a namespace-list `erasure.exported` row only when its own
-subject names none (an export's record keeps the one name the export read, or a list sent
-as an array or an object); a speaker saga's, request's or preview's row also needs every
-collection it names to be one the caller reads, as `erasure.list` decides a speaker saga.
+subject names none (an export's record keeps the names the export read, as a saga's
+`erasure.started` row does; a build N-1 replica's record keeps the list as sent, and a
+stored value that is no list is read as one name); a speaker saga's, request's or
+preview's row also needs every collection it names to be one the caller reads, as
+`erasure.list` decides a speaker saga.
 A saga that names only mirrors and code stores is one exception: `erasure.list` shows it
 to a platform admin alone, while its audit rows, which name none of them, show to an org
 admin too. A user's request, export and export record, and the record of an export of `-`,
@@ -614,10 +634,13 @@ the subject before it (`revocation.org_admin_key`, audited as a revocation): at 
 process that served it, and on the others at their next revocation refresh
 (`LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS`, 30 s), or, while their refreshes fail, until
 their snapshot is older than `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`, when they refuse
-every token. `org.admin.remove`
-refuses the org's last org admin with 409 `PRECONDITION_FAILED`, `reason: "last_org_admin"`,
-checked with the org's rows locked on Postgres and under the org's lease in ClickHouse, so two
-org admins removing each other cannot leave none; a platform admin's `remove_org_admin` can.
+every token. It also ends the stored approval of a source that one of those tokens
+registered: each crawl turn and each read of the source's indexed copy reads the cutoff from
+the store (`source_registration.Approval.validate`), so the crawl stops and the indexed copy
+reads as refused at once on every process. `org.admin.remove` refuses the org's last org
+admin with 409 `PRECONDITION_FAILED`, `reason: "last_org_admin"`, checked with the org's
+rows locked on Postgres and under the org's lease in ClickHouse, so two org admins removing
+each other cannot leave none; a platform admin's `remove_org_admin` can.
 
 ### The gate
 
@@ -692,10 +715,22 @@ which settles no conflict: that branch (`server/memory/app/definition_allow.py`)
 `admin` on the token itself, so the agent gets `resolved: false` there and records
 nothing.
 
+The owner a first write named reads that namespace's settings (`namespace.get`, the one op
+in `namespace.OWNER_READ_OPS`) with no grant there, while they may complete its registration
+([registering a namespace](../features/namespaces-and-sharing.md#registering-a-namespace)).
+The rule (`namespace.owner_reads`) admits a token of the namespace's org, used by its
+principal itself (`principal_own`), within its write claim, that the gate passes on the org
+alone at viewer, while the namespace's live row names that subject as owner, as spelled,
+carries the first write's `auto-registered` marker, is not restricted, and no other subject
+holds a live grant there. It reaches none of the namespace's memory or any other op. When the
+row or the grants cannot be read it admits nobody, and the refusal counts as the server's.
+
 The `all_mine` fan-out and the org-wide rollups use the same predicate, so they never exceed
-the gate. An org admin's token whose claim is `*` reads the rollups whole, but a delegated
-one reads them as a member does, through the namespaces its creator holds a live grant on,
-as the gate admits it (`context.reads_every_namespace`).
+the gate. A platform admin, an org admin's own token of the org and an unscoped org admin's
+token of the org whose claim is `*` read the rollups whole. An org admin's token of `*`
+reads them as a member does, as a platform admin's token of `*` does on an org host, where
+it counts as `org_admin` of no org, and so does a delegated token, through the namespaces
+its creator holds a live grant on, as the gate admits it (`context.reads_every_namespace`).
 
 **Why platform authority covers every namespace but a repository.** The role spans every
 org: the platform-admin routes, the org-wide rollups (`context.reads_every_namespace`)
@@ -1117,6 +1152,28 @@ exist:
   tracker namespace being restricted by its source's flag or by its directory row, and
   the checkout's code scope (the client's `X-Loom-Code-Scope` header) only when it is a
   namespace the refusal may suggest.
+- `memory.provenance` serves the namespace, id and key a copy was made from only to a
+  caller who reads that namespace at viewer, and `memory.proposals` (a stated memory's
+  source) and `knowledge.citations.check` answer a reference into a namespace the caller
+  does not read as one that does not exist. The three ask one check
+  (`restricted_access.reads_named_namespace`), and a restricted namespace that passes
+  writes its own `namespace.restricted_access` row. A row's `source_trace` is its
+  writer's own text and is served as written, so the dashboard's **Propose to
+  namespace…** states its source only when that namespace reads as `standard`.
+- A copy's source namespace is named by the same rule, whether it is restricted or not,
+  with each distinct source checked once per answer
+  (`restricted_access.named_namespaces`): `memory.copy_rule.list`'s `from_namespace`,
+  `memory.proposals`' `copied_from`, a service account's `memory.copy_rule.run` answer,
+  the `from_namespace` (and a cross-promotion's `from_memory_id`) of the
+  `memory.copy_rule.run`, `memory.copy_rule.set`, `memory.copy_to` and
+  `memory.cross_promote` audit rows that `audit.list`, `erasure.export` and a snapshot's
+  audit tail answer, the source those calls' ledger rows keep (`from_namespace`, and a
+  run's `out_from_namespace`), and the original's namespace a `skill.fork` ledger row
+  keeps, that `erasure.export` answers, and the lineage of a `namespace.snapshot` row. Any
+  other caller gets the name blank, so a blank does not tell whether the source is
+  restricted, and a check that fails withholds the name and marks the request. A preview
+  or run refused for the source says the caller cannot read the rule's source and does not
+  name it.
 
 A token whose claim covers every name (`*`), or names the namespace, is admitted to a name
 that does not exist, so for it the refusal itself sets a restricted namespace apart, and
@@ -1372,7 +1429,10 @@ and a handler's `gate_row` make for one call binds the `formerly`, `count_within
 `not_since` leaves, and files the decision row, under the agent, user and session the
 call's ledger row is filed under (`ledger_identity` in `server/transport/_common.py`):
 the ones the call sent, an empty one as it is, whether or not the op's input declares the
-field, `-` for one it did not send, and the user a token is pinned to. For a call addressed
+field, `-` for one it did not send, and the user a token is pinned to. Over MCP a call
+that names no agent, or names its connection's, is filed under the connection's agent,
+whatever the op (`request_work.connection_agent`, noted where the transport binds the
+caller). For a call addressed
 by a row's id, and for a copy into another namespace, the handler admits the caller on
 the namespace that holds the row, or on the one the copy writes to, and then asks the
 gate for that namespace (`policy_gate.gate_row`), before it writes or serves. The handler
@@ -1546,6 +1606,15 @@ signing up as `carol` and sharing that subject. With self-signup open, have a tr
 act for email subjects, which a sign-up name cannot spell, or grant each handle in
 `LOOM_SELF_SIGNUP_ORG` first ([tokens and grants](../guides/tokens-and-grants.md)).
 
+`/v1/whoami` sent with `X-Loom-On-Behalf-Of` reports how a call resolves the header:
+`effective_subject` is the subject the call runs as and `impersonated_by` the trusted caller
+acting for it, `""` when the header is ignored, as it is from a bearer outside
+`LOOM_TRUSTED_CALLERS`. An end-user token reports the service that signed it as
+`impersonated_by`, with or without the header. Whoami answers for the bearer and its own
+header only: it checks nothing of the subject the header names, so a revoked or unknown
+subject is reported as sent, and it lists none of that subject's roles, groups or grants. A
+header no trusted caller may send, such as a grant principal, is refused 403 as on a call.
+
 **OIDC and OAuth.** OIDC login trusts only the configured issuer's discovery, verified
 emails, nonce-bound id_tokens (a refresh's ID token, from Loom's own token request, is
 checked without one) and the UserInfo reply for the ID token's `sub`, sends PKCE to the
@@ -1652,7 +1721,9 @@ cannot read in an org it reads; `workers.status` leaves its repositories out ins
 answers the rest.
 
 What names no org and holds for every org is served or set only where every org of the
-namespace directory admits the person (and with auth off). A worker's pass runs for every
+namespace directory, and on a cell every org the cell holds
+([which orgs a cell asks](cells.md#the-tenancy-check-and-placement)), admits the person
+(and with auth off, and with no org to ask). A worker's pass runs for every
 org, so `workers.status` serves the text a pass wrote (`last_error`, `namespace` and the
 strings of `last_outcome` and `detail`) to such a caller alone; any other caller, and
 every token caller while the orgs or one decision cannot be read, gets each worker with
@@ -2110,6 +2181,37 @@ Behind a router no cell lists an end-user issuer: the router sends a token of an
 cell lists to the cell its `org` claim is placed on ([cells](cells.md#the-router), rule 3),
 which verifies it and refuses an org it does not hold.
 
+#### Required claim conditions
+
+One service often signs tokens for several applications, and the signature alone does not
+say which one a token was issued to. An issuer's `required_claims`, on an org's row
+(`org.issuers.set`) or on a platform issuer's entry in `LOOM_JWT_END_USER_ISSUERS_JSON`,
+map up to 16 claim names to the value each token must carry: exact, or a prefix when it
+ends in `*` (`server/core/star_patterns.py`, the matcher a workload trust's claims use too).
+In `server/core/claim_conditions.py`, a list claim meets a condition when one of its elements
+does, a string, boolean or integer is compared by its JSON spelling, and a missing claim
+meets none; a bare `*` is refused, since any value would meet it. Each name and value is at
+most 256 characters.
+
+The conditions run last in `_verify_end_user`, after the signature, issuer, audience,
+expiry, end-user shape and revocation checks, so a token refused for any of those reasons
+is refused for that one and the conditions tell nothing about it. A token that misses one
+is refused 401 with `reason: authorized_party` on HTTP (`detail.reason`) and on MCP
+(`error.data.reason`, and the challenge's `error_description` starts with the reason),
+whichever claim names the application (`azp`, `client_id`, `appid`); it is counted in
+`loom.auth.refusals{reason="authorized_party"}` and logged with the issuer, the org and the
+claim's name, never a value. An org's row whose stored conditions cannot be read refuses
+every token of the issuer with 503 `AUTH_UNAVAILABLE` until a set replaces them, and lists
+them as null. A platform entry with a bad value refuses the boot.
+
+`org.issuers.set` refuses conditions outside these limits with 422 before anything is
+written. An older build ignores the column and would accept a token the conditions refuse,
+so a set that names any answers 503 `rollout_incomplete` until every live process runs
+migration 268 (`ISSUER_CONDITIONS_MIGRATION`,
+[rolling upgrades](rolling-upgrades.md), rule 473); leaving the field out keeps the stored
+conditions, and `{}` clears them. The audit row names the claims and not their values. The
+values name applications, not people, and are deleted with the org.
+
 ### The one user
 
 With auth off a call carries no token, and an op that a signed-in server answers only for
@@ -2236,6 +2338,20 @@ rest, an ownerless auto-registered row (`owner_email = ''`, tagged `auto-registe
 included. An auto-registered row written before first writes checked for use may name an
 owner of a name that held another identity's data; an operator reviews rows tagged
 `auto-registered` and not `adopted`, with an owner, and re-registers one as its admin.
+
+A new name also takes the rule's alphabet: lowercase letters, digits and hyphens, starting
+with a letter or digit (`naming.fits_rule`). `namespace.register`, `namespace.restore` into
+a fresh target, a first write's auto-registration, a grant (`grants.create`, an accepted
+invitation, an agent share), the target of `memory.copy_to` and `memory.cross_promote`, and
+a saved default (`/v1/me/set-default-namespace`) refuse a name of another alphabet with 422
+`VALIDATION_FAILED` when no registry row holds it and no rows are stored under it: the
+in-use read above, less the rows a read or a run leaves and open erasures, which name a
+namespace and store nothing in it (`namespace_autoregister.refuse_new_name`). A name in use,
+by rows or by a live grant, stays readable, writable and erasable, and a saved default that
+names it stays the default. A name that fits reads nothing more; a registered one is read
+once per process, and a refusal is kept for 30 seconds. A write with auth off or with `LOOM_NAMESPACE_AUTOREGISTER_ENABLED` off, and one
+by an op of a plane `LOOM_NAMESPACE_AUTOREGISTER_SKIP_PREFIXES` names, registers nothing
+and is not judged.
 
 On a free name, the first write's row names a person as owner, or nobody
 (`namespace_autoregister.row_owner`). A trusted caller acting for a subject names that
@@ -2564,8 +2680,44 @@ shape at the edge read higher than the whole value.
 
 The `high` shapes:
 
-- Credential: a prefixed API key, an access key id, a private-key block, a JWT, or a
-  `password=` / `api_key:` assignment of an 8+ character token.
+- Credential: a prefixed API key, an access key id, a chat token (`xoxb-`, `xapp-` and
+  the like), a private-key block, a JWT, a `password=` / `api_key:` assignment of an 8+
+  character token, or one of these URL and command-line shapes:
+  - a URL whose user info holds an 8+ character password with a letter and a digit
+    (`scheme://user:password@host`, or `scheme://:password@host` with no user; a
+    percent-encoded byte such as `%40` is part of the password, while a template such as
+    `{password}`, `${TOKEN}` or `%s` holds none; the host may be a template, as in
+    `@${DB_HOST}`);
+  - a database client's password on its command line, after a flag that follows a space
+    or a tab on the client's line, as each client reads one: attached to `-p` or after
+    `--password=` or `--pass=` for `mysql`, `mysqldump`, `mysqladmin` and `mariadb` (after
+    a space their flag prompts, and the next word is a database); after `--password` and
+    `=` or a space for `clickhouse-client` and `mongosh`, and after `-p` for `mongosh`;
+    after `-a` or `--pass` and a space for `redis-cli`. Or an environment name ending in
+    `PASSWORD`, `PASSWD` or `_PWD` (`PGPASSWORD=`, the only way `psql`, `pg_dump` and
+    `pg_restore` take one). Each value, quoted or not, is 6+ characters that do not start
+    with `$`, `<`, `{`, `%`, `[` or `-`, so a prompt flag such as `-p --host` and a masked
+    `-p[redacted]` hold none. A value needs no letter or digit, so a development default
+    such as `POSTGRES_PASSWORD=postgres` reads as `high`;
+  - a link whose `signature=`, `sig=` or `<name>-signature=` query value is 16+
+    characters with a letter and a digit;
+  - a webhook URL: an `https://` link on a `hooks.`, `webhook.` or `webhooks.` host, or
+    with a `/hooks/`, `/webhook/` or `/webhooks/` segment, then up to four segments and a
+    segment that is a 16+ character token with a letter and a digit. A name that a `.`,
+    `~` or `@` goes on from is not a token, so a link to a file in a `hooks/` directory
+    (`hooks/pre-commit-v2.sh`) is not a webhook URL;
+  - a link whose `access_token=`, `private_token=`, `token=`, `api_key=`, `apikey=`,
+    `key=` or `auth=` query value is 20+ characters with a letter and a digit.
+
+  A mask of a URL or command-line shape covers only the value, so the command or link
+  around it stays readable; a webhook URL is masked whole, since its path is the secret.
+  A pattern reads a bounded value (128 characters of a password argument, 512 of a
+  signature, 256 of a query token, 128 of a webhook token), and a mask and a client
+  redactor take a longer value to its end. A client redactor also removes a JWT in a link
+  whole.
+  The committed-secret gate and the client redactors are tested with the detector on one
+  set of cases, `sdk/testdata/secret_vectors.json` ([Secrets](#secrets)).
+
 - Card number: one ungrouped group of 15 (Amex) or 16 digits, or, in a run of digit
   groups joined by single spaces or dashes, consecutive groups in a printed card grouping
   (4-4-4-4, 4-4-4-4-3, 4-6-5, 4-6-4) with at most three short groups around it, at most
@@ -3093,6 +3245,176 @@ other user. The scope table is one row per grant behind one fixed filter in each
 and a grant or a revocation is an insert. `insights.query` keeps its signed policies:
 there the scope comes from the caller's token on each statement, not from the login.
 
+## Model endpoint posture
+
+A model call carries tenant text: a memory or a document's chunks to embed, a search's
+candidates to rerank, a transcript to extract from. Before the model client sends a
+request, its request hook (`server/clients/_http.py`, on every request and on every
+redirect hop it follows) asks `server/llm/endpoint_posture.py` whether the call may go:
+
+- **Posture.** An endpoint whose scheme is not `https` is plain HTTP: anyone on the path
+  reads what is sent. An https call with no credential (no `Authorization` header that
+  carries one, no provider key header) is keyless: the endpoint answers whoever reaches
+  it. A credential in the URL's query string is not a key: such an endpoint takes a
+  restricted call only with a header key or an allowance.
+- **Restricted scope.** A call is judged by the namespace it is for
+  (`customer.attribution`) and by the namespaces of the text it carries that was read
+  elsewhere (`endpoint_posture.carrying`). The reranks of memory, code and knowledge
+  search, code search's pick, memory search's relevance judge, the code search's cause
+  sentence and the tracker's duplicate check, its rerank and its judge, name each
+  candidate's namespace: for the tracker, the tracker read, which a code namespace's
+  binding or a fan-out makes another than the request's. `memory.ask`'s answer,
+  premise and consistency calls name the namespace of each window row and of each
+  knowledge passage, the bound code index for a code grounding row, and, under a deep
+  pass, each row of the ranked pool it selects from. A knowledge synthesis names the
+  namespace storing each chunk it reads, and a code answer each unit's namespace and the
+  bound memory namespace its excerpts come from. The retrieval judge names the namespace
+  storing each excerpt it grades. An assistant answer's turns name the code namespace
+  once a code read's result is among their messages, and an answer whose token reads
+  mirrored sources (a namespace with them, asked under session protection) counts as
+  carrying a mirror's text from its first turn: its tools serve those documents under the
+  namespace. A mirrored hit or chunk is named by the mirror that stores it. The scope is
+  restricted when one of those is a mirror, a namespace classified
+  [restricted](#restricted-namespaces), or no single namespace: a call for the whole org
+  may carry any of its namespaces' text, a mirror's included. A directory that cannot be
+  read counts as restricted. A search's query embedding is the caller's own text, judged
+  by the request's namespace. A call that names no org is the deployment's own (the
+  startup probe, the recalibration pairs) and carries no tenant text.
+- **Batched jobs.** A job batches rows into calls by whom a call is for
+  (`customer.groups`). While an endpoint may hold a call (a model endpoint setting that
+  names a plain-HTTP URL, or a host this process called plain HTTP or keyless in the
+  last hour, neither loopback nor allowed), each namespace's rows go in calls of their
+  own, so a restricted namespace holds its own rows and the org's other namespaces' go
+  on. With none, an org's rows share calls. A keyless https endpoint shows only once
+  called, and stops showing after an hour with no keyless call and on a restart: the
+  batches a job forms until its next call lists it again are held whole, for five
+  minutes.
+- **The rule.** A plain-HTTP or keyless call for a restricted scope goes only when its
+  host is loopback (`localhost` or a loopback address literal, never resolved; a name
+  under `localhost` is not, since a resolver may send it upstream) or `LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED` lists the host with a reason.
+  Otherwise nothing is sent: a request answers 503 `MODEL_ENDPOINT_INSECURE` (category
+  `configuration`, never retried) naming the endpoint's setting and the allowance, and
+  the host only to a platform admin; a background job leaves the scope's rows for five
+  minutes with no attempt spent, as for any held model call; a reranker keeps its input
+  order and a classifier the caller's type. A namespace's own classifier off the gateway
+  sends no key, so a restricted namespace's text reaches it only at a loopback or allowed
+  host. A hold is logged once a minute per host and scope, with the host, org and
+  namespace, never the URL's path or the text.
+- **Health.** The `model_endpoint_insecure` problem
+  ([monitoring](../operations/monitoring.md#v1health)) names each configured endpoint
+  that is plain HTTP and each host this process called plain or keyless in the last
+  hour, keyed calls to the same host notwithstanding: `warn` while restricted text is
+  held from it, `info` with its reason once allowed. The identity token exchange
+  (`LOOM_INFERENCE_TOKEN_URL`) carries no tenant text and is not checked.
+
+The allowance is a JSON object of host to reason, such as
+`{"models.example": "the lab model server on the private network"}`: a bare host (no
+scheme, port or wildcard), a reason of 1 to 200 characters, at most 100 hosts. The empty
+object, the default, allows nothing beyond loopback. It is a live setting: `loom settings
+set model_endpoint_insecure_allowed '<json>'` or Deployment settings in the dashboard
+stores it for every process and records who changed it from what to what, which `loom
+settings history model_endpoint_insecure_allowed` lists. A value set in the environment
+is a deployment change and has no such record. A host is not allowed by being an
+inference gateway host: a gateway can be plain HTTP, and the allowance carries a reason.
+The installer's local model preset writes an allowance for `host.docker.internal`, where
+the container reaches the model server on the host.
+
+Each process checks its own calls. During a rolling upgrade a process of the previous
+release sends as before, so the rule holds once every process runs a release that has
+it.
+
+## Outbound hosts
+
+The outbound calls of a server process pass one check, `egress_check` in
+`server/core/hosts.py`, against the outbound host allowlist:
+
+- the shared clients of `server/clients/_http.py` and every client of its own a module
+  builds (`new_client`, or `hosts.egress_client` in `server/core`) run it as their first
+  request hook, so a refused model call carries no key, identity header or budget;
+- `vet_host` runs it before any name lookup, so a refused name is never resolved. A
+  pinned send (a webhook delivery, an issuer's keys, a namespace's classifier) connects to
+  the address `vet_host` vetted, and its name was checked there. The repository jobs'
+  egress proxy vets each host a sandboxed job connects to the same way;
+- a repository job on a host without the sandbox runs as a plain process that no proxy
+  sees: a git job's remote is checked before git starts, and a network job that names no
+  remote (a dependency download, a submodule update) cannot have its hosts checked, so
+  `enforce` refuses it and `report` runs it unrecorded. A refused clone, fetch or tier job
+  is its entry's failure, kind `egress`, with a fixed reason that names no host, and the
+  pass goes on to the other entries;
+- the object-store and analytics-export boto3 clients run it before each send, and the
+  local model download and the cloud credential refresh before they connect. The
+  download checks each redirect's host before it follows it: the model hub redirects a
+  file to a file host on another domain.
+
+ClickHouse, Postgres, the SMTP relay, the telemetry exporter, DNS lookups and the cloud
+SDKs' own credential providers connect to what the deployment configures and are left to
+network rules outside the process. So is the repository code a build runs without the
+sandbox: the sandbox is what confines it. `tests/unit/test_outbound_clients.py` fails on
+a client built any other way.
+
+`outbound_hosts_mode` decides what a call to an unlisted host does:
+
+| Mode            | Unlisted host                                                                                                                                                                                                         |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `off` (default) | nothing is checked                                                                                                                                                                                                    |
+| `report`        | logged, counted and recorded, then sent                                                                                                                                                                               |
+| `enforce`       | logged, counted and recorded, and refused before any byte is sent: `EGRESS_REFUSED` (503, category `configuration`, never retried); a webhook or tracker host check answers the same sentence through its own refusal |
+
+A host is listed when `outbound_hosts_allowlist` names it: an exact host
+(`api.provider.example`), a suffix entry that covers a domain and its subdomains
+(`.provider.example`), or a CIDR that covers address literals (`198.51.100.0/24`, never a
+name). `*`, a bare top-level domain and an any-address range are refused at save, and so
+is `enforce` with an empty list. The host of every URL an endpoint setting holds is listed
+implicitly, defaults included and in a `*_JSON` setting's base64 form too: the model,
+embedding and rerank providers, the gateway's token endpoint, the extractors, the object
+store's endpoint, the identity providers, the cell router, the repositories, the coverage
+source and Langfuse (`ENDPOINT_SETTINGS` in `server/settings/__init__.py`). So is every
+`LOOM_INFERENCE_GATEWAY_HOSTS` entry. A URL in any other setting, such as a CORS origin,
+the dashboard redirect or `LOOM_PUBLIC_BASE_URL`, lists nothing. `localhost` and a
+loopback address are never checked; a name under `localhost` is, since a resolver may send
+it upstream. `LOOM_MEMORY_WEBHOOK_PRIVATE_HOSTS` and `LOOM_MEMORY_CLASSIFY_PRIVATE_HOSTS`
+are not allowlists: a private host is listed as well before `enforce` reaches it.
+
+A host that comes from a table and not a setting is not listed implicitly: a webhook
+receiver, a tracker or query-history source, a namespace's classifier, an org's issuer, a
+cell's address, a remote `code.repo.add` registered. Neither is a host no endpoint setting
+names: the model hub a local embedding model downloads from and the file host it redirects
+to; the object store's AWS host (`<bucket>.s3.<region>.amazonaws.com`) while
+`document_s3_endpoint_url` is empty (with the setting, a request goes to the endpoint's
+own host); the STS host the analytics export's role assumption reaches; or the metadata or
+token service a cloud provider's credential refresh reaches. Run `report` first and list
+what Health names.
+
+Each call to an unlisted host counts in `loom.egress.refused{host, mode, component}` (the
+first 50 hosts by name, then `other`), and once a minute per host, component and mode a
+process logs it and writes a row to `loom.agent_events`: org and namespace `''`, kind
+`egress`, operation `egress.refused`, the host, component and mode in `args`. The row
+names no tenant and holds no content, and no per-org read reaches it. The reads across
+orgs that count ledger rows (`fleet.cost`, the deploy delta, the analytics export's
+`usage`) leave kind `egress` out; an older release serving beside this one during a
+rolling upgrade counts them ([rolling upgrades](rolling-upgrades.md), rule 491). The row
+is kept as long as `LOOM_RETENTION_AGENT_EVENTS_DAYS` says, forever at its default of 0.
+`/v1/health` reads the last hour's rows across replicas: the `egress_refused` problem
+counts the hosts, is `warn` when a call was refused and `info` when every one was only
+reported, and names the hosts and components only to a platform admin and `loom doctor`.
+`loom settings history outbound_hosts_allowlist` names who changed the list.
+
+`enforce` is refused at save (409 `PRECONDITION_FAILED`, reason `fleet_not_ready`) while a
+live process runs a release without the check, which would keep sending to unlisted hosts
+with no sign: the gate migration `274_egress_gate.sql` marks the first release with it,
+and `machines.fleet_at` reads every live process. `report` and `off` save at any time.
+`ops.capabilities` reports `egress`: `off` or `report`, and under `enforce` `pending`
+until every live process runs the check, then `enforced`. `enforce` set in the
+environment, which the save-time gate cannot see, raises the Health problem
+`egress_pending` while an older process serves. An older release ignores the stored
+override, so a rollback below the gate turns the check off on that process.
+
+This check is the in-process layer. Network rules outside the process are a separate
+layer, off by default: the chart's
+[per-component egress rules](../operations/kubernetes.md#per-component-egress) list the
+addresses a component's pods may reach, and an FQDN-aware egress proxy can match names.
+They cover what the process does not check, such as ClickHouse and Postgres connections.
+
 ## Outbound webhooks
 
 Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.py`).
@@ -3156,11 +3478,25 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   per-purpose salt (`seal` and `unseal` in `server/core/secrets_at_rest.py`), as are
   the signing keys in `loom.signing_keys`. Changing the secret makes them
   undecryptable; re-enter the credentials and re-mint tokens. A removed repository's
-  `loom.code_repos` row keeps no token: `code.repo.remove` writes it empty.
+  `loom.code_repos` row keeps no token: `code.repo.remove` writes it empty. A removed
+  tracker source's `loom.qa_sources` row keeps no password: `tracker.source.remove`
+  writes it empty.
 - **Ledger arguments.** `loom.agent_events` stores free-text arguments as
   `sha256:<digest>/<length>`, not text (`server/observability/event_args.py`).
 - **Errors.** A 500 carries only the request id, never exception text.
 - **Repository.** `make lint` runs `scripts/gates/check_no_secrets.py` over tracked files.
+  It catches prefixed provider keys and tokens, private-key blocks, chat tokens with a 24+
+  character tail, and the URL and command-line shapes of [Sensitivity](#sensitivity). It
+  gates on a value's shape, not on an allowlist of known fake strings: a URL or
+  command-line value counts only when it looks like a password, once percent-decoded 8 to
+  512 characters holding a letter and a digit, with no template marker (`{`, `}`, `$`,
+  `<`, `>`, a `%` that is not an encoded byte, `***`, `xxxx`) and no placeholder word
+  (`example`, `test`, `changeme`). A test that needs such a URL writes it in parts. A
+  finding names the file, the line and the kind, never any part of the value. The server
+  detector, the CLI and SDK redactors (`redact_secrets`, `redactSecrets`) and the
+  coding-agent plugins' `redactSecrets` are tested on the same cases,
+  `sdk/testdata/secret_vectors.json`; a case marked `looks_like` is a shape the gate
+  passes on purpose.
 - **TypeScript SDK credentials.** When a token provider sets an `origin` (`MachineLogin`
   always does), `Transport.providerBearer` (`sdk/typescript/src/transport.ts`) refuses its
   token for a request to another origin, before reading the token. The constructor drops an
@@ -3221,6 +3557,7 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
 | Sensitivity                 | `server/memory/domain/sensitivity.py`, `server/memory/app/sensitivity_sweep.py`                                             |
 | Audit                       | `server/observability/audit.py`, `server/insights/domain/audit_checkpoints.py`, `server/insights/workers/audit_verifier.py` |
 | Erasure                     | `server/erasure/app/saga.py`, `server/erasure/store/`, `server/erasure/workers/recovery.py`                                 |
+| Model endpoint posture      | `server/llm/endpoint_posture.py` (`check_request`, `check`), run by `server/clients/_http.py` (`_on_request`)               |
 | Outbound webhooks           | `server/core/webhooks.py`, `server/memory/app/webhooks.py`, `server/memory/workers/webhook_deliver.py`                      |
 | SQL surface                 | `schemas/migrations/090_sql_surface.sql`, `server/insights/domain/sql_surface.py`, `server/insights/app/sql_access.py`      |
 | Leakage gate                | `tests/integration/test_cross_principal_leakage.py`                                                                         |

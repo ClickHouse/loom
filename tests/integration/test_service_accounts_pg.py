@@ -39,7 +39,7 @@ from server.observability import otel_probes
 from server.settings import settings
 from server.tasks.store import pg_service_accounts as tasks_accounts
 from tests.integration._pg_database import own_database
-from tests.integration._resources import ch_client_from_env, unique_org
+from tests.integration._resources import ch_client_from_env, register_rows, unique_org
 
 pytestmark = pytest.mark.asyncio
 
@@ -542,7 +542,7 @@ async def test_cell_scim_and_the_export_read_postgres(admin: Any) -> None:
 
 
 async def test_the_agent_trust_totals_equal_mains_statement(
-    admin: Any, ch: Any, monkeypatch: pytest.MonkeyPatch
+    admin: Any, ch: Any, ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     org = unique_org("sa-trusts")
     prefix = uuid.uuid4().hex[:8]
@@ -555,8 +555,8 @@ async def test_the_agent_trust_totals_equal_mains_statement(
         [{**t, "version": time.time_ns()} for t in trusts],
         settings={"async_insert": 0},
     )
-    await ch.insert(
-        "loom.namespaces",
+    await register_rows(
+        ch,
         [
             {
                 "org": org,
@@ -567,7 +567,6 @@ async def test_the_agent_trust_totals_equal_mains_statement(
             }
             for i in range(3)
         ],
-        settings={"async_insert": 0},
     )
     # Postgres holds every trust ClickHouse does, as the step leaves it.
     await _boot(ch, machines)
@@ -575,7 +574,9 @@ async def test_the_agent_trust_totals_equal_mains_statement(
         "surge": settings.otel_trust_surge_agents,
         "window": settings.otel_trust_surge_window_s,
     }
-    main = await ch.query_one(otel_probes._AGENT_TRUSTS_SQL, params=params)
+    # Main's statement on the suite's own client: it reads tables this authority moved, and
+    # the session's check counts what the server's client sends there (`_moved_tables`).
+    main = next(ch_client.query(otel_probes._AGENT_TRUSTS_SQL, parameters=params).named_results())
     monkeypatch.setattr(otel_probes, "_agent_trusts", None)
     monkeypatch.setattr(otel_probes, "_agent_trusts_tried", 0.0)
     await otel_probes.read_agent_trusts(ch)

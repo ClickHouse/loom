@@ -21,7 +21,7 @@ from urllib.parse import unquote, urlsplit
 
 import idna
 
-from server.core.naming import validate_namespace_name
+from server.core.naming import fits_namespace
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -57,10 +57,7 @@ def _headers(to: str, *, lead: str, namespace: str) -> tuple[EmailMessage, str]:
     """The message's headers, and how its text names the namespace."""
     # The email goes out as the operator's address, and any viewer can register a namespace
     # under free text, so it names one only in the shape the server gives names.
-    try:
-        named = validate_namespace_name(namespace) == namespace
-    except ValueError:
-        named = False
+    named = fits_namespace(namespace)
     msg = _addressed(to, f"{lead} to {namespace if named else 'a namespace'} on Loom")
     return msg, f"the Loom namespace {namespace}" if named else "a Loom namespace"
 

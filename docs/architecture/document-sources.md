@@ -831,7 +831,11 @@ source's id is read as no list, so a source assigned again under a removed one's
 starts with none, and removing a source, or retiring it with its namespace, writes its
 row empty. The namespace's erasure deletes the row with the namespace's other state
 (`code_index.purge`); the residue census counts no row of that table, so the step's
-own delete is what removes the titles.
+own delete is what removes the titles. Under the Postgres authority the list is a row of
+Postgres `knowledge_source_exclusions` keyed by the namespace and source name, with the
+same source id and detail, read by that key and deleted by the namespace's erasure in
+`pg_knowledge_sources.retire`; the first boot copies each list there
+(`heads_copied:knowledge_source_exclusions`).
 
 **The op.** The caller names documents by the address of the copy, never an upstream
 id. Under the namespace's sources lease the op reads the source, applies the gate of
@@ -2112,6 +2116,14 @@ an assigned source's entry completes by its own rule
 an empty version row; erasure removes it with its home's other state. Cleanup exports no
 document counts or cut flags.
 
+Under the Postgres authority the queue is Postgres `knowledge_source_retirements`, one row
+per entry keyed by its home, the row's namespace, and its source id, and a cleared entry is
+deleted. A removal, a namespace going away and an inactive owner write the entry and the
+source's inactive row in one transaction, so neither commits without the other. The worker
+walks the rows in the ClickHouse walk's order, by source id and then the SHA-256 of the org,
+on an index that leads with both, and keeps the same cursor. The first boot copies the
+pending entries there (`heads_copied:knowledge_source_retirements`).
+
 A namespace source and a mirrored source that reach the same file own two documents, one
 in the namespace and one in its mirror. The namespace copy is readable by every reader,
 because an admin registered a source that makes it so; every leg answers the address
@@ -2860,13 +2872,22 @@ Each listed thread parent is admitted in one order before anything is fetched:
    replies first when the listing does not name every replier. When a name cannot be
    read the thread waits (`participants_unreadable`) rather than pass a rule unchecked.
 
-A channel-day is checked whole against the cut-off, then message by message (`_Drops`):
-a message with the opt-out reaction is left out at once; one a rule matches is left out
-at once unless the stored day may hold it and the rule is younger than the hour in which
-its writer may cancel it, in which case the day waits for the next turn. A day whose
-every message is left out is removed (cause `optout` or `rule`). The walk lists no day
-before the cut-off's. A reply round reads a stored thread again only when its stored
-listing still passes the gate, and removes it when the re-read shows the reaction.
+A thread the gate admits is written without its messages before the cut-off, unless a
+legal hold covers it; when the stored copy held such a message, the purge of its older
+versions is owed before the write in the source's governance row (`purge_owed`), where
+the governance worker runs it and keeps it through a hold, rather than queued as other
+rewrites that lost content are; a purge that cannot be owed leaves the thread unwritten
+for a later turn. One with no message left is removed with cause `retention` (`optout`
+when its first message carries the reaction). A stored thread no read reaches is cut by
+the governance worker ([source
+governance](source-governance.md#retention-and-its-scope)). A channel-day is never cut
+this way: it is checked whole against the cut-off, then message by message (`_Drops`): a
+message with the opt-out reaction is left out at once; one a rule matches is left out at
+once unless the stored day may hold it and the rule is younger than the hour in which its
+writer may cancel it, in which case the day waits for the next turn. A day whose every
+message is left out is removed (cause `optout` or `rule`). The walk lists no day before
+the cut-off's. A reply round reads a stored thread again only when its stored listing
+still passes the gate, and removes it when the re-read shows the reaction.
 
 **Retention returns.** A thread removed for retention that gets a new reply is new
 content, but the walk never lists the days before the cut-off again. With retention set,
@@ -3452,8 +3473,9 @@ Each implementing pull request lists its own; these pin the model:
   `tests/unit/test_knowledge_source_slack_optout.py`, `tests/unit/test_slack_rule_meta.py`,
   `tests/unit/test_slack_speaker_suppression.py`, `tests/unit/test_slack_release.py`):
   - A turn with no gate bound failing before any request; retention on a thread's last
-    message and on a day; the walk bounded by the cut-off; the retention-returns round,
-    its quota and cursor.
+    message and on a day; a kept thread written without its messages past the cut-off,
+    a held one whole; the walk bounded by the cut-off; the retention-returns round, its
+    quota and cursor.
   - The opt-out reaction on a thread, a day's message and a re-read thread; a token
     without `reactions:read`; thread, participant and title rules on the listing, with
     names read only for fetched threads and a thread waiting when one is unread; a
@@ -3757,6 +3779,7 @@ Each implementing pull request lists its own; these pin the model:
 
 - [Knowledge: document sources](../features/knowledge.md#document-sources)
 - [Document extraction](document-extraction.md)
+- [Links and reference rules](links.md)
 - [Security](security.md)
 - [Sharing knowledge](sharing.md)
 - [Identities and namespaces](../concepts/identities-and-namespaces.md)

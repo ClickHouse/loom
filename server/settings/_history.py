@@ -237,6 +237,30 @@ DEFAULT_CHANGES: tuple[DefaultChange, ...] = (
     ),
     DefaultChange(
         version="1.5.0",
+        name="observe_skip_tools",
+        old=(
+            "mcp__loom__*,mcp__plugin_clickhouse-loom*,mcp__plugin_loom*,loom_memory_*,"
+            "loom_knowledge_*,loom_search,loom_observe*,loom_procedure_*,loom_context_*,"
+            "loom_ask,ToolSearch,ListAgents,ListMcpResourcesTool,ReadMcpResourceTool,"
+            "ReadMcpResourceDirTool,AskUserQuestion,TodoWrite,Skill,EnterPlanMode,"
+            "ExitPlanMode,EnterWorktree,ExitWorktree"
+        ),
+        new=(
+            "mcp__loom__*,mcp__plugin_clickhouse-loom*,mcp__plugin_loom*,loom_memory_*,"
+            "loom_knowledge_*,loom_search,loom_fetch,loom_observe*,loom_procedure_*,"
+            "loom_context_*,loom_ask,ToolSearch,ListAgents,ListMcpResourcesTool,"
+            "ReadMcpResourceTool,ReadMcpResourceDirTool,AskUserQuestion,TodoWrite,Skill,"
+            "EnterPlanMode,ExitPlanMode,EnterWorktree,ExitWorktree"
+        ),
+        why=(
+            "`knowledge.get` is the MCP tool `loom_fetch`, which `loom_knowledge_*` does "
+            "not match, so a client that names Loom's tools without a server prefix still "
+            "has its document reads stored content-less. A deployment that sets "
+            "LOOM_OBSERVE_SKIP_TOOLS keeps its own list and should add `loom_fetch`."
+        ),
+    ),
+    DefaultChange(
+        version="1.5.0",
         name="conversation_search_excerpt_chars",
         old=240,
         new=200,

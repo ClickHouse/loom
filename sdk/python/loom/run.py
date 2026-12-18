@@ -185,10 +185,23 @@ def run_header(run_id: str | None) -> dict[str, str]:
     return {}
 
 
+def _takes_run(op_path: str, payload: Mapping[str, Any]) -> bool:
+    """Whether a write to `op_path` takes the open run's id: its body names no run."""
+    return op_path in AMBIENT_WRITE_PATHS and str(payload.get("run_id") or "") in ("", "-")
+
+
 def stamp_write(op_path: str, payload: dict[str, Any], run_id: str | None) -> None:
     """Carry `run_id` on a write body that names no run of its own."""
-    if run_id and op_path in AMBIENT_WRITE_PATHS and str(payload.get("run_id") or "") in ("", "-"):
+    if run_id and _takes_run(op_path, payload):
         payload["run_id"] = run_id
+
+
+def stamps_run(op_path: str, payload: Mapping[str, Any], *, ambient: bool) -> bool:
+    """Whether the Agent would write a run's id into this body: inside a `run_scope`,
+    or, when it binds an `AmbientRun` (`ambient`), on that run's planes."""
+    if not _takes_run(op_path, payload):
+        return False
+    return current_run_id() is not None or (ambient and op_path.startswith(AMBIENT_PLANE_PREFIXES))
 
 
 # Recall reads where a body `run_id` filters to the run's own rows (see
