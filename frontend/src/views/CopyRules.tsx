@@ -491,7 +491,8 @@ function ScheduleState({ rule, runsOn }: { rule: CopyRule; runsOn: boolean }) {
   return (
     <>
       <p className={STATE_LINE}>
-        Last run <ListTime time={run.finished_at} quiet />
+        {/* A run by hand says so: the next scheduled run can still stop, at a restricted source. */}
+        Last run{run.trigger === "manual" && " by hand"} <ListTime time={run.finished_at} quiet />
         {counted && `: ${lastRunCounts(run)}`}
       </p>
       {counted && <p className={STATE_LINE}>{undecidedWords(run)}</p>}

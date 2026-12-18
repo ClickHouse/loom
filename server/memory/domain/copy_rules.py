@@ -218,9 +218,10 @@ def schedule_live(row: Mapping[str, Any]) -> bool:
     )
 
 
-# What starts a run: the rule's schedule or a request for one run, which nobody is
-# present for, or a person (`manual`).
-RUN_TRIGGERS = ("schedule", "request", "manual")
+# What starts a run nobody is present for: the rule's schedule, or a request for one run.
+UNATTENDED_TRIGGERS = ("schedule", "request")
+# What starts any run: those, or the owner, who runs the rule themselves (`manual`).
+RUN_TRIGGERS = (*UNATTENDED_TRIGGERS, "manual")
 # The outcomes of a run and the reason codes each one takes: the closed set
 # `loom.memory_copy_rule_runs` stores. `ran` evaluated the rule and proposed what its
 # bound allowed; `waiting` proposed nothing, the rule holding its bound of undecided

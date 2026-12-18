@@ -167,12 +167,11 @@ async def store_run(
     *,
     trigger: str,
     started_at: datetime,
-    finished_at: datetime,
     outcome: str,
     reason: str,
 ) -> None:
-    """Store a run of the rule `stored` as its last run, under the claim its runs take,
-    replacing the run before it (`loom.memory_copy_rule_runs`)."""
+    """Insert the row of a run of the rule `stored` into `loom.memory_copy_rule_runs`,
+    where it replaces the rule's previous run. The caller holds the rule's run claim."""
     org, namespace, rule_id = str(stored["org"]), str(stored["namespace"]), str(stored["rule_id"])
     await run_repo.insert(
         run_repo.run_row(
@@ -183,7 +182,7 @@ async def store_run(
             revision=int(stored["revision"]),
             trigger=trigger,
             started_at=started_at,
-            finished_at=finished_at,
+            finished_at=naive_utc_now(),
             outcome=outcome,
             reason=reason,
             applied=output.applied,
@@ -504,18 +503,20 @@ async def handle_copy_rule_run(input: MemoryCopyRuleRunInput) -> MemoryCopyRuleR
             now=now,
             ch=get_client(),
         )
-        # The rule's last run, of any kind, as a run nobody is present for stores it.
+        # The owner's run is recorded as the rule's last run, the same row a scheduled or
+        # requested run stores.
         if not input.dry_run and await fleet_at(get_client(), COPY_RULE_RUNS_MIGRATION):
             outcome, reason = run_outcome(out)
-            await store_run(
-                stored,
-                out,
-                trigger="manual",
-                started_at=now,
-                finished_at=naive_utc_now(),
-                outcome=outcome,
-                reason=reason,
-            )
+            try:
+                await store_run(
+                    stored, out, trigger="manual", started_at=now, outcome=outcome, reason=reason
+                )
+            except Exception as e:  # noqa: BLE001 — the run's proposals are written; its record must not fail the answer
+                log.warning(
+                    "copy rule %s: the owner's run was not recorded: %s",
+                    input.rule_id,
+                    type(e).__name__,
+                )
     if not input.dry_run:
         _RUN_SUBJECT.set(_whole_subject(out, stored, "manual"))
     return out.model_copy(update={"rows": _listed_rows(out.rows, input.limit)})

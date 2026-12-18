@@ -114,16 +114,11 @@ async def test_a_caller_with_no_subject_cannot_run_a_rule(writes: Any) -> None:
 
 
 async def test_a_service_account_under_the_owners_subject_runs_no_rule_without_a_schedule(
-    writes: Any, monkeypatch: pytest.MonkeyPatch
+    writes: Any,
 ) -> None:
     """A service account is no owner, whatever subject it carries: its run is the
     requested one, which a rule with no live schedule refuses before a memory is
     read."""
-
-    async def every_replica(*_: Any) -> bool:
-        return True
-
-    monkeypatch.setattr(copy_rules, "fleet_at", every_replica)
     writes.read = [_memory("a")]
     with pytest.raises(AuthInsufficientError, match="has no live schedule"):
         await real(ROBOT)
@@ -222,11 +217,12 @@ async def test_a_run_writes_each_new_match_and_names_it(writes: Any) -> None:
 
 
 async def test_a_persons_run_is_stored_as_the_rules_last_run(
-    writes: Any, monkeypatch: pytest.MonkeyPatch
+    writes: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Fails when a person's run that wrote stores no run row, so `memory.copy_rule.list`
-    answers the rule as never run; when a preview stores one; or when the row is not
-    recorded as an unattended run's would be."""
+    answers the rule as never run; when a preview stores one; when the row is not
+    recorded as an unattended run's would be; or when a row that cannot be stored fails
+    the run that wrote."""
     writes.read = [_memory("a"), _memory("b")]
     writes.copies["pending"] = 1
     await run(ALICE)
@@ -253,8 +249,18 @@ async def test_a_persons_run_is_stored_as_the_rules_last_run(
     assert [(r["outcome"], r["reason"], r["applied"]) for r in writes.run_rows[1:]] == [
         ("waiting", "deferred", 0)
     ]
-    # Where a replica does not run the table yet, the run is made and stores no row.
     writes.copies["pending"] = 0
+
+    # A row that cannot be stored is logged, and the run that wrote answers as made.
+    async def unstored(*_: Any, **__: Any) -> None:
+        raise BackendUnavailableError("the run row was not stored")
+
+    monkeypatch.setattr(copy_rules.run_repo, "insert", unstored)
+    with caplog.at_level("WARNING", logger=copy_rules.__name__):
+        assert (await real()).applied == 2
+    assert "the owner's run was not recorded: BackendUnavailableError" in caplog.text
+
+    # Where a replica does not run the table yet, the run is made and stores no row.
 
     async def not_yet(_ch: Any, _migration: int) -> bool:
         return False

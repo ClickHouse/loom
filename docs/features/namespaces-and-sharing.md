@@ -586,7 +586,7 @@ from its row: the dialog shows the counts, each listed memory's outcome in words
 reads a proposal before it is decided, which is everyone who can read the destination,
 with a way to see who that is. The rule's owner runs the previewed revision from the same
 dialog, or schedules it with the row's **Run on a schedule** switch. Each row shows the rule's
-schedule, what its last scheduled run did and when the next is due, and **Past runs** lists
+schedule, what its last run did and when the next is due, and **Past runs** lists
 the namespace's previews and runs of the last 90 days. A proposal is decided in the Review
 queue, not on this page.
 

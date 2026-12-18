@@ -759,8 +759,11 @@ def _last_run(rule: Mapping[str, Any], *, due: bool = True) -> str:
     words = "; never run"
     if isinstance(last, Mapping):
         why = f" ({_line(last['reason'])})" if last.get("reason") else ""
+        # The owner's own run says so: the next scheduled run can still stop at a
+        # restricted source.
+        by = " by hand" if last.get("trigger") == "manual" else ""
         words = (
-            f"; last run {_line(last.get('started_at'))} {_line(last.get('outcome'))}{why}: "
+            f"; last run{by} {_line(last.get('started_at'))} {_line(last.get('outcome'))}{why}: "
             f"proposed {_line(last.get('applied', 0))}, failed {_line(last.get('failed', 0))}, "
             f"{_line(last.get('pending', 0))} undecided"
         )

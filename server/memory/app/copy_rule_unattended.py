@@ -26,7 +26,6 @@ from typing import Any, Literal, NamedTuple
 
 from server.core import leases
 from server.core.ch import get_client
-from server.core.datetimes import naive_utc_now
 from server.core.errors import ValidationError
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_copy_rules import MemoryCopyRuleRunOutput
@@ -35,6 +34,7 @@ from server.memory.app.copy_rule_standing import standing
 from server.memory.domain import trust
 from server.memory.domain.copy_rules import (
     RUN_EVENT,
+    UNATTENDED_TRIGGERS,
     CopyRuleConditions,
     counted_run,
     next_due,
@@ -70,7 +70,7 @@ async def run_unattended(
     rule: dict[str, Any], *, trigger: str, requester: str, now: datetime, retries: int = 0
 ) -> UnattendedRun:
     """Run the rule `rule` names once, on its owner's consent, if it is due at `now`.
-    `trigger` is what started the run (`RUN_TRIGGERS`) and `requester` the subject its
+    `trigger` is what started the run (`UNATTENDED_TRIGGERS`) and `requester` the subject its
     audit rows are written under. An attempt that ends `failed` is made again after
     `RETRY_WAIT_S`, up to `retries` times, before anything is recorded: a run leaves one
     row however many attempts it took. Another attempt is made only while the claim's
@@ -85,6 +85,8 @@ async def run_unattended(
     `RUN_EVENT` audit row under `requester`, with the subject a requested run stores."""
     from server.observability import audit
 
+    if trigger not in UNATTENDED_TRIGGERS:
+        raise ValueError(f"an unattended run's trigger is one of {UNATTENDED_TRIGGERS}")
     org, namespace, rule_id = str(rule["org"]), str(rule["namespace"]), str(rule["rule_id"])
     claim = copy_rules._run_claim(org, namespace, rule_id)
     async with leases.holding(claim, ttl_s=copy_rules.RUN_CLAIM_TTL_S) as held:
@@ -121,13 +123,7 @@ async def run_unattended(
             except TimeoutError:
                 break
         await copy_rules.store_run(
-            stored,
-            output,
-            trigger=trigger,
-            started_at=now,
-            finished_at=naive_utc_now(),
-            outcome=outcome,
-            reason=reason,
+            stored, output, trigger=trigger, started_at=now, outcome=outcome, reason=reason
         )
     answer = output.model_copy(update={"outcome": outcome, "reason": reason})
     if trigger == "schedule":
