@@ -257,8 +257,8 @@ async def select(
     caller matches by equality, prefix or substring, ends the read with no rows. A text
     argument compared any other way (a cursor, the configured default namespace) is a
     stored or validated name, which holds none. The element rule suits a list read with
-    `= ANY`: a caller pairing lists by position (`unnest($1, $2)`) drops whole keys
-    first."""
+    `= ANY` or `<> ALL`: a caller pairing lists by position (`unnest($1, $2)`) drops whole
+    keys first."""
     bound = _storable(args)
     if bound is None:
         return []
