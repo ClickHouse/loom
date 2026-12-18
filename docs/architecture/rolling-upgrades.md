@@ -10034,7 +10034,7 @@ in ClickHouse as before.
      `tests/integration/test_record_schemas_pg.py` check the paths; the mixed-version gate
      does not check this rule.
 
-473. **A legal hold on a mirrored source or a repository's documents**
+488. **A legal hold on a mirrored source or a repository's documents**
      (`273_legal_hold_targets.sql`, no statement). N projects a namespace's active holds
      onto its mirror (their source targets keep the mirror's copies), reading which
      namespace a mirror belongs to from the mirror registry where the deployment keeps
@@ -10053,7 +10053,7 @@ in ClickHouse as before.
      `tests/unit/test_legal_hold_ops.py` and `tests/unit/test_legal_holds_domain.py`
      check the gate and the N-1 reader; the mixed-version gate does not check this rule.
 
-488. **`loom.chunks`' text indexes through merges** (`LOOM_KNOWLEDGE_TEXT_INDEX_MERGES`;
+489. **`loom.chunks`' text indexes through merges** (`LOOM_KNOWLEDGE_TEXT_INDEX_MERGES`;
      no migration, no stored form): N's `loom migrate`, and a boot of N that applies
      migration files, adds `content_text` and `context_text` to the table's
      `exclude_materialize_skip_indexes_on_merge` after the files when the setting is off
