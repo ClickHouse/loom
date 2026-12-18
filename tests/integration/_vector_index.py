@@ -15,9 +15,9 @@ from typing import Any
 
 from server.core import instances, pg
 from server.core.ch import get_client
+from server.core.vectors.index import budget, pg_state
 from server.core.vectors.index import build as engine
 from server.core.vectors.index import domain as vi
-from server.core.vectors.index import pg_state
 from server.core.vectors.index import state as index_state
 from server.knowledge.app import vector_index_build as build
 from server.knowledge.domain.chunk_terms import TERMS, TERMS_RESET
@@ -90,6 +90,7 @@ async def build_until_ready(org: str, namespace: str, *, model: str) -> vi.Index
                 width=await index_state.declared_width(DOCUMENT_INDEX),
                 below_age_ms=below_age_ms,
                 below_live=below_live,
+                limit=await budget.limit_bytes(),
             )
             state = await index_state.build_state(DOCUMENT_INDEX, org, namespace)
             outcomes.append(await engine.advance(state, env))

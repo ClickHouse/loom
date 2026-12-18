@@ -43,10 +43,10 @@ it with no gap:
   a few tokens. The budget is never under 32 tokens. An embedder that states no limit
   bounds nothing but the setting.
 - **Context included.** A window is counted as it is embedded: its context (the
-  document's title, its description and the section's heading path) then a blank line,
-  then its text. A context longer than half the budget is cut, with the truncation mark,
-  to half, so every window has room for text; the cut context is the one stored and
-  embedded.
+  document's title, its description, the section's heading path and, for a chat or a
+  transcript, the speakers line) then a blank line, then its text. A context longer than
+  half the budget is cut, with the truncation mark, to half, so every window has room for
+  text; the cut context is the one stored and embedded.
 - **The end.** The longest end that fits is found with a probe at the window's expected
   length (from the characters per token of the window before), a gallop away from it and
   a bisection. A count can drop as text grows (subword merges), so only an end a count
@@ -71,9 +71,46 @@ window is planned with `window_plan`.
 
 **What a chunk records.** Each chunk stores its context and text apart, and its
 `chunk_metadata` carries its `content_class` and its `tokens` (the count of its context
-and text), beside its section path, depth and ordinal. `loom.knowledge.windows` counts
-the windows of each stored document version, by `content_class`, once its row is in
+and text), beside its section path, depth and ordinal, and for a chat or a transcript the
+`speakers` it holds. `loom.knowledge.windows` counts the windows of each stored document
+version, by `content_class`, once its row is in
 ([telemetry](../features/observability/telemetry.md)).
+
+## Turn-snapped windows
+
+A chat or a meeting transcript with a turn map
+([discussion contract](discussion-contract.md#items-and-turns)) is windowed in whole
+turns instead of at text boundaries:
+
+- **Units.** Each section, and each passage apart, is cut at its turns' starts: a turn
+  with the text after it up to the next turn's start (the blank lines or a date line
+  between two turns), and the text before the first turn as a unit with no speaker. A
+  turn that crosses a section's or a passage's edge is clipped to it, so a chat rendered
+  under day headings snaps inside each day. A window therefore starts at a turn's start,
+  or at the section's or passage's, and ends at the next turn's start, a turn's end or
+  the section's end.
+- **The end.** A window takes as many whole units as fit its budget, found with the same
+  probe, gallop and bisection as text windows, counted in units.
+- **The next start.** The next window starts `knowledge_window_stride_share` of this
+  window's units later, at least one unit: 0.5 over six turns steps three, and 1.0 shares
+  no turn. A window that would end where the last one did is skipped.
+- **A long turn.** A unit that does not fit a window alone is cut into text windows as
+  above, each one naming that turn's speaker.
+- **The speakers line.** Each window's context ends with `Speakers: A, B`: the labels of
+  the turns it holds, as the text shows them, in the order they first speak, an empty
+  label left out and two spellings of one name (case, spacing) named once, in the first,
+  as a search hit names them; at most 8 and then `and N more`. The line counts toward
+  the budget, so a range that fits without a new speaker can stop fitting with one. A
+  context longer than half the budget is cut before the line, which is cut only when it
+  alone is longer. Speakers are never resolved to emails for the line.
+
+The map comes from the write: a source sync hands each item's map to its write; a write of
+a discussion head's own text again (a reindex, `loom rechunk`, a bulk add of the same
+text) carries the head's map, read once before the source's claim; an uploaded
+transcript's ingest snaps to the map it converted; a hidden-text recheck that cuts a
+synced document again reads its live map; `namespace.tune` cuts sampled chats and
+uploaded transcripts at their maps, in one read. A document whose map write was deferred
+is windowed without snapping until its next write.
 
 ## Settings
 
@@ -110,9 +147,10 @@ another embedder can pass; that window is cut to the limit, counted as
 
 During a rolling upgrade a build a release behind keeps cutting windows its own way, and
 a chunk it writes carries no `content_class` or `tokens` in its metadata; both builds read
-either kind of row, and each document version is cut one way. That build knows none of
-the window settings and refuses `settings.set` of one ("no setting is named"), so set them
-once the rollout is done.
+either kind of row, and each document version is cut one way. A chat or a transcript that
+build writes keeps windows that do not snap to its turns until its next write or a
+re-chunk. That build knows none of the window settings and refuses `settings.set` of one
+("no setting is named"), so set them once the rollout is done.
 
 ## Limits
 
@@ -136,6 +174,9 @@ once the rollout is done.
   by the embedder's own count when it is written.
 - The windows of a text cover it with no gap, and no window crosses a section or a
   hidden passage's edge.
+- A chat's or a transcript's window holds whole turns, or is a part of one turn, and its
+  context names exactly the speakers it holds, up to the line's limit, unless the line
+  alone is longer than half the budget.
 - A document's windows are sized by one class, judged from the document itself.
 
 ## Source entry points
@@ -144,6 +185,8 @@ once the rollout is done.
 | --------------------------- | ---------------------------------------------------------------------------------------------- |
 | Content classes             | `server/knowledge/domain/content_class.py` (`content_class`, `structural_class`)               |
 | Window planning             | `server/knowledge/domain/chunking.py` (`window_plan`, `chunk_document`, `fit_header`)          |
+| Turn spans and speakers     | `server/knowledge/domain/chunking.py` (`turn_spans`, `window_plan`)                            |
+| Carried turn maps           | `server/knowledge/app/discussion_writes.py` (`carried_maps`, `head_maps`)                      |
 | Extracted files             | `server/knowledge/domain/extract/structural.py` (`chunk_artifact`)                             |
 | Settings and their bound    | `server/knowledge/app/window_settings.py` (`window_spec`, `stored_shape`, `refuse_past_limit`) |
 | Text writes                 | `server/knowledge/app/writes.py` (`chunk_text`, `plan_text`)                                   |

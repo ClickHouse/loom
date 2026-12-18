@@ -233,7 +233,7 @@ GENERIC_SQL_EXCLUSIONS = {
     # The chunks table's merge exclusion of its two text indexes (`loom.chunks`).
     "server/core/schema/chunks_text_index_merges.py": {("statement", "ALTER TABLE", "{TABLE}"): 1},
     "server/core/vectors/index/state.py": {
-        ("sql", "INSERT INTO", "{t}"): 6,
+        ("sql", "INSERT INTO", "{t}"): 5,
         ("write_layered_sql", "INSERT INTO", "{t}"): 1,
     },
     # The unconfirmed markers of a clear or a direct write, and the confirm's delete.

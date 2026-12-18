@@ -76,7 +76,6 @@ SlotKind = Literal[
     "reset",
     "purge",
     "purge_due",
-    "size",
 ]
 
 # The migration that adds `vector_class` to the state table: a writer of a slot this
@@ -104,9 +103,15 @@ Reason = Literal[
     "method_not_served", "unknown_method", "not_built", "building", "failed", "state_unread"
 ]
 # The phase and the reason of a graph whose `build` row is not `ready`, by the row's
-# value; any other value, or no row, is a graph still to build.
+# value as the cached state reads it (`domain.slot_value`, which reads a row the release
+# before this one failed for the index cache as `held`); any other value, or no row, is
+# a graph still to build.
 _NOT_READY: Final[Mapping[str, tuple[MethodPhase, Reason]]] = MappingProxyType(
-    {vi.BUILDING: ("building", "building"), vi.FAILED: ("failed", "failed")}
+    {
+        vi.BUILDING: ("building", "building"),
+        vi.HELD: ("held", "not_built"),
+        vi.FAILED: ("failed", "failed"),
+    }
 )
 _QUEUED: Final[tuple[MethodPhase, Reason]] = ("queued", "not_built")
 

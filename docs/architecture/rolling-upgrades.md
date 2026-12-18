@@ -2756,29 +2756,26 @@ in ClickHouse as before.
      `tests/unit/test_authority_copy.py` checks the erasure step and
      `tests/unit/test_authority_mover.py` the refusal; the mixed-version gate does not.
 
-141. **A namespace's document vector search method** (`knowledge.vector_search_set`
-     and `knowledge.vector_search_status`, the `method` rows of
-     `loom.chunk_vector_state`, and the live settings
-     `knowledge_vector_index_max_namespaces_per_org` and
-     `knowledge_vector_index_min_chunks`; no migration): N-1 serves neither operation
-     and reads no setting of the two. A `method` row that says `hnsw` is the stored
-     value N-1 cannot honour: it writes chunks with no index row and erases without
-     the partition drop. So `knowledge.vector_search_set` refuses `hnsw` while a
-     process below the state table's migration (`VECTOR_INDEX_MIGRATION`) is live in
-     any deployment on the store, and a fleet it cannot read refuses too: no index is
-     chosen while N-1 serves. An index chosen before an N-1 process appears is not
-     verified, and no search reads it, while that process is live; once it is gone
-     the index is built again from an empty partition
-     ([the index build](clickhouse.md#the-index-row-is-written-first)).
-     `brute_force` is not gated: it only stops reads of an index. Before a rollback,
-     set `knowledge_vector_index_max_namespaces_per_org` to `0` and wait for
-     `loom.chunk_vectors` to hold no row
-     ([rollback](../operations/upgrades.md#rollback)): N-1's erasure does not reach
-     that table. The `method` rows stay, unread by N-1, and each index is built from
-     an empty partition once N serves alone and the setting is raised.
+141. **A namespace's document vector search method** (`knowledge.vector_search_set` and
+     `knowledge.vector_search_status`, the `method` rows of `loom.chunk_vector_state`,
+     and the live setting `knowledge_vector_index_min_chunks`; no migration): N-1 serves
+     neither operation and reads no setting. A `method` row that says `hnsw` is the
+     stored value N-1 cannot honour: it writes chunks with no index row and erases
+     without the partition drop. So `knowledge.vector_search_set` refuses `hnsw` while a
+     process below the state table's migration (`VECTOR_INDEX_MIGRATION`) is live in any
+     deployment on the store, and a fleet it cannot read refuses too: no index is chosen
+     while N-1 serves. An index chosen before an N-1 process appears is not verified,
+     and no search reads it, while that process is live; once it is gone the index is
+     built again from an empty partition ([the index
+     build](clickhouse.md#the-index-row-is-written-first)). `brute_force` is not gated:
+     it only stops reads of an index. Before a rollback, set
+     `vector_index_memory_budget_bytes` to `0` and wait for `loom.chunk_vectors` to hold
+     no row ([rollback](../operations/upgrades.md#rollback)): N-1's erasure does not
+     reach that table. The `method` rows stay, unread by N-1, and each index is built
+     from an empty partition once N serves alone and the budget is unset.
      `tests/unit/test_vector_search_option.py` checks the refusal and that it writes
-     nothing, `tests/unit/test_vector_index_worker.py` the drop under the setting,
-     and the mixed-version gate does not check this rule.
+     nothing, `tests/unit/test_vector_index_worker.py` the drop under the setting, and
+     the mixed-version gate does not check this rule.
 142. **The usage counters are read beside the row** (`loom.memory_usage_counters`, Postgres
      migration `020_memory_usage_counters.sql`, and `server/core/usage_counters.py`): N's
      fold writes no `loom.memory` row and no Postgres head. Under the Postgres authority it
@@ -3391,23 +3388,18 @@ in ClickHouse as before.
      side, and the mixed-version gate does not check this rule.
 
 173. **The memory vector index** (`loom.memory_vectors` and `loom.memory_vector_state`,
-     migration `174_memory_vectors.sql`, the worker `memory_vector_index` and the live
-     settings `memory_vector_index_max_namespaces_per_org` and
-     `memory_vector_index_min_rows`): N-1 reads and writes neither table. A `method` row
-     that says `hnsw` is the stored value N-1 cannot honour: it writes search documents
-     with no index row, erases without the partition drop and redacts without the purge
-     request. So the selection writes no `method` row while a process below the
-     migration is live in any deployment on the store, and a fleet it cannot read stops
-     it too: no index is chosen while N-1 serves. An index chosen before an N-1 process
-     appears is not verified while that process is live; once it is gone the index is
-     built again from an empty partition
-     ([the memory vector index](clickhouse.md#the-memory-vector-index)). No search
-     reads the index in this build, and the cap's default, `0`, writes no row. Before a
-     rollback, set `memory_vector_index_max_namespaces_per_org` to `0` and wait for
-     `loom.memory_vectors` to hold no row ([rollback](../operations/upgrades.md#rollback)):
-     N-1's erasure does not reach that table. `tests/unit/test_memory_vector_selection.py`
-     checks the fleet gate and that it writes nothing, and the mixed-version gate does
-     not check this rule.
+     migration `174_memory_vectors.sql` and the worker `memory_vector_index`): N-1 reads
+     and writes neither table. A `method` row that says `hnsw` is the stored value N-1
+     cannot honour: it writes search documents with no index row, erases without the
+     partition drop and redacts without the purge request. Nothing writes such a row in
+     this build. An index chosen before an N-1 process appears is not verified while
+     that process is live; once it is gone the index is built again from an empty
+     partition ([the memory vector index](clickhouse.md#the-memory-vector-index)). No
+     search reads the index in this build. Before a rollback, set
+     `vector_index_memory_budget_bytes` to `0` and wait for `loom.memory_vectors` to hold
+     no row ([rollback](../operations/upgrades.md#rollback)): N-1's erasure does not
+     reach that table. `tests/unit/test_vector_index_worker.py` checks the drop under
+     the budget's `0`, and the mixed-version gate does not check this rule.
 
 174. **A worker source's selection is replaced, and the source is paused and refreshed**
      (no migration): N's `knowledge.source.worker_preview` and
@@ -10401,6 +10393,51 @@ in ClickHouse as before.
      `tests/unit/test_source_context.py` check N's side; the mixed-version gate checks
      that N-1 names `measures` in `ignored_args`, that the Python SDK raises
      `NotAppliedError` for it, and that N-1 refuses `group_by` `bot` with a 422.
+
+507. **The vector index memory budget** (no migration; the `queued` and `held` values of a
+     `build` row and the `limit`, `loaded_by`, `observed_parts` and `queued_at` keys of
+     its `detail`; the live settings `vector_index_memory_budget_bytes`,
+     `vector_index_memory_org_share_max`, `vector_index_builds_in_flight`,
+     `vector_index_builds_in_flight_per_org` and `vector_index_part_budget`, which replace
+     `knowledge_vector_index_max_namespaces_per_org`,
+     `memory_vector_index_max_namespaces_per_org` and `memory_vector_index_min_rows`):
+     N counts every graph at its loaded bytes against one budget and holds or queues a
+     build ([the memory budget](clickhouse.md#the-vector-index-memory-budget)). N-1's
+     build reads a `queued` or `held` row as a build to begin, as it reads any value it
+     does not know, and begins it under its own cache check and its own caps; N then
+     reads the row N-1 wrote. No search of either build reads an index whose row is not
+     `ready`, so both scan a queued or held namespace. N reads a row N-1 wrote as
+     `failed` with `cache_too_small` as `held`, and checks it again on its next pass;
+     the cached state reads its value as `held` too, Postgres's state read selecting the
+     detail's `reason` for it. The release after N drops that reading. N-1 writes the
+     sum of every graph of the deployment, every org's, into such a row's `graph_bytes`
+     and keeps the keys it found, N's `loaded_by` among them: N's checks drop that
+     figure and count the parts again, and N's status reports a row's figure only when
+     the row names how it was counted and is not such a row, and the block model of the
+     namespace's own parts otherwise; `cost.summary`'s index memory counts no figure
+     of such a row, nor of a ready row N has not verified yet. N-1 records a graph's
+     serialized bytes, which are smaller than its loaded ones: N's first pass verifies
+     every ready index before any build checks the room, and writes each one's loaded
+     bytes. N-1's cache
+     check reads N's larger figure, so it only holds back sooner. An override of a
+     removed setting is logged and ignored by N, and N-1 keeps reading it; N-1 refuses
+     a change of a setting it does not know, so the new settings are set on an N
+     replica. N-1 with a cap at 0 has that index off: its writers copy no vector into
+     the index, and its worker, while it holds the lease, takes each namespace whose
+     method is `hnsw` back to `off` and drops the partitions N built.
+     `memory_vector_index_max_namespaces_per_org` is 0 by default, so on most
+     deployments N-1 drops the memory indexes N builds during the window, which no
+     search reads. A deployment that kept the document index off with a cap of 0 sets
+     `vector_index_memory_budget_bytes: 0` before the upgrade, which N-1 ignores and
+     which turns both indexes off on N: otherwise N's searches read an index that lacks
+     the chunks N-1 wrote until N's hourly audit copies them. One that keeps only the
+     memory index off writes `brute_force` over its method rows while N-1's memory cap
+     is 0 or once N serves alone, since N-1 writes them while its cap is above 0
+     ([upgrades](../operations/upgrades.md#upgrade-procedure), step 26). A rollback
+     needs no step for a deployment that keeps its indexes: N-1 begins every queued or
+     held build again. `tests/unit/test_vector_index_worker.py` and
+     `tests/unit/test_usage_measures.py` check N's reading of the N-1 row, and the
+     mixed-version gate does not check this rule.
 
 ## What checks them
 

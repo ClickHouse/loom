@@ -20,6 +20,7 @@ import pytest
 from clickhouse_connect.driver.binding import format_bind_value
 
 from server.core.ch_params import FIELD_BYTES
+from server.core.vectors.index import budget
 from server.core.vectors.index import build as index_build
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index.domain import IndexState
@@ -27,6 +28,7 @@ from server.insights.domain.usage_measures import GIB, Prices, estimated_cost, m
 from server.insights.store import cost as cost_store
 from server.insights.store import usage_measures
 from server.observability.cost_accumulator import _Accumulator
+from server.settings import settings
 from tests.fixtures.ledger_rows import event_row, insert_sql
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl
 
@@ -161,7 +163,7 @@ def test_namespaces_with_no_calls_fill_the_answer_up_to_its_limit_the_largest_fi
     assert [r["namespace"] for r in cut] == ["team-a", "team-b"]
 
 
-def _state(namespace: str, build: str, graph_bytes: int, **ages: int) -> IndexState:
+def _state(namespace: str, build: str, detail: dict[str, Any], **ages: int) -> IndexState:
     return IndexState(
         org="acme",
         namespace=namespace,
@@ -171,36 +173,68 @@ def _state(namespace: str, build: str, graph_bytes: int, **ages: int) -> IndexSt
         reset_pending=False,
         build=build,
         build_age_ms=0,
-        detail={"graph_bytes": graph_bytes},
+        detail=detail,
         ages_ms=ages,
     )
+
+
+def _counted(graph_bytes: int) -> dict[str, Any]:
+    """A build row's figure as this release records it, saying how it was counted."""
+    return {vi.GRAPH_BYTES: graph_bytes, vi.LOADED_BY: budget.BLOCK_CAPACITY}
 
 
 def test_index_memory_is_the_ready_graphs_bytes_of_the_namespaces_asked(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     states = [
-        _state("team-a", vi.READY, 4096),
+        _state("team-a", vi.READY, _counted(4096)),
         # Ready before, catching up now: its graph stays loaded.
-        _state("team-b", vi.BUILDING, 2048, **{vi.READY_AT: 10}),
+        _state("team-b", vi.BUILDING, _counted(2048), **{vi.READY_AT: 10}),
         # Never ready: no graph is loaded yet.
-        _state("team-c", vi.BUILDING, 1024),
+        _state("team-c", vi.BUILDING, _counted(1024)),
     ]
-    off = {"value": False}
 
     async def org_build_states(spec: Any, org: str) -> list[IndexState]:
         assert org == "acme"
         return states
 
     monkeypatch.setattr(index_build.index_state, "org_build_states", org_build_states)
-    monkeypatch.setattr(index_build.index_state, "disabled", lambda spec: off["value"])
+    monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", None)
     plane = SimpleNamespace(spec=SimpleNamespace(index_table="memory_vector_index"))
     every = asyncio.run(index_build.graph_bytes_by_namespace(plane, "acme", None))  # type: ignore[arg-type]
     assert every == {"team-a": 4096, "team-b": 2048}
     one = asyncio.run(index_build.graph_bytes_by_namespace(plane, "acme", ["team-b"]))  # type: ignore[arg-type]
     assert one == {"team-b": 2048}
-    off["value"] = True
+    # A budget of 0 turns every index off: no graph is held.
+    monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 0)
     assert asyncio.run(index_build.graph_bytes_by_namespace(plane, "acme", None)) == {}  # type: ignore[arg-type]
+
+
+def test_index_memory_counts_no_figure_the_release_before_recorded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The release before wrote the sum of every graph of the deployment, every org's,
+    into a row it failed for the index cache, and kept the keys it found, this release's
+    `loaded_by` among them; its ready rows hold serialized bytes. Neither figure is the
+    namespace's own, so neither lands in the org's summary until this release's pass
+    records one."""
+    deployment = 9 * 2**30
+    failed = {"reason": vi.CACHE_TOO_SMALL, vi.GRAPH_BYTES: deployment}
+    states = [
+        _state("team-a", vi.READY, _counted(4096)),
+        _state("team-b", vi.FAILED, failed, **{vi.READY_AT: 10}),
+        _state("team-c", vi.FAILED, {**failed, vi.LOADED_BY: budget.OBSERVED}, **{vi.READY_AT: 10}),
+        _state("team-d", vi.READY, {vi.GRAPH_BYTES: 512}),
+    ]
+
+    async def org_build_states(spec: Any, org: str) -> list[IndexState]:
+        return states
+
+    monkeypatch.setattr(index_build.index_state, "org_build_states", org_build_states)
+    monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", None)
+    plane = SimpleNamespace(spec=SimpleNamespace(index_table="chunk_vector_index"))
+    every = asyncio.run(index_build.graph_bytes_by_namespace(plane, "acme", None))  # type: ignore[arg-type]
+    assert every == {"team-a": 4096}
 
 
 def _events(*fields: dict[str, Any]) -> list[dict[str, Any]]:

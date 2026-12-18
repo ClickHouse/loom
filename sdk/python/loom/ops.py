@@ -23009,7 +23009,8 @@ class KnowledgeVectorSearchSetOutput(TypedDict, total=False):
             "erasure",
             "fleet_upgrading",
             "recall_check_failed",
-            "cache_too_small",
+            "queued",
+            "held",
             "disabled",
         ]
     ]
@@ -23025,6 +23026,8 @@ class KnowledgeVectorSearchSetOutput(TypedDict, total=False):
     verified_at: NotRequired[Optional[str]]
     index_bytes: NotRequired[int]
     memory_bytes: NotRequired[int]
+    memory_counted_by: NotRequired[Literal["observed", "block_capacity"]]
+    budget_limit: NotRequired[str]
     estimate: Required["VectorSearchEstimate"]
     reference: NotRequired[Optional["VectorSearchReference"]]
     eligible: Required[bool]
@@ -23091,7 +23094,8 @@ class KnowledgeVectorSearchStatusOutput(TypedDict, total=False):
             "erasure",
             "fleet_upgrading",
             "recall_check_failed",
-            "cache_too_small",
+            "queued",
+            "held",
             "disabled",
         ]
     ]
@@ -23107,6 +23111,8 @@ class KnowledgeVectorSearchStatusOutput(TypedDict, total=False):
     verified_at: NotRequired[Optional[str]]
     index_bytes: NotRequired[int]
     memory_bytes: NotRequired[int]
+    memory_counted_by: NotRequired[Literal["observed", "block_capacity"]]
+    budget_limit: NotRequired[str]
     estimate: Required["VectorSearchEstimate"]
     reference: NotRequired[Optional["VectorSearchReference"]]
     eligible: Required[bool]
