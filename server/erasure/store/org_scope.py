@@ -186,6 +186,7 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     # Before the mirrored heads: a mirror send claimed before this batch raises the org's
     # quiet time by its lease left, so the ClickHouse delete comes after it can land.
     Batch("loom.mirror_deliveries", (("seq", "bigint"),), leased=True),
+    Batch("loom.namespaces", (("namespace", "text"),)),
     Batch("loom.mcp_worker_enrollment_challenges", (("nonce", "uuid"),)),
     # Only the accounts no worker can be asked about are left: the job deleted each other
     # one once its worker confirmed the token gone (`org_delete._revoked`).
@@ -320,6 +321,7 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
         "loom.conflict_allowlist",
         (("namespace", "text"), ("memory_key_a", "text"), ("memory_key_b", "text")),
     ),
+    Batch("loom.namespace_calibration", (("namespace", "text"),)),
 )
 
 # The org-keyed Postgres tables whose rows stay, and why.

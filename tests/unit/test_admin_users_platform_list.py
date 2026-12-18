@@ -95,10 +95,14 @@ async def test_each_account_says_whether_it_is_an_org_admin_of_the_org(monkeypat
 
     # A Postgres deployment with no router keeps no org admins: none is said either way.
     from server.core import pg
+    from server.identity.app import namespace_classification
     from server.settings import settings
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(settings, "cell", "")
+    # The registry head holds no restricted namespace of the org.
+    no_restricted = AsyncMock(return_value=frozenset())
+    monkeypatch.setattr(namespace_classification, "_restricted_in_head", no_restricted)
     set_current_auth(
         AuthInfo(
             subject="a",

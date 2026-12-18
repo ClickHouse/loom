@@ -1014,7 +1014,8 @@ export function OpMixPanel() {
   // place takes it, which also has it read out.
   const perNamespaceNote = useRef<HTMLSpanElement>(null);
   useLayoutEffect(() => {
-    if (perNamespace && document.activeElement === document.body) perNamespaceNote.current?.focus();
+    if (perNamespace && document.activeElement === document.body)
+      perNamespaceNote.current?.focus({ preventScroll: true });
   }, [perNamespace]);
   const [op, setOp] = useState<
     { check: OpsHealthCheck; data: OpMixData | null; scope: typeof scope } | null | undefined
@@ -1054,7 +1055,7 @@ export function OpMixPanel() {
             setPerNamespaceIn(identity.org);
             // A picked namespace keeps its report: only its Whole org choice goes. The scope
             // falls back to the namespace, whose read the effect sends next; that read fills
-            // the panel where no report was kept (another namespace was picked meanwhile).
+            // the panel where no report was kept.
             if (!identity.namespace) setOp({ check, data: parseOpMix(check.data), scope: asked });
           } else setOp({ check, data: parseOpMix(check.data), scope: asked });
         })
@@ -1071,15 +1072,11 @@ export function OpMixPanel() {
     [identity.org, identity.namespace, scope, reads],
   );
 
-  if (op === undefined && !error)
-    return (
-      <LoadingSkeleton label="Loading the operation mix">
-        <Skeleton className="h-40 w-full" />
-      </LoadingSkeleton>
-    );
-  // The scope row stays above every state: a scope whose read failed is left with it. Its
+  // The scope row stays above every state, a read in flight included: a control pressed in
+  // it keeps the focus while its read runs, and a scope whose read failed is left with it. Its
   // badge names the scope of what is shown: the read's scope over a report or a failed
-  // check (a toggle's read has not yet replaced it), the asked one over a failed read.
+  // check (a toggle's read has not yet replaced it), the asked one over a read in flight
+  // or a failed one.
   const scopeRow = (shown: typeof scope, summary?: ReactNode) => (
     <div className="flex flex-wrap items-center gap-3">
       {shown === "namespace" ? (
@@ -1106,12 +1103,21 @@ export function OpMixPanel() {
       )}
     </div>
   );
+  // Busy only over content a read refreshes: a screen reader holds back a busy region's
+  // announcements, the loading skeleton's among them.
   const withScope = (shown: typeof scope, body: ReactNode) => (
-    <div className="space-y-4" aria-busy={refreshing || undefined}>
+    <div className="space-y-4" aria-busy={(refreshing && op !== undefined) || undefined}>
       {scopeRow(shown)}
       {body}
     </div>
   );
+  if (op === undefined && !error)
+    return withScope(
+      scope,
+      <LoadingSkeleton label="Loading the operation mix">
+        <Skeleton className="h-40 w-full" />
+      </LoadingSkeleton>,
+    );
   if (error)
     return withScope(
       scope,

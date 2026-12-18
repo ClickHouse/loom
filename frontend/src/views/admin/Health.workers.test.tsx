@@ -1,3 +1,4 @@
+import userEvent from "@testing-library/user-event";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../../test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "../../lib/state";
@@ -1306,7 +1307,7 @@ describe("OpMixPanel", () => {
       "fetch",
       vi.fn(async (_url: string, init?: RequestInit) => {
         calls += 1;
-        // The namespace read after the org's answer never lands: what shows is that answer's.
+        // The namespace read after the org's answer never lands: the report on screen is the first read's, kept.
         if (calls > 2) return new Promise(() => {});
         const body = "namespace" in JSON.parse(String(init?.body)) ? report : perNamespace;
         return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
@@ -1342,6 +1343,88 @@ describe("OpMixPanel", () => {
     fireEvent.click(wholeOrg);
     const note = await screen.findByText("The whole org is counted per namespace for you.");
     await waitFor(() => expect(note).toHaveFocus());
+  });
+
+  // Fails when the note takes the focus from where the reader moved it while the org's
+  // answer was on its way.
+  it("the note leaves the focus where the reader moved it before the answer", async () => {
+    const report = opMix({
+      detail: "healthy mix",
+      data: { window_days: 7, writes: 10, agents: 2, counts: { create: 10, read: 40 }, top: [] },
+    });
+    const perNamespace = opMix({ status: "warn", detail: "not counted", data: { read: "not_permitted" } });
+    let answer: ((r: Response) => void) | undefined;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: RequestInit) =>
+        "namespace" in JSON.parse(String(init?.body))
+          ? new Response(JSON.stringify(report), { status: 200, headers: { "Content-Type": "application/json" } })
+          : new Promise<Response>((resolve) => {
+              answer = resolve;
+            }),
+      ),
+    );
+    render(
+      <>
+        <button type="button">Elsewhere</button>
+        <OpMixPanel />
+      </>,
+    );
+    expect(await screen.findByText("healthy mix")).toBeInTheDocument();
+    const wholeOrg = screen.getByRole("button", { name: "Whole org" });
+    wholeOrg.focus();
+    fireEvent.click(wholeOrg);
+    const elsewhere = screen.getByRole("button", { name: "Elsewhere" });
+    elsewhere.focus();
+    await waitFor(() => expect(answer).toBeDefined());
+    answer?.(
+      new Response(JSON.stringify(perNamespace), { status: 200, headers: { "Content-Type": "application/json" } }),
+    );
+    const note = await screen.findByText("The whole org is counted per namespace for you.");
+    expect(note).not.toHaveFocus();
+    expect(elsewhere).toHaveFocus();
+  });
+
+  // Fails when a read in flight drops the scope row: a scope pressed on the error screen
+  // unmounts with the focus, and the note is not on the page when the answer lands.
+  it("a scope pressed with the keyboard on the error screen keeps the focus through its read", async () => {
+    const report = opMix({
+      detail: "healthy mix",
+      data: { window_days: 7, writes: 10, agents: 2, counts: { create: 10, read: 40 }, top: [] },
+    });
+    const perNamespace = opMix({ status: "warn", detail: "not counted", data: { read: "not_permitted" } });
+    let namespaceReads = 0;
+    let answer: ((r: Response) => void) | undefined;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        if (!("namespace" in JSON.parse(String(init?.body))))
+          return new Promise<Response>((resolve) => {
+            answer = resolve;
+          });
+        namespaceReads += 1;
+        return namespaceReads === 1
+          ? new Response("down", { status: 503 })
+          : new Response(JSON.stringify(report), { status: 200, headers: { "Content-Type": "application/json" } });
+      }),
+    );
+    render(<OpMixPanel />);
+    expect(await screen.findByText("Couldn't load the operation mix")).toBeInTheDocument();
+    const wholeOrg = screen.getByRole("button", { name: "Whole org" });
+    wholeOrg.focus();
+    await userEvent.setup().keyboard("{Enter}");
+    const loading = await screen.findByRole("status", { name: "Loading the operation mix" });
+    // Nothing is shown to refresh: no busy region holds back the skeleton's announcement.
+    expect(loading.closest("[aria-busy]")).toBeNull();
+    expect(wholeOrg).toHaveFocus();
+    await waitFor(() => expect(answer).toBeDefined());
+    answer?.(
+      new Response(JSON.stringify(perNamespace), { status: 200, headers: { "Content-Type": "application/json" } }),
+    );
+    const note = await screen.findByText("The whole org is counted per namespace for you.");
+    await waitFor(() => expect(note).toHaveFocus());
+    expect(await screen.findByText("healthy mix")).toBeInTheDocument();
+    expect(note).toHaveFocus();
   });
 
   it("a whole org whose reach could not be read is a failed read, with Retry", async () => {

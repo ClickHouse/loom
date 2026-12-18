@@ -899,8 +899,8 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    naming `loom migrate`. No sync state is read before their copy ends (rules 322 and 370 of
    [rolling upgrades](../architecture/rolling-upgrades.md#the-rules) give the queries that
    size the sync states and the learnings queue). The copy of the working-memory blocks and
-   the conflict allowlist pairs takes about five minutes for a million live rows; count
-   them on ClickHouse with
+   the conflict allowlist pairs takes about five minutes for a million live rows, and that
+   of the similarity calibrations seconds; count the blocks and pairs on ClickHouse with
    `SELECT count() FROM loom.conflict_allowlist FINAL WHERE tombstoned_at IS NULL` and
    `SELECT count() FROM loom.working_memory FINAL WHERE tombstoned_at IS NULL`. The thread
    copy prints a line per million rows, `SELECT count() FROM loom.conversation_threads`
