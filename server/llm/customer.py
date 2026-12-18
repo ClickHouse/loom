@@ -42,8 +42,8 @@ from urllib.parse import quote
 
 from server.core.errors import BackendUnavailableError, LoomServerError, ModelCallRefused
 from server.core.polled_copy import PolledCopy
+from server.llm.identity import NAMES_NONE, IdentityUnread, names_agent, split_by, splits
 from server.llm.identity import Attribution as Attribution  # what a job's batch groups by
-from server.llm.identity import IdentityUnread, names_agent, split_by, splits
 from server.llm.identity import render as render_identity
 from server.observability import genai
 from server.settings import settings
@@ -58,9 +58,9 @@ _system: contextvars.ContextVar[bool] = contextvars.ContextVar(
 # Inside a `loom` command (server/cli/dispatch.py), which names its namespace or none.
 _cli: contextvars.ContextVar[bool] = contextvars.ContextVar("loom_model_call_cli", default=False)
 
-# Not an org: the identity tuple's "none", a cell's blanked org and an org-wide token's
-# wildcard.
-NOT_AN_ORG = ("", "-", "*")
+# Not an org: a value that names no one (the identity tuple's "none", a cell's blanked org
+# and an org-wide token's wildcard).
+NOT_AN_ORG = NAMES_NONE
 
 log = logging.getLogger(__name__)
 # A missed call path is logged once a minute per feature, not on every call.
@@ -347,18 +347,22 @@ def feature() -> str:
     return genai.current_operation() or "other"
 
 
-async def groups(rows: Iterable[Attribution]) -> dict[Attribution, list[int]]:
+async def groups(
+    rows: Iterable[Attribution], *, apart: bool | None = None
+) -> dict[Attribution, list[int]]:
     """The positions of `rows` grouped by whom a call for them is, in first-seen
     order: one model call per group (`attributed`), since a call names a single
     org and identity. Each org is its own group even when no header reads it: the
     usage meter bills a call's spend to the org it names, and the switch refuses
-    one org's call while the others go on. While a model endpoint may hold a
-    restricted scope's call (`endpoint_posture.splits`) each namespace is its own
-    group too, judged by its own namespace."""
-    from server.llm import endpoint_posture  # it imports this module
+    one org's call while the others go on. With `apart` each namespace is its own
+    group too, judged by its own namespace; None reads it now
+    (`endpoint_posture.keeps_namespaces_apart`: while a model endpoint may hold a
+    restricted scope's call)."""
+    if apart is None:
+        from server.llm import endpoint_posture  # it imports this module
 
+        apart = endpoint_posture.keeps_namespaces_apart()
     rows = list(rows)
-    apart = endpoint_posture.splits()
     # One group per rendered identity: rows of two namespaces one agent owns share a
     # call, unless namespaces are kept apart. An identity that cannot be read is its own
     # group, held where it is called.

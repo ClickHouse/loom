@@ -3234,28 +3234,29 @@ redirect hop it follows) asks `server/llm/endpoint_posture.py` whether the call 
   restricted call only with a header key or an allowance.
 - **Restricted scope.** A call is judged by the namespace it is for
   (`customer.attribution`) and by the namespaces of the text it carries that was read
-  elsewhere (`endpoint_posture.carrying`): the reranks of memory, code and knowledge
-  search and of the tracker's duplicate check name each candidate's namespace, and a
-  knowledge rerank the namespace storing each hit, a mirror's included. The scope is
-  restricted when one of those is a mirror, a namespace classified
-  [restricted](#restricted-namespaces), or no single namespace: a call for the whole
-  org may carry any of its namespaces' text, a mirror's included. A directory that
-  cannot be read counts as restricted. A search's query embedding is the caller's own
-  text, judged by the request's namespace. A call that names no org is the deployment's
-  own (the startup probe, the recalibration pairs) and carries no tenant text.
-- **Answer steps.** An answer or synthesis step (`memory.ask`, a code answer, a
-  knowledge synthesis) is judged by the request's namespace alone, though a read with
-  `namespace_scope=all_mine`, or one that reaches a mirror through its namespace, hands
-  it text from the caller's other namespaces, mirrors included. Where callers read
-  restricted namespaces or mirrors that way, serve the answering model over https with a
-  key.
+  elsewhere (`endpoint_posture.carrying`). The reranks of memory, code and knowledge
+  search, memory search's relevance judge, the tracker's duplicate check and the code
+  search's cause sentence name each candidate's namespace. `memory.ask`'s answer,
+  premise and consistency calls name the namespace of each window row and of each
+  knowledge passage, the bound code index for a code grounding row, and, under a deep
+  pass, each row of the ranked pool it selects from. A knowledge synthesis names the
+  namespace storing each chunk it reads, and a code answer each unit's namespace and the
+  bound memory namespace its excerpts come from. The retrieval judge names the namespace
+  storing each excerpt it grades. A mirrored hit or chunk is named by the mirror that
+  stores it. The scope is restricted when one of those is a mirror, a namespace
+  classified [restricted](#restricted-namespaces), or no single namespace: a call for
+  the whole org may carry any of its namespaces' text, a mirror's included. A directory
+  that cannot be read counts as restricted. A search's query embedding is the caller's
+  own text, judged by the request's namespace. A call that names no org is the
+  deployment's own (the startup probe, the recalibration pairs) and carries no tenant
+  text.
 - **Batched jobs.** A job batches rows into calls by whom a call is for
   (`customer.groups`). While an endpoint may hold a call (a model endpoint setting that
-  names a plain-HTTP URL, or a host this process called plain HTTP or keyless, neither
-  loopback nor allowed), each namespace's rows go in calls of their own, so a restricted
-  namespace holds its own rows and the org's other namespaces' go on. With none, an
-  org's rows share calls. A keyless https endpoint shows only once called: the batches a
-  job formed before that first call are held whole.
+  names a plain-HTTP URL, or a host this process called plain HTTP or keyless in the
+  last hour, neither loopback nor allowed), each namespace's rows go in calls of their
+  own, so a restricted namespace holds its own rows and the org's other namespaces' go
+  on. With none, an org's rows share calls. A keyless https endpoint shows only once
+  called: the batches a job formed before that first call are held whole.
 - **The rule.** A plain-HTTP or keyless call for a restricted scope goes only when its
   host is loopback (`localhost`, a `.localhost` name or a loopback address literal, never
   resolved) or `LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED` lists the host with a reason.
@@ -3269,9 +3270,10 @@ redirect hop it follows) asks `server/llm/endpoint_posture.py` whether the call 
   namespace, never the URL's path or the text.
 - **Health.** The `model_endpoint_insecure` problem
   ([monitoring](../operations/monitoring.md#v1health)) names each configured endpoint
-  that is plain HTTP and each host this process called plain or keyless: `warn` while
-  restricted text is held from it, `info` with its reason once allowed. The identity
-  token exchange (`LOOM_INFERENCE_TOKEN_URL`) carries no tenant text and is not checked.
+  that is plain HTTP and each host this process called plain or keyless in the last
+  hour, keyed calls to the same host notwithstanding: `warn` while restricted text is
+  held from it, `info` with its reason once allowed. The identity token exchange
+  (`LOOM_INFERENCE_TOKEN_URL`) carries no tenant text and is not checked.
 
 The allowance is a JSON object of host to reason, such as
 `{"models.example": "the lab model server on the private network"}`: a bare host (no
@@ -3431,7 +3433,7 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
 | Sensitivity                 | `server/memory/domain/sensitivity.py`, `server/memory/app/sensitivity_sweep.py`                                             |
 | Audit                       | `server/observability/audit.py`, `server/insights/domain/audit_checkpoints.py`, `server/insights/workers/audit_verifier.py` |
 | Erasure                     | `server/erasure/app/saga.py`, `server/erasure/store/`, `server/erasure/workers/recovery.py`                                 |
-| Model endpoint posture      | `server/llm/endpoint_posture.py` (`check_request`, `may_send`), run by `server/clients/_http.py` (`_on_request`)            |
+| Model endpoint posture      | `server/llm/endpoint_posture.py` (`check_request`, `check`), run by `server/clients/_http.py` (`_on_request`)               |
 | Outbound webhooks           | `server/core/webhooks.py`, `server/memory/app/webhooks.py`, `server/memory/workers/webhook_deliver.py`                      |
 | SQL surface                 | `schemas/migrations/090_sql_surface.sql`, `server/insights/domain/sql_surface.py`, `server/insights/app/sql_access.py`      |
 | Leakage gate                | `tests/integration/test_cross_principal_leakage.py`                                                                         |

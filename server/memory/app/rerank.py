@@ -40,8 +40,8 @@ entry naming it takes that key's next candidate in input order.
 
 If the endpoint times out / errors / returns malformed JSON, the
 candidate pool is returned in its original order — fail-open. Rerank
-is a quality knob, not a correctness gate. So is a plain-HTTP or keyless endpoint a
-restricted scope's call may not reach (`ModelEndpointInsecure`): nothing was sent.
+is a quality knob, not a correctness gate. A call held for a plain-HTTP or keyless
+endpoint (`ModelEndpointInsecure`) also keeps the input order: nothing was sent.
 """
 
 from __future__ import annotations
@@ -308,23 +308,8 @@ async def _rerank_with_builtin_cohere(
         _degradations.note("rerank:cohere", "input_order_kept", "malformed payload")
         return candidates
     provider_health.record_success("rerank:cohere")
-
-    ordered: list[RerankCandidate] = []
-    seen_idx: set[int] = set()
-    for r in results:
-        if not isinstance(r, dict):
-            continue
-        idx = r.get("index")
-        if not isinstance(idx, int) or not (0 <= idx < len(candidates)):
-            continue
-        if idx in seen_idx:
-            continue
-        ordered.append(candidates[idx])
-        seen_idx.add(idx)
-    for i, c in enumerate(candidates):
-        if i not in seen_idx:
-            ordered.append(c)
-    return ordered
+    picked = [r.get("index") for r in results if isinstance(r, dict)]
+    return _in_index_order(candidates, [ix for ix in picked if isinstance(ix, int)])
 
 
 async def _rerank_with_builtin_openai(

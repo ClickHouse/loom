@@ -5583,13 +5583,14 @@ def ascii_host_set(hosts: str) -> frozenset[str]:
     return frozenset(out)
 
 
-def url_host(url: str) -> str:
-    """The host httpx sends `url` to, as LOOM_INFERENCE_GATEWAY_HOSTS names it:
-    ASCII (an IDN as punycode), lower-case, no trailing dot; "" when httpx
-    cannot parse it. httpx's own parser, so the check and the send never read
-    a URL differently (several `@`, a backslash)."""
+def url_host(url: str | httpx.URL) -> str:
+    """The host httpx sends `url` (a string, or a request's parsed URL) to, as
+    LOOM_INFERENCE_GATEWAY_HOSTS names it: ASCII (an IDN as punycode), lower-case, no
+    trailing dot; "" when httpx cannot parse it. httpx's own parser, so the check and the
+    send never read a URL differently (several `@`, a backslash)."""
     try:
-        return httpx.URL(url.strip()).raw_host.decode("ascii").lower().rstrip(".")
+        parsed = url if isinstance(url, httpx.URL) else httpx.URL(url.strip())
+        return parsed.raw_host.decode("ascii").lower().rstrip(".")
     except (httpx.InvalidURL, UnicodeDecodeError):
         return ""
 

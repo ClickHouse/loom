@@ -1194,6 +1194,7 @@ def test_the_retrieval_judge_names_the_judged_org(metered, monkeypatch, caplog) 
         "namespace": "ns",
         "query": "q",
         "excerpts": ["e"],
+        "carried": [],
     }
     asyncio.run(retrieval_judge._judge_one(item))
     # The prompt is the org's content, so the call is the org's, named as the judge.

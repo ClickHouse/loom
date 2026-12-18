@@ -156,8 +156,9 @@ class HealthState:
     # Rows of this process's fail-open audit writes that raised, by event type
     # (`audit.stats()["by_event_type"]`); None = not a server process.
     audit_dropped: Mapping[str, int] | None = None
-    # Each model endpoint host this process called, with how it was last called:
-    # `ok`, `plain_http` or `keyless` (`endpoint_posture.observed()`). Empty before boot.
+    # Each model endpoint host this process called over plain HTTP or with no key in the
+    # last hour, with the worse of the two: `plain_http` or `keyless`
+    # (`endpoint_posture.observed()`). Empty before boot.
     model_endpoints_seen: Mapping[str, str] = field(default_factory=dict)
     # Whether the `model_endpoint_insecure` problems name each endpoint's host and the
     # reason it is allowed: `hosts` (a platform admin's `/v1/health`, the doctor) or
@@ -1384,11 +1385,11 @@ def _hidden_text_problems(st: HealthState) -> list[Problem]:
 def _model_endpoint_problems(settings: Any, st: HealthState) -> list[Problem]:
     """One `model_endpoint_insecure` problem per host that is not loopback and that a
     model endpoint setting names over plain HTTP, or that this process called over plain
-    HTTP or with no key: `warn` while restricted content is held from it, `info` once
-    model_endpoint_insecure_allowed lists it. An endpoint is named by its setting, never
-    its URL, which can carry a credential; its host and the reason it is allowed only as
-    `endpoint_names` allows (`endpoint_posture.insecure_hosts`, the rule a job's batch
-    splits by)."""
+    HTTP or with no key in the last hour: `warn` while restricted content is held from it,
+    `info` once model_endpoint_insecure_allowed lists it. An endpoint is named by its
+    setting, never its URL, which can carry a credential; its host and the reason it is
+    allowed only as `endpoint_names` allows (`endpoint_posture.insecure_hosts`, the rule a
+    job's batch splits by)."""
     from server.llm.endpoint_posture import insecure_hosts
     from server.settings.catalog import parse_insecure_allowed, url_host
 

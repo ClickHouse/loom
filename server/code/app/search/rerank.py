@@ -427,7 +427,10 @@ async def _cause_stage(report: str, ranked: list[CodeUnit], st: _SearchState) ->
             budget.drop("cause skipped")
             return
     noted = degradations.current()
-    with code_span("search.cause", results=len(places)):
+    with (
+        code_span("search.cause", results=len(places)),
+        endpoint_posture.carrying(u.namespace for u in places),
+    ):
         try:
             async with asyncio.timeout(None if left_ms is None else left_ms / 1000.0):
                 sentence = await _cause_sentence(st.picker, report, places)

@@ -28,11 +28,11 @@ Contract — response body:
 
 Fail-open: any error returns empty string; caller's original
 memory_type wins. A `customer.HOLDS` exception (the gateway refused or held the
-call's identity) passes through instead: the write fails, not "kept the type". A
-plain-HTTP or keyless endpoint a restricted scope's call may not reach
-(`ModelEndpointInsecure`, `server.llm.endpoint_posture`) keeps the type: nothing was
-sent. That holds on both paths: the model client checks a call through the gateway, and
-`_post_vetted` checks its own, which never carries a key.
+call's identity) passes through instead: the write fails, not "kept the type". A call
+held for a plain-HTTP or keyless endpoint (`ModelEndpointInsecure`,
+`server.llm.endpoint_posture`) keeps the type: nothing was sent. That holds on both
+paths: the model client checks a call through the gateway, and `_post_vetted` checks its
+own, which never carries a key.
 """
 
 from __future__ import annotations

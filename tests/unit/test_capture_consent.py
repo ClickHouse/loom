@@ -396,6 +396,7 @@ async def _judge_capture_level_seen(monkeypatch: pytest.MonkeyPatch) -> list[str
             "namespace": "personal-alice",
             "query": "what is my salary",
             "excerpts": ["salary is 100k"],
+            "carried": [],
         }
     )
     return seen

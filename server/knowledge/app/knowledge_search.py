@@ -760,8 +760,9 @@ async def _rerank(
     """The first `top` fused hits in the reranker's order, the rest after it, and
     whether the reranker produced the order. Each candidate shows the chunk's context
     (title, description, breadcrumb) before its text. A held or refused model call fails
-    the search; on a timeout, or any other failure (the rerank service hands back its
-    input), the fused order is kept."""
+    the search, except one held for its endpoint's posture (`ModelEndpointInsecure`),
+    which keeps the fused order like a timeout or any other failure (the rerank service
+    hands back its input)."""
     from server.memory.app.rerank import RerankCandidate, rerank
 
     chars = settings.knowledge_search_rerank_excerpt_chars

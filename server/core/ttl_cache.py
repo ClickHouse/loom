@@ -176,6 +176,8 @@ CACHE_NAMES = frozenset(
         "knowledge.slack_people",
         "llm.gateway_held",
         "llm.identity",
+        "llm.posture_logged",
+        "llm.posture_seen",
         "memory.admission_vectors",
         "memory.blacklist_hit_flushes",
         "memory.bm25_corpus",

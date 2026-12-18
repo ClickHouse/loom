@@ -2014,8 +2014,7 @@ def _model_call_holds_left_empty() -> Iterator[None]:
     A job that met a held identity (`server.workers.holds`) leaves that work out of
     its next selections, and the gateway holds an identity's job calls
     (`server.llm.gateway`): either, kept, would make a later test's selection or call
-    depend on what an earlier test refused. The model endpoints a test called
-    (`server.llm.endpoint_posture`) would show in a later test's Health problems.
+    depend on what an earlier test refused.
     """
     yield
     from server.llm import gateway
@@ -2029,9 +2028,6 @@ def _model_call_holds_left_empty() -> Iterator[None]:
     from server.core import errors
 
     errors._logged_at.clear()  # each test sees its own tokenless failures logged
-    from server.llm import endpoint_posture
-
-    endpoint_posture._reset_for_tests()  # no endpoint seen, no hold logged
 
 
 @pytest.fixture(autouse=True)

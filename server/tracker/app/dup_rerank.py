@@ -11,9 +11,9 @@ shows it. The rerank reads each leg's head directly.
   confidence. The picks lead the `nearest` list. The verdict stays the fit's,
   and nothing is promoted.
 
-Everything fails open: a timeout, an error or an endpoint a restricted namespace's text
-may not reach (`ModelEndpointInsecure`) leaves the answer as it was. Pure except
-`rerank`, which takes the client it is given.
+Everything fails open: a timeout, an error or a call held for a plain-HTTP or keyless
+endpoint (`ModelEndpointInsecure`) leaves the answer as it was. Pure except `rerank`,
+which takes the client it is given.
 """
 
 from __future__ import annotations
