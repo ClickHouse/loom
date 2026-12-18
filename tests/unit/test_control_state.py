@@ -731,10 +731,12 @@ async def test_mutate_refuses_to_write_the_reserved_tombstone_body() -> None:
 def _jsonb_read(value: Any) -> Any:
     """A body as Postgres jsonb renders it: a number with no fraction reads back as an
     integer (`1e20` -> 100000000000000000000), a fraction keeps its scale (`1.0` stays a
-    float), and a boolean stays a boolean."""
+    float), a floating zero has no sign (`-0.0` -> `0.0`), and a boolean stays a boolean."""
     if isinstance(value, bool):
         return value
     if isinstance(value, float):
+        if value == 0:
+            return 0.0
         text = format(Decimal(str(value)), "f")
         return float(text) if "." in text else int(text)
     if isinstance(value, dict):
@@ -791,6 +793,65 @@ async def test_mutate_treats_a_number_round_trip_as_the_same_body_on_both_stores
 
     assert await cs.mutate(keys, "f:k", same_bool) == cs.Done("still", 2)
     assert keys.sends == 1
+
+
+_TRICKY_NUMBERS: list[tuple[str, dict[str, Any]]] = [
+    ("negative_zero", {"n": -0.0}),
+    ("exponent_integral", {"n": 1e20}),
+    ("unit_float", {"n": 1.0}),
+    ("large_integer", {"n": 2**53 + 1}),
+    ("small_fraction", {"n": 1e-7}),
+    (
+        "nested",
+        {
+            "m": {"xs": [-0.0, 1e20, 1.0, 2**53 + 1, 1e-7]},
+            "k": [{"n": -0.0}, {"n": 1e20}],
+        },
+    ),
+]
+
+
+@pytest.mark.parametrize("shape", ["keeper", "jsonb"])
+@pytest.mark.parametrize(
+    ("name", "body"), _TRICKY_NUMBERS, ids=[name for name, _ in _TRICKY_NUMBERS]
+)
+async def test_mutate_round_trips_tricky_numbers_as_a_no_op(
+    shape: str, name: str, body: dict[str, Any]
+) -> None:
+    """A number the two backends read back in another spelling (`-0.0` as `0.0`, `1e20`
+    as an integer) is the same body, nested in lists and maps too."""
+    keys: _Keys = _Keys() if shape == "keeper" else _JsonbKeys()
+    keys.value = (1, "g0", _jsonb_read(body) if shape == "jsonb" else body)
+
+    async def same(cur: cs.Versioned | None) -> cs.Change[str]:
+        assert cur is not None
+        return cs.write(body, "same")
+
+    assert await cs.mutate(keys, "f:k", same) == cs.Done("same", 1)
+    assert keys.sends == 0, f"{shape}: {name} asked for another write after the round trip"
+
+
+async def test_mutate_writes_numbers_in_the_canonical_form_both_backends_round_trip() -> None:
+    keys = _Keys()
+
+    async def body(_cur: cs.Versioned | None) -> cs.Change[str]:
+        return cs.write({"z": [1e20, -0.0, 1.0, 2**53 + 1, 1e-7]}, "ok")
+
+    assert await cs.mutate(keys, "f:k", body) == cs.Done("ok", 1)
+    assert keys.value is not None
+    written = keys.value[2]["z"]
+    assert written == [100000000000000000000, 0.0, 1.0, 2**53 + 1, 1e-7]
+    assert [type(v) for v in written] == [int, float, float, int, float]
+    assert not (written[1] < 0 or str(written[1]).startswith("-"))
+
+
+async def test_keeper_writes_a_number_body_in_the_canonical_form() -> None:
+    ch = _Ch()
+    assert await cs.KeeperControlState(ch).create("f:k", {"n": -0.0, "m": [1e20]}) == 1
+    params = ch.sent[-1][1]
+    assert json.loads(params["body"]) == {"m": [100000000000000000000], "n": 0.0}
+    assert type(json.loads(params["body"])["m"][0]) is int
+    assert type(json.loads(params["body"])["n"]) is float
 
 
 async def test_mutate_detects_a_json_type_change_as_a_real_write() -> None:

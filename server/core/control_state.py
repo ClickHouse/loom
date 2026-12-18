@@ -331,7 +331,7 @@ class KeeperControlState:
         _reject_tombstone_body(body)
         by = _nonce()
         gen = _nonce()
-        params = {"key": key, "by": by, "gen": gen, "body": json.dumps(body, sort_keys=True)}
+        params = {"key": key, "by": by, "gen": gen, "body": _body_json(body)}
         try:
             await self.ch.execute(INSERT, params=params)
             return 1
@@ -356,7 +356,7 @@ class KeeperControlState:
             "old_gen": tombstone.gen,
             "gen": gen,
             "by": by,
-            "body": json.dumps(body, sort_keys=True),
+            "body": _body_json(body),
             "tombstone": TOMBSTONE_JSON,
         }
         write_deadline.check("a control-state revive")
@@ -391,7 +391,7 @@ class KeeperControlState:
             "rev": rev,
             "gen": gen,
             "by": by,
-            "body": json.dumps(body, sort_keys=True),
+            "body": _body_json(body),
             "tombstone": TOMBSTONE_JSON,
         }
         write_deadline.check("a control-state write")
@@ -486,26 +486,53 @@ def keep[T](result: T) -> Change[T]:
     return Change(None, result)
 
 
-def _number_text(n: int | float) -> str:
-    """A JSON number as Postgres jsonb reads it back: jsonb stores a number as numeric
-    and renders it without an exponent (`1e20` reads back as `100000000000000000000`),
-    keeping a fraction's scale (`1.0` stays `1.0`)."""
+def _canonical_number(n: int | float) -> int | float:
+    """A JSON number in the canonical form both backends round-trip to: KeeperMap stores
+    the JSON text and jsonb stores numeric, rendering it without an exponent, so a float
+    whose decimal expansion has no fraction reads back as an integer (`1e20` reads back
+    as `100000000000000000000`), a floating zero has no sign (`-0.0` reads back as
+    `0.0`), an integer stays an integer and a fraction keeps its scale (`1.0` stays
+    `1.0`, distinct from `1`)."""
     if isinstance(n, int):
-        return str(n)
-    return format(Decimal(str(n)), "f")
+        return n
+    if n == 0:
+        return 0.0
+    text = format(Decimal(str(n)), "f")
+    return float(text) if "." in text else int(text)
+
+
+def _canonical_body(value: Any) -> Any:
+    """A JSON body value in the canonical form of `_canonical_number`, object keys
+    sorted: applied before a body is compared and before it is written, so the same
+    decision is a no-op on both backends whatever number spelling it handed back."""
+    if isinstance(value, bool) or value is None or isinstance(value, str):
+        return value
+    if isinstance(value, (int, float)):
+        return _canonical_number(value)
+    if isinstance(value, dict):
+        return {k: _canonical_body(v) for k, v in sorted(value.items())}
+    if isinstance(value, list):
+        return [_canonical_body(v) for v in value]
+    raise TypeError(f"not a JSON body value: {type(value).__name__}")
+
+
+def _body_json(body: dict[str, Any]) -> str:
+    """The JSON text a backend writes: canonical numbers and sorted keys."""
+    return json.dumps(_canonical_body(body), sort_keys=True)
 
 
 def _body_key(value: Any) -> Any:
     """A decoded JSON body in the shape two readings of one document compare equal in:
-    object key order and a number's exponent spelling do not matter (a jsonb round trip
-    re-renders `1e20` as an integer), while a boolean is never a number and a fraction's
-    scale stays its own (`1.0` is not `1`)."""
+    object key order and the number round trip (jsonb renders `1e20` as an integer and a
+    floating zero without sign) do not matter, while a boolean is never a number and an
+    integer is distinct from a float whose scale the round trip keeps (`1` is not `1.0`)."""
     if isinstance(value, bool):
         return ("bool", value)
     if value is None:
         return ("null",)
     if isinstance(value, (int, float)):
-        return ("num", _number_text(value))
+        n = _canonical_number(value)
+        return ("int", n) if isinstance(n, int) else ("float", n)
     if isinstance(value, str):
         return ("str", value)
     if isinstance(value, dict):
@@ -531,9 +558,10 @@ async def mutate[T](
     landed (a third writer superseded it before the read-back, or a driver retried a lost
     create answer) is a no-op — `keep`, or the same body and answer — so the change applies
     once. A body equal to the current body is a no-op too: nothing is written and the answer
-    carries the revision read. Bodies compare by value with a number's exponent spelling
-    normalized, so a jsonb round trip (`1e20` read back as `100000000000000000000`) is
-    still the same body, while a boolean is never a number. `decide` runs between the read
+    carries the revision read. Bodies compare and write in the canonical form both backends
+    round-trip to: the number jsonb and KeeperMap both read back (`1e20` as the integer
+    `100000000000000000000`, a floating zero `0.0` without sign, `1.0` still a float
+    distinct from `1`), while a boolean is never a number. `decide` runs between the read
     and the write and may wait on
     anything: what it saw is only used if the key is still at the `rev` and `gen` it was read
     at when the write lands. The body read is snapshotted before `decide`, so a decision may
@@ -547,6 +575,7 @@ async def mutate[T](
         body = change.body
         if body is not None:
             _reject_tombstone_body(body)
+            body = _canonical_body(body)
         if body is None or (cur is not None and _body_key(body) == original):
             return Done(change.result, cur.rev if cur is not None else 0)
         if before_write is not None:
