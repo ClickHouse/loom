@@ -267,8 +267,8 @@ only as a hash. A speaker saga, request or preview that names a collection the c
 cannot read is left out too, as `erasure.list` leaves it out. A user's request, export and
 export record, and the record of an export of `-`, stay. The rows of a saga that names only
 mirrors and code stores name none of them and stay, though `erasure.list` shows such a saga
-to a platform admin alone. While Loom cannot tell what to hide, no erasure row under `-` is shown. The
-audit section of `erasure.export` follows the same rule.
+to a platform admin alone. While Loom cannot tell what to hide, no erasure row under `-` is
+shown. The audit section of `erasure.export` follows the same rule.
 
 ```bash
 curl -s "$LOOM_BASE_URL/v1/audit.list" \

@@ -674,8 +674,8 @@ async def test_an_erasure_naming_a_namespace_hidden_from_the_org_admin_is_not_li
     """An org admin that cannot read `vault` keeps none of a saga's rows whose started row
     names it (its failure, recovery and abandonment name no scope but carry its id and
     may name the namespace in their error), nor a speaker request's, preview's or
-    namespace-list export's naming it, nor a namespace-list or `-` call row or a status
-    read, whose names it cannot decide on. It keeps the other sagas, a user's request,
+    namespace-list export's naming it, nor a namespace-list or `-` call row, whose names it
+    cannot decide on. It keeps the other sagas, a user's request,
     export and records, and the record of an export of `-`. A speaker row naming a
     collection it cannot read is left out though nothing is hidden; a namespace-list one
     is not. The same with `-` named."""

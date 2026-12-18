@@ -526,13 +526,14 @@ to a platform admin alone, while its audit rows, which name none of them, show t
 admin too. A user's request, export and export record, and the record of an export of `-`,
 name no namespace and show. Any other `erasure.*` row under `-`, such as a namespace or
 namespace-list request whose subject keeps the scope as a hash that a short list of names
-would reverse, shows only to a caller the reach leaves nothing out of. None shows when what the reach leaves out cannot be told. A rollup whose
-repository registry cannot be read answers nothing. `ops.incidents`, and `ops.health` with
-no namespace, read only the whole org, since a caller that reads part of it could subtract
-the namespaces it reads from the org's counts: they answer `not_permitted` where a
-restricted namespace or a repository is left out and `unread` where the registry cannot be
-read. A request reads the org's repositories once (`directory.repositories_read_once`),
-then makes one gate check per repository.
+would reverse, shows only to a caller from whom no namespace or repository is hidden. None
+shows when what the reach leaves out cannot be told. A rollup whose repository registry
+cannot be read answers nothing. `ops.incidents`, and `ops.health` with no namespace, read
+only the whole org, since a caller that reads part of it could subtract the namespaces it
+reads from the org's counts: they answer `not_permitted` where a restricted namespace or a
+repository is left out and `unread` where the registry cannot be read. A request reads the
+org's repositories once (`directory.repositories_read_once`), then makes one gate check per
+repository.
 
 An org admin's org-wide reads of a person's data leave the same repositories out
 (`context.org_wide_read_hidden`): `erasure.export` of a user or a namespace list,

@@ -51,9 +51,9 @@ def erasure_rows_shown(
     - a user's request, export or export record, and the record of an export of `-`
       itself, which name no namespace.
 
-    Any other erasure row under `-` (a namespace, session or namespace-list request or
-    export, whose names its subject keeps only as a hash) shows only to a reader from whom
-    nothing is hidden. `["*"]`, a hidden set that could not be read, leaves out every
+    Any other erasure row under `-` (a namespace, session or namespace-list request, or a
+    namespace or namespace-list export, whose names its subject keeps only as a hash) shows
+    only where `hidden` is empty. `["*"]`, a hidden set that could not be read, leaves out every
     erasure row under `-`."""
     if not hidden and collections is None:
         return "", {}
@@ -61,6 +61,13 @@ def erasure_rows_shown(
     if "*" in hidden:
         return f" AND NOT ({under_dash})", {}
     params: dict[str, Any] = {"erasure_org": org, "erasure_saga_events": list(SAGA_EVENTS)}
+
+    def unreadable(names: str) -> str:
+        """Where `names` holds a collection the reader cannot read."""
+        return (
+            f"arrayExists(n -> startsWith(n, {{erasure_col_prefix:String}})"
+            f" AND NOT has({{erasure_col_readable:Array(String)}}, n), {names})"
+        )
 
     def unshown(names: str, *, speaker: bool) -> str:
         """Where `names` holds a hidden namespace, or for a speaker scope a collection the
@@ -71,19 +78,14 @@ def erasure_rows_shown(
             params.update(bound)  # every term binds the one set
             terms.append(named)
         if speaker and collections is not None:
-            terms.append(
-                f"arrayExists(n -> startsWith(n, {{erasure_col_prefix:String}})"
-                f" AND NOT has({{erasure_col_readable:Array(String)}}, n), {names})"
-            )
+            terms.append(unreadable(names))
         return f"({' OR '.join(terms)})" if terms else "0"
 
+    started = f"NOT {unshown(_STARTED_NAMES, speaker=False)}"
     if collections is not None:
         params["erasure_col_prefix"] = COLLECTION_PREFIX
         params["erasure_col_readable"] = list(collections)
-    started = (
-        f"NOT {unshown(_STARTED_NAMES, speaker=False)}"
-        f" AND NOT ({_SCOPE_TYPE} = 'speaker' AND {unshown(_STARTED_NAMES, speaker=True)})"
-    )
+        started += f" AND NOT ({_SCOPE_TYPE} = 'speaker' AND {unreadable(_STARTED_NAMES)})"
     # Each kind: (the condition that selects its rows, the condition under which one shows).
     kinds = [
         (

@@ -8548,27 +8548,29 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      which N-1 lists to an org admin and serves by id to any flat token of the org; a
      platform admin that the restricted gate does not admit to a restricted namespace other
      than a repository no longer sees its own namespace-list saga naming it, as for a
-     namespace saga. N's `erasure.export` that cannot tell what to leave out refuses with a
-     retryable 403, N-1's with one that is not. N also serves `org.admin.add`,
-     `org.admin.remove`, `org.update`'s `add_org_admin` and `admin.users`' `is_org_admin`:
-     N-1 answers the two ops as unknown, names `add_org_admin` in `ignored_args` and refuses
-     that update as one that makes no change, and lists no `is_org_admin`, so the dashboard
-     offers no org admin change on an answer from N-1. Both builds read and write the same
-     `loom.org_admins` rows, so an org admin N made carries `org_admin` from a sign-in on
-     either; after a rollback it reaches what N-1 gives the role. On N, `audit.list` across
-     the org or of `-`, and the audit rows of `erasure.export`, show an `erasure.*` row
-     filed under `-` only where it names nothing an org-wide read hides from the caller: a
-     saga's row by its `erasure.started` row, and a speaker request's, a speaker preview's
-     or a namespace-list export's record by its own subject, a speaker one also leaving out
-     a collection the caller cannot read. A user's request, export and export record, and
-     the record of an export of `-`, always show; any other such row shows only to a caller
-     from whom nothing is hidden. N-1 shows them all. No fleet gate.
+     namespace saga. N's `erasure.export` of a user or a namespace list that cannot tell
+     what to leave out refuses with a retryable 403, N-1's with one that is not. N also
+     serves `org.admin.add`, `org.admin.remove`, `org.update`'s `add_org_admin` and
+     `admin.users`' `is_org_admin`: N-1 answers the two ops as unknown, names
+     `add_org_admin` in `ignored_args` and refuses that update as one that makes no change,
+     and lists no `is_org_admin`, so the dashboard offers no org admin change on an answer
+     from N-1. Both builds read and write the same `loom.org_admins` rows, so an org admin N
+     made carries `org_admin` from a sign-in on either; after a rollback it reaches what N-1
+     gives the role. On N, `audit.list` across the org or of `-`, and the audit rows of
+     `erasure.export`, show an `erasure.*` row filed under `-` only where it names nothing
+     an org-wide read hides from the caller: a saga's row by its `erasure.started` row, and
+     a speaker request's, a speaker preview's or a namespace-list export's record by its own
+     subject, a speaker one also leaving out a collection the caller cannot read. A user's
+     request, export and export record, and the record of an export of `-`, always show; any
+     other such row shows only to a caller from whom no namespace or repository is hidden.
+     N-1 shows them all. No fleet gate.
      `tests/unit/test_org_admin_reach.py`, `tests/unit/test_org_scope_binding.py`,
      `tests/unit/test_erasure_authz_matrix.py`, `tests/unit/test_erasure_list_authz.py`,
-     `tests/unit/test_erasure_export_restricted.py`, `tests/unit/test_speaker_authz.py`,
+     `tests/unit/test_erasure_export_restricted.py`,
+     `tests/unit/test_audit_namespace_authz.py`, `tests/unit/test_speaker_authz.py`,
      `tests/unit/test_speaker_preview.py`, `tests/unit/test_ops_incidents.py` and
-     `tests/unit/test_org_owner_claims.py` check N's side, and the mixed-version gate
-     does not check this rule.
+     `tests/unit/test_org_owner_claims.py` check N's side, and the mixed-version gate does
+     not check this rule.
 
 431. **A run takes one close from its client, and `run.get` answers a run's writes in
      its row** (no migration): N's `run.get` answers the live list of what a run wrote
