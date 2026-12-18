@@ -33,16 +33,13 @@ vi.mock("../api", async (importOriginal) => {
     removeCodeRepo: (...a: unknown[]) => removeCodeRepo(...a),
     removeCodeRepoAll: (...a: unknown[]) => removeCodeRepoAll(...a),
     getNamespace: async () => ({ namespace: "code-app", join_policy: "approval" }),
+    codeIndexStatus: async () => ({ org_readable: false }),
   };
 });
 const confirmAction = vi.fn(async (_opts: { message: string }) => true);
 vi.mock("../components/ConfirmDialog", () => ({
   confirmAction: (opts: { message: string }) => confirmAction(opts),
 }));
-vi.mock("../lib/sharedReads", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../lib/sharedReads")>();
-  return { ...actual, sharedIndexStatus: async () => ({ org_readable: false }) };
-});
 
 beforeEach(() => {
   useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "dev", roles: ["ADMIN"] } });

@@ -1,11 +1,22 @@
 // The API client is split by plane behind the `api.ts` barrel, so a view's client rides
 // in that view's chunk and the shell evaluates only the functions it calls. Importers
 // still import from `api.ts`.
-import { LONG_CALL_MS, getResponse, post, postFile } from "../api";
+import { LONG_CALL_MS, post, readJson, request } from "../api";
 import type { Coverage, Identity, KnowledgeInspection, RequestOpts } from "../api";
 import type { Draft, OpenDraft } from "./documentDrafts";
 import { ApiError } from "../lib/errors";
 import type { Locator } from "../lib/locator";
+
+/** POST a file's bytes as the body (`/v1/knowledge.upload?...`), parsed as JSON. Pass a
+ *  `signal` for a large file: without one the call is bounded like any other. */
+export async function postFile<T>(path: string, file: Blob, signal?: AbortSignal): Promise<T> {
+  return readJson(await request("POST", path, file, signal));
+}
+
+/** A GET whose body is not JSON (a download): the ok Response, for the caller to read. */
+export async function getResponse(path: string, opts: RequestOpts = {}): Promise<Response> {
+  return request("GET", path, undefined, opts.signal);
+}
 
 // ===== Knowledge =====
 
