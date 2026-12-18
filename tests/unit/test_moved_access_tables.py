@@ -8,9 +8,8 @@ with what it is:
 - `orgs`, `patch`, `skip`: a mirror read under that scope (`server.core.pg_mirrors`), with
   what its caller answers when the barrier gives up (503 MIRROR_BEHIND) and, after a `;`,
   why it reads the mirror and not the head: `beside` the ClickHouse tables its statement
-  reads, or, for the two `REQUEST_PATH` reads alone, that it waits for its own change, or,
-  for `CELL_COUNT` alone, that ClickHouse groups every org's rows; a `skip` scan never
-  waits, and an org owing a delivery waits for a later pass;
+  reads, or the reason `OWN_REASON` gives it; a `skip` scan never waits, and an org owing a
+  delivery waits for a later pass;
 - `pg`: a Postgres statement on the head; `copy`: the boot copy's read of its source;
 - `ch_only`: run only under ClickHouse-only, the head's writer or reader standing in for it
   under Postgres (`BRANCHED_BY` names the caller that branches when the function does not);
@@ -32,17 +31,18 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 TABLE = "loom.namespaces"
 
-# The request-path reads that stay on the mirror until each is a cached Postgres point read,
-# and the reason their entries give.
-REQUEST_PATH = {
-    "server/identity/app/traffic_class_registry.py::registry_class",
-    "server/observability/capture_consent.py::_read",
-}
+# The mirror reads kept off the head for a reason other than the ClickHouse tables they read
+# beside, and the reason each entry gives: a request-path read stays until it is a cached
+# Postgres point read, and the agent-trust gauges' count of every org's machine-tagged
+# namespaces has no head index to serve it.
 _POINT_READ = "a request-path identity read, on the mirror until it is a cached Postgres point read"
-# The agent-trust gauges' count of every org's machine-tagged namespaces, which ClickHouse
-# groups where the head would scan its whole table, and the reason its entry gives.
-CELL_COUNT = "server/observability/otel_probes.py::_agent_marks"
-_CELL_COUNT = "a count over every org's rows, grouped in ClickHouse"
+OWN_REASON = {
+    "server/identity/app/traffic_class_registry.py::registry_class": _POINT_READ,
+    "server/observability/capture_consent.py::_read": _POINT_READ,
+    "server/observability/otel_probes.py::_agent_marks": (
+        "a count over every org's rows that no head index serves, so it stays on the column store"
+    ),
+}
 
 SITES = {
     "server/auth/agents.py::_made": "ch_only: the head's writer or reader under Postgres",
@@ -231,7 +231,7 @@ SITES = {
     "server/observability/budget.py::spend_sql": "ch_only: the head's caps and the spend apart under Postgres (_read)",
     "server/observability/capture_consent.py::_read": f"orgs: consent read as off; {_POINT_READ}",
     "server/observability/integrity_census.py::slice_sql": "gauge: the census reads it twice (_registered_again)",
-    "server/observability/otel_probes.py::_agent_marks": f"patch: read again the next period; {_CELL_COUNT}",
+    "server/observability/otel_probes.py::_agent_marks": "patch: read again the next period; a count over every org's rows that no head index serves, so it stays on the column store",
     "server/observability/otel_probes.py::_probe_agent_trusts": "gauge: a deployment total",
     "server/storage/retention_admission.py::_org_backlog": "orgs: the pass runs again; beside retention_restamps",
     "server/storage/retention_overrides.py::fetch_namespace_overrides": "ch_only: the head's writer or reader under Postgres",
@@ -503,14 +503,12 @@ def test_each_mirror_read_says_why_it_is_not_on_the_head() -> None:
                 f"{site} reads the mirror: a read of loom.namespaces alone reads the head, "
                 "so its entry says what keeps it on the mirror after a ';'"
             )
-        if site in REQUEST_PATH:
-            assert reason == _POINT_READ, site
-        elif site == CELL_COUNT:
-            assert reason == _CELL_COUNT, site
+        if site in OWN_REASON:
+            assert reason == OWN_REASON[site], site
         elif reason:
             assert reason.startswith("beside "), (
-                f"{site}: only the REQUEST_PATH reads and the CELL_COUNT stay on the mirror "
-                "for a reason other than the ClickHouse tables they read beside"
+                f"{site}: only an OWN_REASON site stays on the mirror for a reason other than "
+                "the ClickHouse tables it reads beside"
             )
             text = _read_text(site)
             for table in _beside(reason):
