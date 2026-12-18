@@ -132,9 +132,13 @@ def person_text(identifiers: Mapping[str, Any]) -> str:
 
 
 def _waits(row: Mapping[str, Any]) -> str:
+    # A user erasure's census covers only what is filed under the user id.
+    nothing = (
+        "nothing filed under this user id" if row.get("scope_type") == "user_id" else "nothing"
+    )
     waiting = row.get("waiting_on_holds") or []
     if not waiting:
-        return "Left behind: nothing"
+        return f"Left behind: {nothing}"
     parts = []
     for w in waiting:
         hold = _line(w.get("hold_id")) if w.get("hold_id") else "a released hold"
@@ -143,7 +147,33 @@ def _waits(row: Mapping[str, Any]) -> str:
         parts.append(
             f"{what} on {hold}" + (f" ({_plural(turns, 'turn', 'turns')})" if turns else "")
         )
-    return f"Left behind: nothing outside legal holds{_DOT}{_DOT.join(parts)}"
+    return f"Left behind: {nothing} outside legal holds{_DOT}{_DOT.join(parts)}"
+
+
+def _written_left_lines(s: Mapping[str, Any]) -> list[str]:
+    """For a user erasure, the memories the person wrote under their own account, which
+    its scope (the rows filed under the user id) does not reach; nothing when there are
+    none, or from a server that does not count them."""
+    if s.get("scope_type") != "user_id" or "memories_written_left" not in s:
+        return []
+    left = s.get("memories_written_left")
+    if left is None:
+        return [
+            "Not erased: unknown; the memories this person wrote under their own "
+            "account could not be counted"
+        ]
+    if not left:
+        return []
+    total = sum(int(m.get("memories") or 0) for m in left)
+    where = ", ".join(f"{_line(m.get('namespace'))} {int(m.get('memories') or 0):,}" for m in left)
+    if s.get("memories_written_left_truncated"):
+        where += ", and more namespaces"
+    who = _line(s.get("scope_value"))
+    return [
+        f"Not erased: {_plural(total, 'memory', 'memories')} {who} wrote under their own "
+        f"account, filed under another user id, usually '-' ({where}); a namespace erasure "
+        "removes them"
+    ]
 
 
 def _speaker_lines(s: Mapping[str, Any]) -> list[str]:
@@ -193,6 +223,7 @@ def status_lines(s: Mapping[str, Any]) -> list[str]:
         found = ", ".join(f"{_line(t)} {int(c):,}" for t, c in sorted(residue.items()))
         lines.append(f"Residue found: {found}")
     lines.append(_waits(s))
+    lines += _written_left_lines(s)
     return lines
 
 

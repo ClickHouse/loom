@@ -495,6 +495,29 @@ def test_a_claim_only_row_prints_the_role_the_token_holds(
     ]
 
 
+def test_a_grant_row_prints_the_lower_role_the_token_holds(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A scoped or delegated token can hold less than the grant: the server names the
+    token's role there and the cell prints it beside the grant's, so an admin op the token
+    is refused does not read as held. The same role, or none named, prints the grant's."""
+    server.rows = [
+        _row("personal-gina", True, role="admin", token_role="writer"),
+        _row("team", True, role="writer", token_role="writer"),
+        _row("notes", True),
+    ]
+    code, out, err = _list(capsys)
+    assert (code, err) == (0, "")
+    held = "admin (token: writer)"
+    assert out == [
+        f"NAMESPACE      {'ROLE'.ljust(len(held))}  KIND    IN YOUR SESSIONS",
+        f"personal-gina  {held}  memory  yes",
+        f"team           {'writer'.ljust(len(held))}  memory  yes",
+        f"notes          {'viewer'.ljust(len(held))}  memory  yes",
+        "",
+    ]
+
+
 def test_list_notes_go_to_standard_error(
     server: _Server, capsys: pytest.CaptureFixture[str]
 ) -> None:

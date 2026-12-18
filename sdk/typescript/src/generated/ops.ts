@@ -5318,6 +5318,11 @@ export interface ErasureStepResult {
   notes?: string;
 }
 
+export interface MemoriesWrittenLeft {
+  namespace: string;
+  memories: number;
+}
+
 export interface ErasureRequestOutput {
   erasure_id: string;
   status: "in_progress" | "completed" | "failed";
@@ -5332,6 +5337,8 @@ export interface ErasureRequestOutput {
   failure_reason?: string;
   steps_completed?: string[];
   ignored_args?: string[];
+  memories_written_left?: MemoriesWrittenLeft[] | null;
+  memories_written_left_truncated?: boolean;
 }
 
 export interface SpeakerIdentifiersInput {
@@ -5484,6 +5491,8 @@ export interface ErasureStatusOutput {
   purge?: boolean;
   sources_without_reader?: SourceWithoutReader[] | null;
   sources_without_reader_truncated?: boolean;
+  memories_written_left?: MemoriesWrittenLeft[] | null;
+  memories_written_left_truncated?: boolean;
   held_skipped?: number | null;
   waiting_on_holds?: WaitingOnHold[] | null;
   holds_partial?: boolean | null;

@@ -14,6 +14,7 @@ import {
   type ErasureListRow,
   type ErasureScope,
   type ErasureStatus,
+  type MemoriesWrittenLeft,
   type SourceWithoutReader,
   type WaitingOnHold,
 } from "../../api";
@@ -374,7 +375,7 @@ const STILL_RUNNING = "The erasure may still be running; it shows below as in pr
 
 const SCOPE_LABEL: Record<Choice, string> = {
   namespace: "This namespace",
-  user_id: "One user, across the org",
+  user_id: "One user id, across the org",
   speaker: "A person's words in meetings and chats",
 };
 
@@ -383,10 +384,27 @@ const ERASE_WORDS: Record<Choice, string> = {
   namespace:
     "Removes every memory, document, conversation and event Loom holds for the scope, then checks that none is left.",
   user_id:
-    "Removes every memory, document and agent conversation Loom holds for this user, then checks that none is left. Does not remove what this person said in meetings or Slack threads: use 'A person's words in meetings and chats'.",
+    "Removes every memory, document and agent conversation filed under this user id, the end user an agent or app named when it wrote them, in every namespace, then checks that none is left. What a person wrote with their own account is filed under another user id and stays: only an erasure of its namespace removes it. Their words in meetings and Slack threads stay too: 'A person's words in meetings and chats' removes those.",
   speaker:
-    "Removes one person's turns and messages from meeting transcripts and Slack threads, and the decisions that quote them. Does not remove their memories, documents or agent conversations: use 'One user, across the org'.",
+    "Removes one person's turns and messages from meeting transcripts and Slack threads, and the decisions that quote them. Does not remove their memories, documents or agent conversations: 'One user id, across the org' removes what is filed under their user id, and only an erasure of its namespace removes what they wrote with their own account.",
 };
+
+const UNCOUNTED = "Couldn't count the memories this person wrote under their own account";
+
+/** For a user erasure, the memories the person wrote under their own account, which its
+ *  scope (the rows filed under the user id) does not reach; null when there are none or
+ *  the server does not count them. */
+function writtenLeftText(
+  who: string,
+  left: MemoriesWrittenLeft[] | null | undefined,
+  truncated: boolean | undefined,
+): string | null {
+  if (!left?.length) return null;
+  const total = left.reduce((n, m) => n + m.memories, 0);
+  const where = left.map((m) => `${m.namespace} ${m.memories.toLocaleString()}`).join(", ");
+  const noun = total === 1 ? "memory" : "memories";
+  return `${total.toLocaleString()} ${noun} ${who} wrote under their own account, filed under another user id, usually '-' (${where}${truncated ? ", and more namespaces" : ""}); a namespace erasure removes them`;
+}
 
 /** The erase and export dialogs: the same scope choice, then either the saga (after a
  *  confirmation) or the export, saved as a JSON file. */
@@ -438,7 +456,7 @@ function ScopeDialog({
   const userError = kind === "user_id" && userId !== "" && ["-", "*"].includes(user) ? "Name one user" : null;
   // A refusal that lands once the gate has a reason leaves the dialog open with no scope offered.
   const ready = !busy && scopes.includes(kind) && scope.scope_value !== "" && !userError;
-  const target = kind === "namespace" ? `namespace ${scope.scope_value}` : `user ${scope.scope_value} across the org`;
+  const target = kind === "namespace" ? `namespace ${scope.scope_value}` : `user id ${scope.scope_value} across the org`;
   const erase = mode === "request";
   const choosing = scopes.length > 1 && scopes.includes(kind);
 
@@ -447,8 +465,11 @@ function ScopeDialog({
     if (!ready) return;
     if (erase) {
       const ok = await confirmAction({
-        title: `Erase everything for ${target}?`,
-        message: "Every row is deleted, in every table and external backend. Nothing can be restored.",
+        title: kind === "namespace" ? `Erase everything for ${target}?` : `Erase everything filed under ${target}?`,
+        message:
+          kind === "namespace"
+            ? "Every row is deleted, in every table and external backend. Nothing can be restored."
+            : "Every row filed under this user id is deleted, in every table and external backend. What people wrote under their own accounts stays. Nothing can be restored.",
         confirmLabel: "Erase",
         danger: true,
         signal: gone.current?.signal,
@@ -462,8 +483,12 @@ function ScopeDialog({
     try {
       if (erase) {
         const r = await requestErasure(identity.org, scope, requester, signal);
+        const left = writtenLeftText(scope.scope_value, r.memories_written_left, r.memories_written_left_truncated);
         if (r.status === "in_progress") toast(STILL_RUNNING, "info");
         else if (r.status === "failed") toast(`Erasure failed: ${r.failure_reason}`, "error");
+        else if (left) toast(`Erasure ${r.status}. Not erased: ${left}.`, "info");
+        else if (kind === "user_id" && r.memories_written_left === null)
+          toast(`Erasure ${r.status}. ${UNCOUNTED}: open its details in a moment.`, "info");
         else toast(`Erasure ${r.status}`, "ok");
         onClose(true);
       } else {
@@ -654,7 +679,12 @@ function ErasureDetails({
                 "Counts unavailable"
               )
             ) : residue.length === 0 ? (
-              <HeldLeft waiting={status.waiting_on_holds ?? []} onClose={onClose} />
+              <HeldLeft
+                // A user erasure's census covers only what is filed under the user id.
+                nothing={status.scope_type === "user_id" ? "Nothing filed under this user id" : "Nothing"}
+                waiting={status.waiting_on_holds ?? []}
+                onClose={onClose}
+              />
             ) : (
               residue.map(([table, n]) => (
                 <div key={table} className="font-mono text-xs">
@@ -663,6 +693,7 @@ function ErasureDetails({
               ))
             )}
           </MetaRow>
+          <WrittenLeft status={status} />
         </MetaList>
       )}
       {status?.found && <UnreadSources status={status} />}
@@ -677,6 +708,19 @@ function ErasureDetails({
         </Button>
       </ModalFooter>
     </Modal>
+  );
+}
+
+/** A user erasure's "Not erased" row: the memories the person wrote under their own
+ *  account. Nothing for another scope, none, or a server a release behind. */
+function WrittenLeft({ status }: { status: ErasureStatus }) {
+  const left = status.memories_written_left;
+  if (status.scope_type !== "user_id" || left === undefined || left?.length === 0) return null;
+  const text = writtenLeftText(status.scope_value ?? "", left, status.memories_written_left_truncated);
+  return (
+    <MetaRow label="Not erased">
+      {text ?? `${UNCOUNTED}. Open the details again in a moment.`}
+    </MetaRow>
   );
 }
 
@@ -752,12 +796,20 @@ function HoldBadge({ waiting }: { waiting: WaitingOnHold[] | undefined }) {
 }
 
 /** Nothing left behind, less the documents legal holds keep: each hold a link to it. */
-function HeldLeft({ waiting, onClose }: { waiting: WaitingOnHold[]; onClose: () => void }) {
+function HeldLeft({
+  nothing,
+  waiting,
+  onClose,
+}: {
+  nothing: string;
+  waiting: WaitingOnHold[];
+  onClose: () => void;
+}) {
   const navigate = useStore((s) => s.navigate);
-  if (waiting.length === 0) return <>Nothing</>;
+  if (waiting.length === 0) return <>{nothing}</>;
   return (
     <>
-      Nothing outside legal holds
+      {nothing} outside legal holds
       {waiting.map((w) => {
         const holdId = w.hold_id;
         return (
