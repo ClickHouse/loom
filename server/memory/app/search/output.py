@@ -72,6 +72,20 @@ def _parked_tag_filter(input: MemorySearchInput) -> list[Any] | None:
     return [sorted(tag_filter.tags), tag_filter.match, sorted(tag_filter.exclude)]
 
 
+def _tag_filter_changed(asked: list[Any] | None, payload: dict[str, Any]) -> bool:
+    """Whether a page call's hard tag filter (`_parked_tag_filter`) differs from the one
+    its parked tail was kept by. A call with none reads the page as parked."""
+    if asked is None:
+        return False
+    if "tag_filter" in payload:
+        return bool(asked != payload["tag_filter"])
+    # Parked by N-1, which stores no filter and applied a hard `tags` as any one of them
+    # (rolling upgrades, rule 499): only `tags_every` over two tags or more, or
+    # `exclude_tags`, asks for rows that tail may not have been kept by.
+    tags, match, exclude = asked
+    return bool(exclude) or (match == "exact_all" and len(tags) > 1)
+
+
 async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
     """`page=<handle>` serves the next slice of a ranked tail an
     earlier call parked. No retrieval runs; the list is read by (org,
@@ -124,8 +138,7 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
         raise ValidationError(
             "since and until cannot change between pages: send the first page's or none"
         )
-    parked_tags = _parked_tag_filter(input)
-    if parked_tags is not None and parked_tags != payload.get("tag_filter"):
+    if _tag_filter_changed(_parked_tag_filter(input), payload):
         # The parked tail holds the rows the first page's hard tag filter kept alone.
         raise ValidationError(
             "tags, tags_every and exclude_tags cannot change between pages: "

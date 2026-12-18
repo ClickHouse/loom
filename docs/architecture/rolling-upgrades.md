@@ -10222,6 +10222,24 @@ in ClickHouse as before.
      `frontend/src/components/MemoryInspector.lifecycle.test.tsx` check N's side; the
      mixed-version gate does not check this rule.
 
+499. **`memory.search` takes `tags_every` and `exclude_tags`** (no migration; a parked
+     page's `tag_filter` key): N applies both on `memory.search` and
+     `memory.search_trace`. N-1 answers as though neither were sent and names them in
+     `ignored_args`, on which every SDK raises `NotAppliedError` (`APPLIED_FIELDS`). A page
+     N parks records its hard tag filter under `tag_filter`, null without one, and an N
+     page call refuses a page whose filter differs from the call's. N-1 neither reads nor
+     writes the key, so an N-1 page call that sends `exclude_tags` raises
+     `NotAppliedError` though the tail was filtered. A page N-1 parked carries no key and
+     was kept by a hard `tags` as any one of them: N serves it to a call that repeats plain
+     `tags`, and refuses one that sends `exclude_tags`, or `tags_every` over two tags or
+     more. A plain hard `tags` search answers differently on the two builds: N serves no
+     entity summary or `derived_aggregate` under it and reads a current-state value or a
+     date difference only from rows carrying the tags, where N-1 serves both and reads
+     every row. Nothing is stored but the page, which expires, so a rollback leaves
+     nothing behind. `tests/unit/test_search_date_window.py` and
+     `tests/unit/test_applied_fields.py` check N's side; the mixed-version gate does not
+     check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

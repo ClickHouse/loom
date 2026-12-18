@@ -97,11 +97,11 @@ def reads_whole_namespace(q: Any) -> bool:
     return q.user_id is None and q.session_id is None and not q.session_ids
 
 
-def read_bounds(q: Any, params: dict[str, Any], alias: str = "e") -> list[str]:
+def read_bounds(q: SearchQuery, params: dict[str, Any], alias: str = "e") -> list[str]:
     """The read's user, session and run bounds over a table of memory rows (`alias.` on
     each column; "" for none), binding `user_id`, `session_id`, `session_ids` and
     `run_id`. The fact leg and the chunk leg, its chunks and the parent rows that decide
-    them, bound a read with these alone, so a row outside the read decides nothing."""
+    them, bound a read with these, so a row outside the read decides nothing."""
     col = f"{alias}." if alias else ""
     bounds: list[str] = []
     if q.user_id is not None:
@@ -113,7 +113,7 @@ def read_bounds(q: Any, params: dict[str, Any], alias: str = "e") -> list[str]:
     if q.session_id is not None:
         bounds.append(f"{col}session_id = {{session_id:String}}")
         params["session_id"] = q.session_id
-    if getattr(q, "session_ids", None):
+    if q.session_ids:
         # The caller's session set; same sort-key prune.
         bounds.append(f"{col}session_id IN {{session_ids:Array(String)}}")
         params["session_ids"] = [str(s) for s in q.session_ids]

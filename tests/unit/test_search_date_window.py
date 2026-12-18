@@ -7,6 +7,7 @@ set, and a failed date read drops every row."""
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
@@ -87,7 +88,13 @@ class _World:
         monkeypatch.setattr(date_window, "row_dates", _dates)
 
     def row(
-        self, key: str, sim: float, *, valid_at: datetime | None, created_at: datetime = TODAY
+        self,
+        key: str,
+        sim: float,
+        *,
+        valid_at: datetime | None,
+        created_at: datetime = TODAY,
+        tags: tuple[str, ...] = (),
     ) -> None:
         sha = hashlib.sha256(key.encode()).hexdigest()
         self.env.hits_by_ns.setdefault(HOME, []).append(
@@ -100,6 +107,7 @@ class _World:
                 version=1,
                 identity=("a", "-", "-"),
                 content_sha256=sha,
+                tags=list(tags),
             )
         )
         # The head the search's guidance reads, which serves the hit.
@@ -338,6 +346,31 @@ async def test_a_page_keeps_its_first_pages_tag_filter(world: _World) -> None:
         await _search(top_k=2, page=unfiltered.next_page, exclude_tags=["wip"])
     # A soft `tags` is a boost, not a filter: it asks nothing of the parked tail.
     assert _keys(await _search(top_k=2, page=unfiltered.next_page, tags=["x"], tags_soft=True))
+
+
+async def test_a_page_parked_by_the_previous_build_keeps_its_plain_tags(world: _World) -> None:
+    """Fails when a page the previous build parked, which stores no tag filter, is refused to
+    a call that repeats the first page's plain `tags`, as `search.query` does on every page:
+    that build kept the tail by the same `tags`, as any one of them."""
+    for i in range(4):
+        world.row(f"row-{i}", 0.9 - i / 10, valid_at=SAID, tags=("kind:decision",))
+    first = await _search(top_k=2, paging=True, tags=["kind:decision"])
+    assert first.next_page
+    assert world.pages.blob is not None
+    parked = json.loads(world.pages.blob)
+    assert parked.pop("tag_filter") == [["kind:decision"], "exact_any", []]
+    world.pages.blob = json.dumps(parked)
+    for same in ({}, {"tags_every": True}):
+        again = await _search(top_k=2, page=first.next_page, tags=["kind:decision"], **same)
+        assert _keys(again) == ["row-2", "row-3"]
+    # What that build never applied: every one of two tags, or an excluded tag.
+    changed = "tags, tags_every and exclude_tags cannot change between pages"
+    for other in (
+        {"tags": ["kind:decision", "service:billing"], "tags_every": True},
+        {"tags": ["kind:decision"], "exclude_tags": ["wip"]},
+    ):
+        with pytest.raises(ValidationError, match=changed):
+            await _search(top_k=2, page=first.next_page, **other)
 
 
 def test_the_fact_leg_narrows_its_scan_to_the_window() -> None:
