@@ -16,6 +16,7 @@ import pytest
 
 from server.auth import revocation, scim
 from server.auth import source_registration as registration
+from server.auth.gateway import effective_auth
 from server.auth.jwt import verify_token
 from server.clients import gdrive
 from server.clients import google_workspace as google
@@ -27,6 +28,7 @@ from server.knowledge.app import sources as source_ops
 from server.knowledge.domain.source_crawl import Person
 from server.knowledge.domain.sources import KnowledgeSource
 from server.operations.base import Role
+from server.settings import settings
 from tests.unit.principals import acting_as
 from tests.unit.test_connected_source_authority import _World as _AuthorityWorld
 from tests.unit.test_crawl_registration import _token
@@ -94,9 +96,11 @@ class _World(_AuthorityWorld):
             return {"x": 1} if ids.intersection(params["ids"]) else None
         return await super().query_one(query, params, **kwargs)
 
-    async def setup(self, **token: Any) -> None:
+    async def setup(self, on_behalf_of: str = "", **token: Any) -> None:
         assert self.source is not None
         auth = verify_token(_token(**token))
+        if on_behalf_of:
+            auth = effective_auth(auth, on_behalf_of)
         with acting_as(auth):
             registrant, approval = await registration.capture(
                 auth, crawl_authority.scope(self.source)
@@ -252,19 +256,26 @@ async def test_provider_address_rebind_during_grant_stops_before_native_drive(
     assert not crawl_world.native_requests
 
 
-@pytest.mark.parametrize("loss", ["grant", "org-admin", "registration", "deactivation"])
+@pytest.mark.parametrize(
+    "loss", ["grant", "org-admin", "org-admin-on-behalf", "registration", "deactivation"]
+)
 async def test_native_response_never_returns_after_current_authority_loss(
-    crawl_world: _World, loss: str
+    crawl_world: _World, loss: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     if loss == "grant":
         await crawl_world.setup(**_HELD_TO_GRANT)
+    elif loss == "org-admin-on-behalf":
+        # A trusted caller holding org_admin registers the crawl for another subject.
+        monkeypatch.setattr(settings, "trusted_callers", "person@example.com", raising=False)
+        await crawl_world.setup(on_behalf_of="person")
     authority, person = await _ready(crawl_world)
 
     def changed() -> None:
         if loss == "grant":
             crawl_world.grant = Role.WRITER
-        elif loss == "org-admin":
-            # org.admin.remove's cutoff, which ends the registrant's token at a request.
+        elif loss in ("org-admin", "org-admin-on-behalf"):
+            # org.admin.remove's cutoff of the token's own subject, which ends the token at
+            # a request.
             key = revocation.org_admin_key("team", "person@example.com")
             crawl_world.cutoffs[key] = int(time.time())
         elif loss == "registration":
