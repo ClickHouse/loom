@@ -735,23 +735,48 @@ async def _protectors(org: str, table: str) -> dict[str, str]:
     return {str(r["source_uri"]): str(r["by"]) for r in rows}
 
 
-async def test_a_postgres_restore_replays_a_users_name_rewrite_on_the_heads_and_owed_rows(
-    control_plane_url: str,
-    mint_test_token: Any,
-    stores: Any,
-    ch_client: Any,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The replay of a user erasure after a Postgres restore puts `<erased>` in place of
-    the user as the protector of other writers' documents, in the restored heads and
-    owed rows, before it reports the erasure completed: the delivery of such an owed row
-    then publishes `<erased>`, which ClickHouse and `knowledge.get` answer. The owed row
-    is parked until the replay ran, so no delivery worker takes it before."""
+async def _stored_protectors(org: str) -> tuple[dict[str, str], dict[str, str]]:
+    """Who protected each document of the org, by its head and by its owed rows."""
+    return (
+        await _protectors(org, "knowledge_heads"),
+        await _protectors(org, "knowledge_deliveries"),
+    )
+
+
+async def _document_rows(org: str) -> list[tuple[str, str, int, str]]:
+    """The org's heads and owed rows whole: (table, address, version, the row's text)."""
     from server.core import pg
-    from server.knowledge.app import pg_delivery
+
+    found: list[tuple[str, str, int, str]] = []
+    for table in ("knowledge_heads", "knowledge_deliveries"):
+        rows = await pg.fetch(
+            f"SELECT source_uri, version, row::text AS row FROM loom.{table} WHERE org = $1", org
+        )
+        found += [(table, str(r["source_uri"]), int(r["version"]), str(r["row"])) for r in rows]
+    return sorted(found)
+
+
+def _ch_protector(ch_sync: Any, org: str, ns: str, uri: str) -> list[tuple[str]]:
+    """Who protected the document, as ClickHouse's newest row of it names them."""
+    return ch_sync.query(
+        "SELECT protected_by FROM loom.documents FINAL WHERE org = {o:String}"
+        " AND namespace = {n:String} AND source_uri = {u:String}",
+        settings=_SEQUENTIAL,
+        parameters={"o": org, "n": ns, "u": uri},
+    ).result_rows
+
+
+async def _protected_with_an_owed_row(
+    control_plane_url: str, mint_test_token: Any, stores: Any, monkeypatch: Any, prefix: str
+) -> tuple[Any, str, str, str, str]:
+    """(admin, namespace, user, plain, owed): two documents the admin wrote and the user
+    protected, the second with an owed row that names the user too. The owed row is
+    parked, so no delivery worker takes it before the drill makes it due
+    (`_publish_owed`)."""
+    from server.core import pg
     from tests.integration.test_erasure_legal_holds import _admin, _protect
 
-    org, tag = unique_org("restorenames"), uuid.uuid4().hex[:6]
+    org, tag = unique_org(prefix), uuid.uuid4().hex[:6]
     ns, user = f"rn-{tag}", f"u-{tag}@acme.com"
     plain, owed = f"doc://plain-{tag}.md", f"doc://owed-{tag}.md"
     api = _admin(control_plane_url, mint_test_token, org, ns)
@@ -770,34 +795,15 @@ async def test_a_postgres_restore_replays_a_users_name_rewrite_on_the_heads_and_
         ns,
         owed,
     )
-    name, erased = f"human:{user}", "<erased>"
-    named = ({plain: name, owed: name}, {owed: name})
-    copy = await _copy_authority_rows(org)
-    point = datetime.now(UTC)
-    out = api.ok("erasure.request", scope_type="user_id", scope_value=user, requester="drill")
-    assert out["status"] == "completed", out
-    rewritten = ({plain: erased, owed: erased}, {owed: erased})
-    stored = (
-        await _protectors(org, "knowledge_heads"),
-        await _protectors(org, "knowledge_deliveries"),
-    )
-    assert stored == rewritten
+    return api, ns, user, plain, owed
 
-    await _put_back(org, copy)
-    stored = (
-        await _protectors(org, "knowledge_heads"),
-        await _protectors(org, "knowledge_deliveries"),
-    )
-    assert stored == named  # the restore brought the name back
 
-    assert await reconciled_live("postgres", point, apply=True, ch=stores) == 0
-    stored = (
-        await _protectors(org, "knowledge_heads"),
-        await _protectors(org, "knowledge_deliveries"),
-    )
-    assert stored == rewritten
+async def _publish_owed(org: str) -> None:
+    """The org's parked owed rows made due and published: by this process's pass, or by
+    the server's worker."""
+    from server.core import pg
+    from server.knowledge.app import pg_delivery
 
-    # The owed row is due: this process's pass publishes it, or the server's worker.
     await pg.execute(
         "UPDATE loom.knowledge_deliveries SET lease_until = now() "
         "WHERE org = $1 AND lease_until = 'infinity'",
@@ -812,14 +818,139 @@ async def test_a_postgres_restore_replays_a_users_name_rewrite_on_the_heads_and_
         return int(left) == 0
 
     await eventually(none_owed, max_wait=30, description="the org's owed document row published")
-    final = ch_client.query(
-        "SELECT protected_by FROM loom.documents FINAL WHERE org = {o:String}"
-        " AND namespace = {n:String} AND source_uri = {u:String}",
-        settings=_SEQUENTIAL,
-        parameters={"o": org, "n": ns, "u": owed},
-    ).result_rows
-    assert final == [(erased,)]
+
+
+def _name_rewrites(monkeypatch: pytest.MonkeyPatch, org: str) -> list[int]:
+    """The values each rewrite of a user's name in the org's Postgres heads and owed rows
+    replaced, in the order this process ran them."""
+    from server.erasure.store import steps_pg
+
+    rewrite, values = steps_pg.scrub_pg_document_people, []
+
+    async def counted(of: str, spellings: Any, **bound: Any) -> Any:
+        done = await rewrite(of, spellings, **bound)
+        if of == org:
+            values.append(done.rewritten)
+        return done
+
+    monkeypatch.setattr(steps_pg, "scrub_pg_document_people", counted)
+    return values
+
+
+async def test_a_postgres_restore_replays_a_users_name_rewrite_on_the_heads_and_owed_rows(
+    control_plane_url: str,
+    mint_test_token: Any,
+    stores: Any,
+    ch_client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The replay of a user erasure after a Postgres restore puts `<erased>` in place of
+    the user as the protector of other writers' documents, in the restored heads and
+    owed rows, before it reports the erasure completed: the delivery of such an owed row
+    then publishes `<erased>`, which ClickHouse and `knowledge.get` answer. A second run
+    of the reconcile takes the erasure again, and its rewrite finds no name. The owed row
+    is parked until the replay ran, so no delivery worker takes it before."""
+    api, ns, user, plain, owed = await _protected_with_an_owed_row(
+        control_plane_url, mint_test_token, stores, monkeypatch, "restorenames"
+    )
+    org = api.org
+    name, erased = f"human:{user}", "<erased>"
+    named = ({plain: name, owed: name}, {owed: name})
+    copy = await _copy_authority_rows(org)
+    point = datetime.now(UTC)
+    out = api.ok("erasure.request", scope_type="user_id", scope_value=user, requester="drill")
+    assert out["status"] == "completed", out
+    rewritten = ({plain: erased, owed: erased}, {owed: erased})
+    assert await _stored_protectors(org) == rewritten
+
+    await _put_back(org, copy)
+    assert await _stored_protectors(org) == named  # the restore brought the name back
+
+    values = _name_rewrites(monkeypatch, org)
+    assert await reconciled_live("postgres", point, apply=True, ch=stores) == 0
+    assert await _stored_protectors(org) == rewritten
+    assert values == [3]  # the two heads and the owed row
+
+    # A second run takes the erasure again: its rewrite finds no name, and no row moves.
+    rows = await _document_rows(org)
+    assert await reconciled_live("postgres", point, apply=True, ch=stores) == 0
+    assert values == [3, 0]
+    assert await _document_rows(org) == rows
+
+    await _publish_owed(org)
+    assert _ch_protector(ch_client, org, ns, owed) == [(erased,)]
     assert api.ok("knowledge.get", source_uri=owed)["protected_by"] == erased
+
+
+async def test_a_re_verify_since_before_the_restore_point_rewrites_a_users_name_on_restored_rows(
+    control_plane_url: str,
+    mint_test_token: Any,
+    stores: Any,
+    ch_client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """`loom erasure-re-verify --completed-since` over the heads and owed rows a Postgres
+    restore put back: it counts the ones that name the erased user, and with `--resume`
+    puts `<erased>` in the user's place. It takes an erasure by the time of its census:
+    a time after that second takes none, the census second itself takes it, and so does
+    a time before the restore point."""
+    import argparse
+    from datetime import timedelta
+
+    from server.cli import hygiene
+
+    api, _ns, user, plain, owed = await _protected_with_an_owed_row(
+        control_plane_url, mint_test_token, stores, monkeypatch, "restorereverify"
+    )
+    org = api.org
+    name, erased = f"human:{user}", "<erased>"
+    named = ({plain: name, owed: name}, {owed: name})
+    copy = await _copy_authority_rows(org)
+    point = datetime.now(UTC)
+    out = api.ok("erasure.request", scope_type="user_id", scope_value=user, requester="drill")
+    assert out["status"] == "completed", out
+    await _put_back(org, copy)
+    assert await _stored_protectors(org) == named  # the restore brought the name back
+
+    ((verified,),) = ch_client.query(
+        "SELECT toUnixTimestamp(verified_at) FROM loom.erasure_requests FINAL"
+        " WHERE org = {o:String}",
+        settings=_SEQUENTIAL,
+        parameters={"o": org},
+    ).result_rows
+    census = datetime.fromtimestamp(int(verified), UTC).replace(tzinfo=None)
+    args = argparse.Namespace(
+        org=org,
+        id=None,
+        resume=True,
+        skip_external=False,
+        orphan_graph=False,
+        erase=False,
+        batch=200,
+        show=20,
+        requester="drill",
+        purge=False,
+        completed_since=census + timedelta(seconds=1),
+    )
+    capsys.readouterr()
+    assert await hygiene._re_verify_run(stores, args) == 0
+    assert "0 saga(s) completed since" in capsys.readouterr().out
+    assert await _stored_protectors(org) == named
+
+    args.completed_since, args.resume = census, False
+    assert await hygiene._re_verify_run(stores, args) == 1
+    assert "documents naming the user before the census: 3\n" in capsys.readouterr().out
+    assert await _stored_protectors(org) == named
+
+    args.completed_since = (point - timedelta(minutes=1)).replace(tzinfo=None)
+    args.resume = True
+    assert await hygiene._re_verify_run(stores, args) == 0
+    assert "documents naming the user before the census: rewrote 3; left 0" in (
+        capsys.readouterr().out
+    )
+    assert await _stored_protectors(org) == ({plain: erased, owed: erased}, {owed: erased})
+    await _publish_owed(org)  # no parked row is left behind
 
 
 @pytest.mark.parametrize("one_filter", [True, False])
@@ -827,14 +958,16 @@ async def test_a_postgres_restore_replay_keeps_a_users_name_on_a_held_document_a
     control_plane_url: str,
     mint_test_token: Any,
     stores: Any,
+    ch_client: Any,
     monkeypatch: pytest.MonkeyPatch,
     one_filter: bool,
 ) -> None:
     """The replay of a user erasure after a Postgres restore keeps the user's name on a
     head a legal hold keeps and puts `<erased>` in its place on the head of another
     document of the held namespace; the held head keeps the name until the release leg
-    ran for it. Without `one_filter` the held documents do not fit one ClickHouse
-    filter: the Postgres rewrite leaves them out by address all the same."""
+    ran for it. ClickHouse is sent no rewrite: its copy of the held document names the
+    user after the replay. Without `one_filter` the held documents do not fit one
+    ClickHouse filter: the Postgres rewrite leaves them out by address all the same."""
     from server.erasure.store import steps_held
     from tests.integration.test_erasure_legal_holds import _leg, _protected_docs, _release
 
@@ -857,6 +990,7 @@ async def test_a_postgres_restore_replay_keeps_a_users_name_on_a_held_document_a
             patched.setattr(steps_held, "exclusion", lambda _held: None)
         assert await reconciled_live("postgres", point, apply=True, ch=stores) == 0
     assert await _protectors(api.org, "knowledge_heads") == {held: name, free: erased}
+    assert _ch_protector(ch_client, api.org, ns, held) == [(name,)]
 
     _release(api, "H-1")
     assert await _leg(api.org, ns) == 1

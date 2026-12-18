@@ -218,11 +218,14 @@ through its `shared_versions.delete` step, each bounded to that time; no other s
 runs again, so data written after the erasure stays, even once `memory.delete` has
 tombstoned it. For a user saga it also counts the documents of other writers that name
 the user as their publisher, protector or hidden-passage reviewer with a name set before
-the census: ClickHouse's versions and, under the Postgres authority, the heads and owed
-rows, in both stores but those of a document under legal hold. With `--resume` it
-rewrites them to `<erased>` under the saga's `document_people.scrub`, the heads and owed
-rows first, when either store counts one; the line's `rewrote` counts ClickHouse's
-versions. A user saga's receipt count reads every receipt of
+the census: ClickHouse's versions, but those of every document under legal hold, and,
+under the Postgres authority, the heads and owed rows, but those of a held document
+with a row of the user in ClickHouse (a version that names them is one) and of a held
+head a delivery still owes. With `--resume` it rewrites them to `<erased>` under the
+saga's `document_people.scrub`, the heads and owed rows first, when either store counts
+one. The line's `rewrote` adds ClickHouse's versions and the values rewritten in
+Postgres, one per person column of a head or owed row, so it can be larger than the
+count. A user saga's receipt count reads every receipt of
 the org under the DDL deadline (`LOOM_CH_TIMEOUT_DDL_S`), once per saga; with
 `--resume`, when it finds rows, the step's delete and a recount read them again:
 `--org` and `--id` narrow a run. A user saga whose directory cannot be read is reported

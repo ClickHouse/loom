@@ -703,17 +703,17 @@ async def _step_scrub_document_people_by_user(
         return await living_steps.scrub_document_people(org, spellings, before=before)
 
 
-async def _held_by_address(
-    org: str, user_id: str, spellings: Sequence[str], ch: _CHClient | None
+async def held_by_address(
+    org: str, user_id: str, spellings: Sequence[str], *, ch: _CHClient | None = None
 ) -> DocFilter | None:
-    """The filter that leaves the user's held documents out of a Postgres statement, by
-    address (`HeldScope.by_address`); None with no held namespace, and without the
-    Postgres authority, where no such statement runs and no hold is read. The held
-    documents are `held_scope`'s: those with a ClickHouse row of the user, and the held
-    heads a delivery still owes that name them. HoldsUnreadable when the holds cannot be
-    read."""
-    from server.core import pg
-
+    """The filter that leaves a user's held documents out of a Postgres statement, by
+    address (`HeldScope.by_address`). A caller reads it once and hands it to every
+    statement it runs, so each leaves out the same documents. None with no held
+    namespace, and without the Postgres authority, where no such statement runs and no
+    hold is read. The held documents are `held_scope`'s: those with a ClickHouse row of
+    the user, which after a completed erasure are the ones it skipped, and the held heads
+    a delivery still owes that name them. HoldsUnreadable when the holds cannot be read.
+    `ch`: the client the hold reads go through."""
     if not pg.enabled():
         return None
     holders = await held_steps.scope_holders(org, "user_id", user_id, ch=ch)
@@ -725,45 +725,35 @@ async def _held_by_address(
     return held.by_address()
 
 
-async def scrub_restored_document_people(
-    org: str,
-    user_id: str,
-    *,
-    before: datetime,
-    spellings: Sequence[str] | None = None,
-    ch: _CHClient | None = None,
+async def scrub_pg_document_people_beside_holds(
+    org: str, spellings: Sequence[str], held: DocFilter | None, *, before: datetime
 ) -> int:
-    """The Postgres side of a user's name rewrite alone, for the replay of a completed
-    erasure after a Postgres restore (`replay.replay`) and for `loom erasure-re-verify
-    --completed-since`: ERASED in place of the user in the heads and owed rows of other
-    writers' documents that name them with a name set before `before`, but those of a
-    document under legal hold, which keeps the name until its release. One rewrite, with
-    no wait on claims: the reconcile runs with the deployment stopped, and a write beside
-    the re-verify reads ClickHouse's copy at the head's version, which holds ERASED.
+    """The Postgres side of a user's name rewrite alone, beside legal holds, for the
+    replay of a completed erasure after a Postgres restore (`replay.replay`) and for
+    `loom erasure-re-verify --completed-since`: ERASED in place of the user (`spellings`)
+    in the heads and owed rows of other writers' documents that name them with a name set
+    before `before`, but those `held` leaves out (`held_by_address`, read by the caller).
+    One rewrite, with no wait on claims: the reconcile runs with the deployment stopped,
+    and the re-verify waits out no document write. A write beside the re-verify reads
+    ClickHouse's copy at the head's version; where that copy still names the user, a
+    later run rewrites what the write stored.
     The held documents are left out by address and not through `beside_holds`: past one
     filter that runs a page of the addresses whose ClickHouse rows still name the user,
     and after a completed erasure only held documents do, so no page would reach the
-    other heads of a held namespace. `spellings`: the user's, when the caller read them.
-    The values rewritten."""
-    if spellings is None:
-        spellings = await folded_spellings(org, user_id)
-    with doc_filter_scope(await _held_by_address(org, user_id, spellings, ch)):
+    other heads of a held namespace. The values rewritten, one per person column of a
+    head or owed row."""
+    with doc_filter_scope(held):
         heads = await pg_steps.scrub_pg_document_people(org, spellings, before=before)
     return heads.rewritten
 
 
-async def count_restored_document_people(
-    org: str,
-    user_id: str,
-    spellings: Sequence[str],
-    *,
-    before: datetime,
-    ch: _CHClient | None = None,
+async def count_pg_document_people_beside_holds(
+    org: str, spellings: Sequence[str], held: DocFilter | None, *, before: datetime
 ) -> int:
-    """The heads and owed rows `scrub_restored_document_people` would rewrite: those of
-    the Postgres authority that name the user with a name set before `before`, outside
-    legal holds."""
-    with doc_filter_scope(await _held_by_address(org, user_id, spellings, ch)):
+    """The heads and owed rows `scrub_pg_document_people_beside_holds` would rewrite:
+    those of the Postgres authority that name the user with a name set before `before`,
+    but those `held` leaves out."""
+    with doc_filter_scope(held):
         return await pg_steps.count_pg_document_people(org, spellings, before=before)
 
 

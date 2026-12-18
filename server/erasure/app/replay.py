@@ -27,10 +27,11 @@ Postgres in `loom.erasure_ledger`, ClickHouse in `loom.erasure_requests`.
   written after the point, and the `loom.erasure_ledger` row is completed once they ran;
   ClickHouse's row and audit trail are as they were. For a user erasure the Postgres
   side of that name rewrite runs after them, whatever the restored row marks
-  (`scrub_restored_document_people`), and the row is completed once it ran: `<erased>`
-  stands in for a name set up to the second the erasure completed in, in the restored
-  heads and owed rows but those of a document under legal hold, and a name set after
-  that second stays. The promoted node of a failover may
+  (`_scrub_restored_names`), and the row is completed once it ran: `<erased>` stands in
+  for a name set up to the second the erasure completed in, in the restored heads and
+  owed rows but those of a held document the erasure skipped, which keeps the name until
+  its release, and of a held head a delivery still owes, and a name set after that
+  second stays. The promoted node of a failover may
   hold writes the deployment committed on it before it stopped: the reconcile refuses when
   one is in the scope of an erasure it would run again and was committed after that erasure
   completed, or when the journal dropped a memory write of that scope committed then, which
@@ -86,7 +87,9 @@ from server.erasure.app.saga_steps import (
     ErasureStepError,
     census_spellings,
     erased_scope,
-    scrub_restored_document_people,
+    folded_spellings,
+    held_by_address,
+    scrub_pg_document_people_beside_holds,
     steps_for,
 )
 from server.erasure.domain.failure_reason import REPLAY_PENDING_REASON
@@ -150,10 +153,11 @@ async def copy_refusals(entries: Sequence[Mapping[str, Any]], point: datetime) -
 
 
 def _replayed(scope_type: str, restored: Restored) -> list[tuple[str, Any]]:
-    """The Loom steps a replay runs on the restored store, in saga order (the external
-    backends and the census are never among them). Of a session saga's steps, a Postgres
-    restore replays the deletion of its extraction jobs, its thread head and its message
-    heads alone."""
+    """The Loom steps a replay runs whole on the restored store, in saga order (the
+    external backends and the census are never among them). Of a session saga's steps, a
+    Postgres restore replays the deletion of its extraction jobs, its thread head and its
+    message heads alone. After a Postgres restore `replay` adds the Postgres side of a
+    user erasure's name rewrite (`_scrub_restored_names`)."""
     steps = steps_for(scope_type)
     if scope_type == "speaker":  # none is an authority's own: a ClickHouse restore runs all
         return [(n, step) for n, step in steps if restored == "clickhouse" or n in PG_STEPS]
@@ -245,6 +249,18 @@ async def _retain_mark(row: RequestRow) -> None:
         await _promote_mark(row)
 
 
+async def _scrub_restored_names(org: str, user_id: str, *, before: datetime) -> int:
+    """The Postgres side of a user erasure's name rewrite, for its replay after a Postgres
+    restore: the filter by address of the user's held documents, read once, then ERASED
+    in place of a name set before `before` in the heads and owed rows it does not leave
+    out (`scrub_pg_document_people_beside_holds`). ClickHouse is sent no rewrite: its
+    versions were not restored. HoldsUnreadable, before any statement, when the holds
+    cannot be read. The values rewritten."""
+    spellings = await folded_spellings(org, user_id)
+    held = await held_by_address(org, user_id, spellings)
+    return await scrub_pg_document_people_beside_holds(org, spellings, held, before=before)
+
+
 async def replay(entry: Mapping[str, Any], restored: Restored, point: datetime) -> str:
     """Run a completed erasure `entry` again on the restored store, restored to `point`,
     under its own id; "completed" once every step ran, else the `ErasureStepError` of the
@@ -254,10 +270,10 @@ async def replay(entry: Mapping[str, Any], restored: Restored, point: datetime) 
     await _retain_mark(row)
     erasure_id = str(entry["id"])
     completed_at = to_naive_utc(entry["completed_at"])
-    # A name set after the second the erasure completed in is a write it did not cover:
-    # the store that was not restored may hold one (Postgres, and ClickHouse a version
-    # published from it), and so may the promoted node of a failover. The bound is the
-    # next second: a ledger row copied from ClickHouse keeps whole seconds.
+    # A name set after the second the erasure completed in is a write it did not cover.
+    # After a ClickHouse restore Postgres may hold one, and ClickHouse a version published
+    # from it; after a Postgres restore the promoted node of a failover may. The bound is
+    # the next second: a ledger row copied from ClickHouse keeps whole seconds.
     names_before = completed_at.replace(microsecond=0) + timedelta(seconds=1)
     if restored == "postgres":
         await pg_ledger.record(row)
@@ -268,7 +284,7 @@ async def replay(entry: Mapping[str, Any], restored: Restored, point: datetime) 
         if input.scope_type == "user_id":
             # The Postgres side of the name rewrite, last and whatever the restored row
             # marks: it deletes nothing, and no step of the Postgres authority owns it.
-            rewrite = partial(scrub_restored_document_people, before=names_before)
+            rewrite = partial(_scrub_restored_names, before=names_before)
             steps.append((DOCUMENT_PEOPLE_STEP, rewrite))
         await _run_steps(input, erasure_id, steps, row)
         await pg_ledger.complete(input.org, erasure_id, completed_at)

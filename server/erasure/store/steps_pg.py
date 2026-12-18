@@ -1691,6 +1691,13 @@ def _pg_names_user(key: str, param: str) -> str:
     return f"lower(regexp_replace(row->>'{key}', '{PRINCIPAL_KINDS}', '')) = ANY({param}::text[])"
 
 
+def _pg_named_before(key: str, set_at: str, param: str, bound: str) -> str:
+    """A document row whose `key` names the user (`_pg_names_user`) with a name set, at
+    the row's `set_at`, before the time `bound` binds."""
+    # The row keeps its times as ClickHouse's ISO text.
+    return f"{_pg_names_user(key, param)} AND (row->>'{set_at}')::timestamp < {bound}"
+
+
 # The tables whose document rows those keys are on.
 _PG_DOCUMENT_TABLES = frozenset({"loom.knowledge_heads", "loom.knowledge_deliveries"})
 
@@ -1739,10 +1746,10 @@ async def scrub_pg_document_people(
         )
         for key, set_at in PERSON_COLUMNS.items():
             erased = f"row = jsonb_set(row, '{{{key}}}', to_jsonb($3::text))"
-            named = f"org = $1 AND {_pg_names_user(key, '$2')}"
-            if bound:  # the row keeps its times as ClickHouse's ISO text
-                named += f" AND (row->>'{set_at}')::timestamp < $4"
-            named += kept
+            person = (
+                _pg_named_before(key, set_at, "$2", "$4") if bound else _pg_names_user(key, "$2")
+            )
+            named = f"org = $1 AND {person}{kept}"
             rewritten += int(
                 await conn.fetchval(
                     f"WITH s AS (UPDATE loom.knowledge_heads SET {erased} WHERE {named}"
@@ -1778,9 +1785,8 @@ async def count_pg_document_people(org: str, spellings: Sequence[str], *, before
     if not pg.enabled() or pg.unstorable(org) or not names:
         return 0
     kept, held_args = _pg_doc_filter(current_doc_filter(), 4)
-    named = " OR ".join(  # the row keeps its times as ClickHouse's ISO text
-        f"({_pg_names_user(key, '$2')} AND (row->>'{set_at}')::timestamp < $3)"
-        for key, set_at in PERSON_COLUMNS.items()
+    named = " OR ".join(
+        f"({_pg_named_before(key, set_at, '$2', '$3')})" for key, set_at in PERSON_COLUMNS.items()
     )
     where = f"WHERE org = $1 AND ({named}){kept}"
     # A user's documents span the org: its own connection, with no statement timeout.

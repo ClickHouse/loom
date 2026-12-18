@@ -957,20 +957,25 @@ async def _document_people_left(
 ) -> int:
     """For a user saga, the document versions of any writer that name the user, before
     its census, as the person who published them from a draft, protected them or chose
-    their hidden passages (`PERSON_COLUMNS`), which an erasure run by a build with no
-    rewrite for them leaves, and under the Postgres authority the heads and owed rows
-    that name them so: counted, and with `resume` rewritten under the saga's
-    `document_people.scrub`, in the heads and owed rows first, as the step does: a head
-    still naming the user would carry the name into the next version written from it. A
-    document under legal hold keeps the name, as the step keeps it: the Postgres rows
-    leave it out by address, ClickHouse's versions through `beside_holds`. How many are
-    left (the line's `rewrote` counts ClickHouse's versions); 0 for a namespace, whose
+    their hidden passages (`PERSON_COLUMNS`). An erasure run by a build with no rewrite
+    for them leaves such versions, and under the Postgres authority the heads and owed
+    rows can name the user so too. They are counted, and with `resume` rewritten under
+    the saga's `document_people.scrub`, the heads and owed rows first, as the step does:
+    a head still naming the user would carry the name into the next version written from
+    it. Held documents keep the name. ClickHouse's count leaves out every document a
+    hold covers, and its rewrite runs through `beside_holds`. The Postgres count and
+    rewrite leave out, by address, the held documents with a ClickHouse row of the user
+    and the held heads a delivery still owes (`held_by_address`, read once for the
+    count, the rewrite and the recount). How many are left. The line's `rewrote` adds
+    ClickHouse's versions and the values rewritten in Postgres, one per person column of
+    a head or owed row, so it can be larger than the count. 0 for a namespace, whose
     documents are erased whole."""
     from server.erasure.app.saga_steps import (
         DOCUMENT_PEOPLE_STEP,
         beside_holds,
-        count_restored_document_people,
-        scrub_restored_document_people,
+        count_pg_document_people_beside_holds,
+        held_by_address,
+        scrub_pg_document_people_beside_holds,
     )
     from server.erasure.store import mutations as erasure_mutations
     from server.erasure.store import steps_living_documents
@@ -978,13 +983,14 @@ async def _document_people_left(
     if scope_type == "namespace":
         return 0
     org, user = str(row["org"]), _held_user(scope_type, scope)
+    held = await held_by_address(org, user, spellings, ch=ch)
 
     async def count() -> int:
         versions = await steps_living_documents.count_document_people_before(
             org, spellings, verified_at=cut, ch=ch
         )
-        return versions + await count_restored_document_people(
-            org, user, spellings, before=cut, ch=ch
+        return versions + await count_pg_document_people_beside_holds(
+            org, spellings, held, before=cut
         )
 
     found = await count()
@@ -999,8 +1005,8 @@ async def _document_people_left(
         erasure_mutations.saga_scope(str(row["id"])),
         erasure_mutations.step_scope(DOCUMENT_PEOPLE_STEP),
     ):
-        await scrub_restored_document_people(org, user, before=cut, spellings=spellings, ch=ch)
-        rewritten = await beside_holds(org, scope_type, scope, scrub, user_id=user, ch=ch)
+        rewritten = await scrub_pg_document_people_beside_holds(org, spellings, held, before=cut)
+        rewritten += await beside_holds(org, scope_type, scope, scrub, user_id=user, ch=ch)
     left = await count()
     print(f"    documents naming the user before the census: rewrote {rewritten}; left {left}")
     return left
@@ -1446,7 +1452,10 @@ def _add_namespace_hygiene_parsers(sub: Any) -> None:
         "shared_versions rows of the scope stamped before that second, and the "
         "document_parses, document_anchors, document_open_marks, document_marks, "
         "document_mark_events and discussion_turns rows of the scope written before the "
-        "census, which a build without those tables left; --resume deletes them",
+        "census, which a build without those tables left; --resume deletes them. For a "
+        "user saga the documents of other writers that name the user are counted too "
+        "(ClickHouse's versions and the Postgres authority's heads and owed rows), and "
+        "--resume rewrites them",
     )
     p_erv.add_argument(
         "--purge",

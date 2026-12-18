@@ -552,9 +552,11 @@ def test_the_postgres_people_count_leaves_out_a_held_documents_rows(
 # ---- the Postgres side of the name rewrite, for a restore's replay and the re-verify ----
 
 
-def _restored_people(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
+def _pg_people(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
     """Each rewrite and count of the Postgres heads and owed rows `saga_steps` makes:
-    which, the org, the spellings, the bound and the legal-hold filter it ran under."""
+    which, the org, the spellings, the bound and the legal-hold filter it ran under. A
+    page of a held namespace read, or a rewrite sent to ClickHouse, fails the case."""
+    from server.erasure.store import steps_living_documents as living
     from server.erasure.store import steps_pg
 
     calls: list[tuple[Any, ...]] = []
@@ -571,70 +573,110 @@ def _restored_people(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
         raise AssertionError("a Postgres statement needs no page of a held namespace")
         yield  # pragma: no cover
 
+    async def no_versions(*_a: Any, **_k: Any) -> int:
+        raise AssertionError("the Postgres side of the name rewrite sends ClickHouse none")
+
     monkeypatch.setattr(steps_pg.pg, "enabled", lambda: True)
     monkeypatch.setattr(steps_pg, "scrub_pg_document_people", scrub)
     monkeypatch.setattr(steps_pg, "count_pg_document_people", count)
     monkeypatch.setattr(steps_held, "erasable_pages", no_pages)
+    monkeypatch.setattr(living, "scrub_document_people", no_versions)
     return calls
 
 
 @pytest.mark.legal_holds
 @pytest.mark.parametrize("fits", [True, False])
-def test_the_restored_people_scrub_leaves_out_the_held_addresses_however_many(
+def test_the_postgres_people_scrub_leaves_out_the_held_addresses_however_many(
     scope: dict[str, Any], monkeypatch: pytest.MonkeyPatch, fits: bool
 ) -> None:
     """Fails when the Postgres side of a user's name rewrite rewrites a held document's
-    rows, runs without its caller's bound, or, where the held documents do not fit one
-    ClickHouse filter, runs outside the held namespaces and over their pages: after a
-    completed erasure no page names the user, so the other heads of a held namespace
-    would keep the name."""
-    calls = _restored_people(monkeypatch)
+    rows, runs without its caller's bound, sends ClickHouse a rewrite, or, where the held
+    documents do not fit one ClickHouse filter, runs outside the held namespaces and over
+    their pages: after a completed erasure no page names the user, so the other heads of
+    a held namespace would keep the name."""
+    calls = _pg_people(monkeypatch)
     scope["held"] = HELD_SCOPE
     scope["fits"] = fits
-    assert asyncio.run(saga_steps.scrub_restored_document_people("o", "u", before=CUT)) == 3
+    held = asyncio.run(saga_steps.held_by_address("o", "u", ["u"]))
+    assert held == HELD_BY_ADDRESS
+    scrub = saga_steps.scrub_pg_document_people_beside_holds("o", ["u"], held, before=CUT)
+    assert asyncio.run(scrub) == 3
     assert calls == [("scrub", "o", ["u"], CUT, HELD_BY_ADDRESS)]
 
 
 @pytest.mark.legal_holds
-def test_the_restored_people_count_reads_under_the_held_addresses(
+def test_the_postgres_people_count_reads_under_the_held_addresses(
     scope: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    calls = _restored_people(monkeypatch)
+    calls = _pg_people(monkeypatch)
     scope["held"] = HELD_SCOPE
     scope["fits"] = False
-    count = saga_steps.count_restored_document_people("o", "u", ["u", "U@x"], before=CUT)
+    held = asyncio.run(saga_steps.held_by_address("o", "u", ["u", "U@x"]))
+    count = saga_steps.count_pg_document_people_beside_holds("o", ["u", "U@x"], held, before=CUT)
     assert asyncio.run(count) == 2
     assert calls == [("count", "o", ["u", "U@x"], CUT, HELD_BY_ADDRESS)]
 
 
-def test_the_restored_people_scrub_with_nothing_held_takes_the_callers_spellings(
+def test_the_postgres_people_scrub_with_nothing_held_runs_under_no_filter(
     scope: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    calls = _restored_people(monkeypatch)
-    scrub = saga_steps.scrub_restored_document_people("o", "u", before=CUT, spellings=["u", "v"])
+    calls = _pg_people(monkeypatch)
+    held = asyncio.run(saga_steps.held_by_address("o", "u", ["u", "v"]))
+    assert held is None
+    scrub = saga_steps.scrub_pg_document_people_beside_holds("o", ["u", "v"], held, before=CUT)
     assert asyncio.run(scrub) == 3
     assert calls == [("scrub", "o", ["u", "v"], CUT, None)]
 
 
 @pytest.mark.legal_holds
-def test_unread_holds_fail_the_restored_people_scrub_and_count_before_any_statement(
+def test_unread_holds_fail_the_read_of_the_held_addresses(
     scope: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when holds that cannot be read let the rewrite or the count run: a held
-    document's rows would lose the name, or be counted as left."""
+    """Fails when holds that cannot be read answer a filter, which would let the rewrite
+    or the count run: a held document's rows would lose the name, or be counted as left."""
     from server.erasure.store import steps_pg
 
-    calls = _restored_people(monkeypatch)
+    calls = _pg_people(monkeypatch)
     scope["held"] = HoldsUnreadable("ValueError")
     with pytest.raises(HoldsUnreadable):
-        asyncio.run(saga_steps.scrub_restored_document_people("o", "u", before=CUT))
-    with pytest.raises(HoldsUnreadable):
-        asyncio.run(saga_steps.count_restored_document_people("o", "u", ["u"], before=CUT))
+        asyncio.run(saga_steps.held_by_address("o", "u", ["u"]))
     assert calls == []
     # Without the Postgres authority no such row exists, and no hold is read for one.
     monkeypatch.setattr(steps_pg.pg, "enabled", lambda: False)
-    assert asyncio.run(saga_steps.scrub_restored_document_people("o", "u", before=CUT)) == 3
-    assert calls == [("scrub", "o", ["u"], CUT, None)]
+    assert asyncio.run(saga_steps.held_by_address("o", "u", ["u"])) is None
+
+
+@pytest.mark.legal_holds
+def test_the_held_addresses_are_read_through_the_callers_client(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a hold read of the filter by address goes through another client than
+    its caller's, or reads the held scope under other spellings or holders than the ones
+    its caller and its first read gave."""
+    from server.erasure.store import steps_pg
+
+    reads: list[tuple[Any, ...]] = []
+    holders = (["legal"], {"legal-mirror": "legal"})
+
+    async def scope_holders(org: str, scope_type: str, scope: Any, *, ch: Any = None) -> Any:
+        reads.append(("holders", org, scope_type, scope, ch))
+        return holders
+
+    async def held_scope(org: str, scope_type: str, scope: Any, *, ch: Any = None, **k: Any) -> Any:
+        reads.append(("scope", org, scope_type, scope, ch, k))
+        return HELD_SCOPE
+
+    monkeypatch.setattr(steps_pg.pg, "enabled", lambda: True)
+    monkeypatch.setattr(steps_held, "scope_holders", scope_holders)
+    monkeypatch.setattr(steps_held, "held_scope", held_scope)
+    client = object()
+    held = saga_steps.held_by_address("o", "u", ["u", "U@x"], ch=client)  # type: ignore[arg-type]
+    assert asyncio.run(held) == HELD_BY_ADDRESS
+    read_under = {"user_id": "u", "spellings": ["u", "U@x"], "holders": holders}
+    assert reads == [
+        ("holders", "o", "user_id", "u", client),
+        ("scope", "o", "user_id", "u", client, read_under),
+    ]
 
 
 # ---- a release runner leaves the rows that are not its documents' ----
