@@ -2938,7 +2938,15 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     ("memory.for_file", &[("include_documents", "")]),
-    ("memory.search", &[("since", ""), ("until", "")]),
+    (
+        "memory.search",
+        &[
+            ("exclude_tags", ""),
+            ("since", ""),
+            ("tags_every", ""),
+            ("until", ""),
+        ],
+    ),
     ("memory.link", &[("reaffirm", ""), ("successor_key", "")]),
     ("memory.set_from_messages", &[("source_class", "")]),
     ("namespace.worklist", &[("upstream_key", "")]),
@@ -9017,6 +9025,18 @@ pub struct MemorySearchInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub tags_every: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub exclude_tags: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub scope: Option<MemorySearchInputScope>,
     #[serde(
         default,
@@ -9473,6 +9493,8 @@ impl MemorySearchInput {
             query: query.into(),
             memory_type: None,
             tags: None,
+            tags_every: None,
+            exclude_tags: None,
             scope: None,
             namespace_scope: None,
             search_mode: None,
@@ -9576,6 +9598,17 @@ impl MemorySearchInput {
     }
     pub fn tags(mut self, tags: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.tags = Some(tags.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn tags_every(mut self, tags_every: bool) -> Self {
+        self.tags_every = Some(tags_every);
+        self
+    }
+    pub fn exclude_tags(
+        mut self,
+        exclude_tags: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.exclude_tags = Some(exclude_tags.into_iter().map(Into::into).collect());
         self
     }
     pub fn scope(mut self, scope: MemorySearchInputScope) -> Self {
@@ -71677,6 +71710,18 @@ pub struct MemorySearchTraceInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub tags_every: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub exclude_tags: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub scope: Option<MemorySearchTraceInputScope>,
     #[serde(
         default,
@@ -72133,6 +72178,8 @@ impl MemorySearchTraceInput {
             query: query.into(),
             memory_type: None,
             tags: None,
+            tags_every: None,
+            exclude_tags: None,
             scope: None,
             namespace_scope: None,
             search_mode: None,
@@ -72236,6 +72283,17 @@ impl MemorySearchTraceInput {
     }
     pub fn tags(mut self, tags: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.tags = Some(tags.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn tags_every(mut self, tags_every: bool) -> Self {
+        self.tags_every = Some(tags_every);
+        self
+    }
+    pub fn exclude_tags(
+        mut self,
+        exclude_tags: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.exclude_tags = Some(exclude_tags.into_iter().map(Into::into).collect());
         self
     }
     pub fn scope(mut self, scope: MemorySearchTraceInputScope) -> Self {

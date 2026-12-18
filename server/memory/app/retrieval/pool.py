@@ -57,7 +57,8 @@ async def _recency_backfill(
         return hits
     from server.memory.domain.search_sql import hard_tag_filter
 
-    if not hard_tag_filter(q.tags, q.tags_soft):
+    hard = hard_tag_filter(q)
+    if hard is None or not hard.tags:  # excluded tags alone scope nothing
         return hits
     where, params = _build_where(q)
     exclude_pooled(where, params, hits)

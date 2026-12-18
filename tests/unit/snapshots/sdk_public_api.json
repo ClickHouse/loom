@@ -4135,6 +4135,8 @@
           "query",
           "memory_type",
           "tags",
+          "tags_every",
+          "exclude_tags",
           "scope",
           "user_id",
           "session_id",

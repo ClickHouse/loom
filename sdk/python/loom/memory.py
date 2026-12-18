@@ -2749,6 +2749,8 @@ class MemoryClient:
         *,
         memory_type: SearchableMemoryType | None = None,
         tags: builtins.list[str] | None = None,
+        tags_every: bool = False,
+        exclude_tags: builtins.list[str] | None = None,
         scope: Scope = "private",
         user_id: str | None = None,
         session_id: str | None = None,
@@ -2807,11 +2809,13 @@ class MemoryClient:
 
         Every other knob rides only when set, so the server's default governs
         an unset one; `loom.ops.MemorySearchInput` documents each field, and a
-        field without a kwarg here rides `**extra`. `tags_soft` /
+        field without a kwarg here rides `**extra`. `tags` keeps rows carrying
+        any one of them, or every one with `tags_every=True`. `tags_soft` /
         `category_soft` turn the `tags` / `category` filter into a rank boost
-        of `tag_boost` / `category_boost`; `demote_tags` sinks rows, it does
-        not drop them; `hyde=False` forces raw vector recall on cheap hot-loop
-        scans.
+        of `tag_boost` / `category_boost` (`tags_every` with `tags_soft` is
+        refused); `exclude_tags` drops every row carrying one of them, and the
+        window fills from the others; `demote_tags` sinks rows, it does not drop
+        them; `hyde=False` forces raw vector recall on cheap hot-loop scans.
 
         `auto_touch=True` bumps `recall_count` / `last_recalled_at` on every
         served row; pass False on hot-loop scans. A reinforcement credit is
@@ -2843,7 +2847,9 @@ class MemoryClient:
         fact or decision happened; a meeting decision's said time), else when it
         was written. `until` earlier than `since` is refused (422
         DATE_RANGE_EMPTY). Raises `NotAppliedError` when the server names
-        `since` or `until` in `ignored_args`: it answered hits of any date.
+        `since` or `until` in `ignored_args`: it answered hits of any date; or
+        `tags_every` or `exclude_tags`: it answered hits carrying any one of
+        `tags` and left no tag out.
 
         Above `top_k` 15 an unpinned `bodies` serves the excerpt tier and hits
         carry no `explanation` / `score_components`; `bodies="full"` and/or
@@ -2870,6 +2876,8 @@ class MemoryClient:
             namespace_scope=namespace_scope,
             memory_type=memory_type,
             tags=tags,
+            tags_every=tags_every,
+            exclude_tags=exclude_tags,
             user_id=user_id,
             session_id=session_id,
             run_id=run_id,

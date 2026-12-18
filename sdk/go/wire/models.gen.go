@@ -14606,6 +14606,8 @@ type MemorySearchInput struct {
 	Query                         string             `json:"query"`
 	MemoryType                    Optional[string]   `json:"memory_type,omitempty"`
 	Tags                          *[]string          `json:"tags,omitempty"`
+	TagsEvery                     *bool              `json:"tags_every,omitempty"`
+	ExcludeTags                   *[]string          `json:"exclude_tags,omitempty"`
 	Scope                         *string            `json:"scope,omitempty"`
 	NamespaceScope                Optional[string]   `json:"namespace_scope,omitempty"`
 	SearchMode                    *string            `json:"search_mode,omitempty"`
@@ -14746,6 +14748,8 @@ type MemorySearchTraceInput struct {
 	Query                         string             `json:"query"`
 	MemoryType                    Optional[string]   `json:"memory_type,omitempty"`
 	Tags                          *[]string          `json:"tags,omitempty"`
+	TagsEvery                     *bool              `json:"tags_every,omitempty"`
+	ExcludeTags                   *[]string          `json:"exclude_tags,omitempty"`
 	Scope                         *string            `json:"scope,omitempty"`
 	NamespaceScope                Optional[string]   `json:"namespace_scope,omitempty"`
 	SearchMode                    *string            `json:"search_mode,omitempty"`

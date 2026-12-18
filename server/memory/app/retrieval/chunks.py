@@ -8,6 +8,7 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Sequence
+from dataclasses import replace
 from typing import Any
 
 from server.core import pg
@@ -107,9 +108,10 @@ def _chunk_parent_pred(q: SearchQuery, params: dict[str, Any], chunks: str = "")
 
     The parent identity keeps anonymous spellings equivalent and named writers
     and sessions distinct. Canonical rows carry status even without a vector.
-    Hard tags additionally require a matching searchable parent. Both stages
-    and neighbour windows use this predicate. Long point-write chunks have a
-    synthetic session; the pool checks those against their current value.
+    Hard tags additionally require a matching searchable parent, and excluded tags a
+    parent key whose searchable rows carry none of them. Both stages and neighbour
+    windows use this predicate. Long point-write chunks have a synthetic session; the
+    pool checks those against their current value.
 
     `chunks` is a predicate over `loom.memory_chunks` for a statement that
     names the chunks it reads. Only their parents can match, so the read of
@@ -120,22 +122,26 @@ def _chunk_parent_pred(q: SearchQuery, params: dict[str, Any], chunks: str = "")
     Under Postgres the statements read no `loom.memory`: the leg reads the parents'
     heads beside them (`_ParentHeads`), and the predicate holds the hard tags alone.
     """
-    from server.core.tag_sql import tag_predicate
+    from server.core.tag_sql import excluded_where, tag_where
     from server.memory.domain.search_sql import hard_tag_filter
 
     identity, state = _chunk_parent_state(q, params)
     parent = "" if pg.enabled() else _unserved_parent_pred(identity, state, chunks)
-    hard_tags = hard_tag_filter(q.tags, q.tags_soft)
-    if not hard_tags:
+    hard = hard_tag_filter(q)
+    if hard is None:
         return parent
-    params["tags"] = hard_tags
-    return (
-        parent
-        + "\nAND c.parent_memory_key IN (SELECT memory_key FROM loom.memory_embeddings FINAL"
-        + " WHERE "
-        + " AND ".join([*identity, *state, tag_predicate("")])
-        + ")"
-    )
+
+    def parents(test: str) -> str:
+        where = " AND ".join([*identity, *state, test])
+        return f"(SELECT memory_key FROM loom.memory_embeddings FINAL WHERE {where})"
+
+    if hard.tags:
+        wanted = tag_where(replace(hard, exclude=()), params)
+        parent += f"\nAND c.parent_memory_key IN {parents(wanted)}"
+    if hard.exclude:
+        # A key, not a row: the key of a row carrying one leaves every row's chunks out.
+        parent += f"\nAND c.parent_memory_key NOT IN {parents(excluded_where(hard, params))}"
+    return parent
 
 
 def _unserved_parent_pred(identity: list[str], state: list[str], chunks: str) -> str:

@@ -145,9 +145,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     # The documents part, whose fields are absent when empty: `ignored_args` alone tells.
     "memory.for_file": {"include_documents": ""},
-    # A server a release behind answers every hit, whatever its date, and names the date
-    # window in `ignored_args`.
-    "memory.search": {"since": "", "until": ""},
+    # A server a release behind answers every hit, whatever its date, any one of `tags`
+    # enough and no tag left out, and names the date window and the tag fields in
+    # `ignored_args`.
+    "memory.search": {"exclude_tags": "", "since": "", "tags_every": "", "until": ""},
     # A server a release behind stores the edge as a plain re-link: the call's fields and
     # the caller as its author, at to_key.
     "memory.link": {"reaffirm": "", "successor_key": ""},

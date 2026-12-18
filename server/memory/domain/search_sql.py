@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 from server.core.listed_names import quoted_name
-from server.core.tag_sql import tag_predicate
+from server.core.tag_sql import TagFilter, tag_where
 from server.memory.domain.search_types import SearchQuery
 from server.memory.domain.temporal_sql import served_status_sql
 
@@ -26,14 +26,32 @@ def _plane_enabled(q: SearchQuery, plane: str) -> bool:
     return not q.execution_planes or plane in set(q.execution_planes)
 
 
-def hard_tag_filter(tags: Any, tags_soft: Any) -> list[str]:
-    """The tags a request's HARD filter names: its `tags`,
-    unless `tags_soft` turned them into a rank boost. [] = no hard filter.
-    One reading of the request for every candidate-producing leg, so the
-    predicate cannot be honoured by the fact leg and forgotten by another."""
-    if bool(tags_soft):
+def hard_tag_filter(q: Any) -> TagFilter | None:
+    """The HARD tag filter of a search request or SearchQuery: rows carrying any one of
+    its `tags` (every one under `tags_every`), unless `tags_soft` turned them into a rank
+    boost, and none of its `exclude_tags`, which `tags_soft` leaves hard. Tags match as
+    written. None = no hard filter. One reading of the request for every
+    candidate-producing leg, so the predicate cannot be honoured by the fact leg and
+    forgotten by another."""
+    tags = () if getattr(q, "tags_soft", False) else _tag_list(getattr(q, "tags", None))
+    exclude = _tag_list(getattr(q, "exclude_tags", None))
+    if not tags and not exclude:
+        return None
+    every = bool(getattr(q, "tags_every", False))
+    return TagFilter(tags, "exact_all" if every else "exact_any", exclude)
+
+
+def _tag_list(tags: Any) -> tuple[str, ...]:
+    return tuple(str(t) for t in (tags or []) if t)
+
+
+def hard_tag_where(q: Any, params: dict[str, Any], alias: str = "e") -> list[str]:
+    """The predicate of `q`'s hard tag filter over a leg's rows, [] with none; `params`
+    gains the tags it binds. `alias=""` renders the bare column."""
+    tag_filter = hard_tag_filter(q)
+    if tag_filter is None:
         return []
-    return [str(t) for t in (tags or []) if t]
+    return [tag_where(tag_filter, params, f"{alias}.tags" if alias else "tags")]
 
 
 def agent_filter(agent: Any) -> str:
@@ -154,12 +172,9 @@ def _build_where(q: SearchQuery, *, ranked: bool = True) -> tuple[list[str], dic
 
         where.append("e.memory_type NOT IN {non_searchable:Array(String)}")
         params["non_searchable"] = excluded_from_unfiltered_search()
-    # Hard tag filter — unless tags_soft, in which case tags become a ranking
-    # boost (built in vector_search) rather than an eligibility gate.
-    hard_tags = hard_tag_filter(q.tags, q.tags_soft)
-    if hard_tags:
-        where.append(tag_predicate("e"))
-        params["tags"] = hard_tags
+    # Hard tag filter — `tags` unless tags_soft, in which case they become a ranking
+    # boost (built in vector_search) rather than an eligibility gate; `exclude_tags`.
+    where += hard_tag_where(q, params)
     if q.user_id is not None:
         where.append("e.user_id = {user_id:String}")
         params["user_id"] = q.user_id

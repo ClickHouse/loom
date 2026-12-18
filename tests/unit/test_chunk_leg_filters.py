@@ -1,8 +1,9 @@
 """A chunk hit obeys the read's filters.
 
 The canonical memory parent supplies the served-status and time gate. Hard
-tags additionally require a matching `memory_embeddings` parent. Both stages
-and neighbour windows share the predicates; session-only chunks remain eligible.
+tags additionally require a matching `memory_embeddings` parent, and excluded
+tags a parent key no row of which carries one. Both stages and neighbour
+windows share the predicates; session-only chunks remain eligible.
 """
 
 from __future__ import annotations
@@ -81,6 +82,32 @@ async def test_hard_tags_gate_both_stages_through_the_parent() -> None:
     # stage 1 stays the shape the codes-first read serves: the predicate is a
     # WHERE term, not a JOIN, and there is no FINAL on the chunk table itself
     assert "FROM loom.memory_chunks AS c\n" in sql1 and "JOIN" not in sql1
+
+
+def test_every_tag_and_excluded_tags_gate_through_the_parent() -> None:
+    from server.memory.app.retrieval.chunks import _chunk_parent_pred
+
+    params: dict[str, Any] = {}
+    pred = _chunk_parent_pred(_q(tags=["a", "b"], tags_every=True, exclude_tags=["wip"]), params)
+    assert _PARENT_NOT_IN in pred
+    assert _PARENT_IN in pred and "hasAll(tags, {tags:Array(String)})" in pred
+    # the required tags' subquery holds no exclusion; the exclusion is its own NOT IN
+    assert "NOT hasAny" not in pred
+    assert "c.parent_memory_key NOT IN (SELECT memory_key FROM loom.memory_embeddings FINAL" in pred
+    assert "hasAny(tags, {exclude_tags:Array(String)})" in pred
+    assert params["tags"] == ["a", "b"] and params["exclude_tags"] == ["wip"]
+
+
+def test_excluded_tags_alone_keep_session_only_chunks() -> None:
+    """A chunk with no memory parent carries no tag: an exclusion keeps it, where a
+    required tag would drop it."""
+    from server.memory.app.retrieval.chunks import _chunk_parent_pred
+
+    params: dict[str, Any] = {}
+    pred = _chunk_parent_pred(_q(tags=["t"], tags_soft=True, exclude_tags=["wip"]), params)
+    assert _PARENT_IN not in pred
+    assert "c.parent_memory_key NOT IN (SELECT memory_key" in pred
+    assert params["exclude_tags"] == ["wip"] and "tags" not in params
 
 
 def test_cross_agent_read_has_no_agent_term() -> None:

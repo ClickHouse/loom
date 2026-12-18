@@ -386,7 +386,7 @@ async def _past_time_search(ch: RecordingCH, scope: Any, record_ns: int, *, narr
             served=served,
             memory_type="preference" if narrowed else None,
             excluded_types=() if narrowed else ("episodic", "profile", "reflection"),
-            tags=("kind:fact",) if narrowed else (),
+            tag_filter=TagFilter(("kind:fact",), "exact_any") if narrowed else None,
             run_id="run-1" if narrowed else None,
             session_ids=("s1", "s2") if narrowed else (),
             exclude_keys=("k9",) if narrowed else (),

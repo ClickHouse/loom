@@ -517,8 +517,9 @@ While an erasure that may reach the namespace is unfinished no shared copy is se
 whoever it was promoted from, and the answer states the shared copies as for a
 namespace that shares nothing: no gap of theirs and none of them in
 `candidates_total`. The private hits keep the `rank_score` of the ranking the copies
-took part in. A request that filters by tag, run, user or session returns no shared
-copy: a copy lies under no user and carries no tag. A read by key (`memory.get`,
+took part in. A request that requires a tag, or filters by run, user or session, returns
+no shared copy: a copy lies under no user and carries no tag, so `exclude_tags` leaves
+every copy in. A read by key (`memory.get`,
 `memory.get_by_id`, `memory.bulk_get`, `memory.list`) returns no shared copy with a time
 field, as without one, and names `shared` at level `none` with the reason
 `this op reads no shared copy`. `loom history search --shared` searches the copies

@@ -750,6 +750,7 @@ _HARD_FILTERS = (
     "agent",
     "memory_type",
     "tags",
+    "exclude_tags",
     "scope",
     "legs",
     "reviewed_only",
