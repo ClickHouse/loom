@@ -321,6 +321,36 @@ def test_a_pass_the_ingest_worker_took_on_still_cannot_be_declined(
     assert plan["edges"] == 1 and store.state["backfill_edges_owed:index"] == ""
 
 
+@pytest.mark.parametrize("contained", [True, False])
+def test_a_run_resumes_the_worker_s_first_index_at_its_pinned_commit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, contained: bool
+) -> None:
+    """The worker's cursor counts the files of the commit it pinned: a run with no
+    `--commit` indexes that commit while the branch contains it, so the commit walk
+    later indexes what landed since; after a force-push it takes the tip."""
+    from server.code.app.index import gitrepo
+
+    store, plan = _harness(monkeypatch, tmp_path, _PATHS)
+    pinned, tip = "a" * 40, "f" * 40
+    store.state |= {"backfill_cursor:index": str(len(_PATHS)), "backfill_head:index": pinned}
+    seen: list[str] = []
+    listed = code_backfill._backfill_paths
+
+    async def _paths(cfg: Any, args: argparse.Namespace, head: str) -> Any:
+        seen.append(head)
+        return await listed(cfg, args, head)
+
+    async def _contains(_dir: str, ancestor: str, head: str) -> bool:
+        return contained and (ancestor, head) == (pinned, tip)
+
+    monkeypatch.setattr(code_backfill, "_backfill_paths", _paths)
+    monkeypatch.setattr(gitrepo, "is_ancestor", _contains)
+    assert _backfill() == 0
+    at = pinned if contained else tip
+    assert seen == [at] and store.state["git_head"] == at
+    assert store.state["backfill_head:index"] == ""
+
+
 def test_a_file_that_fails_in_the_edge_pass_does_not_keep_the_pass_owed(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:

@@ -421,9 +421,9 @@ async def _bootstrap_leg(plan: RepoPass, result: CodeIngestResult, budget: PassB
     (`first_index_head`); the slice's rounds stop starting at the budget."""
     from server.code.app.index.bootstrap import CURSOR_KEY, first_index_head, index_slice
 
+    head = await first_index_head(plan.cfg, plan.repo, plan.head)  # may reset the cursor
     cursor = await plan.repo.get_state(plan.cfg.org, plan.cfg.namespace, CURSOR_KEY)
     before = int(cursor) if str(cursor).isdigit() else 0
-    head = await first_index_head(plan.cfg, plan.repo, plan.head)
     with git_text_source(plan.cfg.git_dir, head):
         progress = await index_slice(plan.cfg, plan.repo, head, stop_after=budget.stop_after)
     done = int(progress.get("done") or 0)

@@ -10312,7 +10312,9 @@ behind does not check:
      indexed, N resolves their edges again in slices before it writes `git_head`. N-1 knows
      neither the pass nor the pinned commit: it takes the cursor at the end as done and
      writes `git_head` at the branch tip. Such an entry keeps the edges every N-1 first
-     index has, and N does not run the pass after the watermark. The owed row stays, so a
+     index has, and N does not run the pass after the watermark. Its files stay as at the
+     pinned commit until content reconciliation re-ingests the ones that changed since,
+     and the pinned-commit row stays, read by no later pass. The owed row stays, so a
      full `loom code backfill` of either build runs the pass. An N-1 `loom code backfill`
      reads N's position as an owed pass and runs it whole. One that declines it with
      `--no-edges-second-pass` clears the row, also where N recorded `workers` with a

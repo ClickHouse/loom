@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from types import SimpleNamespace
 from typing import Any
 
@@ -376,7 +377,8 @@ def test_a_failed_file_the_budget_leaves_no_time_to_retry_is_counted(
             raise RuntimeError("read timed out")
 
     monkeypatch.setattr(ing, "ingest_file", ingest_file)
-    monkeypatch.setattr(edge_pass.time, "monotonic", lambda: clock[0])
+    # the process clock: the slice rounds and the edge pass both read it
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
     repo = _Repo()
     repo.state[bs.CURSOR_KEY] = "2"
     progress = asyncio.run(bs.index_slice(_cfg(), repo, "f" * 40, stop_after=5.0))
@@ -459,6 +461,34 @@ def test_a_first_index_stays_at_its_commit_while_the_branch_contains_it(
     # Another tree: the cursor and the position counted files of the one that is gone.
     assert repo.state[edge_pass.EDGES_OWED_KEY] == (owed if contained else "first-index")
     assert repo.state[bs.CURSOR_KEY] == ("9" if contained else "")
+
+
+def test_a_pass_that_starts_a_first_index_over_counts_its_files_from_the_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A force-push dropped the pinned commit: the cursor the pass counts from is the
+    one the re-pin reset, not the one the old tree left."""
+    import contextlib
+
+    from server.code.app.index import gitrepo, ingest_pass
+    from server.code.app.index.pass_budget import CodeIngestResult, RepoPass
+
+    async def is_ancestor(_git_dir: str, _a: str, _b: str) -> bool:
+        return False
+
+    async def index_slice(_cfg: Any, _repo: Any, _head: str, **_kw: Any) -> dict[str, Any]:
+        return {"stage": "indexing", "done": 400, "total": 1000}
+
+    monkeypatch.setattr(gitrepo, "is_ancestor", is_ancestor)
+    monkeypatch.setattr(bs, "index_slice", index_slice)
+    monkeypatch.setattr(settings, "code_bootstrap_files_per_pass", 400)
+    monkeypatch.setattr(ingest_pass, "git_text_source", lambda *_a: contextlib.nullcontext())
+    repo = _Repo()
+    repo.state |= {bs.CURSOR_KEY: "800", bs.HEAD_KEY: "a" * 40}
+    plan = RepoPass(_cfg(), repo, "b" * 40, "", True, bootstrap=True)
+    result = CodeIngestResult()
+    asyncio.run(ingest_pass._bootstrap_leg(plan, result, SimpleNamespace(stop_after=None)))
+    assert result.bootstrap_files == result.files_done == result.files_planned == 400
 
 
 def test_a_slice_stores_stubs_while_the_breaker_is_open(monkeypatch: pytest.MonkeyPatch) -> None:

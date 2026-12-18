@@ -453,7 +453,9 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   The `code_ingest` worker's first index of a self-service entry ends with the same pass,
   so both builders store the same edges for a commit, but for the confidence of a few
   inherited calls (see `--workers` above). It records the pass under the same key, so
-  before the watermark either builder finishes what the other left. Once the watermark is
+  before the watermark either builder finishes what the other left: a run without
+  `--commit` that resumes the worker's first index indexes the commit the worker pinned
+  while the branch contains it, and the commit walk indexes what landed since. Once the watermark is
   written the worker does not run an owed pass; `loom code backfill` does. The worker tries
   a file that fails in the pass once more, then reports it in the errors of the
   `code_ingest` pass.

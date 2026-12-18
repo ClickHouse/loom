@@ -449,9 +449,12 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         print(f"git dir {git_dir} missing — {init_hint(args)}", file=sys.stderr)
         return 2
 
-    head = await _backfill_head(git_dir, cfg, args)
-    prefixes = cfg.path_prefixes
     repair = _is_repair(args)
+    suffix = str(getattr(args, "embedding_model_suffix", "") or "")
+    head = await _backfill_head(git_dir, cfg, args)
+    if not (repair or suffix or getattr(args, "commit", "")):
+        head = await _first_index_commit(repo, cfg, org, ns, head)
+    prefixes = cfg.path_prefixes
     paths, tree = await _backfill_paths(cfg, args, head)
     print(
         f"backfill: {cfg.org}/{cfg.namespace} branch={cfg.git_branch} "
@@ -486,7 +489,6 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         model = get_embedder().model_name
         print(f"chunks stored as dim=0 stubs for model {model}; run --phase embed after")
 
-    suffix = str(getattr(args, "embedding_model_suffix", "") or "")
     cursor_key = f"backfill_cursor:index{suffix}"
     owed_key = f"{EDGES_OWED_KEY}{suffix}"
     mode = "repair" if repair else "twin" if suffix else "backfill"
@@ -577,6 +579,7 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     if not repair and not suffix and not (sample and first_watermark):
         from server.code.app.index import history_bound
         from server.code.app.index.bootstrap import (
+            HEAD_KEY,
             enter_embedding,
             record_backfill_stamps,
             settle_embedding_stage,
@@ -590,6 +593,7 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
             repo, org, ns, configured=cfg.source == "config"
         )
         await repo.set_state(org, ns, "git_head", head, detail="backfill")
+        await repo.set_state(org, ns, HEAD_KEY, "")
         await record_backfill_stamps(repo, org, ns)
         if embedding:
             await settle_embedding_stage(repo, org, ns)
@@ -1206,6 +1210,20 @@ async def _backfill_batch_rounds(
                 count_unwritten(counters, reads.unwritten)
             if reads.unwritten:
                 return
+
+
+async def _first_index_commit(repo: Any, cfg: Any, org: str, ns: str, tip: str) -> str:
+    """The commit a run resumes a first index at: the worker's cursor counts the files of
+    the commit it pinned (`bootstrap.first_index_head`), kept while the branch contains it;
+    the commit walk indexes what landed since."""
+    from server.code.app.index import gitrepo
+    from server.code.app.index.bootstrap import CURSOR_KEY, HEAD_KEY
+
+    pinned = str(await repo.get_state(org, ns, HEAD_KEY) or "")
+    if pinned and pinned != tip and await repo.get_state(org, ns, CURSOR_KEY):
+        if await gitrepo.is_ancestor(cfg.git_dir, pinned, tip):
+            return pinned
+    return tip
 
 
 async def _backfill_head(git_dir: str, cfg: Any, args: argparse.Namespace) -> str:
