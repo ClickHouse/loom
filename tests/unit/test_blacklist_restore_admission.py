@@ -69,6 +69,7 @@ async def test_restore_rechecks_policy_after_its_real_admin_grant(monkeypatch, c
     registry_write = AsyncMock()  # the registry's head, which moves no policy generation
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_registry, "write", registry_write)
+    monkeypatch.setattr(pg_registry, "row", AsyncMock(return_value=None))  # a new name
     monkeypatch.setattr(grant_cache, "_changed_in_postgres", changed)
     monkeypatch.setattr(pg_memory, "policy_generations", generations)
     monkeypatch.setattr(pg_memory, "erased_ids", AsyncMock(return_value=set()))

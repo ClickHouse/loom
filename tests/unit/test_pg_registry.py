@@ -202,6 +202,82 @@ async def test_a_select_takes_its_order_and_limit_by_name(monkeypatch: pytest.Mo
     ]
 
 
+async def test_a_select_sorts_text_by_its_bytes_as_clickhouse_does(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[str] = []
+
+    async def fetch(sql: str, *args: Any) -> list[Any]:
+        seen.append(sql)
+        return []
+
+    monkeypatch.setattr(pg, "fetch", fetch)
+    await pg_registry.select(("owner_email",), "org = $1", "o", order=("owner_email", "namespace"))
+    assert seen[0].endswith('ORDER BY owner_email COLLATE "C", namespace')
+    # ClickHouse sorts an Enum by its number, the head by its text.
+    with pytest.raises(ValueError, match="join_policy"):
+        await pg_registry.select(("namespace",), "org = $1", "o", order=("join_policy",))
+    assert len(seen) == 1
+
+
+async def test_a_read_of_some_columns_returns_those_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fetchrow(sql: str, *args: Any) -> dict[str, Any]:
+        assert sql.startswith("SELECT active FROM")
+        return {"active": True}
+
+    monkeypatch.setattr(pg, "fetchrow", fetchrow)
+    assert await pg_registry.row("o", "ns", ("active",)) == {"active": True}
+    assert pg_registry.as_row({"tags": None}) == {"tags": []}
+
+
+async def test_text_postgres_cannot_store_matches_no_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A list argument leaves such an element out and keeps the rest; a text argument
+    holding it ends the read before any statement."""
+    seen: list[tuple[Any, ...]] = []
+
+    async def fetch(sql: str, *args: Any) -> list[Any]:
+        seen.append(args)
+        return []
+
+    async def fetchval(sql: str, *args: Any) -> Any:
+        seen.append(args)
+        return 0
+
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(pg, "fetchval", fetchval)
+    where = "org = $1 AND namespace = ANY($2::text[])"
+    await pg_registry.select(("namespace",), where, "o", ["a", "b\x00", "\ud800"])
+    assert seen == [("o", ["a"])]
+    assert await pg_registry.select(("namespace",), "org = $1", "o\x00") == []
+    assert await pg_registry.count("org = $1", "\ud800") == 0
+    assert not await pg_registry.matches("org = $1", "o\x00")
+    assert await pg_registry.count_first("namespace", "org = $1", "o\x00", limit=3) == (0, [])
+    assert seen == [("o", ["a"])]
+
+
+async def test_a_count_and_its_first_rows_are_one_statement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetch(sql: str, *args: Any) -> list[Any]:
+        seen.append((sql, args))
+        return [{"namespace": "a", "n": 7}, {"namespace": "b", "n": 7}]
+
+    monkeypatch.setattr(pg, "fetch", fetch)
+    n, rows = await pg_registry.count_first("namespace", "org = $1", "o", limit=2)
+    assert (n, [r["namespace"] for r in rows]) == (7, ["a", "b"])
+    assert seen == [
+        (
+            "SELECT namespace, count(*) OVER () AS n FROM loom.namespaces WHERE org = $1 "
+            "ORDER BY namespace LIMIT $2",
+            ("o", 2),
+        )
+    ]
+
+
 class _Owing:
     """A write's transaction, owed seqs and mirror waits, faked: `steps` records each
     wait as `("landed", org, seqs)` beside what a test adds."""

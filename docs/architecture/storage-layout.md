@@ -289,9 +289,13 @@ How a change reaches the caches:
   namespace pending and reads that row alone at its next use; a read under way, whole or
   of pending names, keeps the name pending in its result, and a move that names nothing
   drops the snapshot. While the process's session is verified and fresh, `kind_map`'s
-  snapshot lives up to `jwt_revocation_max_stale_seconds` less a jitter of up to a tenth,
-  else 30 s. A bench namespace's autoregistration bumps nothing and sends a name-only
-  notice (`namespaces:0:org:ns`), which reaches the hooks and moves no mark;
+  snapshot, read from the head, lives up to `jwt_revocation_max_stale_seconds` less a
+  jitter of up to a tenth, else 30 s. A bench namespace's autoregistration bumps nothing
+  and sends a name-only notice (`namespaces:0:org:ns`), which reaches the hooks and moves
+  no mark;
+- the search tier split's visibilities (`namespace_visibility`), read from the head, drop
+  the entry a notice names, or every entry of the org for a move that names nothing, and a
+  read that heard a notice of its org while it ran keeps nothing;
 - the restricted list (`namespace_classification.restricted_set`) reads the head's
   restricted or closed rows of the org (`namespaces_restricted`), kept 30 s and patched by
   name. A failed read serves the last snapshot only for a namespace no notice named since,
