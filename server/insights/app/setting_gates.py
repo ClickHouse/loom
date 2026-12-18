@@ -1,0 +1,54 @@
+"""Setting values that wait for the fleet: a value whose effect needs every live process
+on the release that applies it is refused at save while an older process serves.
+
+`settings_changes.change` calls `refuse_early` before it stores anything, so the HTTP
+route (`/v1/admin/settings.set`) and `loom settings set` refuse alike. A value set in the
+environment is a per-process choice this gate cannot see; Health names each such state.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+
+from server.auth import machines
+from server.core import hosts, settings_overrides
+from server.core.ch import get_client
+from server.core.errors import PreconditionFailedError
+from server.core.repo_base import _CHClient
+from server.settings import OUTBOUND_HOSTS_MODE_SETTING
+
+
+@dataclass(frozen=True)
+class Gate:
+    migration: int
+    # A value accepted while a live process runs a release below `migration`.
+    allowed_before: Callable[[Any], bool]
+
+
+FLEET_GATED: dict[str, Gate] = {
+    # A process without the outbound host check keeps sending to unlisted hosts; report
+    # refuses nothing, so an older process only leaves its calls unreported.
+    OUTBOUND_HOSTS_MODE_SETTING: Gate(
+        hosts.EGRESS_MIGRATION,
+        lambda v: settings_overrides.check_field(OUTBOUND_HOSTS_MODE_SETTING, v) != "enforce",
+    ),
+}
+
+
+async def refuse_early(name: str, value: Any, *, clear: bool, ch: _CHClient | None) -> None:
+    """PreconditionFailedError(reason='fleet_not_ready') for a gated value while a live
+    process runs an older release (`machines.fleet_at`, which reads every deployment and
+    refuses when it cannot). A clear and an allowed value pass without a read; an invalid
+    value is refused by its own check (422) before any read."""
+    gate = FLEET_GATED.get(name)
+    if gate is None or clear or gate.allowed_before(value):
+        return
+    if not await machines.fleet_at(ch or get_client(), gate.migration):
+        raise PreconditionFailedError(
+            f"{name}={value} needs every live process on the release that applies it; an "
+            "older one is still serving. Set it once the rollout ends.",
+            reason="fleet_not_ready",
+            setting=name,
+        )

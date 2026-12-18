@@ -17086,6 +17086,7 @@ export interface OpsCapabilitiesOutput {
   consumer_field?: string;
   extractors?: ExtractorRoute[];
   hidden_text_unchecked?: string[];
+  egress?: "off" | "report" | "pending" | "enforced";
 }
 
 export interface OpsHealthInput {

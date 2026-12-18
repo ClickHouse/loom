@@ -372,6 +372,18 @@ once every live replica runs migration 241: until then the call answers 503
 `rollout_incomplete`. A revision an older replica writes keeps the previous revision's
 change note until the next write by the newer build.
 
+## Outbound host enforcement
+
+Migration 274 marks the first release whose every outbound client checks the
+[outbound host allowlist](../architecture/security.md#outbound-hosts). An older replica
+sends to any host, so `loom settings set outbound_hosts_mode enforce` answers 409
+`PRECONDITION_FAILED` with reason `fleet_not_ready` until every live replica runs
+migration 274; `report` saves at any time. `enforce` set in the environment is not
+gated: Health raises `egress_pending` while an older replica serves, and
+`ops.capabilities` reports `egress: pending` until the rollout ends. A rollback below
+migration 274 turns the check off on the rolled-back replicas, which ignore the stored
+setting; any replica of the newer release still running raises `egress_pending`.
+
 ## The speaker erasure request
 
 `erasure.request` with `scope_type` `speaker` (the speaker erasure) changes in a later minor

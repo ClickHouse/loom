@@ -3298,6 +3298,76 @@ Each process checks its own calls. During a rolling upgrade a process of the pre
 release sends as before, so the rule holds once every process runs a release that has
 it.
 
+## Outbound hosts
+
+Every outbound call a server process makes passes one check, `egress_check` in
+`server/core/hosts.py`, against the outbound host allowlist:
+
+- the shared clients of `server/clients/_http.py` and every client of its own a module
+  builds (`new_client`, or `hosts.egress_client` in `server/core`) run it as their first
+  request hook, so a refused model call carries no key, identity header or budget;
+- `vet_host` runs it before any name lookup, so a refused name is never resolved. A
+  pinned send (a webhook delivery, an issuer's keys, a namespace's classifier) connects to
+  the address `vet_host` vetted, and its name was checked there;
+- the object-store and analytics-export boto3 clients run it before each send, and the
+  local model download and the cloud credential refresh before they connect.
+
+ClickHouse, Postgres, the SMTP relay, the telemetry exporter, DNS lookups and the cloud
+SDKs' own credential providers connect to what the deployment configures and are left to
+network rules outside the process. `tests/unit/test_outbound_clients.py` fails on a client
+built any other way.
+
+`outbound_hosts_mode` decides what a call to an unlisted host does:
+
+| Mode            | Unlisted host                                                                                                                                                                                                         |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `off` (default) | nothing is checked                                                                                                                                                                                                    |
+| `report`        | logged, counted and recorded, then sent                                                                                                                                                                               |
+| `enforce`       | logged, counted and recorded, and refused before any byte is sent: `EGRESS_REFUSED` (503, category `configuration`, never retried); a webhook or tracker host check answers the same sentence through its own refusal |
+
+A host is listed when `outbound_hosts_allowlist` names it: an exact host
+(`api.provider.example`), a suffix entry that covers a domain and its subdomains
+(`.provider.example`), or a CIDR that covers address literals (`10.20.0.0/16`, never a
+name). `*`, a bare top-level domain and an any-address range are refused at save, and so
+is `enforce` with an empty list. The host of every URL a setting holds (a provider's base
+URL, a rerank endpoint, the extractor, the router, defaults included) and every
+`LOOM_INFERENCE_GATEWAY_HOSTS` entry are listed implicitly, and a loopback host is never
+checked. `LOOM_MEMORY_WEBHOOK_PRIVATE_HOSTS` and `LOOM_MEMORY_CLASSIFY_PRIVATE_HOSTS` are
+not allowlists: a private host is listed as well before `enforce` reaches it.
+
+A host that comes from a table and not a setting is not listed implicitly: a webhook
+receiver, a tracker or query-history source, a namespace's classifier, an org's issuer, a
+cell's address. Neither is a host no setting names: the model hub a local embedding model
+downloads from, or the metadata or token service a cloud provider's credential refresh
+reaches. Run `report` first and list what Health names.
+
+Each call to an unlisted host counts in `loom.egress.refused{host, mode, component}` (the
+first 50 hosts by name, then `other`), and once a minute per host, component and mode a
+process logs it and writes a row to `loom.agent_events`: org and namespace `''`, kind
+`egress`, operation `egress.refused`, the host, component and mode in `args`. The row
+names no tenant and holds no content, no per-org read reaches it, and
+`LOOM_RETENTION_AGENT_EVENTS_DAYS` bounds how long it is kept. `/v1/health` reads the last
+hour's rows across replicas: the `egress_refused` problem is `warn` when a call was
+refused and `info` when every one was only reported, and it names the hosts and components
+only to a platform admin and `loom doctor`. `loom settings history
+outbound_hosts_allowlist` names who changed the list.
+
+`enforce` is refused at save (409 `PRECONDITION_FAILED`, reason `fleet_not_ready`) while a
+live process runs a release without the check, which would keep sending to unlisted hosts
+with no sign: the gate migration `274_egress_gate.sql` marks the first release with it,
+and `machines.fleet_at` reads every live process. `report` and `off` save at any time.
+`ops.capabilities` reports `egress`: `off` or `report`, and under `enforce` `pending`
+until every live process runs the check, then `enforced`. `enforce` set in the
+environment, which the save-time gate cannot see, raises the Health problem
+`egress_pending` while an older process serves. An older release ignores the stored
+override, so a rollback below the gate turns the check off on that process.
+
+This check is the in-process layer. Network rules outside the process are a separate
+layer, off by default: the chart's
+[per-component egress rules](../operations/kubernetes.md#per-component-egress) list the
+addresses a component's pods may reach, and an FQDN-aware egress proxy can match names.
+They cover what the process does not check, such as ClickHouse and Postgres connections.
+
 ## Outbound webhooks
 
 Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.py`).

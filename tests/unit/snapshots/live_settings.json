@@ -444,6 +444,8 @@
  "otel_invariants_step_s",
  "otel_trust_surge_agents",
  "otel_trust_surge_window_s",
+ "outbound_hosts_allowlist",
+ "outbound_hosts_mode",
  "pg_acquire_wait_ms",
  "pg_erasure_page_rows",
  "pg_mirror_wait_s",

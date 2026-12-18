@@ -7167,6 +7167,21 @@
           "type": "integer",
           "description": "Seconds of agent provisioning loom.auth.trusts_surging looks back over."
         },
+        "outbound_hosts_allowlist": {
+          "default": "",
+          "type": "string",
+          "description": "Hosts every outbound call may reach while outbound_hosts_mode is report or enforce, comma-separated: an exact host (api.provider.example), a suffix entry that covers a domain and its subdomains (.provider.example), or a CIDR that covers IP-literal hosts (10.20.0.0/16). The host of every configured endpoint setting is listed implicitly. Never `*` or a bare top-level domain; at most 500 entries."
+        },
+        "outbound_hosts_mode": {
+          "default": "off",
+          "enum": [
+            "off",
+            "report",
+            "enforce"
+          ],
+          "type": "string",
+          "description": "off: no check. report: a call to an unlisted host is logged, counted and sent. enforce: it is refused unsent (EGRESS_REFUSED); needs outbound_hosts_allowlist, and is refused while a live process runs a release without the check (fleet_not_ready)."
+        },
         "password_link_ttl_seconds": {
           "default": 86400,
           "maximum": 604800,

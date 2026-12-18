@@ -26,6 +26,7 @@ from server.settings import settings
 if TYPE_CHECKING:
     from server.auth.jwt import AuthInfo
     from server.identity.domain.read_scope import ReadFilters
+    from server.observability.egress import EgressRefusal
 
 log = logging.getLogger(__name__)
 
@@ -52,6 +53,20 @@ async def _otel_unindexed_for_health(ch_ok: bool) -> tuple[str, ...] | None:
         return None
 
 
+async def _egress_for_health(ch_ok: bool) -> tuple[tuple[EgressRefusal, ...], bool]:
+    """The last hour's calls to unlisted hosts across replicas, and whether enforce waits
+    for a process without the check, each read at most once a minute; neither is read
+    while ClickHouse is down."""
+    from server.observability import egress
+
+    if not ch_ok:
+        return (), False
+    try:
+        return await egress.refusals_for_health(), await egress.egress_state() == "pending"
+    except Exception:  # noqa: BLE001 — health never fails on a probe
+        return (), False
+
+
 async def _platform_admin(request: Request) -> AuthInfo | None:
     """The caller's auth when its bearer token verifies as a platform admin's, who reads
     each code-index entry that is not restricted. No token, or one that does not
@@ -76,6 +91,7 @@ def _health_provider_fields(
     *,
     ch_error: str | None = None,
     platform_admin: bool = False,
+    egress: tuple[tuple[EgressRefusal, ...], bool] | None = None,
 ) -> dict[str, object]:
     """The provider block of `/v1/health` plus the shared problem list and the
     `status` derived from it.
@@ -105,6 +121,7 @@ def _health_provider_fields(
     from server.llm.client import llm_is_fake
     from server.memory.app import code_link_lag, event_coverage_gaps
     from server.observability import audit, provider_health
+    from server.observability import egress as _egress
     from server.observability import instance as _instance
     from server.observability.problems import HealthState, collect_problems, derive_status
     from server.workers import leader as _leader
@@ -120,6 +137,8 @@ def _health_provider_fields(
     from server.core import deployment_config, rmt_carry
     from server.insights.app import provider_barrier
 
+    # The gauge passes no read: the last one stands.
+    egress_refusals, egress_pending = egress or (_egress.last_refusals(), _egress.last_pending())
     problems = collect_problems(
         settings,
         HealthState(
@@ -169,6 +188,10 @@ def _health_provider_fields(
             model_endpoints_seen=endpoint_posture.observed(),
             # A host is deployment detail: only a platform admin's answer names it.
             endpoint_names="hosts" if platform_admin else "none",
+            egress_refusals=egress_refusals,
+            # The hosts a deployment calls are its operator's to read.
+            egress_names="hosts" if platform_admin else "none",
+            egress_pending=egress_pending,
         ),
     )
     return {
@@ -446,6 +469,7 @@ async def health(
         await _otel_unindexed_for_health(ch_ok),
         ch_error=ch_error,
         platform_admin=platform_admin,
+        egress=await _egress_for_health(ch_ok),
     )
     if platform_admin:
         # the answer names entries a caller without the token may not read

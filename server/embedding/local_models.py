@@ -22,8 +22,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from server.core import hosts
+from server.core.errors import EgressRefused
 from server.settings import settings
-from server.settings.catalog import LOCAL_EMBEDDING_MODELS
+from server.settings.catalog import LOCAL_EMBEDDING_MODELS, url_host
 
 
 @dataclass(frozen=True)
@@ -148,6 +150,8 @@ def check_listing() -> None:
 def _fetch(repo: str, model: PinnedModel, name: str, dest: Path) -> None:
     """Download one file at the pinned revision; it lands only once its hash matches."""
     url = f"https://huggingface.co/{repo}/resolve/{model.revision}/{name}"
+    if refused := hosts.egress_check(url_host(url)):
+        raise EgressRefused(refused)
     digest = hashlib.sha256()
     # Named so a fetch killed mid-download leaves a file plainly not the model.
     with tempfile.NamedTemporaryFile(

@@ -75,6 +75,10 @@ COPY_MAX_AGE_SETTING = "knowledge_source_worker_copy_max_age_seconds"
 COPY_WITHHOLD_SETTING = "knowledge_source_worker_copy_withhold_seconds"
 FULL_SYNC_INTERVAL_SETTING = "knowledge_source_sync_full_interval_seconds"
 
+# The setting whose `enforce` waits for every live process to run the outbound host check
+# (`server.insights.app.setting_gates`).
+OUTBOUND_HOSTS_MODE_SETTING = "outbound_hosts_mode"
+
 # What `storage=chdb` (Loom Lite) changes from the server's defaults (`_lite_defaults`).
 LITE_DEFAULTS: dict[str, Any] = {
     "auth_required": False,
@@ -442,6 +446,7 @@ __all__ = [
     "DOCUMENT_UPLOAD_BUDGET_S",
     "EndUserIssuer",
     "FULL_SYNC_INTERVAL_SETTING",
+    "OUTBOUND_HOSTS_MODE_SETTING",
     "Settings",
     "is_builtin_cohere",
     "log_unknown_env_keys",

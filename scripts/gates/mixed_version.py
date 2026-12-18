@@ -580,6 +580,7 @@ class Scenario:
         self.held_capture_across()
         self.capture_offer_across()
         self.schema_checks_wait_for_the_fleet()
+        self.egress_enforce_waits_for_the_fleet()
         self.workstream_briefs_across()
         self.check_evidence_across()
         self.review_without_revision_across()
@@ -1260,6 +1261,32 @@ class Scenario:
             "N refuses a source for schema checks only with a 503 and a 30-second retry "
             "while N-1 serves",
         )
+
+    def egress_enforce_waits_for_the_fleet(self) -> None:
+        """N refuses `outbound_hosts_mode=enforce` at save (409 `fleet_not_ready`) while
+        N-1, which runs no outbound host check, serves: it would keep sending to unlisted
+        hosts. Nothing is stored, so `ops.capabilities` still reports `egress: off`. A base
+        build that carries the gate migration is no such replica."""
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_egress_gate.sql")):
+            print("  skip  outbound_hosts_mode=enforce: N-1 runs the outbound host check")
+            return
+        operator = mint(self.org, "*", role="platform_admin")
+        r = httpx.post(
+            f"{self.new.url}/v1/admin/settings.set",
+            json={"name": "outbound_hosts_mode", "value": "enforce"},
+            headers={"Authorization": f"Bearer {operator}"},
+            timeout=CALL_TIMEOUT_S,
+        )
+        reason = ""
+        with contextlib.suppress(ValueError, AttributeError, KeyError):
+            reason = r.json()["detail"].get("reason", "")
+        self.check(
+            (r.status_code, reason) == (409, "fleet_not_ready"),
+            f"N refuses outbound_hosts_mode=enforce while N-1 serves ({r.status_code} {reason})",
+        )
+        caps = self.call("N", "ops.capabilities", {})
+        self.check(caps.get("egress") == "off", "N reports egress off after the refused save")
 
     def workstream_briefs_across(self) -> None:
         """A workstream brief both builds save, each from its own branch. The revisions

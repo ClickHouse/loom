@@ -6583,6 +6583,19 @@ settings:
   # Idle connections each shared outbound HTTP client keeps for reuse. [restart]
   # http_client_max_keepalive_connections: 20
 
+  # Hosts every outbound call may reach while outbound_hosts_mode is report or enforce,
+  # comma-separated: an exact host (api.provider.example), a suffix entry that covers a
+  # domain and its subdomains (.provider.example), or a CIDR that covers IP-literal
+  # hosts (10.20.0.0/16). The host of every configured endpoint setting is listed
+  # implicitly. Never `*` or a bare top-level domain; at most 500 entries. [live]
+  # outbound_hosts_allowlist: ""
+
+  # off: no check. report: a call to an unlisted host is logged, counted and sent.
+  # enforce: it is refused unsent (EGRESS_REFUSED); needs outbound_hosts_allowlist, and
+  # is refused while a live process runs a release without the check (fleet_not_ready).
+  # [live]
+  # outbound_hosts_mode: "off"
+
   # --- timeouts, budgets and caches ---
 
   # First wait, in seconds, after a worker's pass fails; it doubles per failure up to
