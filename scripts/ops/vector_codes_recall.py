@@ -24,9 +24,8 @@ environment, then the stored setting overrides, as every server process does.
 Without `--cache-model` it lists the cache's labels: the cache keys a local,
 compatible or Bedrock embedder by its own label, not the rows' `embedding_model`.
 
-Every statement goes through a raw client with its codes setting stated: `CHClient`
-retries a statement without the codes flag when a replica rejects it, which would
-measure an exact read twice. A replica that rejects the flag stops the run.
+Every statement goes through a raw client with its codes setting stated, so each read
+is measured exactly as it is named, whatever the deployment's codes switch says.
 
 Exit codes: 0 every read with a read set passed, 1 a read failed, 2 the run could not
 measure: not enough probes, a refused precondition, an error, or no read with a read
@@ -614,11 +613,6 @@ class Probe:
             row = settings_overrides.row(name)
             self.say(f"served {name} = {row['value']!r} ({row['source']})")
 
-    def every_replica_knows_codes(self) -> bool:
-        from server.core.vectors import quantized_setting
-
-        return asyncio.run(quantized_setting.probe_vector_search_settings(_Reader(self.ch)))
-
     # -- preconditions ---------------------------------------------------------------
     def check_labels(self) -> None:
         from server.embedding.embedder import served_model_label
@@ -882,8 +876,6 @@ class Probe:
 
     def run(self) -> int:
         self.adopt_served_settings()
-        if not self.every_replica_knows_codes():
-            raise Refused("a replica does not know vector_search_use_quantized_codes")
         self.check_labels()
         self.read_codecs()
         self.check_second_labels()

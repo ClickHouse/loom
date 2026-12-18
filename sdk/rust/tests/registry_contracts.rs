@@ -9916,6 +9916,11 @@ fn namespace_get() {
         "namespace.get:own_with_personal_token"
     );
     assert_eq!(
+        encoded["completes_registration"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "namespace.get:completes_registration"
+    );
+    assert_eq!(
         encoded["capture_generation_io"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.get:capture_generation_io"
@@ -10199,6 +10204,11 @@ fn namespace_list_mine() {
         encoded["token_roles_read"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "namespace.list_mine:token_roles_read"
+    );
+    assert_eq!(
+        encoded["completes_registration"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "namespace.list_mine:completes_registration"
     );
 }
 #[test]

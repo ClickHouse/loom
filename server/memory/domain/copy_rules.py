@@ -65,6 +65,9 @@ SOURCE_FIELDS = ("from_namespace", "from_memory_id")
 # The arguments of such a call's ledger row that name the source: the request's
 # `from_namespace`, and a run answer's, which the ledger keeps as `out_from_namespace`.
 LEDGER_SOURCE_FIELDS = ("from_namespace", "out_from_namespace")
+# The ledger rows that name a source in those arguments: a copy's, and a skill fork's,
+# filed under the fork's namespace with the original's in `from_namespace`.
+LEDGER_SOURCE_EVENTS = SOURCE_NAMING_EVENTS | {"skill.fork"}
 # The fields of a run's subject that record a write into the destination, and who and
 # what made the run: every reader of the destination reads them, but the source's name,
 # which `unnamed_source` blanks for a caller who does not read the source.
@@ -215,9 +218,11 @@ def schedule_live(row: Mapping[str, Any]) -> bool:
     )
 
 
-# What starts an unattended run: the rule's schedule, or a request for one run.
-RUN_TRIGGERS = ("schedule", "request")
-# The outcomes of an unattended run and the reason codes each one takes: the closed set
+# What starts a run nobody is present for: the rule's schedule, or a request for one run.
+UNATTENDED_TRIGGERS = ("schedule", "request")
+# What starts any run: those, or the owner, who runs the rule themselves (`manual`).
+RUN_TRIGGERS = (*UNATTENDED_TRIGGERS, "manual")
+# The outcomes of a run and the reason codes each one takes: the closed set
 # `loom.memory_copy_rule_runs` stores. `ran` evaluated the rule and proposed what its
 # bound allowed; `waiting` proposed nothing, the rule holding its bound of undecided
 # proposals; `refused` is a state the owner or an administrator changes; `failed` is
@@ -248,7 +253,7 @@ RUN_REASONS: dict[str, tuple[str, ...]] = {
         "error",
     ),
 }
-# A rule whose last unattended run failed is due again this long after that run's
+# A rule whose last run failed is due again this long after that run's
 # start, whatever its interval.
 # not a setting: one retry an hour is the pace of the shortest interval a rule takes
 RETRY_AFTER_FAILED = timedelta(hours=1)

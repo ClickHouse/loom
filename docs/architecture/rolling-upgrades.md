@@ -9817,25 +9817,67 @@ in ClickHouse as before.
      `tests/integration/test_tracker_source_removed_password.py` checks the removal, the
      migration and the reseal; the mixed-version gate does not check this rule.
 
-477. **A copy's source is named only to a reader of it** (no migration, no stored form):
-     N names a copy's source namespace only to a caller who reads it as a viewer,
-     whether it is restricted or not. For any other caller N answers blank
-     `memory.copy_rule.list`'s `from_namespace`, `memory.proposals`' `copied_from`, the
-     `from_namespace` of a service account's `memory.copy_rule.run` answer, the
-     `from_namespace` (and a cross-promotion's `from_memory_id`) of the
-     `memory.copy_rule.run`, `memory.copy_rule.set`, `memory.copy_to` and
-     `memory.cross_promote` audit rows that `audit.list`, `erasure.export` and a
-     snapshot's audit tail answer, the source those calls' ledger rows keep
-     (`from_namespace`, and a run's `out_from_namespace`) that `erasure.export` answers,
-     and the lineage of a `namespace.snapshot` row; a refused preview or run says that
-     the caller cannot read the rule's source and does not name it. N-1 names each of them. While both builds serve, such a caller is told
-     the source by an N-1 replica and not by an N one. A snapshot taken on N carries no
-     lineage for a source its caller does not read, and a restore on either build stores
-     such a row as an uncopied one. Nothing else is stored, so a rollback leaves nothing
-     behind. `tests/unit/test_copy_rule_ops.py`, `tests/unit/test_proposals_copy_origin.py`,
+477. **A copy's source is named only to a reader of it** (no migration, no stored form): N
+     names a copy's source namespace only to a caller who reads it as a viewer, whether it
+     is restricted or not. For any other caller N answers blank `memory.copy_rule.list`'s
+     `from_namespace`, `memory.proposals`' `copied_from`, the `from_namespace` of a
+     service account's `memory.copy_rule.run` answer, the `from_namespace` (and a
+     cross-promotion's `from_memory_id`) of the `memory.copy_rule.run`,
+     `memory.copy_rule.set`, `memory.copy_to` and `memory.cross_promote` audit rows that
+     `audit.list`, `erasure.export` and a snapshot's audit tail answer, the source those
+     calls' ledger rows keep (`from_namespace`, and a run's `out_from_namespace`), and the
+     original's namespace a `skill.fork` ledger row keeps, that `erasure.export` answers,
+     and the lineage of a `namespace.snapshot` row; a refused preview or run says that the
+     caller cannot read the rule's source and does not name it. N-1 names each of them.
+     While both builds serve, such a caller is told the source by an N-1 replica and not
+     by an N one. A snapshot taken on N carries no lineage for a source its caller does
+     not read, and a restore on either build stores such a row as an uncopied one. Nothing
+     else is stored, so a rollback leaves nothing behind.
+     `tests/unit/test_copy_rule_ops.py`, `tests/unit/test_proposals_copy_origin.py`,
      `tests/unit/test_copy_rule_audit_projection.py`,
-     `tests/unit/test_copy_rule_unattended.py` and `tests/unit/test_namespace_snapshot.py`
-     check N's side; the mixed-version gate does not check this rule.
+     `tests/unit/test_copy_rule_unattended.py`, `tests/unit/test_namespace_snapshot.py`
+     and `tests/unit/test_erasure_export_restricted.py` check N's side; the mixed-version
+     gate does not check this rule.
+
+478. **An owner's run of a copy rule is the rule's last run** (no migration): N stores the
+     owner's own `memory.copy_rule.run` with `dry_run: false` in
+     `loom.memory_copy_rule_runs` once it is made, under the rule's claim, with the trigger
+     `manual` and the outcome `ran`, or `waiting` with `deferred`, where every live replica
+     runs the table's migration. `memory.copy_rule.list` answers it as `last_run`, and a
+     scheduled rule is next due one interval after its start. N-1 stores no row for such a
+     run, so a rule whose owner ran it on N-1 lists the run before, or `last_run: null`, and
+     stays due from it. Both builds read every row whatever its trigger: `trigger` is a
+     plain string, and the list and the due reads take the rule's newest row. A rollback
+     leaves the `manual` rows, which N-1 answers as last runs.
+     `tests/unit/test_copy_rule_run.py` and `tests/unit/test_copy_rule_unattended.py` check
+     N's side; the mixed-version gate does not check this rule.
+
+479. **The namespaces the owner a first write named may set up, and the
+     `ownerless_namespace` advisory** (`completes_registration` on `namespace.list_mine`
+     and `namespace.get`; no migration, no stored form): N's `namespace.list_mine` lists,
+     apart from its rows, the namespaces whose registration the caller may complete as the
+     owner a first write named, and N's `namespace.get` says so and admits that owner, who
+     holds no grant there, until someone else holds a grant on the name. N-1 answers
+     neither field and refuses the owner's `namespace.get`, as before. N's dashboard
+     against an N-1 replica lists no such namespace and opens no settings for the owner,
+     as N-1's dashboard does, until a reload reaches an N replica. N completes the owner's
+     `namespace.register` only from a token its principal uses itself, where N-1 also
+     takes a role map that holds writer there, a delegated token, a token acting for a
+     subject or a third-party client's session: while both builds serve, such a token's
+     update may land on N-1, and N refuses it. N's `memory.set` adds the
+     `ownerless_namespace` advisory when its own first write registered the name with no
+     owner; N-1 adds none, so while both builds serve, the same first write may answer
+     with it or without it. N-1's SDKs and dashboard ignore all three. Nothing is stored,
+     so a rollback leaves nothing behind.
+     `tests/unit/test_list_mine_completes_registration.py`,
+     `tests/unit/test_namespace_owner_reads.py`,
+     `tests/unit/test_namespace_autoregister.py`,
+     `tests/unit/test_scoped_token_cross_namespace_ops.py`,
+     `tests/unit/test_list_mine_unlisted_repository.py`,
+     `tests/integration/test_cross_principal_leakage.py`,
+     `frontend/src/views/Browse.orgAdmin.test.tsx` and
+     `frontend/src/flows/NamespaceSettingsDialog.roles.test.tsx` check N's side; the
+     mixed-version gate does not check this rule.
 
 ## What checks them
 

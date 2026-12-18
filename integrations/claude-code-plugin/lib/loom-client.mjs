@@ -70,10 +70,11 @@ export function requestTimeoutMs() {
 }
 
 /** The hard exit grace for this process (ms): the request bound, unless
- *  LOOM_HOOK_EXIT_MS says otherwise. */
+ *  LOOM_HOOK_EXIT_MS is a positive number. An unusable value is no override,
+ *  so it never hides LOOM_HOOK_TIMEOUT_MS. */
 export function exitGraceMs() {
-  const env = process.env.LOOM_HOOK_EXIT_MS || process.env.LOOM_HOOK_TIMEOUT_MS;
-  return boundMs({ envValue: env, cache: readRttCache() }).ms;
+  const exit = boundMs({ envValue: process.env.LOOM_HOOK_EXIT_MS });
+  return exit.source === "env" ? exit.ms : requestTimeoutMs();
 }
 
 /** Record one measured round trip for `serverUrl` (SessionStart). */

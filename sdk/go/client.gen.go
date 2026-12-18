@@ -926,6 +926,9 @@ type CommitIn = wire.CommitIn
 // CompareBlock is a model used by Loom operations.
 type CompareBlock = wire.CompareBlock
 
+// CompletableEntry is a model used by Loom operations.
+type CompletableEntry = wire.CompletableEntry
+
 // ConfirmIn is a model used by Loom operations.
 type ConfirmIn = wire.ConfirmIn
 

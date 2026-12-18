@@ -1111,8 +1111,7 @@ class ClickHouseSettings(BaseModel):
     # --- vector search ---
     # Send `vector_search_use_quantized_codes = 1` on vector-ranked reads whose
     # column has a `Quantized(...)` codec and whose table has no patch parts:
-    # a codes-first scan plus full-precision rescore. A replica that rejects
-    # the setting (code 115) drops the fragment and retries.
+    # a codes-first scan plus full-precision rescore.
     vector_search_quantized_codes: bool = True
     # Refuse a `loom migrate` run, and so the boot migration, while new vector tables
     # would be created plain: a plain table is coded only by a rebuild with every writer

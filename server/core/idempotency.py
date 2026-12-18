@@ -43,7 +43,7 @@ from typing import Any
 
 from server.core import election_fence, leases, pg
 from server.core.background import TaskSet
-from server.core.ch import get_client, own_write_reads
+from server.core.ch import decision_reads, get_client, own_write_reads
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
 from server.core.errors import NotFoundError
@@ -222,12 +222,15 @@ async def check(idempotency_key: str, body_hash: str) -> CacheResult:
 
 
 async def _stored(idempotency_key: str) -> dict[str, Any] | None:
-    return await get_client().query_one(
-        "SELECT body_hash, status_code, response_body, response_headers, expires_at, "
-        "row_namespace, handler_checks "
-        "FROM loom.idempotency FINAL WHERE idempotency_key = {k:String}",
-        params={"k": idempotency_key},
-    )
+    """The stored answer of the key. A decision statement: a short read runs the write
+    a second time."""
+    with decision_reads():
+        return await get_client().query_one(
+            "SELECT body_hash, status_code, response_body, response_headers, expires_at, "
+            "row_namespace, handler_checks "
+            "FROM loom.idempotency FINAL WHERE idempotency_key = {k:String}",
+            params={"k": idempotency_key},
+        )
 
 
 async def _claim(idempotency_key: str) -> tuple[bool, leases.Lease | None]:

@@ -4,9 +4,10 @@ The audit row of `memory.copy_rule.run` is written in the destination namespace 
 counts memories of the rule's source namespace, and it, the rows of
 `memory.copy_rule.set`, `memory.copy_to` and `memory.cross_promote`, and the ledger
 rows of those calls (`loom.agent_events.args`, which keeps a run's answer as
-`out_from_namespace`) name that source. A reader gets the counts and the name only with
-the viewer role on the source (`caller_audit_subject`, `scoped_ledger_row`, which take
-this module's answer).
+`out_from_namespace`) name that source, as a `skill.fork` ledger row names the
+original's namespace. A reader gets the counts and the name only with the viewer role
+on the source (`caller_audit_subject`, `scoped_ledger_row`, which take this module's
+answer).
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from typing import Any
 
 from server.identity.app.restricted_access import named_namespaces
 from server.memory.domain.copy_rules import (
+    LEDGER_SOURCE_EVENTS,
     LEDGER_SOURCE_FIELDS,
     SOURCE_NAMING_EVENTS,
     unnamed_source,
@@ -37,7 +39,7 @@ def audit_source(event_type: str, subject: str) -> str:
 
 def _ledger_sources(row: Mapping[str, Any]) -> list[str]:
     args = row.get("args")
-    if row.get("operation") not in SOURCE_NAMING_EVENTS or not isinstance(args, Mapping):
+    if row.get("operation") not in LEDGER_SOURCE_EVENTS or not isinstance(args, Mapping):
         return []
     named = (args.get(name) for name in LEDGER_SOURCE_FIELDS)
     return [source for source in named if isinstance(source, str) and source]

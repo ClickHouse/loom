@@ -18,13 +18,13 @@ import pytest
 
 from server.core import bm25
 from server.core.past_time import record_bound_ns
-from server.core.vectors import quantized_setting
 from server.core.vectors.index import state as index_state
 from server.knowledge.app import bm25 as knowledge_bm25
 from server.knowledge.app import copy_freshness, lexical_leg
 from server.knowledge.app.search import ChunkHit, HybridSearchQuery
 from server.knowledge.domain.chunk_terms import TERM_MAX_BYTES
 from server.knowledge.domain.date_range import DateRange
+from server.settings import settings
 from tests.unit import clickhouse_local
 from tests.unit.clickhouse_local import KeptCH, ddl
 from tests.unit.test_chunk_terms_view import (
@@ -134,7 +134,7 @@ def _a_process_of_its_own(monkeypatch: pytest.MonkeyPatch) -> None:
     as a plain scan, whose order is exact."""
     index_state.reset_cache()
     knowledge_bm25.reset_cache()
-    monkeypatch.setattr(quantized_setting, "_quantized_codes_supported", False)
+    monkeypatch.setattr(settings, "vector_search_quantized_codes", False)
 
 
 @pytest.fixture

@@ -90,19 +90,36 @@ export function restrictedMisses(
 }
 
 // Matches server.identity.app.namespace_autoregister.AUTO_REGISTER_TAG.
-const AUTO_REGISTER_TAG = "auto-registered";
+export const AUTO_REGISTER_TAG = "auto-registered";
 
 export function canUpdateNamespace(
   whoami: WhoAmI | null,
   mine: MyNamespaceEntry[] | null,
   scope: { org: string; namespace: string },
-  row: Pick<NamespaceInfo, "owner_email" | "tags" | "classification"> | null,
+  row: Pick<NamespaceInfo, "classification" | "completes_registration"> | null,
 ): boolean {
   const { namespace } = scope;
   if (row?.classification === "restricted") return restrictedMisses(whoami, mine, scope).length === 0;
-  if (isNamespaceAdmin(whoami, mine, namespace)) return true;
-  const subject = whoami?.subject;
-  return !!subject && !!row && row.owner_email === subject && row.tags.includes(AUTO_REGISTER_TAG);
+  // The server's answer for the owner a first write named, which ends once someone joins.
+  return isNamespaceAdmin(whoami, mine, namespace) || !!row?.completes_registration;
+}
+
+/** What the owner a first write named may do there, for its settings and its row. */
+export const ownerSetupLine = (namespace: string): string =>
+  `You created ${namespace} by saving to it. You can change its settings until someone else joins.`;
+
+/** Who owns the namespace, for its settings: the caller as the owner a first write named,
+ *  who changes them without an admin grant until someone joins; the owner named; or none. */
+export function ownerLine(
+  row: Pick<NamespaceInfo, "owner_email" | "tags" | "completes_registration">,
+  namespace: string,
+): string {
+  if (row.completes_registration) return ownerSetupLine(namespace);
+  if (row.owner_email) return `Owner: ${row.owner_email}`;
+  const anyAdmin = "An admin of this namespace or of the org can change its settings and choose who manages it.";
+  return row.tags.includes(AUTO_REGISTER_TAG)
+    ? `No owner: the first write that created it named no person. ${anyAdmin}`
+    : `No owner. ${anyAdmin}`;
 }
 
 /**

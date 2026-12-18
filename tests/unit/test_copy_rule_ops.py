@@ -1,6 +1,6 @@
 """`memory.copy_rule.set`, `list` and `delete`: who may store, replace and delete a
 copy rule, what a rule may select, what a refusal leaves stored, and what the list
-answers of a rule's last unattended run.
+answers of a rule's last run.
 
 The store is an in-memory table that serves the newest version of a rule id, as a
 `FINAL` read does. Every "nothing is stored" assertion follows a save that landed, so

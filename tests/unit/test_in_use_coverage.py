@@ -172,7 +172,7 @@ EXEMPT: dict[str, str] = {
         "namespace's administrators decide, and any administrator deletes it"
     ),
     "loom.memory_copy_rule_runs": (
-        "the last unattended run of a rule: times, counts and codes, read only beside a "
+        "the last run of a rule: times, counts and codes, read only beside a "
         "live rule of the name, and a run that started before its rule was saved is ignored"
     ),
     # the code index: every purged table is a census row but the one a view rebuilds
