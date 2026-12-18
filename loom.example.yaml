@@ -6453,6 +6453,18 @@ settings:
   # [live]
   # cost_budget_alert_share: 0.8
 
+  # Estimated price of one GiB-month of ClickHouse storage, USD, for cost.summary's
+  # `estimated_cost_usd` and the Usage page. Unset: no cost figure, the bytes alone.
+  # [live]
+  # cost_unit_price_storage_gib_month: null
+
+  # Estimated price of one GiB-month of loaded vector index memory, USD (as above).
+  # [live]
+  # cost_unit_price_index_memory_gib_month: null
+
+  # Estimated price of one ClickHouse CPU second, USD (as above). [live]
+  # cost_unit_price_cpu_s: null
+
   # Seconds a namespace's caps and spend, read in one statement, answer this process's
   # cost checks before they are read again; also the longest a failed read backs off
   # before the next. 0 reads on every check. [live]

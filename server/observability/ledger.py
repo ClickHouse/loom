@@ -311,6 +311,7 @@ def emit_agent_event(
 
             record_response_counts(projected_result)
     _add_request_work(args)
+    _add_source(args)
     # The mentor hint this response carried, so "was the
     # hinted op called later in the session" is one query per code.
     _hint = current_hint_code()
@@ -417,6 +418,15 @@ def _add_request_work(args: dict[str, str]) -> None:
                 args.update(request_work_stage_columns(_bag))
     except Exception:  # noqa: BLE001 — telemetry never drops the event
         pass
+
+
+def _add_source(args: dict[str, str]) -> None:
+    """The source the request proved (`source_context.note`), unless its arguments
+    already name one."""
+    from server.core import source_context
+
+    if "source_id" not in args:
+        args.update(source_context.ledger_args())
 
 
 def _record_cost_metrics(op_name: str, acc: Any, success: bool) -> None:

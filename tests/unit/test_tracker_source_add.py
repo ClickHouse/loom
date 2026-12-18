@@ -1652,7 +1652,7 @@ def test_a_refused_entry_over_http_and_mcp_holds_no_part_of_it(
 ) -> None:
     """Fails when the answer of either op over HTTP or MCP, or the request ledger row the
     call leaves, holds a part of a refused entry, whatever characters the entry starts
-    with."""
+    with. MCP refuses both ops, which take a credential, before it reads the entry."""
     rows: list[Any] = []
     monkeypatch.setattr(settings, "tracker_org", "o")  # the org of the transports' token
     wired = wire(monkeypatch, [tracker_source_add, tracker_source_inspect], rows)
@@ -1675,13 +1675,10 @@ def test_a_refused_entry_over_http_and_mcp_holds_no_part_of_it(
             }
         }
         result = wired.call(op, body)
-        assert result["isError"] is True
-        assert [block["text"] for block in result["content"]] == [f"BAD_REPO: {message}"]
         served = wired.frames(op, body, batch=False).json()["result"]
-        assert [block["text"].splitlines() for block in served["content"]] == [
-            [f"BAD_REPO: {message}", "(input: do not retry unchanged)"]
-        ]
         for said in (result, served):
+            assert said["isError"] is True
+            assert said["structuredContent"]["code"] == "OP_NOT_ON_MCP"
             assert "made-up" not in json.dumps(said) and "git.example" not in json.dumps(said)
     assert connections == [] and _cfg.inserted == {}
     assert [(row.operation, row.success) for row in rows] == [

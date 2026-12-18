@@ -2149,7 +2149,8 @@ marked wrong is purged even when frozen
 `decision_cascade_enabled` off stops the retirements; the edges are still written.
 
 The model calls bill the source's namespace (operation `worker.knowledge_source_sync`
-in `loom.agent_events`). Before each document the pass reads the namespace's spend: one
+in `loom.agent_events`; a sync turn's own row, `worker.knowledge_source_sync.turn`, is
+not one of them). Before each document the pass reads the namespace's spend: one
 whose spend on these calls in the last 24 hours reached
 `LOOM_KNOWLEDGE_SOURCE_SYNC_CAP_SHARE` (default 0.25) of its daily cost cap, or the whole
 cap, is left for a later pass; a cap that cannot be read counts as reached. An org whose

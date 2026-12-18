@@ -5570,22 +5570,29 @@ type CostSummaryInput struct {
 	TrafficClass  Optional[string] `json:"traffic_class,omitempty"`
 	InstanceLabel Optional[string] `json:"instance_label,omitempty"`
 	IncludeCache  *bool            `json:"include_cache,omitempty"`
+	Measures      *[]string        `json:"measures,omitempty"`
 }
 
 // CostSummaryOutput is the response from cost.summary.
 type CostSummaryOutput struct {
-	IgnoredArgs      *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean       *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored         *bool              `json:"mirrored,omitempty"`
-	Degraded         *[]string          `json:"degraded,omitempty"`
-	Rows             []CostSummaryRow   `json:"rows"`
-	TotalOps         int64              `json:"total_ops"`
-	TotalErrors      int64              `json:"total_errors"`
-	TotalUnpricedOps *int64             `json:"total_unpriced_ops,omitempty"`
-	TotalCostUsd     float64            `json:"total_cost_usd"`
-	CacheHits        *int64             `json:"cache_hits,omitempty"`
-	CacheSavedUsd    *float64           `json:"cache_saved_usd,omitempty"`
-	GroupByValues    *[]string          `json:"group_by_values,omitempty"`
+	IgnoredArgs           *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean            *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored              *bool              `json:"mirrored,omitempty"`
+	Degraded              *[]string          `json:"degraded,omitempty"`
+	Rows                  []CostSummaryRow   `json:"rows"`
+	TotalOps              int64              `json:"total_ops"`
+	TotalErrors           int64              `json:"total_errors"`
+	TotalUnpricedOps      *int64             `json:"total_unpriced_ops,omitempty"`
+	TotalCostUsd          float64            `json:"total_cost_usd"`
+	CacheHits             *int64             `json:"cache_hits,omitempty"`
+	CacheSavedUsd         *float64           `json:"cache_saved_usd,omitempty"`
+	GroupByValues         *[]string          `json:"group_by_values,omitempty"`
+	TotalStorageBytes     Optional[int64]    `json:"total_storage_bytes,omitempty"`
+	TotalIndexMemoryBytes Optional[int64]    `json:"total_index_memory_bytes,omitempty"`
+	TotalComputeCPUS      Optional[float64]  `json:"total_compute_cpu_s,omitempty"`
+	TotalEstimatedCostUsd Optional[float64]  `json:"total_estimated_cost_usd,omitempty"`
+	Estimated             *bool              `json:"estimated,omitempty"`
+	ComputeFrom           Optional[string]   `json:"compute_from,omitempty"`
 }
 
 // CostSummaryRow is a model used by Loom operations.
@@ -5600,6 +5607,10 @@ type CostSummaryRow struct {
 	TrafficClass        Optional[string]    `json:"traffic_class,omitempty"`
 	InstanceLabel       Optional[string]    `json:"instance_label,omitempty"`
 	BuildCommit         Optional[string]    `json:"build_commit,omitempty"`
+	Bot                 Optional[string]    `json:"bot,omitempty"`
+	Source              Optional[string]    `json:"source,omitempty"`
+	SourceName          Optional[string]    `json:"source_name,omitempty"`
+	IdpGroup            Optional[string]    `json:"idp_group,omitempty"`
 	Ops                 int64               `json:"ops"`
 	Errors              int64               `json:"errors"`
 	Tokens              int64               `json:"tokens"`
@@ -5623,6 +5634,10 @@ type CostSummaryRow struct {
 	ProviderWaitMs      Optional[int64]     `json:"provider_wait_ms,omitempty"`
 	FirstEvidenceMs     Optional[int64]     `json:"first_evidence_ms,omitempty"`
 	TopOps              Optional[[]OpCount] `json:"top_ops,omitempty"`
+	StorageBytes        Optional[int64]     `json:"storage_bytes,omitempty"`
+	IndexMemoryBytes    Optional[int64]     `json:"index_memory_bytes,omitempty"`
+	ComputeCPUS         Optional[float64]   `json:"compute_cpu_s,omitempty"`
+	EstimatedCostUsd    Optional[float64]   `json:"estimated_cost_usd,omitempty"`
 }
 
 // CountBlock is a model used by Loom operations.

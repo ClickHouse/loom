@@ -3,7 +3,7 @@ import { violations } from "./axe";
 import { installApi, LOADED_ROW } from "./fixtures";
 
 // The Library's Holds hidden text filter beside a document whose original hid text: drawn
-// once, inside the page (in the toolbar's Filters menu, on a phone in the View menu), and
+// once, inside the page (in the Filters menu under the title, on a phone in the View menu), and
 // leaving the search and the first row where the list rules put them, on a desktop and on a
 // phone.
 

@@ -314,6 +314,8 @@ def test_clickhouse_only_sagas_leave_the_offload_step_out(
 
 
 def test_the_bucket_walk_takes_offload_keys_a_day_old(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The context_offload_gc worker's walk takes, of a listed page, only the keys an
+    offload write stores that are at least a day old."""
     monkeypatch.setattr(settings, "document_s3_prefix", "p")
     old, young = NOW - timedelta(days=2), NOW - timedelta(hours=1)
     keys = {

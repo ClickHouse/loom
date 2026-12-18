@@ -75,7 +75,7 @@ describe("The Library and hidden text", () => {
     await settle();
     expect(screen.getAllByText("Hidden text").length).toBeGreaterThan(0);
 
-    // In the toolbar's Filters menu with the other filters; on a phone, in the View menu.
+    // In the Filters menu with the other filters; on a phone, in the View menu.
     await userEvent.click(await filterChoice("Holds hidden text"));
     await settle();
 
@@ -83,7 +83,7 @@ describe("The Library and hidden text", () => {
     expect(opts).toMatchObject({ holdsHiddenText: true });
   });
 
-  it("puts the library-wide filters in one Filters menu, not among the figures under the title", async () => {
+  it("puts the library-wide filters in one Filters menu, not as separate controls", async () => {
     history.replaceState(null, "", "/documents");
     render(<Documents />);
     await settle();
