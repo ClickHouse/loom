@@ -285,6 +285,26 @@ def test_job_of_only_high_rows_skips_with_no_call(world: World) -> None:
     assert world.llm.calls == []
 
 
+def test_a_decision_row_carries_its_stage() -> None:
+    """Fails when the validator cannot tell a decided decision from an undecided one: only
+    a decided one may replace another."""
+    decided = row(
+        "d1",
+        "decision:1111111111111111",
+        "Build the export from the ledger.",
+        memory_type="decision",
+        tags=["decision", "source:claude-code", "source_role:user"],
+    )
+    # A coding capture's rule the assistant alone said, which no person attests.
+    floated = decided.model_copy(
+        update={"tags": ["decision", "source:claude-code", "source_role:assistant"]}
+    )
+    assert [
+        link_suggestions._prompt_row("N1", r, domain.NEW_ROW_CHARS).stage
+        for r in (decided, floated, N1)
+    ] == ["decided", "undecided", ""]
+
+
 def test_new_rows_read_by_id(world: World) -> None:
     """Fails when another identity's newer row at the same key answers for the job's row,
     or when the rows are read other than in sequence: the job is due as soon as the

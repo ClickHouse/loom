@@ -3305,7 +3305,11 @@ A coding capture's rows get kind and link suggestions that a person accepts or r
 ([link suggestions](../features/memory/link-suggestions.md)). A suggestion is held in
 `loom.memory_suggestions`, apart from the graph: no read path serves it as an edge or a
 kind, and it changes a row only through `memory.suggestion_decide`, which writes the edge
-as `memory.link` does and the kind as a version of the row, as the acceptor.
+as `memory.link` does and the kind as a version of the row, as the acceptor. An accepted
+`supersedes` link first retires the older decision through `decision_supersede.supersede_keys`,
+the step `decision.record(supersedes=...)` runs after its write, once per new decision, with
+the new decision's writer as the caller and its row as the successor; the edge is written
+only for the decisions it retired.
 
 The flow has three tables ([storage layout](storage-layout.md)):
 

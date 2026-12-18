@@ -567,3 +567,55 @@ async def test_prompt_holds_only_rows_every_reader_of_the_new_rows_can_read(
     (prompt,) = model.prompts
     assert own in prompt and RUN_TEXT in prompt
     assert team not in prompt and theirs not in prompt
+
+
+OLD_EXPORT = {
+    "agent": AGENT,
+    "category": "export",
+    "scenario": "where the nightly export reads its rows from",
+    "reasoning": "A dump of the ledger is consistent at one instant.",
+    "outcome": "Export from a nightly dump of the ledger.",
+}
+NEW_EXPORT = {
+    "agent": AGENT,
+    "category": "export",
+    "scenario": "where the export reads its rows from now",
+    "reasoning": "The event stream replaces the nightly ledger dump, which no longer runs.",
+    "outcome": "Export from the event stream.",
+}
+
+
+async def test_accept_supersedes_retires_the_older_decision(ns: _Ns, model: _Model) -> None:
+    """A capture of a decision that says it replaces an older one: accepting the suggestion
+    leaves the older decision superseded with the new one as its successor, then writes the
+    `supersedes` edge with the acceptor as its author. Fails when the edge is written and
+    the older decision is still served as current."""
+    from server.memory.app.decision_targets import key_states
+
+    old = str((await ns.call("decision.record", **OLD_EXPORT))["memory_key"])
+    new = str((await ns.call("decision.record", **NEW_EXPORT))["memory_key"])
+    rows = await ns.rows(old, new)
+    model.answer = lambda p: {
+        "links": [
+            _link(
+                p,
+                "Export from the event stream",
+                "Export from a nightly dump",
+                "supersedes",
+                "replaces the nightly ledger dump",
+            )
+        ]
+    }
+    out = await ns.capture(rows[new])
+    assert out["suggested"] == 1, out
+    (s,) = (await ns.listed()).values()
+    assert s["id"] == ns.link_id(new, "supersedes", old)
+    (result,) = await ns.decide("accept", s)
+    assert result["decided"], result
+    assert result["edge"] == {"from_key": new, "to_key": old, "relation": "supersedes"}
+    async with _in_process.stores():
+        state = (await key_states(ns.org, ns.namespace, [old]))[old]
+    assert not state.live
+    assert (state.departure, state.successor_key) == ("superseded", new)
+    (edge,) = await ns.edges(new, "supersedes")
+    assert edge["to_key"] == old and ACCEPTOR in edge["author"]

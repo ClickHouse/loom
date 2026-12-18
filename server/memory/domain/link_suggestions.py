@@ -24,6 +24,7 @@ import numpy as np
 from server.core.hashing import sha256_text, sha256_value
 from server.memory.domain import prompt_fence
 from server.memory.domain.decision_extract import MIN_SPAN_CHARS, document_span
+from server.memory.domain.decision_schema import is_decision_key
 from server.memory.domain.decision_statement import collapse_ws
 from server.memory.domain.extraction_policy import with_policy
 from server.memory.domain.fact_scope import BRANCH_PREFIX, LINEAGE_PREFIX, REPO_PREFIX
@@ -174,11 +175,12 @@ def excerpt(value: Any) -> str:
     return one_line(row_text(value), EXCERPT_CHARS)
 
 
-# The relations a suggestion may name: the structural ones a row rests on, then the
-# evidence that settles a hypothesis.
+# The relations a suggestion may name: the structural ones a row rests on, the evidence
+# that settles a hypothesis, then a decision replacing another, which retires it.
 STRUCTURAL: Final = ("depends_on", "derived_from")
 EVIDENCE: Final = ("supports", "refutes", "tests")
-LINK_RELATIONS: Final = (*STRUCTURAL, *EVIDENCE)
+SUPERSEDES: Final = "supersedes"
+LINK_RELATIONS: Final = (*STRUCTURAL, *EVIDENCE, SUPERSEDES)
 
 # Links one new row may take from one reply.
 MAX_LINKS_PER_ROW: Final = 3  # not a setting: the prompt states it; prompt_digest pins the prompt
@@ -191,7 +193,7 @@ QUOTE_CHARS: Final = 120  # not a setting: the prompt states it; prompt_digest p
 REASON_CHARS: Final = 200  # not a setting: the prompt states it; prompt_digest pins the prompt
 
 # Names this prompt's wording; change it with PROMPT, `render_prompt` or RESPONSE_FORMAT.
-PROMPT_VERSION: Final = "suggest-1"
+PROMPT_VERSION: Final = "suggest-2"
 # The effort to send with PROMPT, whatever the deployment's llm_openai_reasoning_effort
 # says (openai.effort_for raises it to the model's floor); prompt_digest covers it, so a
 # recorded reply replays only at this effort.
@@ -220,7 +222,9 @@ Relations, from row A to row B:
 - supports: A shows hypothesis B holds.
 - refutes: A shows hypothesis B fails.
 - tests: experiment A tests hypothesis B and has no verdict yet.
+- supersedes: decision A replaces decision B, which is no longer the team's choice.
 A planned experiment has no verdict yet: link it to a hypothesis with tests only.
+Use supersedes only when A's text says B is replaced or no longer chosen.
 
 An approach dropped for cost, time, priority or scope was not shown wrong. Never use refutes for it,
 and never mark a decision or requirement refuted.
@@ -255,6 +259,7 @@ _ENDS: Final[Mapping[str, tuple[frozenset[str] | None, frozenset[str] | None]]] 
     "supports": (None, frozenset({"hypothesis"})),
     "refutes": (None, frozenset({"hypothesis"})),
     "tests": (frozenset({"experiment"}), frozenset({"hypothesis"})),
+    SUPERSEDES: (frozenset({"decision"}), frozenset({"decision"})),
 }
 
 
@@ -269,8 +274,13 @@ EVIDENCE_KINDS: Final[Mapping[str, tuple[str, str]]] = {
     r: (_only(_ENDS[r][0]), _only(_ENDS[r][1])) for r in EVIDENCE
 }
 # An accept writes kinds first, then structural links, then evidence, so a refutation
-# accepted beside a link that rests on its hypothesis raises that link's note.
-_GROUPS: Final[Mapping[str, int]] = {**dict.fromkeys(STRUCTURAL, 1), **dict.fromkeys(EVIDENCE, 2)}
+# accepted beside a link that rests on its hypothesis raises that link's note; a decision
+# replacing another goes last, as its own retirement.
+_GROUPS: Final[Mapping[str, int]] = {
+    **dict.fromkeys(STRUCTURAL, 1),
+    **dict.fromkeys(EVIDENCE, 2),
+    SUPERSEDES: 3,
+}
 # How a new row's label line names who said it.
 _SAID_WORDS: Final[Mapping[SuggestionSaidBy, str]] = {
     "user": "person",
@@ -344,6 +354,7 @@ class PromptRow:
     user_id: str
     session_id: str  # with user_id, who may read the row
     held: bool  # new rows only: a capture-review proposal not yet kept
+    stage: str  # decisions only: `memory_stage.row_stage`, else ""
 
     @property
     def is_new(self) -> bool:
@@ -541,6 +552,15 @@ def _kind_and_status(row: PromptRow, suggested: Mapping[str, tuple[str, str]]) -
     return suggested.get(row.label) or (row.pending_kind, row.pending_status)
 
 
+def _supersedes_drop(a: PromptRow, b: PromptRow) -> str:
+    """Why a `supersedes` link from `a` to `b` is left out, "" when it is kept: only a new
+    decision a person decided replaces a stored decision at a decision key, the one pair an
+    accept retires as `decision.record(supersedes=...)` does."""
+    if not a.is_new or b.is_new or b.kind != "decision" or not is_decision_key(b.key):
+        return "direction"
+    return "" if a.stage == "decided" else "undecided"
+
+
 def _link(
     item: LinkItem, rows: Mapping[str, PromptRow], suggested: Mapping[str, tuple[str, str]]
 ) -> Proposed | str:
@@ -560,6 +580,8 @@ def _link(
         return "planned_outcome"
     if not relation_allowed(item.relation, from_kind, to_kind):
         return "direction"
+    if item.relation == SUPERSEDES and (why := _supersedes_drop(a, b)):
+        return why
     if not MIN_SPAN_CHARS <= len(collapse_ws(item.quote)) <= QUOTE_CHARS:
         return "quote"
     new_ends = [r for r in (a, b) if r.is_new]
@@ -632,7 +654,8 @@ def validate(
 
 def accept_group(type: str, relation: str) -> int:
     """The group an accept writes a suggestion in: 0 for a kind, 1 for a structural link,
-    2 for an evidence link. Decide writes one group at a time, in that order."""
+    2 for an evidence link, 3 for a decision replacing another. Decide writes one group at
+    a time, in that order."""
     return 0 if type == "kind" else _GROUPS[relation]
 
 

@@ -42,6 +42,7 @@ _UNSET: dict[str, Any] = {
     "user_id": "-",
     "session_id": "-",
     "held": False,
+    "stage": "",
 }
 
 Item = tuple[str, ...]
@@ -106,7 +107,13 @@ def _links(items: set[Item]) -> set[Item]:
 
 def test_the_cases_are_there() -> None:
     """Fails when a case named by a test below, or the negatives' share, goes missing."""
-    for name in ("journey", "kafka_dropped_for_cost", "depends_on_a_requirement"):
+    for name in (
+        "journey",
+        "kafka_dropped_for_cost",
+        "depends_on_a_requirement",
+        "supersede_ledger_choice",
+        "restated_not_replaced",
+    ):
         assert name in CASES
     assert len(CASES) >= 25
     assert sum(c["negative"] for c in CASES.values()) >= 10
@@ -164,6 +171,13 @@ def test_journey_gives_three_suggestions() -> None:
 
 def test_decision_rests_on_a_requirement() -> None:
     assert ("link", "N1", "S1", "depends_on") in kept(CASES["depends_on_a_requirement"])
+
+
+def test_a_decision_that_says_it_replaces_another_supersedes_it() -> None:
+    assert ("link", "N1", "S1", "supersedes") in kept(CASES["supersede_ledger_choice"])
+    # A decision restated as before replaces nothing.
+    restated = CASES["restated_not_replaced"]
+    assert not any(i[-1] == "supersedes" for i in kept(restated) | gold(restated))
 
 
 @pytest.mark.parametrize("name", list(CASES))

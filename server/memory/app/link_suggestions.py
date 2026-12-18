@@ -20,10 +20,12 @@ reject records the refusal, whatever the ends hold now; a fingerprint has no use
 the pair is refused at its keys for every user of the namespace. An accept takes the hash
 the reviewer read and both ends at the revisions the suggestion was made from, then writes
 as the caller, one write per group: every kind, then the structural links, then the
-evidence links, then the status of each hypothesis they touch. An edge already live is
-accepted as it stands, never written again, since writing a live watched edge again
-settles its note. A link is accepted only by a token that reads the whole namespace,
-since an edge has no user axis. Every decided version blanks the reason and the quote.
+evidence links, then the status of each hypothesis they touch. A decision that replaces
+another retires it last, as `decision.record(supersedes=...)` does, and its link is written
+only once the older decision has left. An edge already live is accepted as it stands,
+never written again, since writing a live watched edge again settles its note. A link is
+accepted only by a token that reads the whole namespace, since an edge has no user axis.
+Every decided version blanks the reason and the quote.
 A held row's suggestions follow it: dropped when it is rejected in review, listed to
 every member once it is kept. A redaction drops the suggestions bound to the redacted
 text and deletes every older version that still holds it.
@@ -73,6 +75,7 @@ from server.identity.domain.read_scope import (
 )
 from server.llm import customer, json_text
 from server.llm.fake import FakeLLMClient
+from server.memory.api.models_decision import SUPERSEDES_MAX, DecisionRecordInput
 from server.memory.api.models_graph import MemoryLinkInput
 from server.memory.api.models_suggestions import (
     MemorySuggestionDecideInput,
@@ -85,10 +88,12 @@ from server.memory.api.models_suggestions import (
 from server.memory.app import (
     blacklist_guard,
     capture_review,
+    decision_supersede,
     extraction_policy,
     kind_records,
     kind_status,
 )
+from server.memory.app.auto_resolution import Follow, follow_beside_response
 from server.memory.app.drops import record_drop
 from server.memory.app.extract.line_isolation import capture_line, in_line_rows
 from server.memory.app.pipeline_state import WorkflowState
@@ -607,11 +612,11 @@ async def _accept(
     scope: ReadFilters,
 ) -> None:
     """Write the accepted suggestions as the caller, one write per group in
-    `domain.accept_group` order (the kinds, the structural links, the evidence links), then
-    the status of every hypothesis they touch. A group whose write fails answers
-    `write_failed` for its own ids, and the others stand. The rule `memory.link` and
-    `experiment.record` keep holds here too, while the kinds gate is open: a planned
-    experiment neither supports nor refutes."""
+    `domain.accept_group` order (the kinds, the structural links, the evidence links, the
+    decisions replacing others), then the status of every hypothesis they touch. A group
+    whose write fails answers `write_failed` for its own ids, and the others stand. The
+    rule `memory.link` and `experiment.record` keep holds here too, while the kinds gate is
+    open: a planned experiment neither supports nor refutes."""
     writer = writer_actor()
     edges = {r["id"]: _edge(r) for r, _, _ in queue if r["type"] == "link"}
     with own_write_reads():
@@ -639,7 +644,12 @@ async def _accept(
         domain.order_for_accept(links, _type_and_relation),
         key=lambda r: domain.accept_group(*_type_and_relation(r)),
     ):
-        await _link(call, list(group), edges, live, planned, acc)
+        batch = list(group)
+        if batch[0]["relation"] == domain.SUPERSEDES:
+            ends = {r["id"]: (m, t) for r, m, t in queue}
+            await _supersede(call, batch, ends, edges, live, acc)
+        else:
+            await _link(call, batch, edges, live, planned, acc)
     rows = {r["id"]: r for r, _, _ in queue}
     if acc.recheck and gate:
         await _recompute(call, acc, rows, writer)
@@ -734,6 +744,101 @@ async def _link(
         )
         if relation in domain.EVIDENCE:
             acc.recheck[to_key].append(r["id"])
+
+
+# The text each required field of a supersede's `decision.record` input carries: the new
+# decision's own, cut to the smallest of their bounds (`category`).
+_INPUT_CHARS: Final = 120
+
+
+def _supersedes_input(call: _Call, new: MemoryRow, keys: Sequence[str]) -> DecisionRecordInput:
+    """The `decision.record` input by which `supersede_keys` retires `keys` behind the
+    decision `new`, as `new`'s writer; never written. A decision a kind suggestion made has
+    no record, so the text it requires is `new`'s own."""
+    text = (domain.row_text(new.value).strip() or new.memory_key)[:_INPUT_CHARS]
+    return DecisionRecordInput(
+        org=call.org,
+        namespace=call.namespace,
+        agent=new.agent,
+        user_id=new.user_id,
+        session_id=new.session_id,
+        category=text,
+        scenario=text,
+        reasoning=text,
+        outcome=text,
+        supersedes=list(keys),
+    )
+
+
+async def _supersede(
+    call: _Call,
+    group: Sequence[Mapping[str, Any]],
+    ends: Mapping[str, tuple[MemoryRow, MemoryRow | None]],
+    edges: Mapping[str, tuple[str, str, str]],
+    live: set[tuple[str, str, str]],
+    acc: _Accepted,
+) -> None:
+    """Retire the older decisions the accepted `supersedes` links name behind each new
+    decision, as `decision.record(supersedes=...)` retires them, then write the links of the
+    decisions retired: an edge alone would leave the older one served as current. A new
+    decision no longer decided, or an older one no longer a decision, answers
+    `row_changed`; an older decision left live answers `not_permitted` (another person's or
+    session's, pinned, locked or outranking the new one) or `not_found` (none the caller
+    can read), and a failed retirement `write_failed`."""
+    news: dict[str, MemoryRow] = {}
+    olds: defaultdict[str, list[tuple[str, Mapping[str, Any]]]] = defaultdict(list)
+    for r in group:
+        new, old = ends[r["id"]]
+        decided = new.memory_type == "decision" and memory_stage.row_stage(new) == "decided"
+        if decided and old is not None and old.memory_type == "decision":
+            news[new.memory_id] = new
+            olds[new.memory_id].append((old.memory_key, r))
+        else:
+            call.stale(r)
+    retired: list[Mapping[str, Any]] = []
+    for mid, named in olds.items():
+        new = news[mid]
+        for part in batched(named, SUPERSEDES_MAX):
+            follows: list[Follow] = []
+            try:
+                res = await decision_supersede.supersede_keys(
+                    _supersedes_input(call, new, [key for key, _ in part]),
+                    new_key=new.memory_key,
+                    new_row=new.model_dump(),
+                    follows=follows,
+                )
+            except Exception as e:  # noqa: BLE001 — the other decisions' retirements still stand
+                log.warning(
+                    "decisions not superseded in %s/%s: %s",
+                    call.org,
+                    call.namespace,
+                    error_summary(e),
+                )
+                degradations.partial(
+                    "memory.suggestion_decide", "decisions_not_superseded", type(e).__name__
+                )
+                for _, r in part:
+                    call.undecided(r, "write_failed")
+                continue
+            finally:
+                follow_beside_response(
+                    org=call.org,
+                    namespace=call.namespace,
+                    pairs=follows,
+                    op="memory.suggestion_decide",
+                    agent=new.agent,
+                    user_id=new.user_id,
+                )
+            why = {skipped.key: skipped.reason for skipped in res.skipped}
+            for key, r in part:
+                if key in res.superseded_keys:
+                    retired.append(r)
+                else:
+                    # `unknown`: no live decision the caller can read, which never says one exists.
+                    code = "not_permitted" if why.get(key) == "not_permitted" else "not_found"
+                    call.undecided(r, code)
+    if retired:
+        await _link(call, retired, edges, live, set(), acc)
 
 
 async def _recompute(
@@ -1082,6 +1187,7 @@ def _prompt_row(
         user_id=row.user_id,
         session_id=row.session_id,
         held=new and row.status == PROPOSED_STATUS,
+        stage=memory_stage.row_stage(row) if state and state.kind == "decision" else "",
     )
 
 

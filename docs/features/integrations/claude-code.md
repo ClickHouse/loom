@@ -1874,7 +1874,7 @@ the line reads `unavailable: capture review — the server does not support it y
 ### Suggestions
 
 After a session's memories are saved, Loom can suggest how they relate: a link to another
-memory (rests on, comes from, supports, refutes, tests) or a kind for one (a requirement,
+memory (rests on, comes from, supports, refutes, tests, replaces) or a kind for one (a requirement,
 a hypothesis, an experiment, a decision). A suggestion changes nothing until you accept
 it, whether capture review is on or off. How suggestions are made, and what they cost, is in
 [link and kind suggestions](../memory/link-suggestions.md).

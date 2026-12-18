@@ -8,8 +8,8 @@ seo:
 
 After a coding session's capture writes memories, Loom asks a model how they relate to
 what the namespace already records: that a new memory is a requirement, a hypothesis, an
-experiment or a decision, or that it rests on, comes from, supports, refutes or tests
-another memory. Each answer is a suggestion. A suggestion is not an edge, sets no kind or
+experiment or a decision, that it rests on, comes from, supports, refutes or tests another
+memory, or that a new decision replaces an older one. Each answer is a suggestion. A suggestion is not an edge, sets no kind or
 status and raises no note until a person accepts it. This page covers when suggestions
 are made, what they can say, how they are reviewed and decided, how long they last, the
 model and its cost, and the switches.
@@ -56,15 +56,16 @@ A kind suggestion gives a new memory that has no kind one of the four
 a requirement, a hypothesis (open), an experiment (planned or done) or a decision.
 
 A link suggestion joins a new memory and another memory of the prompt, new or stored, by
-one of five relations:
+one of six relations:
 
-| Relation       | Reads as   | From                                              | To                                    |
-| -------------- | ---------- | ------------------------------------------------- | ------------------------------------- |
-| `depends_on`   | rests on   | a requirement, hypothesis, experiment or decision | a requirement, hypothesis or decision |
-| `derived_from` | comes from | a requirement or decision                         | any memory                            |
-| `supports`     | supports   | any memory                                        | a hypothesis                          |
-| `refutes`      | refutes    | any memory                                        | a hypothesis                          |
-| `tests`        | tests      | an experiment                                     | a hypothesis                          |
+| Relation       | Reads as   | From                                              | To                                       |
+| -------------- | ---------- | ------------------------------------------------- | ---------------------------------------- |
+| `depends_on`   | rests on   | a requirement, hypothesis, experiment or decision | a requirement, hypothesis or decision    |
+| `derived_from` | comes from | a requirement or decision                         | any memory                               |
+| `supports`     | supports   | any memory                                        | a hypothesis                             |
+| `refutes`      | refutes    | any memory                                        | a hypothesis                             |
+| `tests`        | tests      | an experiment                                     | a hypothesis                             |
+| `supersedes`   | replaces   | a new decision a person decided                   | a stored decision recorded as a decision |
 
 A memory's kind is its stored kind, else the kind the same reply suggests for it, else a
 kind suggested for it that waits for review. A planned experiment has no outcome yet, so
@@ -73,6 +74,11 @@ it may only test a hypothesis: a `supports` or `refutes` link from it is left ou
 `refutes` link sets the hypothesis to `refuted`, and each memory that rests on the
 hypothesis gets a `refuted` note
 ([decisions that rest on assumptions](../tasks-and-decisions.md#decisions-that-rest-on-assumptions)).
+
+`supersedes` is suggested only when the new decision's text says the older one is
+replaced or no longer chosen. Its new end is a decided decision: not a proposal, and not
+one the assistant alone stated that no person attested. Its other end is a stored decision
+under a decision key, as `decision.record` writes one: the only kind an accept can retire.
 
 Each link quotes the new memory's own words, which the reviewer reads, and every
 suggestion carries a reason of at most 200 characters and who said the new memory: the
@@ -98,6 +104,14 @@ you" only in that person's own session).
   kind, and an experiment's planned or done status; a hypothesis reads what its evidence
   decides. A link that needs a suggested kind is accepted with that kind in the same call
   or not at all.
+- **Accepting a `supersedes` link** retires the older decision as `decision.record` with
+  `supersedes` does ([superseding a decision](../tasks-and-decisions.md#superseding-a-decision)):
+  it leaves `superseded` with the new decision as its successor, and its record closes. The
+  edge is written only once the older decision has left, so no edge says "replaces" over a
+  decision still served as current. The acceptor may retire team decisions and the new
+  decision's writer's own; an older decision of another person or session, a pinned or
+  locked one, or one that stands above the new decision stays live, and the suggestion
+  stays pending.
 - **Rejecting** writes nothing to the memories and stops the same suggestion for that pair
   coming back.
 - **Held memories.** With capture review on, a suggestion on a memory held for review is

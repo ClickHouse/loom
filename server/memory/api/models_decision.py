@@ -15,7 +15,7 @@ server/memory/app/review_queue.py for decision.review_queue.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, Final, Literal
 
 from pydantic import BaseModel, Field
 
@@ -30,6 +30,9 @@ from server.memory.domain.provenance import DeclaredSourceClass
 from server.memory.domain.review_state import MAX_NOTE_CHARS, MAX_REASON_CHARS, CallerReview
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.base import MCP_HIDDEN
+
+# Decision keys one `decision.record` call may supersede.
+SUPERSEDES_MAX: Final = 5
 
 
 class DecisionRecordInput(BaseModel):
@@ -99,7 +102,7 @@ class DecisionRecordInput(BaseModel):
     # Keys of decisions in this namespace that this one replaces, at most 5: each leaves
     # `superseded` with this decision as its successor, unless `supersedes_skipped` names
     # it; refused with stage `proposed` (422 `supersedes_proposed`).
-    supersedes: list[str] = Field(default_factory=list, max_length=5)
+    supersedes: list[str] = Field(default_factory=list, max_length=SUPERSEDES_MAX)
 
 
 class SupersedeSkipped(BaseModel):
