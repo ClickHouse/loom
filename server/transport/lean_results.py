@@ -24,7 +24,7 @@ from typing import Any, get_args
 
 from server.core.invisible_chars import json_literal
 from server.core.naming import SENTINEL
-from server.core.past_time import Coverage
+from server.core.read_envelope import Coverage
 from server.knowledge.domain import mark_notes
 from server.observability.degradations import on_response
 from server.transport.assistant_call import assistant_call
@@ -151,9 +151,9 @@ def lean(payload: Any, *, top: bool = False) -> Any:
 
 @lru_cache(maxsize=1024)
 def coverage_field(output_model: Any) -> str | None:
-    """The output field typed as the shared coverage block of an answer about another
-    time, or None. Found by type: other outputs have a `coverage` field of their own
-    (an extraction report, a level, a ratio), and those are not this block."""
+    """The output field typed as the shared coverage block (`read_envelope.Coverage`), or
+    None. Found by type: other outputs have a `coverage` field of their own (an
+    extraction report, a level, a ratio), and those are not this block."""
     fields = getattr(output_model, "model_fields", None) or {}
     for name, info in fields.items():
         if info.annotation is Coverage or Coverage in get_args(info.annotation):

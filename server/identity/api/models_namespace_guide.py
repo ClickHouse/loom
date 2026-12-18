@@ -8,7 +8,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from server.core.past_time import Coverage
+from server.core.read_envelope import Coverage
 
 
 class NamespaceGuideGetInput(BaseModel):

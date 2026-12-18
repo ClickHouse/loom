@@ -392,11 +392,18 @@ def admitted(admission: Admission) -> Iterator[Admission]:
         admission.release()
 
 
-def json_reservation(body: bytes) -> int:
-    """The memory a JSON body holds once parsed and validated, at most. Each value or key
+def json_values(body: bytes) -> int:
+    """The values and keys a JSON body holds, at most, counted without parsing it. Each
     follows a `,`, `[`, `{` or `:`; bytes inside strings only raise the count."""
-    values = body.count(b",") + body.count(b"[") + body.count(b"{") + body.count(b":") + 1
-    return JSON_BYTE_FACTOR * len(body) + JSON_VALUE_BYTES * values
+    return body.count(b",") + body.count(b"[") + body.count(b"{") + body.count(b":") + 1
+
+
+def json_reservation(body: bytes) -> int:
+    """The memory reserved for a JSON body once parsed and validated, which covers the
+    shapes `tests/unit/test_admission.py` measures. A body with a character past U+00FF can
+    hold more: `json.loads` decodes the whole body at 2 or 4 bytes a character, and a
+    string holding that character takes that width again."""
+    return JSON_BYTE_FACTOR * len(body) + JSON_VALUE_BYTES * json_values(body)
 
 
 def reserve_json(body: bytes) -> None:

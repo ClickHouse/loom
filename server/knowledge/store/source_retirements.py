@@ -16,6 +16,7 @@ from typing import Any
 from uuid import UUID
 
 from server.core import pg
+from server.core.ch import decision_reads
 from server.core.naming import is_mirror_name
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource, valid_name
@@ -152,32 +153,36 @@ async def write(item: Retirement, *, pending: bool, ch: _CHClient | None = None)
 
 
 async def page(after: tuple[str, str], *, ch: _CHClient | None = None) -> list[dict[str, Any]]:
-    """Global worker discovery, ordered by registration id and org, never file data."""
+    """Global worker discovery, ordered by registration id and org, never file data. A
+    decision statement: a short page leaves a retired copy served."""
     if pg.enabled():
         return await pg_source_retirements.page(PREFIX, after, PAGE_SIZE)
-    rows = await (ch or _default_client()).query_all(
-        f"SELECT org, namespace, state_key, detail, hex(SHA256(org)) AS org_cursor "
-        f"FROM {TABLE} FINAL "
-        "WHERE startsWith(state_key, {prefix:String}) AND state_value = 'pending' "
-        "AND match(state_key, {key_form:String}) "
-        "AND (state_key, org_cursor) > ({key:String}, {org_hash:String}) "
-        f"ORDER BY state_key, org_cursor LIMIT {PAGE_SIZE}",
-        params={
-            "prefix": PREFIX,
-            "key_form": f"^{PREFIX}{_ID_FORM}$",
-            "key": after[0],
-            "org_hash": after[1],
-        },
-    )
+    with decision_reads():
+        rows = await (ch or _default_client()).query_all(
+            f"SELECT org, namespace, state_key, detail, hex(SHA256(org)) AS org_cursor "
+            f"FROM {TABLE} FINAL "
+            "WHERE startsWith(state_key, {prefix:String}) AND state_value = 'pending' "
+            "AND match(state_key, {key_form:String}) "
+            "AND (state_key, org_cursor) > ({key:String}, {org_hash:String}) "
+            f"ORDER BY state_key, org_cursor LIMIT {PAGE_SIZE}",
+            params={
+                "prefix": PREFIX,
+                "key_form": f"^{PREFIX}{_ID_FORM}$",
+                "key": after[0],
+                "org_hash": after[1],
+            },
+        )
     return [dict(r) for r in rows]
 
 
 async def pending(item: Retirement, *, ch: _CHClient | None = None) -> bool:
+    """Whether the retirement still waits: a decision statement, as `page` is."""
     if pg.enabled():
         return await pg_source_retirements.pending(item)
-    row = await (ch or _default_client()).query_one(
-        f"SELECT state_value FROM {TABLE} FINAL WHERE org = {{org:String}} "
-        "AND namespace = {ns:String} AND state_key = {key:String} LIMIT 1",
-        params={"org": item.org, "ns": item.home, "key": item.key},
-    )
+    with decision_reads():
+        row = await (ch or _default_client()).query_one(
+            f"SELECT state_value FROM {TABLE} FINAL WHERE org = {{org:String}} "
+            "AND namespace = {ns:String} AND state_key = {key:String} LIMIT 1",
+            params={"org": item.org, "ns": item.home, "key": item.key},
+        )
     return bool(row and row["state_value"] == "pending")

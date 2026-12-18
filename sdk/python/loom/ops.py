@@ -7917,7 +7917,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     "knowledge.ingest": {"recheck_hidden": ""},
     "knowledge.outline": {"include_hidden": ""},
-    "knowledge.search": {"include_hidden": "", "include_turns": ""},
+    "knowledge.search": {"contains_whole": "", "include_hidden": "", "include_turns": ""},
     "knowledge.synthesize": {"include_hidden": "", "include_turns": ""},
     "knowledge.update_metadata": {
         "auto_anchors": "",
@@ -15852,43 +15852,94 @@ class IdentityDecisionRef(TypedDict, total=False):
 
 
 class Coverage(TypedDict, total=False):
-    "What an answer about the past covers, and what it may leave out."
+    "What a read covered and what it may leave out."
 
-    clock: Required[Literal["record", "world", "both"]]
-    known_as_of: Required[str]  # date-time as ISO-8601 text
-    record_defaulted: Required[bool]
-    as_of: Required[Optional[str]]
-    namespace: Required[str]
     complete: Required[bool]
-    kinds: Required[list["KindCoverage"]]
-    gaps: Required[list["Gap"]]
-    todays: Required[list[str]]
-    precision: Required["Precision"]
-    retention_days: Required[Optional[int]]
-    valid_basis: NotRequired[Optional["ValidBasis"]]
+    legs: NotRequired[list["LegCoverage"]]
+    sources: NotRequired[list["SourceCoverage"]]
+    sources_current: NotRequired[Optional[int]]
+    sources_more: NotRequired[Optional[int]]
+    withheld: NotRequired[dict[str, int]]
+    trimmed: NotRequired[dict[str, int]]
+    gaps: NotRequired[list["Gap"]]
+    facet_counts_scope: NotRequired[Optional[str]]
+    delegation: NotRequired[Optional[str]]
     summary: Required[str]
+    clock: NotRequired[Optional[Literal["record", "world", "both"]]]
+    known_as_of: NotRequired[Optional[str]]
+    record_defaulted: NotRequired[Optional[bool]]
+    as_of: NotRequired[Optional[str]]
+    namespace: NotRequired[Optional[str]]
+    kinds: NotRequired[Optional[list["KindCoverage"]]]
+    todays: NotRequired[Optional[list[str]]]
+    precision: NotRequired[Optional["Precision"]]
+    retention_days: NotRequired[Optional[int]]
+    valid_basis: NotRequired[Optional["ValidBasis"]]
 
 
-class KindCoverage(TypedDict, total=False):
-    "How well one kind of content is answered for at the instants asked."
+class LegCoverage(TypedDict, total=False):
+    "One corpus or source a read searched: its state and why."
 
-    kind: Required[
+    leg: Required[str]
+    state: Required[
         Literal[
-            "memory",
-            "shared",
-            "documents",
-            "skills",
-            "guides",
-            "receipts",
-            "graph",
-            "conversations",
-            "code",
-            "tracker",
+            "searched",
+            "partial",
+            "cut_off",
+            "rate_limited",
+            "unavailable",
+            "skipped",
+            "refused",
+            "not_found",
         ]
     ]
-    level: Required[Literal["exact", "identified", "today_only", "none"]]
-    retained_from: NotRequired[Optional[str]]
     reason: NotRequired[Optional[str]]
+    hits: NotRequired[Optional[int]]
+    ms: NotRequired[Optional[int]]
+    namespaces: NotRequired[Optional[list[str]]]
+    namespaces_more: NotRequired[Optional[int]]
+    held_back: NotRequired[Optional["HeldBack"]]
+    vector: NotRequired[Optional[list["VectorLeg"]]]
+    rerank: NotRequired[Optional["RerankLeg"]]
+    lexical: NotRequired[Optional[str]]
+    literal: NotRequired[Optional[str]]
+    tier: NotRequired[Optional[str]]
+
+
+class HeldBack(TypedDict, total=False):
+    "Hits a leg held back behind a leading answer, and why."
+
+    count: Required[int]
+    reason: Required[
+        Literal["home_fact_leads", "tracker_verdict_leads", "loom_output", "below_precision_floor"]
+    ]
+
+
+class VectorLeg(TypedDict, total=False):
+    "The vector index method one namespace's leg read with."
+
+    namespace: Required[str]
+    method: Required[str]
+    skipped: NotRequired[Optional[str]]
+
+
+class RerankLeg(TypedDict, total=False):
+    "The second-stage reranker a leg's head went through, or why it did not."
+
+    endpoint: Required[str]
+    state: Required[Literal["applied", "skipped"]]
+    reason: NotRequired[Optional[str]]
+
+
+class SourceCoverage(TypedDict, total=False):
+    "A source a read drew on, and how current its copy is."
+
+    name: Required[str]
+    kind: Required[str]
+    mode: NotRequired[Optional[str]]
+    state: Required[Literal["current", "behind", "not_syncing", "paused", "unknown"]]
+    last_synced_at: NotRequired[Optional[str]]
+    lag_bound_s: NotRequired[Optional[int]]
 
 
 class Gap(TypedDict, total=False):
@@ -15921,6 +15972,28 @@ class Gap(TypedDict, total=False):
         ]
     ]
     count: NotRequired[Optional[int]]
+
+
+class KindCoverage(TypedDict, total=False):
+    "How well one kind of content is answered for at the instants asked."
+
+    kind: Required[
+        Literal[
+            "memory",
+            "shared",
+            "documents",
+            "skills",
+            "guides",
+            "receipts",
+            "graph",
+            "conversations",
+            "code",
+            "tracker",
+        ]
+    ]
+    level: Required[Literal["exact", "identified", "today_only", "none"]]
+    retained_from: NotRequired[Optional[str]]
+    reason: NotRequired[Optional[str]]
 
 
 class Precision(TypedDict, total=False):
@@ -20511,6 +20584,7 @@ class KnowledgeSearchInput(TypedDict, total=False):
     cursor: NotRequired[Optional[str]]
     match: NotRequired[Literal["any", "all"]]
     contains: NotRequired[Optional[str]]
+    contains_whole: NotRequired[bool]
     lexical_weight: NotRequired[float]
     narrow_spans: NotRequired[bool]
     include_turns: NotRequired[bool]
@@ -20553,6 +20627,7 @@ class KnowledgeSearchBody(TypedDict, total=False):
     cursor: NotRequired[Optional[str]]
     match: NotRequired[Literal["any", "all"]]
     contains: NotRequired[Optional[str]]
+    contains_whole: NotRequired[bool]
     lexical_weight: NotRequired[float]
     narrow_spans: NotRequired[bool]
     include_turns: NotRequired[bool]
@@ -22894,6 +22969,7 @@ class KnowledgeVectorSearchSetOutput(TypedDict, total=False):
     reference: NotRequired[Optional["VectorSearchReference"]]
     eligible: Required[bool]
     refusal: NotRequired[str]
+    class_defaults: NotRequired[list["VectorClassDefault"]]
     changed: NotRequired[bool]
 
 
@@ -22914,6 +22990,16 @@ class VectorSearchReference(TypedDict, total=False):
     recall_brute_force: Required[float]
     p95_hnsw_ms: Required[float]
     p95_brute_force_ms: Required[float]
+
+
+class VectorClassDefault(TypedDict, total=False):
+    "One vector class and its default method, a platform setting no search reads."
+
+    vector_class: Required[
+        Literal["documents", "memory", "code", "conversations", "entities", "tracker", "other"]
+    ]
+    method: Required[Literal["exact", "codes_first", "hnsw", "ivf"]]
+    exact_tables: NotRequired[list[str]]
 
 
 class KnowledgeVectorSearchStatusInput(TypedDict, total=False):
@@ -22965,6 +23051,7 @@ class KnowledgeVectorSearchStatusOutput(TypedDict, total=False):
     reference: NotRequired[Optional["VectorSearchReference"]]
     eligible: Required[bool]
     refusal: NotRequired[str]
+    class_defaults: NotRequired[list["VectorClassDefault"]]
 
 
 class LearningsListInput(TypedDict, total=False):
@@ -25307,7 +25394,7 @@ class EvidenceDigest(TypedDict, total=False):
 
 
 class EvidenceEdge(TypedDict, total=False):
-    "One live `loom.operator_edges` row: a typed link the"
+    "One live typed link of `loom.operator_edges`, once whichever authors hold it: the"
 
     from_key: Required[str]
     to_key: Required[str]
@@ -26627,6 +26714,7 @@ class MemoryLinkOutput(TypedDict, total=False):
     kept_old_edge: NotRequired[Optional["KeptOldEdge"]]
     status_set: NotRequired[list["StatusSet"]]
     status_deferred: NotRequired[bool]
+    other_authors: NotRequired[int]
 
 
 class KeptOldEdge(TypedDict, total=False):
@@ -29725,6 +29813,7 @@ class NamespaceGetOutput(TypedDict, total=False):
     logging_never_set: NotRequired[bool]
     own: NotRequired[bool]
     own_with_personal_token: NotRequired[bool]
+    completes_registration: NotRequired[bool]
     capture_generation_io: NotRequired[Optional[bool]]
     coverage_sweep: NotRequired[Optional[bool]]
     user_corrections: NotRequired[Optional[bool]]
@@ -30060,6 +30149,7 @@ class NamespaceListMineBody(TypedDict, total=False):
 class NamespaceListMineOutput(TypedDict, total=False):
     rows: Required[list["MineEntry"]]
     token_roles_read: NotRequired[bool]
+    completes_registration: NotRequired[list["CompletableEntry"]]
 
 
 class MineEntry(TypedDict, total=False):
@@ -30080,6 +30170,14 @@ class MineEntry(TypedDict, total=False):
     in_sessions: NotRequired[Optional[bool]]
     open_document_drafts: NotRequired[Optional[int]]
     open_marks: NotRequired[Optional[int]]
+
+
+class CompletableEntry(TypedDict, total=False):
+    namespace: Required[str]
+    kind: NotRequired[str]
+    visibility: NotRequired[Literal["private", "public"]]
+    title: NotRequired[str]
+    description: NotRequired[str]
 
 
 class NamespaceListOntologyInput(TypedDict, total=False):
@@ -31504,6 +31602,7 @@ class OrgIssuer(TypedDict, total=False):
     audiences: Required[list[str]]
     enabled: Required[bool]
     version: Required[int]
+    required_claims: NotRequired[Optional[dict[str, str]]]
 
 
 class OrgIssuersSetInput(TypedDict, total=False):
@@ -31514,6 +31613,7 @@ class OrgIssuersSetInput(TypedDict, total=False):
     jwks_url: NotRequired[Optional[str]]
     audiences: NotRequired[Optional[list[str]]]
     enabled: NotRequired[Optional[bool]]
+    required_claims: NotRequired[Optional[dict[str, str]]]
 
 
 class OrgIssuersSetBody(TypedDict, total=False):
@@ -31524,6 +31624,7 @@ class OrgIssuersSetBody(TypedDict, total=False):
     jwks_url: NotRequired[Optional[str]]
     audiences: NotRequired[Optional[list[str]]]
     enabled: NotRequired[Optional[bool]]
+    required_claims: NotRequired[Optional[dict[str, str]]]
 
 
 class OrgListInput(TypedDict, total=False):

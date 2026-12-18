@@ -79,6 +79,7 @@ import {
   syncCounts,
   syncRequestWords,
   STORE_WORDS,
+  startedStoreCheck,
   storeCheckRowLine,
   unconvertedDetail,
   withheldSourcesWords,
@@ -90,7 +91,7 @@ import {
   type SourceCaller,
   type SyncTone,
 } from "../lib/knowledgeSources";
-import { notApplied } from "../lib/notApplied";
+import { NotAppliedError } from "../lib/notApplied";
 import { isOpAbsent } from "../lib/opAbsent";
 import { RULE_WORDS } from "../lib/sourceRules";
 import { hasPlatformAdminClaim } from "../lib/role";
@@ -854,8 +855,12 @@ function ScopedSourcesList({
   };
   // A source added to this place. Its first sync waits for the sync worker's pass; where
   // everyone who can see the place reads the copies (`shared`), a request starts the turn
-  // sooner, so the toast offers one. With sync off nothing runs, and the list says so.
-  const added = (name: string, shared: boolean) => {
+  // sooner, so the toast offers one. With sync off nothing runs, and the list says so. One
+  // stored without a field the form sent (`complete` false) gets no toast: the dialog says
+  // what it lacks.
+  const added = (name: string, shared: boolean, complete: boolean) => {
+    reload();
+    if (!complete) return;
     const syncs = state.kind === "ready" && state.enabled;
     const requestSync = () => {
       syncKnowledgeSourceNow(id, name, false).then(
@@ -871,22 +876,22 @@ function ScopedSourcesList({
       "ok",
       syncs && shared ? { action: { label: "Sync now", run: requestSync } } : {},
     );
-    reload();
   };
 
   // A recording source's Zoom check that failed or went stale: another one starts.
   const checkStore = (name: string) => {
-    setSourceRetention(id, name, { start_store_check: true }).then(
-      (out) => {
-        if (notApplied(out, ["start_store_check"]).length || !out.store_check) {
-          toast(STORE_WORDS.unsupported, "info");
-          return;
-        }
-        toast(`Loom is checking Zoom for ${name}. The row shows when the check is done.`, "ok");
-        reload();
-      },
-      (e: unknown) => toastError(`Couldn't start the Zoom check of ${name}`, e),
-    );
+    setSourceRetention(id, name, { start_store_check: true })
+      .then(startedStoreCheck)
+      .then(
+        () => {
+          toast(`Loom is checking Zoom for ${name}. The row shows when the check is done.`, "ok");
+          reload();
+        },
+        (e: unknown) =>
+          e instanceof NotAppliedError
+            ? toast(e.message, "info")
+            : toastError(`Couldn't start the Zoom check of ${name}`, e),
+      );
   };
 
   // A source whose sync stopped because Loom couldn't read its legal holds or the words
@@ -1087,14 +1092,15 @@ function ScopedSourcesList({
             onOpenChange={(v) => {
               if (!v) setAdding(false);
             }}
-            onAdded={(name, to, shared) => {
+            onAdded={(name, to, shared, complete) => {
               if (to.namespace === namespace) {
-                added(name, shared);
+                added(name, shared, complete);
                 return;
               }
               // It landed elsewhere: the list in view holds nothing new to read, and Open
-              // is the toast's one action. Sync now is on the source's row there.
-              toast(`Added ${name} to ${to.title}`, "ok", {
+              // is the toast's one action. Sync now is on the source's row there. One stored
+              // without a field keeps Open in a toast that is no success.
+              toast(`Added ${name} to ${to.title}`, complete ? "ok" : "info", {
                 action: { label: "Open", run: () => destinations.onOpenPlace(to.namespace) },
               });
             }}
@@ -1114,7 +1120,7 @@ function ScopedSourcesList({
             onOpenChange={(v) => {
               if (!v) setAdding(false);
             }}
-            onAdded={(name, _to, shared) => added(name, shared)}
+            onAdded={(name, _to, shared, complete) => added(name, shared, complete)}
             onAssigned={assigned}
           />
         </Suspense>

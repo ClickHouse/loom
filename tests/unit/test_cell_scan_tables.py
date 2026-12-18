@@ -244,6 +244,7 @@ _DATA_TABLES = frozenset(
         "loom.task_poster_policies",
         "loom.task_webhook_cursor",
         "loom.tasks",
+        "loom.upstream_budgets_km",
         "loom.user_state",
         "loom.working_memory",
     }

@@ -243,11 +243,12 @@ class MemoryProposal(BaseModel):
     # `checks_unread`), and for a token narrowed below the namespace.
     checks: ProposalChecks | None = None
     # The namespace a copy rule's run copied the proposal's text from, as stored on its
-    # row. "" for a proposal no rule's run wrote, and for text proposed again or revised
-    # at the key of a run's proposal.
+    # row. "" for a proposal no rule's run wrote, for text proposed again or revised at the
+    # key of a run's proposal, and for a source the caller does not read.
     copied_from: str = ""
-    # `<rule_id>@<revision>` of the copy rule whose run wrote the proposal's text. Set
-    # and "" with `copied_from`.
+    # `<rule_id>@<revision>` of the copy rule whose run wrote the proposal's text. "" for
+    # a proposal no rule's run wrote, and set without `copied_from` for a source the
+    # caller does not read.
     copy_rule: str = ""
     # The proposal's citations, checked now under the caller's token. None for a
     # proposal that cites nothing and for a `high` row; a proposal whose text the

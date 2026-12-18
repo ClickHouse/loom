@@ -69,6 +69,16 @@ class ValidationError(LoomServerError):
     status_code = 422
 
 
+class SelfLinkError(ValidationError):
+    """422 — `memory.link` names one key at both ends of an edge, or as its own successor:
+    a key never links to itself, and nothing was written. `field` is `to_key` for equal
+    ends, or `successor_key` for a re-point whose successor is the edge's `from_key`. A
+    tombstone of a self link stored before this refusal is accepted."""
+
+    code = "SELF_LINK"
+    status_code = 422
+
+
 class VectorInputTooLargeError(ValidationError):
     """422 — an entity filter exceeds 64 raw names, or its summary seeds exceed 256
     distinct names. Narrow the query or filter; the names asked are never truncated
@@ -1189,7 +1199,9 @@ class OverloadedError(LoomServerError):
     live replica runs a build that drops them, and a `hypothesis.record`,
     `requirement.record`, `experiment.record` or `memory.set_aside` while one does
     (`retry_after_s` 30; nothing was written); a `code.scip_ingest` part whose upload lease
-    ended before it was stored (`retry_after_s` 1; nothing was stored).
+    ended before it was stored (`retry_after_s` 1; nothing was stored); an `org.issuers.set`
+    naming required claim conditions while a live replica runs a build that does not enforce
+    them (`reason: "rollout_incomplete"`, `retry_after_s` 30; nothing was written).
     Safe to resend on an idempotent op, or when it came before the handler ran;
     `retry_after_s` is the wait."""
 

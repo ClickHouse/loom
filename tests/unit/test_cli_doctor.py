@@ -189,8 +189,52 @@ def test_doctor_exit_code_0_when_all_pass(
     rc = _cmd_doctor(argparse.Namespace())
     out = capsys.readouterr().out
     assert "[PASS]  clickhouse_preflight" in out
+    assert "[PASS]  clickhouse_version" in out
     assert rc == 0
     assert re.search(r"All \d+ checks passed\.", out), out
+
+
+def test_the_clickhouse_version_line_compares_the_oldest_replica_with_the_floor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """PASS names the version and the floor; FAIL below the floor carries the refusal boot
+    gives; an unreadable version fails the line without crashing the doctor."""
+    from server.cli import doctor
+    from server.core.schema import preflight
+
+    def answers(value: str | Exception) -> None:
+        def read() -> str:
+            if isinstance(value, Exception):
+                raise value
+            return value
+
+        monkeypatch.setattr(preflight, "read_oldest_version", read)
+
+    answers("26.9.1.882")
+    assert doctor._doctor_clickhouse_version() == (
+        "clickhouse_version",
+        doctor.PASS,
+        "ClickHouse 26.9.1.882 on every replica; floor 26.8.66.20",
+    )
+    answers("26.8.12.3")
+    assert doctor._doctor_clickhouse_version() == (
+        "clickhouse_version",
+        doctor.FAIL,
+        "ClickHouse 26.8.12.3 is older than 26.8.66.20, the oldest release Loom runs on: "
+        "upgrade ClickHouse",
+    )
+    answers(preflight.PreflightError("cannot read every replica's version: down"))
+    assert doctor._doctor_clickhouse_version() == (
+        "clickhouse_version",
+        doctor.FAIL,
+        "cannot read every replica's version: down",
+    )
+    answers(TimeoutError("read timed out"))
+    assert doctor._doctor_clickhouse_version() == (
+        "clickhouse_version",
+        doctor.FAIL,
+        "TimeoutError: read timed out",
+    )
 
 
 def test_doctor_exit_code_1_when_any_fail(

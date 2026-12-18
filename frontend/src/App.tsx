@@ -23,6 +23,7 @@ import {
   type WhoAmI,
 } from "./api";
 import { hasOwnReach, readsOrg } from "./lib/role";
+import { openedOrg } from "./lib/openedOrg";
 import {
   authOffLanding,
   canReadNamespace,
@@ -482,7 +483,8 @@ export default function App() {
         const saved = getSavedNamespace();
         const linked = linkedNamespace();
         const claims = w.namespaces || [];
-        const effectiveOrg = w.org || "dev";
+        // A platform admin works in the org it opened from Admin → Orgs, for this tab.
+        const effectiveOrg = openedOrg(w) || w.org || "dev";
         // The boot joins the membership read that started before whoami when the token's org
         // claim is the verified one. The list read beside it is this boot's where its key is the
         // one whoami gives; under another (a session whoami names no subject for) it is read now.

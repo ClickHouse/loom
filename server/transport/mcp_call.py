@@ -39,6 +39,7 @@ from server.core.listed_names import quoted_name, shown_name
 from server.core.logging_config import log_value
 from server.core.naming import named, present
 from server.core.nesting import MAX_NESTING, nests_past
+from server.core.request_ids import bind_request
 from server.core.ttl_cache import TtlCache
 from server.identity.app.caller_home import home_namespace, search_home
 from server.observability import capture_consent, genai, invocation, otel
@@ -64,7 +65,6 @@ from server.transport import gates
 from server.transport import mcp_runs as _mcp_runs
 from server.transport._common import (
     begin_call,
-    bind_request,
     errors_more,
     ledger_arguments,
     ledger_identity,

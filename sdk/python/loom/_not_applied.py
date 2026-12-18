@@ -9,7 +9,7 @@ the answer field only a server that applied each one sends. The transport checks
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from typing import Any
 
 from loom.errors import NotAppliedError, OlderReplicaError
@@ -25,7 +25,7 @@ AUDIENCE_HEADER = "X-Loom-Audience"
 _EACH = "entries[]."
 
 
-def not_applied(answer: Mapping[str, Any], sent: Collection[str]) -> list[str]:
+def not_applied(answer: Mapping[str, Any], sent: Iterable[str]) -> list[str]:
     """The fields of `sent` the answer names in `ignored_args`, in `sent`'s order."""
     ignored = answer.get("ignored_args") or ()
     return [f for f in sent if f in ignored]

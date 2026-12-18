@@ -35,7 +35,7 @@ from server.knowledge.workers import retired_purge as purge_worker
 from server.memory.domain.provenance import pipeline_actor
 from tests.integration._in_process import run
 from tests.integration._resources import unique_org
-from tests.integration._sources import seed_source
+from tests.integration._sources import retirement, seed_source
 
 NAME = "weekly-planning"
 COLUMNS = [
@@ -186,12 +186,7 @@ def test_a_removed_sources_held_document_waits_and_a_release_retires_it(
     assert api.live(held) and not any(api.live(u) for u in free)
     (record,) = _records(org, ns, "deferred")
     assert (record.source_uri, record.cause, record.hold_ids) == (held, "source_retired", (1,))
-    pending = ch_client.query(
-        "SELECT pending_delete FROM loom.knowledge_sources FINAL WHERE org = {o:String}"
-        " AND namespace = {n:String} AND name = {name:String}",
-        parameters={"o": org, "n": ns, "name": NAME},
-    ).result_rows
-    assert pending == [(False,)]
+    assert retirement(ch_client, org, ns, "pending_delete") == [(False,)]
 
     got = api.ok("knowledge.legal_hold.get", hold_id="H-1", waiting_only=True)
     assert got["hold"]["deferred_deletions"] == {"source_retired": 1}

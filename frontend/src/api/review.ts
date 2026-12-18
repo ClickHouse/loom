@@ -368,10 +368,11 @@ export interface MemoryProposal {
    *  release behind. */
   checks?: SuiteChecks | null;
   /** The namespace a copy rule's run copied the text from; "" for a proposal no rule's run
-   *  wrote, and absent from a server a release behind. */
+   *  wrote and for a source the caller does not read, and absent from a server a release
+   *  behind. */
   copied_from?: string;
-  /** `<rule_id>@<revision>` of the copy rule whose run wrote the text; set and empty with
-   *  `copied_from`. */
+  /** `<rule_id>@<revision>` of the copy rule whose run wrote the text; "" for a proposal no
+   *  rule's run wrote, and set without `copied_from` for a source the caller does not read. */
   copy_rule?: string;
   /** The proposal's citations as the server checked them for this caller on this read.
    *  Null for a proposal that cites nothing; absent from a server a release behind. */

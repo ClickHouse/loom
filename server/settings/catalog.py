@@ -38,7 +38,7 @@ from pydantic import (
     model_validator,
 )
 
-from server.core import org_patterns
+from server.core import claim_conditions, star_patterns
 from server.core.document_formats import route_key
 from server.core.embedding_space import inferred_provider
 from server.core.numbers import parse_budget_value
@@ -126,11 +126,13 @@ def _public_numbers(pem: str) -> object:
 
 @dataclass(frozen=True)
 class EndUserIssuer:
-    """One end-user issuer: the orgs its tokens may name and where its keys are."""
+    """One end-user issuer: the orgs its tokens may name, where its keys are, and the
+    claims each of its tokens must carry."""
 
     orgs: tuple[str, ...]
     jwks_url: str = ""
     keys: dict[str, str] = dataclass_field(default_factory=dict)
+    required_claims: claim_conditions.Conditions = ()
 
     @classmethod
     def parse(cls, issuer: str, spec: object) -> EndUserIssuer:
@@ -153,18 +155,21 @@ class EndUserIssuer:
             raise ValueError(f"end-user issuer {issuer!r}: `keys` maps kid to a public PEM")
         if not jwks_url and not keys:
             raise ValueError(f"end-user issuer {issuer!r}: give `jwks_url` or `keys`")
-        unknown = sorted(set(spec) - {"orgs", "jwks_url", "keys"})
+        unknown = sorted(set(spec) - {"orgs", "jwks_url", "keys", "required_claims"})
         if unknown:
             raise ValueError(f"end-user issuer {issuer!r}: unknown fields {unknown}")
         return cls(
             orgs=tuple(o.strip() for o in orgs),
             jwks_url=jwks_url,
             keys={str(k): str(v) for k, v in keys.items()},
+            required_claims=claim_conditions.parse(
+                spec.get("required_claims", {}), what=f"end-user issuer {issuer!r}"
+            ),
         )
 
     def signs_for(self, org: str) -> bool:
         """Whether this issuer's tokens may name `org`: listed, or under a `prefix*`."""
-        return any(org_patterns.matches(o, org) for o in self.orgs)
+        return any(star_patterns.matches(o, org) for o in self.orgs)
 
 
 def _one_mailbox(raw: str) -> str:
@@ -694,15 +699,18 @@ class AuthSettings(BaseModel):
 
     # The services that sign a short-lived token per end user (a chat app in
     # front of Loom): JSON (or base64 JSON) {issuer: {"orgs": [...], "jwks_url":
-    # "https://…", "keys": {kid: RS256 public PEM}}}. `orgs` lists the orgs its
-    # tokens may name (exact names, or `prefix*`); its keys come from `jwks_url`
-    # (fetched on first use, again past `jwt_end_user_jwks_refresh_seconds`) and/or
-    # `keys`. A key here verifies only its own issuer's tokens, and only as an end user
-    # (`sub: user:<id>`, one listed `org`, an optional `agent: agent:<id>`),
-    # never any other token. Under the Postgres authority an org's admin also registers the
-    # org's own issuers with org.issuers.set. Empty: no end-user tokens of the deployment's
-    # issuers. A non-loopback bind refuses an inline RSA key under 2048 bits; a fetched
-    # symmetric key, or RSA key under 2048 bits, is dropped.
+    # "https://…", "keys": {kid: RS256 public PEM}, "required_claims": {...}}}. `orgs`
+    # lists the orgs its tokens may name (exact names, or `prefix*`); its keys come from
+    # `jwks_url` (fetched on first use, again past `jwt_end_user_jwks_refresh_seconds`)
+    # and/or `keys`. `required_claims` maps a claim name to an exact value or `prefix*`,
+    # at most 16 and never a bare `*`: every token must meet all of them, or it is refused
+    # (401, reason `authorized_party`), so a token the service signed for another
+    # application (its `azp`, say) is not accepted. A key here verifies only its own
+    # issuer's tokens, and only as an end user (`sub: user:<id>`, one listed `org`, an
+    # optional `agent: agent:<id>`), never any other token. Under the Postgres authority an
+    # org's admin also registers the org's own issuers with org.issuers.set. Empty: no
+    # end-user tokens of the deployment's issuers. A non-loopback bind refuses an inline RSA
+    # key under 2048 bits; a fetched symmetric key, or RSA key under 2048 bits, is dropped.
     jwt_end_user_issuers_json: str = ""
     # The longest an end-user token may live, from its `iat` to its `exp`.
     jwt_end_user_max_ttl_seconds: int = Field(default=300, ge=60, le=3600)
@@ -734,7 +742,7 @@ class AuthSettings(BaseModel):
         # `user:<id>` names one person per org, so one issuer alone signs for an org.
         for (a, spec_a), (b, spec_b) in itertools.combinations(issuers.items(), 2):
             shared = [
-                (x, y) for x in spec_a.orgs for y in spec_b.orgs if org_patterns.overlap(x, y)
+                (x, y) for x in spec_a.orgs for y in spec_b.orgs if star_patterns.overlap(x, y)
             ]
             if shared:
                 raise ValueError(f"end-user issuers {a!r} and {b!r} both sign for {shared[0]}")
@@ -1103,8 +1111,7 @@ class ClickHouseSettings(BaseModel):
     # --- vector search ---
     # Send `vector_search_use_quantized_codes = 1` on vector-ranked reads whose
     # column has a `Quantized(...)` codec and whose table has no patch parts:
-    # a codes-first scan plus full-precision rescore. A replica that rejects
-    # the setting (code 115) drops the fragment and retries.
+    # a codes-first scan plus full-precision rescore.
     vector_search_quantized_codes: bool = True
     # Refuse a `loom migrate` run, and so the boot migration, while new vector tables
     # would be created plain: a plain table is coded only by a rebuild with every writer
@@ -2889,6 +2896,31 @@ class KnowledgeSettings(BaseModel):
     # Live chunks a namespace must hold before knowledge.vector_search_set accepts
     # `hnsw`: below it brute force is as fast.
     knowledge_vector_index_min_chunks: Annotated[int, LIVE] = Field(default=200_000, ge=0)
+    # The default vector search method of documents: `exact`, `codes_first` or `hnsw`.
+    # Reported only: a search reads the namespace's `method` row, brute force with none.
+    vector_method_default_documents: Annotated[Literal["exact", "codes_first", "hnsw"], LIVE] = (
+        "hnsw"
+    )
+    # The default vector search method of memories: `exact` or `codes_first` (exact on a
+    # table without a codec). No search reads it.
+    vector_method_default_memory: Annotated[Literal["exact", "codes_first"], LIVE] = "codes_first"
+    # The default vector search method of a code branch's chunks, summaries and answers:
+    # `exact` or `codes_first` (exact on a table without a codec). No search reads it.
+    vector_method_default_code: Annotated[Literal["exact", "codes_first"], LIVE] = "codes_first"
+    # The default vector search method of conversations and session summaries: `exact` or
+    # `codes_first` (exact on a table without a codec). No search reads it.
+    vector_method_default_conversations: Annotated[Literal["exact", "codes_first"], LIVE] = (
+        "codes_first"
+    )
+    # The default vector search method of entities: `exact` or `codes_first` (exact on a
+    # table without a codec). No search reads it.
+    vector_method_default_entities: Annotated[Literal["exact", "codes_first"], LIVE] = "codes_first"
+    # The default vector search method of tracker items: `exact` or `codes_first` (exact on
+    # a table without a codec). No search reads it.
+    vector_method_default_tracker: Annotated[Literal["exact", "codes_first"], LIVE] = "codes_first"
+    # The default vector search method of categories, query nodes and events: `exact` or
+    # `codes_first` (exact on a table without a codec). No search reads it.
+    vector_method_default_other: Annotated[Literal["exact", "codes_first"], LIVE] = "codes_first"
     # Seconds a replaced chunk version of a document of class `imported` is kept before
     # knowledge_retired_purge deletes it (a deleted one's, at least 90 days after the
     # delete); 0 keeps every version, 1 to 3599 is refused. Other classes keep every version.
@@ -6422,6 +6454,16 @@ class RateLimitSettings(BaseModel):
     # ClickHouse slots) that only orgs holding at most an eighth of that share may take;
     # a Postgres web process adds 2 such connections beside pg_pool_max_size. 0 = none.
     tenant_pool_reserve: Annotated[float, LIVE] = Field(default=0.0, ge=0.0, le=0.5)
+    # The rate of an upstream budget with no declared, header or learned limit, requests
+    # a second, shared by every process (docs/architecture/upstream-budgets.md).
+    upstream_budget_unknown_rps: Annotated[float, LIVE] = Field(default=5.0, gt=0, le=10_000)
+    # Seconds a source worker's reservation lasts without a renewal; per-call grants are
+    # sent within it.
+    upstream_budget_lease_seconds: Annotated[int, LIVE] = Field(default=5, ge=1, le=60)
+    # The sync principal's weight in an upstream budget's fair share; a live caller weighs 1.
+    upstream_budget_sync_weight: Annotated[float, LIVE] = Field(default=1.0, ge=0.1, le=100)
+    # Off: one GCRA per budget, with no shares between principals.
+    upstream_budget_fair_share: Annotated[bool, LIVE] = True
 
 
 # ===== Runtime ================================================================

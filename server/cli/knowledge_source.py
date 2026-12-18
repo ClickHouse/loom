@@ -53,6 +53,7 @@ from typing import Any
 from urllib.parse import urljoin
 
 from server.cli._client import (
+    THEN_RETRY,
     UNDECLARED_HINT,
     add_client_options,
     answered_detail,
@@ -60,6 +61,7 @@ from server.cli._client import (
     declares,
     detail_line,
     jwt_claims,
+    not_applied_line,
     not_signed_in,
     option,
     post_op,
@@ -69,7 +71,9 @@ from server.cli._client import (
     sdk_words,
     server_shown,
     session_words,
+    stored_without,
     typed_command,
+    unapplied,
 )
 from server.cli._paths import create_private
 from server.cli._transcript_exports import sanitize_display_title
@@ -1079,14 +1083,12 @@ def _cmd_list(args: argparse.Namespace) -> int:
 
 _RECORDING_ITEMS = "a recording source takes --meeting-id, not --link or --item-json"
 _MEETING_ID_ALONE = "--meeting-id and --recording-links go with --kind recording"
-_LINKS_NOT_ADDED = (
-    "Added without recording links: the server that answered does not support them yet. "
-    "Turn them on once every replica runs this build."
-)
-_RETENTION_NOT_ADDED = "This server can't apply retention yet. Set it after the upgrade with:"
+# What to do about a field an older server added the source without, after the line that
+# says it was not applied.
+_LINKS_NOT_ADDED = "Turn recording links on once every replica runs this build."
+_RETENTION_NOT_ADDED = "Set the retention after the upgrade with:"
 _RULES_NOT_ADDED = (
-    "This server can't apply exclusion rules yet. Add them after the upgrade with the SDK "
-    "CLI's `sources rules add`."
+    "Add the exclusion rules after the upgrade with the SDK CLI's `sources rules add`."
 )
 _FOLLOW_NOT_ADDED = (
     "This server can't apply follow-the-store yet. Turn it on in Privacy and retention… "
@@ -1196,8 +1198,9 @@ def _cmd_add(args: argparse.Namespace) -> int:
         body["members_notified"] = True
     if args.kind.strip().lower() == "slack" and (args.dry_run or "members_notified" not in body):
         return _slack_dry_run(args, body)
-    then = {"retention": f"  {_retention_command(args)}"} if retention else {}
-    check = _AppliedCheck(body, then)
+    after = {"retention": f"  {_retention_command(args)}"} if retention else {}
+    # A dry run stores nothing, so its line asks for the add again after the upgrade.
+    check = _AppliedCheck(body, after, stored=not args.dry_run)
     code = check.exit_code(_call(args, "knowledge.source.add", body, show=check, whole=True))
     if code or args.dry_run or not args.follow_store:
         return code
@@ -1218,16 +1221,8 @@ _TELL_MEMBERS = (
     "--members-notified."
 )
 _NO_NOTICE = "Loom could not build the notice. Check again."
-_NOT_APPLIED = (
-    "The server that answered did not apply {field}: a Loom process runs an older build; "
-    "retry once the rollout is done."
-)
-# The fields an add or update sends that an older server may not apply, each with the line
-# it prints then.
-_CHECKED_FIELDS: Mapping[str, str] = {
-    "members_notified": _NOT_APPLIED.format(field="members_notified"),
-    "backfill_days": _NOT_APPLIED.format(field="backfill_days"),
-    "read_again": _NOT_APPLIED.format(field="read_again"),
+# The line an add prints after the not-applied line for a field it has a remedy for.
+_REMEDY: Mapping[str, str] = {
     "recording_links": _LINKS_NOT_ADDED,
     "retention": _RETENTION_NOT_ADDED,
     "rules": _RULES_NOT_ADDED,
@@ -1300,24 +1295,45 @@ def _slack_dry_run(args: argparse.Namespace, body: dict[str, Any]) -> int:
     return 0 if asked else 2
 
 
-class _AppliedCheck:
-    """An answer's `show`: the answer as JSON, then on stderr a line for each field of
-    `_CHECKED_FIELDS` the request sent and the answer's `ignored_args` names, which an
-    older server answers without applying it, each followed by its line of `then`."""
+def _asked(body: Mapping[str, Any]) -> list[str]:
+    """The fields of an add or update body that carry what the run asked: not the source's
+    name or the dry-run switch every add sends, and not an item list sent empty. A server
+    that stops reading a field still names it in `ignored_args`, so a key every body
+    carries would otherwise read as not applied. `mine_decisions: False` is a choice."""
+    return [
+        k for k, v in body.items() if k not in ("name", "dry_run") and v is not None and v != []
+    ]
 
-    def __init__(self, body: dict[str, Any], then: Mapping[str, str] | None = None) -> None:
+
+class _AppliedCheck:
+    """An answer's `show`: the answer as JSON, then on stderr one not-applied line for the
+    fields the run asked (`_asked`) that the answer's `ignored_args` names (an older server
+    answers without applying them). `stored`: the request was an add that made the source,
+    which now stands without them, so the line says so, never asks for the add again, and
+    each field's `_REMEDY` and line of `after` follow it."""
+
+    def __init__(
+        self, body: dict[str, Any], after: Mapping[str, str] | None = None, *, stored: bool = False
+    ) -> None:
         self.body = body
-        self.then = then or {}
+        self.after = after or {}
+        self.stored = stored
         self.missed: list[str] = []
 
     def __call__(self, out: dict[str, Any]) -> None:
-        print(json.dumps(out, indent=2, sort_keys=True))
-        ignored = out.get("ignored_args") or []
-        self.missed = [f for f in _CHECKED_FIELDS if f in self.body and f in ignored]
+        # Flushed: a script reads standard output whole before the line on standard error.
+        print(json.dumps(out, indent=2, sort_keys=True), flush=True)
+        self.missed = unapplied(out, _asked(self.body))
+        if not self.missed:
+            return
+        then = stored_without(self.missed, "the source") if self.stored else THEN_RETRY
+        print(not_applied_line(self.missed, then), file=sys.stderr)
+        if not self.stored:
+            return
         for field in self.missed:
-            print(_CHECKED_FIELDS[field], file=sys.stderr)
-            if field in self.then:
-                print(self.then[field], file=sys.stderr)
+            for line in (_REMEDY.get(field), self.after.get(field)):
+                if line:
+                    print(line, file=sys.stderr)
 
     def exit_code(self, code: int) -> int:
         """1 for an answer that left a sent field unapplied, else `code`."""

@@ -546,10 +546,10 @@ assistant:
 # release's web pods, the extractor's pods (with extractor.enabled), the dev
 # ClickHouse (with devClickhouse.enabled), the EKS Pod Identity agent, and TCP
 # 443, the ClickHouse port and postgres.port (with postgres.host) anywhere except
-# `egressExcept` (providers, the IdP and git remotes
-# have no fixed range); a ClickHouse or Postgres inside the cluster needs an
-# extraEgress rule. Off, `guardMetadata` gives the Loom pods an egress-only policy
-# that allows every pod and every address but `egressExcept`.
+# `egressExcept` (providers, the IdP and git remotes have no fixed range), unless
+# `components` lists a component's destinations; a ClickHouse or Postgres inside
+# the cluster needs an extraEgress rule. Off, `guardMetadata` gives the Loom pods an
+# egress-only policy that allows every pod and every address but `egressExcept`.
 networkPolicy:
   enabled: false
   # NetworkPolicy peers allowed to reach the pods (the ALB's subnets, the
@@ -571,6 +571,19 @@ networkPolicy:
   # More egress rules for the full policy (enabled: true), e.g. SSH git remotes or
   # an OTLP collector.
   extraEgress: []
+  # Per component (enabled: true only), the only destinations its pods reach beyond
+  # DNS, the release's web pods, the extractor, the dev ClickHouse, the Pod Identity
+  # agent and extraEgress. A component with either list set loses the rule above that
+  # allows 443, the ClickHouse port and the Postgres port to every address but
+  # egressExcept, so list ClickHouse, Postgres, the model providers, the IdP and git
+  # remotes here; other pods keep that rule. Each entry names its TCP port, and a
+  # range may share no address with egressExcept. With workers.enabled off the web
+  # pods run the workers: list theirs under web; a workers list then fails the render.
+  #   httpsCidrs: [{cidr: 203.0.113.0/24, port: 443}]
+  #   httpsPods: [{namespace: proxy, matchLabels: {app: egress-proxy}, port: 3128}]
+  components:
+    web: { httpsCidrs: [], httpsPods: [] }
+    workers: { httpsCidrs: [], httpsPods: [] }
 
 # A single-node ClickHouse with embedded Keeper inside the release, for kind or
 # a laptop. Never production: no replication, one volume.
