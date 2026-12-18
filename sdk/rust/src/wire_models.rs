@@ -8201,6 +8201,12 @@ pub struct MemoryGetOutput {
         deserialize_with = "present_value"
     )]
     pub sensitivity: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub shared: Option<Option<bool>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -8318,6 +8324,12 @@ pub struct MemoryGetInput {
         deserialize_with = "present_value"
     )]
     pub include_reviews: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub include_shared: Option<bool>,
 }
 impl MemoryGetInput {
     pub fn new(memory_key: impl Into<String>) -> Self {
@@ -8338,6 +8350,7 @@ impl MemoryGetInput {
             fields: None,
             follow: None,
             include_reviews: None,
+            include_shared: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -8414,6 +8427,10 @@ impl MemoryGetInput {
     }
     pub fn include_reviews(mut self, include_reviews: bool) -> Self {
         self.include_reviews = Some(include_reviews);
+        self
+    }
+    pub fn include_shared(mut self, include_shared: bool) -> Self {
+        self.include_shared = Some(include_shared);
         self
     }
     pub async fn send(
@@ -59110,6 +59127,12 @@ pub struct MemoryBulkGetOutputMemoryGetOutput {
         deserialize_with = "present_value"
     )]
     pub sensitivity: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub shared: Option<Option<bool>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -21,6 +21,8 @@ tests/fixtures/
 tests/unit/fixtures/knowledge/
 tests/unit/fixtures/pr_block/
 tests/analyzer/
+# The measured-goal report's expected Markdown is compared byte for byte.
+bench/fixtures/goal_report/
 # Generated.
 sdk/typescript/src/generated/
 schemas/

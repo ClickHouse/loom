@@ -165,9 +165,13 @@ and flags only.
 | `embedding_stubs`        | memory embedding rows still waiting for a vector                      |
 | `schema_contracts`       | high-risk tables and columns against the schema dump                  |
 | `memory_schema_contract` | the persisted `loom.memory` columns against the schema dump           |
-| `op_mix`                 | the recent operation mix in `loom.agent_events`                       |
+| `op_mix`                 | the recent operation mix in `loom.agent_events`, agents' calls only   |
 | `procedure_plane`        | `loom.procedure_runs` and the procedure keys recorded on the ledger   |
 | `session_search`         | past-session search: extraction worker, embedder, unindexed old parts |
+
+`op_mix` leaves out the calls of the dashboard, Ask AI and the command line's inspection
+commands (consumers `loom-ui`, `loom-assistant` and `loom-cli-inspect`): they look at
+memory on a person's behalf, and the dashboard's own polls would read as an agent polling.
 
 `embedding_stubs`, `op_mix` and `procedure_plane` count one namespace when the call names
 it, read only where the caller may read that namespace. With no namespace they count the

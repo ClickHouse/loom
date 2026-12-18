@@ -10135,7 +10135,7 @@ in ClickHouse as before.
      writing there, or `namespace.snapshot` and then `namespace.restore` into the new name
      moves them. N-1's plugin hook writing for a new project whose folder name is not of
      that form is refused by N, and the hook drops the refusal as it drops any failed
-     write. `loom ingest-sessions` reads the off-the-record ledger under both the new and
+     write. `loom ingest-transcript` reads the off-the-record ledger under both the new and
      the old name, and `loom import-native-memory` writes by default where the plugin now
      writes. Nothing new is stored, so a rollback leaves nothing behind.
      `tests/unit/test_new_namespace_names.py` checks N's side; the mixed-version gate does
@@ -10199,7 +10199,30 @@ in ClickHouse as before.
      authority N reads and writes the table as N-1. A rollback is the full stop's restore of
      both stores. The mixed-version gate does not check this rule.
 
-497. **A call names a namespace of at most 128 characters and an org of at most 2,048
+497. **A run counts its client's closes** (`closes` in a run's metadata; no migration):
+     from a client's second `run.complete` on a run, N writes how many times the client
+     closed it, keeps the count when it cuts a large metadata, and drops a `closes` key a
+     client sends to `run.begin` or `run.complete`. N-1 neither writes nor drops it: a run
+     closed again on an N-1 replica keeps the count N stored without adding to it, a client
+     may set the key through N-1, and N-1 drops it when it cuts a metadata. N's dashboard
+     says a run with a count of two or more was closed that many times; N-1's dashboard
+     shows the key only in the run's raw metadata. A rollback leaves the counts N wrote,
+     which N-1 shows the same way. `tests/unit/test_run_ledger.py` and
+     `frontend/src/views/Runs.detail.test.tsx` check N's side; the mixed-version gate does
+     not check this rule.
+
+498. **`memory.get` says whether the namespace shares the key** (`include_shared` in,
+     `shared` out; no migration, no stored form): N answers `shared` on a read that sends
+     `include_shared`, from the key's `loom.shared` row (its Postgres head under the
+     Postgres authority), the copy `memory.demote` removes. N-1 ignores the field, as
+     rule 12 says, and answers without `shared`. N's memory drawer leaves Stop sharing out
+     only when `shared` is false, so a drawer an N-1 replica answered offers it on every
+     memory, as N-1's own does. Nothing is stored, so a rollback leaves nothing behind.
+     `tests/unit/test_memory_get_if_version.py` and
+     `frontend/src/components/MemoryInspector.lifecycle.test.tsx` check N's side; the
+     mixed-version gate does not check this rule.
+
+499. **A call names a namespace of at most 128 characters and an org of at most 2,048
      bytes** (no migration, no stored form): while both builds serve, an N-1 server
      admits a call that names a longer one and stores rows under it. N refuses a longer
      namespace in `namespace`, `from_namespace`, `to_namespace` or `target_namespace` and
