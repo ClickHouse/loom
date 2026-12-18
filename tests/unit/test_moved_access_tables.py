@@ -379,8 +379,8 @@ GROUP_SITES = {
     "server/erasure/store/census.py::classified_tables": "mention: the erasure census's step tables",
     "server/erasure/store/org_scope.py::pg_counts": "pg: org deletion's Postgres counts",
     "server/erasure/store/stamped.py::owner_steps": "mention: the erasure census's step tables",
+    "server/erasure/store/steps_pg.py::_access_writes": "pg: the failover check's count of later access writes",
     "server/erasure/store/steps_pg.py::pg_holds_org": "pg: org_in_use's Postgres leg",
-    "server/erasure/store/steps_pg.py::pg_written_after": "pg: the failover check's count of later writes",
     "server/erasure/store/steps_principals.py::groups_of_user": "ch_only: the head under Postgres",
     "server/erasure/store/steps_principals.py::remove_from_frozen_groups": "copy: a user erasure's update of the copy's frozen rows under Postgres",
     "server/erasure/store/steps_principals.py::remove_from_group": "ch_only: the head under Postgres",
@@ -388,8 +388,6 @@ GROUP_SITES = {
     "server/identity/app/scim_groups.py::_write": "ch_only: the head under Postgres",
     "server/identity/app/scim_groups.py::fetch_group": "ch_only: the head under Postgres",
     "server/identity/app/scim_groups.py::list_groups": "ch_only: the head under Postgres",
-    "server/identity/store/namespace_census.py::_org_probe": "mention: POSTGRES_HEADS, left out under Postgres, where pg_holds_org reads the head",
-    "server/identity/store/namespace_census.py::in_use": "mention: POSTGRES_HEADS, the heads a ClickHouse leg leaves out under Postgres",
 }
 MEMBERS = "loom.principal_group_members"
 MEMBER_SITES = {
@@ -403,7 +401,7 @@ MEMBER_SITES = {
     "server/core/pg_groups.py::write_group": "pg: the head's own statements",
     "server/erasure/app/org_delete.py::_pg_batches": "pg: org deletion's Postgres batches",
     "server/erasure/store/org_scope.py::pg_counts": "pg: org deletion's Postgres counts",
-    "server/erasure/store/steps_pg.py::pg_written_after": "pg: the failover check's count of later writes",
+    "server/erasure/store/steps_pg.py::_access_writes": "pg: the failover check's count of later access writes",
 }
 COLLECTIONS = "loom.collections"
 COLLECTION_SITES = {
@@ -418,14 +416,16 @@ COLLECTION_SITES = {
     "server/core/pg_groups.py::owned": "pg: the head's own statements",
     "server/core/pg_groups.py::tree_rows": "pg: the head's own statements",
     "server/core/pg_groups.py::write_collections": "pg: the head's own statements",
+    "server/erasure/app/ledger_reads.py::pg_answered_tables": "mention: PG_IN_USE_FROZEN, the legs in_use leaves out under Postgres",
     "server/erasure/app/org_delete.py::_pg_batches": "pg: org deletion's Postgres batches",
     "server/erasure/app/storage_clear.py::_deleted_tables": "mention: the erasure census's step tables",
     "server/erasure/store/census.py::classified_tables": "mention: the erasure census's step tables",
     "server/erasure/store/org_scope.py::pg_counts": "pg: org deletion's Postgres counts",
     "server/erasure/store/stamped.py::owner_steps": "mention: the erasure census's step tables",
+    "server/erasure/store/steps_pg.py::_access_writes": "pg: the failover check's count of later access writes",
     "server/erasure/store/steps_pg.py::pg_holds_namespace": "pg: in_use's Postgres leg",
     "server/erasure/store/steps_pg.py::pg_holds_org": "pg: org_in_use's Postgres leg",
-    "server/erasure/store/steps_pg.py::pg_written_after": "pg: the failover check's count of later writes",
+    "server/erasure/store/steps_pg.py::pg_residue": "mention: PG_IN_USE_TABLES, whose tree rows it skips as no census table",
     "server/erasure/store/steps_principals.py::collections_created_by": "ch_only: the heads under Postgres",
     "server/erasure/store/steps_principals.py::forget_collection_owner_by_user": "ch_only: the heads under Postgres",
     "server/erasure/store/steps_principals.py::forget_frozen_owner": "copy: a user erasure's update of the copy's frozen rows under Postgres",
@@ -433,8 +433,7 @@ COLLECTION_SITES = {
     "server/identity/store/collections.py::fetch": "ch_only: the head under Postgres",
     "server/identity/store/collections.py::stored_version": "ch_only: Postgres versions the row under its lock",
     "server/identity/store/collections.py::write": "ch_only: the head under Postgres",
-    "server/identity/store/namespace_census.py::_org_probe": "mention: POSTGRES_HEADS, left out under Postgres, where pg_holds_org reads the head",
-    "server/identity/store/namespace_census.py::in_use": "ch_only: the live-collection leg; pg_holds_namespace reads the head under Postgres",
+    "server/identity/store/namespace_census.py::in_use": "ch_only: the live-collection leg, left out under Postgres (pg_answered_tables), where pg_holds_namespace reads the head",
 }
 # Every census of a head with no mirror, by its table.
 HEADS = {

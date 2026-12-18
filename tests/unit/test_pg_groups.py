@@ -615,23 +615,31 @@ async def _value(value: Any) -> Any:
 async def test_postgres_reads_the_live_tree_and_group_legs_of_in_use_from_the_heads(
     postgres: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The directory's in-use check leaves the frozen ClickHouse tree out of its ClickHouse
+    statement and reads the head's live tree rows instead; the org probe's Postgres leg
+    reads the group and tree heads."""
+    from server.core import mode_steps
     from server.erasure.store import steps_pg
-    from server.identity.store import namespace_census
+    from server.identity.app.directory import IdentityDirectory
 
     sent: list[str] = []
 
     async def fetchrow(sql: str, *args: Any) -> None:
         sent.append(sql)
 
+    async def ready(step: str) -> None:
+        return None
+
     monkeypatch.setattr(pg, "fetchrow", fetchrow)
-    await steps_pg.pg_holds_namespace(ORG, "col-a")
+    monkeypatch.setattr(mode_steps, "ready", ready)  # the repository registry's copy passed
+    ch = _Recorder()
+    assert not await IdentityDirectory().in_use(ORG, "col-a", ch=ch)  # type: ignore[arg-type]
     await steps_pg.pg_holds_org(ORG)
     assert "FROM loom.collections WHERE org = $1 AND namespace = $2 AND NOT deleted" in sent[0]
     for table in ("principal_groups", "collections"):
         assert f"FROM loom.{table} WHERE org = $1 LIMIT 1" in sent[1]
-    ch = _Recorder()
-    await namespace_census.in_use(ORG, "col-a", [], ch=ch)  # type: ignore[arg-type]
-    assert "loom.collections" not in ch.reads[0]
+    (statement,) = ch.reads
+    assert "loom.collections" not in statement and "loom.memory_webhooks" in statement
 
 
 # -- ClickHouse-only: what it sends, as ever ---------------------------------------------
@@ -704,6 +712,18 @@ async def test_clickhouse_only_reads_and_writes_the_tree_in_clickhouse(
     assert (await sharing.tree(ORG)).parent == {"col-a": ""}
     assert all("FROM loom.collections FINAL" in sql for sql in ch.reads)
     assert len(ch.reads) == 3
+
+
+async def test_clickhouse_only_reads_the_live_tree_leg_of_in_use_in_clickhouse(
+    clickhouse_only: None,
+) -> None:
+    from server.erasure.app import ledger_reads
+    from server.identity.store import namespace_census
+
+    ch = _Recorder()
+    pg_answered = ledger_reads.pg_answered_tables()
+    await namespace_census.in_use(ORG, "col-a", [], ch=ch, pg_answered=pg_answered)  # type: ignore[arg-type]
+    assert "loom.collections FINAL" in ch.reads[0]
 
 
 @pytest.mark.sharing_loads

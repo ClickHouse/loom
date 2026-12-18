@@ -3401,9 +3401,9 @@ async def pg_holds_namespace(org: str, namespace: str) -> bool:
 async def pg_holds_org(org: str) -> bool:
     """Whether the Postgres authority holds a registry row or a group of `org` or a row, live
     or not, of a table of `PG_IN_USE_TABLES`, a grant or a tree row among them: one
-    committed but not yet delivered to ClickHouse makes the org taken there too. A head of `PG_IN_USE_LIVE` is
-    left out: `org_in_use` reads its mirror in ClickHouse, which waits for the org's
-    undelivered entries."""
+    committed but not yet delivered to ClickHouse makes the org taken there too. A head of
+    `PG_IN_USE_LIVE` is left out: `org_in_use` reads its mirror in ClickHouse, which waits
+    for the org's undelivered entries."""
     if not pg.enabled() or pg.unstorable(org):
         return False
     tables = ("loom.namespaces", "loom.principal_groups", *PG_IN_USE_TABLES)
@@ -3808,9 +3808,9 @@ async def pg_written_after(
     curator drafts whose report is gone, whatever the user id, so those proposed or decided
     since count too, and a user's access steps change the grant, group, registry and tree
     rows naming the user (`_ACCESS_WRITES`). A user's `spellings` find the rows of a table
-    the user step reaches by who wrote them (`_BY_ACTOR`). None when the memory steps run and the journal,
-    the only dated record of a memory write, dropped a row committed after `after`: in one of
-    the namespaces, or in any namespace of the org for a user."""
+    the user step reaches by who wrote them (`_BY_ACTOR`). None when the memory steps run
+    and the journal, the only dated record of a memory write, dropped a row committed after
+    `after`: in one of the namespaces, or in any namespace of the org for a user."""
     arg: Any
     if scope_type == "namespace":
         pred, arg = "namespace = ANY($2::text[])", _storable(scope_value)
