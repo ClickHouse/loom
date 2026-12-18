@@ -1382,13 +1382,17 @@ def test_an_unread_tenancy_answers_as_an_unread_directory(
     limits: list[Any],
 ) -> None:
     """Fails when, while the orgs a cell holds cannot be read, a namespace's limit is
-    set or the text of a pass is served; when the answer differs from the 503 of a
-    directory that cannot be read or carries the failure's text; or when the log lacks
-    the class of what failed."""
+    set or the text of a pass is served; when the answer to a failure that carries no
+    answer of its own differs from the 503 of a directory that cannot be read or carries
+    the failure's text, or the log lacks the class of what failed; or when the 503 the
+    Postgres client answers for an outage is answered as another."""
+    from server.core import pg
+
     _passes(monkeypatch, _TWO_ORGS, stored=_globex_passes(monkeypatch, registry))
     install = {"namespace": "triage", "op_class": "memory", "capacity": 2, "rate": 0}
     client = _client()
 
+    # A failure that reaches the check with no answer of its own.
     async def unread(**_: Any) -> list[str]:
         raise OSError("the statement failed")
 
@@ -1412,6 +1416,17 @@ def test_an_unread_tenancy_answers_as_an_unread_directory(
     assert held["message"] == directory["message"] == "the orgs to ask cannot be read yet"
     assert limits == []
 
+    # A Postgres that does not answer is the client's own 503, passed on as it is.
+    async def down() -> list[str]:
+        raise pg.PostgresUnavailableError("Postgres did not answer")
+
+    monkeypatch.setattr(tenancy, "held_orgs", down)
+    answer = client.post("/v1/admin/ratelimit.set", json=install, headers=_as_admin())
+    status = client.get("/v1/admin/workers.status", headers=_as_admin())
+    assert (answer.status_code, answer.json()["detail"]["code"]) == (503, "POSTGRES_UNAVAILABLE")
+    assert all(_is_cut(entry) for entry in _workers(status).values())
+    assert limits == []
+
 
 async def test_with_no_org_to_ask_the_caller_is_admitted(
     monkeypatch: pytest.MonkeyPatch,
@@ -1428,8 +1443,8 @@ async def test_with_no_org_to_ask_the_caller_is_admitted(
 
 
 async def test_off_a_cell_the_directory_alone_is_asked(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Fails when a deployment that is no cell, which has no tenancy table, sends a
-    Postgres statement for the orgs to ask, or asks an org its directory does not hold."""
+    """Fails when a deployment that is no cell sends a Postgres statement for the orgs
+    to ask, or asks an org its directory does not hold."""
     from server.core import pg
 
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:

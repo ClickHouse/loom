@@ -117,9 +117,10 @@ account keeps its subject, grants, namespaces and data; no new one is made.
   below). `--keep-tokens` keeps them, and with them any tokens a squatter made.
   That revocation holds in every org, so `/v1/admin/sso.adopt` applies without
   `keep_tokens` only with auth off or for a caller every org of the namespace
-  directory admits: any other caller is answered 403 `AUTH_INSUFFICIENT`, the
-  same for every body, with nothing linked or revoked, and sends it with
-  `keep_tokens` or runs `loom sso adopt` on the host.
+  directory, and on a cell every org the cell holds, admits: any other caller is
+  answered 403 `AUTH_INSUFFICIENT`, the same for every body, with nothing linked
+  or revoked, and sends it with `keep_tokens` or runs `loom sso adopt` on the
+  host.
   A bot that signed up with a password at the domain is in the list too:
   leave it out with `--skip <its email>` (repeatable), so it keeps the tokens
   it runs on until it moves to `loom bot`. A `--skip` that matches no unlinked
