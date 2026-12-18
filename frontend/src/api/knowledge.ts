@@ -1369,13 +1369,14 @@ export type VectorSearchMethod = "brute_force" | "hnsw";
 export interface VectorSearchStatus {
   /** What was chosen; `brute_force` for a namespace that never set it. */
   method: VectorSearchMethod;
-  /** `off` (no index), `building`, `ready` or `failed`. */
+  /** `off` (no index), `building` (a queued or held build among them), `ready` or
+   *  `failed`. */
   state: string;
   /** Whether a search that sets only its query uses the index now. */
   serving: boolean;
   /** The word for why such a search does not use the index (`building`, `merging`,
    *  `page_size`, `filtered`, `unverified`, `erasure`, `fleet_upgrading`,
-   *  `recall_check_failed`, `cache_too_small`, `disabled`); "" when it does. The control
+   *  `recall_check_failed`, `queued`, `held`, `disabled`); "" when it does. The control
    *  shows `detail`, the sentence for it. */
   reason?: string;
   /** One sentence on why such a search does not use the index; "" when it does. */
@@ -1397,9 +1398,16 @@ export interface VectorSearchStatus {
   built_at?: string | null;
   /** When the index build last verified the index; null unless the state is `ready`. */
   verified_at?: string | null;
-  /** The index's bytes on disk, and the bytes of its graphs in ClickHouse's memory. */
+  /** The index's bytes on disk, and the bytes its graphs take loaded in ClickHouse's
+   *  vector index cache. */
   index_bytes?: number;
   memory_bytes?: number;
+  /** How `memory_bytes` was counted: `observed` (the cache's growth when the build loaded
+   *  the graphs) or `block_capacity` (the allocator's block model of their parts). A
+   *  server one release behind answers neither. */
+  memory_counted_by?: "observed" | "block_capacity";
+  /** The setting that queues or holds the build; "" when none does. */
+  budget_limit?: string;
   /** What an index of the namespace's live chunks would take. */
   estimate: { storage_bytes: number; memory_bytes: number; build_seconds: number };
   /** The benchmark row nearest the namespace's size at the deployment's vector width, for

@@ -6,11 +6,11 @@ A defect these fail on: a second writer of a slot, a state write outside the sto
 module, a state write that leaves a column of the table to its default, a method that
 an older row turns back on, a second reset that ClickHouse drops as a duplicate of the
 first, a reset or a method that loses to an older one written by a clock that is ahead,
-a cache check that counts the asking namespace's own graph or one turned off, an erasure
+a budget that counts the graph of an index never ready, held or turned off, an erasure
 that drops a partition while a fill statement can still commit, and a fleet gate that
 names another migration. Under the Postgres authority (`pg_state`): a reset that locks
-its rows in the database's collation order, a computed state, stamp, wait or graph size
-that differs from what ClickHouse's statement gives on the same rows, a detail value
+its rows in the database's collation order, a computed state, stamp or wait that
+differs from what ClickHouse's statement gives on the same rows, a detail value
 Postgres refuses, a statement sent for a name Postgres cannot store, a Postgres
 statement that writes a slot it does not name, and a caller of the document index's
 org state that reads more than its namespace, slot and value columns.
@@ -26,8 +26,8 @@ from typing import Any
 import pytest
 
 from server.core import pg
+from server.core.vectors.index import budget, pg_state
 from server.core.vectors.index import domain as vi
-from server.core.vectors.index import pg_state
 from server.core.vectors.index import state as index_state
 from server.knowledge.domain import vector_index as docs
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
@@ -42,13 +42,12 @@ S = index_state.sql(DOCUMENT_INDEX)
 # Postgres statements, `write_purge` and `write_purge_due`, have names of their own: core's
 # state module sends the document index's purge requests to them under its authority.
 SLOT_WRITERS: dict[str, dict[str, set[str]]] = {
-    # the op that sets a namespace's document method, and the memory index's selection;
-    # core's state module sends the document index's to Postgres under its authority
+    # the op that sets a namespace's document method; core's state module sends the
+    # document index's to Postgres under its authority
     vi.METHOD: {
         "write_method": {
             "server/core/vectors/index/state.py",
             "server/knowledge/app/vector_search_option.py",
-            "server/memory/app/vector_index_build.py",
         }
     },
     vi.RESET: {
@@ -62,7 +61,6 @@ SLOT_WRITERS: dict[str, dict[str, set[str]]] = {
             "server/erasure/app/saga_steps.py",
             "server/knowledge/app/chunk_writes.py",
             "server/knowledge/app/vector_search_option.py",
-            "server/memory/app/vector_index_build.py",
         },
         # the embedding rebuild's publication
         "request_reset_every_index": {"server/insights/app/provider_rebuild_backend.py"},
@@ -96,8 +94,6 @@ SLOT_WRITERS: dict[str, dict[str, set[str]]] = {
         },
         "write_purge_due": {"server/core/vectors/index/state.py"},
     },
-    # the memory index's selection
-    vi.SIZE: {"write_size": {"server/memory/app/vector_index_build.py"}},
 }
 # The module that renders every statement on a state table, and the one that renders the
 # document index's statements on its Postgres table.
@@ -145,7 +141,6 @@ def test_each_slot_has_its_writers() -> None:
         S.write_build: vi.BUILD,
         S.write_purge: vi.PURGE,
         S.write_purge_due: vi.PURGE_DUE,
-        S.write_size: vi.SIZE,
     }
     assert all(s.startswith("INSERT INTO loom.chunk_vector_state ") for s in inserts)
     assert len(inserts) == (ROOT / STORE).read_text().count('f"INSERT INTO {t} ')
@@ -449,10 +444,10 @@ _GRAPH_ROW = (
 
 
 @needs_clickhouse
-def test_the_other_graphs_are_the_ready_indexes_of_every_other_namespace(tmp_path: Path) -> None:
-    """The room in the index cache that is taken: the graphs of the namespaces whose
+def test_the_ready_graphs_are_the_ready_indexes_of_every_namespace(tmp_path: Path) -> None:
+    """The room in the memory budget that is taken: the graphs of the namespaces whose
     method is `hnsw` and whose index is ready, or has been and is catching up, in every
-    org. The asking namespace's own graph, an index that was never ready and one whose
+    org, each under its own key. An index that was never ready, a held one and one whose
     method was turned off take none."""
     ch = _Local(tmp_path)
     ready_at = ch.run(_FILL_STARTED, ago=60)[0]["t"]
@@ -464,23 +459,25 @@ def test_the_other_graphs_are_the_ready_indexes_of_every_other_namespace(tmp_pat
         ch.run(_METHOD_ROW, org=org, ns=ns, value="hnsw", at=0)
         ch.run(_GRAPH_ROW, org=org, ns=ns, value=value, detail=json.dumps(detail))
 
-    def others(org: str, ns: str) -> int:
-        (row,) = ch.run(S.other_graph_bytes, org=org, ns=ns)
-        return int(row["bytes"] or 0)
+    def graphs() -> dict[tuple[str, str, str], int]:
+        states = [vi.index_state(r) for r in ch.run(S.build_states)]
+        return budget.ready_graphs(DOCUMENT_INDEX, states)
 
-    assert others("o", "mine") == 0  # an empty table sums to nothing
+    assert graphs() == {}  # an empty table holds no graph
     index("o", "mine", "ready", 1)
-    index("o", "ready", "ready", 10, was_ready=True)
-    index("p", "ready", "ready", 100)  # another org's index shares the cache
+    index("p", "mine", "ready", 100)  # another org's index shares the cache
     index("o", "catching-up", "building", 1000, was_ready=True)
     index("o", "building", "building", 10_000)
+    index("o", "held", "held", 50_000)
     index("o", "failed", "failed", 100_000)
     index("o", "off", "ready", 1_000_000)
     ch.run(_METHOD_ROW, org="o", ns="off", value="brute_force", at=1)
-
-    assert others("o", "mine") == 1110
-    assert others("o", "ready") == 1101
-    assert others("p", "mine") == 1111  # the same name in another org is another namespace
+    table = DOCUMENT_INDEX.index_table
+    assert graphs() == {
+        (table, "o", "mine"): 1,
+        (table, "p", "mine"): 100,
+        (table, "o", "catching-up"): 1000,
+    }
 
 
 @needs_clickhouse

@@ -54626,10 +54626,21 @@ pub enum VectorSearchSetOutputReason {
     FleetUpgrading,
     #[serde(rename = "recall_check_failed")]
     RecallCheckFailed,
-    #[serde(rename = "cache_too_small")]
-    CacheTooSmall,
+    #[serde(rename = "queued")]
+    Queued,
+    #[serde(rename = "held")]
+    Held,
     #[serde(rename = "disabled")]
     Disabled,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum VectorSearchSetOutputMemoryCountedBy {
+    #[serde(rename = "observed")]
+    Observed,
+    #[serde(rename = "block_capacity")]
+    BlockCapacity,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -54721,6 +54732,10 @@ pub struct VectorSearchSetOutput {
     pub index_bytes: Integer,
     #[serde(default = "default_vector_search_set_output_memory_bytes")]
     pub memory_bytes: Integer,
+    #[serde(default = "default_vector_search_set_output_memory_counted_by")]
+    pub memory_counted_by: VectorSearchSetOutputMemoryCountedBy,
+    #[serde(default = "default_vector_search_set_output_budget_limit")]
+    pub budget_limit: String,
     pub estimate: VectorSearchEstimate,
     #[serde(default = "default_vector_search_set_output_reference")]
     pub reference: Option<VectorSearchReference>,
@@ -54840,10 +54855,21 @@ pub enum VectorSearchStatusOutputReason {
     FleetUpgrading,
     #[serde(rename = "recall_check_failed")]
     RecallCheckFailed,
-    #[serde(rename = "cache_too_small")]
-    CacheTooSmall,
+    #[serde(rename = "queued")]
+    Queued,
+    #[serde(rename = "held")]
+    Held,
     #[serde(rename = "disabled")]
     Disabled,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum VectorSearchStatusOutputMemoryCountedBy {
+    #[serde(rename = "observed")]
+    Observed,
+    #[serde(rename = "block_capacity")]
+    BlockCapacity,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -54875,6 +54901,10 @@ pub struct VectorSearchStatusOutput {
     pub index_bytes: Integer,
     #[serde(default = "default_vector_search_status_output_memory_bytes")]
     pub memory_bytes: Integer,
+    #[serde(default = "default_vector_search_status_output_memory_counted_by")]
+    pub memory_counted_by: VectorSearchStatusOutputMemoryCountedBy,
+    #[serde(default = "default_vector_search_status_output_budget_limit")]
+    pub budget_limit: String,
     pub estimate: VectorSearchEstimate,
     #[serde(default = "default_vector_search_status_output_reference")]
     pub reference: Option<VectorSearchReference>,
@@ -111345,6 +111375,12 @@ fn default_vector_search_set_output_index_bytes() -> Integer {
 fn default_vector_search_set_output_memory_bytes() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_vector_search_set_output_memory_counted_by() -> VectorSearchSetOutputMemoryCountedBy {
+    serde_json::from_str("\"block_capacity\"").expect("schema default")
+}
+fn default_vector_search_set_output_budget_limit() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_vector_search_set_output_reference() -> Option<VectorSearchReference> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -111389,6 +111425,13 @@ fn default_vector_search_status_output_index_bytes() -> Integer {
 }
 fn default_vector_search_status_output_memory_bytes() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_vector_search_status_output_memory_counted_by() -> VectorSearchStatusOutputMemoryCountedBy
+{
+    serde_json::from_str("\"block_capacity\"").expect("schema default")
+}
+fn default_vector_search_status_output_budget_limit() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_vector_search_status_output_reference() -> Option<VectorSearchReference> {
     serde_json::from_str("null").expect("schema default")

@@ -753,7 +753,9 @@ that serves it, and give it a `viewer` token in any case. On it:
   `namespace.worklist` runs with `limit: 5`, whatever the call sends, and lists one kind
   a call: its listing offers no `limit` and shows `kinds` as an array of at most one name.
   A call that names no kind answers every kind's `total` and no rows, a call that names
-  one kind adds five of its rows, and a call that names two is refused with
+  one kind adds up to five of its rows, as many as fit
+  `LOOM_ASSISTANT_MAX_TOOL_RESULT_CHARS` (rows dropped to fit mark the kind `truncated`),
+  and a call that names two is refused with
   `VALIDATION_FAILED`, where the op over HTTP lists up to 100 rows of every kind.
   `memory.search`, which the other listings leave to `loom_search`, and
   `knowledge.search`, which `all` and `readonly` list and the other listings call by
