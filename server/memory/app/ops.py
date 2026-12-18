@@ -14,7 +14,7 @@ from typing import Any
 from server.core import usage_counters, write_deadline
 from server.core.ch import own_write_reads
 from server.core.datetimes import end_of_second, naive_utc_now
-from server.core.errors import RequestDeadlineError, ValidationError
+from server.core.errors import RequestDeadlineError, SelfLinkError, ValidationError
 from server.core.naming import named
 from server.embedding.documents import document_vectors
 from server.identity.app.request_scope import request_scope
@@ -51,6 +51,7 @@ from server.memory.store.pg_memory import AdmissionContendedError
 from server.memory.store.reads import kind_heads
 from server.memory.store.rows import identity_key
 from server.memory.store.usage import rejection_count
+from server.observability import metrics
 from server.observability.budget_shape import note_budget_shape
 from server.observability.run_context import current_ledger_run, ledger_run_for
 
@@ -704,9 +705,11 @@ def edge_row(
 
 
 async def handle_memory_link(input: MemoryLinkInput) -> MemoryLinkOutput:
-    """Insert one row into loom.operator_edges, carrying its justification
-    (explanation / evidence / confidence / run_id) and a canonical verb; a
-    `contradicts` edge between two memories also opens a conflict. A watched edge
+    """Insert the caller's row of an edge into loom.operator_edges, carrying its
+    justification (explanation / evidence / confidence / run_id) and a canonical verb; a
+    `contradicts` edge between two memories also opens a conflict. A key never links to
+    itself (422 SELF_LINK, counted); a tombstone retracts the caller's row alone and
+    answers how many other authors still hold the edge (`other_authors`). A watched edge
     (`depends_on`, `derived_from`) and a re-affirm read the stored edges and the keys' rows
     first, to answer what the write settles (`upstream_settle`). An evidence edge
     (`supports`, `validates`, `refutes`, `tests`) written or removed sets the status of the
@@ -731,6 +734,15 @@ async def handle_memory_link(input: MemoryLinkInput) -> MemoryLinkOutput:
         input.from_key, input.to_key, input.relation
     )
     successor_key = input.successor_key or None
+    if not input.tombstone and from_key in (to_key, successor_key):
+        # After the verb's direction, before any read. A tombstone of a self link stored
+        # before this refusal is accepted, so its writer can still retract it.
+        metrics.record_links_refused({"self_link": 1})
+        field = "to_key" if from_key == to_key else "successor_key"
+        raise SelfLinkError(
+            f"memory.link joins {from_key!r} to itself through {field}; link two different keys",
+            field=field,
+        )
     upstream_settle.refuse_fields(
         reaffirm=input.reaffirm,
         tombstone=input.tombstone,
@@ -765,6 +777,8 @@ async def handle_memory_link(input: MemoryLinkInput) -> MemoryLinkOutput:
         )
         for written in plan.writes:
             await link_edge(written)
+        if input.tombstone:
+            out.other_authors = await _other_authors(row)
         # No evidence edge takes this path: a re-affirm of one is refused before any write.
         return plan.answer(out)
     if evidence and not input.tombstone:
@@ -781,7 +795,9 @@ async def handle_memory_link(input: MemoryLinkInput) -> MemoryLinkOutput:
             if r["to_key"] == to_key and r["tombstoned_at"] is None:
                 row["declared_at"] = r["declared_at"] or end_of_second(r["created_at"])
     await link_edge(row)
-    if relation == "contradicts" and not input.tombstone and from_key != to_key:
+    if input.tombstone:
+        out.other_authors = await _other_authors(row)
+    if relation == "contradicts" and not input.tombstone:
         out.conflict_opened = await _open_conflict_for_edge(
             input.org, input.namespace, from_key, to_key
         )
@@ -794,6 +810,20 @@ async def handle_memory_link(input: MemoryLinkInput) -> MemoryLinkOutput:
         else:
             out.status_deferred = True
     return out
+
+
+async def _other_authors(row: dict[str, Any]) -> int:
+    """How many other authors still hold the edge of the tombstone `row` just written live.
+    Read sequentially, so the read sees the write."""
+    with own_write_reads():
+        return await operator_edges.other_authors(
+            row["org"],
+            row["namespace"],
+            row["from_key"],
+            row["to_key"],
+            row["relation"],
+            row["author"],
+        )
 
 
 async def handle_memory_assign_category(

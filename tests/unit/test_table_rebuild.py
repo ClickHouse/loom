@@ -120,6 +120,22 @@ def test_layouts_read_the_way_system_tables_prints_them(
     assert tr.layout_of(stmt) == tr.Layout(sorting, partition)
 
 
+@pytest.mark.parametrize(
+    ("engine", "version"),
+    [
+        ("ReplacingMergeTree(version)", "version"),
+        ("ReplacingMergeTree(`created_at`)", "created_at"),
+        ("ReplacingMergeTree(version, is_deleted)", "version"),
+        ("ReplacingMergeTree", ""),
+        ("MergeTree", ""),
+    ],
+)
+def test_the_version_column_is_the_engines_first_argument(engine: str, version: str) -> None:
+    assert tr.version_column(f"CREATE TABLE loom.t\n(\n    `k` String\n)\nENGINE = {engine}") == (
+        version
+    )
+
+
 def test_without_partition_key_drops_the_line_layout_of_reads() -> None:
     stmt = "CREATE TABLE loom.t\n(\n    `k` String\n)\nENGINE = MergeTree\n"
     keyed = stmt + "PARTITION BY toYYYYMM(ts)\nORDER BY k"

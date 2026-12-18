@@ -17,8 +17,9 @@ to before anything else. Without `--yes` a changing action prints its plan
 and stops. The steps of a rebuild:
 
 0. Preflight: the server answers, the table is a ReplacingMergeTree with a
-   `version` column, its disks have room for a second copy, and no earlier
-   run's twin or rollback copy is in the way.
+   version column (the target's engine argument: a `version` number or a
+   `created_at` time, read as an integer), its disks have room for a second
+   copy, and no earlier run's twin or rollback copy is in the way.
 1. Create the twin `loom.<t>_rebuild` from the target statement and check it
    has exactly the live table's columns. The twin is the run's lock: a plain
    CREATE fails when another run made one, and the swap checks the twin is
@@ -32,8 +33,11 @@ and stops. The steps of a rebuild:
    same version, which the engine collapses.
 4. Verify: the row count under FINAL on both sides, and on a sample of keys
    the newest version of every key (its version and a hash of every column).
-   A key written after the pass is skipped as in flight, and a mismatch gets
-   another delta pass before it fails the run.
+   A target that appends columns to the live key keeps apart rows the live
+   table merges, so there both sides are compared by the live key: the keys
+   each holds, and the newest version of each. A key written after the pass
+   is skipped as in flight, and a mismatch gets another delta pass before it
+   fails the run.
 5. Refuse to swap when a mutation (an erasure purge) or a lightweight update
    touched the live table after the copy started: the twin may hold rows it
    removed; an `ALTER` that ClickHouse runs as a mutation (dropping, renaming
@@ -149,6 +153,13 @@ def compare_sample(live: list[Row], twin: list[Row], in_flight_above: int) -> li
     return sorted(bad, key=repr)
 
 
+def compared_by(live: list[str], target: list[str]) -> list[str]:
+    """The key the check compares the two tables by: the live one when the target appends
+    columns to it, since a live row may then split into rows the target keeps apart, else
+    the target's. Pure."""
+    return live if len(target) > len(live) and target[: len(live)] == live else target
+
+
 def counts_agree(live: int, twin: int, written_since: int) -> bool:
     """Every key the twin holds is live, and the live table holds at most one
     new key per row written since the copy's last pass. Pure."""
@@ -173,6 +184,11 @@ class Rebuild:
         self.file, self.stmt = tr.find_target(self.t, Path(args.migrations_dir))
         self.target = tr.layout_of(self.stmt)
         self.key = tr.key_columns(self.target.sorting_key)
+        self.compared = self.key  # the live key instead, where the target splits its rows
+        self.version = tr.version_column(self.stmt)
+        # The engine's version as an integer, a DateTime in seconds: what the check and the
+        # rollback order rows by.
+        self.v = f"toUInt64(`{self.version}`)"
         self.copied: set[str] = set()
         self.rows_copied = 0
         self.twin_uuid = ""
@@ -197,10 +213,15 @@ class Rebuild:
         }
 
     def count_final(self, name: str) -> int:
-        return int(self.q(f"SELECT count() FROM loom.{name} FINAL")[0][0])
+        """The rows of `name` under FINAL; the live keys it holds, where the target splits
+        them."""
+        if self.compared == self.key:
+            return int(self.q(f"SELECT count() FROM loom.{name} FINAL")[0][0])
+        key = ", ".join(self.compared)
+        return int(self.q(f"SELECT count() FROM (SELECT DISTINCT {key} FROM loom.{name})")[0][0])
 
     def max_version(self, name: str) -> int:
-        return int(self.q(f"SELECT max(version) FROM loom.{name}")[0][0] or 0)
+        return int(self.q(f"SELECT max({self.v}) FROM loom.{name}")[0][0] or 0)
 
     def aborted(self) -> bool:
         return bool(self.abort and self.abort.exists())
@@ -274,15 +295,18 @@ class Rebuild:
         return bool(self.mutations(started) or self.patch_parts() - patches)
 
     def sample(self, name: str) -> list[Row]:
-        key = ", ".join(self.key)
-        cols = ", ".join(f"`{c}`" for c in tr.columns(self.ch, self.t))
-        digest = f"cityHash64(toString(tuple({cols})))"
-        rows = self.q(
-            f"SELECT {key}, version, {digest} FROM loom.{name} FINAL "
-            f"WHERE cityHash64({key}) % {{m:UInt64}} = 0",
-            m=self.mod,
-        )
-        return [(tuple(r[: len(self.key)]), int(r[-2]), int(r[-1])) for r in rows]
+        key = ", ".join(self.compared)
+        picked = f"WHERE cityHash64({key}) % {{m:UInt64}} = 0"
+        if self.compared == self.key:
+            cols = ", ".join(f"`{c}`" for c in tr.columns(self.ch, self.t))
+            digest = f"cityHash64(toString(tuple({cols})))"
+            sql = f"SELECT {key}, {self.v}, {digest} FROM loom.{name} FINAL {picked}"
+        else:
+            # Each live key's newest version alone: at one version the two engines may keep
+            # different rows of a split key, so a row hash would differ.
+            sql = f"SELECT {key}, max({self.v}), 0 FROM loom.{name} {picked} GROUP BY {key}"
+        rows = self.q(sql, m=self.mod)
+        return [(tuple(r[: len(self.compared)]), int(r[-2]), int(r[-1])) for r in rows]
 
     def verified(self) -> bool:
         self.mod = max(1, self.count_final(self.t) // max(1, self.a.sample_keys))
@@ -291,7 +315,7 @@ class Rebuild:
             self.copy_new(self.t, self.twin)
             twin_n, twin_s = self.count_final(self.twin), self.sample(self.twin)
             live_s, live_n = self.sample(self.t), self.count_final(self.t)
-            since = int(self.q(f"SELECT count() FROM loom.{self.t} WHERE version > {above}")[0][0])
+            since = int(self.q(f"SELECT count() FROM loom.{self.t} WHERE {self.v} > {above}")[0][0])
             bad = compare_sample(live_s, twin_s, above)
             log(
                 f"verify {attempt}: FINAL rows live {live_n} twin {twin_n}, {since} rows written "
@@ -315,8 +339,8 @@ class Rebuild:
             return f"loom.{self.t} does not exist"
         if "ReplacingMergeTree" not in row[0]:
             return f"loom.{self.t} is a {row[0]}; the copy and the gate assume a ReplacingMergeTree"
-        if "version" not in tr.columns(self.ch, self.t):
-            return f"loom.{self.t} has no `version` column to order the delta passes by"
+        if not self.version or self.version not in tr.columns(self.ch, self.t):
+            return f"loom.{self.t} has no version column to order the delta passes by"
         size = int(
             self.q(
                 "SELECT sum(bytes_on_disk) FROM system.parts "
@@ -375,10 +399,13 @@ class Rebuild:
 
     # -- the run ------------------------------------------------------------
     def run(self) -> int:
-        if tr.live_layout(self.ch, self.t) == self.target:
+        live = tr.live_layout(self.ch, self.t)
+        if live == self.target:
             self.plan()
             log("already on the target layout; nothing to do")
             return OK
+        if live is not None:
+            self.compared = compared_by(tr.key_columns(live.sorting_key), self.key)
         why = self.preflight()
         if not why:
             self.plan()
@@ -493,8 +520,10 @@ class Rebuild:
             return UNCONFIRMED
         since = self.max_version(self.pre)
         self.ch.command(f"EXCHANGE TABLES loom.{self.t} AND loom.{self.pre}")
+        # The rows at the last version too, which a version in seconds may still have been
+        # taking at the exchange; a row copied twice is one the engine collapses.
         sql = tr.copy_sql(
-            self.pre, self.t, tr.insertable_columns(self.ch, self.t), "version > {v:UInt64}"
+            self.pre, self.t, tr.insertable_columns(self.ch, self.t), f"{self.v} >= {{v:UInt64}}"
         )
         for i in range(2):  # the second pass: writes in flight at the exchange
             if i:

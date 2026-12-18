@@ -25394,7 +25394,7 @@ class EvidenceDigest(TypedDict, total=False):
 
 
 class EvidenceEdge(TypedDict, total=False):
-    "One live `loom.operator_edges` row: a typed link the"
+    "One live typed link of `loom.operator_edges`, once whichever authors hold it: the"
 
     from_key: Required[str]
     to_key: Required[str]
@@ -26714,6 +26714,7 @@ class MemoryLinkOutput(TypedDict, total=False):
     kept_old_edge: NotRequired[Optional["KeptOldEdge"]]
     status_set: NotRequired[list["StatusSet"]]
     status_deferred: NotRequired[bool]
+    other_authors: NotRequired[int]
 
 
 class KeptOldEdge(TypedDict, total=False):

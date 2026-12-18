@@ -14033,6 +14033,7 @@ export interface MemoryLinkOutput {
   kept_old_edge?: KeptOldEdge | null;
   status_set?: StatusSet[];
   status_deferred?: boolean;
+  other_authors?: number;
 }
 
 export interface MemoryListInput {

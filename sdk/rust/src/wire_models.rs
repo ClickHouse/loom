@@ -66328,6 +66328,8 @@ pub struct MemoryLinkOutput {
     pub status_set: Vec<StatusSet>,
     #[serde(default = "default_memory_link_output_status_deferred")]
     pub status_deferred: bool,
+    #[serde(default = "default_memory_link_output_other_authors")]
+    pub other_authors: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -113175,6 +113177,9 @@ fn default_memory_link_output_status_set() -> Vec<StatusSet> {
 }
 fn default_memory_link_output_status_deferred() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_memory_link_output_other_authors() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_memory_list_output_rows_read() -> Integer {
     serde_json::from_str("0").expect("schema default")

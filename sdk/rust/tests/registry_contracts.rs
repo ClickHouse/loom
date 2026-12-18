@@ -3989,6 +3989,11 @@ fn memory_link() {
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "memory.link:status_deferred"
     );
+    assert_eq!(
+        encoded["other_authors"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.link:other_authors"
+    );
 }
 #[test]
 fn memory_assign_category() {

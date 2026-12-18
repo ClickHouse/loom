@@ -69,6 +69,16 @@ class ValidationError(LoomServerError):
     status_code = 422
 
 
+class SelfLinkError(ValidationError):
+    """422 — `memory.link` names one key at both ends of an edge, or as its own successor:
+    a key never links to itself, and nothing was written. The ends are compared after a
+    reversed verb is turned around, and `field` names the end that repeats the subject. A
+    tombstone of a self link stored before this refusal is accepted."""
+
+    code = "SELF_LINK"
+    status_code = 422
+
+
 class VectorInputTooLargeError(ValidationError):
     """422 — an entity filter exceeds 64 raw names, or its summary seeds exceed 256
     distinct names. Narrow the query or filter; the names asked are never truncated

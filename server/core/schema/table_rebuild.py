@@ -63,6 +63,7 @@ _CREATE_RE = re.compile(
     r"^\s*CREATE\s+TABLE\s+(IF\s+NOT\s+EXISTS\s+)?loom\.(\w+)\s*\(", re.IGNORECASE
 )
 _ORDER_RE = re.compile(r"^\s*ORDER BY\s+(.+?)\s*$", re.MULTILINE)
+_VERSION_RE = re.compile(r"\bENGINE\s*=\s*ReplacingMergeTree\(\s*`?(\w*)", re.IGNORECASE)
 _PARTITION_RE = re.compile(r"^\s*PARTITION BY\s+(.+?)\s*$", re.MULTILINE)
 CONSISTENT = {"select_sequential_consistency": 1}
 
@@ -139,6 +140,13 @@ def layout_of(stmt: str) -> Layout:
         sorting_key=_key(order.group(1)) if order else "",
         partition_key=_key(part.group(1)) if part else "",
     )
+
+
+def version_column(stmt: str) -> str:
+    """The column a target statement's ReplacingMergeTree keeps the newest row by: its
+    first engine argument, or '' when it has none (the last insert wins)."""
+    m = _VERSION_RE.search(stmt)
+    return m.group(1) if m else ""
 
 
 def without_partition_key(stmt: str) -> str:

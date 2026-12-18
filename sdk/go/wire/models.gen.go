@@ -13645,6 +13645,7 @@ type MemoryLinkOutput struct {
 	KeptOldEdge       Optional[KeptOldEdge] `json:"kept_old_edge,omitempty"`
 	StatusSet         *[]StatusSet          `json:"status_set,omitempty"`
 	StatusDeferred    *bool                 `json:"status_deferred,omitempty"`
+	OtherAuthors      *int64                `json:"other_authors,omitempty"`
 }
 
 // MemoryListEntry is a model used by Loom operations.

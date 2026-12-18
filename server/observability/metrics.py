@@ -67,6 +67,7 @@ _memory_build_tokens: Any = None
 _memory_extraction_yield: Any = None
 _extract_cost_per_row: Any = None
 _memory_drops: Any = None
+_links_refused: Any = None
 _instruction_plans: Any = None
 _suggestion_events: dict[str, Any] = {}
 _anchoring: Any = None
@@ -279,7 +280,7 @@ def _init_memory_instruments(meter: Any) -> None:
     """The memory lifecycle instruments."""
     global _paid_errors, _memory_writes, _policy_decisions, _memory_drops
     global _enumeration_shaped, _attribute_tagged, _graph_support_rereads, _instruction_plans
-    global _suggestion_events
+    global _suggestion_events, _links_refused
     # --- Memory lifecycle --------------------------------------------
     # Belief revision outcomes. `outcome` is a closed enum, so this stays
     # low-cardinality while answering "are writes being merged, flagged as
@@ -319,6 +320,13 @@ def _init_memory_instruments(meter: Any) -> None:
             "Items the memory ingest pipeline dropped, truncated or gave "
             "up on, by stage and reason (mirrors loom.memory_drops)"
         ),
+        unit="1",
+    )
+
+    # Links refused at write; `reason` is a closed enum (`self_link`).
+    _links_refused = meter.create_counter(
+        name="loom.links.refused",
+        description="Links refused at write, by reason",
         unit="1",
     )
 
@@ -1325,6 +1333,18 @@ def record_memory_drop(*, stage: str, reason: str, n: int = 1) -> None:
             int(n),
             attributes={"stage": str(stage)[:32], "reason": str(reason)[:32]},
         )
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_links_refused(refused: Mapping[str, int]) -> None:
+    """Count refused links by reason, a bounded enum. Never raises."""
+    if _links_refused is None:
+        return
+    try:
+        for reason, n in refused.items():
+            _links_refused.add(int(n), attributes={"reason": str(reason)[:32]})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

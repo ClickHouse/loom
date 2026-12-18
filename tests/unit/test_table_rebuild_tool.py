@@ -48,6 +48,14 @@ def test_a_key_twice_on_one_side_is_a_difference_in_what_merges() -> None:
     assert tool.compare_sample(live, [(("a",), 5, 1)], 10) == [("a",)]
 
 
+def test_a_target_that_appends_key_columns_is_compared_by_the_live_key() -> None:
+    # `author` joining the key splits a live row into one per author: compare by the old key
+    assert tool.compared_by(["k", "to"], ["k", "to", "author"]) == ["k", "to"]
+    # a key that keeps the rows a live row holds, or reorders them, is compared as it is
+    assert tool.compared_by(["k", "to"], ["k", "to"]) == ["k", "to"]
+    assert tool.compared_by(["org", "name"], ["org", "path", "name"]) == ["org", "path", "name"]
+
+
 def test_counts_agree_only_within_the_rows_written_since_the_pass() -> None:
     assert tool.counts_agree(100, 100, 0)
     assert tool.counts_agree(103, 100, 3)
@@ -72,14 +80,17 @@ class _CH:
     """The system-table reads and the statements the tool issues, over a dict
     of tables: name -> {layout, rows, engine, uuid}."""
 
-    def __init__(self, **tables: dict[str, Any]) -> None:
+    def __init__(self, cols: list[tuple[str, ...]] = COLS, **tables: dict[str, Any]) -> None:
         self.t = tables
+        self.cols = cols
+        self.queries: list[str] = []
         self.commands: list[str] = []
         self.fail_create = False
         self.mutation_count = 0
         self.uuids = iter(f"u{i}" for i in range(100))
 
     def query(self, sql: str, parameters: Any = None, settings: Any = None) -> _Result:
+        self.queries.append(sql)
         p = parameters or {}
         name = str(p.get("t", ""))
         if "name = '_migrations'" in sql:
@@ -97,7 +108,7 @@ class _CH:
                 )
             return _Result([(row["layout"].sorting_key, row["layout"].partition_key)])
         if "system.columns" in sql:
-            return _Result(COLS)
+            return _Result(self.cols)
         if "hostName()" in sql:
             return _Result([("26.8", "ch-0")])
         if "system.replicas" in sql or "startsWith(name, 'patch')" in sql:
@@ -106,15 +117,15 @@ class _CH:
             return _Result([(1024,)])
         if "system.mutations" in sql:
             return _Result([(self.mutation_count,)])
-        if "WHERE version >" in sql:
+        if "WHERE toUInt64(`" in sql:
             return _Result([(0,)])
         if sql == "SELECT now()":
             return _Result([("2000-01-01 00:00:00",)])
-        table = sql.split("FROM loom.", 1)[1].split()[0]
+        table = sql.split("FROM loom.", 1)[1].split()[0].rstrip(")")
         rows = self.t[table]["rows"]
         if "GROUP BY _part" in sql:
             return _Result([(f"{table}_part", rows)] if rows else [])
-        if "max(version)" in sql:
+        if "SELECT max(toUInt64(`" in sql:
             return _Result([(rows,)])
         if "cityHash64(" in sql:  # the sample
             return _Result([])
@@ -128,7 +139,7 @@ class _CH:
             if self.fail_create:
                 raise RuntimeError("Code: 57. Table already exists")
             self.t[words[2]] = {
-                "layout": NEW,
+                "layout": tr.layout_of(stmt),
                 "rows": 0,
                 "engine": "ReplacingMergeTree",
                 "uuid": next(self.uuids),
@@ -302,6 +313,41 @@ def test_a_table_no_migration_declares_is_refused_without_a_traceback(capsys: An
 def test_preflight_refuses_an_engine_the_gate_cannot_check() -> None:
     ch = _CH(code_test_facets=_table(OLD, 5, engine="MergeTree"))
     assert _run(ch, "--yes") == tool.REFUSED and ch.commands == []
+
+
+def test_a_table_versioned_by_its_write_time_is_ordered_by_it(tmp_path: Path) -> None:
+    # A ReplacingMergeTree(created_at) table: the check and the rollback read the
+    # DateTime as seconds, and the rollback copies the rows of the last second again.
+    target = (
+        "-- loom: rebuild-if-empty edges\n"
+        "CREATE TABLE loom.edges\n(\n    `k` String,\n    `author` String,\n"
+        "    `created_at` DateTime\n)\nENGINE = ReplacingMergeTree(created_at)\n"
+        "ORDER BY (k, author);\n"
+    )
+    (tmp_path / "001_edges.sql").write_text(target)
+    cols = [("k", "String", "", "", ""), ("created_at", "DateTime", "", "", "")]
+    old, new = tr.Layout("k", ""), tr.Layout("k, author", "")
+    ch = _CH(cols, edges=_table(old, 5))
+    argv = ["--table", "edges", "--settle-s", "0", "--migrations-dir", str(tmp_path)]
+    assert tool.main([*argv, "--yes"], ch=ch) == tool.OK
+    assert (ch.t["edges"]["layout"], ch.t["edges_pre_rebuild"]["layout"]) == (new, old)
+    # `author` joined the key, so each side is read by the live key `k`
+    checks = [" ".join(q.split()) for q in ch.queries if "cityHash64(" in q or "DISTINCT" in q]
+    assert "SELECT count() FROM (SELECT DISTINCT k FROM loom.edges_rebuild)" in checks
+    assert any(q.endswith("GROUP BY k") and "max(toUInt64(`created_at`))" in q for q in checks)
+    assert tool.main([*argv, "--rollback", "--yes"], ch=ch) == tool.OK
+    copied = [c for c in ch.commands if c.startswith("INSERT INTO loom.edges ")]
+    assert copied and copied[-1].endswith("WHERE toUInt64(`created_at`) >= {v:UInt64}")
+
+
+def test_a_table_with_no_version_column_is_refused(tmp_path: Path) -> None:
+    (tmp_path / "001_t.sql").write_text(
+        "-- loom: rebuild-if-empty t\nCREATE TABLE loom.t\n(\n    `k` String\n)\n"
+        "ENGINE = ReplacingMergeTree\nORDER BY (k);\n"
+    )
+    ch = _CH([("k", "String", "", "", "")], t=_table(tr.Layout("tuple()", ""), 5))
+    argv = ["--table", "t", "--migrations-dir", str(tmp_path), "--yes"]
+    assert tool.main(argv, ch=ch) == tool.REFUSED and ch.commands == []
 
 
 def test_rollback_and_drop_need_yes_and_check_their_result() -> None:

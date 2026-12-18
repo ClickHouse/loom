@@ -1199,11 +1199,13 @@ A note is settled per edge or per row:
   `keep_call`) says the resting memory still holds after the change. It reaches every row
   at the resting key, other writers' rows included, and keeps the edge's declaring author
   and the time it was first declared (`declared_at`).
-  When the upstream was replaced at another key, adding `successor_key` moves the edge to
-  the row that replaced it, so its next change is watched; while another writer's row at
-  the old key is live, the old edge stays too (`kept_old_edge`). Re-linking the edge, or
-  removing it (`tombstone: true`), settles it as well; a re-link of a live edge keeps its
-  `declared_at`, as `decision.record` does when it writes a `depends_on` edge again.
+  When the upstream was replaced at another key, adding `successor_key` moves the edge,
+  every author's row of it, to the row that replaced it, so its next change is watched;
+  while another writer's row at the old key is live, the old edge stays too
+  (`kept_old_edge`). Re-linking the edge settles it as well, and so does removing it
+  (`tombstone: true`) once no other author's row holds it (`other_authors` is 0); a
+  re-link of a live edge keeps its `declared_at`, as `decision.record` does when it writes
+  a `depends_on` edge again.
 - **Per row.** Revising the resting row or verifying it (`memory.verify`, or a confirm
   through `decision.review` on a decision) settles every note on that row and moves no
   edge, so an edge whose upstream was replaced at another key is re-pointed first. A change
