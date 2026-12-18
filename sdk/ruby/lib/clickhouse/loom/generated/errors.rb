@@ -1180,6 +1180,11 @@ module ClickHouse
       CODE = "SESSION_PROTECTION_REQUIRED"
     end
 
+    # `SHARD_GROUP_SPLIT`: Server code
+    class ShardGroupSplit < Error
+      CODE = "SHARD_GROUP_SPLIT"
+    end
+
     # `SHARED_CONFLICT`: Server code
     class SharedConflict < Error
       CODE = "SHARED_CONFLICT"
@@ -1622,6 +1627,7 @@ module ClickHouse
       "SENSITIVE_DEFINITION_REFUSED" => SensitiveDefinitionRefused,
       "SERVER_BUSY" => ServerBusy,
       "SESSION_PROTECTION_REQUIRED" => SessionProtectionRequired,
+      "SHARD_GROUP_SPLIT" => ShardGroupSplit,
       "SHARED_CONFLICT" => SharedConflict,
       "SIGNUP_IN_PROGRESS" => SignupInProgress,
       "SIGNUP_ORG_FIXED" => SignupOrgFixed,

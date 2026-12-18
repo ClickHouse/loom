@@ -44,9 +44,9 @@ from server.code.api.models_repos import (
     CodeRepoSetDocumentsOutput,
     CodeRepoSetPrDecisionsInput,
     CodeRepoSetPrDecisionsOutput,
+    CodeRepoSetShardGroupInput,
+    CodeRepoSetShardGroupOutput,
     CodeRepoSetSourceOutput,
-    CodeRepoUpdateInput,
-    CodeRepoUpdateOutput,
 )
 from server.code.app import pr_decisions_state
 from server.code.app.common import require_code_intel
@@ -566,6 +566,7 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
     namespace = reg.namespace_for(repo, branch)
     # Another replica's entry counts too: the duplicate check reads a fresh registry.
     await reg.refresh_db_repos(force=True)
+    _require_one_group(input.org, repo, git_remote, group)
     if _indexed(input.org, repo, git_remote, branch):
         # The namespace that holds it may be restricted: it is not named.
         raise ValidationError(
@@ -1032,6 +1033,9 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
             f"the namespace {namespace} that {src.repo} @ {branch} would get is taken in this org",
             code="REPO_EXISTS",
         )
+    # The branch takes the group of the repository's entries (`inherited_rules`): a
+    # repository split across groups by an earlier build is moved before it grows.
+    _require_one_group(input.org, src.repo, src.git_remote, src.shard_group)
     await _require_repo_room(input.org)
     try:
         head = await reg.remote_has_branch(
@@ -1296,12 +1300,42 @@ async def handle_code_repo_set_access(input: Any) -> Any:
     )
 
 
-async def handle_code_repo_update(input: CodeRepoUpdateInput) -> CodeRepoUpdateOutput:
-    """A platform admin sets the shard group of a registry entry. The entry stays one
-    row: its other columns, a resealed token included, are kept. The pods of the new
-    group take it on their next pass and the old group's pod sweeps its mirror after the
-    grace (`shards`). An operator entry is refused (REPO_FROM_CONFIG): its group is its
-    `shard_group` in the deployment configuration."""
+def _one_repository(org: str, cfg: Any) -> list[Any]:
+    """Every entry of `org` that indexes the repository of `cfg` (one mirror), `cfg`
+    among them."""
+    from server.code.domain.index.repos import configured_repos
+
+    want = repo_key(cfg.repo, cfg.git_remote)
+    return [
+        c for c in configured_repos() if c.org == org and repo_key(c.repo, c.git_remote) == want
+    ]
+
+
+def _require_one_group(org: str, repo: str, git_remote: str, group: str) -> None:
+    """The branches of one repository run in one shard group (they share one mirror): an
+    entry of `org` for the repository in another group than `group` refuses the add."""
+    want = repo_key(repo, git_remote)
+    for c in code_repos.configured_repos():
+        if c.org == org and repo_key(c.repo, c.git_remote) == want and c.shard_group != group:
+            raise ValidationError(
+                f"{repo} is already indexed in shard group "
+                f"{shard_group.label(c.shard_group)!r}, and the branches of one repository run in "
+                "one group: add the branch to that group, or move the repository with "
+                "code.repo.set_shard_group",
+                code="SHARD_GROUP_SPLIT",
+            )
+
+
+@pg_registry.landing()
+async def handle_code_repo_set_shard_group(
+    input: CodeRepoSetShardGroupInput,
+) -> CodeRepoSetShardGroupOutput:
+    """A platform admin sets the shard group of a repository: every registry entry of its
+    repository (its trunk and its branches, which share one mirror) moves together, each
+    kept as one row with its other columns, a resealed token included. The pods of the new
+    group take them on their next pass and the old group's pod sweeps its mirror after the
+    grace (`shards`). A repository with an operator entry is refused (REPO_FROM_CONFIG):
+    its group is its `shard_group` in the deployment configuration."""
     require_code_intel()
     from server.code.app.index import shard_groups
     from server.code.domain.index.repos import repo_for_namespace
@@ -1311,7 +1345,8 @@ async def handle_code_repo_update(input: CodeRepoUpdateInput) -> CodeRepoUpdateO
     if not _is_platform_admin(auth):
         raise AuthInsufficientError(
             authz.unwielded_note(
-                "code.repo.update is a platform admin's: it chooses which pods run the entry",
+                "code.repo.set_shard_group is a platform admin's: it chooses which pods run "
+                "the repository",
                 authz.wielding_admits(auth),
                 auth,
             )
@@ -1321,21 +1356,27 @@ async def handle_code_repo_update(input: CodeRepoUpdateInput) -> CodeRepoUpdateO
     cfg: Any = repo_for_namespace(input.org, input.namespace)
     if cfg is None:
         raise ValidationError(f"{input.namespace} is not a repository index", code="NOT_A_REPO")
-    if cfg.source != "registry" or cfg.row_kind == "access":
-        raise ValidationError(
-            f"{input.namespace} is listed in the deployment configuration: set its "
-            "shard_group there",
-            code="REPO_FROM_CONFIG",
-        )
-    async with account_change(input.org, input.namespace):
-        current = await reg.live_row(cfg)
-        if current is None:
-            raise ValidationError(f"{input.namespace} was removed", code="NOT_A_REPO")
-        await reg.set_shard_group(cfg, group, current=current)
+    entries = _one_repository(input.org, cfg)
+    for c in entries:
+        if c.source != "registry" or c.row_kind == "access":
+            raise ValidationError(
+                f"{c.namespace} is listed in the deployment configuration: set the "
+                "shard_group of the repository's entries there",
+                code="REPO_FROM_CONFIG",
+            )
+    moved = []
+    for c in entries:
+        async with account_change(input.org, c.namespace):
+            current = await reg.live_row(c)
+            if current is None:
+                raise ValidationError(f"{c.namespace} was removed", code="NOT_A_REPO")
+            await reg.set_shard_group(c, group, current=current)
+        moved.append(c.namespace)
     await reg.refresh_db_repos(force=True)
-    return CodeRepoUpdateOutput(
+    return CodeRepoSetShardGroupOutput(
         org=input.org,
         namespace=input.namespace,
+        namespaces=sorted(moved),
         shard_group=group,
         previous_shard_group=str(cfg.shard_group),
         effective_within_s=int(settings.code_repos_refresh_seconds),

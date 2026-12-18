@@ -199,11 +199,11 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "code.repo.set_shard_group": ("sdk_method",),
     "code.repo.set_source": (
         "sdk_method",
         "dashboard",
     ),
-    "code.repo.update": ("sdk_method",),
     "code.repo_group.delete": (
         "sdk_method",
         "dashboard",

@@ -3275,6 +3275,28 @@ type CodeRepoSetPrDecisionsOutput struct {
 	SetAt            *string                    `json:"set_at,omitempty"`
 }
 
+// CodeRepoSetShardGroupInput is the request to code.repo.set_shard_group.
+type CodeRepoSetShardGroupInput struct {
+	Org        string `json:"org"`
+	Namespace  string `json:"namespace"`
+	ShardGroup string `json:"shard_group"`
+}
+
+// CodeRepoSetShardGroupOutput is the response from code.repo.set_shard_group.
+type CodeRepoSetShardGroupOutput struct {
+	IgnoredArgs        *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean         *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored           *bool              `json:"mirrored,omitempty"`
+	Degraded           *[]string          `json:"degraded,omitempty"`
+	Org                string             `json:"org"`
+	Namespace          string             `json:"namespace"`
+	Namespaces         *[]string          `json:"namespaces,omitempty"`
+	ShardGroup         *string            `json:"shard_group,omitempty"`
+	PreviousShardGroup *string            `json:"previous_shard_group,omitempty"`
+	EffectiveWithinS   int64              `json:"effective_within_s"`
+	Warning            *string            `json:"warning,omitempty"`
+}
+
 // CodeRepoSetSourceInput is the request to code.repo.set_source.
 type CodeRepoSetSourceInput struct {
 	Org               string   `json:"org"`
@@ -3342,27 +3364,6 @@ type CodeRepoSummary struct {
 	PrDecisions       Optional[CodeRepoPrDecisions] `json:"pr_decisions,omitempty"`
 	MatchedVia        Optional[string]              `json:"matched_via,omitempty"`
 	CheckoutSlug      Optional[string]              `json:"checkout_slug,omitempty"`
-}
-
-// CodeRepoUpdateInput is the request to code.repo.update.
-type CodeRepoUpdateInput struct {
-	Org        string `json:"org"`
-	Namespace  string `json:"namespace"`
-	ShardGroup string `json:"shard_group"`
-}
-
-// CodeRepoUpdateOutput is the response from code.repo.update.
-type CodeRepoUpdateOutput struct {
-	IgnoredArgs        *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean         *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored           *bool              `json:"mirrored,omitempty"`
-	Degraded           *[]string          `json:"degraded,omitempty"`
-	Org                string             `json:"org"`
-	Namespace          string             `json:"namespace"`
-	ShardGroup         *string            `json:"shard_group,omitempty"`
-	PreviousShardGroup *string            `json:"previous_shard_group,omitempty"`
-	EffectiveWithinS   int64              `json:"effective_within_s"`
-	Warning            *string            `json:"warning,omitempty"`
 }
 
 // CodeReposInput is the request to code.repos.

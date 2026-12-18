@@ -74,8 +74,8 @@ module ClickHouse
         "code.repo.set_access" => OpSpec.new("code.repo.set_access", "code", "repo_set_access", true, false, "admin", "experimental", %w[org namespace classification join_policy confirm].freeze, %w[org namespace classification join_policy].freeze),
         "code.repo.set_documents" => OpSpec.new("code.repo.set_documents", "code", "repo_set_documents", true, false, "admin", "experimental", %w[org namespace enabled paths link_template auto_anchors auto_anchor_exclude body_marks].freeze, %w[org namespace enabled].freeze),
         "code.repo.set_pr_decisions" => OpSpec.new("code.repo.set_pr_decisions", "code", "repo_set_pr_decisions", true, false, "admin", "experimental", %w[org namespace offers read_back].freeze, %w[org namespace].freeze),
+        "code.repo.set_shard_group" => OpSpec.new("code.repo.set_shard_group", "code", "repo_set_shard_group", true, false, "admin", "experimental", %w[org namespace shard_group].freeze, %w[org namespace shard_group].freeze),
         "code.repo.set_source" => OpSpec.new("code.repo.set_source", "code", "repo_set_source", true, false, "admin", "experimental", %w[org namespace tracker_namespaces].freeze, %w[org namespace tracker_namespaces].freeze),
-        "code.repo.update" => OpSpec.new("code.repo.update", "code", "repo_update", true, false, "admin", "experimental", %w[org namespace shard_group].freeze, %w[org namespace shard_group].freeze),
         "code.repo_group.delete" => OpSpec.new("code.repo_group.delete", "code", "repo_group_delete", true, false, "viewer", "experimental", %w[org repo_group].freeze, %w[repo_group].freeze),
         "code.repo_group.list" => OpSpec.new("code.repo_group.list", "code", "repo_group_list", true, true, "viewer", "experimental", %w[org member].freeze, [].freeze),
         "code.repo_group.set" => OpSpec.new("code.repo_group.set", "code", "repo_group_set", true, false, "viewer", "experimental", %w[org repo_group members description if_version].freeze, %w[repo_group members].freeze),
@@ -1084,18 +1084,18 @@ module ClickHouse
           call_op("code.repo.set_pr_decisions", body, fields, request_options)
         end
 
+        # `code.repo.set_shard_group` (admin, Idempotency-Key, experimental).
+        # Set the shard group of a repository: the group of workers pods that indexes it. The
+        # Required: org, namespace, shard_group.
+        def repo_set_shard_group(body = nil, request_options: nil, **fields)
+          call_op("code.repo.set_shard_group", body, fields, request_options)
+        end
+
         # `code.repo.set_source` (admin, Idempotency-Key, experimental).
         # A maintainer sets the trackers this repository reads (the registered records of its
         # Required: org, namespace, tracker_namespaces.
         def repo_set_source(body = nil, request_options: nil, **fields)
           call_op("code.repo.set_source", body, fields, request_options)
-        end
-
-        # `code.repo.update` (admin, Idempotency-Key, experimental).
-        # Change what a registry entry says about how it is run. Today that is its shard
-        # Required: org, namespace, shard_group.
-        def repo_update(body = nil, request_options: nil, **fields)
-          call_op("code.repo.update", body, fields, request_options)
         end
 
         # `code.repo_group.delete` (viewer, Idempotency-Key, experimental).

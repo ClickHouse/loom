@@ -18,7 +18,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.code.app.index import mirrors, repo_registry, shard_groups, shards
-from server.code.domain.index import repos, shard_group
+from server.code.domain.index import repos
 from server.core import leases
 from server.observability.problems import HealthState, collect_problems
 from server.settings import Settings, settings
@@ -201,9 +201,7 @@ async def test_an_unnamed_operator_entry_is_not_owned_by_a_named_group_pod(
     got, _ = _operator_list(monkeypatch, listed, "heavy")
     _on(monkeypatch, HEAVY_PODS[0], "heavy")
     assert await shards.owned(got) == [] and await shards.kept(got) == []
-    placed = [
-        shards.owner(shards.mirror_key(c), DEFAULT_PODS) for c in got
-    ]
+    placed = [shards.owner(shards.mirror_key(c), DEFAULT_PODS) for c in got]
     pod = DEFAULT_PODS[0]
     _on(monkeypatch, pod)
     assert await shards.owned(got) == [c for c, p in zip(got, placed, strict=True) if p == pod]
@@ -397,11 +395,13 @@ async def test_the_backport_gap_worker_places_a_trunk_in_its_own_group(
     for pod in HEAVY_PODS:
         table.rows.pop(_row(pod, "heavy"), None)
     trunk = repo_config(
-        org="o", namespace="code-t", git_dir="/repos/t.git", git_branch="master", shard_group="heavy"
+        org="o",
+        namespace="code-t",
+        git_dir="/repos/t.git",
+        git_branch="master",
+        shard_group="heavy",
     )
-    plain = repo_config(
-        org="o", namespace="code-p", git_dir="/repos/p.git", git_branch="master"
-    )
+    plain = repo_config(org="o", namespace="code-p", git_dir="/repos/p.git", git_branch="master")
     monkeypatch.setattr(backport_gaps, "trunks", lambda: [(trunk, []), (plain, [])])
     reached: list[str] = []
 
@@ -666,19 +666,22 @@ def test_the_health_problem_counts_the_empty_groups_and_names_none() -> None:
 
 
 # ---------------------------------------------------------------------------
-# code.repo.update and the group on code.repo.add
+# code.repo.set_shard_group and the group on code.repo.add
 # ---------------------------------------------------------------------------
 
 
 class _Wired:
     """The handler's collaborators, each recorded."""
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, cfg: Any, *, admin: bool) -> None:
+    def __init__(
+        self, monkeypatch: pytest.MonkeyPatch, cfg: Any, *, admin: bool, siblings: Any = ()
+    ) -> None:
         import contextlib
 
         from server.code.app import repo_admin
 
         self.set: list[tuple[str, Any]] = []
+        self.moved: list[str] = []
         self.refreshed = 0
 
         async def refresh(**_: Any) -> None:
@@ -689,6 +692,7 @@ class _Wired:
 
         async def set_group(c: Any, group: str, *, current: dict[str, Any]) -> None:
             self.set.append((group, current))
+            self.moved.append(c.namespace)
 
         monkeypatch.setattr(repo_admin, "require_code_intel", lambda: None)
         monkeypatch.setattr(repo_admin, "_require_same_org", lambda org: None)
@@ -699,6 +703,9 @@ class _Wired:
         monkeypatch.setattr(repo_admin.reg, "live_row", live_row)
         monkeypatch.setattr(repo_admin.reg, "set_shard_group", set_group)
         monkeypatch.setattr(repos, "repo_for_namespace", lambda org, ns: cfg)
+        monkeypatch.setattr(
+            repos, "configured_repos", lambda: [cfg, *siblings] if cfg is not None else []
+        )
 
 
 def _registry_row(group: str = "") -> Any:
@@ -711,54 +718,114 @@ def _registry_row(group: str = "") -> Any:
 async def test_a_platform_admin_moves_a_registry_entry_and_is_told_when_no_pod_serves_the_group(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from server.code.api.models_repos import CodeRepoUpdateInput
+    from server.code.api.models_repos import CodeRepoSetShardGroupInput
     from server.code.app import repo_admin
 
     wired = _Wired(monkeypatch, _registry_row("heavy"), admin=True)
     monkeypatch.setattr(shard_groups, "_LIVE", {"": 2})
     monkeypatch.setattr(shard_groups, "_IN_USE", True)
-    out = await repo_admin.handle_code_repo_update(
-        CodeRepoUpdateInput(org="o", namespace="code-a", shard_group="vllm")
+    out = await repo_admin.handle_code_repo_set_shard_group(
+        CodeRepoSetShardGroupInput(org="o", namespace="code-a", shard_group="vllm")
     )
     assert wired.set == [
         ("vllm", {"org": "o", "namespace": "code-a", "github_token_enc": "sealed"})
     ]
     assert (out.shard_group, out.previous_shard_group) == ("vllm", "heavy")
     assert "vllm" in out.warning and wired.refreshed == 2
-    out = await repo_admin.handle_code_repo_update(
-        CodeRepoUpdateInput(org="o", namespace="code-a", shard_group="default")
+    out = await repo_admin.handle_code_repo_set_shard_group(
+        CodeRepoSetShardGroupInput(org="o", namespace="code-a", shard_group="default")
     )
     assert out.shard_group == "" and out.warning == "", "the default group has pods"
+
+
+@pytest.mark.asyncio
+async def test_set_shard_group_moves_every_entry_of_the_repository_together(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.api.models_repos import CodeRepoSetShardGroupInput
+    from server.code.app import repo_admin
+
+    def row(ns: str, repo: str, branch: str) -> Any:
+        return repo_registry.row_to_config(
+            {"org": "o", "namespace": ns, "repo": repo, "git_branch": branch, "row_kind": "page"}
+        )
+
+    trunk, release = row("code-a", "o/a", "master"), row("code-a-26-8", "o/a", "26.8")
+    other = row("code-b", "o/b", "master")
+    wired = _Wired(monkeypatch, release, admin=True, siblings=[trunk, other])
+    out = await repo_admin.handle_code_repo_set_shard_group(
+        CodeRepoSetShardGroupInput(org="o", namespace="code-a-26-8", shard_group="heavy")
+    )
+    assert sorted(wired.moved) == ["code-a", "code-a-26-8"], "another repository stays"
+    assert out.namespaces == ["code-a", "code-a-26-8"] and out.shard_group == "heavy"
+
+
+@pytest.mark.asyncio
+async def test_set_shard_group_refuses_a_repository_with_an_operator_branch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.api.models_repos import CodeRepoSetShardGroupInput
+    from server.code.app import repo_admin
+    from server.core.errors import ValidationError
+
+    page = repo_registry.row_to_config(
+        {"org": "o", "namespace": "code-a", "repo": "o/a", "row_kind": "page"}
+    )
+    operator = repo_config(org="o", namespace="code-a-26-8", repo="o/a")
+    wired = _Wired(monkeypatch, page, admin=True, siblings=[operator])
+    with pytest.raises(ValidationError) as refused:
+        await repo_admin.handle_code_repo_set_shard_group(
+            CodeRepoSetShardGroupInput(org="o", namespace="code-a", shard_group="heavy")
+        )
+    assert refused.value.extra["code"] == "REPO_FROM_CONFIG" and wired.moved == []
+
+
+def test_a_branch_added_to_another_group_than_its_repository_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.app import repo_admin
+    from server.core.errors import ValidationError
+
+    trunk = repo_config(org="o", namespace="code-a", repo="o/a", shard_group="heavy")
+    monkeypatch.setattr(repos, "configured_repos", lambda: [trunk])
+    repo_admin._require_one_group("o", "o/a", "", "heavy")
+    repo_admin._require_one_group("o", "o/other", "", "")
+    repo_admin._require_one_group("p", "o/a", "", "")  # another org's entry is its own
+    for group in ("", "vllm"):
+        with pytest.raises(ValidationError) as split:
+            repo_admin._require_one_group("o", "o/a", "", group)
+        assert split.value.extra["code"] == "SHARD_GROUP_SPLIT"
+        assert "'heavy'" in split.value.message
 
 
 @pytest.mark.asyncio
 async def test_only_a_platform_admin_moves_an_entry_and_an_operator_entry_is_not_a_row(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from server.code.api.models_repos import CodeRepoUpdateInput
+    from server.code.api.models_repos import CodeRepoSetShardGroupInput
     from server.code.app import repo_admin
     from server.core.errors import AuthInsufficientError, ValidationError
 
-    call = CodeRepoUpdateInput(org="o", namespace="code-a", shard_group="vllm")
+    call = CodeRepoSetShardGroupInput(org="o", namespace="code-a", shard_group="vllm")
     wired = _Wired(monkeypatch, _registry_row(), admin=False)
     monkeypatch.setattr(repo_admin.authz, "unwielded_note", lambda text, *a: text)
     monkeypatch.setattr(repo_admin.authz, "wielding_admits", lambda auth: True)
     with pytest.raises(AuthInsufficientError):
-        await repo_admin.handle_code_repo_update(call)
+        await repo_admin.handle_code_repo_set_shard_group(call)
     wired = _Wired(monkeypatch, repo_config(org="o", namespace="code-a"), admin=True)
     with pytest.raises(ValidationError) as refused:
-        await repo_admin.handle_code_repo_update(call)
+        await repo_admin.handle_code_repo_set_shard_group(call)
     assert refused.value.extra["code"] == "REPO_FROM_CONFIG" and wired.set == []
     _Wired(monkeypatch, None, admin=True)
     with pytest.raises(ValidationError) as missing:
-        await repo_admin.handle_code_repo_update(call)
+        await repo_admin.handle_code_repo_set_shard_group(call)
     assert missing.value.extra["code"] == "NOT_A_REPO"
 
 
 def test_the_ops_take_a_group_name_only_inside_the_pattern() -> None:
     from pydantic import ValidationError
 
-    from server.code.api.models_repos import CodeRepoAddInput, CodeRepoUpdateInput
+    from server.code.api.models_repos import CodeRepoAddInput, CodeRepoSetShardGroupInput
 
     assert CodeRepoAddInput(org="o", repo="o/a", shard_group="vllm").shard_group == "vllm"
     assert CodeRepoAddInput(org="o", repo="o/a").shard_group == ""
@@ -766,4 +833,4 @@ def test_the_ops_take_a_group_name_only_inside_the_pattern() -> None:
         with pytest.raises(ValidationError):
             CodeRepoAddInput(org="o", repo="o/a", shard_group=bad)
         with pytest.raises(ValidationError):
-            CodeRepoUpdateInput(org="o", namespace="n", shard_group=bad)
+            CodeRepoSetShardGroupInput(org="o", namespace="n", shard_group=bad)

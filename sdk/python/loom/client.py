@@ -587,6 +587,15 @@ class CodeOps:
             await self._agent.call("code.repo.set_pr_decisions", body, **options),
         )
 
+    async def repo_set_shard_group(
+        self, body: _ops.CodeRepoSetShardGroupBody | None = None, /, **options: Any
+    ) -> _ops.CodeRepoSetShardGroupOutput:
+        """`code.repo.set_shard_group`."""
+        return cast(
+            "_ops.CodeRepoSetShardGroupOutput",
+            await self._agent.call("code.repo.set_shard_group", body, **options),
+        )
+
     async def repo_set_source(
         self, body: _ops.CodeRepoSetSourceBody | None = None, /, **options: Any
     ) -> _ops.CodeRepoSetSourceOutput:
@@ -594,14 +603,6 @@ class CodeOps:
         return cast(
             "_ops.CodeRepoSetSourceOutput",
             await self._agent.call("code.repo.set_source", body, **options),
-        )
-
-    async def repo_update(
-        self, body: _ops.CodeRepoUpdateBody | None = None, /, **options: Any
-    ) -> _ops.CodeRepoUpdateOutput:
-        """`code.repo.update`."""
-        return cast(
-            "_ops.CodeRepoUpdateOutput", await self._agent.call("code.repo.update", body, **options)
         )
 
     async def repo_group_delete(

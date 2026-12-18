@@ -7974,23 +7974,24 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::CodeRepoRemoveAllOutput>, crate::CallFailure> {
         self.call("code.repo.remove_all", &request, options).await
     }
-    /// Call `code.repo.update`.
-    pub async fn code_repo_update(
+    /// Call `code.repo.set_shard_group`.
+    pub async fn code_repo_set_shard_group(
         &self,
-        request: crate::CodeRepoUpdateInput,
-    ) -> Result<crate::CodeRepoUpdateOutput, crate::Error> {
-        self.code_repo_update_with_options(request, crate::CallOptions::default())
+        request: crate::CodeRepoSetShardGroupInput,
+    ) -> Result<crate::CodeRepoSetShardGroupOutput, crate::Error> {
+        self.code_repo_set_shard_group_with_options(request, crate::CallOptions::default())
             .await
             .map(|result| result.data)
             .map_err(|failure| failure.error)
     }
-    /// Call `code.repo.update` with per-request options and metadata.
-    pub async fn code_repo_update_with_options(
+    /// Call `code.repo.set_shard_group` with per-request options and metadata.
+    pub async fn code_repo_set_shard_group_with_options(
         &self,
-        request: crate::CodeRepoUpdateInput,
+        request: crate::CodeRepoSetShardGroupInput,
         options: crate::CallOptions,
-    ) -> Result<crate::CallResult<crate::CodeRepoUpdateOutput>, crate::CallFailure> {
-        self.call("code.repo.update", &request, options).await
+    ) -> Result<crate::CallResult<crate::CodeRepoSetShardGroupOutput>, crate::CallFailure> {
+        self.call("code.repo.set_shard_group", &request, options)
+            .await
     }
     /// Call `code.repo.set_access`.
     pub async fn code_repo_set_access(

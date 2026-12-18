@@ -10152,7 +10152,7 @@ in ClickHouse as before.
 
 494. **A shard group on a code entry and on a workers pod** (`275_code_repo_shard_group.sql`,
      Postgres migration `115_code_repo_shard_group.sql`, `LOOM_CODE_SHARD_GROUPS`,
-     `shard_group` in an operator entry, `code.repo.update`): N reads a `shard_group`
+     `shard_group` in an operator entry, `code.repo.set_shard_group`): N reads a `shard_group`
      column of `loom.code_repos` (the head under the Postgres authority and its
      ClickHouse table), `''` the default group, and an entry runs on the pods that serve its
      group. N-1 reads the table by column name, writes a new row without the column and

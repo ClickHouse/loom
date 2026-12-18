@@ -1300,6 +1300,10 @@ HTTP 429, raised as `server.core.admission.ServerBusyError`. 429 — this server
 
 HTTP 409, raised as `server.core.errors.SessionProtectionRequiredError`. 409 — session-content operations need the client's protection promise; a protection proof that could not be read answers 503 `BACKEND_UNAVAILABLE` instead. Category `configuration`, retryable: no.
 
+#### `SHARD_GROUP_SPLIT`
+
+Raised in `server/code/app/repo_admin.py`.
+
 #### `SHARED_CONFLICT`
 
 Raised in `server/memory/app/promote.py`.

@@ -52,7 +52,7 @@ def _named_once(*groups: dict[str, str]) -> dict[str, str]:
 
 NOT_IN_DASHBOARD: dict[str, str] = _named_once(
     # ---- where an entry runs
-    {"code.repo.update": PLACEMENT},
+    {"code.repo.set_shard_group": PLACEMENT},
     # ---- code questions
     dict.fromkeys(
         (

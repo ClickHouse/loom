@@ -761,6 +761,12 @@ type CodeRepoSetPrDecisionsInput = wire.CodeRepoSetPrDecisionsInput
 // CodeRepoSetPrDecisionsOutput is the response from code.repo.set_pr_decisions.
 type CodeRepoSetPrDecisionsOutput = wire.CodeRepoSetPrDecisionsOutput
 
+// CodeRepoSetShardGroupInput is the request to code.repo.set_shard_group.
+type CodeRepoSetShardGroupInput = wire.CodeRepoSetShardGroupInput
+
+// CodeRepoSetShardGroupOutput is the response from code.repo.set_shard_group.
+type CodeRepoSetShardGroupOutput = wire.CodeRepoSetShardGroupOutput
+
 // CodeRepoSetSourceInput is the request to code.repo.set_source.
 type CodeRepoSetSourceInput = wire.CodeRepoSetSourceInput
 
@@ -769,12 +775,6 @@ type CodeRepoSetSourceOutput = wire.CodeRepoSetSourceOutput
 
 // CodeRepoSummary is a model used by Loom operations.
 type CodeRepoSummary = wire.CodeRepoSummary
-
-// CodeRepoUpdateInput is the request to code.repo.update.
-type CodeRepoUpdateInput = wire.CodeRepoUpdateInput
-
-// CodeRepoUpdateOutput is the response from code.repo.update.
-type CodeRepoUpdateOutput = wire.CodeRepoUpdateOutput
 
 // CodeReposInput is the request to code.repos.
 type CodeReposInput = wire.CodeReposInput
@@ -7060,6 +7060,20 @@ func (s CodeService) RepoSetPrDecisions(ctx context.Context, opts ...Option[Code
 	return callOperation[CodeRepoSetPrDecisionsOutput](s.client, ctx, "code.repo.set_pr_decisions", in)
 }
 
+// RepoSetShardGroup calls code.repo.set_shard_group.
+// Use WithInput to supply additional request fields.
+func (s CodeService) RepoSetShardGroup(ctx context.Context, shardGroup string, opts ...Option[CodeRepoSetShardGroupInput]) (*CodeRepoSetShardGroupOutput, error) {
+	in := applyOptions(opts)
+	in.ShardGroup = shardGroup
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[CodeRepoSetShardGroupOutput](s.client, ctx, "code.repo.set_shard_group", in)
+}
+
 // RepoSetSource calls code.repo.set_source.
 func (s CodeService) RepoSetSource(ctx context.Context, in CodeRepoSetSourceInput) (*CodeRepoSetSourceOutput, error) {
 	if in.Namespace == "" {
@@ -7069,20 +7083,6 @@ func (s CodeService) RepoSetSource(ctx context.Context, in CodeRepoSetSourceInpu
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[CodeRepoSetSourceOutput](s.client, ctx, "code.repo.set_source", in)
-}
-
-// RepoUpdate calls code.repo.update.
-// Use WithInput to supply additional request fields.
-func (s CodeService) RepoUpdate(ctx context.Context, shardGroup string, opts ...Option[CodeRepoUpdateInput]) (*CodeRepoUpdateOutput, error) {
-	in := applyOptions(opts)
-	in.ShardGroup = shardGroup
-	if in.Namespace == "" {
-		in.Namespace = s.client.identity.Namespace
-	}
-	if in.Org == "" {
-		in.Org = s.client.identity.Org
-	}
-	return callOperation[CodeRepoUpdateOutput](s.client, ctx, "code.repo.update", in)
 }
 
 // RepoGroupDelete calls code.repo_group.delete.
@@ -13648,8 +13648,8 @@ var operationPolicies = map[string]operationPolicy{
 	"code.repo.set_access":                   {idempotent: true, readOnly: false},
 	"code.repo.set_documents":                {idempotent: true, readOnly: false},
 	"code.repo.set_pr_decisions":             {idempotent: true, readOnly: false},
+	"code.repo.set_shard_group":              {idempotent: true, readOnly: false},
 	"code.repo.set_source":                   {idempotent: true, readOnly: false},
-	"code.repo.update":                       {idempotent: true, readOnly: false},
 	"code.repo_group.delete":                 {idempotent: true, readOnly: false},
 	"code.repo_group.list":                   {idempotent: true, readOnly: true},
 	"code.repo_group.set":                    {idempotent: true, readOnly: false},

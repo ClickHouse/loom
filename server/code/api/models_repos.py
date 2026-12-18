@@ -417,30 +417,35 @@ class CodeRepoRemoveInput(BaseModel):
     confirm: str = ""
 
 
-class CodeRepoUpdateInput(BaseModel):
-    """Change what a registry entry says about how it is run. Today that is its shard
-    group: the group of workers pods that indexes it. The move takes effect on the next
-    pass of the pods of both groups: the new owner clones the mirror and indexes from the
-    entry's watermarks, and the old owner's mirror is swept after `code_shard_grace_s`. An
-    operator entry is not a registry row: its group is its `shard_group` in the deployment
-    configuration (REPO_FROM_CONFIG). Only a platform admin may call it."""
+class CodeRepoSetShardGroupInput(BaseModel):
+    """Set the shard group of a repository: the group of workers pods that indexes it. The
+    group belongs to the repository, not to a namespace: every registry entry of the
+    repository (its trunk and its branches, which share one mirror) moves with the one
+    named. The move takes effect on the next pass of the pods of both groups: the new owner
+    clones the mirror and indexes from the entries' watermarks, and the old owner's mirror
+    is swept after `code_shard_grace_s`. A repository with an operator entry is not a
+    registry row: its group is its `shard_group` in the deployment configuration
+    (REPO_FROM_CONFIG). Only a platform admin may call it."""
 
     org: str
+    # Any namespace of the repository: its trunk or one of its branches.
     namespace: str
-    # '' or `default` moves the entry to the default group.
+    # '' or `default` moves the repository to the default group.
     shard_group: str = Field(..., pattern=_SHARD_GROUP_OR_EMPTY)
 
 
-class CodeRepoUpdateOutput(BaseModel):
+class CodeRepoSetShardGroupOutput(BaseModel):
     org: str
     namespace: str
+    # Every namespace of the repository that moved.
+    namespaces: list[str] = Field(default_factory=list)
     # The group as stored ('' the default group), and the one before this call.
     shard_group: str = ""
     previous_shard_group: str = ""
-    # Seconds within which every process re-reads the entry.
+    # Seconds within which every process re-reads the entries.
     effective_within_s: int
     # Said when no workers pod of the group is alive as this process last read them: the
-    # entry is indexed by nobody until one starts.
+    # repository is indexed by nobody until one starts.
     warning: str = ""
 
 

@@ -108,8 +108,8 @@ OpName = Literal[
     "code.repo.set_access",
     "code.repo.set_documents",
     "code.repo.set_pr_decisions",
+    "code.repo.set_shard_group",
     "code.repo.set_source",
-    "code.repo.update",
     "code.repo_group.delete",
     "code.repo_group.list",
     "code.repo_group.set",
@@ -660,8 +660,8 @@ OP_NAMES: tuple[str, ...] = (
     "code.repo.set_access",
     "code.repo.set_documents",
     "code.repo.set_pr_decisions",
+    "code.repo.set_shard_group",
     "code.repo.set_source",
-    "code.repo.update",
     "code.repo_group.delete",
     "code.repo_group.list",
     "code.repo_group.set",
@@ -1885,6 +1885,18 @@ OPS: dict[str, OpSpec] = {
         True,
         False,
     ),
+    "code.repo.set_shard_group": OpSpec(
+        "code.repo.set_shard_group",
+        "CodeRepoSetShardGroupInput",
+        "CodeRepoSetShardGroupBody",
+        "CodeRepoSetShardGroupOutput",
+        True,
+        "admin",
+        "experimental",
+        5000,
+        True,
+        False,
+    ),
     "code.repo.set_source": OpSpec(
         "code.repo.set_source",
         "CodeRepoSetSourceInput",
@@ -1894,18 +1906,6 @@ OPS: dict[str, OpSpec] = {
         "admin",
         "experimental",
         3000,
-        True,
-        False,
-    ),
-    "code.repo.update": OpSpec(
-        "code.repo.update",
-        "CodeRepoUpdateInput",
-        "CodeRepoUpdateBody",
-        "CodeRepoUpdateOutput",
-        True,
-        "admin",
-        "experimental",
-        5000,
         True,
         False,
     ),
@@ -11442,6 +11442,32 @@ class CodeRepoPrDecisionsEffects(TypedDict, total=False):
     read_back: NotRequired[str]
 
 
+class CodeRepoSetShardGroupInput(TypedDict, total=False):
+    "Set the shard group of a repository: the group of workers pods that indexes it. The"
+
+    org: Required[str]
+    namespace: Required[str]
+    shard_group: Required[str]
+
+
+class CodeRepoSetShardGroupBody(TypedDict, total=False):
+    "Set the shard group of a repository: the group of workers pods that indexes it. The"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    shard_group: Required[str]
+
+
+class CodeRepoSetShardGroupOutput(TypedDict, total=False):
+    org: Required[str]
+    namespace: Required[str]
+    namespaces: NotRequired[list[str]]
+    shard_group: NotRequired[str]
+    previous_shard_group: NotRequired[str]
+    effective_within_s: Required[int]
+    warning: NotRequired[str]
+
+
 class CodeRepoSetSourceInput(TypedDict, total=False):
     "A maintainer sets the trackers this repository reads (the registered records of its"
 
@@ -11465,31 +11491,6 @@ class CodeRepoSetSourceOutput(TypedDict, total=False):
     previous_tracker_namespaces: NotRequired[list[str]]
     effective_within_s: Required[int]
     not_covering: NotRequired[list[str]]
-    warning: NotRequired[str]
-
-
-class CodeRepoUpdateInput(TypedDict, total=False):
-    "Change what a registry entry says about how it is run. Today that is its shard"
-
-    org: Required[str]
-    namespace: Required[str]
-    shard_group: Required[str]
-
-
-class CodeRepoUpdateBody(TypedDict, total=False):
-    "Change what a registry entry says about how it is run. Today that is its shard"
-
-    org: NotRequired[str]
-    namespace: NotRequired[str]
-    shard_group: Required[str]
-
-
-class CodeRepoUpdateOutput(TypedDict, total=False):
-    org: Required[str]
-    namespace: Required[str]
-    shard_group: NotRequired[str]
-    previous_shard_group: NotRequired[str]
-    effective_within_s: Required[int]
     warning: NotRequired[str]
 
 

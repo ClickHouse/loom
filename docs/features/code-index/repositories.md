@@ -118,7 +118,7 @@ Rules:
   ([git through a forward proxy](../../operations/code-index-operations.md#git-through-a-forward-proxy)).
 - Where the deployment runs [shard groups](../../operations/code-index-operations.md#shard-groups),
   `code.repo.add` takes a `shard_group`, the group of workers pods that index the repository
-  and the branches added with it, from a platform admin only; `code.repo.update` changes it
+  and the branches added with it, from a platform admin only; `code.repo.set_shard_group` changes it
   later, for a self-service entry (an operator entry names its own `shard_group` in the
   configuration: REPO_FROM_CONFIG). A branch added with `code.repo.add_branch` takes the
   group of the index it is added from. `code.repos` reports each entry's `shard_group`

@@ -642,7 +642,7 @@ one or more groups.
 - **An entry names its group.** An operator entry carries `shard_group` in
   `LOOM_CODE_REPOS_JSON`; one that names none takes the first group of the listing pod's
   `LOOM_CODE_SHARD_GROUPS`. A self-service entry takes it from `code.repo.add` (its
-  `shard_group`) and `code.repo.update`, which only a platform admin calls; a branch added
+  `shard_group`) and `code.repo.set_shard_group`, which only a platform admin calls; a branch added
   with `code.repo.add_branch` takes its source entry's. `""` and `default` name the default
   group, which every entry that names none belongs to. The registry holds it in a
   `shard_group` column of `loom.code_repos`.
@@ -663,16 +663,16 @@ one or more groups.
 With no group named anywhere every entry is the default group's and the pods place entries
 as they do without the setting.
 
-Moving an entry to another group (`code.repo.update`, or `shard_group` in the
+Moving an entry to another group (`code.repo.set_shard_group`, or `shard_group` in the
 configuration) moves its owner and its mirror on the next pass of the pods of both groups,
 as a change of members does: the new owner clones the mirror and continues from the
 entry's watermarks, and the old owner sweeps its mirror after the grace. A repository's
-branches placed in different groups do not share a pod or a mirror: `code.repo.update` moves
+branches placed in different groups do not share a pod or a mirror: `code.repo.set_shard_group` moves
 one namespace, so move every branch that should travel together.
 
 A group that an entry names and no pod serves leaves the entry indexed by nobody, and Loom
 says so rather than skip it silently. Every process reads the presence rows on the registry
-refresh timer: `code.repos` marks the entry (`shard_group_empty`), `code.repo.update`
+refresh timer: `code.repos` marks the entry (`shard_group_empty`), `code.repo.set_shard_group`
 answers with a warning, the `code_shard_group_empty` health error counts the groups, and the
 warning log of `loom.code_index.shard_groups` names them. The error also counts a group that
 was serving within the last hour and no longer is. It waits `LOOM_CODE_SHARD_FORMING_S`, so

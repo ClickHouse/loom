@@ -1029,8 +1029,8 @@ def _shard_group_problems(state: HealthState) -> list[Problem]:
             f"{'it runs are' if count == 1 else 'they run are'} indexed by nobody.",
             "Start a workers pod that serves the group (LOOM_CODE_SHARD_GROUPS; unset for the "
             "default group), or move its entries to another group (`shard_group` in "
-            "LOOM_CODE_REPOS_JSON, code.repo.update); code.repos marks each entry and the log "
-            "of loom.code_index.shard_groups names each group.",
+            "LOOM_CODE_REPOS_JSON, code.repo.set_shard_group); code.repos marks each entry and "
+            "the log of loom.code_index.shard_groups names each group.",
             source="workers",
         )
     ]

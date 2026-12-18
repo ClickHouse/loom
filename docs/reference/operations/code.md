@@ -1817,6 +1817,28 @@ A maintainer turns decision offers or read-back on or off for one repository.
 | `inactive_lines` | `list[str]` | The sentence for each of `inactive_because`, index for index. |
 | `set_at` | `str` | When the switches were last set, ISO-8601 UTC to the millisecond: this call's time when it changed them, else the stored one (empty before the first set). |
 
+## `code.repo.set_shard_group`
+
+Set the shard group of a repository: the group of workers pods that indexes it.
+
+`POST /v1/code.repo.set_shard_group` · not served over MCP · role `admin` · idempotent · audited
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | Any namespace of the repository: its trunk or one of its branches. |
+| `shard_group` | `str` | required | '' or `default` moves the repository to the default group. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `org` | `str` | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | The namespace the op reads or writes. |
+| `namespaces` | `list[str]` | Every namespace of the repository that moved. |
+| `shard_group` | `str` | The group as stored ('' the default group), and the one before this call. |
+| `previous_shard_group` | `str` |  |
+| `effective_within_s` | `int` | Seconds within which every process re-reads the entries. |
+| `warning` | `str` | Said when no workers pod of the group is alive as this process last read them: the repository is indexed by nobody until one starts. |
+
 ## `code.repo.set_source`
 
 A maintainer sets the trackers this repository reads (the registered records of its issues, PRs, tests and incidents), in order.
@@ -1838,27 +1860,6 @@ A maintainer sets the trackers this repository reads (the registered records of 
 | `effective_within_s` | `int` | Seconds within which every process re-reads the links. |
 | `not_covering` | `list[str]` | Linked trackers that do not list this repository (they read only the repositories they name, so they answer nothing here), and the sentence that says so |
 | `warning` | `str` | One clause per `not_covering` tracker naming the repositories it reads, and one naming the registered branches that read these links too; '' when neither. |
-
-## `code.repo.update`
-
-Change what a registry entry says about how it is run.
-
-`POST /v1/code.repo.update` · not served over MCP · role `admin` · idempotent · audited
-
-| Input field | Type | Default | Meaning |
-| --- | --- | --- | --- |
-| `org` | `str` | required | The tenant (first element of the identity tuple). |
-| `namespace` | `str` | required | The namespace the op reads or writes. |
-| `shard_group` | `str` | required | '' or `default` moves the entry to the default group. |
-
-| Output field | Type | Meaning |
-| --- | --- | --- |
-| `org` | `str` | The tenant (first element of the identity tuple). |
-| `namespace` | `str` | The namespace the op reads or writes. |
-| `shard_group` | `str` | The group as stored ('' the default group), and the one before this call. |
-| `previous_shard_group` | `str` |  |
-| `effective_within_s` | `int` | Seconds within which every process re-reads the entry. |
-| `warning` | `str` | Said when no workers pod of the group is alive as this process last read them: the entry is indexed by nobody until one starts. |
 
 ## `code.repo_group.delete`
 

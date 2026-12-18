@@ -522,7 +522,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "code.repo.set_documents",
             "code.repo.set_pr_decisions",
             "code.repo.set_source",
-            "code.repo.update",
+            "code.repo.set_shard_group",
             "code.repo_group.delete",
             "code.repo_group.set",
             "code.scip_ingest",
