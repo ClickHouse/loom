@@ -227,6 +227,7 @@ PG_EXEMPT: dict[str, str] = {
         "name's own chunks"
     ),
     "loom.threads_backfill": "the thread copy's one row: the last thread its walk copied",
+    "loom.saved_states_backfill": "the saved-state copy's one row: the last thread it copied",
     # A namespace whose messages are gone has nothing left these rows describe.
     "loom.conversation_states": "a message's saved state and saver; holds no content",
     "loom.erased_messages": "the message keys an erasure took; holds no content",
