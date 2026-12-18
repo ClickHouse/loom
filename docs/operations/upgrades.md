@@ -921,14 +921,15 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    router compares (two without a router, cells of two routers, or a cell and a deployment
    outside its router) pair the same way when one's prefix equals, or lies under, the
    other's `<prefix>-scip` or `<prefix>-offloads` and that other runs under the Postgres
-   authority, as every cell does: one that runs ClickHouse-only lists and writes neither
-   root, so it pairs only once it moves to the Postgres authority. Check those by hand: back
-   out a later cell of such a pair that is still `attaching` with no placement, as above,
-   and prepare it again under a prefix that pairs with no other deployment (a first cell's
-   prefix holds its deployment's objects, which a new prefix does not move); otherwise keep
-   the deployment whose `<prefix>-scip` or `<prefix>-offloads` holds the other's prefix on
-   1.4. The other may upgrade, as the new build writes nothing under that deployment's
-   prefix.
+   authority, as every cell does, with either `document_object_store`, since a restart can
+   switch it to `s3`: one that runs ClickHouse-only lists and writes neither root, so it
+   pairs only once it moves to the Postgres authority. Check those by hand: back out a later
+   cell of such a pair that is still `attaching` with no placement, as above, and prepare it
+   again under a prefix that pairs with no other deployment (a first cell's prefix holds its
+   deployment's objects, which a new prefix does not move); otherwise keep the deployment
+   whose `<prefix>-scip` or `<prefix>-offloads` holds the other's prefix on 1.4, and for a
+   cell its router and that router's cells. The other may upgrade, as the new build writes
+   nothing under that deployment's prefix.
 
 2. Pause the scheduled jobs and maintenance commands that run `loom` (cron jobs, CI,
    scripts), and keep the old image from starting again.

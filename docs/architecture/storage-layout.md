@@ -1507,7 +1507,7 @@ snapshot.
   records, each put an object `<seq>-<put id>` there; any other job keeps them in
   ClickHouse `code_scip_parts`. Parts stay after the apply, for `loom code scip-retry`.
   Bucket parts expire 7 days after their upload by the bucket's lifecycle rule, which a
-  deployment with a bucket sets
+  deployment under the Postgres authority with `document_object_store=s3` sets
   ([backups](../operations/backup-and-recovery.md#compiler-tier-upload-parts)), and go
   with their job at the latest: the 30-day jobs sweep deletes a job's row, then its
   recorded prefix. ClickHouse parts expire by `code_scip_parts`' TTL. The provider
