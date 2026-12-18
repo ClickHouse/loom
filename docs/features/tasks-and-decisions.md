@@ -1821,7 +1821,11 @@ handler's own answer, and no rule is read.
 For every call, judged before its handler or in it, the `formerly`, `count_within` and `not_since` leaves read the
 agent, user and session the call is recorded under in the trace: the ones the call sent, an empty one as it is, whether
 or not the op takes the field, `-` for one it did not send, and the user a token is pinned to. The decision row carries
-the same three. A `breadth_within` leaf keyed by agent, user or session counts the exposure rows, which carry the agent,
+the same three. A `lead` answer of `code.symbol` and `code.grep` ([the `lead` block](code-index/operations.md#find)) is
+judged as a call of its own op (`code.callers`, `code.coverage_claim`, `code.symbol_history`) under the agent, user and
+session the call that asked for it is recorded under: its decision row carries them, and its leaves are bound as for a
+call of that op sent with the same three.
+A `breadth_within` leaf keyed by agent, user or session counts the exposure rows, which carry the agent,
 user and session of the read's own input (`*` for a search that names no agent): it is bound to those of the judged
 call's input, and for a call judged in its handler to the ones the call is recorded under. A call that reads a
 per-reader mirror of a connected source is marked in the trace and files no exposure row

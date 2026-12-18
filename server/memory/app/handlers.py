@@ -408,8 +408,12 @@ async def _held_by_another_user(identity: Any, memory_key: str) -> str:
     return held if held and held != identity.user_id else ""
 
 
-def _held_elsewhere(user_id: str) -> str:
-    return f"No row of this key without a user_id; it is live under user_id {user_id!r}."
+def _held_elsewhere(user_id: str, session: str | None = None) -> str:
+    """The hint for a no-user miss; `session`: the one session the hint read, when any."""
+    where, there = (f" in session_id {session!r}", " there") if session else ("", "")
+    return (
+        f"No row of this key without a user_id{where}; it is live{there} under user_id {user_id!r}."
+    )
 
 
 async def _get_miss(identity: Any, memory_key: str) -> MemoryGetOutput:
@@ -430,7 +434,7 @@ def _nothing_deleted(
     whose = "without a user_id" if user_id == SENTINEL else f"for user_id {user_id!r}"
     where = f"in session_id {session!r}" if session else "or session"
     why = (
-        _held_elsewhere(held)
+        _held_elsewhere(held, session)
         if held
         else f"No live row of this key {whose}, under any agent {where} "
         "(deleted already, or never written)."

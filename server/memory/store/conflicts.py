@@ -31,7 +31,7 @@ from server.core import pg
 from server.core.datetimes import naive_utc_now
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and, scope_where
-from server.memory.domain.capture_review import CAPTURE_SQL
+from server.memory.domain.capture_review import VISIBLE_PROPOSAL_SQL
 from server.memory.domain.delete_marks import carried_trace
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store import pg_conflict_allowlist, pg_memory
@@ -177,7 +177,7 @@ async def count_review(
     params: dict[str, Any] = {"org": org, "ns": namespace}
     proposed = "status = 'proposed'"
     if visible_to is not None:
-        proposed += f" AND (NOT {CAPTURE_SQL} OR actor = {{viewer:String}})"
+        proposed += f" AND {VISIBLE_PROPOSAL_SQL}"
         params["viewer"] = visible_to
     rows = await ch.query_all(
         f"""
