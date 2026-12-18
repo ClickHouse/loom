@@ -258,8 +258,10 @@ Abstain codes are listed in [search and ask](./memory/search-and-ask.md).
 
 The text block starts with the coverage summary (`Searched memory, documents, the profile, conversations.`), then a
 count line (`loom_search 'when can we deploy?': 1 memory, 0 profile, 0 knowledge, 0 conversation hit.`), then the
-sections with hits, then a clause for anything held back. A `Not read: <names> (+N more); name one to search it.` line
-names the namespaces a limit left unread.
+sections with hits, then a clause for anything held back. The count line counts only the sections that served a
+search: one the request left out, or one skipped, cut off or failed, gets no zero, and the summary names it. At another
+time it counts the memory hits alone. A `Not read: <names> (+N more); name one to search it.` line names the namespaces
+a limit left unread; when legs that left different names unread had some cut to a count, the count is `at least N more`.
 
 A knowledge hit's line names its document, so an answer can cite it:
 
@@ -395,10 +397,10 @@ record no such review, so their legs do not run:
 | `tracker`, `live`                       | Not searched; the answer has neither key, whatever `live` says. |
 
 Over MCP the text counts the memory hits as verified by another person, and its second
-line names what was not searched:
-`Not searched (reviewed_only): knowledge, profile, conversations, tracker`, with
-`live sources` added when the call asked for them. The lean structured result keeps each
-section's `skipped`.
+line names the corpora the filter left unsearched:
+`Not searched (reviewed_only): knowledge, profile, conversations, tracker`, less those
+`sections` left out, with `live sources` added when the call asked for them. The lean
+structured result keeps each section's `skipped`.
 
 Send the field on every `page` call: a later page checks its memory rows again, and the
 field is what keeps the other legs from running on that call. A refusal of the memory

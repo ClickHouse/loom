@@ -49,6 +49,8 @@ LegState = Literal[
 NARROWING_REASONS: Final[frozenset[str]] = frozenset(
     {"filtered_out", "no_query", "not_at_record_time", "identity", "order_recent"}
 )
+# A leg in one of these states served its read, `partial` with a part left unread.
+SERVED_STATES: Final[frozenset[str]] = frozenset({"searched", "partial"})
 SourceState = Literal["current", "behind", "not_syncing", "paused", "unknown"]
 WithheldReason = Literal[
     "unverified_copy",
@@ -82,6 +84,7 @@ LEG_WORDS: Final = {
     "conversations": "conversations",
     "tracker": "issues and releases",
     "catalog": "the catalogue",
+    "skills": "skills",
     "live": "live sources",
 }
 LIVE_LEG_WORDS: Final = "live source"
@@ -566,7 +569,7 @@ def _legs_clauses(legs: list[LegCoverage]) -> list[str]:
     missed = [
         leg_phrase(leg.leg, leg.state, leg.reason)
         for leg in selected
-        if leg.state not in ("searched", "partial")
+        if leg.state not in SERVED_STATES
     ]
     narrowed = [leg_phrase(leg.leg, None, leg.reason) for leg in legs if _narrowed(leg)]
     if searched:

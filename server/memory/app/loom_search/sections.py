@@ -79,7 +79,7 @@ class SearchPlan:
     repo_namespace: str
     # The prepared tracker search, the error its preparation raised, or None when it was
     # not prepared (`reviewed_only`, a narrowed read).
-    tracker: TrackerSearchPlan | BaseException | None
+    tracker: TrackerSearchPlan | Exception | None
     # The sections selected and applicable; a corpus left out is not listed in coverage.
     sections: frozenset[str]
     # The token reads below the whole namespace.
@@ -146,14 +146,15 @@ class SectionResult:
 
 class Section(Protocol):
     name: str
-    # Whether a reply cut by its budget may park the section's hits.
-    parkable: bool
 
     def applies(self, plan: SearchPlan) -> LegCoverage | None:
         """The skipped leg of a section that cannot answer `plan`, or None to run it."""
         ...
 
-    async def run(self, plan: SearchPlan) -> SectionResult: ...
+    async def run(self, plan: SearchPlan) -> SectionResult:
+        """The section's answer and its leg: searched, or partly searched with the
+        readable namespaces a limit left unread."""
+        ...
 
 
 _SECTIONS: dict[str, Section] = {}
@@ -235,13 +236,13 @@ async def run_sections(plan: SearchPlan, deadline: Deadline) -> list[SectionResu
 
 
 async def finish_section(
-    result: SectionResult, step: Callable[[], Awaitable[Any]], deadline: Deadline
+    result: SectionResult, step: Callable[[], Awaitable[SectionResult]], deadline: Deadline
 ) -> SectionResult:
-    """`result` with what `step` answers as its value: the last step of a section, which
-    waits until every section answered, run as the sections run and under the same
-    `deadline`. Cut there, the section is reported `cut_off` with reason `deadline`; an
-    error the step raises is `failed`. The step starts at once, so one cut before its
-    first wait still unwinds through its own handlers."""
+    """`result` as `step` finishes it: the last step of a section, which waits until
+    every section answered and answers the section's result, run as the sections run
+    and under the same `deadline`. Cut there, the section is reported `cut_off` with
+    reason `deadline`; an error the step raises is `failed`. The step starts at once, so
+    one cut before its first wait still unwinds through its own handlers."""
     with ch.stops_when_cut():
         task = asyncio.eager_task_factory(
             asyncio.get_running_loop(),
@@ -291,11 +292,13 @@ async def _timed(section: Section, plan: SearchPlan) -> SectionResult:
     return result
 
 
-async def _settled(result: SectionResult, step: Callable[[], Awaitable[Any]]) -> SectionResult:
+async def _settled(
+    result: SectionResult, step: Callable[[], Awaitable[SectionResult]]
+) -> SectionResult:
     began = time.monotonic()
-    result.value = await step()
-    result.leg.ms = (result.leg.ms or 0) + int((time.monotonic() - began) * 1000)
-    return result
+    finished = await step()
+    finished.leg.ms = (result.leg.ms or 0) + int((time.monotonic() - began) * 1000)
+    return finished
 
 
 def _outcome(name: str, task: asyncio.Task[SectionResult]) -> SectionResult:

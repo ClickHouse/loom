@@ -962,10 +962,12 @@ kind.
 
 ## A client checks the coverage
 
-Every SDK raises when a request with a time field gets an answer without `coverage`:
+Every SDK raises when a request with a time field gets an answer whose `coverage` has
+no `clock`, the field a read of another time always sets:
 `PastTimeNotAnswered` in Python and TypeScript, `Loom::PastTimeNotAnswered` in Ruby,
 `Error::PastTimeNotAnswered` in Rust, and an error with code `PAST_TIME_NOT_ANSWERED` in
-Go, Java and .NET. A server that does not read the time fields, such as an older build
+Go, Java and .NET. A block without `clock` covers today: `search.query` answers one on
+every request. A server that does not read the time fields, such as an older build
 during a rolling upgrade, serves today's row and names the field in `ignored_args`; the
 check keeps that row from being read as the answer for the time asked. The error is
 retryable. `namespace.rollback` and `memory.search_trace`, whose answers have no

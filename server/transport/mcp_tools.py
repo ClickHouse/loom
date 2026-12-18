@@ -18,7 +18,7 @@ from typing import Any, get_args
 from server.code.domain.scope import current_code_scope
 from server.code.domain.units import LARGE_REPLY_TOOLS, RESULT_SIZE_HINT_CHARS
 from server.core.datetimes import utc_now as _now
-from server.core.read_envelope import CoverageView
+from server.core.read_envelope import SERVED_STATES, CoverageView
 from server.core.ttl_cache import RECENT_USE_S, TtlCache
 from server.knowledge.api.models_discussion import DiscussionHit
 from server.knowledge.app.discussion_hits import evidence_labels, low_confidence_line, said_day
@@ -193,6 +193,8 @@ _SECTION_OPTIONS: dict[str, Any] = {
     "sections": {
         "type": "array",
         "items": {"type": "string", "enum": list(get_args(SectionName))},
+        "minItems": 1,
+        "maxItems": 8,
         "description": "Corpora to search; unset searches all.",
     },
     "coverage": {
@@ -1217,18 +1219,30 @@ def _held_back(payload: dict[str, Any]) -> str:
 def _not_read(payload: dict[str, Any]) -> str:
     """The line naming the readable namespaces a limit left unread, from the coverage
     legs; "" when none was."""
-    names: list[str] = []
-    more = 0
-    for leg in (payload.get("coverage") or {}).get("legs") or ():
-        if leg.get("reason") in _UNREAD_REASONS:
-            names += [ns for ns in leg.get("namespaces") or () if ns not in names]
-            more = max(more, int(leg.get("namespaces_more") or 0))
-    if not names and not more:
+    # Each distinct list of names a leg left unread, with the names the summary view cut
+    # from it to a count.
+    unread = list(
+        dict.fromkeys(
+            (tuple(leg.get("namespaces") or ()), int(leg.get("namespaces_more") or 0))
+            for leg in (payload.get("coverage") or {}).get("legs") or ()
+            if leg.get("reason") in _UNREAD_REASONS
+        )
+    )
+    names = list(dict.fromkeys(ns for listed, _ in unread for ns in listed))
+    total = max([len(names), *(len(listed) + cut for listed, cut in unread)])
+    if not total:
         return ""
-    more += max(0, len(names) - _SKIPPED_NAMED)
-    shown = ", ".join(names[:_SKIPPED_NAMED])
+    shown = names[:_SKIPPED_NAMED]
+    more = total - len(shown)
+    # Two lists, one of them cut, may share the names cut: their count is a floor.
+    floor = "" if len(unread) == 1 or not any(cut for _, cut in unread) else "at least "
     # The summary view can count every name and name none: `coverage: "full"` names them.
-    listed = f"{shown} (+{more} more)" if shown and more else shown or f"{more} namespaces"
+    if not shown:
+        listed = f"{floor}{more} namespaces"
+    elif more:
+        listed = f"{', '.join(shown)} ({floor or '+'}{more} more)"
+    else:
+        listed = ", ".join(shown)
     return f"Not read: {listed}; name one to search it."
 
 
@@ -1240,21 +1254,43 @@ def _covered(payload: dict[str, Any]) -> list[str]:
     return [str(summary)] if summary else []
 
 
-# The sections a `reviewed_only` search answers as not run (`fanout.NOT_SEARCHED`).
-_SKIPPABLE = ("knowledge", "profile", "conversations")
+# The sections the count line counts, in its order, each with its word there.
+_COUNTED = (
+    ("memory", "memory"),
+    ("profile", "profile"),
+    ("knowledge", "knowledge"),
+    ("conversations", "conversation"),
+)
+
+
+def _counted(payload: dict[str, Any], counts: tuple[int, ...]) -> list[tuple[str, int]]:
+    """The word and hits (`counts`, in `_COUNTED`'s order) of each section the count line
+    counts: those whose coverage leg served a search, and at another time the memory
+    section alone. A section the request left out, or one skipped, cut off or failed,
+    gets no count, since a zero would read as "searched, nothing found": the coverage
+    summary the text starts with names it. A block with no leg counts every section."""
+    cov = payload.get("coverage") or {}
+    if cov.get("clock") is not None:
+        return [("memory", counts[0])]
+    states = {leg.get("leg"): leg.get("state") for leg in cov.get("legs") or ()}
+    return [
+        (word, n)
+        for (name, word), n in zip(_COUNTED, counts, strict=True)
+        if not states or states.get(name) in SERVED_STATES
+    ]
 
 
 def _not_searched(payload: dict[str, Any], arguments: dict[str, Any]) -> str:
-    """The line of a `reviewed_only` answer that names what was not searched: the
-    sections the answer marks `skipped`, the tracker, and the live sources when the call
-    asked for them. "" for any other answer."""
-    skipped = [
-        name for name in _SKIPPABLE if (payload.get(name) or {}).get("skipped") == "reviewed_only"
+    """The line of a `reviewed_only` answer that names the corpora it did not search: the
+    legs its coverage lists as skipped by the filter, and the live sources when the call
+    asked for them; "" when it left none out."""
+    names = [
+        str(leg.get("leg"))
+        for leg in (payload.get("coverage") or {}).get("legs") or ()
+        if (leg.get("state"), leg.get("reason")) == ("skipped", "filtered_out")
     ]
-    if not skipped:
-        return ""
-    names = [*skipped, "tracker", *(["live sources"] if arguments.get("live") else [])]
-    return f"Not searched (reviewed_only): {', '.join(names)}"
+    names += ["live sources"] if arguments.get("live") else []
+    return f"Not searched (reviewed_only): {', '.join(names)}" if names else ""
 
 
 def _count_lines(
@@ -1263,24 +1299,24 @@ def _count_lines(
     top_k: int,
     counts: tuple[int, int, int, int],
 ) -> list[str]:
-    """The lines the text starts with: the tracker verdict and the count of each
-    section's hits (`counts`: memory, profile, knowledge, conversations). A
-    `reviewed_only` answer counts its memory hits alone and names what it did not search."""
-    mem_n, prof_n, know_n, conv_n = counts
+    """The lines the text starts with: the tracker verdict and the hits of each section
+    that served a search (`_counted`; `counts`: memory, profile, knowledge,
+    conversations). A `reviewed_only` answer says its hits were verified by another
+    person and names what it did not search."""
     query = arguments.get("query", "")
-    if not_searched := _not_searched(payload, arguments):
-        # No count is printed for a section that did not run: a zero would read as
-        # "searched, nothing found".
-        return [
-            f"loom_search '{query}': {mem_n} memory hit{'' if mem_n == 1 else 's'} "
-            f"verified by another person.{_held_back(payload)}",
-            not_searched,
-        ]
-    return tracker_text_lines(payload.get("tracker"), top_k) + [
-        f"loom_search '{query}': {mem_n} memory, {prof_n} profile, "
-        f"{know_n} knowledge, {conv_n} conversation hit"
-        f"{'' if (mem_n + prof_n + know_n + conv_n) == 1 else 's'}.{_held_back(payload)}"
-    ]
+    reviewed = arguments.get("reviewed_only") is True
+    lines = tracker_text_lines(payload.get("tracker"), top_k)
+    if counted := _counted(payload, counts):
+        hits = sum(n for _, n in counted)
+        each = ", ".join(f"{n} {word}" for word, n in counted)
+        verified = " verified by another person" if reviewed else ""
+        lines.append(
+            f"loom_search '{query}': {each} hit{'' if hits == 1 else 's'}{verified}."
+            f"{_held_back(payload)}"
+        )
+    if reviewed and (not_searched := _not_searched(payload, arguments)):
+        lines.append(not_searched)
+    return lines
 
 
 def _conversation_lines(
@@ -1358,8 +1394,8 @@ def search_answer(
     name a person marked not an entity, then each section's hits — and the lean
     structured result. `payload` is the op's output as the handler assembled it;
     `namespace` the one it addressed.
-    A `reviewed_only` answer counts its memory hits alone and names what it did
-    not search (`_count_lines`)."""
+    The counts name only the sections that served a search, and a `reviewed_only`
+    answer names what it did not search (`_count_lines`)."""
     top_k = int(arguments.get("top_k") or 5)
     explain = bool(arguments.get("explain") or False)
     mem_hits = payload["memory"].get("results") or []

@@ -61,7 +61,6 @@ class _Stub:
     name: str
     act: Callable[[], Awaitable[Any]]
     skip: str | None = None
-    parkable: bool = True
     runs: list[str] = field(default_factory=list)
 
     def applies(self, plan: SearchPlan) -> LegCoverage | None:
@@ -494,6 +493,43 @@ async def test_a_finished_mirrored_knowledge_search_outlasts_a_section_cut_at_th
     assert _legs(cov)["memory"] == ("cut_off", "deadline") and cancelled == ["memory"]
     assert _legs(cov)["knowledge"] == ("searched", None)
     assert payload["knowledge"] == {"results": []}
+
+
+async def test_a_tracker_section_cut_at_the_deadline_claims_no_duplicate_check(
+    reads: _Reads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a tracker section the deadline cut lands in the answer as if it had
+    answered, so the text says the duplicate check found no likely duplicate when it
+    never finished."""
+    from server.memory.api.models_loom_search import SearchOutput
+    from server.memory.app.loom_search.tracker_leg import tracker_text_lines
+    from server.transport.mcp_runs import caller_session
+    from server.transport.mcp_tools import search_answer
+
+    cancelled: list[str] = []
+
+    async def slow(*_args: Any, **_kwargs: Any) -> None:
+        await _blocking(cancelled, "tracker")()
+
+    monkeypatch.setattr(fanout, "tracker_leg", slow)
+    plan = await search_plan(
+        org=ORG,
+        namespace=HOME,
+        query="crash in merge",
+        namespace_scope="this",
+        tracker_plan=_TRACKER,
+    )
+    payload, cov = await fanout.search_sections(plan, _At(0.3))
+    assert _legs(cov)["tracker"] == ("cut_off", "deadline") and cancelled == ["tracker"]
+    assert "tracker" not in payload
+    payload.pop(fanout.SERVED_MEMORY_HITS)
+    coverage = finish_coverage(cov, empty=True, view="summary")
+    out = SearchOutput.model_validate({**payload, "coverage": coverage}).model_dump()
+    answer = search_answer(out, {"query": plan.query}, HOME, caller_session(None, ""))
+    text = str(answer["content"][0]["text"])
+    assert "duplicate" not in text and "tracker record" not in text
+    assert "issues and releases (cut off: ran out of time)" in text
+    assert tracker_text_lines({"results": [], "cut_off": "deadline"}) == []
 
 
 async def test_one_selected_section_is_the_one_leg(reads: _Reads) -> None:

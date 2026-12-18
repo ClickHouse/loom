@@ -739,16 +739,17 @@ def test_listing_budget_chars_over_four():
     # memory.set's `proposed` and `namespace` field descriptions (45 tokens), on every
     # listing here: a model must tell that a proposal waits for an admin, and where a
     # write lands.
-    # `loom_search`'s `sections` and `coverage` (75 tokens), on every listing here and the
-    # atomic one: an agent narrows a search to the corpora a question needs, and asks for
-    # every leg and namespace the answer did not read. The coding listing leaves them out.
-    assert _tok({"tools": _listing("core", True)}) <= 8_500
+    # `loom_search`'s `sections` and `coverage` (81 tokens, 82 on the atomic one), on every
+    # listing here and the atomic one: an agent narrows a search to the corpora a question
+    # needs, and asks for every leg and namespace the answer did not read. The coding
+    # listing leaves them out.
+    assert _tok({"tools": _listing("core", True)}) <= 8_506
     # The next two listings carry the `known_as_of` and `as_of` field descriptions of
     # memory.get (47 tokens).
     # The update tool's `entities` field (13 tokens) is on every listing that has the tool.
     # `loom_op` and `loom_code_read` carry `anthropic/maxResultSizeChars` (about 12
     # tokens each where listed): a capped reply with its note must reach the model inline.
-    assert _tok({"tools": _listing("core", False)}) <= 5_032
+    assert _tok({"tools": _listing("core", False)}) <= 5_038
     # `repo_group` on code.search, code.grep and code.symbol, with the clause in each
     # coding text that says which mode takes it and the op its names come from
     # (82 tokens).
@@ -770,7 +771,7 @@ def test_listing_budget_chars_over_four():
     # hidden.
     # memory.set's `pinned` field description (26 tokens): how a client keeps a standing
     # fact.
-    assert _tok({"tools": _listing("atomic", False)}) <= 5_428
+    assert _tok({"tools": _listing("atomic", False)}) <= 5_435
     # every listed tool on every listing: a text's length depends on the listing,
     # since an unlisted op gains "(via loom_op)" where a listed one is renamed.
     # The longest is the core write tool's, with the review rule's sentence.

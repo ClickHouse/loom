@@ -1,13 +1,15 @@
 """`build_plan`: what a `search.query` request reads, settled before any section starts.
 
 The fan-out is read once here: the profile section reads its namespaces, and the
-profile and memory legs name those its limit left unread. The memory, knowledge and
-conversation searches resolve their own fan-out, which the request memoises
-(`resolve_fanout`); the knowledge and conversation legs name the namespaces their own
-search left unread, and the memory leg adds those its search left past the scope
-ceiling. Prompt text is captured at the most restrictive consent of every namespace
-read, the code scope's repository namespace and every planned tracker namespace
-included, before any section runs.
+profile and memory legs name those its limit left unread. The memory and conversation
+searches resolve the same fan-out again from the request's memo (`resolve_fanout`, by
+org, limit and kinds), so each of their legs names namespaces from the read its search
+used; the knowledge scope resolves the knowledge fan-out, with its own limit and kinds,
+once here too. The knowledge and conversation legs name the namespaces their own search
+left unread, and the memory leg adds those its search left past the scope ceiling.
+Prompt text is captured at the most restrictive consent of every namespace read, the
+code scope's repository namespace and every planned tracker namespace included, before
+any section runs.
 """
 
 from __future__ import annotations
@@ -105,7 +107,7 @@ async def build_plan(input: SearchInput) -> SearchPlan:
     )
 
 
-async def _tracker(input: SearchInput) -> TrackerSearchPlan | BaseException | None:
+async def _tracker(input: SearchInput) -> TrackerSearchPlan | Exception | None:
     """The prepared tracker search, None when the caller reads no tracker namespace, or
     the error its preparation raised."""
     try:

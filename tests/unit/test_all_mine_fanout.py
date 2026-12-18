@@ -240,6 +240,83 @@ def test_the_loom_search_text_names_the_unread_namespaces() -> None:
     assert "Not read" not in _text([])
 
 
+def test_the_unread_count_of_legs_with_different_names_is_a_floor() -> None:
+    """Fails when the line adds up or takes the largest of counts that legs reading
+    different names left, as if it were exact: names one leg's count stands for may be
+    names another leg lists. Legs that left the same names keep the exact count."""
+
+    def _text(*legs: tuple[str, list[str], int]) -> str:
+        payload = copy.deepcopy(SEARCH_PAYLOAD)
+        payload["coverage"] = {
+            "complete": False,
+            "summary": "",
+            "legs": [
+                {
+                    "leg": leg,
+                    "state": "partial",
+                    "reason": "fanout_limit",
+                    "namespaces": names,
+                    "namespaces_more": more or None,
+                }
+                for leg, names, more in legs
+            ],
+        }
+        answer = mcp_tools.search_answer(
+            payload, {"query": "q"}, "local", caller_session(None, "session-1")
+        )
+        return str(answer["content"][0]["text"])
+
+    fanned = ("memory", ["ns-0"], 9)
+    assert "Not read: ns-0, docs-a (at least 8 more); name one to search it." in _text(
+        fanned, ("knowledge", ["docs-a"], 0)
+    )
+    assert "Not read: ns-0 (+9 more); name one to search it." in _text(
+        fanned, ("profile", ["ns-0"], 9)
+    )
+    assert "Not read: at least 9 namespaces; name one to search it." in _text(
+        ("memory", [], 9), ("knowledge", [], 4)
+    )
+    assert "Not read: ns-0, docs-a; name one to search it." in _text(
+        ("memory", ["ns-0"], 0), ("knowledge", ["docs-a"], 0)
+    )
+
+
+def test_the_request_memo_keeps_every_fanout_it_resolved(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when resolving a fan-out of another cap or kinds evicts the one resolved
+    before it, so a search's sections, which run as tasks after its plan resolved the
+    memory and the knowledge fan-outs, read the caller's grants again; or when a task's
+    read reaches the request that started it."""
+    from types import SimpleNamespace
+
+    reads: list[str | None] = []
+
+    async def _mine(org: str, subject: str | None = None) -> list[str]:
+        return ["home", "team"]
+
+    async def _kinds(org: str, readable: list[str], kinds: str | None) -> list[str]:
+        reads.append(kinds)
+        return readable
+
+    monkeypatch.setattr(ctx, "resolve_my_namespaces", _mine)
+    monkeypatch.setattr(fanout_mod, "directory", lambda: SimpleNamespace(fanout_namespaces=_kinds))
+
+    async def request() -> None:
+        ctx.set_current_auth(_flat("home", "team"))
+        await fanout_mod.resolve_fanout(ORG)
+        await fanout_mod.resolve_fanout(ORG, 8, "collection")
+        # a section's read, after the plan's
+        await asyncio.create_task(fanout_mod.resolve_fanout(ORG))
+        await asyncio.create_task(fanout_mod.resolve_fanout(ORG, 3))
+        await fanout_mod.resolve_fanout(ORG, 3)
+
+    asyncio.run(request())
+    # The memory, the knowledge and the task's own fan-outs; the task's own once more,
+    # since its read stays in the task.
+    assert reads == [None, "collection", None, None]
+
+
 def test_an_unaddressed_search_starts_at_home_even_past_the_cap(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

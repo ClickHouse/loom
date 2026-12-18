@@ -1231,7 +1231,7 @@
     "content": [
      {
       "type": "text",
-      "text": "Searched memory, the profile. Not searched: documents (unavailable), conversations (unavailable). An empty result is not evidence of absence.\nloom_search 'q': 2 memory, 1 profile, 0 knowledge, 0 conversation hits.\n\nProfile hits:\n  - [home_city] (ns=alice) Lives in Berlin\n\nHow to read the memories below: You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below.\n\nMemory hits (2 of 38; next_page serves the rest):\n[2026-09-18 18:42] [fav_place] (semantic) \"mountain\" (#fav_place)"
+      "text": "Searched memory, the profile. Not searched: documents (unavailable), conversations (unavailable). An empty result is not evidence of absence.\nloom_search 'q': 2 memory, 1 profile hits.\n\nProfile hits:\n  - [home_city] (ns=alice) Lives in Berlin\n\nHow to read the memories below: You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below.\n\nMemory hits (2 of 38; next_page serves the rest):\n[2026-09-18 18:42] [fav_place] (semantic) \"mountain\" (#fav_place)"
      }
     ],
     "isError": false,
@@ -1768,6 +1768,230 @@
     "namespace_scope": "all_mine",
     "recipe": "",
     "bodies": "full",
+    "page": "",
+    "explain": false,
+    "repo_namespace": "",
+    "reviewed_only": false,
+    "include_scoped": false,
+    "include_turns": false,
+    "since": null,
+    "until": null,
+    "sections": [
+     "conversations",
+     "knowledge",
+     "memory",
+     "profile"
+    ]
+   }
+  }
+ ],
+ "memory_section_alone": [
+  {
+   "result": {
+    "content": [
+     {
+      "type": "text",
+      "text": "Searched memory.\nloom_search 'q': 2 memory hits.\n\nHow to read the memories below: You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below.\n\nMemory hits (2 of 38; next_page serves the rest):\n[2026-09-18 18:42] [fav_place] (semantic) \"mountain\" (#fav_place)"
+     }
+    ],
+    "isError": false,
+    "structuredContent": {
+     "coverage": {
+      "complete": true,
+      "legs": [
+       {
+        "leg": "memory",
+        "state": "searched",
+        "hits": 2
+       }
+      ],
+      "sources": [],
+      "withheld": {},
+      "trimmed": {},
+      "summary": "Searched memory."
+     },
+     "memory": {
+      "results": [
+       {
+        "memory_key": "fav_place",
+        "memory_type": "semantic",
+        "content_excerpt": "\"mountain\" (#fav_place)",
+        "rank_score": 0.552,
+        "source": "fact",
+        "created_at": "2026-09-18 18:42:33"
+       },
+       {
+        "memory_key": "chunk:c955:0",
+        "memory_type": "episodic",
+        "content_excerpt": "[user @ 2026-09-18 18:42] [tool_use] tool=mcp__plugin_clickhouse-loom_loom__loom_search ...",
+        "rank_score": 0.446,
+        "source": "chunk"
+       }
+      ],
+      "namespaces_searched": [
+       "alice"
+      ],
+      "next_page": "page/e533e035bf78456a6d5d@0",
+      "abstain": false,
+      "retrieval_confidence": 0.597,
+      "retrieval_risk": "medium"
+     },
+     "knowledge": {
+      "results": [],
+      "skipped": "sections"
+     },
+     "profile": {
+      "results": [],
+      "skipped": "sections"
+     },
+     "conversations": {
+      "results": [],
+      "skipped": "sections"
+     }
+    }
+   },
+   "asked": {
+    "org": "acme",
+    "namespace": "alice",
+    "agent": "claude-code",
+    "query": "q",
+    "phrase": null,
+    "top_k": 5,
+    "tags": [],
+    "kinds_first": [],
+    "namespace_scope": "all_mine",
+    "recipe": "",
+    "bodies": "excerpt",
+    "page": "",
+    "explain": false,
+    "repo_namespace": "",
+    "reviewed_only": false,
+    "include_scoped": false,
+    "include_turns": false,
+    "since": null,
+    "until": null,
+    "sections": [
+     "memory"
+    ]
+   }
+  }
+ ],
+ "knowledge_cut_at_the_deadline": [
+  {
+   "result": {
+    "content": [
+     {
+      "type": "text",
+      "text": "Searched memory, the profile, conversations. Not searched: documents (cut off: ran out of time). An empty result is not evidence of absence.\nloom_search 'q': 2 memory, 1 profile, 2 conversation hits.\n\nProfile hits:\n  - [home_city] (ns=alice) Lives in Berlin\n\nHow to read the memories below: You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below. You answer a question using ONLY the stored memories provided below.\n\nMemory hits (2 of 38; next_page serves the rest):\n[2026-09-18 18:42] [fav_place] (semantic) \"mountain\" (#fav_place)\n\nPast-session turns (quotes, not current facts; a memory, when shown, is the current answer). Read around one: loom_op {\"op\": \"conversation.get\", \"arguments\": {\"ref\": \"session:ID#N\", \"window\": 3}}. No said= means the session's user wrote it; no by= means the session is yours.\n  - [session:4ab6#3 2026-07-14 \"Where to go\"] which location are you on?\n  - [session:9c01#1 2026-07-15 said=assistant by=bob ns=team] the other thread\n  More turns: loom_op {\"op\": \"conversation.search\", \"arguments\": {\"query\": \"<words>\", \"phrase\": \"<exact text>\", \"since\": \"YYYY-MM-DD\"}}"
+     }
+    ],
+    "isError": false,
+    "structuredContent": {
+     "coverage": {
+      "complete": false,
+      "legs": [
+       {
+        "leg": "memory",
+        "state": "searched",
+        "hits": 2
+       },
+       {
+        "leg": "knowledge",
+        "state": "cut_off",
+        "reason": "deadline",
+        "hits": 0
+       },
+       {
+        "leg": "profile",
+        "state": "searched",
+        "hits": 1
+       },
+       {
+        "leg": "conversations",
+        "state": "searched",
+        "hits": 2
+       }
+      ],
+      "sources": [],
+      "withheld": {},
+      "trimmed": {},
+      "summary": "Searched memory, the profile, conversations. Not searched: documents (cut off: ran out of time). An empty result is not evidence of absence."
+     },
+     "memory": {
+      "results": [
+       {
+        "memory_key": "fav_place",
+        "memory_type": "semantic",
+        "content_excerpt": "\"mountain\" (#fav_place)",
+        "rank_score": 0.552,
+        "source": "fact",
+        "created_at": "2026-09-18 18:42:33"
+       },
+       {
+        "memory_key": "chunk:c955:0",
+        "memory_type": "episodic",
+        "content_excerpt": "[user @ 2026-09-18 18:42] [tool_use] tool=mcp__plugin_clickhouse-loom_loom__loom_search ...",
+        "rank_score": 0.446,
+        "source": "chunk"
+       }
+      ],
+      "namespaces_searched": [
+       "alice"
+      ],
+      "next_page": "page/e533e035bf78456a6d5d@0",
+      "abstain": false,
+      "retrieval_confidence": 0.597,
+      "retrieval_risk": "medium"
+     },
+     "knowledge": {
+      "results": [],
+      "cut_off": "deadline"
+     },
+     "profile": {
+      "results": [
+       {
+        "label": "home_city",
+        "value": "Lives in\nBerlin",
+        "namespace": "alice",
+        "score": 0.7
+       }
+      ]
+     },
+     "conversations": {
+      "results": [
+       {
+        "ref": "session:4ab6#3",
+        "thread_id": "4ab6",
+        "said": "user",
+        "ts": "2026-07-14 11:07",
+        "title": "Where to go",
+        "content_excerpt": "which location are you on?"
+       },
+       {
+        "ref": "session:9c01#1",
+        "thread_id": "9c01",
+        "said": "assistant",
+        "ts": "2026-07-15 08:00",
+        "by": "bob",
+        "content_excerpt": "the other thread",
+        "namespace": "team"
+       }
+      ]
+     }
+    }
+   },
+   "asked": {
+    "org": "acme",
+    "namespace": "alice",
+    "agent": "claude-code",
+    "query": "q",
+    "phrase": null,
+    "top_k": 5,
+    "tags": [],
+    "kinds_first": [],
+    "namespace_scope": "all_mine",
+    "recipe": "",
+    "bodies": "excerpt",
     "page": "",
     "explain": false,
     "repo_namespace": "",
