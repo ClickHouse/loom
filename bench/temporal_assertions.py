@@ -20,9 +20,10 @@ at the instant its successor opens never overlaps it and leaves no gap.
     versions of a key. Each version carries `valid_at` / `valid_to` (world
     time) and a record stamp (when Loom committed it). `as_of` asks what
     held in the world; `known_as_of` asks what Loom had recorded by then.
-    A read takes the newest version recorded at or before `known_as_of`
-    (the newest version when it is absent) and serves it only when its
-    interval holds `as_of`: `memory_version_as_of`.
+    A read counts the versions recorded at or before `known_as_of` (every
+    version when it is absent) and walks them newest first, skipping each
+    that starts after `as_of`; the first one left answers, unless it has
+    ended by `as_of`: `memory_version_as_of`.
 
 Record time is the server's clock; a writer cannot set it.
 """
@@ -90,17 +91,25 @@ def memory_version_as_of[V: MemoryVersion](
     as_of: datetime | str,
     known_as_of: int | None = None,
 ) -> V | None:
-    """The version a memory-plane read sees, or None.
+    """The version a memory-plane read sees, or None, as the server's `decide` picks it.
 
-    Takes the newest version recorded at or before `known_as_of` (an epoch-
-    nanosecond stamp; all versions when None), then returns it only when its
-    interval holds `as_of`. A key whose newest known version has ended is
-    not answered by an older one."""
+    Counts the versions recorded at or before `known_as_of` (an epoch-nanosecond
+    stamp; every version when None) and walks them newest first, skipping each
+    that starts after `as_of`, so an older version still answers for an earlier
+    date. The first version left answers, unless it has ended by `as_of`: a key
+    whose answering version has ended is not answered by an older one. A
+    `valid_at` of None is read as open from the start; the server starts such a
+    version at its anchor or first write, which this oracle does not model."""
+    at = _as_dt(as_of)
+    assert at is not None, "as_of must be a concrete instant"
     counted = [v for v in versions if known_as_of is None or v.recorded_at <= known_as_of]
-    if not counted:
-        return None
-    head = max(counted, key=lambda v: v.recorded_at)
-    return head if triple_visible_as_of(head.valid_at, head.valid_to, as_of) else None
+    for version in sorted(counted, key=lambda v: v.recorded_at, reverse=True):
+        start = _as_dt(version.valid_at)
+        if start is not None and start > at:
+            continue
+        end = _as_dt(version.valid_to)
+        return None if end is not None and end <= at else version
+    return None
 
 
 def forgetting_violation(

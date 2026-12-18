@@ -19,8 +19,8 @@ This directly exercises two invariants:
 
 Two planes, one interval shape (see bench/temporal_assertions.py):
   • Triple plane: facts.list(as_of=…) tests `[valid_from, valid_to)`.
-  • Memory plane: memory.get(as_of=…) reads the key's version and serves
-    it when its `[valid_at, valid_to)` holds `as_of`; this harness asserts
+  • Memory plane: memory.get(as_of=…) serves the newest version that has
+    started by `as_of`, unless it has ended by then; this harness asserts
     the latest value wins NOW.
 
 LLM-FREE write path: memory.bulk_set with explicit relations/valid_at/

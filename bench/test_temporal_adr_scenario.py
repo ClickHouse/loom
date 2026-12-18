@@ -112,7 +112,7 @@ def test_parsers() -> None:
     assert not e2e.serves_value({"found": True, "verdict": "pending"})
     assert not e2e.serves_value({"found": False})
     assert e2e.adrs_of_facts({"rows": [{"object": "session"}, {"object": "x"}]}) == {"ADR-01"}
-    assert e2e.adrs_of_nodes({"nodes": [{"entity": "visitor"}, {"name": "conversion"}]}) == {
+    assert e2e.adrs_of_nodes({"nodes": [{"entity": "visitor"}, {"entity": "conversion"}]}) == {
         "ADR-02"
     }
     assert e2e.adrs_of_facts({}) == set()
@@ -138,3 +138,34 @@ def test_refusal_is_told_from_other_errors() -> None:
     assert e2e.is_refusal(error(422, '{"code": "PAST_TIME_UNSUPPORTED"}'))
     assert not e2e.is_refusal(error(422, '{"code": "KNOWN_AS_OF_IN_FUTURE"}'))
     assert not e2e.is_refusal(error(500, "PAST_TIME_UNSUPPORTED"))
+
+
+def _reader(answers: list[dict[str, object]], seen: list[dict[str, object]]) -> e2e.Reader:
+    def post(op: str, body: dict[str, object]) -> dict[str, object]:
+        seen.append({"op": op, **body})
+        return answers.pop(0) if answers else {"found": False, "verdict": "no_recorded_assertion"}
+
+    return e2e.Reader(post, {"org": "o", "namespace": "n", "agent": "a"}, "2026-12-01T00:00:00Z")
+
+
+def test_wait_settled_polls_the_later_decision_until_it_stops_pending() -> None:
+    seen: list[dict[str, object]] = []
+    r = _reader([{"verdict": "pending"}, {"verdict": "pending"}], seen)
+    assert e2e.wait_settled(r, timeout_s=5.0, poll_s=0.0)
+    assert len(seen) == 3
+    later = next(a.key for a in sc.ADRS if a.ingestion == "B")
+    assert {s["memory_key"] for s in seen} == {later}
+    assert all(s["known_as_of"] == r.known_as_of for s in seen)
+
+
+def test_wait_settled_gives_up_at_the_timeout() -> None:
+    seen: list[dict[str, object]] = []
+    r = _reader([{"verdict": "pending"}] * 1000, seen)
+    assert not e2e.wait_settled(r, timeout_s=0.0, poll_s=0.0)
+
+
+def test_a_source_key_that_does_not_resolve_is_named() -> None:
+    times = {"as_of": "2026-11-01T00:00:00Z"}
+    served = {"found": True, "verdict": "value", "source_trace": "git:x@1:docs/adr/ADR-02.md"}
+    assert e2e._trace(_reader([served], []), "adr-02", times) == {"git:x@1:docs/adr/ADR-02.md"}
+    assert e2e._trace(_reader([{"found": False}], []), "adr-01", times) == {"unresolved:adr-01"}

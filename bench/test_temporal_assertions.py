@@ -94,6 +94,20 @@ def test_memory_version_none_when_nothing_known_or_interval_excludes() -> None:
     assert memory_version_as_of([FIRST], "2026-08-31T23:59:59Z") is None
 
 
+def test_a_revision_that_starts_later_leaves_the_older_version_answering_before_it() -> None:
+    # The server's `decide` skips a version that starts after `as_of`, so the older one
+    # still answers for an earlier date.
+    older = MemoryVersion(recorded_at=100, valid_at="2026-01-01T00:00:00Z")
+    later = MemoryVersion(recorded_at=200, valid_at="2026-06-01T00:00:00Z")
+    assert memory_version_as_of([older, later], "2026-03-01T00:00:00Z") is older
+    assert memory_version_as_of([older, later], "2026-06-01T00:00:00Z") is later
+    # An ended version reached first still answers "ended", not the one below it.
+    ended = MemoryVersion(
+        recorded_at=300, valid_at="2026-01-01T00:00:00Z", valid_to="2026-02-01T00:00:00Z"
+    )
+    assert memory_version_as_of([older, ended], "2026-03-01T00:00:00Z") is None
+
+
 def test_datetime_and_string_inputs_interop() -> None:
     assert triple_visible_as_of(datetime(2022, 1, 1), datetime(2024, 1, 1), datetime(2023, 1, 1))
     # tz-aware 'Z' string must not raise mixing aware/naive

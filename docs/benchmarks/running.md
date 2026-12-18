@@ -775,7 +775,8 @@ It needs a server with any embedder and a token that can write, read and erase i
 org (`--org`, default `dev`). It writes two namespaces and erases both when it ends.
 It exits 0 when every check passes, 1 when one fails and 2 when the server is down or a
 `known_as_of` read is still `pending` after `--settle-timeout-s` (300 s). The run takes
-about the settle window, 150 s, because a `known_as_of` newer than that answers `pending`:
+about the settle window (the ClickHouse read and write timeouts plus a margin, 150 s by
+default), because a `known_as_of` newer than that answers `pending`:
 the harness polls until the read settles and uses no fixed sleep. The CSV has one row per
 check (`axis`, `surface`, `as_of`, `knowledge`, `expected`, `got`, `verdict`), and stays
 out of commits.
@@ -796,8 +797,9 @@ What the checks rest on:
   open-ended and ingestion B, three seconds later, closes it and writes ADR-02. The
   harness takes a `known_as_of` one second after A's `version` stamp, and fails the run
   when that instant does not fall before B's stamp.
-- The memory plane reads the newest version recorded at or before `known_as_of`, and
-  serves it when its `[valid_at, valid_to)` holds `as_of`. The facts plane has no record
+- The memory plane walks the versions recorded at or before `known_as_of` newest first,
+  skips each that starts after `as_of`, and serves the first one left unless it has ended
+  by `as_of`. The facts plane has no record
   time, so a `known_as_of` on a facts op is a refusal and not an answer.
 - Ingestion B sends ADR-01 again in full with its `valid_to` and a text that says it
   ended: `memory.bulk_set` skips a re-send of unchanged text as a restatement, and a re-send

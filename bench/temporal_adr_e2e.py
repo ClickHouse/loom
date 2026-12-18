@@ -88,7 +88,7 @@ def between_instant(stamp_a_ns: int) -> datetime:
 def holds(known_as_of: datetime, stamp_ns: int) -> bool:
     """Whether a read with `known_as_of` counts the version stamped `stamp_ns`
     (the server counts a version stamped inside the named microsecond)."""
-    return stamp_ns <= (int((known_as_of - EPOCH) / timedelta(microseconds=1)) * 1_000 + 999)
+    return stamp_ns <= ((known_as_of - EPOCH) // timedelta(microseconds=1)) * 1_000 + 999
 
 
 def memory_keys(answer: Any) -> set[str]:
@@ -123,7 +123,7 @@ def adrs_of_facts(answer: Mapping[str, Any]) -> set[str]:
 
 
 def adrs_of_nodes(answer: Mapping[str, Any]) -> set[str]:
-    names = {n.get("entity") or n.get("name") for n in answer.get("nodes") or []}
+    names = {n.get("entity") for n in answer.get("nodes") or []}
     return {sc.ADR_BY_OBJECT[n] for n in names if n in sc.ADR_BY_OBJECT}
 
 
@@ -223,14 +223,19 @@ READERS: dict[str, Callable[[Reader, Mapping[str, str]], set[str]]] = {
 
 
 def _trace(r: Reader, key: str, times: Mapping[str, str]) -> set[str]:
+    """The `source_trace` `key` resolves to at the same time; a key that resolves to none
+    is named, so a stray source never drops out of the comparison."""
     answer = r.get(key, times)
-    return (
-        {answer["source_trace"]} if serves_value(answer) and answer.get("source_trace") else set()
-    )
+    if serves_value(answer) and answer.get("source_trace"):
+        return {answer["source_trace"]}
+    return {f"unresolved:{key}"}
 
 
 def source_memory_get(r: Reader, times: Mapping[str, str]) -> set[str]:
-    return {t for a in sc.ADRS for t in _trace(r, a.key, times)}
+    # Only the decisions `memory.get` serves here are its answer.
+    return {
+        t for a in sc.ADRS if serves_value(r.get(a.key, times)) for t in _trace(r, a.key, times)
+    }
 
 
 def source_memory_search(r: Reader, times: Mapping[str, str]) -> set[str]:
@@ -318,7 +323,7 @@ def write_scenario(post: Post, identity: dict[str, str]) -> Reader:
     return Reader(post, identity, iso(between))
 
 
-def write_facts(post: Post, identity: dict[str, str]) -> Reader:
+def write_facts(post: Post, identity: dict[str, str], known_as_of: str) -> Reader:
     """The final state in one write, in a namespace of its own.
 
     Re-sending an open-ended record with its `valid_to` closes its typed fact but
@@ -326,7 +331,8 @@ def write_facts(post: Post, identity: dict[str, str]) -> Reader:
     `facts.traverse` or `facts.path` still reaches ADR-01 after the handoff. The
     facts plane is therefore written once, already closed, and read from here."""
     ingest(post, identity, sc.final_entries())
-    return Reader(post, identity, "")
+    # The memory reader's `between` instant, so the refusal checks send a real time.
+    return Reader(post, identity, known_as_of)
 
 
 def report(rows: list[dict[str, str]], out: Path) -> bool:
@@ -366,13 +372,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return p.parse_args(argv)
 
 
-def register(post: Post, org: str, namespace: str) -> None:
+def register(post: Post, org: str, namespace: str, *, keep: bool) -> None:
     remember_bench_namespace(org, namespace)
     register_bench_namespace_sync(
-        lambda path, body: post(path, body),
+        post,
         org=org,
         namespace=namespace,
         description="temporal decision timeline",
+        keep=keep,
     )
 
 
@@ -380,10 +387,10 @@ def run(post: Post, args: argparse.Namespace) -> list[dict[str, str]] | None:
     """Write both namespaces, wait for the past-time read to settle, run every check."""
     identity = {"org": args.org, "namespace": args.namespace, "agent": sc.AGENT}
     facts_identity = {**identity, "namespace": f"{args.namespace}-facts"}
-    register(post, args.org, identity["namespace"])
-    register(post, args.org, facts_identity["namespace"])
+    register(post, args.org, identity["namespace"], keep=args.keep_namespaces)
+    register(post, args.org, facts_identity["namespace"], keep=args.keep_namespaces)
     memory = write_scenario(post, identity)
-    facts = write_facts(post, facts_identity)
+    facts = write_facts(post, facts_identity, memory.known_as_of)
     print("facts plane read from a single-ingestion namespace (known two-phase gap)")
     if not wait_settled(memory, args.settle_timeout_s):
         print("known_as_of read still pending at the settle timeout", file=sys.stderr)
@@ -395,7 +402,12 @@ def main() -> int:
     args = parse_args()
     token = args.token or os.environ.get("LOOM_API_KEY", "")
     with httpx.Client() as client:
-        if client.get(args.base_url + "/v1/health", timeout=5.0).status_code != 200:
+        try:
+            healthy = client.get(args.base_url + "/v1/health", timeout=5.0).status_code == 200
+        except httpx.TransportError as e:
+            print(f"server unreachable: {e}", file=sys.stderr)
+            return 2
+        if not healthy:
             print("server unhealthy", file=sys.stderr)
             return 2
 
