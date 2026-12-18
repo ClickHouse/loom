@@ -294,7 +294,11 @@ What the pass does with the option:
   twice.
 - A file that left the tree, or that the globs no longer select, has its document
   retired, with a `knowledge.delete` audit row. A document another writer holds at such
-  an address is never overwritten or retired.
+  an address is never overwritten or retired. A document under
+  [legal hold](../memory/retention-and-erasure.md#legal-holds) is kept, and its
+  retirement waits on the hold, counted on it; the first pass after the hold is released
+  retires it, at the same commit too. A hold can name the repository's whole document
+  set (`loom holds place --repository <remote>`).
 - The documents follow the repository's id. When an entry's remote changes so that the
   id changes (the repository was renamed, or moved to another owner or host), the next
   pass moves one file at a time: it writes the file at its address under the new id,
@@ -303,7 +307,7 @@ What the pass does with the option:
   holds under any other id. Each retirement leaves a `knowledge.delete` audit row.
   Turning the option off retires them under every id. A document another writer holds
   at a `repo-doc:` address is kept whatever its id, and a document under legal hold is
-  kept until the first pass that compares again after the hold is released. An entry
+  kept until the first pass after the hold is released. An entry
   whose remote names no host, owner and name has no id: the pass writes no document and
   retires every one it wrote, until the remote names an id again.
 - The document under the new id is a new document: at an address that held none it

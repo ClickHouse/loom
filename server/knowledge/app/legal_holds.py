@@ -42,6 +42,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.listed_names import quoted_name
+from server.core.naming import is_mirror_name
 from server.erasure.domain.scopes import HOLD_WAITS_MIGRATION
 from server.knowledge.api.models_legal_holds import (
     HeldDocument,
@@ -68,10 +69,12 @@ from server.knowledge.api.models_legal_holds import (
 from server.knowledge.api.models_legal_holds import Hold as HoldOut
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain.legal_holds import (
+    HOLD_TARGETS_MIGRATION,
     LEASE_TTL_S,
     LEGAL_HOLDS_MIGRATION,
     MAX_ACTIVE_HOLDS,
     MAX_TARGETS,
+    TARGET_KINDS,
     HeldSet,
     Hold,
     HoldsUnreadable,
@@ -83,12 +86,21 @@ from server.knowledge.domain.legal_holds import (
     normalized_targets,
     parse_hold_label,
     placer_name,
+    repo_of,
+    repository_record_name,
     source_names_of,
     target_key,
     unreadable_message,
     would_run_sha256,
 )
-from server.knowledge.domain.sources import served, shown, source_tag, source_tags
+from server.knowledge.domain.sources import (
+    KnowledgeSource,
+    mirror_synced,
+    served,
+    shown,
+    source_tag,
+    source_tags,
+)
 from server.knowledge.store import legal_holds as store
 from server.knowledge.store import sources as sources_store
 from server.knowledge.store.documents import DocumentRow
@@ -175,9 +187,16 @@ def _holds_of(rows: Sequence[Mapping[str, Any]]) -> list[Hold]:
     return [hold_from_row(r) for r in rows]
 
 
+def _held_set_in(namespace: str, holds: Iterable[Hold]) -> HeldSet:
+    """What `holds` cover in `namespace`: in a mirror, which holds none of its own, the
+    source targets of its namespace's holds alone."""
+    return held_set_of(holds, documents=not is_mirror_name(namespace))
+
+
 async def held_set(org: str, namespace: str) -> HeldSet:
-    """What the namespace's active holds cover. HoldsUnreadable as `_active_holds`."""
-    return held_set_of(await _active_holds(org, namespace))
+    """What the namespace's active holds cover, or in a mirror what its namespace's
+    holds cover there. HoldsUnreadable as `_active_holds`."""
+    return _held_set_in(namespace, await _active_holds(org, namespace))
 
 
 async def _presence(org: str, namespace: str, uris: Sequence[str]) -> store.Presence:
@@ -243,14 +262,14 @@ async def assert_not_held(
     read. None for `caller_is_admin` asks the caller's role only when something is held.
     `prior_names` adds, per address, the source names of the row the caller read to its
     ClickHouse head's: under the Postgres authority a committed row may not be published
-    there yet."""
+    there yet. A mirror's refusal names no hold: nobody administers a mirror."""
     message = unreadable_message(verb)  # a verb no caller words fails before any read
     uris = list(dict.fromkeys(uris))
     if not uris:
         return
     try:
         holds = await _active_holds(org, namespace)
-        held = held_set_of(holds)
+        held = _held_set_in(namespace, holds)
         if held.empty():
             return
         presence = (
@@ -263,7 +282,7 @@ async def assert_not_held(
     hits = _covered(held, uris, presence)
     if not hits:
         return
-    admin = (
+    admin = not is_mirror_name(namespace) and (
         caller_is_admin
         if caller_is_admin is not None
         else bool(await authz.row_reach(org, namespace, Role.ADMIN))
@@ -475,6 +494,13 @@ async def active_hold_count(org: str, namespace: str) -> int:
         raise HoldsUnreadable(type(e).__name__) from e
 
 
+async def holds_version(org: str, namespace: str) -> int:
+    """The newest version of any of the namespace's legal holds, 0 with none: it moves
+    when a hold is placed, changed or released."""
+    with sequential_reads():
+        return (await store.holds_versions([(org, namespace)])).get((org, namespace), 0)
+
+
 async def namespaces_with_active_holds(
     org: str, namespaces: Sequence[str] | None = None
 ) -> set[str]:
@@ -491,74 +517,127 @@ async def namespaces_with_active_holds(
 # ============================================================
 
 
+def holdable(src: KnowledgeSource) -> bool:
+    """Whether a hold may name `src`: a source whose copies live in its namespace, or one
+    the sync writes into the namespace's mirror, whose copies there the hold keeps."""
+    return served(src) or mirror_synced(src)
+
+
+@dataclass(frozen=True, slots=True)
+class _Sources:
+    """The live sources a hold may name in a namespace, and those of them mirrored."""
+
+    live: set[str]
+    mirrored: set[str]
+
+    @classmethod
+    def of(cls, srcs: Iterable[KnowledgeSource]) -> _Sources:
+        held = [s for s in srcs if holdable(s)]
+        return cls({s.name for s in held}, {s.name for s in held if mirror_synced(s)})
+
+
 @dataclass(frozen=True, slots=True)
 class Coverage:
     per_target: dict[str, int]  # Target.key() -> addresses covered
     documents: int  # distinct addresses
     source_state: dict[str, str]  # source name -> live | retired
     document_titles: dict[str, str]  # document target -> its head's title; absent: no row
+    # The source targets whose copies in the namespace's mirror the hold keeps, uncounted.
+    mirrored: frozenset[str] = frozenset()
 
 
 def _coverage_of(
     hold: Hold,
     combos: Mapping[frozenset[str], int],
     presence: Mapping[str, tuple[frozenset[str], str]],
-    live: set[str],
+    repos: Mapping[str, int],
+    sources: _Sources,
 ) -> Coverage:
-    """A hold's coverage from the head-tag combinations and the document presence of its
-    namespace: grouping heads by the combination of held tags they carry keeps
-    `documents` distinct although per-target counts overlap."""
+    """A hold's coverage from the head-tag combinations, the document presence and the
+    repository document counts of its namespace: grouping heads by the combination of
+    held tags they carry keeps `documents` distinct although per-target counts overlap.
+    A repository document carries no source tag, so its set is counted apart, and an
+    address target inside it once. A mirrored source's copies live in the mirror, which
+    no namespace reader's count reaches: it is counted for its namespace's own copies."""
     names = {t.value for t in hold.targets if t.kind == "source"}
     docs = [t.value for t in hold.targets if t.kind == "document"]
+    rids = {t.value for t in hold.targets if t.kind == "repository"}
     per_target = {
         t.key(): (
             sum(n for combo, n in combos.items() if t.value in combo)
             if t.kind == "source"
+            else repos.get(t.value, 0)
+            if t.kind == "repository"
             else int(t.value in presence)
         )
         for t in hold.targets
     }
     by_source = sum(n for combo, n in combos.items() if combo & names)
-    by_address = sum(1 for u in docs if u in presence and not presence[u][0] & names)
+    by_address = sum(
+        1 for u in docs if u in presence and not presence[u][0] & names and repo_of(u) not in rids
+    )
     return Coverage(
         per_target=per_target,
-        documents=by_source + by_address,
-        source_state={n: "live" if n in live else "retired" for n in names},
+        documents=by_source + by_address + sum(repos.get(r, 0) for r in rids),
+        source_state={n: "live" if n in sources.live else "retired" for n in names},
         document_titles={u: presence[u][1] for u in docs if u in presence},
+        mirrored=frozenset(names & sources.mirrored),
     )
 
 
 async def coverage(org: str, namespace: str, holds: Sequence[Hold]) -> dict[int, Coverage]:
     """What holds of one namespace, stored or not, cover: one combination read over their
-    source targets, one presence read over their document targets, one source list."""
+    source targets, one presence read over their document targets, one count over their
+    repository targets, one source list."""
     names = sorted({t.value for h in holds for t in h.targets if t.kind == "source"})
     docs = list(dict.fromkeys(t.value for h in holds for t in h.targets if t.kind == "document"))
+    rids = sorted({t.value for h in holds for t in h.targets if t.kind == "repository"})
     combos = await store.source_combos(org, namespace, names)
     presence = await store.source_tags_of(org, namespace, docs)
-    live = {s.name for s in await sources_store.list_sources(org, namespace) if served(s)}
-    return {h.hold_no: _coverage_of(h, combos, presence, live) for h in holds}
+    repos = await store.repository_counts(org, namespace, rids)
+    sources = _Sources.of(await sources_store.list_sources(org, namespace))
+    return {h.hold_no: _coverage_of(h, combos, presence, repos, sources) for h in holds}
 
 
 async def page_coverage(org: str, holds: Sequence[Hold]) -> dict[tuple[str, int], Coverage]:
     """What stored holds of any namespaces cover, their targets read inside: one
-    combination read, one presence read and one source list for the whole page."""
+    combination read, one presence read, one repository count (when a hold names a
+    repository) and one source list for the whole page."""
     if not holds:
         return {}
     pairs = [(h.namespace, h.hold_no) for h in holds]
     combos = await store.page_source_combos(org, pairs)
     presence = await store.page_document_presence(org, pairs)
+    repos = (
+        await store.page_repository_counts(org, pairs)
+        if any(t.kind == "repository" for h in holds for t in h.targets)
+        else {}
+    )
     namespaces = sorted({h.namespace for h in holds})
-    live = {
-        (s.namespace, s.name)
-        for s in await sources_store.active_sources_in(org, namespaces)
-        if served(s)
-    }
+    by_ns: dict[str, list[KnowledgeSource]] = {ns: [] for ns in namespaces}
+    for src in await sources_store.active_sources_in(org, namespaces):
+        by_ns.setdefault(src.namespace, []).append(src)
     out: dict[tuple[str, int], Coverage] = {}
     for h in holds:
         mine = {u: p for (ns, u), p in presence.items() if ns == h.namespace}
-        names = {n for ns, n in live if ns == h.namespace}
-        out[(h.namespace, h.hold_no)] = _coverage_of(h, combos.get(h.namespace, {}), mine, names)
+        counts = {rid: n for (ns, rid), n in repos.items() if ns == h.namespace}
+        out[(h.namespace, h.hold_no)] = _coverage_of(
+            h, combos.get(h.namespace, {}), mine, counts, _Sources.of(by_ns[h.namespace])
+        )
     return out
+
+
+def _target_out(t: Target, cov: Coverage) -> HoldTargetOut:
+    if t.kind == "source":
+        return HoldTargetOut(
+            kind="source",
+            value=t.value,
+            source_state="live" if cov.source_state.get(t.value) == "live" else "retired",
+            title="",
+        )
+    if t.kind == "repository":
+        return HoldTargetOut(kind="repository", value=t.value, title="")
+    return HoldTargetOut(kind="document", value=t.value, title=cov.document_titles.get(t.value))
 
 
 def _hold_out(
@@ -567,31 +646,23 @@ def _hold_out(
     deferred: Mapping[tuple[str, int], dict[str, int]] | None = None,
     waiting: Mapping[tuple[str, int], list[WaitingErasure]] | None = None,
 ) -> HoldOut:
+    mirrored = {f"source:{n}" for n in cov.mirrored}
     return HoldOut(
         hold_id=hold.label if hold.hold_no else "",
         namespace=hold.namespace,
         state="released" if hold.state == "released" else "active",
         reason=hold.reason,
-        targets=[
-            HoldTargetOut(
-                kind="source",
-                value=t.value,
-                source_state="live" if cov.source_state.get(t.value) == "live" else "retired",
-                title="",
-            )
-            if t.kind == "source"
-            else HoldTargetOut(
-                kind="document", value=t.value, title=cov.document_titles.get(t.value)
-            )
-            for t in hold.targets
-        ],
+        targets=[_target_out(t, cov) for t in hold.targets],
         placed_by=hold.placed_by,
         placed_at=hold.placed_at if hold.hold_no else None,
         updated_by=hold.updated_by,
         updated_at=hold.updated_at if hold.hold_no else None,
         released_by=hold.released_by,
         released_at=hold.released_at,
-        coverage=[TargetCoverage(target=k, documents=v) for k, v in cov.per_target.items()],
+        coverage=[
+            TargetCoverage(target=k, documents=v, mirrored=k in mirrored)
+            for k, v in cov.per_target.items()
+        ],
         documents=cov.documents,
         deferred_deletions=None
         if deferred is None
@@ -604,10 +675,12 @@ async def deferred_by_hold(
     org: str, holds: Sequence[Hold]
 ) -> dict[tuple[str, int], dict[str, int]] | None:
     """Per (namespace, hold number), the documents whose deletion waits on each hold, by
-    cause: the records of its source targets, and those of its document targets that
-    none of its source targets names. Two statements for a page of holds. A record held
-    only through another source tag of its document is enforced but counted on no hold.
-    A released hold answers {}; None, noted in `degraded`, when the count is unread."""
+    cause: the records of its source targets and of its repository targets (each
+    recorded under `repo:<id>`), and those of its document targets that none of its
+    source targets names. Two statements for a page of holds. A record held only through
+    another source tag of its document is enforced but counted on no hold, and a mirror's
+    records on none. A released hold answers {}; None, noted in `degraded`, when the
+    count is unread."""
     active = [h for h in holds if h.state == "active" and h.hold_no]
     out: dict[tuple[str, int], dict[str, int]] = {
         (h.namespace, h.hold_no): {} for h in holds if h.hold_no
@@ -628,13 +701,16 @@ async def deferred_by_hold(
         return None
     for h in active:
         names = {t.value for t in h.targets if t.kind == "source"}
+        recorded = names | {
+            repository_record_name(t.value) for t in h.targets if t.kind == "repository"
+        }
         docs = {t.value for t in h.targets if t.kind == "document"}
         by_cause: Counter[str] = Counter()
         for (ns, name, cause), n in counts.items():
-            if ns == h.namespace and name in names:
+            if ns == h.namespace and name in recorded:
                 by_cause[cause] += n
         for ns, uri, name, cause in on_docs:
-            if ns == h.namespace and uri in docs and name not in names:
+            if ns == h.namespace and uri in docs and name not in recorded:
                 by_cause[cause] += 1
         out[(h.namespace, h.hold_no)] = dict(sorted(by_cause.items()))
     return out
@@ -826,26 +902,40 @@ async def _of_hold(
     return _readdressed(targets, await _addresses(org, namespace, asked))
 
 
-async def _validated(org: str, namespace: str, targets: Sequence[Target]) -> tuple[Target, ...]:
-    """`targets` with each source's id, once every source is one this build serves and
-    every document names a stored one of the namespace: an address with a row, or a link
-    or another form of a stored document's address, taken as that address."""
+async def _validated(
+    org: str, namespace: str, targets: Sequence[Target], *, write: bool
+) -> tuple[Target, ...]:
+    """`targets` with each source's id, once every source is one a hold may name, every
+    repository has a document in the namespace, and every document names a stored one of
+    the namespace: an address with a row, or a link or another form of a stored
+    document's address, taken as that address. A `write` naming a mirrored source or a
+    repository waits until every server of the fleet keeps what such a hold covers."""
     sources = {s.name: s for s in await sources_store.list_sources(org, namespace)}
     out: list[Target] = []
+    gated = False
     for t in targets:
+        if t.kind == "repository":
+            if not await store.has_repository_documents(org, namespace, t.value):
+                raise BadConfigError(
+                    f"no documents of repository repo:{t.value} in {quoted_name(namespace)}",
+                    reason="unknown_repository",
+                )
+            gated = True
         if t.kind != "source":
             out.append(t)
             continue
         src = sources.get(t.value)
         if src is None:
             raise BadConfigError(f"no source {t.value!r} in {namespace!r}", reason="unknown_source")
-        if not served(src):
+        if not holdable(src):
             raise BadConfigError(
-                "retention, rules and legal holds apply to a source whose copies live in the "
-                "namespace",
+                "legal holds apply to a source whose copies live in the namespace or in its mirror",
                 reason="source_not_held",
             )
+        gated = gated or mirror_synced(src)
         out.append(replace(t, source_id=src.source_id))
+    if write and gated:
+        await _require_targets_fleet()
     docs = [t.value for t in out if t.kind == "document"]
     if not docs:
         return tuple(out)
@@ -858,6 +948,16 @@ async def _validated(org: str, namespace: str, targets: Sequence[Target]) -> tup
             missing=missing[:20],
         )
     return _readdressed(out, found)
+
+
+async def _require_targets_fleet() -> None:
+    """Refuse a hold on a mirrored source or a repository until every server projects a
+    namespace's holds onto its mirror and reads `repository` targets: an older one would
+    retire a held mirrored copy, or read the hold as unreadable."""
+    if not await machines.fleet_at(ch.get_client(), HOLD_TARGETS_MIGRATION):
+        raise OverloadedError(
+            machines.ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete"
+        )
 
 
 def _unreadable(e: Exception) -> HoldsUnreadableError:
@@ -911,8 +1011,8 @@ def _draft(
 async def handle_knowledge_legal_hold_place(
     input: KnowledgeLegalHoldPlaceInput,
 ) -> KnowledgeLegalHoldPlaceOutput:
-    """Place a hold over sources and documents; a dry run answers what it would cover and
-    takes no lease, checks no gate and writes nothing."""
+    """Place a hold over sources, repositories and documents; a dry run answers what it
+    would cover and takes no lease, checks no gate and writes nothing."""
     org, ns = input.org, input.namespace
     if not input.dry_run:
         _refuse_placement(await placement())
@@ -920,7 +1020,7 @@ async def handle_knowledge_legal_hold_place(
     if len(targets) > MAX_TARGETS:
         raise BadConfigError(_TARGET_LIMIT, reason="target_limit")
     await _refuse_table_ttl(org, ns)
-    targets = await _validated(org, ns, targets)
+    targets = await _validated(org, ns, targets, write=not input.dry_run)
     if input.dry_run:
         if len(await _active_or_503(org, ns)) >= MAX_ACTIVE_HOLDS:
             raise BadConfigError(_HOLD_LIMIT, reason="hold_limit")
@@ -1014,6 +1114,8 @@ async def _change(
     add: tuple[Target, ...],
     remove: tuple[Target, ...],
     reason: str | None,
+    *,
+    write: bool,
 ) -> _Change:
     if hold.state != "active":
         raise BadConfigError(f"{hold.label} was released; place a new hold", reason="hold_released")
@@ -1035,7 +1137,7 @@ async def _change(
         raise BadConfigError(_TARGET_LIMIT, reason="target_limit")
     added = [t for t in add if t.key() in named]
     if fresh:
-        added += await _validated(org, hold.namespace, fresh)
+        added += await _validated(org, hold.namespace, fresh, write=write)
         # A link to a document the hold already names is that target again.
         fresh = [t for t in added if t.key() not in named]
     removed = tuple(t for t in hold.targets if t.key() in gone)
@@ -1201,7 +1303,7 @@ async def handle_knowledge_legal_hold_update(
     add, remove = _targets(input.add_targets), _targets(input.remove_targets)
     hold = await _stored_hold(org, ns, no)
     remove = await _of_hold(org, ns, hold, remove)
-    change = await _change(org, hold, add, remove, input.reason)
+    change = await _change(org, hold, add, remove, input.reason, write=not input.dry_run)
     # Links are resolved once, before the lease: under it the addresses are sent.
     add = change.added
     _reason_changed.set(change.reason != hold.reason)
@@ -1223,7 +1325,7 @@ async def handle_knowledge_legal_hold_update(
         await _fleet_enforces_holds()
     async with _holds_lease(org, ns):
         hold = await _stored_hold(org, ns, no)
-        change = await _change(org, hold, add, remove, input.reason)
+        change = await _change(org, hold, add, remove, input.reason, write=True)
         _reason_changed.set(change.reason != hold.reason)
         wr, digest = await would_run(org, ns, hold, change.removed)
         _require_confirm(hold, wr, digest, **confirm)  # this check binds
@@ -1462,11 +1564,14 @@ async def handle_knowledge_legal_hold_list(
 
 def _target_of(hold: Hold, tags: Sequence[str], uri: str) -> str:
     """The target of `hold` that covers a document: its first source tag the hold names,
-    else its address."""
+    else its address, else the repository whose document set holds it."""
     names = {t.value for t in hold.targets if t.kind == "source"}
     for tag in tags:
         if tag.startswith("source:") and tag.removeprefix("source:") in names:
             return tag
+    named = {t.key() for t in hold.targets}
+    if f"document:{uri}" not in named and f"repository:{(rid := repo_of(uri))}" in named:
+        return f"repository:{rid}"
     return f"document:{uri}"
 
 
@@ -1554,7 +1659,7 @@ async def handle_knowledge_legal_hold_get(
 
 def _kinds(targets: Sequence[Any]) -> dict[str, int]:
     kinds = [t["kind"] if isinstance(t, Mapping) else t.kind for t in targets]
-    return {"source": kinds.count("source"), "document": kinds.count("document")}
+    return {k: kinds.count(k) for k in TARGET_KINDS}
 
 
 def _would_run_counts(response: Mapping[str, Any]) -> dict[str, int]:

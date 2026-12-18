@@ -145,6 +145,54 @@ def test_a_users_addresses_reach_the_documents_and_drafts_that_name_them() -> No
     assert "target_user_id" in branch("loom.document_links")
     assert DOCUMENT_PERSON not in branch("loom.chunks")
     assert DOCUMENT_PERSON not in steps_held.scope_addresses_sql(user=False)
-    params = steps_held._params(ORG, "user_id", [NS], ["Ana", "ana@acme.com"])
+    params = asyncio.run(steps_held._params(ORG, "user_id", [NS], ["Ana", "ana@acme.com"]))
     assert params["uids"] == params["spellings"] == ["ana", "ana@acme.com"]
-    assert "spellings" not in steps_held._params(ORG, "namespace", [NS], [])
+    assert "spellings" not in asyncio.run(steps_held._params(ORG, "namespace", [NS], []))
+
+
+MIRROR = "acl-" + "a1" * 12
+
+
+def _holds_of_legal(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    """`legal` has an active hold."""
+    return [{"namespace": NS}] if "FROM loom.legal_holds" in sql else []
+
+
+def test_a_mirror_is_paired_with_its_namespace_from_the_postgres_registry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority the registry's ClickHouse rows are frozen, so the pair
+    a statement binds comes from Postgres, and a name with no mirror's form reads none."""
+    from server.core import pg
+
+    fetched: list[tuple[Any, ...]] = []
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        assert "loom.knowledge_mirrors" in sql
+        fetched.append(args)
+        return [{"mirror": MIRROR, "namespace": NS}]
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    ch = _Recording(_holds_of_legal)
+    params = asyncio.run(steps_held.held_params_of(ORG, [MIRROR, NS], ch=ch))  # type: ignore[arg-type]
+    assert params["held_mirrors"] == [(MIRROR, NS)] and params["held_ns"] == [MIRROR, NS]
+    assert fetched == [(ORG, [NS])]
+    assert not any("knowledge_mirrors" in sql for sql, _ in ch.statements)
+    assert asyncio.run(steps_held.held_params_of(ORG, [NS], ch=ch))["held_mirrors"] == []  # type: ignore[arg-type]
+    assert fetched == [(ORG, [NS])]
+
+
+@pytest.mark.legal_holds  # the erasure's own hold reads, not the suite's stand-ins
+def test_an_unread_postgres_registry_is_unreadable_holds(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.core import pg
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        raise ConnectionError("pool closed")
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    with pytest.raises(steps_held.HoldsUnreadable):
+        asyncio.run(
+            steps_held.held_namespaces(ORG, "user_id", "ana", ch=_Recording(_holds_of_legal))
+        )  # type: ignore[arg-type]

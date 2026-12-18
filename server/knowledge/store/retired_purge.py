@@ -19,7 +19,7 @@ from server.core.ch import sequential_reads
 from server.core.ch_names import split_table
 from server.core.repo_base import _CHClient
 from server.knowledge.domain.legal_holds import HELD_DOCUMENTS_SQL
-from server.knowledge.store import chunk_terms
+from server.knowledge.store import chunk_terms, legal_holds
 
 # A retired version's key in the side table: (org, namespace, embedding model, address,
 # ingestion stamp). The walk's cursor is the last key it read.
@@ -117,6 +117,7 @@ async def purgeable_documents(
     version, epoch nanoseconds), each with its row's revision. With `held` (the
     namespace has an active legal hold) none a hold covers. `uris` fits one bound
     parameter (`ch_params.chunks`)."""
+    holds = await legal_holds.held_params_of(org, [namespace], ch=ch) if held else {}
     with sequential_reads():
         rows = await ch.query_all(
             _PURGEABLE + (_NOT_HELD if held else ""),
@@ -126,7 +127,7 @@ async def purgeable_documents(
                 "uris": list(uris),
                 "deleted_before": deleted_before,
                 "written_before": written_before,
-                **({"held_ns": [namespace]} if held else {}),
+                **holds,
             },
         )
     return {str(r["source_uri"]): Purgeable(int(r["revision"]), bool(r["deleted"])) for r in rows}

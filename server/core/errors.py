@@ -1201,7 +1201,11 @@ class OverloadedError(LoomServerError):
     (`retry_after_s` 30; nothing was written); a `code.scip_ingest` part whose upload lease
     ended before it was stored (`retry_after_s` 1; nothing was stored); an `org.issuers.set`
     naming required claim conditions while a live replica runs a build that does not enforce
-    them (`reason: "rollout_incomplete"`, `retry_after_s` 30; nothing was written).
+    them (`reason: "rollout_incomplete"`, `retry_after_s` 30; nothing was written); a write
+    that waits until every live replica runs its build (`reason: "rollout_incomplete"`,
+    `retry_after_s` 30, the text `machines.ROLLOUT_INCOMPLETE`; nothing was written): a
+    source rule or control, and a legal hold on a mirrored source or a repository's
+    documents.
     Safe to resend on an idempotent op, or when it came before the handler ran;
     `retry_after_s` is the wait."""
 

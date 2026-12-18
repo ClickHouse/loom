@@ -21465,6 +21465,7 @@ type SynthesizeCalculation struct {
 type TargetCoverage struct {
 	Target    string `json:"target"`
 	Documents int64  `json:"documents"`
+	Mirrored  *bool  `json:"mirrored,omitempty"`
 }
 
 // TaskAcceptInput is the request to task.accept.

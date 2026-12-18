@@ -22,7 +22,6 @@ from server.knowledge.app import legal_holds, suppression
 from server.knowledge.domain import access_list
 from server.knowledge.domain.discussion import DiscussionItem, TurnMap, discussion_kind
 from server.knowledge.domain.sources import (
-    MIRRORED_ACCESS,
     SYNC_WORKER_ACTOR,
     KnowledgeSource,
     home,
@@ -103,14 +102,10 @@ async def write_item(
     address = item.meta.address
     result = suppress.apply(item, held=False)
     hold_ids: list[int] = []
-    # A mirrored source's document is not in its namespace, and no hold covers it.
-    if (
-        result.entries
-        and src.access != MIRRORED_ACCESS
-        and gate is not None
-        and not gate.held.empty()
-    ):
-        stored = await legal_holds.held_documents(src.org, src.namespace, [address], held=gate.held)
+    # The gate's held set is that of where the source's documents live: a mirrored
+    # source's mirror reads its namespace's source targets.
+    if result.entries and gate is not None and not gate.held.empty():
+        stored = await legal_holds.held_documents(src.org, home(src)[0], [address], held=gate.held)
         hold_ids = sorted({*gate.held.covers({src.name}, address), *stored.get(address, ())})
         if hold_ids:
             result = suppress.apply(item, held=True)

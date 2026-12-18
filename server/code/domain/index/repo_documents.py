@@ -177,6 +177,10 @@ class Brought:
     # The repository id the documents were brought under, '' for an entry whose remote
     # names none; None for a row that names no id.
     repo_id: str | None = None
+    # The newest version of the namespace's legal holds, read before a pass in which a
+    # hold kept a retirement back (1 when it had none yet); 0 when none was kept. A
+    # change of it makes the next pass compare again, so a released document is retired.
+    holds_version: int = 0
 
     def detail(self) -> str:
         return json.dumps(
@@ -185,6 +189,7 @@ class Brought:
                 "left_out": self.left_out,
                 "options": self.digest,
                 "repo_id": self.repo_id,
+                **({"holds_version": self.holds_version} if self.holds_version else {}),
             },
             sort_keys=True,
         )
@@ -210,6 +215,7 @@ def brought(value: str | None, detail: str | None) -> Brought:
         left_out=count("left_out"),
         digest=str(held.get("options") or ""),
         repo_id=rid if isinstance(rid, str) else None,
+        holds_version=count("holds_version"),
     )
 
 

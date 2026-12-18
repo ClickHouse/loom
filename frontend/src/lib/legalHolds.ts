@@ -2,7 +2,7 @@
 // prints for why a document was or will be deleted, what a release or a removal lets go,
 // and the copy of a delete, move or edit a hold refused, with the way to the hold.
 import { useCallback, useRef, useState } from "react";
-import { listLegalHolds, type LegalHold, type Placement, type WouldRun } from "../api/legalHolds";
+import { listLegalHolds, type HoldTargetKind, type LegalHold, type Placement, type WouldRun } from "../api/legalHolds";
 import type { ToastAction } from "../components/Toast";
 import { ApiError } from "./errors";
 import { useAbortableEffect, useMounted } from "./hooks";
@@ -123,6 +123,17 @@ export function useHoldFacts(org: string, namespaces: readonly string[]): Readon
   );
   return facts;
 }
+
+/** A target kind in the dashboard's words. */
+export const TARGET_KIND_LABEL: Record<HoldTargetKind, string> = {
+  source: "Source",
+  repository: "Repository documents",
+  document: "Document",
+};
+
+/** What a mirrored source target covers: the hold keeps its copies in the namespace's
+ *  mirror, which no count of the hold reaches. `loom holds` says the same. */
+export const MIRROR_KEPT = "Copies in the mirror are kept (not counted)";
 
 // The server's `hold_causes` literals and the SDK's, kept equal by
 // tests/unit/test_hold_cause_words.py, which parses these literals.

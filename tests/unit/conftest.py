@@ -315,7 +315,8 @@ def _no_legal_holds(request: pytest.FixtureRequest) -> Iterator[None]:
     retention on and an admin's document or source read read the active legal holds
     (`server.knowledge.app.legal_holds`), and so does the funnel's backstop; an admin's
     source read and a source removal also read what waits on them, and a sync turn's
-    retirement reads what of its source already waits. An erasure's document steps and
+    retirement reads what of its source already waits, and the repository document leg the
+    version of the holds. An erasure's document steps and
     its census read the held namespaces of their scope, its status and list the
     documents it skipped, and a hold's reads the erasures waiting on it. The unit fakes
     hold no hold, so each read finds none unless a test is marked `legal_holds` and
@@ -335,6 +336,7 @@ def _no_legal_holds(request: pytest.FixtureRequest) -> Iterator[None]:
         "waiting_erasure_of",
         "would_run_erasures",
         "still_held_wait_addresses",
+        "holds_versions",
     )
     before = {name: getattr(legal_holds, name) for name in names}
     waiting_before = document_removals.deferred_uris
@@ -367,6 +369,7 @@ def _no_legal_holds(request: pytest.FixtureRequest) -> Iterator[None]:
         legal_holds.waiting_erasure_of = _no_counts  # type: ignore[assignment]
         legal_holds.would_run_erasures = _none  # type: ignore[assignment]
         legal_holds.still_held_wait_addresses = _none  # type: ignore[assignment]
+        legal_holds.holds_versions = _no_counts  # type: ignore[assignment]
         document_removals.deferred_uris = _empty_set  # type: ignore[assignment]
         steps_held.held_namespaces = _none  # type: ignore[assignment]
         hold_waits.hold_counts = _none  # type: ignore[assignment]

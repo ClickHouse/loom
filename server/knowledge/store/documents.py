@@ -23,6 +23,7 @@ from server.core.errors import BackendUnavailableError, HoldsUnreadableError, Le
 from server.core.final_reads import keyed_by_index
 from server.core.hashing import hash_text, sha256_document_text
 from server.core.key_range import after_key_params, after_key_sql
+from server.core.naming import is_mirror_name
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.rmt_carry import register
 from server.core.tag_sql import TagFilter, tag_where
@@ -1977,15 +1978,16 @@ async def _refuse_held(rows: Sequence[DocumentInsertRow]) -> None:
 async def _refuse_held_in(org: str, ns: str, rows: Sequence[DocumentInsertRow]) -> None:
     """`_refuse_held` over the tombstones of one namespace. A row is covered by the
     source names of its own tags or of the address's head in ClickHouse (under the
-    Postgres authority the row's head may not be there yet), or by its address. It runs
-    below authorization, so the refusal names no hold."""
+    Postgres authority the row's head may not be there yet), by its address, or by the
+    repository its address names; in a mirror, by the source targets of its namespace's
+    holds alone. It runs below authorization, so the refusal names no hold."""
     uris = list(dict.fromkeys(str(r["source_uri"]) for r in rows))
     try:
         with sequential_reads():
             active = await holds_store.active_rows(org, ns)
             if len(active) > MAX_ACTIVE_HOLDS:
                 raise HoldsUnreadable("more active holds than this build takes")
-            held = held_set_of(hold_from_row(r) for r in active)
+            held = held_set_of((hold_from_row(r) for r in active), documents=not is_mirror_name(ns))
             stored = await holds_store.source_tags_of(org, ns, uris) if held.has_sources() else {}
     except Exception as e:  # an unread hold state means every document is held
         raise HoldsUnreadableError(unreadable_message("delete")) from e

@@ -25,6 +25,7 @@ from server.core.datetimes import utc_now
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.knowledge.domain.legal_holds import covered_sql
 from server.knowledge.domain.removals import Removal, record_doc_id
+from server.knowledge.store import legal_holds as holds_store
 
 TABLE: Final = "loom.document_removals"
 _NS: Final = "org = {org:String} AND namespace = {ns:String}"
@@ -265,9 +266,10 @@ async def deferred_namespaces(*, ch: _CHClient | None = None) -> dict[tuple[str,
     return {(str(r["org"]), str(r["namespace"])): int(r["v"]) for r in rows}
 
 
-# Deferred records no active hold of their namespace covers: by the address, by any
-# `source:` tag of its head, or by the source the record names. `{held_ns}` is the one
-# namespace; a hold target of a kind this build does not know fails the statement.
+# Deferred records no active hold of their namespace covers (a mirror's: its namespace's
+# source targets): by the address, by any `source:` tag of its head, or by the source the
+# record names. `{held_ns}` is the one namespace; a hold target of a kind this build does
+# not know fails the statement.
 _FREE: Final = f"NOT {covered_sql()}"
 
 
@@ -290,9 +292,8 @@ async def free_deferred(
             f" AND address_sha256 < {{upto:String}} AND {_FREE}"
             " ORDER BY address_sha256, removal_id LIMIT {lim:UInt32}",
             {
-                "org": org,
+                **await holds_store.held_params_of(org, [namespace], ch=ch),
                 "ns": namespace,
-                "held_ns": [namespace],
                 "a_hash": after[0],
                 "a_id": after[1],
                 "upto": upto,

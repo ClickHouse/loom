@@ -243,7 +243,7 @@ async def open_gate(src: KnowledgeSource, state: Mapping[str, str]) -> Gate:
         log.warning("source %s: retention unread: %s", src.source_id, e)
         found.append(RETENTION_UNREADABLE)
     try:
-        held = await legal_holds.held_set(src.org, src.namespace)
+        held = await legal_holds.held_set(src.org, domain.home(src)[0])
     except HoldsUnreadable as e:
         log.warning("source %s: legal holds unread: %s", src.source_id, e)
         found.append(HOLDS_UNREADABLE)

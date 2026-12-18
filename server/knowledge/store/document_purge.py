@@ -43,7 +43,7 @@ from server.core.vectors.index import state as index_state
 from server.knowledge.domain.legal_holds import HELD_DOCUMENTS_SQL
 from server.knowledge.domain.removals import PURGE_ACTOR, record_doc_id
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
-from server.knowledge.store import blobs, chunks, documents, pg_documents
+from server.knowledge.store import blobs, chunks, documents, legal_holds, pg_documents
 
 _S = "String"
 # the enum columns' types, as the tables declare them, so a keyed delete matches
@@ -109,7 +109,7 @@ async def purge_page(
     since = key_range_where(names[1:], org, after, None, params, types=[t for _, t in key[1:]])
     if held_ns:
         since += f" AND (namespace, source_uri) NOT IN ({HELD_DOCUMENTS_SQL})"
-        params |= {"org": org, "held_ns": list(held_ns)}
+        params |= await legal_holds.held_params_of(org, list(held_ns), ch=ch)
     rows = await ch.query_all(
         f"SELECT {', '.join(names)} FROM {table}"
         f" WHERE tombstoned_at < now64(3) - INTERVAL {{days:UInt32}} DAY{since}"

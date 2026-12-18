@@ -12,11 +12,14 @@ from typing import Any
 
 import pytest
 
+from server.auth import machines
+from server.code.domain.index.repo_documents import address, repo_id
 from server.core.ch import sequential_reads_active
 from server.core.cursors import encode_bound_key
 from server.core.errors import (
     BadConfigError,
     HoldsUnreadableError,
+    LegalHoldError,
     NotFoundError,
     OverloadedError,
     PreconditionFailedError,
@@ -36,6 +39,7 @@ from server.knowledge.api.models_legal_holds import (
 )
 from server.knowledge.app import legal_holds
 from server.knowledge.domain.legal_holds import (
+    HOLD_TARGETS_MIGRATION,
     LEGAL_HOLDS_MIGRATION,
     Target,
     target_key,
@@ -52,6 +56,15 @@ def _src(name: str) -> HoldTargetInput:
 
 def _doc(uri: str) -> HoldTargetInput:
     return HoldTargetInput(kind="document", value=uri)
+
+
+def _repo(value: str) -> HoldTargetInput:
+    return HoldTargetInput(kind="repository", value=value)
+
+
+REMOTE = "https://git.example/acme/handbook.git"
+RID = repo_id(REMOTE, "acme/handbook")
+MIRROR = "acl-" + "0f" * 12
 
 
 def place(*targets: HoldTargetInput, dry_run: bool = False, ns: str = NS) -> Any:
@@ -459,6 +472,102 @@ def test_a_document_target_is_stored_and_covered_by_address(
     assert corpus.writes[0]["targets"] == [("document", "docs://contract.pdf", "")]
     assert [c.target for c in out.hold.coverage] == ["document:docs://contract.pdf"]
     assert out.hold.targets[0].title == "Acme MSA"
+
+
+# ---- mirrored sources and repository document sets ----
+
+
+@pytest.fixture
+def held_elsewhere(corpus: HoldsWorld) -> HoldsWorld:
+    """A folder source synced into the namespace's mirror, and a repository's document
+    set beside a source's document that only links the repository."""
+    corpus.source("drive", access="mirrored", kind="gdrive")
+    corpus.mirrors[MIRROR] = NS
+    corpus.doc("drive://f/1", "drive", ns=MIRROR)
+    for path in ("README.md", "docs/a.md"):
+        corpus.doc(address(RID, path), title=path)
+    corpus.doc("docs://linked", "a", title="links the repository")
+    return corpus
+
+
+def test_a_mirrored_source_is_held_with_its_copies_uncounted(
+    held_elsewhere: HoldsWorld, placing: None
+) -> None:
+    out = place(_src("drive"), _src("a"))
+    assert held_elsewhere.writes[0]["targets"] == [
+        ("source", "drive", "id-drive"),
+        ("source", "a", "id-a"),
+    ]
+    cov = {c.target: (c.documents, c.mirrored) for c in out.hold.coverage}
+    assert cov == {"source:drive": (0, True), "source:a": (32, False)}
+    assert out.hold.documents == 32  # the mirror's copy is kept, not counted
+    assert out.hold.targets[0].source_state == "live"
+
+
+@pytest.mark.parametrize("value", [REMOTE, f"repo:{RID}", RID])
+def test_a_repository_target_is_stored_by_id_and_counts_its_document_set(
+    held_elsewhere: HoldsWorld, placing: None, value: str
+) -> None:
+    inside = address(RID, "docs/a.md")
+    out = place(_repo(value), _doc(inside))
+    assert held_elsewhere.writes[0]["targets"] == [
+        ("repository", RID, ""),
+        ("document", inside, ""),
+    ]
+    assert [(t.kind, t.value, t.title) for t in out.hold.targets][0] == ("repository", RID, "")
+    cov = {c.target: c.documents for c in out.hold.coverage}
+    assert cov == {f"repository:{RID}": 2, f"document:{inside}": 1}
+    assert out.hold.documents == 2  # the address inside the set is counted once
+
+
+def test_a_repository_with_no_documents_in_the_namespace_is_refused(
+    held_elsewhere: HoldsWorld,
+) -> None:
+    with pytest.raises(BadConfigError) as e:
+        place(_repo("repo:0123456789"), dry_run=True)
+    assert e.value.extra["reason"] == "unknown_repository"
+    with pytest.raises(ValidationError):
+        place(_repo("repo:xyz"), dry_run=True)
+
+
+def test_the_new_kinds_wait_for_every_server_while_a_served_source_does_not(
+    held_elsewhere: HoldsWorld, placing: None
+) -> None:
+    held_elsewhere.fleet_short = {HOLD_TARGETS_MIGRATION}
+    for target in (_src("drive"), _repo(REMOTE)):
+        place(target, dry_run=True)  # a preview is answered
+        with pytest.raises(OverloadedError) as e:
+            place(target)
+        assert e.value.extra == {"retry_after_s": 30, "reason": "rollout_incomplete"}
+        assert e.value.message == machines.ROLLOUT_INCOMPLETE
+    assert held_elsewhere.writes == []
+    assert place(_src("a")).placed
+    with pytest.raises(OverloadedError) as e:
+        update("H-1", add_targets=[_repo(REMOTE)])
+    assert e.value.extra["reason"] == "rollout_incomplete"
+    held_elsewhere.fleet_short = set()
+    assert update("H-1", add_targets=[_repo(REMOTE), _src("drive")]).changed
+
+
+def test_a_delete_in_the_mirror_is_refused_naming_no_hold(held_elsewhere: HoldsWorld) -> None:
+    held_elsewhere.seed(3, ("source", "drive"), ("document", "drive://f/1"))
+    with pytest.raises(LegalHoldError) as e:
+        asyncio.run(
+            legal_holds.assert_not_held(
+                ORG, MIRROR, ["drive://f/1"], verb="delete", caller_is_admin=True
+            )
+        )
+    assert e.value.extra["held"] == ["drive://f/1"] and "hold_ids" not in e.value.extra
+    assert "H-3" not in e.value.message
+    # The namespace's document target names its own address, never the mirror's copy.
+    held = asyncio.run(legal_holds.held_set(ORG, MIRROR))
+    assert held.sources == {"drive": (3,)} and not held.docs
+
+
+def test_a_mirrors_hold_reads_are_its_namespaces(held_elsewhere: HoldsWorld) -> None:
+    held_elsewhere.seed(3, ("repository", RID))
+    assert asyncio.run(legal_holds.held_set(ORG, MIRROR)).empty()
+    assert asyncio.run(legal_holds.held_set(ORG, NS)).covers(None, address(RID, "x.md")) == (3,)
 
 
 # ---- confirm and hash ----

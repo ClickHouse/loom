@@ -19282,7 +19282,7 @@ class KnowledgeLegalHoldGetInput(TypedDict, total=False):
 
 
 class HoldTargetInput(TypedDict, total=False):
-    kind: Required[Literal["source", "document"]]
+    kind: Required[Literal["source", "document", "repository"]]
     value: Required[str]
 
 
@@ -19325,7 +19325,7 @@ class Hold(TypedDict, total=False):
 
 
 class HoldTargetOut(TypedDict, total=False):
-    kind: Required[Literal["source", "document"]]
+    kind: Required[Literal["source", "document", "repository"]]
     value: Required[str]
     source_state: NotRequired[Optional[Literal["live", "retired"]]]
     title: NotRequired[Optional[str]]
@@ -19334,6 +19334,7 @@ class HoldTargetOut(TypedDict, total=False):
 class TargetCoverage(TypedDict, total=False):
     target: Required[str]
     documents: Required[int]
+    mirrored: NotRequired[bool]
 
 
 class WaitingErasure(TypedDict, total=False):

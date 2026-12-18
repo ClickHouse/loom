@@ -262,6 +262,7 @@ class Suppressed:
         self.entry = sw.entry_of(sw.stored(sw.request()))
         self.stored: list[str] = []
         self.hold_reads: list[str] = []
+        self.hold_namespaces: list[str] = []
         self.audits: list[tuple[str, list[dict[str, Any]]]] = []
         self.waits: list[tuple[str, dict[str, Any]]] = []
         self.entry_reads = 0
@@ -278,6 +279,7 @@ class Suppressed:
             org: str, ns: str, uris: list[str], *, held: Any = None
         ) -> dict[str, tuple[int, ...]]:
             self.hold_reads.extend(uris)
+            self.hold_namespaces.append(ns)
             return {u: holds for u in uris} if holds else {}
 
         async def emit_many(event: str, *, namespace: str, subjects: Any, **kw: Any) -> None:
@@ -316,8 +318,15 @@ MIRRORED_SRC = KnowledgeSource(
 )
 
 
-def _gate(src: KnowledgeSource, entry: Any, holds: dict[str, tuple[int, ...]]) -> Any:
-    """A turn's gate: its suppressor read at turn start, and the namespace's holds."""
+def _gate(
+    src: KnowledgeSource,
+    entry: Any,
+    holds: dict[str, tuple[int, ...]],
+    *,
+    sources: dict[str, tuple[int, ...]] | None = None,
+) -> Any:
+    """A turn's gate: its suppressor read at turn start, and the holds of where its
+    documents live, by address and by source name."""
     from server.knowledge.app import source_gate, suppression
     from server.knowledge.domain.legal_holds import HeldSet
     from server.knowledge.domain.source_controls import Controls
@@ -325,7 +334,7 @@ def _gate(src: KnowledgeSource, entry: Any, holds: dict[str, tuple[int, ...]]) -
     return source_gate.Gate(
         src,
         Controls(src.source_id, 0, "all"),
-        HeldSet({}, holds),
+        HeldSet(sources or {}, holds),
         WHEN,
         kept_before={},
         known={},
@@ -397,20 +406,39 @@ async def test_a_held_write_stores_the_persons_turns_and_writes_a_wait_row(
     assert s.audits == []  # nothing dropped
 
 
-async def test_a_mirrored_write_is_suppressed_unheld_and_audited_under_its_mirror(
+async def test_a_mirrored_write_under_its_sources_hold_keeps_the_turns_and_waits_in_the_mirror(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A mirrored source's document lives in its mirror, which no hold of the namespace
-    covers: no hold is read, and the audit row lands where the document is stored."""
+    """A mirrored source's document lives in its mirror, whose held set is its namespace's
+    source targets: a hold on the source keeps the person's turns, and the wait row lands
+    where the document is stored."""
     from server.knowledge.app import source_gate
     from tests.unit import speaker_world as sw
 
-    s = Suppressed(monkeypatch, holds=(4,))
-    with source_gate.bound(_gate(MIRRORED_SRC, s.entry, {"zoom://m/1": (4,)})):
+    s = Suppressed(monkeypatch)
+    with source_gate.bound(_gate(MIRRORED_SRC, s.entry, {}, sources={"calls": (4,)})):
+        await discussion_writes.write_item(
+            MIRRORED_SRC, F, _ana_item(), ingested_format="transcript"
+        )
+    assert sw.SHIP in s.stored[0]  # the hold on its source wins
+    assert s.hold_reads == ["zoom://m/1"] and s.hold_namespaces == ["m-ana"]
+    [(namespace, wait)] = s.waits
+    assert namespace == "m-ana" and wait["turns"] == {"zoom://m/1": 1}
+    assert s.audits == []
+
+
+async def test_a_mirrored_write_no_hold_covers_is_suppressed_and_audited_under_its_mirror(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.knowledge.app import source_gate
+    from tests.unit import speaker_world as sw
+
+    s = Suppressed(monkeypatch)
+    with source_gate.bound(_gate(MIRRORED_SRC, s.entry, {}, sources={"other": (9,)})):
         await discussion_writes.write_item(
             MIRRORED_SRC, F, _ana_item(), ingested_format="transcript"
         )
     assert sw.SHIP not in s.stored[0]
-    assert s.hold_reads == [] and s.waits == []
+    assert s.hold_namespaces == ["m-ana"] and s.waits == []
     [(namespace, _subjects)] = s.audits
     assert namespace == "m-ana"

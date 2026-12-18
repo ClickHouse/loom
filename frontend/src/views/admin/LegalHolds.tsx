@@ -40,9 +40,11 @@ import {
   conflictsLine,
   holdLink,
   letGoSentence,
+  MIRROR_KEPT,
   nothingRuns,
   rememberPlacement,
   runSentences,
+  TARGET_KIND_LABEL,
   usePlacement,
   waitingDeletions,
 } from "../../lib/legalHolds";
@@ -421,6 +423,7 @@ function HoldPanel({ holdId, namespace, all }: { holdId: string; namespace: stri
   }
   const active = hold.state === "active";
   const covered = new Map(hold.coverage.map((c) => [c.target, c.documents]));
+  const mirrored = new Set(hold.coverage.filter((c) => c.mirrored).map((c) => c.target));
   const waiting = waitingDeletions(hold.deferred_deletions);
   return (
     <PageContainer>
@@ -455,7 +458,7 @@ function HoldPanel({ holdId, namespace, all }: { holdId: string; namespace: stri
       <ul className="mb-4 space-y-2">
         {hold.targets.map((t) => (
           <li key={`${t.kind}:${t.value}`} className="flex flex-wrap items-center gap-2">
-            <Badge text={t.kind === "source" ? "Source" : "Document"} state="neutral" size="sm" />
+            <Badge text={TARGET_KIND_LABEL[t.kind] ?? t.kind} state="neutral" size="sm" />
             {t.kind === "document" && t.title ? (
               <span className="flex flex-col">
                 <span>{t.title}</span>
@@ -467,6 +470,7 @@ function HoldPanel({ holdId, namespace, all }: { holdId: string; namespace: stri
             {t.source_state === "retired" && <Badge text="Retired" state="neutral" size="sm" />}
             <span className="text-xs text-text-muted">
               {plural(covered.get(`${t.kind}:${t.value}`) ?? 0, "document")}
+              {mirrored.has(`${t.kind}:${t.value}`) && ` · ${MIRROR_KEPT}`}
             </span>
             {active && hold.targets.length > 1 && (
               <Button
