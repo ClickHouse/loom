@@ -118,7 +118,7 @@ describe("the return from a worker profile's authorization server", () => {
   it("expired stays on the page with a link to Documents", async () => {
     arrive("?state=st-1&code=c-1");
     expect(await screen.findByText("That attempt expired: connect again.")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Open Documents" })).toHaveAttribute("href", "/documents");
+    expect(screen.getByRole("link", { name: "Open Documents" })).toHaveAttribute("href", "/library");
     expect(replacePage).not.toHaveBeenCalled();
     await userEvent.click(screen.getByRole("link", { name: "Open Documents" }));
     expect(useStore.getState().view).toBe("knowledge");

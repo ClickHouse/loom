@@ -313,7 +313,8 @@ provider. A gate's wait that depends on the caller or the namespace rather than 
 added to its budget, so it does not count against the op: the MCP rate tier's retry sleep,
 the restricted-access audit row, the first-write namespace registration, the history
 policy's reads and, for a call that sends an idempotency key, the claim, the replay read
-and the check of the namespace a stored answer of a call by a row's id records.
+and the checks a stored answer records: each role its handler was admitted at on a
+namespace and, for a call by a row's id, the namespace that held the row.
 A `budget.violated` row carries the request's end-to-end `elapsed_ms`, its Loom time
 `loom_ms`, the `budget_ms` its Loom time was judged by (its gates' waits added) and
 `overage_ratio`, `loom_ms / budget_ms`. In an MCP batch the first `tools/call` or

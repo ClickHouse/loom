@@ -19,7 +19,7 @@ import { isRecord } from "../lib/guards";
 import { useAbortableEffect, useMounted } from "../lib/hooks";
 import { isOpAbsent } from "../lib/opAbsent";
 import { ABSENT, CONTENT_CHANGED, rowOfRefusal } from "../lib/schemaChecks";
-import { navigationHref, useStore } from "../lib/state";
+import { loadHref, useStore } from "../lib/state";
 
 interface Row {
   /** Stable across edits: a row keeps its fields when another is removed. */
@@ -211,9 +211,9 @@ export function SchemaCheckDialog({
           <p className="m-0 text-sm text-text-muted">
             No source is registered for this namespace. Register one under Query history in Documents.{" "}
             <Link
-              href={navigationHref("knowledge", {}, place.namespace)}
+              href={loadHref("knowledge", {}, place.namespace)}
               size="sm"
-              // A plain click opens the Library here; a modified one is the browser's.
+              // A plain click opens Documents here; a modified one is the browser's.
               onClick={(e: MouseEvent) => {
                 if (isModifiedClick(e)) return;
                 e.preventDefault();

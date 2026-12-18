@@ -3,6 +3,8 @@ finds the namespace of the row it acts on is asked there too, after the handler'
 (`gate_row`). Every ask the transports' gate and a handler's `gate_row` make for one call
 is made with the agent, user and session its ledger row is filed under, an empty one as
 it is: the ones a rule's leaves over the event trace read and the decision row carries.
+The ask for a lead answer of `code.symbol` and `code.grep`, which is judged as a call of
+its own op, is made with the same three (`kept_labels`, `server.code.app.lead`).
 
 Three modes (`LOOM_POLICY_MODE`):
 
@@ -308,6 +310,14 @@ def keep_call(
     request_work.keep_policy_call(_HeldCall(op, labels, raw_args, request_id, {asked}))
 
 
+def kept_labels() -> dict[str, str] | None:
+    """The agent, user and session the kept call's ledger row is filed under, for an ask
+    its handler makes for another op on the call's behalf (a code lead answer); None
+    where the request holds no kept call (a pipeline, a worker, or the mode `off`)."""
+    call = request_work.policy_call()
+    return dict(call.labels) if isinstance(call, _HeldCall) else None
+
+
 async def gate_row(op_name: str) -> None:
     """Judge the call by the rules of the namespace its handler's check noted
     (`request_work.note_row_namespace`), as `gate` judges a call that names its namespace.
@@ -338,4 +348,5 @@ __all__ = [
     "is_write_shaped",
     "keep_call",
     "keeps_calls",
+    "kept_labels",
 ]

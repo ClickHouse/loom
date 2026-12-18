@@ -2449,7 +2449,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "order: conflicts, disputed definitions, facts whose cited document changed or is "
         "gone, memories resting on a memory that changed since, open problem reports "
         "(listed to an admin), rows whose verification went "
-        "stale, reviews that need a person, proposals, the curator's drafted answers (to "
+        "stale, reviews that need a person, meeting and chat decisions, proposals, "
+        "duplicates (to an admin), learnings, the curator's drafted answers (to "
         "an admin), skill drafts, then corrections that stopped or whose plan waits (a "
         "writer's own; all to an admin). A kind gives its total, why its "
         "rows wait, and the op and role that settle them (`settle_op`, `settle_role`). "
@@ -2467,7 +2468,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "recorded no served read, so the order is by last write. "
         "An item names its steward and who should act, and the runs its key was served to: "
         "`runs`, and `grades` over the `runs_readable` of the newest examined. A null run "
-        "number was not recorded; it is not 0."
+        "number was not recorded; it is not 0. Conflicts carry `open_conflicts`: two rows "
+        "that name each other are one."
     ),
     "namespace.findings_history": (
         "A namespace's stored finding counts by day, newest first, read-only: what the "
@@ -2618,7 +2620,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "org.sso.delete": (
         "Remove one of the org's OIDC sign-in connections; a platform admin, or an org "
-        "admin of the org on a token of their own, may call it."
+        "admin on a token of their own, may call it."
     ),
     "org.sso.set": (
         "Create or change one of the org's OIDC sign-in connections; a platform admin, or "
@@ -2629,8 +2631,11 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "are an org or platform admin; for the org's admins."
     ),
     "calibration.get": (
-        "The search score thresholds this namespace runs under, and whether they come from "
-        "its own calibration, the deployment's or the defaults."
+        "The search and write thresholds calibration gives this namespace, and whether its "
+        "own, the deployment's or the settings set them. The namespace's "
+        "`conflict_threshold` or a duplicate threshold stored on its row, a memory type's "
+        "`dedup_threshold` (its conflict threshold) and a search's `min_similarity`, or "
+        "the namespace's default for it, outrank them."
     ),
     "facts.related": (
         "The entities that share a relation with `entity` in the namespace's fact graph, "
@@ -2940,7 +2945,8 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "order: conflicts, disputed definitions, facts whose cited document changed or is "
         "gone, memories resting on a memory that changed since, open problem reports "
         "(listed to an admin), rows whose verification went "
-        "stale, reviews that need a person, proposals, the curator's drafted answers (to "
+        "stale, reviews that need a person, meeting and chat decisions, proposals, "
+        "duplicates (to an admin), learnings, the curator's drafted answers (to "
         "an admin), skill drafts, then corrections that stopped or whose plan waits (a "
         "writer's own; all to an admin). A call lists one kind at most: "
         "with no `kinds` it returns each "

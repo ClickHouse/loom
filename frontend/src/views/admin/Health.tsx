@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
@@ -989,15 +989,33 @@ export function parseOpMix(d: unknown): OpMixData | null {
   };
 }
 
+/** What an op_mix check says of a whole-org count it left out, from `data.read`. */
+function readOf(check: OpsHealthCheck): unknown {
+  return isRecord(check.data) ? check.data.read : undefined;
+}
+
 /** ops.health's op_mix answer, with the scope it was read for: a report ({check, data}), a
  *  check the server ran but could not compute (data: null — status "fail", detail says
  *  why), or null when the request was refused (an answer always carries the op_mix
- *  check). Any other failed read is said as one. */
+ *  check). Any other failed read is said as one. The whole org is counted only for a
+ *  caller that reads all of it: anyone else gets `data.read` instead of counts,
+ *  `not_permitted` (the org is counted per namespace for them, so its choice gives way
+ *  to a note and a picked namespace keeps its report) or `unread` (their reach could not
+ *  be read: a failed read, with Retry). */
 export function OpMixPanel() {
   const identity = useIdentity();
   const [pickedScope, setPickedScope] = useState<"namespace" | "org">("namespace");
+  // The org whose whole-org count answered `not_permitted`.
+  const [perNamespaceIn, setPerNamespaceIn] = useState<string | null>(null);
+  const perNamespace = perNamespaceIn === identity.org;
   // With no namespace picked the org is the only scope there is.
-  const scope = identity.namespace ? pickedScope : "org";
+  const scope = identity.namespace ? (perNamespace ? "namespace" : pickedScope) : "org";
+  // The scope toggle unmounts with the focus its Whole org button held: the note in its
+  // place takes it, which also has it read out.
+  const perNamespaceNote = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    if (perNamespace && document.activeElement === document.body) perNamespaceNote.current?.focus();
+  }, [perNamespace]);
   const [op, setOp] = useState<
     { check: OpsHealthCheck; data: OpMixData | null; scope: typeof scope } | null | undefined
   >(undefined);
@@ -1029,8 +1047,16 @@ export function OpMixPanel() {
           if (!live()) return;
           const check = r.checks.find((c) => c.name === "op_mix");
           // Every answer carries the op_mix check: one without it is a failed read.
-          if (check) setOp({ check, data: parseOpMix(check.data), scope: asked });
-          else setError(new Error("The health check answered without the operation mix"));
+          if (!check) setError(new Error("The health check answered without the operation mix"));
+          else if (readOf(check) === "unread")
+            setError(new Error("The server could not read which of the org's namespaces you read"));
+          else if (readOf(check) === "not_permitted") {
+            setPerNamespaceIn(identity.org);
+            // A picked namespace keeps its report: only its Whole org choice goes. The scope
+            // falls back to the namespace, whose read the effect sends next; that read fills
+            // the panel where no report was kept (another namespace was picked meanwhile).
+            if (!identity.namespace) setOp({ check, data: parseOpMix(check.data), scope: asked });
+          } else setOp({ check, data: parseOpMix(check.data), scope: asked });
         })
         .catch((e) => {
           if (!live()) return;
@@ -1061,7 +1087,7 @@ export function OpMixPanel() {
       ) : (
         <Badge size="sm" state="neutral" text={`org · ${identity.org}`} />
       )}
-      {identity.namespace && (
+      {identity.namespace && !perNamespace && (
         <ButtonGroup
           aria-label="Operation mix scope"
           options={[
@@ -1073,6 +1099,11 @@ export function OpMixPanel() {
         />
       )}
       {summary}
+      {identity.namespace && perNamespace && (
+        <span ref={perNamespaceNote} tabIndex={-1} className="text-xs text-text-muted">
+          The whole org is counted per namespace for you.
+        </span>
+      )}
     </div>
   );
   const withScope = (shown: typeof scope, body: ReactNode) => (
@@ -1097,6 +1128,16 @@ export function OpMixPanel() {
     );
   }
   const { check, data } = op;
+  if (data === null && readOf(check) === "not_permitted") {
+    return withScope(
+      op.scope,
+      <EmptyState
+        icon="pie-chart"
+        title="Operation mix counted per namespace"
+        description="Counted per namespace for you: pick a namespace."
+      />,
+    );
+  }
   if (data === null) {
     // The check's detail is the read for op.scope, which the badge names.
     return withScope(

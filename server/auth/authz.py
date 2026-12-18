@@ -104,8 +104,12 @@ def org_wide_admin(auth: AuthInfo, org: str) -> bool:
     token its principal uses itself (`AuthorizationClaims.principal_own`): org-wide erasure,
     its exports and legal holds, and namespace adoption. Never a scoped token, whose
     authority is its namespaces, nor a delegated or impersonated token or a third-party
-    client's session. It admits to the org, not to its restricted namespaces or the
-    collections the caller may not read (`context.every_namespace_scope`)."""
+    client's session. It admits to the org, not to what an org-wide read hides from the
+    caller (`context.org_wide_read_hidden`: a restricted namespace without its grant, a
+    repository an org admin's reach does not cover), where an org admin's namespace,
+    session or namespace-list erasure is refused as unknown (a platform admin's is not),
+    nor to reading the collections the caller may not read
+    (`context.every_namespace_scope`). A user or speaker erasure by it stays complete."""
     return is_platform_admin(auth) or (
         auth.principal_own and auth.has_role(Role.ORG_ADMIN) and auth.org in ("*", org)
     )
@@ -485,6 +489,23 @@ async def check_authorized(
         allow_repository_read=allow_repository_read,
         member_write=member_write,
     )
+    note_admitted(auth, org, namespace, required_role)
+
+
+def note_admitted(
+    auth: AuthInfo | None, org: str | None, namespace: str | None, role: Role
+) -> None:
+    """Keep that a check admitted the calling principal on (org, namespace) at `role`
+    while the call's handler runs (`request_work.note_handler_check`): the stored answer
+    of the call records it, and a repeat of the call's key is served that answer while
+    its caller holds the role there (`gates.idempotency_check`). Nothing for a principal
+    other than the request's, for a check that names no org or no namespace, or with auth
+    off."""
+    from server.auth.context import current_auth
+
+    if auth is None or not org or not namespace or auth != current_auth():
+        return
+    request_work.note_handler_check(org, namespace, role.name, int(role))
 
 
 async def _check_authorized_claims(
@@ -1847,6 +1868,7 @@ __all__ = [
     "live_claims",
     "may_be_restricted",
     "names_namespace",
+    "note_admitted",
     "org_reach",
     "own_reach",
     "platform_reach",

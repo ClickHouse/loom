@@ -16,7 +16,12 @@ from server.core import pg
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
-from server.core.errors import BackendUnavailableError, ChecksRequiredError, LoomServerError
+from server.core.errors import (
+    BackendUnavailableError,
+    ChecksRequiredError,
+    LoomServerError,
+    ValidationError,
+)
 from server.core.hashing import served_content_sha256
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import (
@@ -710,6 +715,8 @@ async def handle_memory_restore(input: MemoryRestoreInput) -> MemoryRestoreOutpu
     """
     import server.memory.store as memory_repo
 
+    if input.agent == "*":
+        raise ValidationError("memory.restore needs a concrete agent, not '*'")
     ch = get_client()
     row = await _key_head(input, ch)
     if row is None:

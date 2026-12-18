@@ -1284,6 +1284,75 @@ describe("OpMixPanel", () => {
     expect(await screen.findByText("healthy mix")).toBeInTheDocument();
   });
 
+  // The whole org is counted only for a caller that reads all of it; anyone else gets
+  // `data.read`, which is no failed check.
+  it("with no namespace picked, a whole org counted per namespace for the caller says to pick one", async () => {
+    useStore.setState({ identity: { org: "dev", namespace: "", agent: "loom-ui" } });
+    respond(opMix({ status: "warn", detail: "not counted", data: { read: "not_permitted" } }));
+    render(<OpMixPanel />);
+    expect(await screen.findByText("Counted per namespace for you: pick a namespace.")).toBeInTheDocument();
+    expect(screen.queryByText("Operation mix check failed")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Whole org" })).toBeNull();
+  });
+
+  it("a whole org the caller does not read keeps the namespace's report and notes why its choice is gone", async () => {
+    const report = opMix({
+      detail: "healthy mix",
+      data: { window_days: 7, writes: 10, agents: 2, counts: { create: 10, read: 40 }, top: [] },
+    });
+    const perNamespace = opMix({ status: "warn", detail: "not counted", data: { read: "not_permitted" } });
+    let calls = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        calls += 1;
+        // The namespace read after the org's answer never lands: what shows is that answer's.
+        if (calls > 2) return new Promise(() => {});
+        const body = "namespace" in JSON.parse(String(init?.body)) ? report : perNamespace;
+        return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+      }),
+    );
+    render(<OpMixPanel />);
+    expect(await screen.findByText("healthy mix")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Whole org" }));
+    expect(await screen.findByText("The whole org is counted per namespace for you.")).toBeInTheDocument();
+    expect(screen.getByText("healthy mix")).toBeInTheDocument();
+    expect(screen.queryByText("Counted per namespace for you: pick a namespace.")).toBeNull();
+    expect(screen.queryByText("org · dev")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Whole org" })).toBeNull();
+  });
+
+  it("the note that replaces the scope choice takes the focus its Whole org button held", async () => {
+    const report = opMix({
+      detail: "healthy mix",
+      data: { window_days: 7, writes: 10, agents: 2, counts: { create: 10, read: 40 }, top: [] },
+    });
+    const perNamespace = opMix({ status: "warn", detail: "not counted", data: { read: "not_permitted" } });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        const body = "namespace" in JSON.parse(String(init?.body)) ? report : perNamespace;
+        return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+      }),
+    );
+    render(<OpMixPanel />);
+    expect(await screen.findByText("healthy mix")).toBeInTheDocument();
+    const wholeOrg = screen.getByRole("button", { name: "Whole org" });
+    wholeOrg.focus();
+    fireEvent.click(wholeOrg);
+    const note = await screen.findByText("The whole org is counted per namespace for you.");
+    await waitFor(() => expect(note).toHaveFocus());
+  });
+
+  it("a whole org whose reach could not be read is a failed read, with Retry", async () => {
+    useStore.setState({ identity: { org: "dev", namespace: "", agent: "loom-ui" } });
+    respond(opMix({ status: "warn", detail: "not counted", data: { read: "unread" } }));
+    render(<OpMixPanel />);
+    expect(await screen.findByText("Couldn't load the operation mix")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(screen.queryByText("Operation mix check failed")).toBeNull();
+  });
+
   it("renders a computed check's report", async () => {
     respond(
       opMix({
