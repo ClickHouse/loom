@@ -412,7 +412,8 @@ def _held_elsewhere(user_id: str, session: str | None = None) -> str:
     """The hint for a no-user miss; `session`: the one session the hint read, when any."""
     where, there = (f" in session_id {session!r}", " there") if session else ("", "")
     return (
-        f"No row of this key without a user_id{where}; it is live{there} under user_id {user_id!r}."
+        f"No live row of this key without a user_id{where}; it is live{there} under user_id "
+        f"{user_id!r}."
     )
 
 

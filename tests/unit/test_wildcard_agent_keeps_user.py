@@ -443,7 +443,7 @@ async def test_a_no_user_delete_in_a_named_session_hints_only_a_user_it_could_de
     )
     out = await handlers.handle_memory_delete(MemoryDeleteInput(**in_s9))
     assert out.next == (
-        "Nothing deleted. No row of this key without a user_id in session_id 's9'; it is "
+        "Nothing deleted. No live row of this key without a user_id in session_id 's9'; it is "
         "live there under user_id 'bob'."
     )
     out = await handlers.handle_memory_delete(MemoryDeleteInput(**in_s9, user_id="bob"))
@@ -454,20 +454,22 @@ async def test_a_no_user_delete_in_a_named_session_hints_only_a_user_it_could_de
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("session_id", ["-", "*"])
 async def test_a_no_user_delete_in_no_session_hints_the_user_in_any_session(
-    monkeypatch: pytest.MonkeyPatch, table: MemoryStore
+    monkeypatch: pytest.MonkeyPatch, table: MemoryStore, session_id: str
 ) -> None:
-    """A no-user delete under the `*` agent that names no session read every session, so
-    its hint does too: bob's row in `s2` is named, with no session."""
+    """A no-user delete under the `*` agent that names no session (`-` or `*`) read every
+    session, so its hint does too: bob's row in `s2` is named, with no session."""
     from server.memory.api.models_crud import MemoryDeleteInput
     from tests.unit.memory_store import wire_memory_store
 
     wire_memory_store(monkeypatch, table)
     out = await handlers.handle_memory_delete(
-        MemoryDeleteInput(org="o", namespace="A", agent="*", memory_key="k")
+        MemoryDeleteInput(org="o", namespace="A", agent="*", session_id=session_id, memory_key="k")
     )
     assert out.next == (
-        "Nothing deleted. No row of this key without a user_id; it is live under user_id 'bob'."
+        "Nothing deleted. No live row of this key without a user_id; it is live under user_id "
+        "'bob'."
     )
 
 
