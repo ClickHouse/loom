@@ -561,7 +561,7 @@ describe("the drawer footer: one row, two on a narrow drawer", () => {
       "Pin",
       "Remove verification",
       "Stewardship…",
-      "Copy to…",
+      "Copy live to namespace…",
       "Propose to namespace…",
       "Lock…",
       "Share with every agent here",

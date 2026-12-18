@@ -2730,7 +2730,7 @@ module ClickHouse
         end
 
         # `memory.copy_rule.run` (writer, experimental).
-        # Preview a copy rule memory by memory, or with `dry_run: false` propose each new match.
+        # Preview a copy rule memory by memory, or with `dry_run: false` propose each new match
         # Required: org, namespace, rule_id.
         def copy_rule_run(body = nil, request_options: nil, **fields)
           call_op("memory.copy_rule.run", body, fields, request_options)
@@ -2744,7 +2744,7 @@ module ClickHouse
         end
 
         # `memory.copy_to` (writer, experimental).
-        # Self-service copy of a memory into another namespace.
+        # Write a live copy of a memory into another namespace now, with no review.
         # Required: from_org, from_namespace, memory_key, to_namespace.
         def copy_to(body = nil, request_options: nil, **fields)
           call_op("memory.copy_to", body, fields, request_options)

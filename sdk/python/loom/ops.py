@@ -24702,7 +24702,7 @@ class CopyRuleLastRun(TypedDict, total=False):
 
 
 class MemoryCopyRuleRunInput(TypedDict, total=False):
-    "Preview a copy rule memory by memory, or with `dry_run: false` propose each new match."
+    "Preview a copy rule memory by memory, or with `dry_run: false` propose each new match"
 
     org: Required[str]
     namespace: Required[str]
@@ -24713,7 +24713,7 @@ class MemoryCopyRuleRunInput(TypedDict, total=False):
 
 
 class MemoryCopyRuleRunBody(TypedDict, total=False):
-    "Preview a copy rule memory by memory, or with `dry_run: false` propose each new match."
+    "Preview a copy rule memory by memory, or with `dry_run: false` propose each new match"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -24809,7 +24809,7 @@ class MemoryCopyRuleSetOutput(TypedDict, total=False):
 
 
 class MemoryCopyToInput(TypedDict, total=False):
-    "Self-service copy of a memory into another namespace."
+    "Write a live copy of a memory into another namespace now, with no review."
 
     from_org: Required[str]
     from_namespace: Required[str]
@@ -24824,7 +24824,7 @@ class MemoryCopyToInput(TypedDict, total=False):
 
 
 class MemoryCopyToBody(TypedDict, total=False):
-    "Self-service copy of a memory into another namespace."
+    "Write a live copy of a memory into another namespace now, with no review."
 
     from_org: Required[str]
     from_namespace: Required[str]

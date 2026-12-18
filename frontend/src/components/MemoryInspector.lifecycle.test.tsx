@@ -221,7 +221,7 @@ describe("MemoryInspector lifecycle actions", () => {
     await userEvent.click(verify);
     expect(api.verifyMemory).not.toHaveBeenCalled();
     // Copy to is checked against the token's flat claim: this one claims no writer.
-    const copy = within(list).getByRole("menuitem", { name: "Copy to…" });
+    const copy = within(list).getByRole("menuitem", { name: "Copy live to namespace…" });
     expect(copy).toHaveAttribute("aria-disabled", "true");
     expect(copy).toHaveAccessibleDescription("Copying needs a token with a writer claim or above.");
     await userEvent.click(copy);
@@ -241,7 +241,9 @@ describe("MemoryInspector lifecycle actions", () => {
     });
     render(<MemoryInspector identity={identity} memoryKey="coffee_pref" onClose={() => {}} onChanged={() => {}} />);
     await screen.findByText("oat milk, no sugar");
-    expect(within(await menu()).getByRole("menuitem", { name: "Copy to…" })).not.toHaveAttribute("aria-disabled");
+    expect(within(await menu()).getByRole("menuitem", { name: "Copy live to namespace…" })).not.toHaveAttribute(
+      "aria-disabled",
+    );
   });
 
   // Fails when the copy dialog of a memory no search returns promises that its copy is
@@ -262,8 +264,8 @@ describe("MemoryInspector lifecycle actions", () => {
     });
     render(<MemoryInspector identity={identity} memoryKey="coffee_pref" onClose={() => {}} onChanged={() => {}} />);
     await screen.findByText("oat milk, no sugar");
-    await userEvent.click(within(await menu()).getByRole("menuitem", { name: "Copy to…" }));
-    const dialog = await screen.findByRole("dialog", { name: "Copy to namespace" });
+    await userEvent.click(within(await menu()).getByRole("menuitem", { name: "Copy live to namespace…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Copy live to namespace" });
     expect(dialog).toHaveTextContent(said);
   });
 
@@ -741,7 +743,7 @@ describe("MemoryInspector lifecycle actions", () => {
     const items = within(await menu())
       .getAllByRole("menuitem")
       .map((i) => i.textContent);
-    expect(items.indexOf("Propose to namespace…")).toBe(items.indexOf("Copy to…") + 1);
+    expect(items.indexOf("Propose to namespace…")).toBe(items.indexOf("Copy live to namespace…") + 1);
     await userEvent.click(screen.getByRole("menuitem", { name: "Propose to namespace…" }));
     expect(await screen.findByRole("dialog", { name: "Propose to namespace" })).toBeInTheDocument();
   });

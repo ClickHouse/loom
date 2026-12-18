@@ -373,7 +373,7 @@ class MemoryCrossPromoteOutput(BaseModel):
 
 
 class MemoryCopyToInput(BaseModel):
-    """Self-service copy of a memory into another namespace.
+    """Write a live copy of a memory into another namespace now, with no review.
 
     The user-facing counterpart to memory.cross_promote (which is operator-only:
     ADMIN on both ends, addressed by UUID). Here ANY user may copy a memory they

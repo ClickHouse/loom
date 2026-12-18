@@ -648,7 +648,7 @@ List the namespace's copy rules by id, or the one named.
 
 ## `memory.copy_rule.run`
 
-Preview a copy rule memory by memory, or with `dry_run: false` propose each new match.
+Preview a copy rule memory by memory, or with `dry_run: false` propose each new match for review.
 
 `POST /v1/memory.copy_rule.run` · MCP `loom_memory_copy_rule_run` · role `writer` · write · audited · not listed under the MCP `all` toolset
 
@@ -707,7 +707,7 @@ Save a copy rule in the namespace it writes into, or consent to its schedule; a 
 
 ## `memory.copy_to`
 
-Self-service copy of a memory into another namespace.
+Write a live copy of a memory into another namespace now, with no review.
 
 `POST /v1/memory.copy_to` · MCP `loom_memory_copy_to` · role `writer` · write · audited · not listed under the MCP `all` toolset
 

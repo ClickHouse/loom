@@ -837,8 +837,8 @@ export function MemoryInspector({
   const judgeReason = why("memory.outcome");
   const reportReason = why("knowledge.reports.submit");
   const removalReason = why("knowledge.reports.request_removal");
-  // The value, its tags and its expiry are memory.set; Delete and Verify their own ops. Copy to
-  // is checked without the namespace (memory.copy_to skips namespace authz): the transport wants
+  // The value, its tags and its expiry are memory.set; Delete and Verify their own ops. A live
+  // copy is checked without the namespace (memory.copy_to skips namespace authz): the transport wants
   // the token's flat writer claim, which a token scoped per namespace never passes, and the
   // handler the source readable and the target writable, which the dialog's targets are.
   const copyReason = !whoami
@@ -1716,12 +1716,12 @@ export function MemoryInspector({
             onSelect: () => void onApplyEverywhere(),
           },
         !repository && {
-          label: "Copy to…",
+          label: "Copy live to namespace…",
           icon: "folder-open",
           reason: copyReason,
           onSelect: handOff(() => setCopyOpen(true)),
         },
-        // Reviewed in the other namespace, where Copy to lands live: the target list holds
+        // Reviewed in the other namespace, where a live copy is not: the target list holds
         // only the namespaces the person writes.
         !repository && {
           label: "Propose to namespace…",
