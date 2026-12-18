@@ -561,24 +561,24 @@ holds no grant and claim for, or a repository its reach does not cover, is refus
 the request, before any saga, with the 404 `NAMESPACE_NOT_FOUND` that
 `/v1/admin/namespace.adopt` gives an unknown name. A `*` claim covers every repository
 except one it names where its subject's grant row is not live (`authz.claim_cap`): such a
-repository is refused, unless the token is a service account whose inheriting creator holds
-a grant there (`authz._grant_role`), and `erasure.list` and `erasure.status` leave out the
-sagas naming one it refuses. The 404 names no reason, but an unknown name's erasure is
-admitted, so it does tell a hidden name from a missing one. Only the names sent are read,
-and a name refused for sure is refused whatever else could not be read. Otherwise a
-restricted namespace's direct grant that could not be read (`authz.grant_role_for` answers
-no grant and notes the failure) or an unread restricted set answers a retryable 403
-`AUTH_INSUFFICIENT` that names no classification, as the gate's own refusal does. An unread
-repository registry answers a 503, which a namespace or session erasure outside the caller's
-claim already meets in its admin check, and so does a repository's cached grant map that
-could not be read (`grant_cache` raises once no copy within the stale bound is left). Where
-both apply, the 403 comes first. No namespace saga is left that its requester cannot read; a
-session saga's status still asks admin of the namespace of anyone but the session's owner. A
-platform admin and the namespace's own admins erase it. A collection the org admin's grants
-do not open is erased, and its saga's status is the org admin's to read. In `erasure.list`
-and `erasure.status`, a platform admin that the restricted gate does not admit to a
-restricted namespace other than a repository does not see a namespace-list saga naming it,
-its own included, as for a namespace saga.
+repository is refused, unless it is readable org-wide or the token is a service account
+whose inheriting creator holds a grant there (`authz._grant_role`), and `erasure.list` and
+`erasure.status` leave out the sagas naming one it refuses. The 404 names no reason, but an
+unknown name's erasure is admitted, so it does tell a hidden name from a missing one. Only
+the names sent are read, and a name refused for sure is refused whatever else could not be
+read. Otherwise a restricted namespace's direct grant that could not be read
+(`authz.grant_role_for` answers no grant and notes the failure) or an unread restricted set
+answers a retryable 403 `AUTH_INSUFFICIENT` that names no classification, as the gate's own
+refusal does. An unread repository registry answers a 503, which a namespace or session
+erasure outside the caller's claim already meets in its admin check, and so does a
+repository's cached grant map that could not be read (`grant_cache` raises once no copy
+within the stale bound is left). Where both apply, the 403 comes first. No namespace saga is
+left that its requester cannot read; a session saga's status still asks admin of the
+namespace of anyone but the session's owner. A platform admin and the namespace's own admins
+erase it. A collection the org admin's grants do not open is erased, and its saga's status
+is the org admin's to read. In `erasure.list` and `erasure.status`, a platform admin that
+the restricted gate does not admit to a restricted namespace other than a repository does
+not see a namespace-list saga naming it, its own included, as for a namespace saga.
 
 **Who may change who administers an org** (`org_admin.own_authority` in
 `server/identity/app/org_admin.py`). Every op that changes who is or becomes an org admin,
@@ -681,8 +681,10 @@ which settles no conflict: that branch (`server/memory/app/definition_allow.py`)
 `admin` on the token itself, so the agent gets `resolved: false` there and records
 nothing.
 
-The `all_mine` fan-out and the org-wide rollups use the same predicate, so they never
-exceed the gate.
+The `all_mine` fan-out and the org-wide rollups use the same predicate, so they never exceed
+the gate. An org admin's token whose claim is `*` reads the rollups whole, but a delegated
+one reads them as a member does, through the namespaces its creator holds a live grant on,
+as the gate admits it (`context.reads_every_namespace`).
 
 **Why platform authority covers every namespace but a repository.** The role spans every
 org: the platform-admin routes, the org-wide rollups (`context.reads_every_namespace`)

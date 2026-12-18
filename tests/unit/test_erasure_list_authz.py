@@ -766,8 +766,8 @@ async def _served(namespaces: list[str] | None) -> bool:
 # What erasure.status serves each caller, per scope of `_SPEAKER_SCOPES`: an org-wide admin
 # by its view alone (R hidden, the unreadable collection refused, a platform admin reads
 # every collection), an admin of a scope namespace when its view reaches all of them. A
-# view leaves out a repository the gate does not admit the caller to; only a token's own
-# `*` claim reads `code-private` unasked.
+# view leaves out a repository the gate does not admit the caller to; only a `*` claim that
+# is not delegated reads `code-private` unasked.
 _SERVED = {
     "org_admin": [True, True, False, True, True, False, True, True, True],
     "platform_admin": [True, True, False, True, True, True, True, True, True],
@@ -825,7 +825,12 @@ async def test_a_speaker_saga_naming_a_hidden_namespace_or_unreadable_collection
     the speaker terms, for an org admin and a namespace admin alike."""
     from server.erasure.app import handlers as h
 
-    for who, hidden in (("org_admin", ["R"]), ("admin_of_a", ["R", "code-private", "code-vault"])):
+    repositories = ["R", "code-private", "code-vault"]
+    for who, hidden in (
+        ("org_admin", ["R"]),
+        ("admin_of_a", repositories),
+        ("delegated_star", repositories),
+    ):
         _speaker_world(monkeypatch, who)
         where, params = await h._list_scope("dev")
         assert "{sp_hidden:Array(String)}" in where and params["sp_hidden"] == hidden, who
@@ -833,6 +838,47 @@ async def test_a_speaker_saga_naming_a_hidden_namespace_or_unreadable_collection
     _speaker_world(monkeypatch, "platform_admin")
     where, params = await h._list_scope("dev")
     assert params["sp_hidden"] == ["R"] and "sp_col_readable" not in params
+
+
+@pytest.mark.asyncio
+async def test_a_namespace_admin_lists_no_speaker_saga_while_its_repositories_are_unread(
+    monkeypatch, classified
+) -> None:
+    """While the repositories hidden from a namespace admin cannot be told, the list's
+    member branch drops its speaker term rather than bind `*` as a hidden name, as
+    erasure.status refuses every speaker saga then; its namespace sagas stay listed."""
+    from unittest.mock import AsyncMock
+
+    import server.auth.context as ctx
+    from server.erasure.app import handlers as h
+
+    _speaker_world(monkeypatch, "admin_of_a")
+    monkeypatch.setattr(ctx, "repositories_hidden", AsyncMock(return_value=["*"]))
+    where, params = await h._list_scope("dev")
+    assert "scope_type = 'speaker'" not in where and "sp_hidden" not in params
+    assert "scope_value IN {nslist:Array(String)}" in where and params["nslist"] == ["A"]
+    assert not await _served(["A"])
+
+
+@pytest.mark.asyncio
+async def test_a_speaker_status_whose_grant_map_is_unread_is_refused_as_the_servers(
+    monkeypatch, classified
+) -> None:
+    """A speaker saga whose view cannot be read, a grant map among its repositories
+    unread, is refused as the server's, as a namespace-list saga's is, never a 503 that
+    would tell the id exists."""
+    from unittest.mock import AsyncMock
+
+    from server.core import grant_cache
+    from server.core.errors import BackendUnavailableError
+
+    unread = AsyncMock(side_effect=BackendUnavailableError("grants could not be read"))
+    for who in ("admin_of_a", "delegated_star"):
+        _speaker_world(monkeypatch, who)
+        monkeypatch.setattr(grant_cache, "grant_map", unread)
+        row = {"org": "dev", "scope_type": "speaker", "scope_value": _speaker_value(["A"])}
+        assert await _decided(row) == (False, True), who
+    unread.assert_awaited()
 
 
 @pytest.mark.asyncio

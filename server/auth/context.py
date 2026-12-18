@@ -407,9 +407,9 @@ async def rollup_member_namespaces(org: str) -> list[str]:
 
 
 def _wildcard_claim(auth: AuthInfo, org: str) -> bool:
-    """Whether `auth`'s claim is `*` in `org`, which the gate takes to cover every
-    repository the claim does not name. A delegated token's does not: the gate admits it to
-    a repository only through its creator's grant or the repository's org-wide readability
+    """Whether `auth`'s `*` claim in `org` covers every repository it does not name, as
+    the gate takes it. A delegated token's does not: the gate admits it to a repository
+    only through its creator's grant or the repository's org-wide readability
     (`authz._check_delegated`)."""
     return not auth.creator and "*" in auth.namespaces and auth.org in ("*", org)
 
@@ -525,13 +525,16 @@ def reads_every_namespace(auth: AuthInfo, org: str) -> bool:
     grant for and, by an org admin's reach, the repositories it does not read
     (`every_namespace_scope`): a platform admin, an org admin whose own authority reaches
     past its claim in `org` (`authz.org_reach`), or an org admin of `org` whose claim is
-    `*`.
+    `*`, but a delegated token: whatever its claim, the gate admits it only where its
+    creator holds a live grant, or to a repository readable org-wide
+    (`authz._check_delegated`), so it reads as a member does.
 
-    An org admin administers its own org; only a platform admin spans orgs. Both read
-    the org whole whatever their claim, as the gate admits them: a dashboard session
-    lists only the person's own namespaces (`login._identity_from_rows`). A token scoped
-    to namespaces reads as a member does, whatever its flat roles and claim, as the gate
-    reads its role on a namespace from its map."""
+    An org admin administers its own org; only a platform admin spans orgs. A platform
+    admin and an org admin's own token read the org whole whatever their claim, as the
+    gate admits them: a dashboard session lists only the person's own namespaces
+    (`login._identity_from_rows`). A token scoped to namespaces reads as a member does,
+    whatever its flat roles and claim, as the gate reads its role on a namespace from its
+    map."""
     from server.auth.authz import org_reach
     from server.operations.base import Role
 
@@ -540,6 +543,7 @@ def reads_every_namespace(auth: AuthInfo, org: str) -> bool:
         or org_reach(auth, org)
         or (
             not auth.has_ns_roles()
+            and not auth.creator
             and auth.has_role(Role.ORG_ADMIN)
             and auth.org in ("*", org)
             and "*" in auth.namespaces
@@ -549,7 +553,7 @@ def reads_every_namespace(auth: AuthInfo, org: str) -> bool:
 
 async def resolve_org_scope(org: str, *, column: str = "namespace") -> OrgScopeFilter:
     """WHERE fragment scoping an org-wide read to the namespaces the caller
-    may see. Platform admins and org admins whose claim is `*` get
+    may see. A caller that reads the org whole (`reads_every_namespace`) gets
     `every_namespace_scope`'s exclusions, the auth-off path every namespace
     but the mirrors and code stores; everyone else is constrained to `resolve_my_namespaces`,
     and a caller with no accessible namespaces yields ``accessible=False`` to

@@ -42,7 +42,7 @@ from typing import Any
 import httpx
 
 from server.clients import _http
-from server.core import pg_mirrors, request_work, webhooks
+from server.core import pg, pg_registry, request_work, webhooks
 from server.llm import customer
 from server.memory.app.log_once import LogOnce
 from server.memory.domain.classify_endpoints import classify_refusal, classify_route
@@ -198,10 +198,14 @@ async def get_namespace_classify_config(
 ) -> tuple[str, str]:
     """Look up (classify_endpoint, classify_prompt_template). Empty
     when not configured."""
-    from server.core.ch import get_client
-
     try:
-        with pg_mirrors.reading(pg_mirrors.orgs([org])):
+        if pg.enabled():
+            row = await pg_registry.row(
+                org, namespace, ("classify_endpoint", "classify_prompt_template")
+            )
+        else:
+            from server.core.ch import get_client
+
             row = await get_client().query_one(
                 """
                 SELECT

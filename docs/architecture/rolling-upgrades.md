@@ -8259,24 +8259,33 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_admin_writes_answer_as_for_no_row.py` check N's side, and the
      mixed-version gate does not check this rule.
 
-421. **A repository reference that is not read as a URL and may hold user info is
-     refused, and the stored reference of a namespace's document rules is answered only
-     as a name the code registry holds** (no migration): N refuses the `repo`, `repos`,
-     `repo_name`, `document_repo` and `source.repo` an op takes when the value does not
-     start with a URL scheme (after any remote-helper prefix), holds an `@` and, after
-     that prefix, holds `://` or a `:` followed by an `@` with no `/`, `\` or `:`
-     between them: a 422 `VALIDATION_FAILED` whose text holds no part of the value.
+421. **A repository reference that may still hold user info as read is refused, and
+     the stored reference of a namespace's document rules is answered only as a name
+     the code registry holds** (no migration): N refuses the `repo`, `repos`,
+     `repo_name`, `document_repo` and `source.repo` an op takes when, after its leading
+     scheme with any remote-helper prefixes, or after the prefixes alone when it starts
+     with no scheme, the value read holds an `@` and either `://`, a `:` followed by an
+     `@` with no `/`, `\` or `:` between them, or, after a scheme other than `file`, a
+     `/`, `?` or `#` at its start (an empty authority): a 422 `VALIDATION_FAILED`
+     whose text holds no part of the value. A URL that starts with its scheme is so
+     refused when, with the user info after that scheme cut, it holds an `@` and a
+     second `://`; or, anywhere after the scheme, a `:` followed by an `@` with no `/`,
+     `\` or `:` between them, in one part of its path for example; or an `@` after an
+     empty authority under a scheme other than `file`. A `:` followed by an `@` with a
+     `/` between them does not refuse a URL with a host.
      `--repo` of `loom decisions extract` exits 2 for such a value and for one over
      1,024 characters, before it connects. A replica of N-1 takes the value as sent,
      so while both builds serve one request is stored by one replica and refused by
      the other, and a retry on N of a request N-1 accepted is refused, because the
-     input is validated before a stored answer is looked up. A caller sends such a
-     reference as a URL that starts with its scheme, such as `ssh://login@host/path`.
+     input is validated before a stored answer is looked up. A caller sends a refused
+     value that starts with no scheme as a URL that starts with its scheme, such as
+     `ssh://login@host/path`, and names a repository whose URL is refused by its
+     `repo:<id>`, its `owner/name` or its code namespace.
      N answers a stored value its wire type refuses as an empty text, whichever build
      stored the row: `session.brief_get` leaves it out of `repos`, and `repo` of
      `session.brief_list`, a skill's `origin.source.repo` and an instruction ref's
-     `repo_name` are `""`. N-1 answers a stored value that is not read as a URL and
-     may hold user info as written. `session.brief_list`'s `repo` filter matches what
+     `repo_name` are `""`. N-1 answers as written a stored value that may still hold
+     user info as read. `session.brief_list`'s `repo` filter matches what
      the row stores and takes no such value, so a revision that stores one matches no
      `repo` filter: a brief whose newest revision stores one is listed without the
      filter until a save names a repository. A brief's next save that sends no `repo`,
@@ -8524,27 +8533,29 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      namespace, `agents.connected`, `cost.summary`, `cost.budget_status`,
      `cost.agent_summary`, `ops.incidents`, `ops.projection_failures.list`, `.resolve` and
      `.retry`, `knowledge.legal_hold.list` across the org, and the hold waits of
-     `erasure.status` and `erasure.list`. For such a token they read the org whole on N
-     and the token's own namespaces on N-1. On N an org admin's org-wide reads leave out
-     every repository the token's claim, a grant or org-wide readability does not admit
-     (`context.repositories_hidden`): those rollups, an export of a user or of a namespace
-     list, `erasure.speaker_preview` across namespaces and the sagas `erasure.list` shows
-     (`context.org_wide_read_hidden`), the speaker sagas `erasure.status` serves
-     (`speaker_authz.org_wide_view`) and the namespace-list sagas it serves, decided by the
-     names each holds (`context.org_wide_read_shows`), where N-1's export, speaker preview,
-     legal hold list and hold waits show an org admin every repository. A repository there
-     is a configured entry or a registry row whether or not code self-service is on, where
-     platform reach counts a registry row only with self-service on: an org admin is
-     narrowed, so it fails closed, and a registry Loom could not read leaves every one of
-     those reads refused or empty. `ops.incidents` answers `not_permitted` on N where a
-     repository is left out. A request reads the org's repositories once
-     (`directory.repositories_read_once`), then makes one gate check per repository. An
-     erasure of a user still reaches every namespace that holds the user's rows,
-     repositories included, and a speaker erasure admits a repository it names, on both
-     builds: deleting a user's rows is not reading them. The widening needs no opt-in and no
-     new token: every token that carries `org_admin` and qualifies gains it at the upgrade,
-     a token a trusted gateway or issuer signed with `org_admin` included, though no
-     `loom.org_admins` row names its subject. The other way, N refuses a token holding
+     `erasure.status` and `erasure.list`. For such a token they read the org whole on N and
+     the token's own namespaces on N-1. N reads them for a delegated token as for a member,
+     whatever its claim, where N-1 reads the org whole for one whose claim is `*` and that
+     carries `org_admin`, which Loom's delegation never mints. On N an org admin's org-wide
+     reads leave out every repository the token's claim, a grant or org-wide readability
+     does not admit (`context.repositories_hidden`): those rollups, an export of a user or
+     of a namespace list, `erasure.speaker_preview` across namespaces and the sagas
+     `erasure.list` shows (`context.org_wide_read_hidden`), the speaker sagas
+     `erasure.status` serves (`speaker_authz.org_wide_view`) and the namespace-list sagas it
+     serves, decided by the names each holds (`context.org_wide_read_shows`), where N-1's
+     export, speaker preview, legal hold list and hold waits show an org admin every
+     repository. A repository there is a configured entry or a registry row whether or not
+     code self-service is on, where platform reach counts a registry row only with
+     self-service on: an org admin is narrowed, so it fails closed, and a registry Loom
+     could not read leaves every one of those reads refused or empty. `ops.incidents`
+     answers `not_permitted` on N where a repository is left out. A request reads the org's
+     repositories once (`directory.repositories_read_once`), then makes one gate check per
+     repository. An erasure of a user still reaches every namespace that holds the user's
+     rows, repositories included, and a speaker erasure admits a repository it names, on
+     both builds: deleting a user's rows is not reading them. The widening needs no opt-in
+     and no new token: every token that carries `org_admin` and qualifies gains it at the
+     upgrade, a token a trusted gateway or issuer signed with `org_admin` included, though
+     no `loom.org_admins` row names its subject. The other way, N refuses a token holding
      `org_admin` that its principal does not use itself (a scoped, delegated or
      impersonated token, or a third-party client's session) what N-1 admits it:
      `org.sso.set`, `org.sso.delete`, `org.issuers.set`, `org.issuers.delete`,

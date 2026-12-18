@@ -293,9 +293,11 @@ How a change reaches the caches:
   jitter of up to a tenth, else 30 s. A bench namespace's autoregistration bumps nothing
   and sends a name-only notice (`namespaces:0:org:ns`), which reaches the hooks and moves
   no mark;
-- the search tier split's visibilities (`namespace_visibility`), read from the head, drop
-  the entry a notice names, or every entry of the org for a move that names nothing, and a
-  read that heard a notice of its org while it ran keeps nothing;
+- a cache of one namespace's settings (`registry_snapshots.NamedEntries`: the search tier
+  split's visibilities, the retrieval defaults, the proposal policy, the coverage sweep
+  switch), read from the head, drops the entry a notice names, or every entry of the org
+  for a move that names nothing, and a read that heard a notice of its org while it ran
+  keeps nothing;
 - the restricted list (`namespace_classification.restricted_set`) reads the head's
   restricted or closed rows of the org (`namespaces_restricted`), kept 30 s and patched by
   name. A failed read serves the last snapshot only for a namespace no notice named since,

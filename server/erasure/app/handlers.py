@@ -743,7 +743,12 @@ async def _authorize_status_read(row: RequestStatusRow) -> bool:
             )
         except ValueError:
             namespaces = None
-        return await saga_visible(auth, row_org, namespaces)
+        try:
+            return await saga_visible(auth, row_org, namespaces)
+        except (ClassificationUnavailable, BackendUnavailableError):  # a grant map, as below
+            # Refused as the server's, never a 503 that would tell the id exists.
+            note_answered_unverified()
+            return False
     if str(row["scope_type"]) == "user_id":
         return auth.org in ("*", row_org) and authz.org_wide_admin(auth, row_org)
     # A namespace list spans namespaces, and a scoped token's authority is its
