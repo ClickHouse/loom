@@ -1,55 +1,59 @@
 {
   "judges": {
     "agent_work_judge": {
-      "fingerprint": "jf1:a3c08bfd0abe11e2c5f2cacb89b05242",
+      "fingerprint": "jf1:9a2218e1353b5a14ab61194cdd32b8da",
       "models": []
     },
     "beam": {
-      "fingerprint": "jf1:352ff03e20a4a4b6b819a1f922d4a3a0",
+      "fingerprint": "jf1:75f2fe00872b4fa7eba2f790feffaa22",
       "models": [
         "gpt-4o-2024-08-06"
       ]
     },
     "code_intel_qa": {
-      "fingerprint": "jf1:b4b63747751e8bbc08757af843d76011",
+      "fingerprint": "jf1:f6b19ec426b1f06138194114a82487db",
       "models": [
         "gpt-4o-2024-08-06"
       ]
     },
     "coding_agent_qa": {
-      "fingerprint": "jf1:09bd0a7d40217f28ffe8f9c5756ed9f6",
+      "fingerprint": "jf1:4faddcdd993205cf125d14739d849097",
       "models": [
         "gpt-4o-2024-08-06"
       ]
     },
+    "design_rationale": {
+      "fingerprint": "jf1:256a851a2cbb5e0db513eb5ba9e3a9e0",
+      "models": []
+    },
     "dialogue_consistency": {
-      "fingerprint": "jf1:b69bec2cc185dcc2e1424ba96f3269a4",
+      "fingerprint": "jf1:3467989b60baa055e5bdfa48f44a16d7",
       "models": [
         "gpt-4o-mini"
       ]
     },
     "locomo_qa": {
-      "fingerprint": "jf1:47fae5094fb333df2b11907f325c0730",
+      "fingerprint": "jf1:e709f55e5eb24bcd5b91bbefec1a70aa",
       "models": [
         "gpt-4.1"
       ]
     },
     "longmemeval": {
-      "fingerprint": "jf1:d9d84a299049165a962d4b00d78407b9",
+      "fingerprint": "jf1:1c76828625b82135ef2ee3d141e02088",
       "models": [
         "gpt-4o-2024-08-06"
       ]
     },
     "memory_integrity": {
-      "fingerprint": "jf1:cb3f433900da6c502924dd45d7fc8ca3",
+      "fingerprint": "jf1:c3850408f35645f2c4441b5911c2e27e",
       "models": []
     },
     "msc_dmr": {
-      "fingerprint": "jf1:59c2fa2a355376e2fa2159ee0015afbf",
+      "fingerprint": "jf1:2ac410c84ff56b8774888cd7f7bf811a",
       "models": []
     },
     "narrativeqa": {
-      "fingerprint": "jf1:822aaa0fb7baace80f9340cdcf2fa797",
+      "fingerprint": "jf1:9ebac8e1a8c1df0076b81431f73d2a86",
       "models": [
         "gpt-4.1"
       ]
@@ -61,17 +65,17 @@
       ]
     },
     "perltqa": {
-      "fingerprint": "jf1:607bd17e43c97297746e670ea2d85214",
+      "fingerprint": "jf1:b8ec169824412e3ac9d63d174b238491",
       "models": []
     },
     "route_replay": {
-      "fingerprint": "jf1:e23677f798a1b8d9ce22ad180083e37b",
+      "fingerprint": "jf1:2e48a2adc170f4d2c2e431f1c0ac2b9b",
       "models": [
         "gpt-4o-2024-08-06"
       ]
     },
     "supersession_audit": {
-      "fingerprint": "jf1:026d369cac15a6e97880e845bccb96f9",
+      "fingerprint": "jf1:08c0c1af94dfe67226adfd7c49e75950",
       "models": [
         "gpt-4o-mini"
       ]

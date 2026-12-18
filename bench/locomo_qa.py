@@ -1115,6 +1115,28 @@ async def _chat(
     return reply
 
 
+async def judge_label(
+    client: httpx.AsyncClient,
+    model: str,
+    api_key: str,
+    *,
+    category: int,
+    question: str,
+    gold: str,
+    generated: str,
+    usage: dict[str, int],
+) -> tuple[str, str]:
+    """The judge's (label, reply) for one answer: CORRECT, WRONG, or ERROR for a reply
+    that names neither. Every caller (the run, the second judge and the calibration)
+    sends this request, so the judge they measure is the fingerprinted one."""
+    if category == 5:
+        prompt = _JUDGE_ADVERSARIAL_TEMPLATE.format(question=question, generated=generated)
+    else:
+        prompt = _JUDGE_TEMPLATE.format(question=question, gold=gold, generated=generated)
+    reply = await _chat(client, model, prompt, api_key, max_tokens=20, usage=usage)
+    return parse_judge_label(reply) or "ERROR", reply
+
+
 # ---------------------------------------------------------------- pipeline
 
 
@@ -1303,12 +1325,16 @@ async def answer_question(
                 )
                 answer_ms = int((time.perf_counter() - t1) * 1000)
                 abstained = _ABSTAIN_TEXT.lower()[:20] in generated.lower()
-        if category == 5:
-            prompt = _JUDGE_ADVERSARIAL_TEMPLATE.format(question=question, generated=generated)
-        else:
-            prompt = _JUDGE_TEMPLATE.format(question=question, gold=gold, generated=generated)
-        reply = await _chat(client, judge_model, prompt, api_key, max_tokens=20, usage=usage)
-        label = parse_judge_label(reply) or "ERROR"
+        label, reply = await judge_label(
+            client,
+            judge_model,
+            api_key,
+            category=category,
+            question=question,
+            gold=gold,
+            generated=generated,
+            usage=usage,
+        )
     except (httpx.HTTPError, KeyError, IndexError, ValueError) as e:
         label, reply = "ERROR", f"error: {e}"
     # Source recall needs hits that carry `session_id`; without any, the
@@ -1930,25 +1956,18 @@ async def run(args: argparse.Namespace) -> int:
             sj_sem = asyncio.Semaphore(max(1, args.qa_concurrency))
 
             async def _rejudge(r: QuestionResult) -> None:
-                if r.category == 5:
-                    prompt = _JUDGE_ADVERSARIAL_TEMPLATE.format(
-                        question=r.question, generated=r.generated
-                    )
-                else:
-                    prompt = _JUDGE_TEMPLATE.format(
-                        question=r.question, gold=r.gold, generated=r.generated
-                    )
                 async with sj_sem:
                     try:
-                        reply = await _chat(
+                        r.second_judge_label, _ = await judge_label(
                             client,
                             args.second_judge_model,
-                            prompt,
                             api_key,
-                            max_tokens=20,
+                            category=r.category,
+                            question=r.question,
+                            gold=r.gold,
+                            generated=r.generated,
                             usage=usage,
                         )
-                        r.second_judge_label = parse_judge_label(reply) or "ERROR"
                     except (httpx.HTTPError, KeyError, IndexError, ValueError):
                         r.second_judge_label = "ERROR"
 

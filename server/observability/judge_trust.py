@@ -18,6 +18,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from server.core.hashing import sha256_value
+
 _SHA = re.compile(r"[0-9a-f]{64}")
 
 
@@ -51,14 +53,10 @@ def text_digest(*parts: str) -> str:
     return h.hexdigest()
 
 
-def _canonical(value: Any) -> str:
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-
-
 def json_digest(value: Any) -> str:
     """`text_digest` of the value's canonical JSON, so a formatter that rewrites a JSON
     file's layout never changes it."""
-    return text_digest(_canonical(value))
+    return text_digest(json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False))
 
 
 def fingerprint(config: JudgeConfig) -> str:
@@ -94,4 +92,4 @@ def fingerprint(config: JudgeConfig) -> str:
         **digests,
         "grounding_checker": config.grounding_checker,
     }
-    return "jf1:" + hashlib.sha256(_canonical(doc).encode()).hexdigest()[:32]
+    return "jf1:" + sha256_value(doc)[:32]

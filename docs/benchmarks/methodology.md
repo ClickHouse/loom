@@ -77,11 +77,14 @@ the judge.
 
 ### Judge fingerprints
 
-Every judge carries a fingerprint, `jf1:` and 32 hex characters, over all of its inputs:
-its pinned models in tier order, its prompt text, its rubric files, its request budgets
-and the functions that call it and read its reply. A function counts by its logic
-tokens, so a comment or a docstring leaves the fingerprint alone while an inline
-`max_tokens` or label word moves it. Two judged scores compare only under one fingerprint.
+Every judge carries a fingerprint, `jf1:` and 32 hex characters, over its inputs: its
+pinned models in tier order, its prompt text, its rubric files, its request budgets, the
+functions that build its prompt, send its request and read its reply (the shared request
+of `bench/judges.py`, with its temperature and JSON mode, included), and the other
+constants those functions read. A function counts by its own logic tokens, so a comment
+or a docstring leaves the fingerprint alone while an inline `max_tokens` or label word
+moves it; a function it calls counts only when it is registered too. Two judged scores
+compare only under one fingerprint.
 
 `bench/judge_configs.py` registers each harness that grades with a model, and the
 server's online answer judge: its prompt, its rubric sections, its user-message template
@@ -97,17 +100,21 @@ PYTHONPATH=$PWD .venv/bin/python bench/judge_configs.py --check   # the default
 PYTHONPATH=$PWD .venv/bin/python bench/judge_configs.py --write   # after an intended change
 ```
 
-The registry reads named inputs, so a harness keeps them where it can find them:
+The registry reads named inputs, each a module-level object of the harness or, written
+`package.module:name`, of another module, so a harness keeps them where it can find them:
 
 - prompt text in module constants or files, and a rubric file's bytes as the judge reads
   them (the formatter skips `bench/rubrics/` and the online judge's Markdown);
 - budgets in int module constants;
+- the other constants its functions read, such as a label set or a reply pattern, as JSON
+  values or compiled regexes. The test fails when a registered function reads a non-text
+  module constant its entry does not name;
 - the pinned judge model in a literal constant. An environment override such as
   `BENCH_JUDGE_MODEL` changes the run's model, never the pin. A judge whose model is
   chosen per run pins none, and its run's fingerprint adds the model it ran.
 
-The same test scans every `bench/*.py` module for a module-level name like a judge's or a
-`--judge` / `--judge-model` option. Each one it finds is registered or listed in
+The same test scans every module under `bench/`, subpackages included, for a module-level
+name like a judge's or a `--judge` / `--judge-model` option. Each one it finds is registered or listed in
 `NOT_A_JUDGE` with the reason it has no judge of its own, so a new judge cannot go
 unpinned.
 
