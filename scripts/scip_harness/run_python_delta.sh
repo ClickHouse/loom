@@ -143,20 +143,36 @@ fi
 
 cd "$CHECKOUT"
 
+CONFIG_CHANGED=0
 if [[ -n "$BASE" ]]; then
   require_base "$BASE"
   # every suffix compiler_tiers.SUFFIXES gives this tier, in upper or lower case as
   # owns_path reads one: its watermark vouches for them
   window_files "$WORK" "$BASE" "$HEAD_SHA" '*.[pP][yY]' '*.[pP][yY][iI]'
-  if [[ ! -s "$WORK/changed.txt" && ! -s "$WORK/deleted.txt" ]]; then
+  # The project's config, which scip-python reads at the root only, says which files the
+  # index holds: a window that changes it can drop or add any file, changed or not.
+  mkdir -p "$WORK/config-window"
+  window_files "$WORK/config-window" "$BASE" "$HEAD_SHA" pyrightconfig.json pyproject.toml
+  if [[ -s "$WORK/config-window/changed.txt" || -s "$WORK/config-window/deleted.txt" ]]; then
+    CONFIG_CHANGED=1
+  fi
+  if [[ ! -s "$WORK/changed.txt" && ! -s "$WORK/deleted.txt" && "$CONFIG_CHANGED" == 0 ]]; then
     echo ">> no python changes in $BASE..$HEAD_SHA — advancing watermark via empty delta"
     if [[ -n "${DELTA_OUT:-}" ]]; then exit 0; fi # the worker advances the watermark itself
   fi
   # The index is the whole tree's, so a changed file it holds no document for (one the
   # project's config excludes, say) is compiled by no build now, and the delta retires
-  # its rows: the fast tier's row at the head would read them as current.
-  CHANGED_ARGS=(--changed-files "$WORK/changed.txt" --deleted-files "$WORK/deleted.txt"
-    --rebuilt-files "$WORK/changed.txt")
+  # its rows: the fast tier's row at the head would read them as current. After a config
+  # change, any tracked file is: the delta carries the whole index and retires each
+  # tracked file it holds no document for.
+  CHANGED_ARGS=(--deleted-files "$WORK/deleted.txt")
+  if [[ "$CONFIG_CHANGED" == 1 ]]; then
+    echo ">> the python project config changed in $BASE..$HEAD_SHA — converting the whole index"
+    git_paths ls-files -z -- '*.[pP][yY]' '*.[pP][yY][iI]' >"$WORK/rebuilt.txt"
+    CHANGED_ARGS+=(--rebuilt-files "$WORK/rebuilt.txt")
+  else
+    CHANGED_ARGS+=(--changed-files "$WORK/changed.txt" --rebuilt-files "$WORK/changed.txt")
+  fi
 else
   echo ">> no scip_commit_py watermark — full python backfill"
   CHANGED_ARGS=()
@@ -177,7 +193,7 @@ if [[ ! -f pyrightconfig.json ]]; then
 JSONEOF
 fi
 
-if [[ -n "$BASE" && ! -s "$WORK/changed.txt" ]]; then
+if [[ -n "$BASE" && ! -s "$WORK/changed.txt" && "$CONFIG_CHANGED" == 0 ]]; then
   # nothing to read from an index: a zero-byte file is an empty Index, and
   # the delta carries only the window's deletions
   : >"$WORK/index.scip"

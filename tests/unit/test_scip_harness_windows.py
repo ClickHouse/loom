@@ -229,6 +229,40 @@ def test_a_changed_file_the_index_leaves_out_is_retired(tmp_path: Path, tier: st
 
 
 @pytest.mark.parametrize(
+    ("config", "text"),
+    [
+        ("pyrightconfig.json", '{"exclude": ["src/a.py"]}\n'),
+        ("pyproject.toml", '[tool.pyright]\nexclude = ["src/a.py"]\n'),
+    ],
+)
+def test_a_python_config_change_converts_the_whole_index_and_retires_what_it_left_out(
+    tmp_path: Path, config: str, text: str
+) -> None:
+    """The window changes only the project's root config, which now excludes a, an
+    unchanged file. The index is the whole tree's and holds b alone: the delta carries
+    b, and lists a as deleted, since no build compiles it now and its rows would read
+    current under the watermark's move."""
+    w = _Window(tmp_path, "python")
+    (w.repo / config).write_text(text)
+    head = _commit(w.repo, f"exclude a in {config}")
+    delta = w.run(head, [w.path("b")])
+    assert delta is not None and w.indexed
+    assert [f["path"] for f in delta["files"]] == [w.path("b")]
+    assert delta["deleted_files"] == [w.path("a")]
+    assert delta["skipped_files"] == []
+
+
+def test_a_python_config_in_a_subdirectory_is_not_the_projects(tmp_path: Path) -> None:
+    """scip-python reads the config at the root only: one a subdirectory holds changes no
+    file of the index, and the window writes no delta."""
+    w = _Window(tmp_path, "python")
+    (w.repo / "src" / "pyproject.toml").write_text("[tool.pyright]\n")
+    head = _commit(w.repo, "a nested config")
+    assert w.run(head, [w.path("a"), w.path("b")]) is None
+    assert not w.indexed
+
+
+@pytest.mark.parametrize(
     ("tier", "suffix"),
     [
         (t, spell(s))
