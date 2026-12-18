@@ -10,7 +10,8 @@ import sys
 import time
 import traceback
 from collections import deque
-from contextlib import redirect_stderr, redirect_stdout
+from collections.abc import Iterator
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
 from typing import Any
 
@@ -22,7 +23,7 @@ from server.cli.lite_service import _TIMEOUT, ServiceError, _Config, _installed,
 _LOGIN = ["-E", "-P", "-m", "server.cli._lite_windows"]
 
 
-def _shortcut(python: Path | None) -> None:
+def _shortcut(python: Path | None, *, check_only: bool = False) -> None:
     """Register the windowless interpreter, or remove only our own link."""
     import pythoncom
     from win32com.shell import shell
@@ -41,6 +42,8 @@ def _shortcut(python: Path | None) -> None:
             file.Load(str(path))
             if link.GetArguments() != arguments:
                 raise ServiceError(f"Another shortcut occupies {path}")
+        if check_only:
+            return
         if python is None:
             path.unlink(missing_ok=True)
             return
@@ -58,13 +61,6 @@ def _windowless(executable: str) -> Path:
     if not python.is_file():
         raise ServiceError(f"Cannot find {python}. Reinstall Lite with Windows Python.")
     return python
-
-
-def register(directory: Path) -> None:
-    # Surface an unsuitable profile ACL in the installing terminal, before sign-in.
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    lite._check_private(directory)
-    _shortcut(_windowless(sys.executable))
 
 
 def _spawn(python: Path) -> subprocess.Popen[bytes]:
@@ -142,6 +138,41 @@ class WindowsService:
         failed = self.process is not None and self.process.poll() is not None
         return _State(loaded, failed=failed)
 
+    @contextmanager
+    def _idle(self) -> Iterator[None]:
+        # The supervisor acquires this lock before publishing its PID.
+        lock = lite._lock(self.path.parent)
+        if lock is None:
+            raise ServiceError("Loom Lite is starting or stopping. Retry the service command.")
+        try:
+            yield
+        finally:
+            os.close(lock)
+
+    def install(self, state: _State, text: str) -> _State:
+        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        lite._check_private(self.path.parent)
+        python = _windowless(sys.executable)
+        if state.loaded and self.path.read_text(encoding="utf-8") == text:
+            _shortcut(python)
+            return state
+        # Detect a conflict before stopping an existing service.
+        _shortcut(python, check_only=True)
+        if state.pid:
+            self.stop(state)
+        with self._idle():
+            old = self.path.read_text(encoding="utf-8") if self.path.exists() else None
+            write_private(self.path, text)
+            try:
+                _shortcut(python)
+            except (OSError, ServiceError):
+                if old is None:
+                    self.path.unlink(missing_ok=True)
+                else:
+                    write_private(self.path, old)
+                raise
+        return _State(True)
+
     def start(self, state: _State, action: str) -> None:
         argv = self.arguments(self.path.read_text(encoding="utf-8"))
         python = _windowless(argv[0])
@@ -152,7 +183,8 @@ class WindowsService:
 
     def stop(self, state: _State) -> None:
         if not state.pid:
-            return
+            with self._idle():
+                return
         write_private(self.request, str(state.pid))
         deadline = time.monotonic() + _TIMEOUT
         while (lock := lite._lock(self.path.parent)) is None:
@@ -162,18 +194,16 @@ class WindowsService:
         os.close(lock)
 
     def uninstall(self, state: _State) -> None:
-        self.stop(state)
-        # A concurrent sign-in must see either a valid definition or no service.
-        lock = lite._lock(self.path.parent)
-        if lock is None:
-            raise ServiceError("Loom Lite is starting. Retry service uninstall.")
-        try:
+        if state.pid:
+            self.stop(state)
+        if not self.path.parent.exists():
+            _shortcut(None)
+            return
+        with self._idle():
             _shortcut(None)
             self.pid.unlink(missing_ok=True)
             self.request.unlink(missing_ok=True)
-            self.path.unlink()
-        finally:
-            os.close(lock)
+            self.path.unlink(missing_ok=True)
 
     def logs(self, config: _Config, follow: bool) -> int:
         with config.log.open(encoding="utf-8", errors="replace") as log:

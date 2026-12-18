@@ -315,11 +315,11 @@ def _start(manager: _Manager, args: argparse.Namespace, installed: _Config | Non
     if args.subcommand == "install":
         text = manager.definition(config)
         if sys.platform == "win32":
-            from server.cli._lite_windows import register
+            from server.cli._lite_windows import WindowsService
 
-            # A shortcut conflict must leave the previous service running.
-            register(manager.path.parent)
-        if not installed or manager.path.read_text(encoding="utf-8") != text:
+            assert isinstance(manager, WindowsService)
+            state = manager.install(state, text)
+        elif not installed or manager.path.read_text(encoding="utf-8") != text:
             if installed and state.loaded:
                 manager.stop(state)
                 state = _State(False)
@@ -336,6 +336,9 @@ def _manage(manager: _Manager, args: argparse.Namespace) -> int:
     elif installed is None:
         if action not in {"status", "uninstall"}:
             raise ServiceError("Run loom lite service install first")
+        if action == "uninstall" and sys.platform == "win32":
+            # The Startup link can outlive a missing service definition.
+            manager.uninstall(manager.state())
         print("Loom Lite service is not installed")
     elif action == "status":
         state = manager.state()

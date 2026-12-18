@@ -76,7 +76,12 @@ def test_windows_service_lifecycle(
     monkeypatch.setenv("LOOM_JWT_SECRET", "keep-this-out-of-the-definition")
     monkeypatch.setattr(sys, "argv", ["clickhouse-loom-lite.exe"])
     shortcuts: list[Path | None] = []
-    monkeypatch.setattr(windows, "_shortcut", shortcuts.append)
+
+    def shortcut(python: Path | None, *, check_only: bool = False) -> None:
+        if not check_only:
+            shortcuts.append(python)
+
+    monkeypatch.setattr(windows, "_shortcut", shortcut)
     starts: list[Path] = []
     locks: list[int] = []
 
@@ -144,6 +149,33 @@ def test_stale_pid_cannot_stop_foreground_lite(
     assert not manager.request.exists() and not (tmp_path / "lite.stop").exists()
 
 
+def test_stop_during_sign_in_cannot_claim_success_before_the_pid_is_published(
+    manager: windows.WindowsService, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_private(manager.path, manager.definition(service._Config(tmp_path, 7777)))
+    lock = lite._lock(manager.path.parent)
+    assert lock is not None
+    try:
+        assert service.run(_args("stop", tmp_path, 7777)) == 1
+        result = capsys.readouterr()
+        assert "Retry" in result.err and "Stopped" not in result.out
+    finally:
+        os.close(lock)
+
+
+def test_failed_definition_write_leaves_the_link_alone_and_uninstall_removes_an_orphan(
+    manager: windows.WindowsService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shortcut = Mock()
+    monkeypatch.setattr(windows, "_shortcut", shortcut)
+    monkeypatch.setattr(windows, "write_private", Mock(side_effect=PermissionError("read only")))
+    assert service.run(_args("install", tmp_path / "store", lite._free_port())) == 1
+    shortcut.assert_called_once_with(Path(sys.executable).with_name("pythonw.exe"), check_only=True)
+    assert not manager.path.exists()
+    assert service.run(_args("uninstall", tmp_path, 7777)) == 0
+    shortcut.assert_called_with(None)
+
+
 def test_install_reports_a_shared_profile_before_registering(
     manager: windows.WindowsService,
     tmp_path: Path,
@@ -204,17 +236,22 @@ def test_invalid_windows_service_does_not_launch_a_command(
         service._installed(manager)
 
 
+@pytest.mark.parametrize("conflict", [True, False])
 def test_failed_registration_preserves_the_previous_install(
     manager: windows.WindowsService,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    conflict: bool,
 ) -> None:
     old = service._Config(tmp_path / "old", lite._free_port())
     write_private(manager.path, manager.definition(old))
-    monkeypatch.setattr(windows, "_shortcut", Mock(side_effect=service.ServiceError("occupied")))
+    failure = service.ServiceError("occupied")
+    shortcut = Mock(side_effect=[failure] if conflict else [None, failure])
+    monkeypatch.setattr(windows, "_shortcut", shortcut)
     install = _args("install", tmp_path / "new", lite._free_port())
     assert service.run(install) == 1
     assert service._installed(manager) == old
+    assert shortcut.call_count == (1 if conflict else 2)
 
 
 def test_uninstall_wins_before_sign_in_takes_the_lock(
