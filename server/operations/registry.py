@@ -26,6 +26,7 @@ from server.identity.api import ops_aliases as person_aliases
 from server.identity.api import ops_collections as collections
 from server.identity.api import ops_credentials as credentials
 from server.identity.api import ops_delegation as delegation
+from server.identity.api import ops_deployment as deployment
 from server.identity.api import ops_grants as grants
 from server.identity.api import ops_instance as instance
 from server.identity.api import ops_members_in as members_in
@@ -165,6 +166,7 @@ _OPERATION_MODULES = (
     agents,
     admin_users,
     instance,
+    deployment,
     org_admin,
     org_admins,
     model_calls,

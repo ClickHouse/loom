@@ -277,6 +277,20 @@ def under_target(purpose: str, enc: str) -> bool:
     return bool(enc) and _signed_by(purpose, _seal_root(), enc)
 
 
+def sealed_from(purpose: str, enc: str, root: str) -> str | None:
+    """`enc`, sealed under another deployment's root secret `root`, sealed again under this
+    one's current seal root: what an absorb writes for a value it brings
+    (`server/cli/instance_absorb.py`). None when `root` does not open it."""
+    from cryptography.fernet import InvalidToken
+
+    try:
+        plain = _fernet(purpose, root).decrypt(enc.encode())
+    except InvalidToken:
+        return None
+    _, secret = _target()
+    return str(_fernet(purpose, secret).encrypt(plain).decode())
+
+
 def resealed(purpose: str, enc: str) -> str | None:
     """`enc` sealed again under the sealing root when the previous root opens it; None when
     it is under the sealing root already, or under neither (nothing to rewrite). The

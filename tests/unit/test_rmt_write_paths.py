@@ -74,6 +74,8 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "audit_keys": ("builder", "test_audit_keys.py"),
     "carry_acks": ("builder", "test_rmt_carry.py"),
     "storage_authority": ("builder", "test_pg_authority.py"),
+    "deployment_moves": ("builder", "test_deployment_move.py"),
+    "move_partitions": ("builder", "test_deployment_move.py"),
     "retention_restamps": ("builder", "test_retention_recalc.py"),
     "retention_backfills": ("builder", "test_retention_restamp.py"),
     "retention_tables": ("builder", "test_retention_restamp.py"),

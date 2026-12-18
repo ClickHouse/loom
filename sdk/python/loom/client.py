@@ -1299,8 +1299,8 @@ class DecisionOps:
         )
 
 
-class DelegationOps:
-    """The `delegation.*` operations."""
+class DeploymentOps:
+    """The `deployment.*` operations."""
 
     # SyncAgent proxies a nested client's coroutines as blocking calls.
     _loom_nested_client = True
@@ -1339,18 +1339,13 @@ class DelegationOps:
         self, body: _ops.DelegationConsentLinkBody | None = None, /, **options: Any
     ) -> _ops.DelegationConsentLinkOutput:
         """`delegation.consent_link`."""
+    async def status(
+        self, body: _ops.DeploymentStatusBody | None = None, /, **options: Any
+    ) -> _ops.DeploymentStatusOutput:
+        """`deployment.status`."""
         return cast(
-            "_ops.DelegationConsentLinkOutput",
-            await self._agent.call("delegation.consent_link", body, **options),
-        )
-
-    async def grant(
-        self, body: _ops.DelegationGrantBody | None = None, /, **options: Any
-    ) -> _ops.DelegationGrantOutput:
-        """`delegation.grant`."""
-        return cast(
-            "_ops.DelegationGrantOutput",
-            await self._agent.call("delegation.grant", body, **options),
+            "_ops.DeploymentStatusOutput",
+            await self._agent.call("deployment.status", body, **options),
         )
 
     async def list(
@@ -1825,6 +1820,12 @@ class InstanceOps:
 
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
+
+    async def absorb(
+        self, body: _ops.InstanceAbsorbBody | None = None, /, **options: Any
+    ) -> _ops.Transfer:
+        """`instance.absorb`."""
+        return cast("_ops.Transfer", await self._agent.call("instance.absorb", body, **options))
 
     async def bundle_get_part(
         self, body: _ops.InstanceBundleGetPartBody | None = None, /, **options: Any
@@ -5483,7 +5484,7 @@ _GROUPS: dict[str, Any] = {
     "credentials": CredentialsOps,
     "curator": CuratorOps,
     "decision": DecisionOps,
-    "delegation": DelegationOps,
+    "deployment": DeploymentOps,
     "entity": EntityOps,
     "erasure": ErasureOps,
     "experiment": ExperimentOps,
@@ -5547,7 +5548,7 @@ class OpsClient:
     credentials: CredentialsOps
     curator: CuratorOps
     decision: DecisionOps
-    delegation: DelegationOps
+    deployment: DeploymentOps
     entity: EntityOps
     erasure: ErasureOps
     experiment: ExperimentOps

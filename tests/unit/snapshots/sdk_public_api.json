@@ -936,8 +936,8 @@
             ]
           }
         },
-        "delegation": {
-          "class": "DelegationOps",
+        "deployment": {
+          "class": "DeploymentOps",
           "methods": {
             "admin_consent_list": [
               "body",
@@ -956,6 +956,7 @@
               "options"
             ],
             "grant": [
+            "status": [
               "body",
               "options"
             ],
@@ -1191,6 +1192,10 @@
         "instance": {
           "class": "InstanceOps",
           "methods": {
+            "absorb": [
+              "body",
+              "options"
+            ],
             "bundle_get_part": [
               "body",
               "options"
