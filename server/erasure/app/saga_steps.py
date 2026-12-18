@@ -21,6 +21,7 @@ from server.core import grant_cache, leases
 from server.core.ch import sequential_reads
 from server.core.ch_params import chunks
 from server.core.errors import caller_text
+from server.core.listed_names import quoted_scope
 from server.core.naming import is_mirror_name
 from server.core.principals import personal_name
 from server.core.repo_base import _CHClient
@@ -553,7 +554,11 @@ async def _erase_document_people(org: str, spellings: Sequence[str], sleep: _Sle
     the step waits out the writes of the addresses it rewrote (`_wait_out_writes`), looks
     again, and rewrites again, until a read finds no name. StepClaimBusy, with no holder,
     when the read after `_PEOPLE_PASSES` rewrites still finds one: the saga runs the step
-    again. The versions rewritten."""
+    again, and the server log names how many addresses and which namespaces. A run that
+    finds no name returns without a wait, a resumed one too: recovery resumes a saga
+    only once its checkpoint is older than its stale threshold
+    (`RecoveryConfig.stale_threshold_seconds`), which is longer than a claim's TTL and
+    the margin, so every write the run before it met has ended. The versions rewritten."""
     rewritten, step = 0, current_saga()[1]
     for rewrites in range(_PEOPLE_PASSES + 1):
         heads = await pg_steps.scrub_pg_document_people(org, spellings)
@@ -561,12 +566,23 @@ async def _erase_document_people(org: str, spellings: Sequence[str], sleep: _Sle
         if not named:
             return rewritten
         if rewrites == _PEOPLE_PASSES:
+            # A name found on the last pass fails the step, the heads just rewritten
+            # too: no wait follows that rewrite, so a write may still store the name.
             break
-        # A later rewrite is the same statement again: under its own step name its
-        # mutation has its own tag, so the wait reads its state, not the finished one's.
-        with step_scope(f"{step}#{rewrites}" if rewrites else step):
+        # The rewrite's count gates its mutation: read where the address read was, it
+        # finds the versions that read found. A later rewrite is the same statement
+        # again: under its own step name its mutation has its own tag, so the wait
+        # reads its state, not the finished one's.
+        with sequential_reads(), step_scope(f"{step}#{rewrites}" if rewrites else step):
             rewritten += await living_steps.scrub_document_people(org, spellings)
         await _wait_out_writes(org, named, sleep)
+    log.warning(
+        "erasure %s: %d document addresses still name the user after %d rewrites, in %s",
+        current_saga()[0],
+        len(named),
+        _PEOPLE_PASSES,
+        ", ".join(sorted({quoted_scope(org, ns) for ns, _ in named})),
+    )
     raise StepClaimBusy(
         f"documents still name the user after {_PEOPLE_PASSES} rewrites: writes in flight"
         " stored the name again; recovery retries",

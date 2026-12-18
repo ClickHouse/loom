@@ -4,16 +4,19 @@ rewritten address's claim, looks again, and rewrites again until a read finds no
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 import pytest
 
+from server.core.ch import sequential_reads_active
 from server.core.errors import BackendUnavailableError
 from server.erasure.app import saga, saga_steps
 from server.erasure.app.saga_steps import ErasureStepError
 from server.erasure.domain.step_claims import StepClaimBusy
 from server.erasure.store import mutations
 from server.erasure.store.steps_pg import ScrubbedHeads
+from server.erasure.workers.recovery import RecoveryConfig
 from server.knowledge.app.source_claims import SOURCE_CLAIM_S, claim_name
 from tests.unit.clock_fake import ManualClock
 
@@ -33,8 +36,11 @@ class _Stores:
         # Claim names live at each read of the claims, in order; past the list, none.
         self.live: list[set[str]] = []
         self.live_for_s = 0.0  # every claim asked for is live until this time
+        self.rewrite_takes_s = 0.0  # how long each rewrite of ClickHouse's versions runs
         self.log: list[Any] = []
         self.tags: list[str] = []  # the tag a mutation submitted by each rewrite carries
+        self.sequential: list[bool] = []  # whether each rewrite ran in the sequential scope
+        self.claims_read_at: list[float] = []  # the clock at each read of the claims
         self.clock = ManualClock()
         steps = saga_steps
 
@@ -57,9 +63,12 @@ class _Stores:
         async def rewrite(org: str, names: list[str]) -> int:
             self.log.append("rewrite")
             self.tags.append(mutations.mutation_tag("loom.documents", "UPDATE", "1", {}))
+            self.sequential.append(sequential_reads_active())
+            self.clock.advance(self.rewrite_takes_s)
             return 2
 
         async def any_live(names: list[str]) -> str | None:
+            self.claims_read_at.append(self.clock.monotonic())
             live = self.live.pop(0) if self.live else set()
             if self.clock.monotonic() < self.live_for_s:
                 live = live | set(names)
@@ -127,18 +136,42 @@ async def test_a_claim_live_past_its_ttl_is_not_waited_for_and_fails_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a claim still live once the claim's TTL and the margin have passed
-    since the rewrite keeps the step waiting, or fails it: that claim was taken after the
-    rewrite (a claim is never renewed), by a write that reads the row under it, and an
-    address that is written all the time always has one."""
+    since the rewrite ended keeps the step waiting, or fails it: that claim was taken
+    after the rewrite (a claim is never renewed), by a write that reads the row under
+    it, and an address that is written all the time always has one. Fails too when the
+    wait is counted from before the rewrite: a write that took its claim while the
+    rewrite ran may hold it for the claim's TTL after the rewrite ended."""
     stores = _Stores(monkeypatch)
     stores.found = [[A]]
+    stores.rewrite_takes_s = 2 * WAIT_S  # a mutation that outlasts the wait
     stores.live_for_s = 10 * WAIT_S
     assert await stores.run() == 2
     did = stores.did()
     assert did[:2] == ["read", "rewrite"] and did[-1] == "read"
     assert set(did[2:-1]) == {"held"}
-    # The last read of the claims is the first one past the wait.
-    assert WAIT_S < stores.clock.monotonic() <= WAIT_S + 1.0
+    # The last read of the claims is the first one past the wait after the rewrite.
+    ended = stores.rewrite_takes_s
+    assert ended + WAIT_S < stores.claims_read_at[-1] <= ended + WAIT_S + 1.0
+
+
+def test_recovery_resumes_a_saga_later_than_a_source_claim_lives() -> None:
+    """Fails when recovery resumes a saga while a write the run before it met may still
+    hold its claim: a resumed run that finds no name returns without a wait, which is
+    safe only once every such write has ended."""
+    assert RecoveryConfig().stale_threshold_seconds > WAIT_S
+
+
+async def test_the_rewrite_reads_with_sequential_consistency(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the rewrite runs outside the sequential scope: its count gates the
+    mutation, and one read from a replica that lags finds none of the versions the
+    address read found, so no mutation is sent and the next read finds the name again."""
+    stores = _Stores(monkeypatch)
+    stores.found = [[A], [A]]
+    assert await stores.run() == 4
+    assert stores.sequential == [True, True]
+    assert not sequential_reads_active()
 
 
 async def test_a_name_found_by_the_second_read_is_rewritten_again(
@@ -193,6 +226,28 @@ async def test_a_name_still_found_after_the_last_rewrite_fails_the_step(
     failed = ErasureStepError("documents.tombstone", busy.value)
     assert not saga._gives_back_attempt(failed) and not saga._held_by_another_run(failed)
     assert "acme" not in str(busy.value) and "ana" not in str(busy.value)
+
+
+async def test_a_step_that_fails_on_a_name_logs_how_many_addresses_and_their_namespaces(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a step that still finds a name after its last rewrite leaves no record
+    of where: the ledger's reason names no scope, so the server log holds one warning
+    with the erasure, the count of addresses and their namespaces. Fails too when that
+    line holds a document's address or a spelling of the user."""
+    stores = _Stores(monkeypatch)
+    again = ("docs", "kb://c.md")
+    stores.found = [[A]] * saga_steps._PEOPLE_PASSES + [[A, B, again]]
+    with (
+        caplog.at_level(logging.WARNING, logger=saga_steps.log.name),
+        mutations.saga_scope("e1"),
+        pytest.raises(StepClaimBusy),
+    ):
+        await stores.run()
+    [line] = [r.getMessage() for r in caplog.records if r.name == saga_steps.log.name]
+    assert "erasure e1" in line and "3 document addresses" in line
+    assert "'acme/docs', 'acme/team'" in line
+    assert "kb://" not in line and "ana" not in line
 
 
 async def test_each_page_of_claims_is_done_at_its_own_free_read(
