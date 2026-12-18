@@ -2810,8 +2810,8 @@ async def _grant_revoke(run: _Apply, e: dict[str, Any], head: Any) -> str:
             "(grants.create role=admin), then run again"
         )
     if not revoked:
-        (now,) = await _grant_heads(run, [e])  # a revoke writes a row: the head stays
-        if now["revoked_at"] is not None:
+        (now,) = await _grant_heads(run, [e])
+        if now is None or now["revoked_at"] is not None:
             return "skipped: revoked with an earlier entry's grant of its account"
         return "failed: grants.revoke took no row of the grant the copy holds live"
     await _audit("grants.revoke", who["org"], who["namespace"], input_obj)
