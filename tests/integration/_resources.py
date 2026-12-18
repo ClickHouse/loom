@@ -243,17 +243,24 @@ def seed_namespaces(ch_client: Any, rows: list[dict[str, Any]]) -> None:
     defaults filling the columns the rows leave out, and under the Postgres authority each
     stored row copied whole to the head. A seed names an org no server has read, so no
     cache holds it and no generation moves; the mirror already holds the same row."""
-    from server.core import pg, pg_registry
-
     ch_client.insert(
         "loom.namespaces", [list(r.values()) for r in rows], column_names=list(rows[0])
     )
+    _copy_to_heads(ch_client, {(r["org"], r["namespace"]) for r in rows})
+
+
+def _copy_to_heads(ch_client: Any, keys: set[tuple[str, str]]) -> None:
+    """Under the Postgres authority, the `loom.namespaces` row of each (org, namespace) of
+    `keys` as ClickHouse stores it, copied whole to the registry's head over any row it
+    holds there."""
+    from server.core import pg, pg_registry
+
     if not pg.enabled():
         return
     stored = ch_client.query(
         f"SELECT {', '.join(pg_registry.NAMES)} FROM loom.namespaces FINAL"
         " WHERE (org, namespace) IN {keys:Array(Tuple(String, String))}",
-        parameters={"keys": sorted({(r["org"], r["namespace"]) for r in rows})},
+        parameters={"keys": sorted(keys)},
     ).named_results()
     heads = [list(pg_registry.head_values(r).values()) for r in stored]
     sets = ", ".join(f"{c} = EXCLUDED.{c}" for c in pg_registry.NAMES[2:])
@@ -506,7 +513,9 @@ def require_independent_review(client: Any, org: str, namespace: str) -> None:
     """Store `review_policy = 'independent'` for a namespace, as a person's turn-on stores
     it on a server that requires sign-in; a server without sign-in, as CI's main pass
     runs, refuses the turn-on itself. A namespace with no record gets one that holds the
-    rule and nothing else, so no grant is made. `client` is the sync `ch_client`."""
+    rule and nothing else, so no grant is made. Under the Postgres authority the stored
+    row goes to the registry's head too, which the review gate reads uncached
+    (`server.memory.store.review_gate.read`). `client` is the sync `ch_client`."""
     params = {"org": org, "ns": namespace}
     where = "WHERE org = {org:String} AND namespace = {ns:String}"
     [(registered,)] = client.query(
@@ -528,3 +537,4 @@ def require_independent_review(client: Any, org: str, namespace: str) -> None:
         f"SELECT toString(review_policy) FROM loom.namespaces FINAL {where}", parameters=params
     ).result_rows
     assert stored == [("independent",)], stored
+    _copy_to_heads(client, {(org, namespace)})
