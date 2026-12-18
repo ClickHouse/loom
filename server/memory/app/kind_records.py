@@ -762,11 +762,16 @@ async def adopt_kinds(
                 raise
     out |= {mid: Adopted(*want[mid][1:], changed=True) for mid in written}
     if rest := [mid for mid in want if mid not in written]:
-        # Left by the write: another acceptor's kind is no change, anything else is None.
+        # Left by the write: another acceptor's kind on the text read is no change; any
+        # other kind or text is None.
         heads = await heads_by_ids(org, namespace, rest, strong=True)
         for mid in rest:
-            head, (_, kind, status) = heads.get(mid), want[mid]
-            same = head is not None and head.memory_type == kind
+            head, (read, kind, status) = heads.get(mid), want[mid]
+            same = (
+                head is not None
+                and head.memory_type == kind
+                and head.content_sha256 == read.content_sha256
+            )
             out[mid] = Adopted(kind, status, changed=False) if same else None
     return out
 

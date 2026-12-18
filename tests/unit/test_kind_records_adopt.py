@@ -204,6 +204,17 @@ async def test_a_row_another_acceptor_adopted_is_no_change(world: _World) -> Non
     assert world.written == [] and world.rereads == [["m-1"]]
 
 
+async def test_changed_text_that_holds_the_kind_is_none(world: _World) -> None:
+    read = row("m-1")
+    world.add(
+        read.model_copy(
+            update={"memory_type": "requirement", "content_sha256": "sha-edited", "version": 2}
+        )
+    )
+    assert await adopt_kinds(ORG, NS, [(read, "requirement", "")], actor=ACTOR) == {"m-1": None}
+    assert world.written == [] and world.rereads == [["m-1"]]
+
+
 async def test_hypothesis_gets_no_status_no_record_no_recompute(world: _World) -> None:
     r = row("m-1", tags=["topic:cache", "kind-status:refuted"])
     world.add(r)
