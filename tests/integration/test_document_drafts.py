@@ -1480,10 +1480,10 @@ async def test_the_single_user_reads_the_drafts_their_agent_holds(
 async def test_a_user_erasure_leaves_another_writers_document_naming_no_one(
     ns: str, ch_client: Any, subject: str, user_id: str
 ) -> None:
-    """A user erasure's documents step puts `<erased>` in place of the person, or the end
-    user, who published a revision from a draft and protected the document, on every
-    version: the document stays protected, still reads as published from a draft, and the
-    census counts nothing of them."""
+    """A user erasure's `document_people.scrub` puts `<erased>` in place of the person, or
+    the end user, who published a revision from a draft and protected the document, on
+    every version: the document stays protected, still reads as published from a draft,
+    and the census counts nothing of them."""
     from server.core.datetimes import naive_utc_now
     from server.core.errors import DocumentLockedError
     from server.erasure.app import saga_steps
@@ -1502,7 +1502,7 @@ async def test_a_user_erasure_leaves_another_writers_document_naming_no_one(
     assert await living_steps.count_document_people_before(ORG, [user_id], verified_at=later) > 0
     # A re-verification's repair rewrites only what was published or protected before its cut.
     assert await living_steps.scrub_document_people(ORG, [user_id], before=earlier) == 0
-    await saga_steps._step_delete_documents_by_user(ORG, user_id)
+    await saga_steps._step_scrub_document_people_by_user(ORG, user_id)
     assert await living_steps.count_document_people_before(ORG, [user_id], verified_at=later) == 0
     with acting(PERSON, ns):
         got = await _get(ns)
@@ -1567,16 +1567,19 @@ async def test_a_publish_and_a_user_erasure_under_the_postgres_authority(
     assert (before["published_by"], before["protected_by"]) == (f"human:{subject}",) * 2
     # A re-verification's repair rewrites only what was published or protected before its cut.
     earlier = naive_utc_now() - timedelta(days=1)
-    assert await scrub_pg_document_people(ORG, [user_id], before=earlier) == 0
+    # The head is locked, and named to the caller, whatever the cut: nothing is rewritten.
+    rewritten, heads = await scrub_pg_document_people(ORG, [user_id], before=earlier)
+    assert rewritten == 0 and (ns, URI) in heads
     assert await head() == before
     later = naive_utc_now() + timedelta(minutes=1)
-    assert await scrub_pg_document_people(ORG, [user_id], before=later) >= 2
+    rewritten, heads = await scrub_pg_document_people(ORG, [user_id], before=later)
+    assert rewritten >= 2 and (ns, URI) in heads
     assert {k: v for k, v in (await head()).items() if k.endswith("_by")} == {
         "published_by": "<erased>",
         "protected_by": "<erased>",
         "hidden_visible_by": "",  # no one reviewed its hidden passages
     }
-    await saga_steps._step_delete_documents_by_user(ORG, user_id)
+    await saga_steps._step_scrub_document_people_by_user(ORG, user_id)
     after = await head()
     assert (after["published_by"], after["protected_by"]) == ("<erased>", "<erased>")
     assert {k: v for k, v in after.items() if not k.endswith("_by")} == {

@@ -314,8 +314,10 @@ async def test_the_saga_steps_reach_the_copy_while_it_exists(
 
 
 def test_the_steps_run_after_every_step_that_removes_memory_content() -> None:
-    """Only the user saga's last step, or the namespace saga's steps over source
-    listings, group members, mirrors and copy rules (no memory content), follow it."""
+    """Only the user saga's rewrite of the user's name on other writers' documents (it
+    deletes no row, and a copy's rows are found by `user_id`), or the namespace saga's
+    steps over source listings, group members, mirrors and copy rules (no memory
+    content), follow it."""
     after = {
         "user": [n for n, _ in saga_steps.USER_STEPS],
         "namespace": [n for n, _ in saga_steps.NAMESPACE_STEPS],
@@ -323,7 +325,7 @@ def test_the_steps_run_after_every_step_that_removes_memory_content() -> None:
     for saga, names in after.items():
         later = names[names.index("authority_copy.forget") + 1 :]
         expected = (
-            []
+            ["document_people.scrub"]
             if saga == "user"
             else [
                 "knowledge_source_listings.delete",
@@ -381,7 +383,10 @@ async def test_a_saga_runs_and_checkpoints_only_its_authoritys_steps(
         reopened.append((org, erasure_id))
 
     steps = tuple(step(n) for n in ("memory.refusals", "pg_memory.delete", "authority_copy.forget"))
-    monkeypatch.setattr(saga, "USER_STEPS", steps)
+    # A user saga's tuple ends with its rewrite of the user's name on other writers'
+    # documents, which runs under either authority.
+    people = saga_steps.DOCUMENT_PEOPLE_STEP
+    monkeypatch.setattr(saga, "USER_STEPS", (*steps, step(people)))
     monkeypatch.setattr(saga, "NAMESPACE_STEPS", steps)
     monkeypatch.setattr(saga, "_step_verify_residue", verify)
     monkeypatch.setattr(erasure_backends, "all_backends", lambda: [])
@@ -391,27 +396,32 @@ async def test_a_saga_runs_and_checkpoints_only_its_authoritys_steps(
     monkeypatch.setattr(erasure_pg_ledger, "reopen", reopen)
 
     skipped = "authority_copy.forget" if authority == "postgres" else "pg_memory.delete"
-    expected = [n for n, _ in steps if n != skipped] + ["verify.residue"]
-    # A checkpoint per step that runs, `erasure_hold_waits.record` included.
-    checkpointed = len(expected) + 1
+    own = [n for n, _ in steps if n != skipped]
     row: Any = {"org": "o", "id": "r"}
-    # Under Postgres each in_progress checkpoint reopens the saga's ledger row.
-    reopens = [("o", "r")] * checkpointed if authority == "postgres" else []
+
+    def reopens(checkpointed: int) -> list[tuple[str, str]]:
+        # Under Postgres each in_progress checkpoint reopens the saga's ledger row.
+        return [("o", "r")] * checkpointed if authority == "postgres" else []
 
     await saga._saga_user_id("o", "u", completed=set(), row=row, verify={})
+    expected = [*own, people, "verify.residue"]
+    # A checkpoint per step that runs, `erasure_hold_waits.record` included.
+    checkpointed = len(expected) + 1
     assert ran == expected
     assert len(checkpoints) == checkpointed
     assert all(skipped not in names for names in checkpoints)
-    assert reopened == reopens
+    assert reopened == reopens(checkpointed)
 
     ran.clear()
     checkpoints.clear()
     reopened.clear()
     await saga._saga_namespace("o", "ns", completed=set(), row=row, verify={}, external=False)
+    expected = [*own, "verify.residue"]
+    checkpointed = len(expected) + 1
     assert ran == expected
     assert len(checkpoints) == checkpointed
     assert all(skipped not in names for names in checkpoints)
-    assert reopened == reopens
+    assert reopened == reopens(checkpointed)
     # One read per step that runs: `erasure_hold_waits.record` and `verify.residue` enter
     # the erased scope too.
     assert len(mirror_reads) == checkpointed

@@ -105,13 +105,12 @@ from server.core import (
 from server.core.ch_params import chunks
 from server.core.datetimes import to_naive_utc
 from server.erasure.domain.held_scope import DocFilter
-from server.erasure.domain.scopes import ERASED, parse_session_scope
+from server.erasure.domain.scopes import ERASED, PERSON_COLUMNS, parse_session_scope
 from server.erasure.store.mutations import current_doc_filter, doc_filter_sql
 from server.erasure.store.predicates import (
     ERASED_RELEASED,
     ERASED_SAVED,
     ERASED_SAVED_EMBEDDINGS,
-    PERSON_COLUMNS,
     PRINCIPAL_KINDS,
     label_actors,
 )
@@ -911,7 +910,7 @@ async def held_unpublished_heads(
     document set): (namespace, source_uri, tags, blob_path, artifact_sha256). A held
     document committed here whose loom.documents row is not published yet is among them.
     With `spellings`, only the heads those users wrote or that name one of them in
-    `PERSON_COLUMNS`, as a user's documents step reaches them."""
+    `PERSON_COLUMNS`, as a user's document steps reach them."""
     if not pg.enabled() or pg.unstorable(org):
         return []
     names = [n for n in namespaces if not pg.unstorable(n)]
@@ -1696,19 +1695,27 @@ def _pg_document_person(param: str) -> str:
     return "(" + " OR ".join(_pg_names_user(k, param) for k in PERSON_COLUMNS) + ")"
 
 
+class ScrubbedHeads(NamedTuple):
+    """What `scrub_pg_document_people` did: the values it rewrote, and the addresses
+    (namespace, source_uri) of the heads that named the user, whatever their time."""
+
+    rewritten: int
+    addresses: list[tuple[str, str]]
+
+
 async def scrub_pg_document_people(
     org: str, spellings: Sequence[str], *, before: datetime | None = None
-) -> int:
+) -> ScrubbedHeads:
     """Stand ERASED in for the user in the document heads and owed rows of any writer that
     name them (`spellings`, lower-cased) in one of `PERSON_COLUMNS`, with `before` only
     for a name set before that time (as `steps_living_documents.scrub_document_people`),
     then wait out the publishers that may still send an owed row as it was, so the
     ClickHouse rewrite after this finds every copy. Under a legal-hold filter, a held
-    document's rows keep the name (`_pg_doc_filter`). The values rewritten; 0 without the
-    Postgres authority."""
+    document's rows keep the name (`_pg_doc_filter`). Nothing without the Postgres
+    authority."""
     names = [s for s in spellings if not pg.unstorable(s)]
     if not pg.enabled() or pg.unstorable(org) or not names:
-        return 0
+        return ScrubbedHeads(0, [])
     bound = [] if before is None else [to_naive_utc(before)]
     f = current_doc_filter()
     locked, held_args = _pg_doc_filter(f)
@@ -1717,8 +1724,8 @@ async def scrub_pg_document_people(
     # A user's documents span the org: its own connection, with no statement timeout.
     async with pg.dedicated(session_class="long") as conn, conn.transaction():
         # Locked in a commit's order: heads by key, then the deliveries.
-        await conn.execute(
-            "SELECT 1 FROM loom.knowledge_heads "
+        heads = await conn.fetch(
+            "SELECT namespace, source_uri FROM loom.knowledge_heads "
             f"WHERE org = $1 AND {_pg_document_person('$2')}{locked} "
             f"{_KNOWLEDGE_KEY_ORDER} FOR UPDATE",
             org,
@@ -1754,7 +1761,7 @@ async def scrub_pg_document_people(
             rewritten += len(owed)
             leases += [float(r["left_s"]) for r in owed if r["left_s"] is not None]
     await pg.wait_out(leases)
-    return rewritten
+    return ScrubbedHeads(rewritten, [(str(r["namespace"]), str(r["source_uri"])) for r in heads])
 
 
 # The learnings queue (`pg_learnings.delete`): the most rows a transaction deletes or
