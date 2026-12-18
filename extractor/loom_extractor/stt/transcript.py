@@ -213,7 +213,7 @@ def artifact(
     return Artifact(
         format=fmt,
         parser=PARSER,
-        parser_version=f"1+{caps.profile}+{caps.backend}+{caps.model}",
+        parser_version=caps.parser_version,
         blocks=(),
         coverage=Coverage(unit="seconds", total=decoded, extracted=decoded, lost=tuple(lost)),
         options={"language": opts.language, "diarize": opts.diarize},

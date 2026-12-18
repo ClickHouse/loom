@@ -392,6 +392,12 @@ Access patterns where vector-only memory falls down.
   labels of a committed corpus, split into dev and held-out, offline; and, against a
   running Loom, what each parse does for `knowledge.search` citations and decision
   extraction (`python -m bench.docparse --help`).
+- **`transcriber.py`** — qualifies a transcriber profile on a held-out set of recordings
+  that is never committed: word, speaker, speaker-attributed word and word-time accuracy
+  and announced loss per slice with 95% intervals, and the real-time factor, written as
+  the record that decides what the transcriber declares
+  ([transcriber qualification](../docs/architecture/document-extraction.md#transcriber-qualification)).
+  Offline, but hours of CPU on a reference node: run it on request.
 
 ## Living documents
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -19,9 +20,10 @@ import pytest
 from loom_extractor import __main__ as entry
 from loom_extractor import child, service
 from loom_extractor.service import Refused
-from loom_extractor.stt import models, pipeline, startup
+from loom_extractor.stt import models, pipeline, qualify, startup
 from loom_extractor.stt.config import SttConfig
 from loom_extractor.stt.profiles import declared_by_profile
+from tests.fixtures import transcriber_records as records
 
 TOKEN = "t" * 24
 
@@ -57,6 +59,7 @@ def test_the_transcriber_is_off_unless_turned_on(tmp_path: Path) -> None:
         ({"STT_BACKEND": "remote"}, "LOOM_EXTRACTOR_STT_BACKEND must be local"),
         ({"STT_WORK_DIR": "work"}, "must be absolute paths"),
         ({"STT_MODELS_DIR": "models"}, "must be absolute paths"),
+        ({"STT_QUALIFICATION_FILE": "cpu.json"}, "QUALIFICATION_FILE must be an absolute path"),
         ({"STT_THREADS": "0"}, "LOOM_EXTRACTOR_STT_THREADS must be 1 to 64"),
         ({"STT_THREADS": "65"}, "LOOM_EXTRACTOR_STT_THREADS must be 1 to 64"),
         ({"STT_THREADS": "four"}, "LOOM_EXTRACTOR_STT_THREADS must be a whole number"),
@@ -322,16 +325,26 @@ def test_a_refused_clip_stops_the_start_with_the_refusal(
         startup.check_capabilities(config, declared_by_profile(config.stt))
 
 
-def test_a_failed_check_exits_with_the_refused_start_status_and_says_why(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
+def _starting(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, record: bytes | None) -> None:
+    """The process environment of a start past its kernel and model checks, with
+    `record` as the operator's qualification file when given."""
     (tmp_path / "work").mkdir()
-    for key, value in _env(tmp_path).items():
+    env = _env(tmp_path)
+    if record is not None:
+        (tmp_path / "cpu.json").write_bytes(record)
+        env["LOOM_EXTRACTOR_STT_QUALIFICATION_FILE"] = str(tmp_path / "cpu.json")
+    for key, value in env.items():
         monkeypatch.setenv(key, value)
     for name in ("refuse_root", "refuse_unfiltered_machine", "no_new_privileges", "no_dump"):
         monkeypatch.setattr(entry, name, lambda: None)
     monkeypatch.setattr(entry, "refuse_unconfinable_stt", lambda config: None)
     monkeypatch.setattr(models, "verify", lambda root, profile: None)
+
+
+def test_a_failed_check_exits_with_the_refused_start_status_and_says_why(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _starting(tmp_path, monkeypatch, records.passing().to_json())
     turns = _reference_turns()
     _one_speaker(turns)
     artifact = json.dumps({"transcript": {"turns": copy.deepcopy(turns)}}).encode()
@@ -344,3 +357,68 @@ def test_a_failed_check_exits_with_the_refused_start_status_and_says_why(
         entry.main()
     assert stopped.value.code == entry.EXIT_REFUSED_TO_START == 78
     assert "speakers is declared" in capsys.readouterr().err
+
+
+def test_with_no_qualification_record_it_declares_nothing_and_skips_the_clip(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _starting(tmp_path, monkeypatch, None)
+    monkeypatch.setattr(qualify, "RECORD_DIR", tmp_path / "none")
+
+    async def never(*args: object) -> pipeline.Transcribed:
+        raise AssertionError("the clip ran with nothing declared")
+
+    monkeypatch.setattr(startup, "_transcribe", never)
+    config, declared = entry._start()
+    assert declared is not None and dict(declared.formats) == {}
+
+
+@pytest.mark.parametrize(
+    ("record", "named"),
+    [
+        (None, "the qualification record .*/missing.json does not exist"),
+        (b"{}", "is not valid: the record must be an object of exactly: backend, failed"),
+        (b"[", "is not valid: Expecting value"),
+        (records.passing().to_json().replace(b'"failed": 0', b'"failed": -1'), "failed must be"),
+        (records.passing().to_json().replace(b'"value": 0.5', b'"value": NaN'), "rtf.value must"),
+        (
+            records.passing().to_json().replace(b'"record_version": 1', b'"record_version": 2'),
+            "record_version must be 1",
+        ),
+    ],
+)
+def test_an_operator_record_that_is_missing_or_invalid_refuses_the_start(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    record: bytes | None,
+    named: str,
+) -> None:
+    _starting(tmp_path, monkeypatch, record)
+    if record is None:
+        monkeypatch.setenv("LOOM_EXTRACTOR_STT_QUALIFICATION_FILE", str(tmp_path / "missing.json"))
+    with pytest.raises(SystemExit) as stopped:
+        entry.main()
+    assert stopped.value.code == entry.EXIT_REFUSED_TO_START
+    assert re.search(named, capsys.readouterr().err)
+
+
+def test_a_record_that_qualifies_video_alone_checks_the_clip_as_video(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    record = records.with_row(
+        records.passing(), ("audio", "clean long-form", "word accuracy"), lb=0.5, value=0.6
+    )
+    _starting(tmp_path, monkeypatch, record.to_json())
+    turns = _reference_turns()
+    artifact = json.dumps({"transcript": {"turns": turns}}).encode()
+    ran: list[str] = []
+
+    async def transcribed(config: object, fmt: str, *args: object) -> pipeline.Transcribed:
+        ran.append(fmt)
+        return pipeline.Transcribed(artifact, 60.0, 40.0, 2, 300)
+
+    monkeypatch.setattr(startup, "_transcribe", transcribed)
+    _, declared = entry._start()
+    assert declared is not None and list(declared.formats) == ["video"]
+    assert ran == ["video"]
