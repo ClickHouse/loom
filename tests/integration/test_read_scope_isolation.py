@@ -210,8 +210,9 @@ _MODEL_FIELDS: dict[type, dict[str, Any]] = {
     # suggestion, so W's reject answers not_found; one naming another user's row is
     # test_cross_principal_leakage.py's.
     MemorySuggestionDecideInput: {"ids": ["0" * 16], "decision": "reject"},
-    # memory.delete_version needs a concrete agent; W's token reads W's own row of the key
-    # alone, which holds no such version, so nothing is deleted.
+    # memory.delete_version needs a concrete agent; W holds no row of the key, so it answers
+    # found=false. test_writes_aimed_at_vs_rows_never_answer_or_change_them also sends it at
+    # each of V's facts by their exact agent, session and version.
     MemoryDeleteVersionInput: {"agent": "a"},
 }
 
@@ -873,12 +874,13 @@ def test_writes_aimed_at_vs_rows_never_answer_or_change_them(
 ) -> None:
     """A token pinned to W (who holds nothing) sends every write a bounded token may
     call at V's keys, ids and brief, plus a delete, lock, touch and outcome (by key and
-    by id) and an if_match probe at each of V's facts. No answer carries V's nonce or
-    hash, a refusal is a 409 or a 423 (W's own lock), or an append's exact unsupported
-    authority refusal. Each of V's rows and its usage counters read back unchanged
-    afterwards."""
+    by id), a versioned delete at its exact agent, session and version, and an if_match
+    probe at each of V's facts. No answer carries V's nonce or hash, a refusal is a 409
+    or a 423 (W's own lock), or an append's exact unsupported authority refusal. Each of
+    V's rows and its usage counters read back unchanged afterwards."""
     ns_tok, w_tok = tokens["namespace"], tokens["pinned_w"]
     shas: list[str] = []
+    exact: list[dict[str, Any]] = []
     for key, session in zip(seed.keys_v, ("sess-1", "sess-2", "-"), strict=True):
         got = _write(
             control_plane_url,
@@ -893,8 +895,18 @@ def test_writes_aimed_at_vs_rows_never_answer_or_change_them(
                 "memory_key": key,
             },
         )
-        assert got.get("content_sha256"), got
+        assert got.get("content_sha256") and got.get("version"), got
         shas.append(got["content_sha256"])
+        exact.append(
+            {
+                "org": seed.org,
+                "namespace": seed.ns,
+                "agent": "a",
+                "session_id": session,
+                "memory_key": key,
+                "version": str(got["version"]),
+            }
+        )
     ids = list(seed.memory_ids_v)
 
     # Settle first: a write's own follow-ups (entity re-emits) may still bump a version.
@@ -918,6 +930,15 @@ def test_writes_aimed_at_vs_rows_never_answer_or_change_them(
             leaks[op] = r.text[:300]
         if op == "memory.outcome" and r.json().get("recorded") is not False:
             bad[f"{op} {body} recorded"] = r.status_code
+    # V's exact agent, session, key and version, under a body naming no user: it runs as W,
+    # so it finds no row, and a `version_changed` answer would say V's row exists.
+    for body in exact:
+        r = _post(control_plane_url, w_tok, "memory.delete_version", body)
+        answer = r.json() if r.status_code == 200 else {}
+        if [answer.get(k) for k in ("found", "tombstoned", "reason")] != [False, False, ""]:
+            bad[f"memory.delete_version {body}"] = r.status_code
+        if seed.nonce_v in r.text:
+            leaks[f"memory.delete_version {body['memory_key']}"] = r.text[:300]
     for key in seed.keys_v:
         probe = {
             "org": seed.org,
@@ -1099,9 +1120,12 @@ def test_a_pinned_token_cannot_write_as_another_user(
     control_plane_url: str, seed: _Seed, tokens: dict[str, str]
 ) -> None:
     ident = {"org": seed.org, "namespace": seed.ns, "agent": "a", "user_id": V}
+    exact = {**ident, "memory_key": seed.keys_v[0], "session_id": "sess-1"}
+    version = _write(control_plane_url, tokens["namespace"], "memory.get", exact)["version"]
     for op, body in [
         ("memory.set", {**ident, "memory_key": seed.keys_v[0], "value": "poisoned"}),
         ("memory.delete", {**ident, "memory_key": seed.keys_v[0]}),
+        ("memory.delete_version", {**exact, "version": str(version)}),
         ("session.brief_delete", {**ident, "brief_key": f"{seed.brief_key}-{V}"}),
     ]:
         r = _post(control_plane_url, tokens["pinned_u"], op, body)
@@ -1113,6 +1137,19 @@ def test_a_pinned_token_cannot_write_as_another_user(
         {**ident, "memory_key": seed.keys_v[0], "session_id": "sess-1"},
     )
     assert r.status_code == 200 and seed.nonce_v in r.text, r.text
+
+
+def test_a_pinned_token_ends_a_version_of_its_own_row(control_plane_url: str, seed: _Seed) -> None:
+    """memory.delete_version serves a pinned token: a body naming no user ends the pinned
+    user's own version, which memory.get under the same token then no longer finds. The
+    user is one of its own, so the module's users keep the rows the other tests count."""
+    body = {"org": seed.org, "namespace": seed.ns, "agent": "a", "memory_key": "own/fact"}
+    tok = _mint(seed.org, seed.ns, read_scope="own_user", read_user_id=f"user-{uuid.uuid4()}")
+    _write(control_plane_url, tok, "memory.set", {**body, "value": "mine"})
+    version = _write(control_plane_url, tok, "memory.get", body)["version"]
+    out = _write(control_plane_url, tok, "memory.delete_version", {**body, "version": str(version)})
+    assert out["tombstoned"] is True, out
+    assert _write(control_plane_url, tok, "memory.get", body)["found"] is False
 
 
 def test_another_users_memory_id_is_not_found(
