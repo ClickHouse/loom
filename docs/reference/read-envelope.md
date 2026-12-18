@@ -177,8 +177,9 @@ view lists everything.
 The bound holds for eight legs over 100 sources, three of them not current, where the
 memory, document and conversation legs each stop at the fan-out limit over 200
 namespaces and the other five legs were searched. No cut drops a leg or shortens the
-summary, which names every leg and every source that is not current, so more legs, legs
-that were not searched or long source names can keep a block above 1,000 characters.
+summary, which names every leg and up to five sources per state that is not current, so
+more legs, legs that were not searched or long source names can keep a block above 1,000
+characters.
 
 ## Continuation
 

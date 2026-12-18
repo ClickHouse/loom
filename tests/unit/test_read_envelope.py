@@ -210,15 +210,13 @@ def test_summary_shows_words_not_codes() -> None:
     assert "live source status-page" in every_leg.summary
 
 
-def test_the_sentence_names_no_namespace_outside_the_legs() -> None:
-    """A namespace the caller cannot read reaches no part of the block."""
-    shown, hidden = "team-docs", ("payroll", "board-minutes")
+def test_the_summary_names_no_namespace_a_leg_lists() -> None:
+    """The summary sentence names no namespace, even one a leg lists."""
+    shown = "team-docs"
     cov = _block(
         [_leg("knowledge", "partial", "fanout_limit").model_copy(update={"namespaces": [shown]})]
     )
     finished = finish_coverage(cov, empty=True, view="summary")
-    dumped = json.dumps(finished.model_dump(mode="json"))
-    assert not any(name in dumped for name in hidden)
     assert shown not in finished.summary
 
 

@@ -60,11 +60,7 @@ HeldBackReason = Literal[
 CutReason = Literal["deadline", "cap", "limit", "hub", "nodes", "reply_budget", "transport_ceiling"]
 CoverageView = Literal["summary", "full"]
 
-# The bound holds for eight legs, three cut by the fan-out limit over 200 namespaces and
-# five searched, over 100 sources with three not current. No cut shortens the summary
-# sentence or drops a leg, so more legs, legs not searched or long source names can
-# exceed it.
-# not a setting: the size the summary view cuts a block to, the same on every deployment
+# not a setting: the summary view's size; test_the_summary_view_fits_its_bound names its case
 SUMMARY_VIEW_MAX_CHARS = 1_000
 # not a setting: the summary sentence is fixed wording, the same on every deployment
 SUMMARY_NAMES_MAX = 5
@@ -184,18 +180,18 @@ class Cut(BaseModel):
     next_live: NextCall | None = None
 
 
-class _SetFieldsOnly(BaseModel):
+class _NullsLeftOut(BaseModel):
     """A part of the coverage block that leaves out its null fields.
 
     A leg or a source then carries no list of nulls.
     """
 
     @model_serializer(mode="wrap")
-    def _set_fields_only(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+    def _without_nulls(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         return {k: v for k, v in handler(self).items() if v is not None}
 
 
-class VectorLeg(_SetFieldsOnly):
+class VectorLeg(_NullsLeftOut):
     """The vector index method one namespace's leg read with."""
 
     namespace: str
@@ -204,7 +200,7 @@ class VectorLeg(_SetFieldsOnly):
     skipped: str | None = None
 
 
-class RerankLeg(_SetFieldsOnly):
+class RerankLeg(_NullsLeftOut):
     """The second-stage reranker a leg's head went through, or why it did not."""
 
     endpoint: str
@@ -219,7 +215,7 @@ class HeldBack(BaseModel):
     reason: HeldBackReason
 
 
-class LegCoverage(_SetFieldsOnly):
+class LegCoverage(_NullsLeftOut):
     """One corpus or source a read searched: its state and why."""
 
     # memory, knowledge, profile, conversations, tracker, catalog, live, or live:<name>.
@@ -243,7 +239,7 @@ class LegCoverage(_SetFieldsOnly):
     tier: str | None = None
 
 
-class SourceCoverage(_SetFieldsOnly):
+class SourceCoverage(_NullsLeftOut):
     """A source a read drew on, and how current its copy is."""
 
     name: str
@@ -413,8 +409,8 @@ def finish_coverage(
     only the sources that are not current, counting the rest in `sources_current`,
     drops the vector entries that used `vector_method` (the configured method) and were
     not skipped, then cuts names into the `*_more` counts and sources and legs to their
-    codes until the block fits (`_FITTING`). No cut drops a leg or the summary, so a
-    block can stay above the bound (`SUMMARY_VIEW_MAX_CHARS` says for which)."""
+    codes until the block fits (`_FITTING`). No cut drops a leg or the summary, so more
+    legs, legs not searched or long source names can keep a block above the bound."""
     out = cov.model_copy(deep=True)
     out.withheld = {r: n for r, n in out.withheld.items() if n > 0}
     out.trimmed = {r: n for r, n in out.trimmed.items() if n > 0}
