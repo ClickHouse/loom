@@ -1430,10 +1430,9 @@ def hook_override_check(home: Path, env: dict[str, str], project: Path | None) -
     winners = _hook_winners(found, labels)
     out: list[Check] = []
     for name, raw, source in found:
-        setting = f"{name}={_shown(raw)} in {source}"
         if name == "LOOM_SHUNT_READ_CAP":
             why = (
-                f"{setting}: the ranged-read cap is a bench arm "
+                f"{name}={_shown(raw)} in {source}: the ranged-read cap is a bench arm "
                 "(it measured no effect), not a product default — remove it unless you are "
                 "measuring it."
             )

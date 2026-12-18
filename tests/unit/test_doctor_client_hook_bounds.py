@@ -180,7 +180,7 @@ def test_the_hook_bound_is_parsed_as_javascript_number_parses_it(raw: str, expec
     assert math.isnan(got) if math.isnan(expected) else got == expected
 
 
-def test_a_long_run_of_digits_that_is_no_number_is_rejected_at_once(tmp_path: Path) -> None:
+def test_a_long_run_of_digits_that_is_no_number_is_rejected_at_once() -> None:
     start = time.perf_counter()
     # Large enough that a backtracking pattern fails the bound in seconds, not minutes.
     assert math.isnan(dc._js_number("9" * 20_000 + "ms"))
