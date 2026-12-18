@@ -66,7 +66,7 @@ revision the rule is not at is refused, a change of the rule's conditions ends t
 schedule, and a pause keeps it. Storing a schedule runs nothing.
 
 `list` prints two lines a rule, by id: its revision, source, whether it is enabled, its
-owner, its schedule, its last unattended run and when it is next due; then what it
+owner, its schedule, its last run of any kind and when it is next due; then what it
 selects, as JSON. The reason of a last run is printed for the rule's owner and for a
 caller who reads the rule's source. While the deployment makes no unattended run
 (`LOOM_COPY_RULE_RUNS_ENABLED` is off), `list`, `schedule` and `resume` print one line
@@ -737,7 +737,7 @@ def _delete(args: argparse.Namespace, base_url: str | None) -> int:
 
 
 def _last_run(rule: Mapping[str, Any], *, due: bool = True) -> str:
-    """What a rule's line says of its last unattended run and, with `due`, of when it
+    """What a rule's line says of its last run and, with `due`, of when it
     is next due. The reason follows the outcome when the server served one."""
     last = rule.get("last_run")
     words = "; never run"

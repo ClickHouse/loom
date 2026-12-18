@@ -1009,7 +1009,7 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # cannot draft again into the erased namespace.
     "query_history_sources.delete": ("loom.query_history_sources",),
     # A namespace's copy rules: namespace names, typed predicates and the owner's
-    # subject; and each rule's last unattended run: times, counts and codes. No memory
+    # subject; and each rule's last run: times, counts and codes. No memory
     # value in either; deleted for the destination and for the source alike, not counted.
     "copy_rules.delete": ("loom.memory_copy_rules", "loom.memory_copy_rule_runs"),
     # Which `acl-` namespaces hold a namespace's mirrored documents: names only, no

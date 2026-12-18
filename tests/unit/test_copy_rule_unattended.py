@@ -957,9 +957,10 @@ async def test_the_list_says_whether_unattended_runs_are_on(
     assert (await copy_rules.handle_copy_rule_list(asked)).unattended_runs_enabled is False
 
 
-async def test_the_owners_run_of_a_scheduled_rule_records_nothing(world: Any) -> None:
-    """A manual run is the owner's own, watched: it needs its revision, ignores the
-    schedule and the due time, and writes no run row."""
+async def test_the_owners_run_of_a_scheduled_rule_is_its_last_run(world: Any) -> None:
+    """A manual run is the owner's own, watched: it needs its revision and ignores the
+    schedule and the due time. It is stored as the rule's last run, which the next
+    scheduled run is due one interval after; its answer says no outcome."""
     world.read = [_memory("a")]
     assert (await requested()).outcome == "ran"
     world.read = [_memory("a"), _memory("b")]
@@ -967,7 +968,10 @@ async def test_the_owners_run_of_a_scheduled_rule_records_nothing(world: Any) ->
         await run(ALICE, dry_run=False)
     out = await run(ALICE, dry_run=False, revision=3)
     assert (out.applied, out.outcome, out.reason, out.source_counts) == (2, None, None, "served")
-    assert len(world.runs) == 1
+    assert [(r["trigger"], r["outcome"], r["applied"]) for r in world.runs] == [
+        ("request", "ran", 1),
+        ("manual", "ran", 2),
+    ]
     assert world.named[-1]["trigger"] == "manual"
     # Another person is still refused.
     bob = principal("admin", subject="bob", namespaces=(TEAM, SOURCE), service_account=False)

@@ -36,7 +36,7 @@ export interface CopyRuleSchedule {
   live: boolean;
 }
 
-/** A rule's newest unattended run. */
+/** A rule's newest run of any kind. */
 export interface CopyRuleLastRun {
   revision: number;
   /** What started it: `schedule`, or `request` for a run a service account asked for. */

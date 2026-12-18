@@ -3,7 +3,7 @@
 // adds, revises, enables, pauses, schedules and deletes it here, and an admin of the
 // namespace deletes any rule. A writer previews a rule, its owner runs it from the preview,
 // and Past runs lists the records previews and runs left. Every viewer reads each rule's
-// schedule, what its last unattended run did and when the next is due. Every name, owner,
+// schedule, what its last run did and when the next is due. Every name, owner,
 // revision, count and time shown is the server's.
 import { useEffect, useId, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
@@ -407,7 +407,7 @@ function RuleList() {
 }
 
 /** A rule's Schedule cell: the owner's switch, or the schedule in words for anyone else,
- *  then what the last unattended run did and when the next is due. */
+ *  then what the last run did and when the next is due. */
 function ScheduleCell({
   rule,
   runsOn,
@@ -457,7 +457,7 @@ function ScheduleCell({
   );
 }
 
-/** What a rule's last unattended run did, in lines every viewer reads, and when the next
+/** What a rule's last run did, in lines every viewer reads, and when the next
  *  is due while its schedule is live on a deployment that makes the runs. */
 function ScheduleState({ rule, runsOn }: { rule: CopyRule; runsOn: boolean }) {
   const run = rule.last_run ?? null;

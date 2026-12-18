@@ -120,24 +120,14 @@ async def run_unattended(
                     )
             except TimeoutError:
                 break
-        await run_repo.insert(
-            run_repo.run_row(
-                org=org,
-                namespace=namespace,
-                rule_id=rule_id,
-                from_namespace=str(stored["from_namespace"]),
-                revision=int(stored["revision"]),
-                trigger=trigger,
-                started_at=now,
-                finished_at=naive_utc_now(),
-                outcome=outcome,
-                reason=reason,
-                applied=output.applied,
-                failed=output.failed,
-                # After the run: the proposals it found undecided and the ones it wrote.
-                pending=output.pending + output.applied,
-                version=await run_repo.next_run_version(org, namespace, rule_id),
-            )
+        await copy_rules.store_run(
+            stored,
+            output,
+            trigger=trigger,
+            started_at=now,
+            finished_at=naive_utc_now(),
+            outcome=outcome,
+            reason=reason,
         )
     answer = output.model_copy(update={"outcome": outcome, "reason": reason})
     if trigger == "schedule":
@@ -202,9 +192,7 @@ async def _made(
         log.exception("copy rule %s: the unattended run failed", stored["rule_id"])
         code = "usage_unavailable" if conditions.served_to is not None else "error"
         return _nothing(stored), "failed", code
-    if not output.applied and (output.reasons or {}).get("deferred"):
-        return output, "waiting", "deferred"
-    return output, "ran", ""
+    return output, *copy_rules.run_outcome(output)
 
 
 def _nothing(stored: dict[str, Any], *, truncated: bool = False) -> MemoryCopyRuleRunOutput:

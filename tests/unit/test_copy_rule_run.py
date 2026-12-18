@@ -60,10 +60,11 @@ ROBOT = principal("admin", subject="alice", namespaces=BOTH, service_account=Tru
 def writes(stubbed: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
     """An enabled rule at revision 3 and a `copy_one` that records the key it is asked
     to copy and answers `applied`, or raises what `stubbed.raises` holds for the key.
-    The rule's claim is recorded in `stubbed.claims` and held while `stubbed.claimed`."""
+    The rule's claim is recorded in `stubbed.claims` and held while `stubbed.claimed`,
+    and the run rows stored in `stubbed.run_rows`, on a fleet that runs their table."""
     stubbed.rules["runbooks"] = _rule(enabled=True)
     stubbed.written, stubbed.named, stubbed.raises = [], [], {}
-    stubbed.claims, stubbed.claimed = [], True
+    stubbed.claims, stubbed.claimed, stubbed.run_rows = [], True, []
 
     async def copy_one(row: Any, **named: Any) -> Outcome:
         stubbed.written.append((row.memory_key, named["namespace"], named["origin"]))
@@ -77,8 +78,20 @@ def writes(stubbed: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
         stubbed.claims.append((name, named))
         yield stubbed.claimed
 
+    async def insert(row: dict[str, Any], **_: Any) -> None:
+        stubbed.run_rows.append(row)
+
+    async def next_run_version(*_: Any) -> int:
+        return len(stubbed.run_rows) + 1
+
+    async def every_replica(_ch: Any, _migration: int) -> bool:
+        return True
+
     monkeypatch.setattr(copy_rules, "copy_one", copy_one)
     monkeypatch.setattr(copy_rules.leases, "holding", holding)
+    monkeypatch.setattr(copy_rules.run_repo, "insert", insert)
+    monkeypatch.setattr(copy_rules.run_repo, "next_run_version", next_run_version)
+    monkeypatch.setattr(copy_rules, "fleet_at", every_replica)
     return stubbed
 
 
@@ -206,6 +219,49 @@ async def test_a_run_writes_each_new_match_and_names_it(writes: Any) -> None:
         ("a", "applied", "copy-of-a"),
         ("c", "applied", "copy-of-c"),
     ]
+
+
+async def test_a_persons_run_is_stored_as_the_rules_last_run(
+    writes: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a person's run that wrote stores no run row, so `memory.copy_rule.list`
+    answers the rule as never run; when a preview stores one; or when the row is not
+    recorded as an unattended run's would be."""
+    writes.read = [_memory("a"), _memory("b")]
+    writes.copies["pending"] = 1
+    await run(ALICE)
+    assert writes.run_rows == []
+    await real()
+    (row,) = writes.run_rows
+    assert {k: row[k] for k in ("rule_id", "revision", "trigger", "started_at")} == {
+        "rule_id": "runbooks",
+        "revision": 3,
+        "trigger": "manual",
+        "started_at": NOW,
+    }
+    # After the run: the proposals it found undecided and the ones it wrote.
+    assert (row["outcome"], row["reason"], row["applied"], row["failed"], row["pending"]) == (
+        "ran",
+        "",
+        2,
+        0,
+        3,
+    )
+    # A run the rule's bound deferred whole is recorded `waiting`.
+    writes.copies["pending"] = MAX_PENDING
+    await real()
+    assert [(r["outcome"], r["reason"], r["applied"]) for r in writes.run_rows[1:]] == [
+        ("waiting", "deferred", 0)
+    ]
+    # Where a replica does not run the table yet, the run is made and stores no row.
+    writes.copies["pending"] = 0
+
+    async def not_yet(_ch: Any, _migration: int) -> bool:
+        return False
+
+    monkeypatch.setattr(copy_rules, "fleet_at", not_yet)
+    assert (await real()).applied == 2
+    assert len(writes.run_rows) == 2
 
 
 async def test_a_rule_holds_at_most_its_bound_of_undecided_proposals(writes: Any) -> None:

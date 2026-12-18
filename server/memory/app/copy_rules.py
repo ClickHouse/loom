@@ -153,6 +153,48 @@ def _run_busy() -> OverloadedError:
     return OverloadedError("another run of this copy rule is writing; retry shortly")
 
 
+def run_outcome(output: MemoryCopyRuleRunOutput) -> tuple[str, str]:
+    """The outcome and reason of a run that evaluated its rule: `waiting` when the rule's
+    bound deferred every match and nothing was proposed, else `ran`."""
+    if not output.applied and (output.reasons or {}).get("deferred"):
+        return "waiting", "deferred"
+    return "ran", ""
+
+
+async def store_run(
+    stored: dict[str, Any],
+    output: MemoryCopyRuleRunOutput,
+    *,
+    trigger: str,
+    started_at: datetime,
+    finished_at: datetime,
+    outcome: str,
+    reason: str,
+) -> None:
+    """Store a run of the rule `stored` as its last run, under the claim its runs take,
+    replacing the run before it (`loom.memory_copy_rule_runs`)."""
+    org, namespace, rule_id = str(stored["org"]), str(stored["namespace"]), str(stored["rule_id"])
+    await run_repo.insert(
+        run_repo.run_row(
+            org=org,
+            namespace=namespace,
+            rule_id=rule_id,
+            from_namespace=str(stored["from_namespace"]),
+            revision=int(stored["revision"]),
+            trigger=trigger,
+            started_at=started_at,
+            finished_at=finished_at,
+            outcome=outcome,
+            reason=reason,
+            applied=output.applied,
+            failed=output.failed,
+            # After the run: the proposals it found undecided and the ones it wrote.
+            pending=output.pending + output.applied,
+            version=await run_repo.next_run_version(org, namespace, rule_id),
+        )
+    )
+
+
 # The whole audit subject of the run this request made, which `run_audit_subject`
 # prefers to the answer: an answer may withhold the source's counts from its caller,
 # and the stored row holds them for the readers of the source. It lives for one request.
@@ -334,7 +376,7 @@ def _schedule_left(
 
 async def handle_copy_rule_list(input: MemoryCopyRuleListInput) -> MemoryCopyRuleListOutput:
     """The namespace's live rules by id, or the one named, each with its last
-    unattended run and when it is next due. One read of the run rows serves the call,
+    run and when it is next due. One read of the run rows serves the call,
     by the ids listed, and a namespace with no rule makes none. A run read that fails
     fails the call: a rule whose run state could not be read is never answered as one
     that never ran."""
@@ -473,6 +515,7 @@ async def handle_copy_rule_run(input: MemoryCopyRuleRunInput) -> MemoryCopyRuleR
             _run_claim(input.org, input.namespace, input.rule_id), ttl_s=RUN_CLAIM_TTL_S
         )
     )
+    now = naive_utc_now()
     async with claim as held:
         if not held:
             raise _run_busy()
@@ -484,9 +527,21 @@ async def handle_copy_rule_run(input: MemoryCopyRuleRunInput) -> MemoryCopyRuleR
             actor=acting_actor(),
             audit_actor=acting_subject(),
             trigger="manual",
-            now=naive_utc_now(),
+            now=now,
             ch=get_client(),
         )
+        # The rule's last run, of any kind, as a run nobody is present for stores it.
+        if not input.dry_run and await fleet_at(get_client(), COPY_RULE_RUNS_MIGRATION):
+            outcome, reason = run_outcome(out)
+            await store_run(
+                stored,
+                out,
+                trigger="manual",
+                started_at=now,
+                finished_at=naive_utc_now(),
+                outcome=outcome,
+                reason=reason,
+            )
     if not input.dry_run:
         _RUN_SUBJECT.set(_whole_subject(out, stored, "manual"))
     return out.model_copy(update={"rows": _listed_rows(out.rows, input.limit)})
@@ -976,7 +1031,7 @@ def _view(row: dict[str, Any]) -> CopyRule:
 
 
 def _listed(row: dict[str, Any], run: Mapping[str, Any] | None, *, reason_served: bool) -> CopyRule:
-    """`row` as the list answers it: with `run`, its last unattended run, and when it
+    """`row` as the list answers it: with `run`, its last run, and when it
     is next due. Every viewer of the destination reads the run's outcome, times and
     counts, which are the destination's; the reason only when `reason_served`."""
     last = (
