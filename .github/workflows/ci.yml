@@ -440,6 +440,41 @@ jobs:
           LOOM_TEST_REQUIRE_SANDBOX: "1"
         run: pytest tests/unit/test_repo_job_sandbox_hostile.py tests/unit/test_jvm_build.py -q -p randomly --randomly-seed="${GITHUB_RUN_ID}${GITHUB_RUN_ATTEMPT}"
 
+  local-model:
+    needs: validate-ref
+    name: document windows under the local models' tokenizers
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # The local_model cases skip where the local embedder's libraries or a local model's
+    # pinned tokenizer files are absent; LOOM_TEST_REQUIRE_LOCAL_MODEL=1 turns that skip
+    # into a failure here.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        id: python
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: false
+      - name: Install Loom from uv.lock (dev, code, local-embedder extras)
+        env:
+          PYTHON_PATH: ${{ steps.python.outputs.python-path }}
+        run: |
+          uv sync --locked --python "${PYTHON_PATH}" --extra dev --extra code --extra local-embedder
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      # Every local model's tokenizer files at its pinned revision, checked by sha256, in
+      # the default model directory the unit tests read.
+      - name: Fetch the local models' tokenizer files
+        run: python -c 'from server.embedding import local_models as m; [print(m.tokenizer_dir(a)) for a in m.PINNED]'
+      - name: pytest the local_model cases
+        env:
+          LOOM_TEST_REQUIRE_LOCAL_MODEL: "1"
+        run: pytest tests/unit/test_windows_fit_embedder.py -m local_model -q -p randomly --randomly-seed="${GITHUB_RUN_ID}${GITHUB_RUN_ATTEMPT}"
+
   schema-check:
     name: schema.sql in sync with migrations
     needs: [validate-ref, clickhouse]
@@ -1284,6 +1319,7 @@ jobs:
           tests/integration/test_copy_rule_unattended.py
           tests/integration/test_copy_rule_runs_worker.py
           tests/integration/test_instructions.py
+          tests/integration/test_new_op_roles.py
           tests/integration/test_cost_summary.py::test_by_model_org_wide_reads_only_the_tokens_namespaces
           tests/integration/test_egress_allowlist.py
       # The usage meter's billing cases include a POLICY_FORBIDDEN refusal, so they run
@@ -1667,6 +1703,7 @@ jobs:
           tests/integration/test_scim_users_pg.py
           tests/integration/test_upstream_budget_stores.py
           tests/integration/test_revocation_deltas_pg.py
+          tests/integration/test_upstream_draw_fleet.py
           tests/integration/test_audit_verifier.py
           tests/integration/test_bench_drain_rate.py
           tests/integration/test_pg_lanes.py

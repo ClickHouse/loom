@@ -1156,7 +1156,8 @@ async def provider_report() -> None:
     LOOM_LLM_PROVIDER was inferred to and from what (silent when explicit).
     Then the embedder dim probe, which catches a LOOM_EMBEDDING_MODEL vs
     LOOM_EMBEDDING_DIM mismatch; it falls back gracefully for a fake/keyless
-    embedder.
+    embedder. Last, a warning per knowledge window setting past the embedder's
+    limit, which its windows are cut at instead.
     """
     from server.embedding import embedder as _embedder_mod
     from server.llm.client import log_conflict_resolver_resolution, log_llm_provider_resolution
@@ -1172,6 +1173,12 @@ async def provider_report() -> None:
             "embedding dim probe failed (%s); using settings.embedding_dim",
             e,
         )
+    try:
+        from server.knowledge.app import window_settings
+
+        window_settings.warn_past_limit()
+    except Exception as e:  # noqa: BLE001 — an embedder that cannot be built never fails boot
+        logging.getLogger(__name__).warning("knowledge window settings not checked: %s", e)
 
 
 async def probe_vector_capabilities(ch: Any) -> None:

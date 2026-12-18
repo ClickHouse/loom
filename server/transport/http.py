@@ -1148,11 +1148,16 @@ def _emit_event(
 async def _route_miss(request: Request, exc: Exception) -> Response:
     """A 404, answered by the app's handler of every HTTP error. A POST to `/v1/<name>`
     that matched no route names no operation, and is answered as `loom_op` answers one:
-    `UNKNOWN_OP` with the closest names."""
+    `UNKNOWN_OP` with the closest names. A browser's page load of a path no route serves
+    outside the API is the dashboard's, which says no page is there (`missing_page`)."""
     from starlette.exceptions import HTTPException as StarletteHTTPException
+
+    from server.identity.app.dashboard_routes import missing_page
 
     name = request.url.path.removeprefix("/v1/")
     missed = "endpoint" not in request.scope  # a matched route raises its own 404
+    if missed and (page := await missing_page(request)) is not None:
+        return page
     if request.method == "POST" and missed and name != request.url.path and "/" not in name:
         # The search is linear in the name: it runs only on a name the answer can repeat.
         known = shown_name(name) is not None

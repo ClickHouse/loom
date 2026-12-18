@@ -661,7 +661,7 @@ describe("ErasuresPanel", () => {
       verified_at: null,
     });
     render(<ErasuresPanel />);
-    fireEvent.click(await screen.findByRole("button", { name: /Details of the erasure of namespace=ns1 requested/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /Details of the erasure of namespace ns1 requested/ }));
     const dialog = await screen.findByRole("dialog", { name: "Erasure details" });
     expect(await within(dialog).findByText("Not checked yet")).toBeInTheDocument();
   });
@@ -684,12 +684,56 @@ describe("ErasuresPanel", () => {
       verified_at: "2000-01-01 00:00:09",
     });
     render(<ErasuresPanel />);
-    fireEvent.click(await screen.findByRole("button", { name: /Details of the erasure of namespace=ns1/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /Details of the erasure of namespace ns1/ }));
     const dialog = await screen.findByRole("dialog", { name: "Erasure details" });
     expect(await within(dialog).findByText("residue in loom.memory")).toBeInTheDocument();
     expect(within(dialog).getByText("loom.memory: 2")).toBeInTheDocument();
     expect(within(dialog).queryByText(/loom.chunks/)).toBeNull();
     expect(api.getErasureStatus).toHaveBeenCalledWith("e1", expect.anything());
+  });
+
+  // Fails when a scope shows its raw ledger value (`namespace_list={"namespaces": …}`,
+  // `user_id=dana`), when a long list fills the row, or when the list's external flag is
+  // not said in words; the details dialog names every namespace.
+  it("names each erasure's scope in words", async () => {
+    const list = (names: string[], external?: boolean) =>
+      JSON.stringify(external === undefined ? names : { namespaces: names, external });
+    vi.mocked(api.listErasures).mockResolvedValueOnce({
+      rows: [
+        { ...ROW, erasure_id: "a", scope_type: "namespace_list", scope_value: list(["team-y", "quinn-team"], true) },
+        { ...ROW, erasure_id: "b", scope_type: "namespace_list", scope_value: list(["a1", "a2", "a3", "a4", "a5"]) },
+        { ...ROW, erasure_id: "c", scope_type: "namespace_list", scope_value: list(["solo"], false) },
+        { ...USER_ROW, erasure_id: "d" },
+        { ...ROW, erasure_id: "e" },
+        {
+          ...ROW,
+          erasure_id: "f",
+          scope_type: "session",
+          scope_value: JSON.stringify({ namespace: "ns1", session_id: "s-9" }),
+        },
+      ],
+    });
+    render(<ErasuresPanel />);
+    const table = await screen.findByRole("table", { name: "Erasures" });
+    await within(table).findByText("2 namespaces: team-y, quinn-team");
+    expect(within(table).getByText("5 namespaces: a1, a2, a3 and 2 more")).toBeInTheDocument();
+    expect(within(table).getByText("1 namespace: solo")).toBeInTheDocument();
+    expect(within(table).getAllByText("External systems erased too")).toHaveLength(2);
+    expect(within(table).getByText("External systems left out")).toBeInTheDocument();
+    expect(within(table).getByText("User id dana")).toBeInTheDocument();
+    expect(within(table).getByText("Namespace ns1")).toBeInTheDocument();
+    expect(within(table).getByText("Session s-9 in ns1")).toBeInTheDocument();
+    expect(within(table).queryByText(/[{=]/)).toBeNull();
+    expect(screen.getByRole("button", { name: /Details of the erasure of 5 namespaces: a1, a2, a3 and 2 more/ }));
+
+    vi.mocked(api.getErasureStatus).mockResolvedValueOnce({
+      ...userStatus(),
+      scope_type: "namespace_list",
+      scope_value: list(["a1", "a2", "a3", "a4", "a5"]),
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Details of the erasure of 5 namespaces/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Erasure details" });
+    expect(await within(dialog).findByText("5 namespaces: a1, a2, a3, a4, a5")).toBeInTheDocument();
   });
 
   it.each(["failed", "completed"] as const)(
@@ -712,7 +756,7 @@ describe("ErasuresPanel", () => {
         verified_at: null,
       });
       render(<ErasuresPanel />);
-      fireEvent.click(await screen.findByRole("button", { name: /Details of the erasure of namespace=ns1/ }));
+      fireEvent.click(await screen.findByRole("button", { name: /Details of the erasure of namespace ns1/ }));
       const dialog = await screen.findByRole("dialog", { name: "Erasure details" });
       expect(await within(dialog).findByText("Counts unavailable")).toBeInTheDocument();
       expect(within(dialog).queryByText("Nothing")).toBeNull();

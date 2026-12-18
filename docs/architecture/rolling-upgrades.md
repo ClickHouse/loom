@@ -10211,6 +10211,112 @@ in ClickHouse as before.
      `frontend/src/views/Runs.detail.test.tsx` check N's side; the mixed-version gate does
      not check this rule.
 
+498. **`memory.get` says whether the namespace shares the key** (`include_shared` in,
+     `shared` out; no migration, no stored form): N answers `shared` on a read that sends
+     `include_shared`, from the key's `loom.shared` row (its Postgres head under the
+     Postgres authority), the copy `memory.demote` removes. N-1 ignores the field, as
+     rule 12 says, and answers without `shared`. N's memory drawer leaves Stop sharing out
+     only when `shared` is false, so a drawer an N-1 replica answered offers it on every
+     memory, as N-1's own does. Nothing is stored, so a rollback leaves nothing behind.
+     `tests/unit/test_memory_get_if_version.py` and
+     `frontend/src/components/MemoryInspector.lifecycle.test.tsx` check N's side; the
+     mixed-version gate does not check this rule.
+
+499. **Every request of a knowledge-source client draws from its upstream budget** (no
+     migration): N draws each request of a sync turn, an op's probe, a live search, a push
+     renewal and a person erasure's lookup from the source credential's budget, and deletes
+     the per-process pacing of the chat client and of the page store, with the chat
+     source's `next_due_at` gate. A turn whose budget store does not answer sends nothing
+     and ends `upstream_budget_unavailable`, and a rate-limited turn records the budget's
+     pause as `paused_until` in the sync state. N clears `next_due_at` on each chat-source
+     turn. While both builds serve:
+     - N-1 draws nothing and keeps its own pacing and its `next_due_at` gate. Its calls
+       reach a budget only through the rate-limit headers and throttles that N's calls
+       meet, which count N-1's traffic too.
+     - N-1 reads `paused_until` as an unknown detail key and drops it from the sync block,
+       shows `upstream_budget_unavailable` as the raw status, and lists such a source among
+       the failing sources until a turn of either build replaces it.
+     - N shows no `next_due_at` that an N-1 turn recorded for a chat source; the next N
+       turn clears it.
+
+     A rollback leaves `paused_until` unread and N-1's gate starts from an empty
+     `next_due_at`. `tests/unit/test_upstream_draw.py`,
+     `tests/unit/test_client_draws.py`, `tests/unit/test_source_sync_budget.py` and
+     `tests/integration/test_upstream_draw_fleet.py` check N's side; the mixed-version
+     gate does not check this rule.
+
+500. **A coding-agent token refused for its session says so**
+     (`reason: sign_in_required` on `/v1/me/personal_tokens.create`'s
+     `AUTH_INSUFFICIENT`; no migration): N's refusal of a session that is no password
+     or SSO sign-in carries the reason, and N's dashboard words it as the token's
+     refusal, not the role's. N-1's
+     refusal carries no reason, so a dashboard on N whose request an N-1 replica answered
+     words it as a role refusal, as N-1's own does; N-1's dashboard ignores the reason.
+     The code, the status and the message are unchanged. Nothing is stored, so a rollback
+     leaves nothing behind. `tests/unit/test_mirror_reader_identity.py` and
+     `frontend/src/lib/errorWords.test.ts` check N's side; the mixed-version gate does not
+     check this rule.
+
+501. **`admin.users` says who is a person, and how many org admins the org has**
+     (`UserSummary.is_service_account`, `AdminUsersOutput.org_admin_count`; no
+     migration): without `include_service_accounts`, N leaves out, by form, the service
+     accounts Loom makes (`sa:…`) and the grant principals of collections (`user:`,
+     `group:`, `agent:`, `everyone`), and lists every other subject. N-1 lists only a
+     subject with a contact email or a password on a namespace it owns. So N lists, by
+     default, a person granted before their first call or signing in with a user token,
+     and a custom subject `loom mint-token` gave a service-account token (such as
+     `ci-bot`), whom N-1 lists only with `include_service_accounts`. N marks each listed
+     user with `is_service_account`: true for the `sa:` form, false with evidence of a
+     person (a contact email or a password on a namespace it owns, the namespace Loom
+     provisions for a person's token, `personal-…`, or a `human:` audit row), null
+     without evidence either way, which N's dashboard words "token / SA". N also answers
+     `org_admin_count`, the org's live org admins, where org admins are kept and the page
+     lists a user. N-1 answers neither field. While both builds serve, the same call lists
+     such a subject or not, by the replica that answered. On an N-1 answer N's dashboard
+     words every account that signs in without a password "token / SA", as N-1's does,
+     and leaves "Remove org admin" enabled for the only org admin, which
+     `org.admin.remove` refuses on either build. N-1's dashboard and SDKs ignore both
+     fields. Nothing is stored, so a rollback leaves nothing behind.
+     `tests/unit/test_admin_users_restricted_namespace.py`,
+     `tests/unit/test_admin_users_platform_list.py`, `tests/unit/test_list_ops_page.py`,
+     `tests/integration/test_grants.py` and `frontend/src/views/admin/Users.test.tsx`
+     check N's side; the mixed-version gate does not check this rule.
+
+502. **A page load of an unknown address answers the dashboard** (no migration): N
+     answers a browser's page load (a GET or HEAD that accepts HTML) of a path no route
+     serves, outside `/v1`, `/mcp` and `/.well-known`, with the dashboard and status
+     404, also where `dashboard_redirect_url` sends other page loads elsewhere, and the
+     dashboard says no page is at that address, with a button that opens Memories. A
+     path under a page's first segment (`/admin/nonexistent`) is served by that page's
+     route, so it answers 200 and shows the same page. Any other request keeps the JSON
+     404, as does such a page load where no bundle is built. N-1 answers the JSON 404, and
+     its dashboard opens the landing page for an unknown `/admin/…` address. While both
+     builds serve, a reload of such an address answers either way. Nothing is stored, so
+     a rollback leaves nothing behind. `tests/unit/test_dashboard_routes.py`,
+     `frontend/src/lib/state.test.ts`, `frontend/src/App.boot.test.tsx` and
+     `frontend/src/layout/Sidebar.test.tsx` check N's side; the mixed-version gate does
+     not check this rule.
+
+503. **The excerpt columns' text indexes, and a conflict check bounded to its candidates**
+     (migration `275_memory_excerpt_text_indexes.sql`; setting
+     `memory_conflict_candidates_max`): the migration adds three `text` indexes to
+     `loom.memory_embeddings`, metadata only, so nothing is gated. N-1's lexical pool
+     names no index; on N's schema ClickHouse reads them for its `hasAnyTokens` match,
+     under `FINAL` in exact mode by default, and its statement keeps the index's direct
+     read off, so it returns the rows it returned before. N's pool ranks through the
+     indexes, reads the distances of its page's rows above the cut by key and ranks the
+     rows at the cut's score by distance; a part written before the migration has no
+     index, and both builds read it whole until `scripts/ops/materialize_partitions.py`
+     builds them ([upgrades](../operations/upgrades.md#memory-searchs-text-indexes)). N's
+     conflict check reads at most the setting's nearest vectors and their rows, where N-1
+     widens its candidate read and then scans the scope, so while both serve a write whose
+     nearest vectors are all of dead rows may weigh peers on N-1 and fewer on N; a close
+     pinned row refuses it on both. N-1 does not know the setting and ignores an override
+     of it. Nothing is written by either read, and a rollback leaves the indexes, which
+     N-1 reads as above. `tests/unit/test_memory_lexical_pool.py` runs N's statements on
+     the table with and without the indexes, `tests/unit/test_conflict_peer_two_stage.py`
+     checks the bounded read, and the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

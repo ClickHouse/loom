@@ -242,6 +242,36 @@ The same migration drops the word columns and text indexes migration 185 added t
 `memory_embeddings` (`content_excerpt_cased`, `content_excerpt_plain`), which no release
 reads.
 
+## Memory search's text indexes
+
+Migration 275 adds a text index on each of the lowercase, stem and lemma excerpt columns
+of `loom.memory_embeddings` (`content_excerpt_text`, `content_excerpt_stem_text`,
+`content_excerpt_lemma_text`), which `memory.search`'s lexical pool reads
+([text indexes](../architecture/clickhouse.md#text-indexes-and-lexical-search)). It changes
+metadata only: inserts and merges build the indexes into every new part, whichever build
+writes it. Parts written before it stay without them until they are built, out of band, a
+partition at a time, all three in one mutation per partition; until then the pool reads
+those parts whole, and the `memory_text_indexes` check of `ops.health` warns with the
+count of those parts per index and this command:
+
+```bash
+python -P -m scripts.ops.materialize_partitions --table memory_embeddings \
+  --index content_excerpt_text --index content_excerpt_stem_text \
+  --index content_excerpt_lemma_text --yes
+```
+
+Each build reads the partition's three excerpt columns once and writes only the index
+files.
+
+## The conflict check's vector method
+
+A write's conflict check reads its candidate vectors on the namespace's memory vector
+method: the namespace's memory `method` row, or `LOOM_VECTOR_METHOD_DEFAULT_MEMORY` where
+it has none. No other read takes that method or that setting. On `exact`, every write
+reads its candidates at full precision, which on a large namespace costs several times
+the CPU of a codes-first read. An install that set the setting to `exact` sets it to
+`codes_first` before the upgrade unless it wants that cost on every write.
+
 ## Session search's word indexes and statistics
 
 Two migrations add what `conversation.search` ranks words with

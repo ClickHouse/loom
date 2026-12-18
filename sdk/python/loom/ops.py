@@ -44,6 +44,8 @@ class OpSpec:
     # The op's `agent` defaults to every agent's rows ("*"): `Agent.call` sends
     # "*" there, not its own name, unless the caller names an agent.
     every_agent: bool = False
+    # The op's contract number (`Operation.contract`); 0 while its schema is not pinned.
+    contract: int = 0
 
 
 OpName = Literal[
@@ -7988,6 +7990,7 @@ class AdminUsersOutput(TypedDict, total=False):
     total_pending_elevations: NotRequired[int]
     total_active_last_7d: NotRequired[int]
     platform_admins_configured: Required[list[str]]
+    org_admin_count: NotRequired[Optional[int]]
 
 
 class UserSummary(TypedDict, total=False):
@@ -7998,6 +8001,7 @@ class UserSummary(TypedDict, total=False):
     is_org_admin: NotRequired[Optional[bool]]
     last_active: NotRequired[Optional[str]]
     has_password_auth: NotRequired[bool]
+    is_service_account: NotRequired[Optional[bool]]
 
 
 class UserNamespaceGrant(TypedDict, total=False):
@@ -14113,6 +14117,9 @@ class CostSummaryInput(TypedDict, total=False):
                 "traffic_class",
                 "instance_label",
                 "build_commit",
+                "prompt_id",
+                "run_id",
+                "session_id",
             ]
         ]
     ]
@@ -14144,6 +14151,9 @@ class CostSummaryBody(TypedDict, total=False):
                 "traffic_class",
                 "instance_label",
                 "build_commit",
+                "prompt_id",
+                "run_id",
+                "session_id",
             ]
         ]
     ]
@@ -14163,6 +14173,7 @@ class CostSummaryOutput(TypedDict, total=False):
     total_cost_usd: Required[float]
     cache_hits: NotRequired[int]
     cache_saved_usd: NotRequired[float]
+    group_by_values: NotRequired[list[str]]
 
 
 class CostSummaryRow(TypedDict, total=False):
@@ -14191,6 +14202,21 @@ class CostSummaryRow(TypedDict, total=False):
     response_tokens: NotRequired[Optional[int]]
     response_tokens_basis: NotRequired[Literal["estimated_bytes_by_class"]]
     unpriced_ops: NotRequired[int]
+    prompt_id: NotRequired[Optional[str]]
+    run_id: NotRequired[Optional[str]]
+    session_id: NotRequired[Optional[str]]
+    started_at: NotRequired[Optional[str]]
+    calls: NotRequired[Optional[int]]
+    calls_empty: NotRequired[Optional[int]]
+    loom_ms: NotRequired[Optional[int]]
+    provider_wait_ms: NotRequired[Optional[int]]
+    first_evidence_ms: NotRequired[Optional[int]]
+    top_ops: NotRequired[Optional[list["OpCount"]]]
+
+
+class OpCount(TypedDict, total=False):
+    op: Required[str]
+    n: Required[int]
 
 
 class CuratorOpinionsRequestInput(TypedDict, total=False):
@@ -21097,6 +21123,7 @@ class KnowledgeSourceSync(TypedDict, total=False):
     verified_gap_seconds: NotRequired[int]
     outside_bound: NotRequired[str]
     next_due_at: NotRequired[str]
+    paused_until: NotRequired[str]
     slack_changes_reflected_at: NotRequired[str]
     slack_reply_edits_reflected_at: NotRequired[str]
     slack_old_reply_edits_reflected_at: NotRequired[str]
@@ -24173,6 +24200,7 @@ class MemoryGetOutput(TypedDict, total=False):
     locked_by: NotRequired[str]
     recall_by_agent: NotRequired[list["RecallByAgent"]]
     sensitivity: NotRequired[str]
+    shared: NotRequired[Optional[bool]]
 
 
 class EventRef(TypedDict, total=False):
@@ -24701,7 +24729,7 @@ class CopyRuleLastRun(TypedDict, total=False):
 
 
 class MemoryCopyRuleRunInput(TypedDict, total=False):
-    "Preview a copy rule memory by memory, or with `dry_run: false` propose each new match."
+    "Preview a copy rule memory by memory, or with `dry_run: false` propose each new match"
 
     org: Required[str]
     namespace: Required[str]
@@ -24712,7 +24740,7 @@ class MemoryCopyRuleRunInput(TypedDict, total=False):
 
 
 class MemoryCopyRuleRunBody(TypedDict, total=False):
-    "Preview a copy rule memory by memory, or with `dry_run: false` propose each new match."
+    "Preview a copy rule memory by memory, or with `dry_run: false` propose each new match"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -24808,7 +24836,7 @@ class MemoryCopyRuleSetOutput(TypedDict, total=False):
 
 
 class MemoryCopyToInput(TypedDict, total=False):
-    "Self-service copy of a memory into another namespace."
+    "Write a live copy of a memory into another namespace now, with no review."
 
     from_org: Required[str]
     from_namespace: Required[str]
@@ -24823,7 +24851,7 @@ class MemoryCopyToInput(TypedDict, total=False):
 
 
 class MemoryCopyToBody(TypedDict, total=False):
-    "Self-service copy of a memory into another namespace."
+    "Write a live copy of a memory into another namespace now, with no review."
 
     from_org: Required[str]
     from_namespace: Required[str]
@@ -25768,6 +25796,7 @@ class MemoryGetInput(TypedDict, total=False):
     fields: NotRequired[list[str]]
     follow: NotRequired[bool]
     include_reviews: NotRequired[bool]
+    include_shared: NotRequired[bool]
 
 
 class MemoryGetBody(TypedDict, total=False):
@@ -25787,6 +25816,7 @@ class MemoryGetBody(TypedDict, total=False):
     fields: NotRequired[list[str]]
     follow: NotRequired[bool]
     include_reviews: NotRequired[bool]
+    include_shared: NotRequired[bool]
 
 
 class MemoryGetByIdInput(TypedDict, total=False):
@@ -30820,17 +30850,18 @@ class TuneEvidence(TypedDict, total=False):
 
 
 class ChunkingPreview(TypedDict, total=False):
-    "The same document sample cut at the current values and at the proposed ones."
+    "The same documents cut at the current window and at the proposed one."
 
     before: Required["ChunkStats"]
     after: Required["ChunkStats"]
 
 
 class ChunkStats(TypedDict, total=False):
-    "What a document sample is cut into at one chunk size and stride, by the chunker each"
+    "What a document sample's documents of one content class are cut into at one window,"
 
-    size: Required[int]
-    stride: Required[int]
+    content_class: Required[str]
+    window_tokens: Required[int]
+    stride_share: Required[float]
     chunks: Required[int]
     min_chars: Required[int]
     median_chars: Required[int]
@@ -30839,11 +30870,10 @@ class ChunkStats(TypedDict, total=False):
     sections: Required[int]
     sections_cut: Required[int]
     max_input_tokens: Required[int]
-    over_input_limit: NotRequired[Optional[int]]
 
 
 class ChunkingSample(TypedDict, total=False):
-    "The namespace's documents re-chunked in process at the current values: no model is"
+    "The namespace's documents read and classed in process, those of the class with the"
 
     cap: Required[int]
     population: NotRequired[Optional[int]]
@@ -30852,6 +30882,7 @@ class ChunkingSample(TypedDict, total=False):
     load_cap: Required[int]
     embedder_model: Required[str]
     input_token_limit: NotRequired[Optional[int]]
+    classes: NotRequired[dict[str, int]]
     current: Required["ChunkStats"]
 
 

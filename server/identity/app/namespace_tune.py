@@ -18,8 +18,9 @@ text written from stored entity names, and once accepted it goes into extraction
 as written while the type is among the namespace's first 20 accepted types by name, which
 the draft's `limits` say.
 
-The document drafts (the chunk size and stride, an extractor route per format) come from
-`server.knowledge.app.tune`, which cuts a sample of the documents again in process.
+The document drafts (the window of the documents' main content class, an extractor route
+per format) come from `server.knowledge.app.tune`, which cuts a sample of the documents
+again in process.
 
 Each section is guarded: one that cannot be read lands in `skipped` and drafts nothing.
 

@@ -71,6 +71,7 @@ from server.knowledge.domain.source_crawl import Options
 from server.knowledge.domain.source_exclusions import STATE_KEY_PREFIX as EXCLUSIONS_PREFIX
 from server.knowledge.domain.source_links import MAX_SLACK_TEAMS
 from server.knowledge.domain.sources import (
+    BUDGET_UNAVAILABLE,
     DOCUMENT_MAPS,
     MIRRORED_ACCESS,
     NAMESPACE_ACCESS,
@@ -1290,7 +1291,8 @@ async def slack_team_ids(
     most: a source's row's and its sync state's copy, the empty one left out. On ClickHouse
     one statement over both tables, each leg on its sorting-key prefix; the prefix's colon
     keeps out the governance, exclusions and retirement rows. In Postgres mode the rows
-    are the namespace's source heads and the copies its heads of loom.cursors."""
+    are the namespace's rows of the Postgres registry, active or removed, and the copies
+    its heads of loom.cursors."""
     if pg.enabled():
         await pg_cursors.require_done(SYNC_STATE_COPY)
         configs = await pg_sources.configs(org, namespace)
@@ -1305,6 +1307,14 @@ async def slack_team_ids(
         )
         teams = {str(r["team_id"]) for r in rows}
     return tuple(sorted(teams - {""})[:MAX_SLACK_TEAMS])
+
+
+async def slack_follow_details(*, limit: int) -> list[str]:
+    """The sync state `detail` of every active Slack source, `limit` at most, under the
+    Postgres authority (`loom.knowledge.slack_follow_lag_seconds`). On ClickHouse the
+    probe's own statement reads them."""
+    await pg_cursors.require_done(SYNC_STATE_COPY)
+    return await pg_sources.slack_follow_details(SYNC_STATE_CONSUMER, limit=limit)
 
 
 def _team(config: Any) -> str:
@@ -1476,8 +1486,10 @@ async def sources_with_gap_above(
 
 
 # The statuses of a last turn that did not fail, in both modes: `provider_removed` ends
-# only a meet recording source's turn, which the sync does not count as failed.
-_PASSED_STATUSES = ("", "ok", "provider_removed")
+# only a meet recording source's turn, which the sync does not count as failed, and
+# `upstream_budget_unavailable` a turn that sent nothing while the budget store did not
+# answer, which the next pass tries again.
+_PASSED_STATUSES = ("", "ok", "provider_removed", BUDGET_UNAVAILABLE)
 
 
 # The org's sources shown to every reader of their namespace (`domain.served`) whose last

@@ -449,6 +449,7 @@ async def _document_problems(
     from the bundle or changed since the export; each live one counted in `landing`."""
     from server.core import org_quota
     from server.core.errors import ValidationError
+    from server.knowledge.app.window_settings import stored_shape
     from server.knowledge.app.writes import chunk_text
     from server.knowledge.store.documents import check_storable
 
@@ -459,8 +460,9 @@ async def _document_problems(
             landing[(into.target_org, org_quota.DOCUMENTS)] += 1
         try:  # under the Postgres authority, an address it cannot store
             check_storable([{**doc, "org": into.target_org, "namespace": into.target}])
-            # The apply chunks and embeds it again, under this deployment's chunk cap.
-            chunk_text(str(doc.get("content") or ""))
+            # The apply chunks and embeds it again, in this deployment's windows and under
+            # its chunk cap.
+            chunk_text(str(doc.get("content") or ""), shape=stored_shape(doc))
         except ValidationError as e:
             p.problems.append(
                 f"{doc['org']}/{doc['namespace']} document {doc['source_uri']!r}: the target "

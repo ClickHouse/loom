@@ -49,6 +49,8 @@ from tests.unit.test_knowledge_source_recordings import (
     _zoom_recording,
 )
 
+pytestmark = pytest.mark.usefixtures("draw_scope")
+
 ORG, NS = "acme", "calls-ns"
 MIRROR = "acl-" + "1" * 24
 STARTED = "2026-11-03T14:00:00Z"

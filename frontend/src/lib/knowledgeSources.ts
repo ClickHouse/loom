@@ -32,9 +32,9 @@ export interface KnowledgeSourceSync {
   requested_at: string;
   /** When the worker last finished a turn on the source; "" = never. */
   last_synced_at: string;
-  /** ok · failed · rate_limited · credential_invalid · provider_removed; "" = never run.
-   *  A source assigned to a worker subject also answers importing · needs_reconnect ·
-   *  blocked · revoked. */
+  /** ok · failed · rate_limited · credential_invalid · provider_removed ·
+   *  upstream_budget_unavailable; "" = never run. A source assigned to a worker subject also
+   *  answers importing · needs_reconnect · blocked · revoked. */
   status: string;
   /** Only on an assigned source: why it is `blocked` or `failed`; "" on any other status. */
   reason?: string;
@@ -76,10 +76,11 @@ export interface KnowledgeSourceSync {
    *  than the bound past which its copies are withheld or deleted; "" when neither. Absent
    *  from an older server. */
   outside_bound?: string;
-  /** On an assigned source, when its next turn is due ("" while it waits for a person); on
-   *  a source whose last turn ended rate_limited (a Slack source), the earliest time its
-   *  next request goes out. */
+  /** On an assigned source, when its next turn is due ("" while it waits for a person). */
   next_due_at?: string;
+  /** On a source whose last turn ended rate_limited, when its upstream budget lets the next
+   *  request out; "" otherwise, and absent from an older server. */
+  paused_until?: string;
   /** Slack only: every change Slack's history shows made before this time is reflected in
    *  Loom; moves about once a day. "" until every channel was read again once; absent from
    *  an older server. */
@@ -935,15 +936,16 @@ const CUT_LINE: Record<string, string> = {
 
 /** What stopped the last turn short and when it goes on; "" when nothing did. A later
  *  server may send a word this dashboard does not know, which is shown as it is. Only a
- *  rate limit has a time to wait for, the end of its back-off: a source cut any other
- *  way is due at once, and the server then answers the time of the list call as its
- *  `next_due_at`. So an assigned source goes on at its worker's next turn, and every
+ *  rate limit has a time to wait for, the end of its back-off: the upstream budget's
+ *  pause (`paused_until`), or an assigned source's next turn (`next_due_at`). A source cut
+ *  any other way is due at once, and the server then answers the time of the list call as
+ *  its `next_due_at`. So an assigned source goes on at its worker's next turn, and every
  *  other source at the next sync pass. */
 export function cutLine(sync: KnowledgeSourceSync, credentialMode?: string): string {
   const word = sync.cut_reason;
   if (!word) return "";
   const what = CUT_LINE[word] ?? `Stopped early (${word})`;
-  const next = word === "rate_limited" ? listTimeTitle(sync.next_due_at) : "";
+  const next = word === "rate_limited" ? listTimeTitle(sync.paused_until || sync.next_due_at) : "";
   const then = next
     ? `continues at ${next}`
     : credentialMode === "worker"
@@ -1691,16 +1693,29 @@ export function syncBadge(
         tip: "Add a Google Drive source for Meet transcripts and notes. Existing documents stay unless you ask to delete them.",
       };
     case "rate_limited": {
-      // A future end of the back-off is the time the next request goes out (a Slack
-      // source sets it); a past or empty one waits for the next pass.
-      const due = parseChTime(sync.next_due_at);
-      const future = !!due && due.getTime() > now;
+      // A future end of the upstream budget's pause, or an assigned source's next turn, is
+      // the time the next request goes out; a past or empty one waits for the next pass.
+      const ahead = (at: string | undefined) => {
+        const due = parseChTime(at);
+        return !!due && due.getTime() > now ? at : "";
+      };
       return {
         text: "Rate limited",
         tone: "warn",
-        tip: cutLine({ ...sync, cut_reason: "rate_limited", next_due_at: future ? sync.next_due_at : "" }),
+        tip: cutLine({
+          ...sync,
+          cut_reason: "rate_limited",
+          paused_until: ahead(sync.paused_until),
+          next_due_at: ahead(sync.next_due_at),
+        }),
       };
     }
+    case "upstream_budget_unavailable":
+      return {
+        text: "Waiting to sync",
+        tone: "warn",
+        tip: "Loom could not check the upstream's rate limit, so it sent nothing; the next pass tries again.",
+      };
     case "credential_invalid":
       return {
         text: "Credential refused",
@@ -2446,14 +2461,14 @@ export function slackFollowLine(
   return { text: `Messages deleted or edited in Slack are reflected up to ${when}.`, behind: false };
 }
 
-/** When a rate-limited Slack source's next request goes out; "" unless that is ahead. */
-export function slackLimitLine(
-  sync: Pick<KnowledgeSourceSync, "status" | "next_due_at">,
+/** When a rate-limited source's next request goes out; "" unless that is ahead. */
+export function rateLimitLine(
+  sync: Pick<KnowledgeSourceSync, "status" | "paused_until">,
   now: number = Date.now(),
 ): string {
-  const due = parseChTime(sync.next_due_at);
-  if (sync.status !== "rate_limited" || !due || due.getTime() <= now) return "";
-  return `Slack limited the requests; continues at ${listTimeTitle(sync.next_due_at)} (${relativeTime(sync.next_due_at)}).`;
+  const until = parseChTime(sync.paused_until);
+  if (sync.status !== "rate_limited" || !until || until.getTime() <= now) return "";
+  return `Rate limited; continues at ${listTimeTitle(sync.paused_until)} (${relativeTime(sync.paused_until)}).`;
 }
 
 /** Whether a Slack source's row shows its raw error: not the one a channel the app left

@@ -889,14 +889,22 @@ async def _read_reference(args: argparse.Namespace, op: str) -> _Reference:
         await agent.close()
 
 
+def contract_words(contract: int, maturity: str) -> str:
+    """'contract 2 (stable)' once a number is set; the maturity alone ('experimental') while
+    it is 0, which pins no schema. The op reference's line ends with the same words
+    (`scripts/codegen/docs_reference.py`)."""
+    return f"contract {contract} ({maturity})" if contract >= 1 else maturity
+
+
 def _offline_help(op: str) -> str:
     """What the installed op table says of `op`: its name, its route with the role it
-    needs and its kind, then one line per field: the name, how its value is written, its
-    type, `required`, and the values it takes."""
+    needs, its kind and its contract, then one line per field: the name, how its value is
+    written, its type, `required`, and the values it takes."""
     spec = OPS[op]
     kind = "read" if spec.read_only else "idempotent" if spec.idempotent else "write"
     audited = ", audited" if spec.audit else ""
-    out = [op, f"POST /v1/{op} (role {spec.role}, {kind}{audited})"]
+    words = contract_words(spec.contract, spec.maturity)
+    out = [op, f"POST /v1/{op} (role {spec.role}, {kind}{audited}, {words})"]
     rows = [
         (
             form.field,

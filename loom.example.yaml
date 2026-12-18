@@ -3476,7 +3476,8 @@ settings:
   # vector_method_default_documents: "hnsw"
 
   # The default vector search method of memories: `exact` or `codes_first` (exact on a
-  # table without a codec). No search reads it. [live]
+  # table without a codec). Only the write-time conflict check's candidate read takes
+  # it, for a namespace with no `method` row; no search reads it. [live]
   # vector_method_default_memory: "codes_first"
 
   # The default vector search method of a code branch's chunks, summaries and answers:
@@ -3629,14 +3630,33 @@ settings:
 
   # --- chunking ---
 
-  # Sliding-window chunking on knowledge.add/upsert, in characters. chunk_size 0 = one
-  # chunk per doc (hurts long-form retrieval). Smaller chunks mean more embed calls;
-  # 1500/1230 stays well under the text-embedding-3 context. [live]
-  # knowledge_chunk_size: 1500
+  # Tokens of the serving embedder in one window of a prose document, context included;
+  # at most the embedder's limit less 10% (docs/architecture/chunking.md). [live]
+  # knowledge_window_tokens_prose: 400
 
-  # Characters between chunk starts: below chunk_size the chunks overlap; above it the
-  # step is chunk_size, so no text falls between chunks. [live]
-  # knowledge_chunk_stride: 1230
+  # Tokens in one window of source code, SQL or a configuration file, context included;
+  # at most the embedder's limit less 10%. [live]
+  # knowledge_window_tokens_code: 400
+
+  # Tokens in one window of a table (CSV, spreadsheet, Parquet, JSON, text of table
+  # rows), context included; at most the embedder's limit less 10%. [live]
+  # knowledge_window_tokens_tables: 400
+
+  # Tokens in one window of a chat thread, context included; at most the embedder's
+  # limit less 10%. [live]
+  # knowledge_window_tokens_chat: 400
+
+  # Tokens in one window of a meeting transcript, context included; at most the
+  # embedder's limit less 10%. [live]
+  # knowledge_window_tokens_transcript: 400
+
+  # Tokens in one window of text whose letters are 30% or more Chinese, Japanese or
+  # Korean, context included; at most the embedder's limit less 10%. [live]
+  # knowledge_window_tokens_cjk: 400
+
+  # Share of a window's length from its start to the next window's start: 1.0 leaves no
+  # overlap, 0.82 overlaps by 18%. [live]
+  # knowledge_window_stride_share: 0.82
 
   # Seconds a no-row source's chunks must have aged before a delete retires them (a
   # first write's are younger); never less than an ingest pass plus 5 minutes of clock
@@ -4247,6 +4267,11 @@ settings:
   # namespace, memory_type) sits at cosine ≥ this. Tuned for text-embedding-3-*; 1.0
   # disables. Per-namespace override: loom.namespaces.conflict_threshold. [restart]
   # conflict_threshold: 0.85
+
+  # Nearest vectors a write's conflict check reads before it reads their rows; it never
+  # reads more. At least the 10 peers it weighs; a higher value costs both reads more.
+  # [live]
+  # memory_conflict_candidates_max: 50
 
   # The conflict resolver: a leader-only worker that judges each write marked for it (a
   # live peer of its type at cosine >= memory_conflict_resolver_min_similarity, or
@@ -6007,8 +6032,9 @@ settings:
   # hash. [live]
   # namespace_report_hash_max_bytes: 65536
 
-  # Most live documents namespace.tune re-chunks in process to judge the chunk size and
-  # stride, picked by a hash of their source_uri; the report states the cap. [live]
+  # Most live documents namespace.tune re-chunks in process to judge the window of the
+  # documents' main content class, picked by a hash of their source_uri; the report
+  # states the cap. [live]
   # namespace_tune_document_sample: 50
 
   # Seconds namespace.tune waits for the model that drafts entity types

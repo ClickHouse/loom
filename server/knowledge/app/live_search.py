@@ -16,7 +16,12 @@ from server.clients._checked_access import CheckedAccess
 from server.core import request_tail, request_work
 from server.core.ch import set_query_tag
 from server.core.diagnostics import private_work
-from server.knowledge.app import connected_accounts, live_provider_search, session_admission
+from server.knowledge.app import (
+    connected_accounts,
+    live_provider_search,
+    session_admission,
+    source_draw,
+)
 from server.knowledge.domain.sources import MIRRORED_ACCESS, is_worker_source
 from server.knowledge.store import sources as source_store
 from server.observability import degradations
@@ -71,11 +76,13 @@ class LiveResult:
                 for part in self.contributions:
 
                     async def verify(access: CheckedAccess, part: Contribution = part) -> None:
-                        for hit in part.hits:
-                            if not await live_provider_search.revalidate(
-                                part.authority.source, access, hit, deadline=self.deadline
-                            ):
-                                raise RuntimeError("Live search unavailable")
+                        source = part.authority.source
+                        with source_draw.live_scope(source, deadline=self.deadline):
+                            for hit in part.hits:
+                                if not await live_provider_search.revalidate(
+                                    source, access, hit, deadline=self.deadline
+                                ):
+                                    raise RuntimeError("Live search unavailable")
 
                     await part.authority.run(verify)
                 self._checked = True
@@ -177,13 +184,11 @@ async def _ask(
         return None  # a changed registration cannot widen the discovered corpus
 
     async def native(access: CheckedAccess) -> list[live_provider_search.LiveProviderHit]:
-        return await live_provider_search.search(
-            authority.source,
-            access,
-            query,
-            top_k=top_k,
-            deadline=deadline if search_deadline is None else search_deadline,
-        )
+        until = deadline if search_deadline is None else search_deadline
+        with source_draw.live_scope(authority.source, deadline=until):
+            return await live_provider_search.search(
+                authority.source, access, query, top_k=top_k, deadline=until
+            )
 
     return Contribution(authority, tuple(await authority.run(native))[:top_k])
 

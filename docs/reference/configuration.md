@@ -1066,7 +1066,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_VECTOR_INDEX_MAX_NAMESPACES_PER_ORG` | `int` | `4` | live | Namespaces of one org whose document vector search method may be `hnsw`. 0 turns the HNSW index off for the deployment: no search uses an index and the index worker drops every partition. Set 0 and wait for loom.chunk_vectors to empty before a rollback to a build without the index. |
 | `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS` | `int` | `200000` | live | Live chunks a namespace must hold before knowledge.vector_search_set accepts `hnsw`: below it brute force is as fast. |
 | `LOOM_VECTOR_METHOD_DEFAULT_DOCUMENTS` | `'exact' \| 'codes_first' \| 'hnsw'` | `'hnsw'` | live | The default vector search method of documents: `exact`, `codes_first` or `hnsw`. Reported only: a search reads the namespace's `method` row, brute force with none. |
-| `LOOM_VECTOR_METHOD_DEFAULT_MEMORY` | `'exact' \| 'codes_first'` | `'codes_first'` | live | The default vector search method of memories: `exact` or `codes_first` (exact on a table without a codec). No search reads it. |
+| `LOOM_VECTOR_METHOD_DEFAULT_MEMORY` | `'exact' \| 'codes_first'` | `'codes_first'` | live | The default vector search method of memories: `exact` or `codes_first` (exact on a table without a codec). Only the write-time conflict check's candidate read takes it, for a namespace with no `method` row; no search reads it. |
 | `LOOM_VECTOR_METHOD_DEFAULT_CODE` | `'exact' \| 'codes_first'` | `'codes_first'` | live | The default vector search method of a code branch's chunks, summaries and answers: `exact` or `codes_first` (exact on a table without a codec). No search reads it. |
 | `LOOM_VECTOR_METHOD_DEFAULT_CONVERSATIONS` | `'exact' \| 'codes_first'` | `'codes_first'` | live | The default vector search method of conversations and session summaries: `exact` or `codes_first` (exact on a table without a codec). No search reads it. |
 | `LOOM_VECTOR_METHOD_DEFAULT_ENTITIES` | `'exact' \| 'codes_first'` | `'codes_first'` | live | The default vector search method of entities: `exact` or `codes_first` (exact on a table without a codec). No search reads it. |
@@ -1119,8 +1119,13 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
-| `LOOM_KNOWLEDGE_CHUNK_SIZE` | `int` | `1500` | live | Sliding-window chunking on knowledge.add/upsert, in characters. chunk_size 0 = one chunk per doc (hurts long-form retrieval). Smaller chunks mean more embed calls; 1500/1230 stays well under the text-embedding-3 context. |
-| `LOOM_KNOWLEDGE_CHUNK_STRIDE` | `int` | `1230` | live | Characters between chunk starts: below chunk_size the chunks overlap; above it the step is chunk_size, so no text falls between chunks. |
+| `LOOM_KNOWLEDGE_WINDOW_TOKENS_PROSE` | `int` | `400` | live | Tokens of the serving embedder in one window of a prose document, context included; at most the embedder's limit less 10% (docs/architecture/chunking.md). |
+| `LOOM_KNOWLEDGE_WINDOW_TOKENS_CODE` | `int` | `400` | live | Tokens in one window of source code, SQL or a configuration file, context included; at most the embedder's limit less 10%. |
+| `LOOM_KNOWLEDGE_WINDOW_TOKENS_TABLES` | `int` | `400` | live | Tokens in one window of a table (CSV, spreadsheet, Parquet, JSON, text of table rows), context included; at most the embedder's limit less 10%. |
+| `LOOM_KNOWLEDGE_WINDOW_TOKENS_CHAT` | `int` | `400` | live | Tokens in one window of a chat thread, context included; at most the embedder's limit less 10%. |
+| `LOOM_KNOWLEDGE_WINDOW_TOKENS_TRANSCRIPT` | `int` | `400` | live | Tokens in one window of a meeting transcript, context included; at most the embedder's limit less 10%. |
+| `LOOM_KNOWLEDGE_WINDOW_TOKENS_CJK` | `int` | `400` | live | Tokens in one window of text whose letters are 30% or more Chinese, Japanese or Korean, context included; at most the embedder's limit less 10%. |
+| `LOOM_KNOWLEDGE_WINDOW_STRIDE_SHARE` | `float` | `0.82` | live | Share of a window's length from its start to the next window's start: 1.0 leaves no overlap, 0.82 overlaps by 18%. |
 | `LOOM_KNOWLEDGE_ORPHAN_CHUNK_MIN_AGE_SECONDS` | `int` | `3600` |  | Seconds a no-row source's chunks must have aged before a delete retires them (a first write's are younger); never less than an ingest pass plus 5 minutes of clock skew. |
 
 ### Server-side ingestion (knowledge.upload, knowledge.ingest)
@@ -1335,6 +1340,7 @@ The memory plane outside search/ask/extraction: writes, conflicts, lifecycle, wo
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
 | `LOOM_CONFLICT_THRESHOLD` | `float` | `0.85` |  | memory.set flags a write `conflicted` when an active peer in the same (org, namespace, memory_type) sits at cosine ≥ this. Tuned for text-embedding-3-*; 1.0 disables. Per-namespace override: loom.namespaces.conflict_threshold. |
+| `LOOM_MEMORY_CONFLICT_CANDIDATES_MAX` | `int` | `50` | live | Nearest vectors a write's conflict check reads before it reads their rows; it never reads more. At least the 10 peers it weighs; a higher value costs both reads more. |
 | `LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED` | `bool` | `False` |  | The conflict resolver: a leader-only worker that judges each write marked for it (a live peer of its type at cosine >= memory_conflict_resolver_min_similarity, or flagged `conflicted`) against its nearest peers in one LLM call, then retires, flags or clears. Unset, it is resolved at load: off when the LLM provider or conflict_resolver_model's provider is `fake`, else on (without the key, writes are marked and judged once it is set); true / false force it. ~$0.005 per judged write on gpt-6.1-sol. |
 | `LOOM_MEMORY_CONFLICT_RESOLVER_MIN_SIMILARITY` | `float` | `0.6` |  | Peers down to this cosine (same memory_type) mark a write for the resolver and join the cluster it is judged in. The cosine `conflicted` flag stays at the conflict threshold. A peer at this cosine or above can be an update of the row; below it, almost never. |
 | `LOOM_MEMORY_CONFLICT_RESOLVER_MAX_PEERS` | `int` | `8` | live | Most peers judged with a row in one call, nearest first. |
@@ -1929,7 +1935,7 @@ Namespace registration, write marks, bench-namespace GC and instance transfers.
 | --- | --- | --- | --- | --- |
 | `LOOM_NAMESPACE_AUDIT_INDEX_ROW_SCAN_CAP` | `int` | `20000` | live | Most live rows the namespace audit's value scan reads (it is O(total value bytes)); above it that check is skipped and says so. |
 | `LOOM_NAMESPACE_REPORT_HASH_MAX_BYTES` | `int` | `65536` | live | Largest value (bytes) namespace.audit, namespace.validate, memory.inspect and curator.status read to cite a row's content hash; a larger row gets none. 0 = no hash. |
-| `LOOM_NAMESPACE_TUNE_DOCUMENT_SAMPLE` | `int` | `50` | live | Most live documents namespace.tune re-chunks in process to judge the chunk size and stride, picked by a hash of their source_uri; the report states the cap. |
+| `LOOM_NAMESPACE_TUNE_DOCUMENT_SAMPLE` | `int` | `50` | live | Most live documents namespace.tune re-chunks in process to judge the window of the documents' main content class, picked by a hash of their source_uri; the report states the cap. |
 | `LOOM_NAMESPACE_TUNE_TYPES_TIMEOUT_S` | `float` | `20.0` | live | Seconds namespace.tune waits for the model that drafts entity types (`draft_entity_types`); past it namespace.tune drafts no entity type and lists the timeout in `skipped`. |
 | `LOOM_NAMESPACE_ONTOLOGY_CARDINALITY_TTL_S` | `float` | `60.0` | live | Seconds a namespace's accepted ontology (entity types, verbs and their cardinality) is cached for the extractor, the triple writer and the facts reads' entity types. |
 | `LOOM_NAMESPACE_TAXONOMY_TTL_S` | `float` | `300.0` | live | Seconds a namespace's taxonomy is reused: one is four FINAL scans of the namespace (about 20 MB per open on a large namespace) and changes only when the namespace does. |

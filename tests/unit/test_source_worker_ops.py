@@ -72,6 +72,7 @@ from server.memory.domain import trust
 from server.observability.budget_shape import current_budget_shape
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
+from tests.unit.embedder_tokens import CountsTokens
 from tests.unit.principals import acting_as, principal
 from tests.unit.source_claims_fake import FakeLeases
 
@@ -1465,7 +1466,7 @@ def test_a_poll_past_the_burst_is_refused(world: _World, monkeypatch: pytest.Mon
 # -- uploads and removals inside a turn ----------------------------------------------
 
 
-class _Embedder:
+class _Embedder(CountsTokens):
     model_name = "fake"
     dim = 4
 

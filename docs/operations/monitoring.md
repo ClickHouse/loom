@@ -158,16 +158,17 @@ returns `status` (`ok`, `warn` or `fail`), `detail` and `repair`. A failed probe
 way when the in-process supervisor runs the workers: no `last_error`, outcome numbers
 and flags only.
 
-| Check                    | Looks at                                                              |
-| ------------------------ | --------------------------------------------------------------------- |
-| `clickhouse_parts`       | active parts per table, and merges that failed in the last 15 minutes |
-| `workers`                | recent worker pass failures                                           |
-| `embedding_stubs`        | memory embedding rows still waiting for a vector                      |
-| `schema_contracts`       | high-risk tables and columns against the schema dump                  |
-| `memory_schema_contract` | the persisted `loom.memory` columns against the schema dump           |
-| `op_mix`                 | the recent operation mix in `loom.agent_events`, agents' calls only   |
-| `procedure_plane`        | `loom.procedure_runs` and the procedure keys recorded on the ledger   |
-| `session_search`         | past-session search: extraction worker, embedder, unindexed old parts |
+| Check                    | Looks at                                                                                                               |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------------- |
+| `clickhouse_parts`       | active parts per table, and merges that failed in the last 15 minutes                                                  |
+| `memory_text_indexes`    | `memory_embeddings` parts without memory search's text indexes ([upgrades](./upgrades.md#memory-searchs-text-indexes)) |
+| `workers`                | recent worker pass failures                                                                                            |
+| `embedding_stubs`        | memory embedding rows still waiting for a vector                                                                       |
+| `schema_contracts`       | high-risk tables and columns against the schema dump                                                                   |
+| `memory_schema_contract` | the persisted `loom.memory` columns against the schema dump                                                            |
+| `op_mix`                 | the recent operation mix in `loom.agent_events`, agents' calls only                                                    |
+| `procedure_plane`        | `loom.procedure_runs` and the procedure keys recorded on the ledger                                                    |
+| `session_search`         | past-session search: extraction worker, embedder, unindexed old parts                                                  |
 
 `op_mix` leaves out the calls of the dashboard, Ask AI and the command line's inspection
 commands (consumers `loom-ui`, `loom-assistant` and `loom-cli-inspect`): they look at

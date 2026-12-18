@@ -17,7 +17,8 @@ source holds any more (a removal by a build without the store check, or a slice 
 saved after its source was removed) has its candidates cancelled and is emptied.
 
 Requests are paced per credential (Zoom limits per account): one lane per credential, up
-to LANES lanes side by side in one pass, the rest taking turns from the pass cursor.
+to LANES lanes side by side in one pass, the rest taking turns from the pass cursor. Each
+request also draws from the source's upstream budget, shared with its sync turns.
 Inside a lane the running checks share its time first, oldest first; while a follow
 source of the lane has a sweep due, FOLLOW_FLOOR of the time is left to the sweeps. A
 slice that ends early hands its time on.
@@ -40,7 +41,7 @@ from server.core import leases, org_registry
 from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
 from server.knowledge.api.models_sources import StoreCheck
-from server.knowledge.app import document_removals
+from server.knowledge.app import document_removals, source_draw
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain import store_check as check
@@ -334,7 +335,11 @@ async def _slice(src: KnowledgeSource, mode: str, lane: Lane, until: float, tall
         async with leases.cluster_lease(
             check.check_lease_name(src.org, src.namespace, src.name), ttl_s=LEASE_TTL_S
         ):
-            with customer.for_org(src.org, namespace=src.namespace):
+            # The store's calls draw from the source's budget until the slice ends.
+            with (
+                customer.for_org(src.org, namespace=src.namespace),
+                source_draw.sync_scope(src, deadline=until, principal="store_check"),
+            ):
                 set_worker_identity(WORKER, org=src.org, namespace=src.namespace)
                 pass_context.set_namespace(src.namespace)
                 ran = await read_check(src)
