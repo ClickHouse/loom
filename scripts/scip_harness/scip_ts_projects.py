@@ -942,7 +942,8 @@ def _extended_place(config: Path, spec: str) -> tuple[Path, int] | None:
 
 def _files_stay_in(config: Path, directory: Path, seen: set[Path] | None = None) -> bool:
     """Whether every `files` and `include` entry of `config` and the configs it
-    extends lies in `directory`, so every document the project emits does.
+    extends lies in `directory`, so every document the project emits does. A backslash
+    in an entry is a `/`, as TypeScript reads it.
     False when an extended config cannot be found or read."""
     seen = set() if seen is None else seen
     if config in seen:
@@ -955,6 +956,7 @@ def _files_stay_in(config: Path, directory: Path, seen: set[Path] | None = None)
     for entry in [*(data.get("files") or []), *(data.get("include") or [])]:
         if not isinstance(entry, str):
             return False
+        entry = entry.replace("\\", "/")
         if entry.lower().startswith(_CONFIG_DIR):
             entry = str(directory) + entry[len(_CONFIG_DIR) :]
         fixed = _GLOB_CHARS.split(entry, maxsplit=1)[0]

@@ -1823,7 +1823,7 @@ def load(config):
     if "strictt" in data.get("compilerOptions", {}):
         raise NotLoaded("error TS5025: Unknown compiler option 'strictt'. Did you mean 'strict'?")
     if "extends" in data:
-        extended = os.path.join(os.path.dirname(config), data["extends"])
+        extended = os.path.join(os.path.dirname(config), data["extends"].replace("\\\\", "/"))
         if not os.path.isfile(extended):
             raise NotLoaded(f"error TS5083: Cannot read file '{os.path.abspath(extended)}'.")
         base = load(extended)
@@ -1831,12 +1831,16 @@ def load(config):
         data = {**base, **{k: v for k, v in data.items() if k != "extends"}}
     return data
 
+def entries(data, key, default=()):
+    # tsc reads a backslash in a path as a `/`
+    return [entry.replace("\\\\", "/") for entry in data.get(key, default)]
+
 def roots(config, data):
     base = os.path.dirname(config)
-    for name in data.get("files", []):
+    for name in entries(data, "files"):
         yield os.path.join(base, name)
-    excluded = [os.path.normpath(os.path.join(base, e)) for e in data.get("exclude", [])]
-    for entry in data.get("include", [] if "files" in data else ["."]):
+    excluded = [os.path.normpath(os.path.join(base, e)) for e in entries(data, "exclude")]
+    for entry in entries(data, "include", [] if "files" in data else ["."]):
         for top, dirs, names in os.walk(os.path.join(base, entry)):
             dirs[:] = sorted(d for d in dirs if d not in ("node_modules", ".git"))
             dirs[:] = [d for d in dirs if os.path.normpath(os.path.join(top, d)) not in excluded]
@@ -2122,6 +2126,41 @@ def test_a_member_the_umbrella_drops_has_its_files_retired(tmp_path: Path) -> No
         "packages/app/worker/w.ts",
     ]
     assert delta["deleted_files"] == ["packages/lib/src/b.ts"]
+
+
+@pytest.mark.parametrize("edited", ["app/tsconfig.json", "config/base.json"])
+def test_a_file_a_reference_names_with_backslashes_outside_it_keeps_its_document(
+    tmp_path: Path, edited: str
+) -> None:
+    """The root names `app` and `lib`. `app` lists main.ts and references `../config`,
+    which extends `./base.json`, whose `files` lists `../app/consumer.ts`, both written
+    with backslashes: tsc 5.9.3 `--showConfig` reads a backslash as a `/` and lists
+    consumer.ts under `config`. Its project runs for `app`, and a window that only turns
+    on `strict` in `app`'s config or in the base keeps consumer.ts in the merged index
+    and retires nothing."""
+    configs = {
+        "app/tsconfig.json": {"files": ["main.ts"], "references": [{"path": "../config"}]},
+        "config/base.json": {"files": ["..\\app\\consumer.ts"]},
+    }
+    repo, base = _layout(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps(
+                {"files": [], "references": [{"path": "app"}, {"path": "lib"}]}
+            ),
+            **{rel: json.dumps(config) for rel, config in configs.items()},
+            "config/tsconfig.json": json.dumps({"extends": ".\\base.json"}),
+            "app/main.ts": "export const m = 1;\n",
+            "app/consumer.ts": "export const c = 1;\n",
+            "lib/tsconfig.json": json.dumps({"include": ["src"]}),
+            "lib/src/b.ts": "export const b = 1;\n",
+        },
+    )
+    (repo / edited).write_text(json.dumps({"compilerOptions": {"strict": True}, **configs[edited]}))
+    head = _commit(repo, "strict")
+    delta = _compiled_delta(tmp_path, repo, base, head)
+    assert delta["deleted_files"] == []
+    assert "app/consumer.ts" in [f["path"] for f in delta["files"]]
 
 
 # Upload mode's reads of the server, stubbed: the identity query answers `FAKE_IDENT`, and
