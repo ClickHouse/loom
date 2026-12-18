@@ -28,11 +28,11 @@ import pytest
 
 from server.auth import account_lifecycle, authz, pg_scim, revocation, scim, service_accounts
 from server.cli import instance_export
-from server.core import cell, mode_steps, pg, pg_mirrors
+from server.core import cell, mode_steps, pg
 from server.core.ch import query_tag
 from server.settings import settings
 from tests.integration._pg_database import own_database
-from tests.integration._resources import ch_client_from_env, unique_org
+from tests.integration._resources import ch_client_from_env, register_rows, unique_org
 
 pytestmark = pytest.mark.asyncio
 
@@ -145,22 +145,24 @@ async def _logged(tag: str) -> list[str]:
 async def _account(ch: Any, org: str, owner: str, email: str) -> None:
     """An SSO account of `owner` in `org` whose contact is `email`, as JIT makes one."""
     now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
-    row = {
-        "org": org,
-        "namespace": f"ns-{uuid.uuid4().hex[:8]}",
-        "owner_email": owner,
-        "contact_email": email,
-        "password_hash": "",
-        "description": "",
-        "tags": [],
-        "active": True,
-        "visibility": "private",
-        "created_at": now,
-        "updated_at": now,
-    }
-    # Under the Postgres authority only the sender writes this mirror; this stands in for it.
-    with pg_mirrors.publishing():
-        await ch.insert("loom.namespaces", [row], settings={"async_insert": 0})
+    await register_rows(
+        ch,
+        [
+            {
+                "org": org,
+                "namespace": f"ns-{uuid.uuid4().hex[:8]}",
+                "owner_email": owner,
+                "contact_email": email,
+                "password_hash": "",
+                "description": "",
+                "tags": [],
+                "active": True,
+                "visibility": "private",
+                "created_at": now,
+                "updated_at": now,
+            }
+        ],
+    )
 
 
 async def _boot(ch: Any, step: str) -> int:
