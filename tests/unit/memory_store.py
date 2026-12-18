@@ -27,6 +27,7 @@ from server.core.datetimes import to_naive_utc
 from server.core.naming import named
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory import store as mr
+from server.memory.domain.temporal_sql import SERVED_STATUSES
 from tests.unit.schema_ddl import ddl
 
 SortKey = tuple[str, str, str, str, str, str]
@@ -67,6 +68,11 @@ def _in_scope(row: dict[str, Any], scope: ReadFilters) -> bool:
     return (not scope.narrowed or row["user_id"] == scope.user_id) and (
         scope.scope != "own_session" or row["session_id"] == scope.session_id
     )
+
+
+def _wildcard_order(row: dict[str, Any]) -> tuple[bool, int]:
+    """`reads.WILDCARD_KEY_ORDER` as a `max` key: a served row first, then the newest."""
+    return (row["status"] or "active") in SERVED_STATUSES, int(row["version"])
 
 
 def sort_key(row: dict[str, Any]) -> SortKey:
@@ -194,7 +200,7 @@ class MemoryStore:
         ]
         if not rows:
             return None
-        return self._hydrate(max(rows, key=lambda r: int(r["version"])))
+        return self._hydrate(max(rows, key=_wildcard_order))
 
     async def get_many_by_keys(
         self,
@@ -207,7 +213,7 @@ class MemoryStore:
         exclude_high_sensitivity: bool = False,
         max_value_chars: int | None = None,
     ) -> list[mr.MemoryRow]:
-        """The newest live row of each key, as the ClickHouse read picks it. `*` opens an
+        """The live row of each key the ClickHouse read picks (`_wildcard_order`). `*` opens an
         axis; under the `*` agent so does a user or session left at '-'.
         `exclude_high_sensitivity` leaves 'high' rows out, a read that is not `strong`
         leaves out a 'high' row past its retention window, and a body total past
@@ -238,7 +244,7 @@ class MemoryStore:
                 and kept(r)
             ]
             if rows:
-                heads.append(max(rows, key=lambda r: int(r["version"])))
+                heads.append(max(rows, key=_wildcard_order))
         if max_value_chars is not None and sum(len(r["value"]) for r in heads) > max_value_chars:
             raise TimeoutError
         return [self._hydrate(r) for r in heads]

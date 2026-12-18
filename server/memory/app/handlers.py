@@ -462,7 +462,8 @@ async def _point_lookup(
     A get names a key, not the agent that wrote it: a Claude Code session (agent
     `claude-code`) asking for a key loom_search just served must find the row even when the
     MCP default agent wrote it. The exact identity is tried first so a caller's own row wins
-    over a namesake; the `*` form is the fallback, filtered to the caller's user."""
+    over a namesake; the `*` form is the fallback, filtered to the caller's user, and it
+    answers a live row before another agent's retired one (`reads.WILDCARD_KEY_ORDER`)."""
     import server.memory.store as memory_repo
     from server.observability.otel import traced
 

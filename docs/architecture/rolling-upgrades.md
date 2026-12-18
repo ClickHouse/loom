@@ -9489,6 +9489,22 @@ before.
      `tests/unit/test_ask_synthesize_route.py` check N's side; the mixed-version gate does
      not check this rule.
 
+463. **A key read under any agent answers its live row first** (no migration, no stored
+     form): where several agents hold a key, N's reads under the wildcard agent
+     (`get_by_key`, `get_many_by_keys`, and under the Postgres authority
+     `pg_memory.head_by_key` and `heads_for_identity`) take a served row (`active` or
+     `conflicted`) before a retired, proposed or duplicate one, and the newest version
+     within each, where N-1 takes the newest version whatever its status. While both
+     builds serve, a key whose newest row is another agent's retired one is answered by N
+     with the live row and by N-1 with the retired one: `memory.get` with no agent or
+     `*`, `memory.bulk_get` under `*`, and the ops that address a key under any agent
+     (`memory.delete`, `memory.unpin`, `memory.touch`) read or write the row the build
+     that serves them picks. Nothing is stored, so a rollback leaves nothing behind.
+     `tests/integration/test_memory_get_served_row.py`,
+     `tests/integration/test_pg_memory_reads_from_heads.py` and
+     `tests/unit/test_wildcard_agent_keeps_user.py` check N's side; the mixed-version gate
+     does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

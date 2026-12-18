@@ -659,8 +659,8 @@ async def _picked(
 
     One strong read locates every head of the keys in `status` under every identity with
     no value; only the picked rows are read whole. A key with no such row, or whose
-    located version another write replaced before the whole read, is answered from its
-    newest row (`_not_pending`)."""
+    located version another write replaced before the whole read, is answered from the
+    row a read of it serves (`_not_pending`)."""
     import server.memory.store as memory_repo
 
     cap = settings.memory_proposals_scan_cap
@@ -701,9 +701,10 @@ async def _not_pending(
     org: str, namespace: str, keys: list[str], *, want: str, ch: Any
 ) -> dict[str, Any]:
     """The result for each key that held no row in `want` when the heads were located, or
-    whose located version another write replaced before the whole read, from the key's
-    newest live row: `not_found` without one, `changed` for a row in `want`, else
-    `not_proposed` (`not_rejected` for a reopen), each with that row's status and id."""
+    whose located version another write replaced before the whole read, from the row a
+    read of the key under any agent serves (a served row first, then the newest):
+    `not_found` without one, `changed` for a row in `want`, else `not_proposed`
+    (`not_rejected` for a reopen), each with that row's status and id."""
     import server.memory.store as memory_repo
 
     ident = memory_repo.Identity(
@@ -712,10 +713,10 @@ async def _not_pending(
     rows = await memory_repo.get_many_by_keys(
         ident, keys, ch=ch, strong=True, scope=WHOLE_NAMESPACE
     )
-    newest = {r.memory_key: r for r in rows}
+    served = {r.memory_key: r for r in rows}
     out: dict[str, Any] = {}
     for key in keys:
-        row = newest.get(key)
+        row = served.get(key)
         status = "" if row is None else str(getattr(row, "status", "") or "")
         if row is None:
             out[key] = DecideResult(

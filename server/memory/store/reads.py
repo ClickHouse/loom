@@ -66,6 +66,11 @@ from server.memory.store.sql import (
 )
 from server.observability import degradations
 
+# The order a read under the wildcard agent picks a key's row by (`get_by_key`,
+# `get_many_by_keys`; Postgres: `pg_memory.WILDCARD_KEY_ORDER`): a served row before
+# any other, then the newest.
+WILDCARD_KEY_ORDER = f"({served_status_sql()}) DESC, version DESC, created_at DESC"
+
 # The key columns a bulk read locates its heads by before fetching the rows
 # without FINAL.
 _LOCATE_COLUMNS = "memory_id, version, agent, user_id, session_id, memory_key"
@@ -126,6 +131,12 @@ async def get_by_key(
 ) -> MemoryRow | None:
     """Return the active memory at this identity + key, or None.
 
+    Under the wildcard agent several agents may hold the key: a served row (`active`,
+    `conflicted`) answers before a retired, proposed or duplicate one, the newest
+    first within each, so every op that names a key and no agent (memory.get, delete,
+    unpin, lock) acts on the row a read serves, not on a namesake a resolve retired
+    after it.
+
     `include_expired=False` hides a row whose `expires_at` has passed, the
     way search does; the default keeps expired rows visible because most
     callers are write paths that must carry the row's columns
@@ -171,9 +182,9 @@ async def get_by_key(
         "sid": identity.session_id,
         "key": memory_key,
     }
-    # Wildcard agent ⇒ the key under any agent, the most recently written row
-    # answering. A named user or session still filters, as `get_many_by_keys`
-    # reads them; '-' and '*' open the axis.
+    # Wildcard agent ⇒ the key under any agent: a served row first, then the most
+    # recently written (`WILDCARD_KEY_ORDER`). A named user or session still filters,
+    # as `get_many_by_keys` reads them; '-' and '*' open the axis.
     if identity.agent == "*":
         identity_clause = "".join(
             f" AND {column} = {{{param}:String}}"
@@ -183,7 +194,7 @@ async def get_by_key(
             )
             if named(value, wildcard=True)
         )
-        order_clause = "ORDER BY version DESC, created_at DESC"
+        order_clause = f"ORDER BY {WILDCARD_KEY_ORDER}"
     else:
         identity_clause = (
             "AND agent = {agent:String} AND user_id = {uid:String} AND session_id = {sid:String}"
@@ -1450,11 +1461,11 @@ async def get_many_by_keys(
     if identity.session_id != "*" and not (wildcard_agent and identity.session_id == "-"):
         session_clause = "AND session_id = {sid:String}"
         params["sid"] = identity.session_id
-    # With any axis open, several identities may hold the same key: the
-    # newest row per key answers, the way `get_by_key`'s wildcard read orders
-    # (version DESC, created_at DESC) and takes one.
+    # With any axis open, several identities may hold the same key: one row per
+    # key answers, picked as `get_by_key`'s wildcard read picks it
+    # (`WILDCARD_KEY_ORDER`), so memory.bulk_get answers each key as memory.get does.
     one_per_key = (
-        "ORDER BY memory_key ASC, version DESC, created_at DESC LIMIT 1 BY memory_key"
+        f"ORDER BY memory_key ASC, {WILDCARD_KEY_ORDER} LIMIT 1 BY memory_key"
         if not (agent_clause and user_clause and session_clause)
         else ""
     )

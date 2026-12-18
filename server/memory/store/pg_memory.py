@@ -90,7 +90,7 @@ from server.memory.domain.redaction_lineage import (
 )
 from server.memory.domain.review_policy import Rules
 from server.memory.domain.search_types import RowKey
-from server.memory.domain.temporal_sql import LIVE_STATUSES
+from server.memory.domain.temporal_sql import LIVE_STATUSES, SERVED_STATUSES
 from server.memory.store import dedup, suite_gate
 from server.memory.store.rows import (
     FIRST_VERSION_DEFAULTS,
@@ -880,6 +880,13 @@ JOIN unnest($1::text[], $2::text[], $3::uuid[]) AS w(org, namespace, memory_id)
 USING (org, namespace, memory_id)
 WHERE e.erased_at > now() - make_interval(hours => $4))
 """
+
+# `memory_repo.WILDCARD_KEY_ORDER` over the heads: the head a read under the wildcard
+# agent answers a key with, a served head before any other, then the newest.
+WILDCARD_KEY_ORDER = (
+    f"(coalesce(row->>'status', 'active') IN ({', '.join(map(repr, SERVED_STATUSES))})) DESC, "
+    "version DESC, row->>'created_at' DESC"
+)
 
 # A head `c` (`HEAD_COLUMNS`) with the usage fold's counters beside it as columns
 # (`fold_usage`), which `_counted` lays over the decoded row, so the stored row is sent
@@ -3063,8 +3070,9 @@ async def head_by_key(
     include_tombstoned: bool = False,
     include_expired: bool = True,
 ) -> dict[str, Any] | None:
-    """The head of one key, or None. An agent of '*' reads the newest head of the key
-    under any agent, of a named user and session, as `memory_repo.get_by_key` does."""
+    """The head of one key, or None. An agent of '*' reads the key under any agent, of a
+    named user and session, a served head first and then the newest
+    (`WILDCARD_KEY_ORDER`), as `memory_repo.get_by_key` does."""
     if pg.unstorable(key):
         return None  # Postgres holds no such text, so no such key
     org, ns, agent, uid, sid, memory_key = key
@@ -3081,8 +3089,7 @@ async def head_by_key(
     where += pg_scope_and(scope, args) + _live_sql(include_tombstoned, include_expired)
     row = await pg.fetchrow(
         _counted_pick(
-            f"SELECT * FROM loom.memory_current WHERE {where} "
-            "ORDER BY version DESC, row->>'created_at' DESC LIMIT 1"
+            f"SELECT * FROM loom.memory_current WHERE {where} ORDER BY {WILDCARD_KEY_ORDER} LIMIT 1"
         ),
         *args,
     )
@@ -3099,9 +3106,10 @@ async def heads_for_identity(
 ) -> dict[str, dict[str, Any]]:
     """The live head of each key, by memory_key, with the identity's axes opened as
     `memory_repo.get_many_by_keys` opens them: '*' opens an axis, and under the wildcard
-    agent so does a user or session of '-'. Where several identities hold a key, the
-    newest head answers; `retained_only` leaves out a 'high' head past its retention
-    window first, as ClickHouse's bulk read does."""
+    agent so does a user or session of '-'. Where several identities hold a key, a
+    served head answers first, then the newest (`WILDCARD_KEY_ORDER`); `retained_only`
+    leaves out a 'high' head past its retention window first, as ClickHouse's bulk read
+    does."""
     memory_keys = [k for k in memory_keys if not pg.unstorable(k)]
     if not memory_keys or pg.unstorable(identity):
         return {}  # Postgres holds no such text, so no such key
@@ -3121,7 +3129,7 @@ async def heads_for_identity(
     rows = await pg.fetch(
         _counted_pick(
             f"SELECT DISTINCT ON (memory_key) * FROM loom.memory_current WHERE {where} "
-            "ORDER BY memory_key, version DESC, row->>'created_at' DESC"
+            f"ORDER BY memory_key, {WILDCARD_KEY_ORDER}"
         ),
         *args,
     )
