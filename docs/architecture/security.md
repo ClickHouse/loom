@@ -2206,8 +2206,13 @@ in use, and a first write's auto-registration names no owner on a name in use (r
 or a run leaves aside, `namespace_autoregister.READ_TRACES`, which a fresh
 `namespace.register` still counts), so only an admin of the name completes the registration,
 a writer that is one included. It names none either for a token of another org (a platform
-administrator's, `namespace_autoregister.maybe_autoregister`): a name in a tenant org is
-that org's to own. The exchange sets aside the rows a request writes about itself under the
+administrator's): a name in a tenant org is that org's to own. The owner is a person or
+nobody (`namespace_autoregister.row_owner`): a person's own token, or a trusted caller acting
+for a subject, names that subject; a delegated token names its `creator` when the creator
+holds a live grant in the org (`delegation.creator_best_grant`, the read the gate's creator
+check made for the same request), so a token a platform administrator of another org
+delegated into the tenant names nobody; any other service-account token (`loom mint-token`
+without `--user-token`, a bot's exchange) names nobody. The exchange sets aside the rows a request writes about itself under the
 name it names (`namespace_census.REQUEST_TRACES`: a latency reading, an exposure, a search
 trace), so a lookup of an agent's name before its first exchange does not take the name
 from the agent; a run's ledger row counts there. Every other path that registers a name

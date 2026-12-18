@@ -563,8 +563,9 @@ One text serves agents and people, so there is no second copy to drift.
   every descendant; resolving at check time from a cached tree costs a walk of at most
   eight parents.
 - **Letting the directory row's owner decide a request on a namespace with no admin.** The
-  owner of a row registered by a first write is whoever wrote first, often a harness or a
-  bot, and holds no admin grant, so it could not approve the request it was shown.
+  owner of a row registered by a first write is the person who wrote first or delegated the
+  token that did, or nobody for a bot's token, and holds no admin grant, so they could not
+  approve the request they were shown.
 - **Platform admins alone deciding it.** An org run by `org_admin` tokens would have
   nobody, and the deployment's operators would become the inbox of every org's requests.
 - **Filing a request on a restricted namespace with no admin.** Nobody could see or decide

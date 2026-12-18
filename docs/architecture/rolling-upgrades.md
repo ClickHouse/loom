@@ -9177,6 +9177,21 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/integration/test_suggestion_decide.py` checks N's side; the mixed-version
      gate does not check this rule.
 
+452. **A first write's namespace row names a person as owner, or nobody** (no migration, no
+     stored form): N's auto-registration names a delegated token's `creator` when the
+     creator holds a live grant in the org, and nobody for any other service-account token
+     (`namespace_autoregister.row_owner`), where N-1 names the token's subject. While both
+     builds serve, a first write that N-1 answers names the token that wrote it as owner: a
+     bot's token, or a token a person delegated, owns the name it registered and may
+     complete its registration as owner while nobody else holds a live grant there; the
+     person who delegated it does not own it. N reads that row as N-1 does, and nothing
+     rewrites it, nor a row N-1 wrote before the upgrade: such a row is tagged
+     `auto-registered` and names a service account's subject in `owner_email`, and an admin
+     of the namespace re-registers it with the `owner_email` it should name (`''` for none).
+     A row N writes is one N-1 also writes (an owner, or none on a name in use), so a
+     rollback needs no step. `tests/unit/test_namespace_autoregister.py` checks N's side;
+     the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

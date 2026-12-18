@@ -17,10 +17,20 @@ its row in `loom.namespaces`. The identity model is in
 re-registering an existing namespace needs admin. A name with no row that already holds data or a live grant is
 refused unless the caller is already its admin ([what a new name may
 claim](../architecture/security.md#what-a-new-name-may-claim)). With `LOOM_NAMESPACE_AUTOREGISTER_ENABLED` on
-(default), a first write into a namespace with no row registers it, with the token subject as owner (no owner when
-the name is already in use or the token is of another org, as a platform administrator's is) and `retention_days = 0`.
-That owner may complete the registration while nobody else holds a live grant on the name; a token with a role map
-completes it only where it holds writer.
+(default), a first write into a namespace with no row registers it with `retention_days = 0` and names a person as
+owner, or nobody:
+
+| The token that writes first                                                                                                  | The owner                                                           |
+| ---------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| A person's own: a sign-in, `loom mint-token --user-token`                                                                    | its subject                                                         |
+| A `LOOM_TRUSTED_CALLERS` subject's, acting for someone (`X-Loom-On-Behalf-Of`)                                               | the subject it acts for                                             |
+| [Delegated](../guides/tokens-and-grants.md#delegated-tokens): **Settings → Tokens**, `loom token create`, `admin/token.mint` | the person it was delegated from, when they hold a grant in the org |
+| Any other service account: `loom mint-token` without `--user-token`, a bot's                                                 | nobody                                                              |
+
+A token of another org, as a platform administrator's is, names nobody, and so does a first write into a name already
+in use. The row's description names the token that wrote first. The owner may complete the registration while nobody
+else holds a live grant on the name; a token with a role map completes it only where it holds writer. An admin of the
+name completes a row with no owner.
 
 Re-registering is a partial update: an omitted field keeps its stored value. `tags` is replaced whole. For
 `conflict_threshold`, `capture_generation_io` and `coverage_sweep`, omitted keeps the stored choice and an explicit

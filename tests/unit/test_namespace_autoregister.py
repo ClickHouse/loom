@@ -1,6 +1,7 @@
 """The first write into an unregistered namespace inserts the registry row
-`namespace.register` would have written — owner = subject (none on a name in use),
-kind by prefix, retention_days 0 — and nothing else: no ALTER, no TTL."""
+`namespace.register` would have written — owner = the person behind the token (none on a
+name in use, for a service account no person made, or for a token of another org), kind
+by prefix, retention_days 0 — and nothing else: no ALTER, no TTL."""
 
 from __future__ import annotations
 
@@ -10,7 +11,9 @@ from typing import Any
 
 import pytest
 
+from server.auth.jwt import AuthInfo
 from server.identity.app import namespace_autoregister as ar
+from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 
@@ -180,11 +183,109 @@ class _InUseCH(_RecordingCH):
         return {"in_use": 1} if "AS in_use" in sql else None
 
 
+def _principal(
+    subject: str,
+    org: str = "o",
+    *,
+    service_account: bool = False,
+    creator: str = "",
+    acting_for: bool = False,
+) -> AuthInfo:
+    return AuthInfo(
+        subject=subject,
+        org=org,
+        namespaces=("*",),
+        roles=(Role.WRITER,),
+        is_service_account=service_account,
+        creator=creator,
+        impersonated_by="gateway" if acting_for else "",
+    )
+
+
+@pytest.fixture()
+def creator_grants(monkeypatch: pytest.MonkeyPatch) -> dict[tuple[str, str], Role]:
+    """The live grant each (org, creator) holds, as `delegation.creator_best_grant` reads
+    it; an absent pair holds none."""
+    from server.auth import delegation
+
+    held: dict[tuple[str, str], Role] = {}
+
+    async def best(org: str, creator: str) -> Role | None:
+        return held.get((org, creator))
+
+    monkeypatch.setattr(delegation, "creator_best_grant", best)
+    return held
+
+
+async def _first_write(monkeypatch: pytest.MonkeyPatch, auth: AuthInfo) -> dict[str, Any]:
+    """The row the transport hook registers for a `memory.set` by `auth` into a fresh name."""
+    ch = _RecordingCH()
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    op = OPERATIONS_BY_NAME["memory.set"]
+    assert await ar.maybe_autoregister(op, org="o", namespace="team", auth=auth)
+    [(_, [row])] = ch.inserts
+    return row
+
+
+@pytest.mark.asyncio
+async def test_a_persons_first_write_names_them_owner(monkeypatch: pytest.MonkeyPatch) -> None:
+    row = await _first_write(monkeypatch, _principal("alice"))
+    assert (row["owner_email"], row["updated_at"]) == ("alice", ar.AUTO_ROW_VERSION)
+
+
+@pytest.mark.asyncio
+async def test_a_service_accounts_first_write_names_no_owner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`loom mint-token --subject qa-agent-bot` without `--user-token` is a service account
+    made from no other token: nobody stands behind it, so nobody owns what it writes first."""
+    row = await _first_write(monkeypatch, _principal("qa-agent-bot", service_account=True))
+    assert (row["owner_email"], row["updated_at"]) == ("", ar.OWNERLESS_ROW_VERSION)
+    assert row["description"] == "Auto-registered on first write (memory.set) by qa-agent-bot."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("service_account", [True, False], ids=["dashboard-token", "child-token"])
+async def test_a_delegated_tokens_first_write_names_its_creator(
+    monkeypatch: pytest.MonkeyPatch,
+    creator_grants: dict[tuple[str, str], Role],
+    service_account: bool,
+) -> None:
+    creator_grants[("o", "alice")] = Role.ADMIN
+    token = _principal("sa:ci-0a1b2c", service_account=service_account, creator="alice")
+    row = await _first_write(monkeypatch, token)
+    assert (row["owner_email"], row["updated_at"]) == ("alice", ar.AUTO_ROW_VERSION)
+    assert row["description"] == "Auto-registered on first write (memory.set) by sa:ci-0a1b2c."
+
+
+@pytest.mark.asyncio
+async def test_a_creator_of_another_org_owns_nothing(
+    monkeypatch: pytest.MonkeyPatch, creator_grants: dict[tuple[str, str], Role]
+) -> None:
+    """A platform admin of another org holds no grant in `o`, so the token it made for `o`
+    names no owner there: not the creator, and not the token."""
+    creator_grants[("ops", "root")] = Role.ADMIN
+    token = _principal("sa:ci-0a1b2c", service_account=True, creator="root")
+    row = await _first_write(monkeypatch, token)
+    assert (row["owner_email"], row["updated_at"]) == ("", ar.OWNERLESS_ROW_VERSION)
+
+
+@pytest.mark.asyncio
+async def test_a_request_acting_for_a_subject_names_that_subject(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A trusted caller's service account acting for alice (`X-Loom-On-Behalf-Of`) writes
+    as alice, who owns the name."""
+    token = _principal("alice", service_account=True, acting_for=True)
+    row = await _first_write(monkeypatch, token)
+    assert row["owner_email"] == "alice"
+
+
 @pytest.mark.asyncio
 async def test_a_first_write_from_another_org_records_no_owner() -> None:
     ch = _RecordingCH()
     assert await ar.ensure_registered(
-        "o", "team", subject="ann", op_name="memory.set", ch=ch, ownerless=True
+        "o", "team", subject="ann", op_name="memory.set", ch=ch, auth=_principal("ann", "a")
     )
     [(_, [row])] = ch.inserts
     assert row["owner_email"] == "" and row["updated_at"] == ar.OWNERLESS_ROW_VERSION
@@ -307,21 +408,30 @@ def test_disabled_by_setting(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.asyncio
 async def test_hook_requires_an_authenticated_subject(monkeypatch: pytest.MonkeyPatch) -> None:
-    calls: list[tuple[str, str, str, bool]] = []
+    calls: list[tuple[str, str, str, Any]] = []
 
-    async def _fake(org, ns, *, subject, op_name, ch=None, ownerless=False):
-        calls.append((org, ns, subject, ownerless))
+    async def _fake(org, ns, *, subject, op_name, ch=None, auth=None):
+        calls.append((org, ns, subject, auth))
         return True
 
     monkeypatch.setattr(ar, "ensure_registered", _fake)
     op = OPERATIONS_BY_NAME["memory.set"]
+    bob = _Auth("bob")
     assert await ar.maybe_autoregister(op, org="o", namespace="n", auth=None) is False
     assert await ar.maybe_autoregister(op, org="o", namespace="n", auth=_Auth("")) is False
-    assert await ar.maybe_autoregister(op, org="o", namespace="n", auth=_Auth("bob")) is True
-    # A writer of another org (a platform admin's) owns nothing there; an org-wide one may.
-    assert await ar.maybe_autoregister(op, org="o", namespace="n", auth=_Auth("ann", "a")) is True
-    assert await ar.maybe_autoregister(op, org="o", namespace="n", auth=_Auth("bot", "*")) is True
-    assert calls == [("o", "n", "bob", False), ("o", "n", "ann", True), ("o", "n", "bot", False)]
+    assert await ar.maybe_autoregister(op, org="o", namespace="n", auth=bob) is True
+    # The principal goes along: the row's owner is read from it only when a row is written.
+    assert calls == [("o", "n", "bob", bob)]
+
+
+@pytest.mark.asyncio
+async def test_a_writer_of_another_org_owns_nothing_and_an_org_wide_one_may(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    other = await _first_write(monkeypatch, _principal("ann", "a"))
+    ar.forget_all()
+    org_wide = await _first_write(monkeypatch, _principal("ops", "*"))
+    assert (other["owner_email"], org_wide["owner_email"]) == ("", "ops")
 
 
 def test_both_transports_call_the_hook_after_authorization() -> None:

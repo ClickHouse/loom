@@ -59,10 +59,11 @@ async def test_register_then_get(control_plane_url: str, admin_tok_for) -> None:
 
 
 @pytest.mark.asyncio
-async def test_get_unregistered_returns_none(control_plane_url: str) -> None:
+async def test_get_unregistered_returns_none(control_plane_url: str, mint_test_token) -> None:
     """A namespace nobody has written to has no registry row. A data-plane
-    write against an unknown namespace succeeds and is what registers it: the row names the writer as owner,
-    kind by prefix (memory here), retention 0, and grants nothing."""
+    write against an unknown namespace succeeds and is what registers it: the row names a
+    person's token as owner and no owner for a service account no person made (the suite's
+    token), kind by prefix (memory here), retention 0, and grants nothing."""
     from loom import Agent
 
     ns = f"ghost-{uuid.uuid4().hex[:6]}"
@@ -72,13 +73,23 @@ async def test_get_unregistered_returns_none(control_plane_url: str) -> None:
         # Data-plane write succeeds without prior registration…
         result = await a.memory.set("k", {"v": 1}, memory_type="semantic")
         assert int(result["version"]) > 0
-        # …and is the registration: owner = the token subject.
+        # …and is the registration, which names the writer but not as owner.
         got = await a.namespaces.get()
         assert got is not None and got["found"] is True
-        assert got["owner_email"] == "test-suite"
+        assert got["owner_email"] == ""
+        assert got["description"] == "Auto-registered on first write (memory.set) by test-suite."
         assert got["kind"] == "memory"
         assert got["retention_days"] == 0
         assert "auto-registered" in got["tags"]
+
+    person = mint_test_token(org=ORG, subject="ns-reg-person", is_service_account=False)
+    mine = f"ghost-{uuid.uuid4().hex[:6]}"
+    async with Agent(
+        org=ORG, namespace=mine, agent="w", base_url=control_plane_url, api_key=person
+    ) as a:
+        await a.memory.set("k", {"v": 1}, memory_type="semantic")
+        got = await a.namespaces.get()
+        assert got is not None and got["owner_email"] == "ns-reg-person"
 
 
 @pytest.mark.asyncio
