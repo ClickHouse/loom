@@ -271,8 +271,8 @@ def test_shares_stay_bounded_and_idle_ones_leave() -> None:
 
 
 def test_a_release_and_an_observation_drop_idle_shares_too() -> None:
-    # Every write drops a principal idle for two leases, so a subject leaves the row at
-    # the key's next write whichever call makes it.
+    # Every write drops a principal idle for two leases, whichever call makes it, so the
+    # row stays within the principals that draw.
     pol = policy(10.0)
     _, _, state = gcra.reserve(EMPTY, SYNC, "turn-1", 1.0, NOW, pol)
     state = replace(state, shares={**state.shares, "live:a": Share(1.0, "live", NOW, NOW)})
@@ -413,6 +413,26 @@ def test_retry_after_as_a_date_reads_against_the_answers_date() -> None:
     assert gcra.parse_headers(429, headers, now=NOW).retry_after_s == 30.0
     past = {"Retry-After": "Wed, 21 Oct 2015 07:28:00 GMT"}
     assert gcra.parse_headers(429, past, now=NOW).retry_after_s == 0.0
+
+
+# A year or a zone offset too large for a datetime: the date parser raises OverflowError.
+_OUT_OF_RANGE_DATES = (
+    "Mon, 01 Jan 99999999999 00:00:00 GMT",
+    "Mon, 01 Jan 2026 00:00:00 +999999999999999999",
+)
+
+
+@pytest.mark.parametrize("date", _OUT_OF_RANGE_DATES)
+def test_an_out_of_range_retry_after_date_is_listed_unparsed(date: str) -> None:
+    obs = gcra.parse_headers(429, {"Retry-After": date}, now=NOW)
+    assert obs.retry_after_s is None and obs.unparsed == ("retry-after",)
+
+
+@pytest.mark.parametrize("date", _OUT_OF_RANGE_DATES)
+def test_an_out_of_range_answer_date_falls_back_to_now(date: str) -> None:
+    headers = {"Retry-After": "Tue, 14 Nov 2023 22:14:00 GMT", "Date": date}  # NOW + 40 s
+    obs = gcra.parse_headers(429, headers, now=NOW)
+    assert obs.retry_after_s == 40.0 and not obs.unparsed
 
 
 def test_a_pause_is_capped_at_an_hour() -> None:

@@ -16,9 +16,10 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 PrincipalClass = Literal["live", "sync"]
+PRINCIPAL_CLASSES: tuple[PrincipalClass, ...] = get_args(PrincipalClass)
 DenyReason = Literal["paused", "rate_limited", "contended"]
 
 MAX_SHARES = 64  # not a setting: bounds the row; idle shares leave first
@@ -36,7 +37,6 @@ HEADER_VALUE_MAX = 64
 # not a setting: an X-RateLimit-Reset above this is an epoch time, below it a delta
 EPOCH_RESET_MIN = 1e9
 
-_CLASSES = ("live", "sync")
 _NUMBER = re.compile(r"\d+(?:\.\d+)?")
 
 
@@ -346,9 +346,11 @@ def _count(value: str | None) -> int | None:
 
 
 def _http_date(value: str) -> float | None:
+    """An HTTP date as epoch seconds, or None. A year or a zone offset too large for a
+    datetime raises OverflowError, which reads as unparsed too."""
     try:
         when = email.utils.parsedate_to_datetime(value)
-    except (TypeError, ValueError, IndexError):
+    except (TypeError, ValueError, IndexError, OverflowError):
         return None
     if when.tzinfo is None:  # "-0000": UTC with no stated zone
         when = when.replace(tzinfo=UTC)
@@ -546,7 +548,11 @@ def _shares_in(v: Any) -> dict[str, Share]:
     if not isinstance(v, Mapping):
         return out
     for p, s in v.items():
-        if not isinstance(p, str) or not isinstance(s, Mapping) or s.get("cls") not in _CLASSES:
+        if (
+            not isinstance(p, str)
+            or not isinstance(s, Mapping)
+            or s.get("cls") not in PRINCIPAL_CLASSES
+        ):
             continue
         weight, seen, tat = (
             _positive(s.get("weight")),

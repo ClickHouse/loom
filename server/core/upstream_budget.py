@@ -5,9 +5,9 @@ limit, one pause and one set of fair shares (docs/architecture/upstream-budgets.
 Each call reads the budget with the store's clock, decides with the pure `gcra` and writes
 the new state by a compare-and-set on the budget's fencing token: a row of
 `loom.upstream_budgets` under the Postgres memory authority, a key of the KeeperMap
-`loom.upstream_budgets_km` otherwise. A conflict is read and decided again, at most
-`CAS_ATTEMPTS` times with full jitter, then answered `contended`. A grant commits
-synchronously; a refusal writes at most the caller's seen mark, which is never retried. A
+`loom.upstream_budgets_km` otherwise. A call reads and decides at most `CAS_ATTEMPTS`
+times, with a full-jitter wait after each conflict, then answers `contended`. A grant
+commits durably; a refusal writes at most the caller's seen mark, which is never retried. A
 store that does not answer grants nothing: `acquire`, `reserve` and `states_for` raise
 `Unavailable`, so no upstream call is made. Each call tags its ClickHouse statements
 `upstream_budget.<call>` for its own duration, leaving the caller's tag in place after it.
@@ -27,7 +27,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
-from server.core import ch, gcra, pg
+from server.core import ch, ch_errors, gcra, pg
 from server.core.errors import BackendUnavailableError
 from server.core.leases import key_exists
 from server.settings import settings
@@ -43,6 +43,8 @@ MAX_BUDGETS = 1000  # not a setting: the budgets one states_for may name
 MAX_WANT_RPS = 10_000.0  # not a setting: the largest reservation one holder may ask for
 # not a setting: a key part, principal or holder longer than this is refused
 MAX_PART = 256
+# not a setting: the hex digits of a principal's digest, its key in a budget's shares and holds
+SHARE_KEY_HEX = 16
 LIVE_WEIGHT = 1.0  # not a setting: a live principal's weight; the sync weight is a setting
 STATS: dict[str, int] = {"conflicts": 0, "contended": 0, "unavailable": 0, "unwritten_reports": 0}
 
@@ -68,6 +70,10 @@ class BudgetKey:
     def __post_init__(self) -> None:
         for name in ("org", "credential_id", "upstream", "method_class"):
             _check_part(name, getattr(self, name))
+        if pg.unstorable_key([self.org, self.credential_id, self.upstream, self.method_class]):
+            raise ValueError(
+                f"an upstream budget's key is at most {pg.KEY_MAX_BYTES} bytes of UTF-8 in all"
+            )
 
     @property
     def keeper_key(self) -> str:
@@ -157,9 +163,9 @@ LEFT JOIN (SELECT {_PG_COLUMNS} FROM loom.upstream_budgets
            WHERE org = $1 AND credential_id = $2 AND upstream = $3 AND method_class = $4) b
   ON true
 """
-# A write lands only on the token it read. Only a durable write waits for its commit to
-# reach the standbys; the setting is the transaction's own, so the pooled session keeps
-# none of it.
+# A write lands only on the token it read. Only a durable write's commit waits for its WAL
+# flush, and for the synchronous standbys where they are configured; the setting is the
+# transaction's own, so the pooled session keeps none of it.
 _PG_UPDATE = """
 WITH w AS (
   UPDATE loom.upstream_budgets SET
@@ -312,9 +318,11 @@ _KM_SCAN = (
 
 
 def _keeper_conflict(e: BaseException) -> bool:
-    """Another writer changed the key first. A Keeper connection loss is no conflict: it
-    arrives as KEEPER_EXCEPTION too, and must refuse."""
-    return _STALE in str(e) or "Bad version" in str(e) or key_exists(e)
+    """Another writer changed the key first: the update's throwIf refusal, or strict mode's
+    "Bad version" or "Node exists". Another error that quotes the statement, and so its
+    throwIf literal, is no conflict, nor is a Keeper connection loss, which arrives as
+    KEEPER_EXCEPTION too: both refuse."""
+    return ch_errors.is_throw_if_refusal(e, _STALE) or "Bad version" in str(e) or key_exists(e)
 
 
 def _keeper_state(token: Any, state: Any) -> gcra.State:
@@ -404,12 +412,20 @@ def policy(declared: Declared | None) -> gcra.Policy:
     )
 
 
+def share_key(principal: str) -> str:
+    """How a budget's state names `principal`, as its share's key and its holds'
+    principal: a digest, so a budget never stores a token subject."""
+    return hashlib.sha256(principal.encode()).hexdigest()[:SHARE_KEY_HEX]
+
+
 def _caller(principal: str, cls: gcra.PrincipalClass) -> gcra.Caller:
     _check_part("principal", principal)
-    if cls not in ("live", "sync"):
-        raise ValueError("an upstream budget's principal class is live or sync")
+    if cls not in gcra.PRINCIPAL_CLASSES:
+        raise ValueError(
+            f"an upstream budget's principal class is one of {', '.join(gcra.PRINCIPAL_CLASSES)}"
+        )
     weight = LIVE_WEIGHT if cls == "live" else settings.upstream_budget_sync_weight
-    return gcra.Caller(principal, cls, weight)
+    return gcra.Caller(share_key(principal), cls, weight)
 
 
 def _at(epoch: float) -> datetime:

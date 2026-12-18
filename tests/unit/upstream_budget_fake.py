@@ -4,7 +4,7 @@
     budgets = install(monkeypatch)
     grant = await upstream_budget.acquire(KEY, 1, "live", principal="live:a")
     budgets.advance(0.5)
-    assert budgets.grants(KEY) == 1
+    assert budgets.grants(KEY) == 1 and budgets.share(KEY, "live:a").cls == "live"
 
 Every write is a compare-and-set on the fencing token, as the stores' are. `down` makes
 every call raise, `conflicts` makes the next writes report a conflict, and `log` keeps each
@@ -76,7 +76,11 @@ class FakeBudgets:
         return sum(1 for k, before, after, _ in self.log if k == key and after.tat != before.tat)
 
     def shares(self, key: BudgetKey) -> Mapping[str, gcra.Share]:
+        """The budget's shares, each under its principal's `upstream_budget.share_key`."""
         return self.state(key).shares
+
+    def share(self, key: BudgetKey, principal: str) -> gcra.Share:
+        return self.shares(key)[upstream_budget.share_key(principal)]
 
     def holds(self, key: BudgetKey) -> Mapping[str, gcra.Hold]:
         return self.state(key).holds

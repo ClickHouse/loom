@@ -17,8 +17,8 @@ CREATE TABLE IF NOT EXISTS loom.upstream_budgets (
     clean_since timestamptz NOT NULL DEFAULT '-infinity',  -- start of the window with no throttle
     last_decrease timestamptz NOT NULL DEFAULT '-infinity',
     paused_until timestamptz,                  -- judged on the Postgres clock
-    shares jsonb NOT NULL DEFAULT '{}',        -- principal -> {weight, cls, seen, tat}
-    holds jsonb NOT NULL DEFAULT '{}',         -- holder -> {principal, rps, until}
+    shares jsonb NOT NULL DEFAULT '{}',        -- principal digest -> {weight, cls, seen, tat}
+    holds jsonb NOT NULL DEFAULT '{}',         -- holder -> {principal digest, rps, until}
     throttled jsonb NOT NULL DEFAULT '[]',     -- [hour, count] for the last 24 hours
     updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY (org, credential_id, upstream, method_class)

@@ -25,18 +25,25 @@ from server.core.upstream_budget import (
     Grant,
     Reservation,
     Unavailable,
+    share_key,
 )
 from server.settings import settings
+from tests.unit.ch_fake import server_error
 from tests.unit.upstream_budget_fake import FakeBudgets, install
 
 KEY = BudgetKey("acme", "cred-1", "docs", "search")
 NOW = 1_700_000_000.0
-KEEPER_LOSS = "Code: 999. Coordination error: connection loss (KEEPER_EXCEPTION)"
-NODE_EXISTS = "Code: 999. Transaction failed (Node exists). (KEEPER_EXCEPTION)"
-BAD_VERSION = "Code: 999. Transaction failed (Bad version). (KEEPER_EXCEPTION)"
-STALE = (
-    "Code: 395. DB::Exception: stale upstream budget token: while executing 'FUNCTION "
-    "throwIf(...)'. (FUNCTION_THROW_IF_VALUE_IS_NON_ZERO)"
+# The KeeperMap errors as the HTTP driver raises them.
+KEEPER_LOSS = server_error("Coordination error: connection loss. (KEEPER_EXCEPTION)", 999)
+NODE_EXISTS = server_error("Transaction failed (Node exists). (KEEPER_EXCEPTION)", 999)
+BAD_VERSION = server_error("Transaction failed (Bad version). (KEEPER_EXCEPTION)", 999)
+STALE = server_error(
+    "stale upstream budget token: while executing 'FUNCTION throwIf(...)'. "
+    "(FUNCTION_THROW_IF_VALUE_IS_NON_ZERO)"
+)
+# Another error that echoes the update, and so its throwIf literal.
+QUOTED = server_error(
+    f"Syntax error: failed at position 1: {upstream_budget._KM_WRITE}. (SYNTAX_ERROR)", 62
 )
 
 
@@ -75,6 +82,8 @@ def _stats() -> dict[str, int]:
         ("acme", "c" * 257, "docs"),
         ("", "cred", "docs"),
         ("acme", "cred", "docs", "\ud800"),
+        # Parts within 256 characters past Postgres's key limit in all.
+        ("\U0001f600" * 256, "\U0001f600" * 256, "\U0001f600" * 256),
     ],
 )
 def test_a_key_refuses_nul_empty_and_long_parts(parts: tuple[str, ...]) -> None:
@@ -110,7 +119,17 @@ async def test_a_grant_writes_durably(budgets: FakeBudgets) -> None:
     assert (grant.lease_until - grant.at).total_seconds() == lease
     [(key, _, after, durable)] = budgets.log
     assert key == KEY and durable and after.fencing_token == 1
-    assert budgets.grants(KEY) == 1 and set(budgets.shares(KEY)) == {"live:a"}
+    assert budgets.grants(KEY) == 1 and set(budgets.shares(KEY)) == {share_key("live:a")}
+
+
+async def test_a_budget_keeps_each_principal_by_its_digest(budgets: FakeBudgets) -> None:
+    await upstream_budget.acquire(KEY, 1, "live", principal="user:ana@example.com")
+    await upstream_budget.reserve(KEY, "sync", principal="sync", holder="turn-1", want_rps=1.0)
+    state = budgets.state(KEY)
+    assert set(state.shares) == {share_key("user:ana@example.com"), share_key("sync")}
+    assert state.holds["turn-1"].principal == share_key("sync")
+    assert "ana" not in json.dumps(gcra.to_json(state))
+    assert len(share_key("sync")) == upstream_budget.SHARE_KEY_HEX
 
 
 async def test_each_call_tags_its_statements_and_leaves_the_callers_tag(
@@ -159,7 +178,7 @@ async def test_a_refusal_writes_nothing_or_a_stale_seen_mark(budgets: FakeBudget
     deny = await upstream_budget.acquire(KEY, 1, "sync", principal="sync", declared=declared)
     assert isinstance(deny, Deny)
     [*_, (_, before, after, durable)] = budgets.log
-    assert not durable and after.tat == before.tat and "sync" in after.shares
+    assert not durable and after.tat == before.tat and share_key("sync") in after.shares
 
 
 async def test_a_pause_answers_its_end(budgets: FakeBudgets) -> None:
@@ -221,7 +240,7 @@ async def test_the_settings_are_read_on_every_call(
     assert isinstance(await upstream_budget.acquire(KEY, 1, "live", principal="a"), Grant)
     monkeypatch.setattr(settings, "upstream_budget_sync_weight", 3.0)
     await upstream_budget.acquire(KEY, 1, "sync", principal="sync")
-    assert budgets.shares(KEY)["sync"].weight == 3.0 and budgets.shares(KEY)["a"].weight == 1.0
+    assert budgets.share(KEY, "sync").weight == 3.0 and budgets.share(KEY, "a").weight == 1.0
 
 
 @pytest.mark.parametrize(("fair", "granted"), [(True, 5), (False, 9)])
@@ -489,7 +508,7 @@ async def test_postgres_creates_then_updates_on_the_token_it_read(pg_rows: _Rows
     await upstream_budget.report(KEY, 429, {"Retry-After": "30"})
     row = pg_rows.rows[("acme", "cred-1", "docs", "search")]
     assert row["fencing_token"] == 2 and row["paused_until"] == NOW + 30
-    assert row["shares"]["a"]["cls"] == "live" and pg_rows.durable == [True]
+    assert row["shares"][share_key("a")]["cls"] == "live" and pg_rows.durable == [True]
     deny = await upstream_budget.acquire(KEY, 1, "sync", principal="sync")
     assert isinstance(deny, Deny) and deny.reason == "paused"
     assert pg_rows.durable == [True, False]  # the seen mark skips the flush
@@ -541,13 +560,13 @@ class _Keeper:
     def __init__(self) -> None:
         self.keys: dict[str, dict[str, Any]] = {}
         self.sent: list[str] = []
-        self.fail: str | None = None
-        self.raise_on_write: str | None = None
+        self.fail: BaseException | None = None
+        self.raise_on_write: BaseException | None = None
 
     async def query_one(self, sql: str, params: dict[str, Any]) -> Any:
         self.sent.append(sql)
-        if self.fail:
-            raise RuntimeError(self.fail)
+        if self.fail is not None:
+            raise self.fail
         assert sql == upstream_budget._KM_READ
         row = self.keys.get(params["k"])
         found = [(row["fencing_token"], row["state"])] if row else []
@@ -555,12 +574,12 @@ class _Keeper:
 
     async def execute(self, sql: str, params: dict[str, Any]) -> None:
         self.sent.append(sql)
-        if self.raise_on_write:
-            raise RuntimeError(self.raise_on_write)
+        if self.raise_on_write is not None:
+            raise self.raise_on_write
         key = params["k"]
         if sql == upstream_budget._KM_CREATE:
             if key in self.keys:
-                raise RuntimeError(NODE_EXISTS)
+                raise NODE_EXISTS
             self.keys[key] = {
                 "fencing_token": 1,
                 "state": params["state"],
@@ -575,7 +594,7 @@ class _Keeper:
         if row is None:
             return
         if row["fencing_token"] != params["t"]:
-            raise RuntimeError(STALE)
+            raise STALE
         row |= {"fencing_token": params["t1"], "state": params["state"]}
 
     async def query_all(self, sql: str, params: dict[str, Any]) -> list[Any]:
@@ -602,7 +621,7 @@ async def test_keeper_creates_then_updates_in_two_statements_a_grant(keeper: _Ke
     assert keeper.sent == [upstream_budget._KM_READ, upstream_budget._KM_WRITE]
     [row] = keeper.keys.values()
     assert row["fencing_token"] == 2
-    assert json.loads(row["state"])["shares"]["a"]["cls"] == "live"
+    assert json.loads(row["state"])["shares"][share_key("a")]["cls"] == "live"
     keeper.sent.clear()
     found = await upstream_budget.states_for("acme", [("cred-1", "docs", "search")])
     [state] = found[("cred-1", "docs")]
@@ -612,10 +631,11 @@ async def test_keeper_creates_then_updates_in_two_statements_a_grant(keeper: _Ke
 
 def test_keeper_update_raises_unless_the_token_is_the_one_read() -> None:
     # The statement answers whether it landed: a moved token fails its throwIf, read by
-    # `_keeper_conflict` as a conflict.
+    # `_keeper_conflict` as a conflict, and an error that only quotes the statement is not.
     sql = upstream_budget._KM_WRITE
     assert "throwIf(fencing_token != {t:UInt64}" in sql and "keeper_map_strict_mode = 1" in sql
-    assert upstream_budget._STALE in sql and upstream_budget._keeper_conflict(RuntimeError(STALE))
+    assert upstream_budget._STALE in sql and upstream_budget._keeper_conflict(STALE)
+    assert upstream_budget._STALE in str(QUOTED) and not upstream_budget._keeper_conflict(QUOTED)
 
 
 def test_keeper_states_for_reads_the_named_keys_alone() -> None:
@@ -631,14 +651,14 @@ async def test_keeper_a_write_another_writer_beat_is_lost(keeper: _Keeper) -> No
     assert not await store.write(KEY, state, state, durable=True)  # the token moved on
 
 
-@pytest.mark.parametrize("message", [BAD_VERSION, NODE_EXISTS, STALE])
-async def test_keeper_bad_version_and_node_exists_are_conflicts(
-    keeper: _Keeper, message: str
+@pytest.mark.parametrize("error", [BAD_VERSION, NODE_EXISTS, STALE])
+async def test_keeper_bad_version_node_exists_and_the_throw_if_are_conflicts(
+    keeper: _Keeper, error: BaseException
 ) -> None:
     await upstream_budget.acquire(KEY, 1, "live", principal="a")
     store = upstream_budget._KeeperBudgets(keeper)
     state, _ = await store.read(KEY)
-    keeper.raise_on_write = message
+    keeper.raise_on_write = error
     assert not await store.write(KEY, state, state, durable=True)
     assert not await store.write(KEY, gcra.EMPTY, state, durable=True)
 
@@ -669,13 +689,17 @@ async def test_keeper_a_write_sent_again_after_it_landed_only_grants_less(
     assert gcra.from_json(1, json.loads(row["state"])).tat == pytest.approx(NOW + 1.0)
 
 
-@pytest.mark.parametrize("where", ["read", "write"])
-async def test_keeper_a_connection_loss_refuses(keeper: _Keeper, where: str) -> None:
+@pytest.mark.parametrize(
+    ("where", "error"), [("read", KEEPER_LOSS), ("write", KEEPER_LOSS), ("write", QUOTED)]
+)
+async def test_keeper_a_connection_loss_or_an_error_quoting_the_update_refuses(
+    keeper: _Keeper, where: str, error: BaseException
+) -> None:
     if where == "read":
-        keeper.fail = KEEPER_LOSS
+        keeper.fail = error
     else:
         await upstream_budget.acquire(KEY, 1, "live", principal="a")
-        keeper.raise_on_write = KEEPER_LOSS
+        keeper.raise_on_write = error
     with pytest.raises(Unavailable):
         await upstream_budget.acquire(KEY, 1, "live", principal="a")
-    assert _stats()["unavailable"] == 1
+    assert _stats() == {"conflicts": 0, "contended": 0, "unavailable": 1, "unwritten_reports": 0}

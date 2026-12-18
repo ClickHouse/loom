@@ -2822,9 +2822,8 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.leases": "a lease's name, holder, nonce, fencing token and times; no content.",
     "loom.upstream_budgets": (
         "one upstream budget per org, credential id, upstream and method class: rates, "
-        "times and a fencing token; a token subject only as a share key or a hold's "
-        "principal, dropped at the key's next write once idle for two leases, else kept "
-        "until the org's deletion; no content. The org's rows are deleted with it."
+        "times, a fencing token, and each drawing principal as a digest; no content. The "
+        "org's rows are deleted with it."
     ),
     "loom.cell_heartbeats": (
         "each running process's cell, tenancy mode and configuration fingerprint, by instance "

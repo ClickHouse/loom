@@ -18,9 +18,10 @@ A budget is keyed by four parts:
 | `upstream`      | the upstream the client calls, such as a source kind                                             |
 | `method_class`  | `default`, or a class of the upstream's methods that the upstream limits apart (search and bulk) |
 
-Each part is 1 to 256 characters with no NUL (`BudgetKey`). Method classes of one
-credential draw from separate budgets: a bulk export drawn to its limit leaves searches
-on the same credential admitted.
+Each part is 1 to 256 characters with no NUL or lone surrogate, and the four parts
+together hold at most 2,560 bytes of UTF-8, the longest key a Postgres index takes
+(`BudgetKey`). Method classes of one credential draw from separate budgets: a bulk export
+drawn to its limit leaves searches on the same credential admitted.
 
 A draw names its principal: who waits for the calls. A principal is `live`, a caller
 waiting for an answer, or `sync`, background synchronization. A live principal weighs 1
@@ -63,9 +64,9 @@ written late used an earlier time than the write's, so a slow write can only gra
 What a draw costs:
 
 - **Postgres.** A grant is two statements on one row, a read and a compare-and-set write
-  whose commit waits for the synchronous standbys. Draws on one key serialize on that
-  row, so a key admits at most about one grant per commit latency, and concurrent draws
-  on it retry their conflicts.
+  whose commit waits for its WAL flush, and for the synchronous standbys where they are
+  configured. Draws on one key serialize on that row, so a key admits at most about one
+  grant per commit latency, and concurrent draws on it retry their conflicts.
 - **KeeperMap.** A grant is two statements on one key, a read and an `ALTER UPDATE`,
   each a Keeper round trip. It costs about 9 ms of ClickHouse CPU, two thirds of it the
   `ALTER UPDATE`: the sum of `ProfileEvents['OSCPUVirtualTimeMicroseconds']` over the
@@ -124,14 +125,14 @@ lands. A write the driver sends again after it landed reads as a conflict, so th
 counts a grant nobody uses: a lost answer can only grant less.
 
 - A grant, a reservation and an observation that changes the state write durably: in
-  Postgres the transaction keeps `synchronous_commit` on, so a grant survives a primary's
-  loss.
+  Postgres the transaction keeps `synchronous_commit` on, so its commit waits for the WAL
+  flush, and for the synchronous standbys where `synchronous_standby_names` names them.
 - A refusal writes nothing, or only a stale seen mark, with `synchronous_commit` off for
   that transaction alone, never retried: a mark lost to another writer is covered by that
   writer's.
-- A conflict reads again and decides again, at most 6 times, with a full-jitter wait of up
-  to `min(200 ms, 5 ms × 2^k)` before attempt `k + 1`. Past them the draw is refused
-  `contended`.
+- A call reads and decides at most 6 times in all. The conflict of attempt `k`, counted
+  from 0, waits a full-jitter draw of up to `min(200 ms, 5 ms × 2^k)`, and a draw whose
+  sixth attempt also conflicts is then refused `contended`.
 
 ## Failure
 
@@ -160,11 +161,10 @@ stay unread until their org's deletion.
 
 The rows hold ids, rates and times, never memory content
 ([storage layout](storage-layout.md)). An org deletion deletes the org's Postgres rows by
-key prefix and its KeeperMap keys by their `org` column. A token subject appears only as
-a share's key or a hold's principal: every write of the key drops a principal idle for
-two leases, and a key nobody writes again keeps it until the org's deletion. A removed
-source's budgets stay until the org is deleted; a credential used again reads them as its
-state.
+key prefix and its KeeperMap keys by their `org` column. A budget names each principal
+by the first 16 hex digits of its SHA-256 (`share_key`), never by the token subject, and
+every write of the key drops a principal idle for two leases. A removed source's budgets
+stay until the org is deleted; a credential used again reads them as its state.
 
 ## Settings
 
