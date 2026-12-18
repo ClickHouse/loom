@@ -1386,7 +1386,7 @@ describe("OpMixPanel", () => {
   });
 
   // Fails when a read in flight drops the scope row: a scope pressed on the error screen
-  // unmounts with the focus, and the note has nowhere to take it from.
+  // unmounts with the focus, and the note is not on the page when the answer lands.
   it("a scope pressed with the keyboard on the error screen keeps the focus through its read", async () => {
     const report = opMix({
       detail: "healthy mix",
@@ -1413,7 +1413,9 @@ describe("OpMixPanel", () => {
     const wholeOrg = screen.getByRole("button", { name: "Whole org" });
     wholeOrg.focus();
     await userEvent.setup().keyboard("{Enter}");
-    expect(await screen.findByRole("status", { name: "Loading the operation mix" })).toBeInTheDocument();
+    const loading = await screen.findByRole("status", { name: "Loading the operation mix" });
+    // Nothing is shown to refresh: no busy region holds back the skeleton's announcement.
+    expect(loading.closest("[aria-busy]")).toBeNull();
     expect(wholeOrg).toHaveFocus();
     await waitFor(() => expect(answer).toBeDefined());
     answer?.(
@@ -1422,6 +1424,7 @@ describe("OpMixPanel", () => {
     const note = await screen.findByText("The whole org is counted per namespace for you.");
     await waitFor(() => expect(note).toHaveFocus());
     expect(await screen.findByText("healthy mix")).toBeInTheDocument();
+    expect(note).toHaveFocus();
   });
 
   it("a whole org whose reach could not be read is a failed read, with Retry", async () => {
