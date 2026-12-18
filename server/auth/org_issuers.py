@@ -33,8 +33,8 @@ NEEDS_POSTGRES = "an org's own token issuers need the Postgres memory authority"
 # not a setting: org.issuers.set's description and security.md state the number
 MAX_PER_ORG = 20
 # The statement-free migration a build that enforces required claim conditions carries
-# (schemas/migrations/267_issuer_conditions_gate.sql).
-ISSUER_CONDITIONS_MIGRATION: Final = 267
+# (schemas/migrations/268_issuer_conditions_gate.sql).
+ISSUER_CONDITIONS_MIGRATION: Final = 268
 
 _COLUMNS = "org, issuer, jwks_url, audiences, enabled, version, required_claims"
 _ROWS = f"SELECT {_COLUMNS} FROM loom.org_token_issuers WHERE org = $1 ORDER BY issuer"

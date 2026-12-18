@@ -2163,8 +2163,8 @@ them as null. A platform entry with a bad value refuses the boot.
 `org.issuers.set` refuses conditions outside these limits with 422 before anything is
 written. An older build ignores the column and would accept a token the conditions refuse,
 so a set that names any answers 503 `rollout_incomplete` until every live process runs
-migration 267 (`ISSUER_CONDITIONS_MIGRATION`,
-[rolling upgrades](rolling-upgrades.md), rule 468); leaving the field out keeps the stored
+migration 268 (`ISSUER_CONDITIONS_MIGRATION`,
+[rolling upgrades](rolling-upgrades.md), rule 473); leaving the field out keeps the stored
 conditions, and `{}` clears them. The audit row names the claims and not their values. The
 values name applications, not people, and are deleted with the org.
 

@@ -1680,7 +1680,7 @@ by hand ([rolling upgrades](../architecture/rolling-upgrades.md), rule 332).
 
 Before rolling back to a build that does not enforce an end-user issuer's required claims,
 take them out of service: a previous build ignores them and would accept a token they
-refuse ([rolling upgrades](../architecture/rolling-upgrades.md), rule 468). List the org
+refuse ([rolling upgrades](../architecture/rolling-upgrades.md), rule 473). List the org
 issuers that name any, under the Postgres memory authority, and disable each with
 `org.issuers.set enabled=false` (or clear its conditions with `required_claims:='{}'` when
 accepting every token of the issuer is acceptable):
