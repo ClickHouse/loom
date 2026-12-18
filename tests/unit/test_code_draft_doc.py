@@ -67,11 +67,13 @@ class Index:
     groups: list[str] = field(default_factory=list)
     head: str = HEAD
     gathered: list[str] = field(default_factory=list)  # the head of each gather
+    files: set[str] = field(default_factory=set)  # the indexed paths that are files
 
     async def resolve_scope(self, _repo: Any, _org: str, _ns: str, path: str) -> Any:
         if path not in self.facts:
             return None
-        return draft_doc_facts.ScopeFiles(Scope(path, is_dir=True), ({"path": path},), False)
+        scope = Scope(path, is_dir=path not in self.files)
+        return draft_doc_facts.ScopeFiles(scope, ({"path": path},), False)
 
     async def gather(self, _repo: Any, _org: str, _ns: str, sf: Any, *, commit: str) -> Facts:
         self.gathered.append(commit)
@@ -437,8 +439,19 @@ async def test_the_transports_default_namespace_is_no_target(world: World) -> No
 
 async def test_tree_and_cursor_refusals(world: World) -> None:
     world.index.facts["svc/a.py"] = (PUBLIC,)
+    world.index.files.add("svc/a.py")
+    with pytest.raises(ValidationError, match="tree drafts a directory's modules; svc/a.py is a"):
+        await _call(path="svc/a.py", tree=True)
+    with pytest.raises(NotFoundError) as missing:
+        await _call(path="services/uplod", tree=True)
+    assert missing.value.extra["reason"] == "path_not_indexed"
+    long = "svc/" + "m" * 200
+    world.index.facts[long] = (PUBLIC,)
+    with pytest.raises(ValidationError, match="paths entry for it is refused"):
+        await _call(path=long, tree=True)
     with pytest.raises(ValidationError, match="cursor continues a tree"):
         await _call(path="svc", cursor="abc")
+    assert world.drafts.writes == []
 
 
 # ---- one document ----

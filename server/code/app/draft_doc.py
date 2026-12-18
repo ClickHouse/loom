@@ -199,13 +199,11 @@ async def handle_code_draft_doc(input: CodeDraftDocInput) -> CodeDraftDocOutput:
         return _answer(call, [row], await _after(call, as_of))
     # Read to refuse the path and to name the tree's scope; each module reads its own
     # files where it is drafted.
-    sf = await draft_doc_facts.resolve_scope(repo, org, call.trunk, path)
-    if sf is None:
-        raise await _refusal(call, path, "", head)
+    sf = await _scope(call, path)
+    if isinstance(sf, _Skipped):
+        raise await _refusal(call, path, sf.fault, head)
     if not sf.scope.is_dir:
         raise ValidationError(f"tree drafts a directory's modules; {path} is a file")
-    if fault := dd.paths_entry_fault(sf.scope):
-        raise await _refusal(call, path, fault, head)
     note_budget_shape("tree")
     return await _tree(call, sf.scope, as_of)
 
@@ -285,15 +283,22 @@ def _model() -> LLMClient | None:
 
 # ---- One document ----
 
-# What a document's facts gather to at a stable head: its scope, the facts, their cut
-# without the failing citations, the purpose sentences kept, and the citations checked
-# and dropped.
-_Gathered = tuple[ScopeFiles, dd.Facts, dd.Cut, tuple[Fact, ...], int, int]
+
+@dataclass(frozen=True, slots=True)
+class _Gathered:
+    """A document's facts, gathered and verified at a stable head."""
+
+    scope: Scope
+    facts: dd.Facts
+    cut: dd.Cut  # without the failing citations
+    purpose: tuple[Fact, ...]  # the purpose sentences kept
+    checked: int  # citations the verifier checked
+    dropped: int  # citations that failed it
 
 
 @dataclass(frozen=True, slots=True)
 class _Skipped:
-    """A path `_one` drafts nothing for."""
+    """A path that is not drafted."""
 
     fault: str  # why the anchor grammar refuses its paths entry; '' when nothing is indexed
 
@@ -323,21 +328,28 @@ async def _one(call: _Call, path: str, *, tree_root: str) -> DraftDocRow | _Skip
         cut = dd.cut(facts.facts)
         lines = [*facts.purpose, *chain.from_iterable(cut.listed.values())]
         failing = await _verify(call, lines)
-        purpose = tuple(f for f in facts.purpose if f not in failing)
-        return sf, facts, dd.without(cut, failing), purpose, len(lines), len(failing)
+        return _Gathered(
+            scope=sf.scope,
+            facts=facts,
+            cut=dd.without(cut, failing),
+            purpose=tuple(f for f in facts.purpose if f not in failing),
+            checked=len(lines),
+            dropped=len(failing),
+        )
 
     gathered, head, _keepable = await at_stable_head(
         call.repo, call.org, call.trunk, build, what="drafting a document", shipments=True
     )
     if isinstance(gathered, _Skipped):
         return gathered
-    sf, facts, cut, purpose, checked, dropped = gathered
-    uri = dd.address(scope=sf.scope, in_trunk=call.in_trunk, repo_ref=call.repo_ref)
+    scope, facts, cut = gathered.scope, gathered.facts, gathered.cut
+    purpose, checked, dropped = gathered.purpose, gathered.checked, gathered.dropped
+    uri = dd.address(scope=scope, in_trunk=call.in_trunk, repo_ref=call.repo_ref)
     for section in sorted(facts.unread):
         call.degrade(f"{section}_unread")
     if facts.files_truncated:
         call.degrade("files_truncated")
-    decisions, more, undecided = await _decisions(call, sf.scope)
+    decisions, more, undecided = await _decisions(call, scope)
     plan, purpose_from = _plan(call, facts, purpose)
 
     def digest_at(plan: str) -> str:
@@ -358,7 +370,7 @@ async def _one(call: _Call, path: str, *, tree_root: str) -> DraftDocRow | _Skip
     if step != "write":
         # Decided at the uncapped plan: no cap read and no model call, so a rerun over a
         # model-written draft stays unchanged while the namespace is capped.
-        return _row_without_write(call, sf.scope, uri, st, step, tree=False)
+        return _row_without_write(call, scope, uri, st, step, tree=False)
 
     cost = 0.0
     if purpose_from == "model":
@@ -370,7 +382,7 @@ async def _one(call: _Call, path: str, *, tree_root: str) -> DraftDocRow | _Skip
             call.degrade("purpose_model_skipped")
         else:
             with cost_accumulator.watch_costs() as watch:
-                asked = await _model_purpose(call, sf.scope, cut)
+                asked = await _model_purpose(call, scope, cut)
             cost = watch.cost_usd
             call.cost_usd += cost
             checked += asked.checked
@@ -381,7 +393,7 @@ async def _one(call: _Call, path: str, *, tree_root: str) -> DraftDocRow | _Skip
             plan, purpose_from = "none", "none"
             dg = digest_at(plan)
             if (step := _step(call, dg, st)) != "write":
-                return _row_without_write(call, sf.scope, uri, st, step, tree=False)
+                return _row_without_write(call, scope, uri, st, step, tree=False)
         else:
             purpose = asked.sentences
             if not purpose:
@@ -391,7 +403,7 @@ async def _one(call: _Call, path: str, *, tree_root: str) -> DraftDocRow | _Skip
 
     title, content = dd.render(
         DocText(
-            scope=sf.scope,
+            scope=scope,
             repo_label=call.repo_label,
             repo_ref=call.repo_ref,
             commit=head,
@@ -413,7 +425,7 @@ async def _one(call: _Call, path: str, *, tree_root: str) -> DraftDocRow | _Skip
         digest=dg,
         commit=head[:12],
         drafted_sha256=sha256_document_text(f"{title}\n{content}"),
-        paths=(sf.scope.key,),
+        paths=(scope.key,),
         tree_root=tree_root,
         purpose=purpose[0].text[:PURPOSE_LINE_CHARS_MAX] if purpose else "",
     )
@@ -430,7 +442,7 @@ async def _one(call: _Call, path: str, *, tree_root: str) -> DraftDocRow | _Skip
     res = await _write(call, uri, title, content, meta, note, st)
     return _written_row(
         call,
-        sf.scope,
+        scope,
         uri,
         res,
         facts=n_facts,
