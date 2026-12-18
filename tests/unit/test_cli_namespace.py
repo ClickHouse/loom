@@ -15,6 +15,7 @@ prints anything but what the server answered.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import shlex
@@ -37,13 +38,16 @@ from server.identity.api.models import (
     NamespaceGetOutput,
     NamespaceJoinInput,
     NamespaceJoinOutput,
+    NamespaceListInput,
     NamespaceListMineInput,
     NamespaceListMineOutput,
+    NamespaceListOutput,
     NamespaceMarkSeenInput,
     NamespaceMarkSeenOutput,
     NamespaceRegisterInput,
     NamespaceRegisterOutput,
     _MineEntry,
+    _NamespaceEntry,
 )
 from server.identity.api.models_namespace_tune import (
     NamespaceTuneApplyInput,
@@ -516,6 +520,66 @@ def test_a_grant_row_prints_the_lower_role_the_token_holds(
         f"notes          {'viewer'.ljust(len(held))}  memory  yes",
         "",
     ]
+
+
+def _token(**claims: Any) -> str:
+    """An unsigned token with `claims`: the CLI reads them and verifies nothing."""
+    payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+    return f"e30.{payload}.sig"
+
+
+def test_a_star_token_is_told_its_list_leaves_namespaces_out(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the list of a token that names `*`, which holds grants on only some of
+    the namespaces it reaches, reads as all of them, or when a list token is told so."""
+    _wired(monkeypatch, tmp_path, _Wire([_row("personal-ada", True, role="admin")]))
+    monkeypatch.setenv("LOOM_API_KEY", _token(org="acme", namespaces=["*"], roles=["admin"]))
+    code, out, _ = _list(capsys)
+    assert code == 0 and out[-2:] == [
+        "Your token names `*`, so it reaches namespaces this list leaves out; an org admin "
+        "lists every namespace of the org with `loom namespace list --all --org acme`.",
+        "",
+    ]
+    monkeypatch.setenv("LOOM_API_KEY", _token(org="acme", namespaces=["personal-ada"]))
+    assert not any("--all" in line for line in _list(capsys)[1])
+
+
+def test_all_lists_every_namespace_of_the_org_page_by_page(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--all` reads the caller's memberships instead of `namespace.list`,
+    stops after its first page, or leaves out a row's kind, visibility or owner."""
+    pages = [
+        {"rows": [_entry("agt-o11y", owner_email="pat@acme.test")], "next_cursor": "c1"},
+        {"rows": [_entry("team", kind="bench", visibility="public")], "next_cursor": None},
+    ]
+    bodies: list[dict[str, Any]] = []
+
+    def server(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/namespace.list"
+        bodies.append(NamespaceListInput.model_validate(json.loads(request.content)).model_dump())
+        return httpx.Response(200, json=pages[len(bodies) - 1])
+
+    _wired(monkeypatch, tmp_path, server)
+    code, out, err = _list(capsys, "--all")
+    assert (code, err) == (0, "")
+    assert [(b["cursor"], b["limit"]) for b in bodies] == [(None, 2000), ("c1", 2000)]
+    assert out == [
+        "NAMESPACE  KIND    VISIBILITY  OWNER",
+        "agt-o11y   memory  private     pat@acme.test",
+        "team       bench   public      -",
+        "",
+    ]
+
+
+def _entry(namespace: str, **more: Any) -> dict[str, Any]:
+    """A `namespace.list` row as the server's output model serves it."""
+    fields: dict[str, Any] = {"owner_email": "", "description": "", "tags": [], "active": True}
+    fields |= {"created_at": READ_AT, "updated_at": READ_AT}
+    row = _NamespaceEntry(namespace=namespace, **{**fields, **more})
+    served: dict[str, Any] = NamespaceListOutput(rows=[row]).model_dump(mode="json")
+    return served["rows"][0]  # type: ignore[no-any-return]
 
 
 def test_list_notes_go_to_standard_error(
