@@ -183,7 +183,7 @@ _MOVED_TO = (
     "WHERE org = {{org:String}} AND (namespace, toString(memory_id)) IN "
     "{{ids:Array(Tuple(String, String))}}"
 )
-# The same of the ids whose heads lead nowhere: a fresh row may have taken a key the id
+# The same of the ids with no live head: a fresh row may have taken a key the id
 # left, a move's on or a delete's, so the last row of the id at each key it held is read
 # from the history, which serves nothing (`_moved_heads`).
 _MOVED_LEFT = (
@@ -969,8 +969,8 @@ async def _moved_heads(
     """The live head each `(namespace, memory id)` a move named leads to in the store, by
     the rows of that id in its namespace: one live serves the value there, and a row that
     left names the one it moved to in turn, if it did (`_hops`). An id whose heads hold no
-    live row and name no row may have left a key a fresh row took since: its last row at
-    each key is read from the history (`_MOVED_LEFT`). A namespace restored from another
+    live row may have left a key a fresh row took since: its last row at each key is read
+    from the history too (`_MOVED_LEFT`). A namespace restored from another
     keeps its memory ids, so only the move's own namespace is read. One that leads to no
     live head, deleted or gone, is left out."""
     from server.core.repo_base import query_all_sliced
@@ -987,12 +987,10 @@ async def _moved_heads(
         params = {"org": org, "ids": sorted(frontier)}
         for r in await query_all_sliced(ch, sql, params, "ids"):
             found.setdefault((str(r["namespace"]), str(r["mid"])), []).append(r)
-        # An id whose heads lead nowhere may hold another identity's dead end, a namespace
-        # restored into itself keeping it under another agent, beside a key it left.
-        ends = [
-            at for at in frontier if not any(r["live"] or r["moved_to"] for r in found.get(at, []))
-        ]
-        if missing := sorted(ends):
+        # An id with no live head may have left a key a fresh row took since, beside the
+        # rows another identity holds of it: a namespace restored into itself under another
+        # agent keeps the id there, deleted or moved apart.
+        if missing := sorted(a for a in frontier if not any(r["live"] for r in found.get(a, []))):
             params = {"org": org, "ids": missing}
             for r in await query_all_sliced(ch, history, params, "ids"):
                 found.setdefault((str(r["namespace"]), str(r["mid"])), []).append(r)
@@ -1612,11 +1610,23 @@ async def _apply_run(path: Path, run: _Apply, checkpoints_after_point: bool) -> 
     uncarried = _uncarried_erasures(path, run) + await _unfinished_erasures(path, run)
     sessions_left = _uncarried_sessions(run)
     later = await _later_checkpoints(path, run)
+    beyond = [row for row in later if _after_backup(run, as_aware_utc(row["at"]))]
     for row in later:
+        after = "--backup-end" if row in beyond else "the point"
         print(
             f"  the copy holds a checkpoint of erasure {row['erasure_id']} at "
-            f"{as_aware_utc(row['at']).isoformat()}, after the point"
+            f"{as_aware_utc(row['at']).isoformat()}, after {after}"
         )
+    if beyond:
+        # No copy of that backup holds it: the end is wrong, or so is the copy.
+        print(
+            f"loom restore-carry: refused: the copy holds checkpoints of {len(beyond)} "
+            "carried erasures later than --backup-end, which no copy of that backup holds. "
+            "Check --backup-end against the backup's own record, or the store is not that "
+            "backup's copy",
+            file=sys.stderr,
+        )
+        return 2
     if later and not checkpoints_after_point:
         # Run again, an erasure would delete what its user wrote after it.
         print(
@@ -1656,10 +1666,9 @@ async def _steps(path: Path, run: _Apply) -> int:
     entries that failed. Every entry but an erasure is checked against the copy whatever
     its time: a write lands long after it draws its time (a delete waits for its fences, a
     redaction for its mutations), and each such step reads the copy before it writes. An
-    erasure that completed before `since`, a session's before the clocks' skew of the
-    point too (`_runs_again`), is in the copy, and run again it would delete what its user
-    wrote after it. Lines are printed from `since` on, and for any earlier entry issued or
-    failed."""
+    erasure that completed before `since` (`_runs_again`) is in the copy, and run again it
+    would delete what its user wrote after it. Lines are printed from `since` on, and for
+    any earlier entry issued or failed."""
     from server.core.error_summary import error_with_code
 
     since = run.since
@@ -2550,9 +2559,13 @@ def _trusted_before(run: _Apply, e: dict[str, Any]) -> datetime:
     (`ledger.trusted_row`). A step's checkpoint is stamped on its process's clock, which
     may lag the backup's by the clocks' skew, so one that landed while the backup ran can
     read up to that much before the point: every saga's but a session's is trusted only
-    before the point less the skew. A session saga runs every step again whatever its
-    checkpoints show done, and its census, read with the skew, tells whether the copy
-    holds its deletes (`_census_before_point`, `_last_run_in_copy`)."""
+    before the point less the skew. One that completed while the backup ran then runs
+    again past the steps trusted, which also removes what its scope wrote after it
+    completed that the copy holds, as an `erasure.request` sent again would: the apply
+    removes more than the store did rather than serve what it removed. A session saga
+    runs every step again whatever its checkpoints show done, and its census, read with
+    the skew, tells whether the copy holds its deletes (`_census_before_point`,
+    `_last_run_in_copy`)."""
     from server.storage.retention_state import CLOCK_MARGIN_S
 
     if e["scope_type"] == "session":
@@ -2600,6 +2613,15 @@ def _last_run_in_copy(run: _Apply, e: dict[str, Any]) -> bool:
     the audit log holds no receipt of a saga the ledger holds), the erasure's time there,
     which follows every census, stands for it."""
     return e["scope_type"] != "session" or _before_point(run, _last_census(e))
+
+
+def _after_backup(run: _Apply, at: datetime) -> bool:
+    """Whether a checkpoint stamped at `at`, to the second, is later than any the backup
+    could copy: the backup's end, which `--backup-end` names to the second, and the clocks'
+    skew, as a process clock may lead the backup's."""
+    from server.storage.retention_state import CLOCK_MARGIN_S
+
+    return at > run.backup_end.replace(microsecond=0) + timedelta(seconds=CLOCK_MARGIN_S)
 
 
 def _census_in_backup(run: _Apply, e: dict[str, Any]) -> bool:

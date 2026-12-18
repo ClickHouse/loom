@@ -1058,12 +1058,16 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   than the backup's start, shows one, and run again the erasure would delete what its
   user wrote after it. With `--point` the backup's start time, a checkpoint at or before
   the backup's end (`end_time` in `system.backup_log`) is one the backup copied after a
-  saga's later steps: pass `--checkpoints-after-point`, and each runs again from the
-  steps done before the point. A step's checkpoint is stamped on the clock of the
-  process that ran it, so the steps an erasure other than a session's skips are those a
-  checkpoint shows done more than 5 seconds, the bound on two clocks' skew, before
-  `--point`'s whole second: one that landed while the backup ran may read up to that much
-  earlier. A session's saga runs every step again: it fences no
+  saga's later steps: pass `--checkpoints-after-point`. An erasure other than a
+  session's runs again past the steps a checkpoint shows done more than 5 seconds, the
+  bound on two clocks' skew, before `--point`'s whole second: a step's checkpoint is
+  stamped on the clock of the process that ran it, so one that landed while the backup
+  ran may read up to that much earlier. One that completed while the backup ran thus
+  also removes what its scope wrote after it completed that the copy holds, as an
+  `erasure.request` sent again for it would. A checkpoint later than `--backup-end`'s
+  whole second and those 5 seconds is in no copy of that backup: the apply and its dry
+  run refuse it, with `--checkpoints-after-point` too, and name it, for a wrong
+  `--backup-end` or a store that is not that backup's copy. A session's saga runs every step again: it fences no
   write, so the copy holds the turns written after a step ran, which its last run
   deleted. One whose latest census, the file's `verified_at`, found the session empty
   more than 5 seconds, the bound on two clocks' skew, before `--point`'s whole second
@@ -1076,8 +1080,8 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   when `--point` is later than the backup's start, or one whose ledger a merge left with a
   later row of the saga alone, such as its completed row in `--point`'s second, which is
   neither before `--point` nor later than it, and then the copy holds the turns written
-  since the census: it is not carried when it holds a row of the session, as within the
-  skew below, and runs every step again when it holds none. A completed row of the
+  since the census: it is not carried when it holds a row of the session, as during the
+  backup below, and runs every step again when it holds none. A completed row of the
   saga that the copy holds from before `--point` is trusted only when that census, or with
   no `verified_at` the erasure's time in the file, is as far before `--point`: the
   recovery worker can resume a saga it listed before a run completed it, and that later
@@ -1113,8 +1117,8 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   without a receipt then leaves the ledger, and a later export refuses on its start. A
   restore of a backup taken before the apply replaces the
   checkpoint: the saga's runs there count the session again and run the steps its census
-  reopens. A delete of the session while the checkpoint is open opens a saga of its own. A checkpoint after the backup's end says the store is not
-  that backup's copy, and a Lite copy of a stopped directory shows none. One an apply of
+  reopens. A delete of the session while the checkpoint is open opens a saga of its own. A Lite copy of a stopped directory shows no checkpoint after
+  the point. One an apply of
   the file completed is not counted. The dry run does not run the erasures, so it lists
   an entry a carried erasure removes as it would issue it; the apply runs the erasures
   first and skips it. The apply refuses a file of another deployment, one cut off or

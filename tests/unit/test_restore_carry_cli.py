@@ -2102,14 +2102,17 @@ def test_a_carried_erasure_with_a_later_checkpoint_in_the_copy_is_named(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """The point is earlier than the backup's start, the backup ran with the saga, or the
-    store is not a restored copy."""
+    store is not a restored copy. A checkpoint later than the backup's end, past the
+    clocks' skew, is in no copy of that backup: the apply refuses it even when asked to
+    run past later checkpoints."""
     later = (POINT + timedelta(minutes=3)).replace(tzinfo=None)
     entry = _erasure(AFTER)
     ch = RecordingCH().on("max(last_checkpoint_at)", [{"erasure_id": entry["id"], "at": later}])
     copy = _Copy(monkeypatch, _copy(ch))
     # Run again, the erasure would delete what its user wrote after it: the apply and its
     # dry run refuse unless the backup copied the ledger after the saga's later steps.
-    assert _run(_record(tmp_path, entry), apply=False, ch=copy.ch) == 2
+    end = POINT + timedelta(minutes=5)
+    assert _run(_record(tmp_path, entry), apply=False, ch=copy.ch, backup_end=end) == 2
     captured = capsys.readouterr()
     assert f"checkpoint of erasure {entry['id']} at {_iso(POINT + timedelta(minutes=3))}" in (
         captured.out
@@ -2120,20 +2123,30 @@ def test_a_carried_erasure_with_a_later_checkpoint_in_the_copy_is_named(
         tzinfo=None
     )
     assert read.params["actor"] == f"process:cli:restore-carry/{_iso(NOW)}"
-    assert _run(_record(tmp_path, entry), apply=True, ch=copy.ch) == 2
+    assert _run(_record(tmp_path, entry), apply=True, ch=copy.ch, backup_end=end) == 2
     assert "pass --checkpoints-after-point" in capsys.readouterr().err
     assert copy.issued == []
-    rc = asyncio.run(
-        restore_carry.apply_record(
-            _record(tmp_path, entry),
-            POINT,
-            backup_end=POINT,
-            apply=True,
-            ch=copy.ch,
-            checkpoints_after_point=True,
+
+    def applied(end: datetime) -> int:
+        return asyncio.run(
+            restore_carry.apply_record(
+                _record(tmp_path, entry),
+                POINT,
+                backup_end=end,
+                apply=True,
+                ch=copy.ch,
+                checkpoints_after_point=True,
+            )
         )
-    )
-    assert rc == 0 and copy.names() == ["erasure"]
+
+    # The skew past the end's second, which the backup's own end may follow by a second.
+    assert applied(POINT + timedelta(minutes=3, seconds=-CLOCK_MARGIN_S - 1)) == 2
+    captured = capsys.readouterr()
+    assert f"{_iso(POINT + timedelta(minutes=3))}, after --backup-end" in captured.out
+    assert "later than --backup-end, which no copy of that backup holds" in captured.err
+    assert copy.issued == []
+    assert applied(POINT + timedelta(minutes=3, seconds=-CLOCK_MARGIN_S)) == 0
+    assert copy.names() == ["erasure"]
 
 
 def test_an_erasure_an_earlier_apply_completed_is_skipped_past_the_live_ledger(
@@ -4653,8 +4666,9 @@ def test_a_key_moved_to_a_live_row_is_no_delete_of_a_value_its_identity_refused(
     to no live head and is a delete, and so are kO's move to the deleted kP and kP. kQ
     moved to kR, a namespace restored into itself under agent b holds kR's memory id too,
     b deleted it, kR moved on to kS and a fresh row took kR: the heads hold the id only as
-    b's dead end, so kR's last row is read from the history, and kQ is kept. Those that
-    name a row are read a page a row."""
+    b's dead end, so kR's last row is read from the history, and kQ is kept. So is kU,
+    whose kV b moved on to kW and then deleted: the heads hold the id only as b's move to
+    a deleted row. Those that name a row are read a page a row."""
     from server.core import ch_stream
     from tests.unit import clickhouse_local
 
@@ -4669,6 +4683,7 @@ def test_a_key_moved_to_a_live_row_is_no_delete_of_a_value_its_identity_refused(
     m_h, m_i, m_x = (str(uuid.UUID(int=i)) for i in range(87, 90))
     m_k, m_l, m_m, m_l2, m_n, m_o, m_p, m_o2 = (str(uuid.UUID(int=i)) for i in range(90, 98))
     m_q, m_r, m_s, m_r2 = (str(uuid.UUID(int=i)) for i in range(98, 102))
+    m_u, m_v, m_w, m_x, m_v2 = (str(uuid.UUID(int=i)) for i in range(102, 107))
     duplicate = {"status": "duplicate", "duplicate_of": m_x}
     gone = {"tombstoned_at": "2026-01-01 00:00:02"}
     unhashed = {"value": json.dumps("text g")}
@@ -4698,6 +4713,11 @@ def test_a_key_moved_to_a_live_row_is_no_delete_of_a_value_its_identity_refused(
         _version_row("ns1", "kR", m_r, 2, beta, agent="b", **gone),
         _version_row("ns1", "kR", m_r2, 3, "d" * 64),
         _version_row("ns1", "kS", m_s, 2, gamma),
+        moved("kU", m_u, 3, beta, m_v),
+        moved("kV", m_v, 2, beta, m_w, agent="b"),
+        _version_row("ns1", "kW", m_w, 2, beta, agent="b", **gone),
+        _version_row("ns1", "kV", m_v2, 3, "d" * 64),
+        _version_row("ns1", "kX", m_x, 2, gamma),
     ]
     versions = [
         _version_row("ns1", "kA", m_a, 1, alpha),
@@ -4725,6 +4745,12 @@ def test_a_key_moved_to_a_live_row_is_no_delete_of_a_value_its_identity_refused(
         _version_row("ns1", "kR", m_r, 1, beta, agent="b"),
         moved("kR", m_r, 2, beta, m_s),
         _version_row("ns1", "kS", m_s, 1, beta),
+        *(_version_row("ns1", "kU", m_u, v, sha) for v, sha in ((1, alpha), (2, beta))),
+        _version_row("ns1", "kV", m_v, 1, beta),
+        _version_row("ns1", "kV", m_v, 1, beta, agent="b"),
+        moved("kV", m_v, 2, beta, m_x),
+        _version_row("ns1", "kW", m_w, 1, beta, agent="b"),
+        _version_row("ns1", "kX", m_x, 1, beta),
         *heads,
     ]
     refusal = {"org": "o", "namespace": "ns1", "agent": "a", "user_id": "u", "session_id": "-"}
