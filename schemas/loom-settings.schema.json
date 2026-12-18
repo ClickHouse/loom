@@ -2696,6 +2696,12 @@
           "type": "integer",
           "description": "Postgres mode, with workers pods: seconds a workers pod stays a member of the code entry shards after its last presence renewal, longer than a restart, so a restart moves no entry; a pod gone longer owns nothing and its entries move to the others, and a pod removes a mirror it has neither kept nor run for this long (60 to 3600)."
         },
+        "code_shard_groups": {
+          "default": "",
+          "pattern": "^(?:[a-z0-9][a-z0-9._-]{0,31}(?:,[a-z0-9][a-z0-9._-]{0,31})*)?$",
+          "type": "string",
+          "description": "Postgres mode, with workers pods: the shard groups this workers pod serves, a comma list; empty = the default group alone, which `default` also names. An entry runs in the one group it names (`shard_group`, \"\" = the default group) and a pod runs the entries of the groups it serves that it wins among that group's pods, whatever list of entries it reads. An operator entry that names no group takes this list's first. Each name is 1 to 32 lower-case letters, digits, `.`, `_` or `-`. Restart-only."
+        },
         "code_shell_chunk_target_chars": {
           "default": 2000,
           "minimum": 1,

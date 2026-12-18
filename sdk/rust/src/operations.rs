@@ -7974,6 +7974,24 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::CodeRepoRemoveAllOutput>, crate::CallFailure> {
         self.call("code.repo.remove_all", &request, options).await
     }
+    /// Call `code.repo.update`.
+    pub async fn code_repo_update(
+        &self,
+        request: crate::CodeRepoUpdateInput,
+    ) -> Result<crate::CodeRepoUpdateOutput, crate::Error> {
+        self.code_repo_update_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `code.repo.update` with per-request options and metadata.
+    pub async fn code_repo_update_with_options(
+        &self,
+        request: crate::CodeRepoUpdateInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::CodeRepoUpdateOutput>, crate::CallFailure> {
+        self.call("code.repo.update", &request, options).await
+    }
     /// Call `code.repo.set_access`.
     pub async fn code_repo_set_access(
         &self,

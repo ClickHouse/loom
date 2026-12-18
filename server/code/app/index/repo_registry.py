@@ -25,6 +25,7 @@ import time
 from collections.abc import Mapping
 from typing import Any
 
+from server.code.domain.index import shard_group
 from server.code.domain.index.remote import parse_remote
 from server.code.domain.index.repos import (
     WHOLE_TREE,
@@ -134,7 +135,17 @@ def _indexing(r: dict[str, Any]) -> dict[str, Any]:
     }
     if r.get("ignore_file") is not None:
         out["ignore_file"] = str(r["ignore_file"])
+    out["shard_group"] = _shard_group(r.get("shard_group"))
     return out
+
+
+def _shard_group(raw: Any) -> str:
+    """A row's shard group; the default group for a name the pattern refuses, which no
+    write of this build stores."""
+    try:
+        return shard_group.normalize(raw)
+    except ValueError:
+        return ""
 
 
 def indexing_columns(cfg: RepoConfig) -> dict[str, Any]:
@@ -149,6 +160,7 @@ def indexing_columns(cfg: RepoConfig) -> dict[str, Any]:
         "include_contrib": int(cfg.include_contrib),
         "include_contrib_paths": list(cfg.include_contrib_paths),
         "ignore_file": cfg.ignore_file,
+        "shard_group": cfg.shard_group,
     }
 
 
@@ -299,18 +311,20 @@ async def start_refresher(ch: Any | None = None) -> asyncio.Task[None]:
     ``code_repos_refresh_seconds``, so an added repository or a new restriction
     reaches every replica within that time, whichever ops it serves. The same timer
     re-reads what the health problems report of the entries: the failing code-index
-    tiers, how many entries nothing indexes, the repositories whose memory links or
-    document anchors trail their index, and why out-of-date checks do not run for some.
+    tiers, how many entries nothing indexes, the shard groups with no pod, the
+    repositories whose memory links or document anchors trail their index, and why
+    out-of-date checks do not run for some.
     It also probes the sandbox once a repository job can be owed, so a replica that
     started with no repository reports on the sandbox after the first one is added
     through another."""
-    from server.code.app.index import ingest_trigger, sandbox, tier_health
+    from server.code.app.index import ingest_trigger, sandbox, shard_groups, tier_health
     from server.knowledge.app import anchor_lag
     from server.memory.app import code_link_lag, event_coverage_gaps
 
     await refresh_db_repos(force=True, ch=ch)
     await tier_health.refresh_failing(ch)
     await ingest_trigger.refresh(ch)
+    await shard_groups.refresh(ch)
     await code_link_lag.refresh(ch)
     await anchor_lag.refresh(ch)
     await event_coverage_gaps.refresh(ch)
@@ -325,6 +339,7 @@ async def start_refresher(ch: Any | None = None) -> asyncio.Task[None]:
             await refresh_db_repos(force=True, ch=ch)  # never raises
             await tier_health.refresh_failing(ch)  # never raises
             await ingest_trigger.refresh(ch)  # never raises
+            await shard_groups.refresh(ch)  # never raises
             await code_link_lag.refresh(ch)  # never raises
             await anchor_lag.refresh(ch)  # never raises
             await event_coverage_gaps.refresh(ch)  # never raises
@@ -543,6 +558,26 @@ async def upsert_access(
         }
     )
     await repo.insert_code_repo_row(row)
+
+
+async def set_shard_group(
+    cfg: Any, group: str, *, current: dict[str, Any], ch: Any | None = None
+) -> None:
+    """A new version of the registry row `current` (`live_row`) with its shard group set
+    to `group` ("" the default group), every other column kept. Under the Postgres
+    authority the row is changed in place, so a column written since `live_row` read it (a
+    resealed token) stays."""
+    from datetime import UTC, datetime
+
+    from server.code.store.index import CodeRepo
+    from server.core import pg_code_repos
+
+    if pg.enabled() and await pg_code_repos.change_shard_group(cfg.org, cfg.namespace, group):
+        return
+    now = datetime.now(UTC).replace(microsecond=0, tzinfo=None)
+    row = dict(current)
+    row.update({"shard_group": group, "updated_at": now, "version": time.time_ns()})
+    await CodeRepo(ch).insert_code_repo_row(row)
 
 
 RELEASE_BRANCH_RE = re.compile(r"^(v?\d+\.\d+(\.\d+)?(\.x)?|(release|releases|stable|rel)[/-].+)$")

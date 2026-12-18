@@ -43,11 +43,18 @@ def _clickhouse_columns() -> list[tuple[str, str]]:
 def _postgres_columns() -> list[str]:
     body = MIGRATION.read_text().split("CREATE TABLE IF NOT EXISTS loom.code_repos (", 1)[1]
     body = body.split("\n)", 1)[0]
-    return [
+    columns = [
         m.group(1)
         for line in body.splitlines()
         if (m := re.match(r" {4}(\w+) ", line)) and m.group(1) != "PRIMARY"
     ]
+    # The columns later migrations add, in the order of their numbers.
+    for later in sorted(MIGRATION.parent.glob("*.sql")):
+        if later.name > MIGRATION.name:
+            columns += re.findall(
+                r"ALTER TABLE loom\.code_repos ADD COLUMN IF NOT EXISTS (\w+) ", later.read_text()
+            )
+    return columns
 
 
 def test_the_head_has_the_clickhouse_columns_in_their_order() -> None:
@@ -288,6 +295,37 @@ async def test_an_access_change_on_a_current_row_changes_its_access_fields_in_pl
     assert "github_token_enc" not in update  # a token resealed since the read stays
     assert args == (ORG, "code-a", "restricted", "closed", "ann")
     assert "mirror_deliveries" in owe and head["landed"] == [(ORG, [41])]
+
+
+async def test_a_shard_group_change_on_a_current_row_changes_that_column_in_place(
+    head: dict[str, Any],
+) -> None:
+    cfg = repo_registry.row_to_config({"org": ORG, "namespace": "code-a", "repo": "o/a"})
+    current = {"org": ORG, "namespace": "code-a", "github_token_enc": "read-before"}
+    await repo_registry.set_shard_group(cfg, "vllm", current=current, ch=_RefusingClickHouse())
+    (update, args), (owe, _) = _marked(head["sent"])
+    assert update.startswith("UPDATE loom.code_repos AS c SET shard_group = $3")
+    assert "github_token_enc" not in update  # a token resealed since the read stays
+    assert "row_kind = 'page'" in update and args == (ORG, "code-a", "vllm")
+    assert "mirror_deliveries" in owe and head["landed"] == []
+
+
+async def test_a_shard_group_change_under_clickhouse_only_writes_a_new_version_of_the_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    inserted: list[Any] = []
+
+    class _CH:
+        async def insert(self, table: str, rows: list[dict[str, Any]]) -> None:
+            inserted.append((table, rows))
+
+    cfg = repo_registry.row_to_config({"org": ORG, "namespace": "code-a", "repo": "o/a"})
+    current = {"org": ORG, "namespace": "code-a", "github_token_enc": "kept", "version": 1}
+    await repo_registry.set_shard_group(cfg, "vllm", current=current, ch=_CH())
+    ((table, (row,)),) = inserted
+    assert table == "loom.code_repos" and row["shard_group"] == "vllm"
+    assert row["github_token_enc"] == "kept" and row["version"] > 1
 
 
 async def test_an_access_change_with_no_row_to_change_writes_the_configured_one(

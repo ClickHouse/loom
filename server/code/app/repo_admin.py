@@ -45,6 +45,8 @@ from server.code.api.models_repos import (
     CodeRepoSetPrDecisionsInput,
     CodeRepoSetPrDecisionsOutput,
     CodeRepoSetSourceOutput,
+    CodeRepoUpdateInput,
+    CodeRepoUpdateOutput,
 )
 from server.code.app import pr_decisions_state
 from server.code.app.common import require_code_intel
@@ -55,6 +57,7 @@ from server.code.domain import pr_decisions as pd
 from server.code.domain.anchor_globs import GlobSyntax, compile_glob
 from server.code.domain.index import repo_documents as docs
 from server.code.domain.index import repos as code_repos
+from server.code.domain.index import shard_group
 from server.code.domain.index.remote import repo_key
 from server.code.domain.index.repos import registry_repos
 from server.core import leases, org_quota, pg, pg_registry, write_deadline
@@ -171,6 +174,15 @@ def _require_git_proxy_admin(identity: str, refusal: str) -> None:
 
 
 _NAMES_GIT_PROXY_IDENTITY = "git_proxy_identity is a platform admin's to set"
+_NAMES_SHARD_GROUP = "shard_group is a platform admin's to set"
+
+
+def _shard_group_of(raw: Any) -> str:
+    """The stored shard group of a name the caller gave ('' the default group)."""
+    try:
+        return shard_group.normalize(raw)
+    except ValueError as e:
+        raise ValidationError(str(e), code="BAD_SHARD_GROUP") from None
 
 
 async def _namespace_taken(org: str, namespace: str) -> bool:
@@ -473,6 +485,7 @@ async def _add_extra_branches(
                 exclude_generated=bool(input.exclude_generated),
                 scip_producer=str(input.scip_producer or ""),
                 git_proxy_identity=input.git_proxy_identity,
+                columns={"shard_group": _shard_group_of(input.shard_group)},
             )
         except ValidationError as e:  # taken meanwhile, before any write: its own sentence
             skipped.append({"branch": branch, "reason": e.message})
@@ -515,6 +528,8 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
     await _require_sandbox()
     _require_same_org(input.org)
     _require_git_proxy_admin(input.git_proxy_identity, _NAMES_GIT_PROXY_IDENTITY)
+    group = _shard_group_of(input.shard_group)
+    _require_git_proxy_admin(group, _NAMES_SHARD_GROUP)
     try:
         repo, git_remote, provider = reg.normalize_remote(input.repo)
     except ValueError as e:
@@ -580,6 +595,7 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
         exclude_generated=bool(input.exclude_generated),
         scip_producer=str(input.scip_producer or ""),
         git_proxy_identity=proxy_identity,
+        columns={"shard_group": group},
     )
     if input.branches:
         out.also, out.skipped = await _add_extra_branches(
@@ -1277,6 +1293,53 @@ async def handle_code_repo_set_access(input: Any) -> Any:
         previous_join_policy=previous_policy,
         directory_updated=directory_updated,
         effective_within_s=int(settings.code_repos_refresh_seconds),
+    )
+
+
+async def handle_code_repo_update(input: CodeRepoUpdateInput) -> CodeRepoUpdateOutput:
+    """A platform admin sets the shard group of a registry entry. The entry stays one
+    row: its other columns, a resealed token included, are kept. The pods of the new
+    group take it on their next pass and the old group's pod sweeps its mirror after the
+    grace (`shards`). An operator entry is refused (REPO_FROM_CONFIG): its group is its
+    `shard_group` in the deployment configuration."""
+    require_code_intel()
+    from server.code.app.index import shard_groups
+    from server.code.domain.index.repos import repo_for_namespace
+
+    _require_same_org(input.org)
+    auth = current_auth()
+    if not _is_platform_admin(auth):
+        raise AuthInsufficientError(
+            authz.unwielded_note(
+                "code.repo.update is a platform admin's: it chooses which pods run the entry",
+                authz.wielding_admits(auth),
+                auth,
+            )
+        )
+    group = _shard_group_of(input.shard_group)
+    await reg.refresh_db_repos(force=True)
+    cfg: Any = repo_for_namespace(input.org, input.namespace)
+    if cfg is None:
+        raise ValidationError(f"{input.namespace} is not a repository index", code="NOT_A_REPO")
+    if cfg.source != "registry" or cfg.row_kind == "access":
+        raise ValidationError(
+            f"{input.namespace} is listed in the deployment configuration: set its "
+            "shard_group there",
+            code="REPO_FROM_CONFIG",
+        )
+    async with account_change(input.org, input.namespace):
+        current = await reg.live_row(cfg)
+        if current is None:
+            raise ValidationError(f"{input.namespace} was removed", code="NOT_A_REPO")
+        await reg.set_shard_group(cfg, group, current=current)
+    await reg.refresh_db_repos(force=True)
+    return CodeRepoUpdateOutput(
+        org=input.org,
+        namespace=input.namespace,
+        shard_group=group,
+        previous_shard_group=str(cfg.shard_group),
+        effective_within_s=int(settings.code_repos_refresh_seconds),
+        warning=shard_groups.no_pod_warning(group),
     )
 
 

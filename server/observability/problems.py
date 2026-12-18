@@ -135,6 +135,9 @@ class HealthState:
     # reads a restricted namespace) or `all` (the doctor, run on the host with the
     # deployment's own credentials).
     code_tier_names: Literal["none", "unrestricted", "all"] = "none"
+    # The code shard groups with no live workers pod (`shard_groups.gaps`), the default
+    # group as `default`; empty when none, None = not read here.
+    code_shard_gaps: tuple[str, ...] | None = None
     # Repository entries this process knows the deployment indexes itself
     # (`repos.known_repo_count`); None = not counted here.
     code_repos: int | None = None
@@ -1010,6 +1013,29 @@ def _ingest_trigger_problems(settings: Any, state: HealthState) -> list[Problem]
     ]
 
 
+def _shard_group_problems(state: HealthState) -> list[Problem]:
+    """A code shard group has no live workers pod (`shard_groups`), so the entries it runs
+    are indexed by nobody. A count only: `/v1/health` answers anyone, and the workers' log
+    names each group."""
+    count = len(state.code_shard_gaps or ())
+    if not count:
+        return []
+    noun = "group has" if count == 1 else "groups have"
+    return [
+        Problem(
+            "code_shard_group_empty",
+            "error",
+            f"{count} code shard {noun} no live workers pod, so the entries "
+            f"{'it runs are' if count == 1 else 'they run are'} indexed by nobody.",
+            "Start a workers pod that serves the group (LOOM_CODE_SHARD_GROUPS; unset for the "
+            "default group), or move its entries to another group (`shard_group` in "
+            "LOOM_CODE_REPOS_JSON, code.repo.update); code.repos marks each entry and the log "
+            "of loom.code_index.shard_groups names each group.",
+            source="workers",
+        )
+    ]
+
+
 def _git_proxy_problems(settings: Any, state: HealthState) -> list[Problem]:
     """LOOM_CODE_GIT_PROXY_URL on a host that runs repository jobs in the sandbox: the
     sandbox's network does not go through that proxy, so every network git job is
@@ -1595,6 +1621,7 @@ def collect_problems(settings: Any, state: HealthState | None = None) -> list[Pr
         + _drift_problems(settings, st)
         + _sandbox_problems(settings, st)
         + _ingest_trigger_problems(settings, st)
+        + _shard_group_problems(st)
         + _git_proxy_problems(settings, st)
         + _reader_user_problems(settings, st)
         + _analysis_problems(settings, st)

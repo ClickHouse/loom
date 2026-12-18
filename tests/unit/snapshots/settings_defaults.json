@@ -473,6 +473,7 @@
  "code_setting_control": "",
  "code_shard_forming_s": 300,
  "code_shard_grace_s": 600,
+ "code_shard_groups": "",
  "code_shell_chunk_target_chars": 2000,
  "code_shell_islands": false,
  "code_sql_chunk_target_chars": 2000,

@@ -16,6 +16,7 @@ Needs `helm` on PATH and PyYAML.
 
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 import sys
@@ -119,9 +120,14 @@ def check_spread_never_blocks() -> None:
         assert constraint["whenUnsatisfiable"] == "DoNotSchedule", constraint
 
 
-def check_claim(sts: dict[str, Any], size: str = "100Gi", storage_class: str = "") -> None:
+def check_claim(
+    sts: dict[str, Any],
+    size: str = "100Gi",
+    storage_class: str = "",
+    labels: dict[str, str] = POD_LABELS,
+) -> None:
     (claim,) = sts["spec"]["volumeClaimTemplates"]
-    assert claim["metadata"] == {"name": "cache", "labels": POD_LABELS}, claim["metadata"]
+    assert claim["metadata"] == {"name": "cache", "labels": labels}, claim["metadata"]
     spec = claim["spec"]
     assert spec["accessModes"] == ["ReadWriteOnce"], spec
     assert spec["resources"] == {"requests": {"storage": size}}, spec
@@ -262,6 +268,59 @@ def check_single_pod_forms_no_cell() -> None:
     assert forming(*one, *extra) == ["60"]
 
 
+def groups(*items: dict[str, Any]) -> tuple[str, ...]:
+    return ("--set-json", f"workers.groups={json.dumps(list(items))}")
+
+
+def check_groups() -> None:
+    """Each entry of `workers.groups` is a StatefulSet of its own that serves its shard
+    groups, with its own replicas, image, env and repository list; the workers StatefulSet
+    keeps its selector and its pods, and renders as it does with no group."""
+    heavy = {
+        "name": "heavy",
+        "groups": ["heavy", "vllm"],
+        "replicaCount": 2,
+        "image": {"tag": "heavy-1"},
+        "env": {"LOOM_CODE_INGEST_INTERVAL_SECONDS": "900"},
+        "repos": [{"org": "o", "namespace": "code-a", "repo": "o/a"}],
+    }
+    found = objects(render(*CLOUD, *groups(heavy, {"name": "solo"})))
+    base = objects(render(*CLOUD))
+    assert found["StatefulSet/loom-workers"] == base["StatefulSet/loom-workers"]
+    sts = found["StatefulSet/loom-workers-heavy"]
+    assert sts["spec"]["replicas"] == 2
+    labels = {**POD_LABELS, "loom.clickhouse.com/workers-group": "heavy"}
+    assert sts["spec"]["selector"]["matchLabels"] == labels, sts["spec"]["selector"]
+    assert sts["spec"]["template"]["metadata"]["labels"] == labels
+    pod = loom_container(sts["spec"]["template"])
+    env = {e["name"]: e.get("value") for e in pod["env"]}
+    names = [e["name"] for e in pod["env"]]
+    assert len(names) == len(set(names)), "an env name twice"
+    assert env["LOOM_CODE_SHARD_GROUPS"] == "heavy,vllm"
+    assert env["LOOM_CODE_INGEST_INTERVAL_SECONDS"] == "900"
+    assert json.loads(env["LOOM_CODE_REPOS_JSON"]) == heavy["repos"]
+    assert pod["image"].endswith(":heavy-1"), pod["image"]
+    assert FORMING not in env, "two pods form a cell"
+    check_claim(sts, size="1Ti", storage_class="gp3", labels=labels)
+    solo = loom_container(found["StatefulSet/loom-workers-solo"]["spec"]["template"])
+    solo_env = {e["name"]: e.get("value") for e in solo["env"]}
+    assert solo_env["LOOM_CODE_SHARD_GROUPS"] == "solo" and solo_env[FORMING] == "0"
+    assert "LOOM_CODE_REPOS_JSON" not in solo_env
+    assert "PodDisruptionBudget/loom-workers-heavy" in found
+    assert "PodDisruptionBudget/loom-workers-solo" not in found
+    for bad, message in (
+        ({"name": "Bad Name"}, "must be 1 to 20 lower-case letters"),
+        ({"name": "a", "groups": ["A/b"]}, "is not a shard group name"),
+        ({"name": "a", "replicaCount": 0}, "must be at least 1"),
+        ({"name": "a", "env": {"LOOM_CODE_SHARD_GROUPS": "x"}}, "is set by the chart"),
+        ({"name": "a", "env": {"LOOM_JWT_SECRET": "x"}}, "is set by the chart"),
+    ):
+        refused(message, *CLOUD, *groups(bad))
+    refused("is used twice", *CLOUD, *groups({"name": "a"}, {"name": "a"}))
+    refused("needs workers.enabled", *groups({"name": "a"}))
+    refused("existingClaim", *CLOUD, *sets("workers.claim.existingClaim=c"), *groups({"name": "a"}))
+
+
 def main() -> None:
     check_statefulset(render(*WORKERS))
     for what, args in (
@@ -287,6 +346,7 @@ def main() -> None:
     check_pdb()
     check_hosted()
     check_single_pod_forms_no_cell()
+    check_groups()
     print("workers: a StatefulSet with a claim per pod; web cache unchanged; refusals hold")
 
 

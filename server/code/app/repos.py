@@ -20,6 +20,7 @@ from server.code.api.models_repos import (
 from server.code.api.models_status import CodeIndexStatusOutput
 from server.code.app import groups, pr_decisions_state
 from server.code.app.common import require_code_intel
+from server.code.app.index import shard_groups
 from server.code.app.index_status import _repo_status_cached, _s, _status_cache
 from server.code.app.spans import set_code_span_attributes
 from server.code.domain.index import repo_documents
@@ -244,6 +245,8 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
                 my_role=my_role,
                 source=cfg.source,
                 indexer=cfg.indexer,
+                shard_group=cfg.shard_group,
+                shard_group_empty=shard_groups.empty_group(cfg.shard_group),
                 stage=_s(stage.get("value")),
                 stage_detail=shown_detail(STAGE_KEY, _s(stage.get("detail"))),
                 chunks_total=st.chunks_total,

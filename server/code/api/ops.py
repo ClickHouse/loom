@@ -91,6 +91,8 @@ from server.code.api.models_repos import (
     CodeRepoSetSourceOutput,
     CodeReposInput,
     CodeReposOutput,
+    CodeRepoUpdateInput,
+    CodeRepoUpdateOutput,
 )
 from server.code.api.models_review import (
     CodePrCheckInput,
@@ -191,6 +193,7 @@ from server.code.app.repo_admin import (
     handle_code_repo_set_documents,
     handle_code_repo_set_pr_decisions,
     handle_code_repo_set_source,
+    handle_code_repo_update,
     repo_add_audit_subject,
     repo_remove_all_audit_subject,
 )
@@ -658,6 +661,17 @@ OPERATIONS: list[Operation] = [
         audit_subject=repo_remove_all_audit_subject,
         # One retirement per branch, then one erasure: past a 60 s client default.
         client_timeout_s=300,
+    ),
+    Operation(
+        name="code.repo.update",
+        input_model=CodeRepoUpdateInput,
+        output_model=CodeRepoUpdateOutput,
+        handler=handle_code_repo_update,
+        # One row write: the same value again changes nothing
+        idempotent=True,
+        required_role=Role.ADMIN,
+        audit=True,
+        maturity="experimental",
     ),
     Operation(
         name="code.repo.set_access",

@@ -500,6 +500,10 @@ Raised in `server/transport/mcp_refusals.py`.
 
 Raised in `server/code/app/bisect.py`.
 
+#### `BAD_SHARD_GROUP`
+
+Raised in `server/code/app/repo_admin.py`.
+
 #### `BAD_TIME`
 
 Raised in `server/code/app/bisect.py`, `server/code/app/symbol_history.py`, `server/code/domain/time_window.py`.

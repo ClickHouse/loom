@@ -46,7 +46,7 @@ class CodeReposMixin(CodeRepoBase):
                    if(active, scip_extra_producers, []) AS scip_extra_producers,
                    if(active, scip_ts_projects, []) AS scip_ts_projects,
                    include_contrib, if(active, include_contrib_paths, []) AS include_contrib_paths,
-                   ignore_file, row_kind, active
+                   ignore_file, shard_group, row_kind, active
             FROM loom.code_repos FINAL
             WHERE active OR row_kind = 'page'
             ORDER BY org, namespace

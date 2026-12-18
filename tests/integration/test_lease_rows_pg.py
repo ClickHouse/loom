@@ -142,6 +142,44 @@ async def test_the_rows_renewed_within_a_window_are_read_expired_ones_too(dsn: s
     assert rows["code_shard/expired"] == pytest.approx(120, abs=5)
 
 
+async def test_a_shard_groups_presence_rows_are_read_by_its_own_prefix_only(
+    dsn: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A named group's rows (`code_shard_group/<group>/<host>`) are never under the default
+    group's prefix, so a build that reads `code_shard/` counts none of them; a pod's members
+    are those of the group asked for, and a group an entry names with no live member is
+    reported (server/code/app/index/shard_groups.py)."""
+    from server.code.app.index import shard_groups, shards
+    from server.code.domain.index import repos
+
+    await _seed("code_shard/default-0", "a", idle_s=0)
+    await _seed("code_shard_group/heavy/pod-0", "b", idle_s=0)
+    await _seed("code_shard_group/heavy/pod-1", "c", idle_s=120)
+    await _seed("code_shard_group/gone/pod-0", "d", idle_s=900)
+    assert sorted(await leases.rows_renewed_within("code_shard/", 600)) == ["code_shard/default-0"]
+    assert sorted(await leases.rows_renewed_within("code_shard_group/heavy/", 600)) == [
+        "code_shard_group/heavy/pod-0",
+        "code_shard_group/heavy/pod-1",
+    ]
+    monkeypatch.setattr(settings, "code_shard_grace_s", 600)
+    assert await shards.members("heavy") == ["pod-0", "pod-1"]
+    assert await shards.members() == ["default-0"]
+    monkeypatch.setattr(settings, "code_shard_forming_s", 0)
+    monkeypatch.setattr(settings, "code_intel_enabled", True)
+    monkeypatch.setattr(settings, "code_self_service_enabled", False)
+    monkeypatch.setattr(
+        repos,
+        "local_repos",
+        lambda: [repos.RepoConfig("o", "code-a", "o/a", "", "", "", (), "", shard_group="vllm")],
+    )
+    shard_groups.reset_for_tests()
+    await shard_groups.refresh()
+    # `gone` was serving within the hour, and an entry names `vllm`: neither has a live pod.
+    assert shard_groups.gaps() == ("gone", "vllm")
+    assert shard_groups.empty_group("vllm") and not shard_groups.empty_group("heavy")
+    shard_groups.reset_for_tests()
+
+
 async def test_a_presence_take_keeps_the_join_time_of_a_row_renewed_within_its_window(
     dsn: str,
 ) -> None:

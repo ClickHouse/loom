@@ -68,6 +68,7 @@ COLUMNS: tuple[tuple[str, str], ...] = (
     ("include_contrib", "UInt8"),
     ("include_contrib_paths", "Array(String)"),
     ("ignore_file", "Nullable(String)"),
+    ("shard_group", "LowCardinality(String)"),
 )
 TYPES = dict(COLUMNS)
 NAMES = tuple(TYPES)
@@ -164,7 +165,7 @@ SELECT org, namespace,
        CASE WHEN active THEN scip_ts_projects ELSE '{}' END AS scip_ts_projects,
        include_contrib,
        CASE WHEN active THEN include_contrib_paths ELSE '{}' END AS include_contrib_paths,
-       ignore_file, row_kind, active
+       ignore_file, shard_group, row_kind, active
 FROM loom.code_repos
 WHERE (active OR row_kind = 'page')"""
 
@@ -393,6 +394,27 @@ async def change_access(
         seq = await pg_mirrors.owe(conn, org, TABLE, [namespace])
         await mark(conn, org)
     await _answer(org, seq, narrowing=classification == "restricted")
+    return True
+
+
+async def change_shard_group(org: str, namespace: str, group: str) -> bool:
+    """Set the active page row's shard group in place, every other column kept; False when
+    the key has no such row."""
+    await _copied()
+    pg.refuse_unstorable({"org": org, "namespace": namespace, "shard_group": group})
+    async with pg.transaction() as conn:
+        changed = await conn.fetchval(
+            "UPDATE loom.code_repos AS c SET shard_group = $3, updated_at = now(), "
+            f"version = {_NEXT_VERSION} "
+            "WHERE org = $1 AND namespace = $2 AND active AND row_kind = 'page' RETURNING true",
+            org,
+            namespace,
+            group,
+        )
+        if not changed:
+            return False
+        await pg_mirrors.owe(conn, org, TABLE, [namespace])
+        await mark(conn, org)
     return True
 
 

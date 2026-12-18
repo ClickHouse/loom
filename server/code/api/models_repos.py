@@ -19,6 +19,8 @@ from server.settings.catalog import GIT_PROXY_IDENTITY
 
 # An empty `git_proxy_identity` (the deployment's default) or one identity.
 _GIT_PROXY_IDENTITY_OR_EMPTY = f"^(?:{GIT_PROXY_IDENTITY.pattern})?$"
+# A shard group's name (`server.code.domain.index.shard_group.NAME`), or none.
+_SHARD_GROUP_OR_EMPTY = r"^(?:[a-z0-9][a-z0-9._-]{0,31})?$"
 
 # ============================================================
 # code.repos — readable repositories and permitted access metadata
@@ -199,6 +201,11 @@ class CodeRepoSummary(ProjectedRow):
     # [] on a row the caller may not read.
     groups: list[str] = Field(default_factory=list)
     source: str = "config"
+    # The shard group of workers pods that run this entry ('' the default group), and
+    # whether no workers pod of that group is alive as this process last read the pods'
+    # presence: nothing indexes the entry until one is. False where no group is in use.
+    shard_group: str = ""
+    shard_group_empty: bool = False
     stage: str = ""
     stage_detail: str = ""
     # Who builds the index: `local` (this deployment) or `external` (another Loom instance
@@ -305,6 +312,18 @@ class CodeRepoAddInput(BaseModel):
     # tsconfig / package.json → typescript, a root CMakeLists.txt → clang, pyproject →
     # python, a root pom.xml, Gradle build or settings file, or build.sbt → jvm)
     scip_producer: Literal["", "go", "typescript", "clang", "python", "jvm"] = ""
+    # The shard group of workers pods that index this repository ('' or `default`: the
+    # default group); the branches added in the same call take it too. Only a platform
+    # admin may name a group: it chooses which pods spend their CPU, memory and toolchains
+    # on the repository.
+    shard_group: str = Field(
+        "",
+        pattern=_SHARD_GROUP_OR_EMPTY,
+        description=(
+            "The shard group of workers pods that index this repository; only a platform "
+            "admin may set it. Default '': the default group."
+        ),
+    )
     # More branches chosen at add time, each its own index sharing the mirror and
     # inheriting rule, token, git proxy identity and paths; per-branch refusals come
     # back in `skipped`, never undoing the ones registered.
@@ -396,6 +415,33 @@ class CodeRepoRemoveInput(BaseModel):
     namespace: str
     # Must equal `namespace`, or the call is refused with CONFIRM_REQUIRED.
     confirm: str = ""
+
+
+class CodeRepoUpdateInput(BaseModel):
+    """Change what a registry entry says about how it is run. Today that is its shard
+    group: the group of workers pods that indexes it. The move takes effect on the next
+    pass of the pods of both groups: the new owner clones the mirror and indexes from the
+    entry's watermarks, and the old owner's mirror is swept after `code_shard_grace_s`. An
+    operator entry is not a registry row: its group is its `shard_group` in the deployment
+    configuration (REPO_FROM_CONFIG). Only a platform admin may call it."""
+
+    org: str
+    namespace: str
+    # '' or `default` moves the entry to the default group.
+    shard_group: str = Field(..., pattern=_SHARD_GROUP_OR_EMPTY)
+
+
+class CodeRepoUpdateOutput(BaseModel):
+    org: str
+    namespace: str
+    # The group as stored ('' the default group), and the one before this call.
+    shard_group: str = ""
+    previous_shard_group: str = ""
+    # Seconds within which every process re-reads the entry.
+    effective_within_s: int
+    # Said when no workers pod of the group is alive as this process last read them: the
+    # entry is indexed by nobody until one starts.
+    warning: str = ""
 
 
 class CodeRepoSetAccessInput(BaseModel):
@@ -668,6 +714,8 @@ class CodeRepoAddOutput(BaseModel):
     my_role: str = "admin"
     # The branch head SHA the remote answered with at add time.
     remote_head: str = ""
+    # The shard group the entry is indexed by ('' the default group).
+    shard_group: str = ""
     # The other branches registered in the same call ({branch, namespace, remote_head})
     also: list[dict[str, str]] = Field(default_factory=list)
     # The extra branches refused, per branch {branch, reason}; the others stay registered.

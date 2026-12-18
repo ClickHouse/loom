@@ -2426,6 +2426,8 @@ export interface CodeRepoAddInput {
   exclude?: string[];
   exclude_generated?: boolean;
   scip_producer?: "" | "go" | "typescript" | "clang" | "python" | "jvm";
+  /** The shard group of workers pods that index this repository; only a platform admin may set it. Default '': the default group. */
+  shard_group?: string;
   branches?: string[];
 }
 
@@ -2441,6 +2443,7 @@ export interface CodeRepoAddOutput {
   index_stage?: string;
   my_role?: string;
   remote_head?: string;
+  shard_group?: string;
   also?: Array<Record<string, string>>;
   skipped?: Array<Record<string, string>>;
 }
@@ -2615,6 +2618,21 @@ export interface CodeRepoSetSourceOutput {
   warning?: string;
 }
 
+export interface CodeRepoUpdateInput {
+  org: string;
+  namespace: string;
+  shard_group: string;
+}
+
+export interface CodeRepoUpdateOutput {
+  org: string;
+  namespace: string;
+  shard_group?: string;
+  previous_shard_group?: string;
+  effective_within_s: number;
+  warning?: string;
+}
+
 export interface CodeRepoGroupDeleteInput {
   org?: string;
   repo_group: string;
@@ -2700,6 +2718,8 @@ export interface CodeRepoSummary {
   my_role?: string;
   groups?: string[];
   source?: string;
+  shard_group?: string;
+  shard_group_empty?: boolean;
   stage?: string;
   stage_detail?: string;
   indexer?: string;
@@ -20780,6 +20800,7 @@ export type OpName =
   | "code.repo.set_documents"
   | "code.repo.set_pr_decisions"
   | "code.repo.set_source"
+  | "code.repo.update"
   | "code.repo_group.delete"
   | "code.repo_group.list"
   | "code.repo_group.set"
@@ -21331,6 +21352,7 @@ export interface OpMap {
   "code.repo.set_documents": { input: CodeRepoSetDocumentsInput; output: CodeRepoSetDocumentsOutput };
   "code.repo.set_pr_decisions": { input: CodeRepoSetPrDecisionsInput; output: CodeRepoSetPrDecisionsOutput };
   "code.repo.set_source": { input: CodeRepoSetSourceInput; output: CodeRepoSetSourceOutput };
+  "code.repo.update": { input: CodeRepoUpdateInput; output: CodeRepoUpdateOutput };
   "code.repo_group.delete": { input: CodeRepoGroupDeleteInput; output: CodeRepoGroupDeleteOutput };
   "code.repo_group.list": { input: CodeRepoGroupListInput; output: CodeRepoGroupListOutput };
   "code.repo_group.set": { input: CodeRepoGroupSetInput; output: CodeRepoGroupSetOutput };
@@ -21882,6 +21904,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "code.repo.set_documents", group: "code", method: "repoSetDocuments", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false, appliedFields: {"auto_anchor_exclude": "", "auto_anchors": "", "body_marks": ""} },
   { name: "code.repo.set_pr_decisions", group: "code", method: "repoSetPrDecisions", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false, appliedFields: {"read_back": "read_back"} },
   { name: "code.repo.set_source", group: "code", method: "repoSetSource", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
+  { name: "code.repo.update", group: "code", method: "repoUpdate", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "code.repo_group.delete", group: "code", method: "repoGroupDelete", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "code.repo_group.list", group: "code", method: "repoGroupList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true },
   { name: "code.repo_group.set", group: "code", method: "repoGroupSet", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },

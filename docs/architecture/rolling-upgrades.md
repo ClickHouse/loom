@@ -10150,6 +10150,23 @@ in ClickHouse as before.
      `tests/unit/test_cost_budget_status.py` check N's side; the mixed-version gate
      checks both builds' answers (`cost_by_model_across`).
 
+494. **A shard group on a code entry and on a workers pod** (`275_code_repo_shard_group.sql`,
+     Postgres migration `115_code_repo_shard_group.sql`, `LOOM_CODE_SHARD_GROUPS`,
+     `shard_group` in an operator entry, `code.repo.update`): N reads a `shard_group`
+     column of `loom.code_repos` (the head under the Postgres authority and its
+     ClickHouse table), `''` the default group, and an entry runs on the pods that serve its
+     group. N-1 reads the table by column name, writes a new row without the column and
+     copies a row whole, so a row N-1 wrote reads as the default group and a group N wrote
+     is kept by N-1's copy. N-1's writes name the columns it knows, so none resets the
+     column. A pod of N serving the default group keeps the presence row `code_shard/<host>`
+     that N-1 reads; a group's rows are `code_shard_group/<group>/<host>`, which N-1 never
+     counts as members. N-1 knows no group: it runs every entry it lists among the default
+     group's members, so an entry N moved to a named group is run by both until the N-1
+     pods roll, and the entry's lease keeps the two runs from overlapping. Rolled back,
+     N-1 ignores the column and the group rows, and the default group runs every entry.
+     `tests/unit/test_code_shard_groups.py` and `tests/unit/test_pg_code_repos.py` check
+     N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

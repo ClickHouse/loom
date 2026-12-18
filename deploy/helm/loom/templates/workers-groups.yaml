@@ -1,0 +1,144 @@
+{{- /* Further workers StatefulSets, one per entry of `workers.groups`, each serving its own
+shard groups (LOOM_CODE_SHARD_GROUPS), with its own replicas, resources, image, env and
+repository list. They share the workers' labels beside one of their own, so the NetworkPolicy,
+the Postgres connection figures and the labels the rest of the chart selects by read them as
+workers pods. The workers StatefulSet above is unchanged and serves the default group. */}}
+{{- $pgFigures := include "loom.pgFigures" . | fromYaml }}
+{{- $pgHost := (include "loom.postgres" . | fromYaml).host }}
+{{- range $g := include "loom.workerGroups" . | fromJsonArray }}
+{{- $name := include "loom.suffixed" (dict "root" $ "suffix" (printf "workers-%s" $g.name) "max" 52) }}
+{{- $cache := fromYaml (include "loom.cacheFor" (dict "root" $ "workers" true)) }}
+---
+# The StatefulSet's governing Service; it routes no traffic.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "loom.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: workers
+    loom.clickhouse.com/workers-group: {{ $g.name | quote }}
+spec:
+  clusterIP: None
+  selector:
+    {{- include "loom.selectorLabels" $ | nindent 4 }}
+    app.kubernetes.io/component: workers
+    loom.clickhouse.com/workers-group: {{ $g.name | quote }}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "loom.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: workers
+    loom.clickhouse.com/workers-group: {{ $g.name | quote }}
+  {{- if $pgHost }}
+  annotations:
+    loom.clickhouse.com/pg-connections: {{ mul (int $g.replicaCount) (int $pgFigures.workersPod) | quote }}
+  {{- end }}
+spec:
+  serviceName: {{ $name }}
+  replicas: {{ $g.replicaCount }}
+  revisionHistoryLimit: 5
+  podManagementPolicy: Parallel
+  updateStrategy:
+    type: RollingUpdate
+  persistentVolumeClaimRetentionPolicy:
+    whenScaled: Delete
+    whenDeleted: Delete
+  selector:
+    matchLabels:
+      {{- include "loom.selectorLabels" $ | nindent 6 }}
+      app.kubernetes.io/component: workers
+      loom.clickhouse.com/workers-group: {{ $g.name | quote }}
+  template:
+    metadata:
+      labels:
+        {{- include "loom.selectorLabels" $ | nindent 8 }}
+        app.kubernetes.io/component: workers
+        loom.clickhouse.com/workers-group: {{ $g.name | quote }}
+        {{- if ne (include "loom.cellProbePort" $) "0" }}
+        loom.clickhouse.com/cell-probe: "true"
+        {{- end }}
+        {{- with $.Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        kubectl.kubernetes.io/default-container: loom
+        {{- if $pgHost }}
+        loom.clickhouse.com/pg-connections: {{ $pgFigures.workersPod | int | quote }}
+        {{- end }}
+        {{- with include "loom.publishedToken" $ }}
+        loom.clickhouse.com/published: {{ . | quote }}
+        {{- end }}
+        {{- if not (include "loom.existingSecret" $) }}
+        checksum/secret: {{ include "loom.secretChecksum" $ }}
+        {{- end }}
+        checksum/settings-file: {{ include "loom.settingsFileChecksum" $ }}
+        {{- with $.Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      {{- include "loom.podCommon" (dict "root" $) | nindent 6 }}
+      {{- if $.Values.topologySpread.enabled }}
+      topologySpreadConstraints:
+        - maxSkew: {{ $.Values.topologySpread.zoneSkew }}
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "loom.selectorLabels" $ | nindent 14 }}
+              app.kubernetes.io/component: workers
+              loom.clickhouse.com/workers-group: {{ $g.name | quote }}
+        - maxSkew: {{ $.Values.topologySpread.nodeSkew }}
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "loom.selectorLabels" $ | nindent 14 }}
+              app.kubernetes.io/component: workers
+              loom.clickhouse.com/workers-group: {{ $g.name | quote }}
+      {{- end }}
+      {{- with $.Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- include "loom.waitForDevClickhouse" $ | nindent 6 }}
+      containers:
+        {{- include "loom.container" (dict "root" $ "serves" false "resources" $g.resources "resourcesPath" (printf "workers.groups[%d].resources" (int $g.index)) "group" $g) | nindent 8 }}
+      volumes:
+        {{- include "loom.volumes" (dict "root" $ "workers" true) | nindent 8 }}
+  volumeClaimTemplates:
+    - metadata:
+        name: cache
+        labels:
+          {{- include "loom.selectorLabels" $ | nindent 10 }}
+          app.kubernetes.io/component: workers
+          loom.clickhouse.com/workers-group: {{ $g.name | quote }}
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with $g.claim.storageClassName }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ required (printf "workers.groups[%d].claim.size is unset" (int $g.index)) $g.claim.size }}
+{{- if gt (int $g.replicaCount) 1 }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "loom.labels" $ | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  unhealthyPodEvictionPolicy: AlwaysAllow
+  selector:
+    matchLabels:
+      {{- include "loom.selectorLabels" $ | nindent 6 }}
+      app.kubernetes.io/component: workers
+      loom.clickhouse.com/workers-group: {{ $g.name | quote }}
+{{- end }}
+{{- end }}

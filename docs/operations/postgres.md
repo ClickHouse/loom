@@ -200,7 +200,7 @@ Deployment also records the pods it counts in `loom.clickhouse.com/pg-pods`:
 
 ```text
 web      = pods x webWorkers x web process  (+ one workers process with workers.enabled false)
-workers  = workers.replicaCount x workers process
+workers  = (workers.replicaCount + each workers.groups replicaCount) x workers process
 jobs     = (1 + 1 with analyticsExport.enabled) x job process  (a web process less its 4)
 election = 1, the workers election's session, which one process of the release holds
 ```

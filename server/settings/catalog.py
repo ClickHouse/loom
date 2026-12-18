@@ -1713,6 +1713,15 @@ class CodeSettings(BaseModel):
     # 0 = every pod warms up before it joins, as a single workers pod should; the chart sets
     # 0 with workers.replicaCount 1 (0 to 3600).
     code_shard_forming_s: int = Field(default=300, ge=0, le=3600)
+    # Postgres mode, with workers pods: the shard groups this workers pod serves, a comma
+    # list; empty = the default group alone, which `default` also names. An entry runs in
+    # the one group it names (`shard_group`, "" = the default group) and a pod runs the
+    # entries of the groups it serves that it wins among that group's pods, whatever list
+    # of entries it reads. An operator entry that names no group takes this list's first.
+    # Each name is 1 to 32 lower-case letters, digits, `.`, `_` or `-`. Restart-only.
+    code_shard_groups: Annotated[
+        str, Field(pattern=r"^(?:[a-z0-9][a-z0-9._-]{0,31}(?:,[a-z0-9][a-z0-9._-]{0,31})*)?$")
+    ] = ""
     # TypeScript compiler-tier deltas: scip-typescript over an entry with
     # `scip_producer` "typescript" when git_head outruns scip_commit_ts. The
     # worker prepares dependencies with lifecycle scripts disabled; needs Node
@@ -7886,6 +7895,7 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "code.repo.set_documents": 3000,
     "code.repo.set_pr_decisions": 3000,
     "code.repo.set_source": 3000,
+    "code.repo.update": 5000,
     # One sequentially consistent read of the org's groups (at most 201 rows), one
     # directory read and the admin checks of the members of the groups the caller reads
     # whole.

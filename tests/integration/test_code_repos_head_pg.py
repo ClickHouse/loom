@@ -98,6 +98,7 @@ def _entry(org: str, namespace: str, **fields: Any) -> dict[str, Any]:
         "include_contrib": 3,
         "include_contrib_paths": ["contrib"],
         "ignore_file": None,
+        "shard_group": "heavy",
         **fields,
     }
 
@@ -165,6 +166,27 @@ async def test_an_access_change_keeps_every_other_column(copied: str) -> None:
     assert not await pg_code_repos.change_access(
         org, "code-none", classification="standard", join_policy="open", created_by="bob"
     )
+
+
+async def test_a_shard_group_change_keeps_every_other_column_and_owes_its_delivery(
+    copied: str,
+) -> None:
+    org = unique_org("repos-head")
+    written = _entry(org, "code-app", row_kind="page")
+    await pg_code_repos.put(written)
+    before = await pg_code_repos.row(org, "code-app")
+    assert await pg_code_repos.change_shard_group(org, "code-app", "vllm")
+    after = await pg_code_repos.row(org, "code-app")
+    assert before is not None and after is not None
+    _same(after, written, but={"shard_group", "version", "updated_at"})
+    assert after["shard_group"] == "vllm" and after["version"] > before["version"]
+    assert await _owed(copied, org) == [["code-app"], ["code-app"]]
+    rows = await pg_code_repos.registry_rows([org])
+    assert [r["shard_group"] for r in rows] == ["vllm"]
+    # An operator entry's access row and a namespace with no row are not the page's.
+    await pg_code_repos.put(_entry(org, "code-access", row_kind="access"))
+    assert not await pg_code_repos.change_shard_group(org, "code-access", "vllm")
+    assert not await pg_code_repos.change_shard_group(org, "code-none", "vllm")
 
 
 async def test_a_removal_keeps_every_column_but_active_and_the_token(copied: str) -> None:

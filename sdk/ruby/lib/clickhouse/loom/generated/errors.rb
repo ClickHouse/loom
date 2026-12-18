@@ -180,6 +180,11 @@ module ClickHouse
       CODE = "BAD_SHA"
     end
 
+    # `BAD_SHARD_GROUP`: Server code
+    class BadShardGroup < Error
+      CODE = "BAD_SHARD_GROUP"
+    end
+
     # `BAD_TIME`: Server code
     class BadTime < Error
       CODE = "BAD_TIME"
@@ -1417,6 +1422,7 @@ module ClickHouse
       "BAD_REPO" => BadRepo,
       "BAD_REQUEST" => BadRequest,
       "BAD_SHA" => BadSha,
+      "BAD_SHARD_GROUP" => BadShardGroup,
       "BAD_TIME" => BadTime,
       "BLACKLISTED" => Blacklisted,
       "BLACKLIST_PATTERN_INVALID" => BlacklistPatternInvalid,

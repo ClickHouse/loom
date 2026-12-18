@@ -33,6 +33,10 @@ CLIENT_CALL = (
     "not by a person"
 )
 NEEDS_CHECKOUT = "needs a working tree and the repository's git history"
+PLACEMENT = (
+    "a platform admin's choice of which workers pods run an entry, made with the SDK or the "
+    "CLI; the Repositories page does not offer it"
+)
 
 
 def _named_once(*groups: dict[str, str]) -> dict[str, str]:
@@ -47,6 +51,8 @@ def _named_once(*groups: dict[str, str]) -> dict[str, str]:
 
 
 NOT_IN_DASHBOARD: dict[str, str] = _named_once(
+    # ---- where an entry runs
+    {"code.repo.update": PLACEMENT},
     # ---- code questions
     dict.fromkeys(
         (

@@ -1,0 +1,699 @@
+"""Shard groups: an entry runs in the one group it names (`RepoConfig.shard_group`, "" the
+default group), a workers pod serves the groups of `code_shard_groups` and owns an entry
+when the entry's group is one of its own and it wins the rendezvous hash among that group's
+members, whatever list of entries it reads. A group an entry names that no pod serves
+surfaces as a health problem and on the entry's row. With no group named anywhere every
+entry is the default group's and `test_code_entry_shards.py` holds as it is."""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import time
+from collections.abc import Iterator
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock
+
+import pytest
+
+from server.code.app.index import mirrors, repo_registry, shard_groups, shards
+from server.code.domain.index import repos, shard_group
+from server.core import leases
+from server.observability.problems import HealthState, collect_problems
+from server.settings import Settings, settings
+from server.workers import leader
+from tests.unit.claims_fake import FakeLeaseRows, lease_rows
+from tests.unit.code_fixtures import repo_config
+
+DEFAULT_PODS = ("loom-workers-0", "loom-workers-1")
+HEAVY_PODS = ("loom-workers-heavy-0", "loom-workers-heavy-1")
+GRACE_S = 600
+FORMING_S = 300
+
+
+@pytest.fixture(autouse=True)
+def _fresh(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    shards._reset_for_tests()
+    shard_groups.reset_for_tests()
+    monkeypatch.setattr(settings, "code_shard_grace_s", GRACE_S)
+    monkeypatch.setattr(settings, "code_shard_forming_s", FORMING_S)
+    yield
+    shards._reset_for_tests()
+    shard_groups.reset_for_tests()
+
+
+def _row(pod: str, group: str = "") -> str:
+    return shards.member_prefix(group) + pod
+
+
+@pytest.fixture
+def table(monkeypatch: pytest.MonkeyPatch) -> FakeLeaseRows:
+    """Two default-group pods and two pods of the group `heavy`, presence rows renewed now."""
+    rows = lease_rows(monkeypatch)
+    monkeypatch.setattr(leader, "runs_shards", lambda: True)
+    for pod in DEFAULT_PODS:
+        rows.seed(_row(pod), f"{pod}:1")
+    for pod in HEAVY_PODS:
+        rows.seed(_row(pod, "heavy"), f"{pod}:1")
+    return rows
+
+
+def _on(monkeypatch: pytest.MonkeyPatch, pod: str, groups: str = "") -> None:
+    """This process is `pod`, serving the comma list `groups`."""
+    monkeypatch.setattr(shards, "host", lambda: pod)
+    monkeypatch.setattr(settings, "code_shard_groups", groups)
+
+
+def _entries(group: str, count: int = 24, prefix: str = "r") -> list[Any]:
+    return [
+        repo_config(
+            org="o",
+            namespace=f"code-{prefix}{group or 'd'}-{n}",
+            git_dir=f"/repos/o__{prefix}{group or 'd'}{n}.git",
+            shard_group=group,
+        )
+        for n in range(count)
+    ]
+
+
+def _everything() -> list[Any]:
+    """The whole set of entries, as every pod reads it: both groups, operator or registry."""
+    registry = [dataclasses.replace(c, source="registry") for c in _entries("heavy", 6, "s")]
+    return [*_entries(""), *_entries("heavy"), *registry, *_entries("", 6, "s")]
+
+
+async def _until(check: Any, seconds: float = 5.0) -> None:
+    deadline = time.monotonic() + seconds
+    while not check():
+        assert time.monotonic() < deadline, "timed out"
+        await asyncio.sleep(0.01)
+
+
+# ---------------------------------------------------------------------------
+# names, keys and membership
+# ---------------------------------------------------------------------------
+
+
+def test_the_default_group_keeps_todays_key_and_a_group_has_its_own_prefix() -> None:
+    assert shards.member_prefix("") == shards.MEMBER_PREFIX == "code_shard/"
+    assert shards.member_prefix("heavy") == "code_shard_group/heavy/"
+    # A build that reads `code_shard/` by prefix never meets a group's row.
+    assert not shards.member_prefix("heavy").startswith(shards.MEMBER_PREFIX)
+    assert not shards.member_prefix("a").startswith(shards.member_prefix("ab"))
+    assert not shards.member_prefix("ab").startswith(shards.member_prefix("a"))
+
+
+@pytest.mark.parametrize(
+    ("raw", "groups"),
+    [
+        ("", ("",)),
+        ("heavy", ("heavy",)),
+        ("default", ("",)),
+        ("default,heavy", ("", "heavy")),
+        ("heavy,default,heavy", ("heavy", "")),
+        ("a.b,c_d,e-f", ("a.b", "c_d", "e-f")),
+    ],
+)
+def test_a_pods_groups_are_the_names_of_its_list_and_the_default_when_it_is_empty(
+    monkeypatch: pytest.MonkeyPatch, raw: str, groups: tuple[str, ...]
+) -> None:
+    monkeypatch.setattr(settings, "code_shard_groups", raw)
+    assert shards.groups() == groups
+    assert shard_group.first(raw) == groups[0]
+
+
+@pytest.mark.parametrize("raw", ["Heavy", "a/b", "-x", "x" * 33, "a b", "a,,b", ",a", "é"])
+def test_a_list_outside_the_pattern_is_refused(raw: str) -> None:
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        Settings(code_shard_groups=raw)  # type: ignore[call-arg]
+
+
+@pytest.mark.parametrize("raw", ["", "heavy", "vllm.b70", "g_1,a-b", "9", "default,heavy"])
+def test_a_list_inside_the_pattern_is_taken(raw: str) -> None:
+    assert Settings(code_shard_groups=raw).code_shard_groups == raw  # type: ignore[call-arg]
+
+
+def test_a_presence_row_names_its_group() -> None:
+    assert shard_groups.group_of_row("code_shard/pod-0") == ""
+    assert shard_groups.group_of_row("code_shard_group/heavy/pod-0") == "heavy"
+    for name in ("code_shard/", "code_shard/a/b", "code_shard_group/heavy", "code_shard_group//x"):
+        assert shard_groups.group_of_row(name) is None
+    assert shard_groups.group_of_row("code_ingest:o/ns") is None
+
+
+@pytest.mark.asyncio
+async def test_a_group_is_read_by_its_own_prefix_only(
+    monkeypatch: pytest.MonkeyPatch, table: FakeLeaseRows
+) -> None:
+    _on(monkeypatch, DEFAULT_PODS[0])
+    assert await shards.members() == sorted(DEFAULT_PODS)
+    assert await shards.members("heavy") == sorted(HEAVY_PODS)
+    assert await shards.members("other") == []
+    # What a build with no groups reads: the default prefix holds no group row.
+    old = await leases.rows_renewed_within(shards.MEMBER_PREFIX, GRACE_S)
+    assert sorted(old) == sorted(_row(p) for p in DEFAULT_PODS)
+
+
+# ---------------------------------------------------------------------------
+# an operator entry's group, a registry row's group
+# ---------------------------------------------------------------------------
+
+
+def _operator_list(
+    monkeypatch: pytest.MonkeyPatch, entries: list[dict[str, Any]], groups: str
+) -> Any:
+    import json
+
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps(entries))
+    monkeypatch.setattr(settings, "code_shard_groups", groups)
+    errors: dict[str, str] = {}
+    return repos._configured_from_env(settings, errors), errors
+
+
+def test_an_operator_entry_without_a_group_takes_the_listing_pods_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    listed = [
+        {"org": "o", "namespace": "code-a", "repo": "o/a"},
+        {"org": "o", "namespace": "code-b", "repo": "o/b", "shard_group": "vllm"},
+        {"org": "o", "namespace": "code-c", "repo": "o/c", "shard_group": "default"},
+        {"org": "o", "namespace": "code-d", "repo": "o/d", "shard_group": ""},
+    ]
+    got, errors = _operator_list(monkeypatch, listed, "heavy,vllm")
+    assert errors == {}
+    assert {c.namespace: c.shard_group for c in got} == {
+        "code-a": "heavy",
+        "code-b": "vllm",
+        "code-c": "",
+        "code-d": "",
+    }
+    got, _ = _operator_list(monkeypatch, listed, "")
+    assert {c.namespace: c.shard_group for c in got}["code-a"] == ""
+
+
+def test_an_operator_entry_naming_a_bad_group_is_skipped_with_the_reason(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    listed = [
+        {"org": "o", "namespace": "code-a", "repo": "o/a", "shard_group": "Heavy Pods"},
+        {"org": "o", "namespace": "code-b", "repo": "o/b"},
+    ]
+    got, errors = _operator_list(monkeypatch, listed, "")
+    assert [c.namespace for c in got] == ["code-b"]
+    assert "shard group 'Heavy Pods'" in errors["shard_group:code-a"]
+
+
+def test_the_scalar_entry_takes_the_first_group(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "code_repos_json", "")
+    monkeypatch.setattr(settings, "code_repo", "o/a")
+    monkeypatch.setattr(settings, "code_org", "o")
+    monkeypatch.setattr(settings, "code_namespace", "code-a")
+    monkeypatch.setattr(settings, "code_shard_groups", "heavy")
+    (entry,) = repos._configured_from_env(settings, {})
+    assert entry.shard_group == "heavy"
+
+
+def test_a_registry_row_carries_its_group_and_a_branch_inherits_it() -> None:
+    cfg = repo_registry.row_to_config(
+        {"org": "o", "namespace": "code-a", "repo": "o/a", "shard_group": "vllm"}
+    )
+    assert cfg.shard_group == "vllm" and cfg.source == "registry"
+    assert repo_registry.indexing_columns(cfg)["shard_group"] == "vllm"
+    # A row from before the column, and a name the pattern refuses, read as the default.
+    assert (
+        repo_registry.row_to_config({"org": "o", "namespace": "n", "repo": "o/a"}).shard_group == ""
+    )
+    bad = repo_registry.row_to_config(
+        {"org": "o", "namespace": "n", "repo": "o/a", "shard_group": "A/B"}
+    )
+    assert bad.shard_group == ""
+
+
+# ---------------------------------------------------------------------------
+# ownership
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_every_pod_reads_every_entry_and_owns_those_of_its_groups_it_wins(
+    monkeypatch: pytest.MonkeyPatch, table: FakeLeaseRows
+) -> None:
+    entries = _everything()
+    ran: dict[str, set[str]] = {}
+    for pod, groups in [(p, "") for p in DEFAULT_PODS] + [(p, "heavy") for p in HEAVY_PODS]:
+        _on(monkeypatch, pod, groups)
+        ran[pod] = {c.namespace for c in await shards.owned(entries)}
+    everyone = [ns for owned in ran.values() for ns in owned]
+    assert sorted(everyone) == sorted(c.namespace for c in entries), "one owner each"
+    assert all(ran.values()), "the hash balances inside each group"
+    for pod in HEAVY_PODS:
+        assert {c.shard_group for c in entries if c.namespace in ran[pod]} == {"heavy"}
+    for pod in DEFAULT_PODS:
+        assert {c.shard_group for c in entries if c.namespace in ran[pod]} == {""}
+    # Registry or operator, an entry of the group `heavy` is the group's.
+    registry = {c.namespace for c in entries if c.source == "registry"}
+    assert registry & (ran[HEAVY_PODS[0]] | ran[HEAVY_PODS[1]]) == registry
+
+
+@pytest.mark.asyncio
+async def test_a_pod_not_serving_an_entrys_group_owns_none_of_them(
+    monkeypatch: pytest.MonkeyPatch, table: FakeLeaseRows
+) -> None:
+    _on(monkeypatch, "loom-workers-other-0", "other")
+    assert await shards.owned(_everything()) == []
+    # A group alone in its pod: that pod owns every entry of the group.
+    table.seed(_row("loom-workers-other-0", "other"), "x:1")
+    assert await shards.owned(_entries("other", 5)) == _entries("other", 5)
+
+
+@pytest.mark.asyncio
+async def test_a_pod_serving_two_groups_owns_each_among_that_groups_members(
+    monkeypatch: pytest.MonkeyPatch, table: FakeLeaseRows
+) -> None:
+    both = "loom-workers-both-0"
+    table.seed(_row(both), f"{both}:1")
+    table.seed(_row(both, "heavy"), f"{both}:1")
+    entries = [*_entries("", 40), *_entries("heavy", 40)]
+    _on(monkeypatch, both, "default,heavy")
+    mine = await shards.owned(entries)
+    by_group = {g: [c for c in mine if c.shard_group == g] for g in ("", "heavy")}
+    assert by_group[""] and by_group["heavy"]
+    for g, members in (("", {*DEFAULT_PODS, both}), ("heavy", {*HEAVY_PODS, both})):
+        expected = [
+            c
+            for c in entries
+            if c.shard_group == g and shards.owner(shards.mirror_key(c), members) == both
+        ]
+        assert by_group[g] == expected
+
+
+@pytest.mark.asyncio
+async def test_with_no_group_named_anywhere_placement_is_todays(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = lease_rows(monkeypatch)
+    monkeypatch.setattr(leader, "runs_shards", lambda: True)
+    for pod in DEFAULT_PODS:
+        rows.seed(shards.MEMBER_PREFIX + pod, f"{pod}:1")
+    entries = [*_entries("", 10), *_entries("", 10, "s")]
+    placed = []
+    for pod in DEFAULT_PODS:
+        _on(monkeypatch, pod)
+        placed += [c.namespace for c in await shards.owned(entries)]
+    assert sorted(placed) == sorted(c.namespace for c in entries)
+    for c in entries:  # the rendezvous winner among all members
+        _on(monkeypatch, shards.owner(shards.mirror_key(c), DEFAULT_PODS) or "")
+        assert c in await shards.owned([c])
+
+
+@pytest.mark.asyncio
+async def test_a_namespace_is_placed_by_its_entrys_group_and_a_nameless_one_by_the_default(
+    monkeypatch: pytest.MonkeyPatch, table: FakeLeaseRows
+) -> None:
+    entries = _everything()
+    monkeypatch.setattr(repos, "configured_repos", lambda: entries)
+    pairs = [(c.org, c.namespace) for c in entries] + [("o", "code-unknown")]
+    ran: dict[str, set[tuple[str, str]]] = {}
+    for pod, groups in [*[(p, "heavy") for p in HEAVY_PODS], *[(p, "") for p in DEFAULT_PODS]]:
+        _on(monkeypatch, pod, groups)
+        ran[pod] = set(await shards.owned_namespaces(pairs))
+    heavy = ran[HEAVY_PODS[0]] | ran[HEAVY_PODS[1]]
+    default = ran[DEFAULT_PODS[0]] | ran[DEFAULT_PODS[1]]
+    assert heavy == {(c.org, c.namespace) for c in entries if c.shard_group == "heavy"}
+    assert ("o", "code-unknown") in default and ("o", "code-unknown") not in heavy
+    assert not heavy & default
+
+
+@pytest.mark.asyncio
+async def test_a_move_to_another_group_moves_the_owner_on_the_next_read(
+    monkeypatch: pytest.MonkeyPatch, table: FakeLeaseRows
+) -> None:
+    (entry,) = _entries("", 1)
+    moved = dataclasses.replace(entry, shard_group="heavy")
+    _on(monkeypatch, DEFAULT_PODS[0])
+    _on(monkeypatch, shards.owner(shards.mirror_key(entry), DEFAULT_PODS) or "")
+    assert await shards.owned([entry]) == [entry] and await shards.owned([moved]) == []
+    assert not await shards.kept([moved]), "its mirror leaves with it"
+    _on(monkeypatch, shards.owner(shards.mirror_key(moved), HEAVY_PODS) or "", "heavy")
+    assert await shards.owned([moved]) == [moved] and await shards.owned([entry]) == []
+
+
+@pytest.mark.asyncio
+async def test_items_wrapping_an_entry_are_filtered_by_the_entrys_group(
+    monkeypatch: pytest.MonkeyPatch, table: FakeLeaseRows
+) -> None:
+    trunks = [(c, []) for c in [*_entries("", 4), *_entries("heavy", 4)]]
+    _on(monkeypatch, HEAVY_PODS[0], "heavy")
+    assert [t[0].shard_group for t in shards.of_group(trunks, lambda t: t[0])] == ["heavy"] * 4
+    _on(monkeypatch, DEFAULT_PODS[0], "default,heavy")
+    assert shards.of_group(trunks, lambda t: t[0]) == trunks
+    monkeypatch.setattr(leader, "runs_shards", lambda: False)
+    _on(monkeypatch, HEAVY_PODS[0], "heavy")
+    assert shards.of_group(trunks, lambda t: t[0]) == trunks, "outside a workers pod, all"
+
+
+# ---------------------------------------------------------------------------
+# mirrors follow the group
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_pod_keeps_the_mirrors_of_its_groups_and_sweeps_the_others(
+    monkeypatch: pytest.MonkeyPatch, table: FakeLeaseRows
+) -> None:
+    entries = [*_entries("", 8), *_entries("heavy", 8)]
+    _on(monkeypatch, HEAVY_PODS[0], "heavy")
+    kept = await shards.kept(entries)
+    assert kept and {c.shard_group for c in kept} == {"heavy"}
+    now = [1000.0]
+    monkeypatch.setattr(shards, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    assert await shards.long_unkept(entries) == []
+    now[0] += GRACE_S
+    gone = await shards.long_unkept(entries)
+    assert {c.namespace for c in gone} >= {c.namespace for c in entries if not c.shard_group}
+    assert not {c.namespace for c in gone} & {c.namespace for c in kept}
+
+
+@pytest.mark.asyncio
+async def test_the_mirror_gauge_heirs_are_the_entrys_groups_other_members(
+    monkeypatch: pytest.MonkeyPatch, table: FakeLeaseRows
+) -> None:
+    entries = [*_entries("", 24), *_entries("heavy", 24)]
+    _on(monkeypatch, HEAVY_PODS[0], "heavy")
+    heirs = await shards.heirs(entries)
+    assert heirs is not None and set(heirs.values()) == {HEAVY_PODS[1]}
+    assert set(heirs) <= {shards.mirror_key(c) for c in entries if c.shard_group}
+
+
+@pytest.mark.asyncio
+async def test_the_warm_up_clones_the_mirrors_of_the_pods_groups_only(
+    monkeypatch: pytest.MonkeyPatch, table: FakeLeaseRows
+) -> None:
+    class _Repo:
+        async def get_state(self, org: str, namespace: str, key: str) -> str:
+            return "a" * 40
+
+    entries = [*_entries("", 8), *_entries("heavy", 8)]
+    monkeypatch.setattr(repos, "configured_repos", lambda: entries)
+    monkeypatch.setattr(mirrors.repo_registry, "refresh_db_repos", AsyncMock())
+    monkeypatch.setattr(mirrors.code_store, "CodeRepo", _Repo)
+    monkeypatch.setattr(mirrors, "_absent_reason", lambda cfg: "")
+    _on(monkeypatch, HEAVY_PODS[0], "heavy")
+    cloned = await mirrors._clone_candidates()
+    assert cloned and {c.shard_group for c in cloned} == {"heavy"}
+    _on(monkeypatch, DEFAULT_PODS[0])
+    assert {c.shard_group for c in await mirrors._clone_candidates()} == {""}
+
+
+# ---------------------------------------------------------------------------
+# presence and forming, per group
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_pod_keeps_one_row_per_group_it_serves_and_gives_both_up_aside(
+    monkeypatch: pytest.MonkeyPatch, table: FakeLeaseRows
+) -> None:
+    monkeypatch.setattr(shards, "_PRESENCE_CHECK_S", 0.01)
+    monkeypatch.setattr(settings, "code_intel_enabled", True)
+    aside = [""]
+    monkeypatch.setattr(leader, "stand_aside_reason", lambda: aside[0])
+    me = "loom-workers-both-2"
+    _on(monkeypatch, me, "default,heavy")
+    task = shards.start_presence()
+    assert task is not None
+    try:
+        shards.warmed()
+        await _until(lambda: table.live(_row(me)) and table.live(_row(me, "heavy")))
+        assert me in await shards.members() and me in await shards.members("heavy")
+        aside[0] = "configuration differs from the deployment's"
+        await _until(
+            lambda: table.holder(_row(me)) is None and table.holder(_row(me, "heavy")) is None
+        )
+        aside[0] = ""
+        await _until(lambda: table.live(_row(me)) and table.live(_row(me, "heavy")))
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_a_group_forms_on_its_own_members_and_runs_none_of_its_entries_meanwhile(
+    monkeypatch: pytest.MonkeyPatch, table: FakeLeaseRows
+) -> None:
+    """The default pods have been members for longer than the forming window; a group with no
+    member of its own is still a forming cell, and its wait holds back its entries alone."""
+    for pod in HEAVY_PODS:
+        table.age(_row(pod, "heavy"), GRACE_S + 1)
+    for pod in DEFAULT_PODS:
+        table.seed(_row(pod), f"{pod}:1", held_s=FORMING_S * 2)
+    me = "loom-workers-both-0"
+    _on(monkeypatch, me, "default,heavy")
+    table.seed(_row(me), f"{me}:1", held_s=FORMING_S * 2)
+    task = asyncio.create_task(shards.join_cold_cell())
+    await _until(lambda: task.done() or shards._warm.is_set())
+    assert not task.done(), "it waits for the group's pods"
+    assert shards._forming_until - time.monotonic() == pytest.approx(FORMING_S, abs=1)
+    table.seed(_row(me, "heavy"), f"{me}:2")
+    entries = [*_entries("", 12), *_entries("heavy", 12)]
+    ran = await shards.owned(entries)
+    assert ran and {c.shard_group for c in ran} == {""}, "the default group's entries run"
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    shards._reset_for_tests()
+    _on(monkeypatch, DEFAULT_PODS[0])
+    await shards.join_cold_cell()
+    assert shards._forming_until == 0.0, "a default pod finds its own group formed"
+
+
+# ---------------------------------------------------------------------------
+# a group no pod serves
+# ---------------------------------------------------------------------------
+
+
+def test_a_group_needs_a_pod_when_an_entry_names_it_or_it_was_seen() -> None:
+    empty = shard_groups.empty
+    assert empty({"": 2, "heavy": 2}, {"", "heavy"}, {"heavy"}) == set()
+    assert empty({"": 2}, {"", "heavy"}, {"heavy"}) == {"heavy"}
+    assert empty({"heavy": 2}, {"", "heavy"}, {"heavy"}) == {""}
+    assert empty({"heavy": 2}, {"heavy"}, {"heavy"}) == set(), "no entry needs the default"
+    assert empty({"": 2}, set(), {"heavy"}) == {"heavy"}, "a group that was running"
+    assert empty({}, {""}, set()) == set(), "no group in use: nothing to report"
+    assert empty({}, set(), set()) == set()
+
+
+def _deployment(monkeypatch: pytest.MonkeyPatch, entries: list[Any]) -> None:
+    from server.core import pg
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(settings, "code_intel_enabled", True)
+    monkeypatch.setattr(repos, "local_repos", lambda: entries)
+    monkeypatch.setattr(repos, "registry_unread", lambda: False)
+
+
+@pytest.mark.asyncio
+async def test_no_group_anywhere_reports_nothing_even_with_no_member(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lease_rows(monkeypatch)
+    _deployment(monkeypatch, _entries("", 3))
+    monkeypatch.setattr(settings, "code_shard_forming_s", 0)
+    _on(monkeypatch, DEFAULT_PODS[0])
+    await shard_groups.refresh()
+    assert shard_groups.gaps() == ()
+    assert not shard_groups.empty_group("")
+
+
+@pytest.mark.asyncio
+async def test_an_entry_naming_a_group_no_pod_serves_is_reported_after_the_hold_and_marked(
+    monkeypatch: pytest.MonkeyPatch, table: FakeLeaseRows, caplog: pytest.LogCaptureFixture
+) -> None:
+    entries = [*_entries("", 2), *_entries("vllm", 2)]
+    _deployment(monkeypatch, entries)
+    _on(monkeypatch, DEFAULT_PODS[0])
+    clock = [1000.0]
+    monkeypatch.setattr(shard_groups, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    with caplog.at_level("WARNING", logger="loom.code_index.shard_groups"):
+        await shard_groups.refresh()
+        assert shard_groups.gaps() == (), "a starting group joins within the forming window"
+        assert shard_groups.empty_group("vllm") and not shard_groups.empty_group("")
+        assert "vllm" in shard_groups.no_pod_warning("vllm")
+        clock[0] += FORMING_S
+        await shard_groups.refresh()
+    assert shard_groups.gaps() == ("vllm",)
+    assert "vllm" in caplog.text
+    table.seed(_row("loom-workers-vllm-0", "vllm"), "x:1")
+    await shard_groups.refresh()
+    assert shard_groups.gaps() == () and shard_groups.no_pod_warning("vllm") == ""
+
+
+@pytest.mark.asyncio
+async def test_the_default_group_with_no_pod_is_reported_once_a_group_is_in_use(
+    monkeypatch: pytest.MonkeyPatch, table: FakeLeaseRows
+) -> None:
+    registry = [dataclasses.replace(c, source="registry") for c in _entries("", 3, "s")]
+    _deployment(monkeypatch, [*registry, *_entries("heavy", 2)])
+    monkeypatch.setattr(settings, "code_shard_forming_s", 0)
+    for pod in DEFAULT_PODS:
+        table.age(_row(pod), GRACE_S + 1)
+    _on(monkeypatch, HEAVY_PODS[0], "heavy")
+    await shard_groups.refresh()
+    assert shard_groups.gaps() == ("default",)
+
+
+@pytest.mark.asyncio
+async def test_a_group_seen_and_now_without_a_pod_is_reported_with_no_entry_naming_it(
+    monkeypatch: pytest.MonkeyPatch, table: FakeLeaseRows
+) -> None:
+    _deployment(monkeypatch, _entries("", 2))
+    monkeypatch.setattr(settings, "code_shard_forming_s", 0)
+    _on(monkeypatch, DEFAULT_PODS[0])
+    await shard_groups.refresh()
+    assert shard_groups.gaps() == ()
+    for pod in HEAVY_PODS:
+        table.age(_row(pod, "heavy"), GRACE_S + 1)
+    await shard_groups.refresh()
+    assert shard_groups.gaps() == ("heavy",), "its rows are recent: the group was running"
+
+
+@pytest.mark.asyncio
+async def test_a_failed_presence_read_keeps_the_last_reading(
+    monkeypatch: pytest.MonkeyPatch, table: FakeLeaseRows
+) -> None:
+    _deployment(monkeypatch, _entries("vllm", 2))
+    monkeypatch.setattr(settings, "code_shard_forming_s", 0)
+    _on(monkeypatch, DEFAULT_PODS[0])
+    await shard_groups.refresh()
+    assert shard_groups.gaps() == ("vllm",)
+
+    async def broken(prefix: str, within_s: float) -> dict[str, float]:
+        raise leases.LeaseUnavailable("store unreachable")
+
+    monkeypatch.setattr(leases, "rows_renewed_within", broken)
+    await shard_groups.refresh()
+    assert shard_groups.gaps() == ("vllm",)
+
+
+def test_the_health_problem_counts_the_empty_groups_and_names_none() -> None:
+    assert not [p for p in collect_problems(settings, HealthState()) if "shard" in p.code]
+    assert not [
+        p for p in collect_problems(settings, HealthState(code_shard_gaps=())) if "shard" in p.code
+    ]
+    problems = collect_problems(settings, HealthState(code_shard_gaps=("heavy", "default")))
+    (one,) = [p for p in problems if p.code == "code_shard_group_empty"]
+    assert one.severity == "error" and one.source == "workers"
+    assert "2 code shard groups have no live workers pod" in one.message
+    assert "heavy" not in one.message, "/v1/health answers anyone"
+    (single,) = [
+        p
+        for p in collect_problems(settings, HealthState(code_shard_gaps=("heavy",)))
+        if p.code == "code_shard_group_empty"
+    ]
+    assert "1 code shard group has no live workers pod" in single.message
+
+
+# ---------------------------------------------------------------------------
+# code.repo.update and the group on code.repo.add
+# ---------------------------------------------------------------------------
+
+
+class _Wired:
+    """The handler's collaborators, each recorded."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, cfg: Any, *, admin: bool) -> None:
+        import contextlib
+
+        from server.code.app import repo_admin
+
+        self.set: list[tuple[str, Any]] = []
+        self.refreshed = 0
+
+        async def refresh(**_: Any) -> None:
+            self.refreshed += 1
+
+        async def live_row(c: Any) -> dict[str, Any]:
+            return {"org": c.org, "namespace": c.namespace, "github_token_enc": "sealed"}
+
+        async def set_group(c: Any, group: str, *, current: dict[str, Any]) -> None:
+            self.set.append((group, current))
+
+        monkeypatch.setattr(repo_admin, "require_code_intel", lambda: None)
+        monkeypatch.setattr(repo_admin, "_require_same_org", lambda org: None)
+        monkeypatch.setattr(repo_admin, "_is_platform_admin", lambda auth: admin)
+        monkeypatch.setattr(repo_admin, "current_auth", lambda: None)
+        monkeypatch.setattr(repo_admin, "account_change", lambda *a: contextlib.nullcontext())
+        monkeypatch.setattr(repo_admin.reg, "refresh_db_repos", refresh)
+        monkeypatch.setattr(repo_admin.reg, "live_row", live_row)
+        monkeypatch.setattr(repo_admin.reg, "set_shard_group", set_group)
+        monkeypatch.setattr(repos, "repo_for_namespace", lambda org, ns: cfg)
+
+
+def _registry_row(group: str = "") -> Any:
+    return repo_registry.row_to_config(
+        {"org": "o", "namespace": "code-a", "repo": "o/a", "row_kind": "page", "shard_group": group}
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_platform_admin_moves_a_registry_entry_and_is_told_when_no_pod_serves_the_group(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.api.models_repos import CodeRepoUpdateInput
+    from server.code.app import repo_admin
+
+    wired = _Wired(monkeypatch, _registry_row("heavy"), admin=True)
+    monkeypatch.setattr(shard_groups, "_LIVE", {"": 2})
+    monkeypatch.setattr(shard_groups, "_IN_USE", True)
+    out = await repo_admin.handle_code_repo_update(
+        CodeRepoUpdateInput(org="o", namespace="code-a", shard_group="vllm")
+    )
+    assert wired.set == [
+        ("vllm", {"org": "o", "namespace": "code-a", "github_token_enc": "sealed"})
+    ]
+    assert (out.shard_group, out.previous_shard_group) == ("vllm", "heavy")
+    assert "vllm" in out.warning and wired.refreshed == 2
+    out = await repo_admin.handle_code_repo_update(
+        CodeRepoUpdateInput(org="o", namespace="code-a", shard_group="default")
+    )
+    assert out.shard_group == "" and out.warning == "", "the default group has pods"
+
+
+@pytest.mark.asyncio
+async def test_only_a_platform_admin_moves_an_entry_and_an_operator_entry_is_not_a_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.api.models_repos import CodeRepoUpdateInput
+    from server.code.app import repo_admin
+    from server.core.errors import AuthInsufficientError, ValidationError
+
+    call = CodeRepoUpdateInput(org="o", namespace="code-a", shard_group="vllm")
+    wired = _Wired(monkeypatch, _registry_row(), admin=False)
+    monkeypatch.setattr(repo_admin.authz, "unwielded_note", lambda text, *a: text)
+    monkeypatch.setattr(repo_admin.authz, "wielding_admits", lambda auth: True)
+    with pytest.raises(AuthInsufficientError):
+        await repo_admin.handle_code_repo_update(call)
+    wired = _Wired(monkeypatch, repo_config(org="o", namespace="code-a"), admin=True)
+    with pytest.raises(ValidationError) as refused:
+        await repo_admin.handle_code_repo_update(call)
+    assert refused.value.extra["code"] == "REPO_FROM_CONFIG" and wired.set == []
+    _Wired(monkeypatch, None, admin=True)
+    with pytest.raises(ValidationError) as missing:
+        await repo_admin.handle_code_repo_update(call)
+    assert missing.value.extra["code"] == "NOT_A_REPO"
+
+
+def test_the_ops_take_a_group_name_only_inside_the_pattern() -> None:
+    from pydantic import ValidationError
+
+    from server.code.api.models_repos import CodeRepoAddInput, CodeRepoUpdateInput
+
+    assert CodeRepoAddInput(org="o", repo="o/a", shard_group="vllm").shard_group == "vllm"
+    assert CodeRepoAddInput(org="o", repo="o/a").shard_group == ""
+    for bad in ("Heavy", "a/b", "x" * 33):
+        with pytest.raises(ValidationError):
+            CodeRepoAddInput(org="o", repo="o/a", shard_group=bad)
+        with pytest.raises(ValidationError):
+            CodeRepoUpdateInput(org="o", namespace="n", shard_group=bad)

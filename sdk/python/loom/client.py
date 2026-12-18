@@ -596,6 +596,14 @@ class CodeOps:
             await self._agent.call("code.repo.set_source", body, **options),
         )
 
+    async def repo_update(
+        self, body: _ops.CodeRepoUpdateBody | None = None, /, **options: Any
+    ) -> _ops.CodeRepoUpdateOutput:
+        """`code.repo.update`."""
+        return cast(
+            "_ops.CodeRepoUpdateOutput", await self._agent.call("code.repo.update", body, **options)
+        )
+
     async def repo_group_delete(
         self, body: _ops.CodeRepoGroupDeleteBody | None = None, /, **options: Any
     ) -> _ops.CodeRepoGroupDeleteOutput:

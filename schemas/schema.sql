@@ -1221,7 +1221,8 @@ CREATE TABLE IF NOT EXISTS loom.code_repos
     `scip_ts_projects` Array(String) DEFAULT [],
     `include_contrib` UInt8 DEFAULT 0,
     `include_contrib_paths` Array(String) DEFAULT [],
-    `ignore_file` Nullable(String) DEFAULT NULL
+    `ignore_file` Nullable(String) DEFAULT NULL,
+    `shard_group` LowCardinality(String) DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace)

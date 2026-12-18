@@ -1957,6 +1957,15 @@ settings:
   # chart sets 0 with workers.replicaCount 1 (0 to 3600). [restart]
   # code_shard_forming_s: 300
 
+  # Postgres mode, with workers pods: the shard groups this workers pod serves, a comma
+  # list; empty = the default group alone, which `default` also names. An entry runs in
+  # the one group it names (`shard_group`, "" = the default group) and a pod runs the
+  # entries of the groups it serves that it wins among that group's pods, whatever list
+  # of entries it reads. An operator entry that names no group takes this list's first.
+  # Each name is 1 to 32 lower-case letters, digits, `.`, `_` or `-`. Restart-only.
+  # [restart]
+  # code_shard_groups: ""
+
   # TypeScript compiler-tier deltas: scip-typescript over an entry with `scip_producer`
   # "typescript" when git_head outruns scip_commit_ts. The worker prepares dependencies
   # with lifecycle scripts disabled; needs Node 22+ and the toolchain from

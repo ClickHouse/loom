@@ -2228,6 +2228,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &["namespace", "org"],
         &[],
     ),
+    ("code.repo.update", true, false, &["namespace", "org"], &[]),
     (
         "code.repo.set_access",
         true,
@@ -20826,6 +20827,8 @@ pub struct CodeRepoAddOutput {
     pub my_role: String,
     #[serde(default = "default_code_repo_add_output_remote_head")]
     pub remote_head: String,
+    #[serde(default = "default_code_repo_add_output_shard_group")]
+    pub shard_group: String,
     #[serde(default = "default_code_repo_add_output_also")]
     pub also: Vec<std::collections::HashMap<String, String>>,
     #[serde(default = "default_code_repo_add_output_skipped")]
@@ -20936,6 +20939,12 @@ pub struct CodeRepoAddInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub shard_group: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub branches: Option<Vec<String>>,
 }
 impl CodeRepoAddInput {
@@ -20952,6 +20961,7 @@ impl CodeRepoAddInput {
             exclude: None,
             exclude_generated: None,
             scip_producer: None,
+            shard_group: None,
             branches: None,
         }
     }
@@ -20996,6 +21006,10 @@ impl CodeRepoAddInput {
     }
     pub fn scip_producer(mut self, scip_producer: CodeRepoAddInputScipProducer) -> Self {
         self.scip_producer = Some(scip_producer);
+        self
+    }
+    pub fn shard_group(mut self, shard_group: impl Into<String>) -> Self {
+        self.shard_group = Some(shard_group.into());
         self
     }
     pub fn branches(mut self, branches: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -21757,6 +21771,62 @@ impl CodeRepoSetSourceInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct CodeRepoUpdateOutput {
+    pub org: String,
+    pub namespace: String,
+    #[serde(default = "default_code_repo_update_output_shard_group")]
+    pub shard_group: String,
+    #[serde(default = "default_code_repo_update_output_previous_shard_group")]
+    pub previous_shard_group: String,
+    pub effective_within_s: Integer,
+    #[serde(default = "default_code_repo_update_output_warning")]
+    pub warning: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CodeRepoUpdateInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub shard_group: String,
+}
+impl CodeRepoUpdateInput {
+    pub fn new(shard_group: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            shard_group: shard_group.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<CodeRepoUpdateOutput>, crate::CallFailure> {
+        client.call("code.repo.update", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CodeRepoGroupDeleteOutput {
     pub repo_group: String,
     pub deleted: bool,
@@ -22170,6 +22240,18 @@ pub struct CodeRepoSummary {
         deserialize_with = "present_value"
     )]
     pub source: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub shard_group: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub shard_group_empty: Option<bool>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -105430,6 +105512,9 @@ fn default_code_repo_add_output_my_role() -> String {
 fn default_code_repo_add_output_remote_head() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_code_repo_add_output_shard_group() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_code_repo_add_output_also() -> Vec<std::collections::HashMap<String, String>> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -105573,6 +105658,15 @@ fn default_code_repo_set_source_output_not_covering() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_code_repo_set_source_output_warning() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_repo_update_output_shard_group() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_repo_update_output_previous_shard_group() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_repo_update_output_warning() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_code_repo_group_delete_output_members() -> Vec<String> {

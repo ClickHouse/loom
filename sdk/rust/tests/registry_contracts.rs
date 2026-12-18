@@ -16933,6 +16933,11 @@ fn code_repo_add() {
         "code.repo.add:remote_head"
     );
     assert_eq!(
+        encoded["shard_group"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.repo.add:shard_group"
+    );
+    assert_eq!(
         encoded["also"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "code.repo.add:also"
@@ -17050,6 +17055,11 @@ fn code_repo_add_branch() {
         "code.repo.add_branch:remote_head"
     );
     assert_eq!(
+        encoded["shard_group"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.repo.add_branch:shard_group"
+    );
+    assert_eq!(
         encoded["also"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "code.repo.add_branch:also"
@@ -17110,6 +17120,36 @@ fn code_repo_remove_all() {
         encoded["refused"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "code.repo.remove_all:refused"
+    );
+}
+#[test]
+fn code_repo_update() {
+    let value: clickhouse_loom::CodeRepoUpdateInput = serde_json::from_str(
+        "{\"org\":\"sample\",\"namespace\":\"sample\",\"shard_group\":\"sample\"}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::CodeRepoUpdateOutput = serde_json::from_str(
+        "{\"org\":\"sample\",\"namespace\":\"sample\",\"effective_within_s\":1}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["shard_group"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.repo.update:shard_group"
+    );
+    assert_eq!(
+        encoded["previous_shard_group"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.repo.update:previous_shard_group"
+    );
+    assert_eq!(
+        encoded["warning"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.repo.update:warning"
     );
 }
 #[test]

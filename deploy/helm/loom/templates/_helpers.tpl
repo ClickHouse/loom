@@ -415,6 +415,63 @@ pgDedicatedMax: {{ dig "pgDedicatedMax" 2 $w }}
 pgDedicatedLongMax: {{ dig "pgDedicatedLongMax" 2 $w }}
 {{- end }}
 
+{{/* The workers groups of `workers.groups` as a JSON list, each with its defaults applied
+(`groups` the shard groups it serves, [name] when it names none; `replicaCount` 1; the
+resources, claim and image of the workers when it names none) and refused when it cannot
+render: a group needs `workers.enabled`, a name of lower-case letters, digits and `-` that
+no other group has, shard group names the server accepts, and no env name the chart
+owns. Each group is a StatefulSet of its own beside the workers one. */}}
+{{- define "loom.workerGroups" -}}
+{{- $w := .Values.workers | default dict -}}
+{{- $out := list -}}
+{{- $seen := dict -}}
+{{- if and $w.groups (not $w.enabled) }}{{ fail "workers.groups needs workers.enabled: true" }}{{ end -}}
+{{- if and $w.groups (($w.claim | default dict).existingClaim) }}{{ fail "workers.groups cannot be used with workers.claim.existingClaim: one claim mounts on one pod" }}{{ end -}}
+{{- range $i, $g := ($w.groups | default list) -}}
+{{- $at := printf "workers.groups[%d]" $i -}}
+{{- $name := toString (required (printf "%s.name is required" $at) $g.name) -}}
+{{- if not (regexMatch "^[a-z0-9]([a-z0-9-]{0,18}[a-z0-9])?$" $name) }}{{ fail (printf "%s.name %q must be 1 to 20 lower-case letters, digits and '-', beginning and ending with a letter or digit" $at $name) }}{{ end -}}
+{{- if hasKey $seen $name }}{{ fail (printf "%s.name %q is used twice" $at $name) }}{{ end -}}
+{{- $_ := set $seen $name true -}}
+{{- $served := list -}}
+{{- range ($g.groups | default (list $name)) }}{{ $served = append $served (toString .) }}{{ end -}}
+{{- range $served }}
+{{- if not (regexMatch "^[a-z0-9][a-z0-9._-]{0,31}$" (toString .)) }}{{ fail (printf "%s.groups: %q is not a shard group name (1 to 32 lower-case letters, digits, '.', '_' or '-')" $at (toString .)) }}{{ end }}
+{{- end }}
+{{- $replicas := ternary (int $g.replicaCount) 1 (hasKey $g "replicaCount") -}}
+{{- if lt $replicas 1 }}{{ fail (printf "%s.replicaCount must be at least 1: remove the group to stop it" $at) }}{{ end -}}
+{{- $guarded := include "loom.guardedNames" $ | fromJsonArray -}}
+{{- $own := list "LOOM_SERVES_TRAFFIC" "LOOM_WORKERS_PROCESS" "LOOM_BACKGROUND_WORKERS" "LOOM_WEB_WORKERS" "LOOM_CODE_SHARD_GROUPS" -}}
+{{- range $k, $_ := ($g.env | default dict) }}
+{{- if or (has $k $guarded) (has $k $own) }}{{ fail (printf "%s.env.%s is set by the chart: use its own value (groups, repos, image) or the chart's setting" $at $k) }}{{ end }}
+{{- end }}
+{{- $item := dict "name" $name "index" $i "groups" $served "replicaCount" $replicas "resources" ($g.resources | default $w.resources) "image" ($g.image | default dict) "env" ($g.env | default dict) "repos" ($g.repos | default list) "claim" (merge (dict) ($g.claim | default dict) ($w.claim | default dict)) -}}
+{{- $out = append $out $item -}}
+{{- end -}}
+{{- toJson $out -}}
+{{- end }}
+
+{{/* How many pods the workers groups run in all. */}}
+{{- define "loom.workerGroupReplicas" -}}
+{{- $n := 0 -}}
+{{- range include "loom.workerGroups" . | fromJsonArray }}{{ $n = add $n (int .replicaCount) }}{{ end -}}
+{{- $n -}}
+{{- end }}
+
+{{/* A workers group's image: `image` of the release, each of repository, tag and digest
+replaced by the group's own when it names one. A group that names a tag but no digest
+takes no digest of the release's, which would win over the tag. */}}
+{{- define "loom.groupImage" -}}
+{{- $g := .group.image | default dict -}}
+{{- $base := .root.Values.image -}}
+{{- $repository := $g.repository | default $base.repository -}}
+{{- if $g.digest }}{{ printf "%s@%s" $repository $g.digest }}
+{{- else if $g.tag }}{{ printf "%s:%s" $repository $g.tag }}
+{{- else if $g.repository }}{{ printf "%s:%s" $repository (default .root.Chart.AppVersion $base.tag) }}
+{{- else }}{{ include "loom.image" .root }}
+{{- end }}
+{{- end }}
+
 {{/* The Postgres connections the release's pods can open, from its values
 (docs/operations/postgres.md#connection-budget). One process opens at most its pool, its
 two session caps and one retirement proof session, and a web process 4 more: 2 for the
@@ -454,6 +511,7 @@ web: {{ add (mul $pods $processes $web) $child }}
 pods: {{ $pods }}
 child: {{ $child }}
 workers: {{ ternary (mul (int $w.replicaCount) $worker) 0 $w.enabled }}
+workersGroups: {{ ternary (mul (include "loom.workerGroupReplicas" . | int) $worker) 0 $w.enabled }}
 webPod: {{ mul $processes $web }}
 workersPod: {{ $worker }}
 jobs: {{ mul (ternary 2 1 .Values.analyticsExport.enabled) $job }}
@@ -583,7 +641,7 @@ through the next rollout and through this one
 {{- /* A rollout runs two leaders, each with its workers child. */ -}}
 {{- $rolloutPods := include "loom.pgRolloutPods" (dict "root" $ "pods" $f.pods) | int -}}
 {{- $rollout := add (mul $rolloutPods $webPod) (mul 2 $child) -}}
-{{- $workers := int $f.workers -}}
+{{- $workers := add (int $f.workers) (int $f.workersGroups) -}}
 {{- $reserve := int (include "loom.pgSizes" $ | fromYaml).operatorReserve -}}
 {{- $fixed := add (int $f.jobs) (int $f.election) $reserve -}}
 {{- $rest := printf "jobs %d + election %d + operator %d" (int $f.jobs) (int $f.election) $reserve -}}
@@ -1001,8 +1059,17 @@ for the workers. */}}
 {{- define "loom.container" -}}
 {{- $serves := .serves -}}
 {{- $ := .root -}}
+{{- /* `group`: a workers group of `workers.groups` (loom.workerGroups): its image, replicas,
+the shard groups it serves, its repository list and its env. */}}
+{{- $group := .group | default dict -}}
+{{- $over := dict -}}
+{{- if $group }}
+{{- $_ := set $over "LOOM_CODE_SHARD_GROUPS" (join "," $group.groups) }}
+{{- if $group.repos }}{{ $_ := set $over "LOOM_CODE_REPOS_JSON" (toJson $group.repos) }}{{ end }}
+{{- range $k, $v := $group.env }}{{ $_ := set $over $k (toString $v) }}{{ end }}
+{{- end -}}
 - name: loom
-  image: {{ include "loom.image" $ }}
+  image: {{ ternary (include "loom.groupImage" (dict "root" $ "group" $group)) (include "loom.image" $) (not (empty $group)) }}
   imagePullPolicy: {{ $.Values.image.pullPolicy }}
   ports:
     - name: http
@@ -1023,7 +1090,7 @@ for the workers. */}}
     {{- $s := include "loom.pgSizes" $ | fromYaml }}
     {{- $workerSizes := dict "LOOM_PG_POOL_MAX_SIZE" $s.pgPoolMaxSize "LOOM_PG_DEDICATED_MAX_SESSIONS" $s.pgDedicatedMax "LOOM_PG_DEDICATED_LONG_MAX_SESSIONS" $s.pgDedicatedLongMax }}
     {{- range $k, $v := fromYaml (include "loom.config" $) }}
-    {{- if or $serves (ne $k "LOOM_WEB_WORKERS") }}
+    {{- if and (or $serves (ne $k "LOOM_WEB_WORKERS")) (not (hasKey $over $k)) }}
     {{- if and (not $serves) (hasKey $workerSizes $k) }}{{ $v = get $workerSizes $k }}{{ end }}
     - name: {{ $k }}
       value: {{ $v | toString | quote }}
@@ -1056,7 +1123,8 @@ for the workers. */}}
     - name: LOOM_WORKERS_PROCESS
       value: inline
     {{- $formingName := "LOOM_CODE_SHARD_FORMING_S" }}
-    {{- if and (eq (int $.Values.workers.replicaCount) 1) ($.Values.postgres | default dict).host }}
+    {{- $replicas := ternary (int $group.replicaCount) (int $.Values.workers.replicaCount) (not (empty $group)) }}
+    {{- if and (eq $replicas 1) ($.Values.postgres | default dict).host }}
     {{- /* A single workers pod has no cell to form with: it clones before it runs rather
     than waiting the forming window, unless env, extraEnv, secrets.extra or settingsFile
     sets the setting. This entry wins over existingSecret and envFrom, which the chart
@@ -1101,6 +1169,10 @@ for the workers. */}}
     {{- end }}
     {{- with $.Values.extraEnv }}
     {{- toYaml . | nindent 4 }}
+    {{- end }}
+    {{- range $k := keys $over | sortAlpha }}
+    - name: {{ $k }}
+      value: {{ get $over $k | quote }}
     {{- end }}
   {{- include "loom.probes" $ | nindent 2 }}
   resources:

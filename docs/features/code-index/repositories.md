@@ -116,6 +116,13 @@ Rules:
   setting. A branch inherits it, so `code.repo.add_branch` on such an index takes a
   platform admin too
   ([git through a forward proxy](../../operations/code-index-operations.md#git-through-a-forward-proxy)).
+- Where the deployment runs [shard groups](../../operations/code-index-operations.md#shard-groups),
+  `code.repo.add` takes a `shard_group`, the group of workers pods that index the repository
+  and the branches added with it, from a platform admin only; `code.repo.update` changes it
+  later, for a self-service entry (an operator entry names its own `shard_group` in the
+  configuration: REPO_FROM_CONFIG). A branch added with `code.repo.add_branch` takes the
+  group of the index it is added from. `code.repos` reports each entry's `shard_group`
+  and `shard_group_empty`, true while no workers pod serves that group.
 - A branch is indexed the way the index it is added from is when it is added: it takes
   that index's path rules (`path_prefixes`, `exclude`, `embed_exclude`, `exclude_generated`), its compiler
   tiers (`scip_producer`, `scip_extra_producers`, `scip_ts_projects`), what it takes in

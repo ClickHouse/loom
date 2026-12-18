@@ -632,6 +632,65 @@ tier stays above 3.5 hours for 8 hours. Start at `max(2, ceil(entries / 250))` w
 
 ClickHouse-only, and with the workers on a web pod, the leader runs every entry.
 
+### Shard groups
+
+By default the member pods form one pool, and every entry may land on any pod. Name groups
+to run entries on pods of their own: a heavy repository apart from the rest, a toolchain
+only some pods carry, a different cadence. An entry runs in one group, and a pod serves
+one or more groups.
+
+- **An entry names its group.** An operator entry carries `shard_group` in
+  `LOOM_CODE_REPOS_JSON`; one that names none takes the first group of the listing pod's
+  `LOOM_CODE_SHARD_GROUPS`. A self-service entry takes it from `code.repo.add` (its
+  `shard_group`) and `code.repo.update`, which only a platform admin calls; a branch added
+  with `code.repo.add_branch` takes its source entry's. `""` and `default` name the default
+  group, which every entry that names none belongs to. The registry holds it in a
+  `shard_group` column of `loom.code_repos`.
+- **A pod names the groups it serves.** `LOOM_CODE_SHARD_GROUPS` is a comma list of names
+  (lower-case letters, digits, `.`, `_` and `-`, at most 32 characters each; `default`
+  names the default group; empty serves the default group alone; restart-only). The pod
+  renews one presence row per group: `code_shard/<host>` for the default group, as without
+  groups, and `code_shard_group/<group>/<host>` for another. A build that knows no groups
+  reads the default group's rows alone.
+- **A pod owns an entry when the entry's group is one it serves and it wins the rendezvous
+  hash among that group's members.** Every pod reads the whole set of entries and keeps its
+  groups', so every pod may carry the same list. The grace and the forming window count per
+  group: a group forms on its own pods, and a group of one pod sets
+  `LOOM_CODE_SHARD_FORMING_S` to 0, as any single workers pod does.
+- **A pod keeps the mirrors of its groups' entries only.** The warm-up clones those, and
+  the sweep removes the others after the grace.
+
+With no group named anywhere every entry is the default group's and the pods place entries
+as they do without the setting.
+
+Moving an entry to another group (`code.repo.update`, or `shard_group` in the
+configuration) moves its owner and its mirror on the next pass of the pods of both groups,
+as a change of members does: the new owner clones the mirror and continues from the
+entry's watermarks, and the old owner sweeps its mirror after the grace. A repository's
+branches placed in different groups do not share a pod or a mirror: `code.repo.update` moves
+one namespace, so move every branch that should travel together.
+
+A group that an entry names and no pod serves leaves the entry indexed by nobody, and Loom
+says so rather than skip it silently. Every process reads the presence rows on the registry
+refresh timer: `code.repos` marks the entry (`shard_group_empty`), `code.repo.update`
+answers with a warning, the `code_shard_group_empty` health error counts the groups, and the
+warning log of `loom.code_index.shard_groups` names them. The error also counts a group that
+was serving within the last hour and no longer is. It waits `LOOM_CODE_SHARD_FORMING_S`, so
+the pods of a starting group are not reported. Nothing is reported while every entry is the
+default group's and no group is in use.
+
+Limits:
+
+- A pod that stops serving a group, or moves to another, leaves its old row to age out within
+  `LOOM_CODE_SHARD_GRACE_S`, and the group counts it a member for that time.
+- The hourly pull-request history walk is the workers lease holder's and covers every entry
+  it reads, which is every entry; the sync of each entry is its owner's.
+- An operator entry exists only on the pods whose `LOOM_CODE_REPOS_JSON` lists it, so a pod of
+  its group that does not list it cannot run it, and a pod of another group that lists it
+  does not either: list the same entries on every pod, with `shard_group` where an entry
+  leaves the default.
+- The `multi` branch layout is not exercised across groups.
+
 ## Compiler tier
 
 The parser tier answers from tree-sitter. Where a compiler-grade (SCIP) index exists, its

@@ -109,6 +109,7 @@ OpName = Literal[
     "code.repo.set_documents",
     "code.repo.set_pr_decisions",
     "code.repo.set_source",
+    "code.repo.update",
     "code.repo_group.delete",
     "code.repo_group.list",
     "code.repo_group.set",
@@ -660,6 +661,7 @@ OP_NAMES: tuple[str, ...] = (
     "code.repo.set_documents",
     "code.repo.set_pr_decisions",
     "code.repo.set_source",
+    "code.repo.update",
     "code.repo_group.delete",
     "code.repo_group.list",
     "code.repo_group.set",
@@ -1892,6 +1894,18 @@ OPS: dict[str, OpSpec] = {
         "admin",
         "experimental",
         3000,
+        True,
+        False,
+    ),
+    "code.repo.update": OpSpec(
+        "code.repo.update",
+        "CodeRepoUpdateInput",
+        "CodeRepoUpdateBody",
+        "CodeRepoUpdateOutput",
+        True,
+        "admin",
+        "experimental",
+        5000,
         True,
         False,
     ),
@@ -11157,6 +11171,7 @@ class CodeRepoAddInput(TypedDict, total=False):
     exclude: NotRequired[list[str]]
     exclude_generated: NotRequired[bool]
     scip_producer: NotRequired[Literal["", "go", "typescript", "clang", "python", "jvm"]]
+    shard_group: NotRequired[str]
     branches: NotRequired[list[str]]
 
 
@@ -11174,6 +11189,7 @@ class CodeRepoAddBody(TypedDict, total=False):
     exclude: NotRequired[list[str]]
     exclude_generated: NotRequired[bool]
     scip_producer: NotRequired[Literal["", "go", "typescript", "clang", "python", "jvm"]]
+    shard_group: NotRequired[str]
     branches: NotRequired[list[str]]
 
 
@@ -11189,6 +11205,7 @@ class CodeRepoAddOutput(TypedDict, total=False):
     index_stage: NotRequired[str]
     my_role: NotRequired[str]
     remote_head: NotRequired[str]
+    shard_group: NotRequired[str]
     also: NotRequired[list[dict[str, str]]]
     skipped: NotRequired[list[dict[str, str]]]
 
@@ -11451,6 +11468,31 @@ class CodeRepoSetSourceOutput(TypedDict, total=False):
     warning: NotRequired[str]
 
 
+class CodeRepoUpdateInput(TypedDict, total=False):
+    "Change what a registry entry says about how it is run. Today that is its shard"
+
+    org: Required[str]
+    namespace: Required[str]
+    shard_group: Required[str]
+
+
+class CodeRepoUpdateBody(TypedDict, total=False):
+    "Change what a registry entry says about how it is run. Today that is its shard"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    shard_group: Required[str]
+
+
+class CodeRepoUpdateOutput(TypedDict, total=False):
+    org: Required[str]
+    namespace: Required[str]
+    shard_group: NotRequired[str]
+    previous_shard_group: NotRequired[str]
+    effective_within_s: Required[int]
+    warning: NotRequired[str]
+
+
 class CodeRepoGroupDeleteInput(TypedDict, total=False):
     "A maintainer (admin) of every member deletes a repository group."
 
@@ -11586,6 +11628,8 @@ class CodeRepoSummary(TypedDict, total=False):
     my_role: NotRequired[str]
     groups: NotRequired[list[str]]
     source: NotRequired[str]
+    shard_group: NotRequired[str]
+    shard_group_empty: NotRequired[bool]
     stage: NotRequired[str]
     stage_detail: NotRequired[str]
     indexer: NotRequired[str]
