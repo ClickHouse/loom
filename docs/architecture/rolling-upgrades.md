@@ -9307,19 +9307,22 @@ before.
      both builds. For a tracker op called with a token that default is the caller's own
      org, while HTTP takes the tracker org; both builds already treat `"-"` this way. N-1
      answers a call that leaves out a required `org` 422 `VALIDATION_FAILED` naming `org`
-     and runs nothing. A body with another key that has a word starting `org` (`Org`,
-     `orgId`, `organization`) gets no org filled on N, over HTTP, on a single-user server
-     and over MCP, so an op that requires `org` answers 422 naming it; N-1 fills the
-     default org over MCP and on a single-user server, where such a call runs in that org. While both builds serve, a client that leaves out
-     `org` gets that refusal from an N-1 replica, so a client sends `org`, or `"-"`, which
-     both builds fill, until every replica runs N. The Python SDK, the generated SDKs, the
-     CLI and the dashboard send `org` on every call, so they are not affected. A token of
-     every org (`*`) names its org on both builds, except on an org host. N's refusal of a
-     token in another org names the token's org, or an org host's, after the words
-     `token is for another org`, which N-1's refusal holds alone; a client that
-     matches the refusal reads those words. Nothing is stored, so a rollback needs no step.
-     `tests/unit/test_absent_org_runs_under_target.py` checks N's side; the mixed-version
-     gate does not check this rule.
+     and runs nothing. A body with another key that has a word starting `org` gets no org
+     filled on N, over HTTP, on a single-user server and over MCP, so an op that requires
+     `org` answers `VALIDATION_FAILED` naming it. N-1 fills the default org over MCP and
+     on a single-user server, where such a call runs in that org, except for a write op
+     that names a key close to `org` (`orgg`, `tenant_org`, not `Org`, `orgId` or
+     `organization`), which both builds refuse with `UNKNOWN_ARGUMENT`. While both builds
+     serve, a client that leaves out `org` gets that refusal from an N-1 replica, so a
+     client sends `org`, or `"-"`, which both builds fill, until every replica runs N. The
+     Python SDK, the generated SDKs, the CLI and the dashboard send `org` on every call,
+     so they are not affected. Over HTTP, a call with a token of every org (`*`) names its
+     org on both builds, except on an org host; over MCP both builds fill the sign-up org.
+     N's refusal of a token in another org names the token's org, or an org host's, after
+     the words `token is for another org`, which N-1's refusal holds alone; a client that
+     matches the refusal reads those words. Nothing is stored, so a rollback needs no
+     step. `tests/unit/test_absent_org_runs_under_target.py` checks N's side; the
+     mixed-version gate does not check this rule.
 
 456. **An MCP call that names no agent is recorded under its connection's agent on N**
      (`POST /mcp`; no migration, no stored form): on a connection that has identity
@@ -9466,7 +9469,27 @@ before.
      `frontend/src/lib/role.test.ts` and `frontend/src/lib/callReason.test.ts` check N's
      side; the mixed-version gate does not check this rule.
 
-462. **The compiler tiers a head's tree calls for** (`tree_producers` in
+462. **A search of a collection under `this` reads the collections inside it** (no
+     migration, no stored form): N's `knowledge.search` addressed to a collection under
+     `namespace_scope: "this"`, with no `namespaces` and no `known_as_of`, reads the
+     collection and the collections inside it the caller reads, up to
+     `knowledge_search_max_namespaces`, and names the rest in `namespaces_skipped`. N's
+     `memory.ask`, for its knowledge passages and its summary route, and the knowledge leg
+     of N's `search.query` read the same places. N-1 reads the collection alone in all
+     three, so while both builds serve, the same call can answer with the collections
+     inside from one replica and without them from another. N's dashboard sends the
+     collection alone, and its hint says the search reads the collections inside whenever
+     its list of collections shows one, which over-promises when an N-1 replica answers. N's
+     dashboard names a hit's place when the answer spans several, and its report of missing
+     knowledge names the collection's own hits. N-1's dashboard against an N replica shows
+     a hit of a collection inside without its place, and its report names that hit by its
+     address alone, which the report's namespace reads as its own document of that
+     address. Nothing is stored, so a rollback needs no step.
+     `tests/unit/test_source_search_request.py`, `tests/unit/test_sharing.py` and
+     `tests/unit/test_ask_synthesize_route.py` check N's side; the mixed-version gate does
+     not check this rule.
+
+463. **The compiler tiers a head's tree calls for** (`tree_producers` in
      `code_index_state`; no migration): each of N's writers of `git_head` publishes the
      row before it moves the head to a commit, from that commit's tree in the mirror,
      with a digest of the entry's prefixes and denylist settings, and keeps the entry of
@@ -9494,7 +9517,7 @@ before.
      `tests/unit/test_code_coverage_watch.py` checks the ordering N-1 writes in and that a
      delivery N-1 made stands; the mixed-version gate does not check this rule.
 
-463. **The compiler tiers an entry excludes** (`scip_excluded_producers` of an entry in
+464. **The compiler tiers an entry excludes** (`scip_excluded_producers` of an entry in
      `LOOM_CODE_REPOS_JSON`, and `loom.code_repos.scip_excluded_producers`, migration
      `267_code_repo_excluded_producers.sql` and, under the Postgres authority, the same
      column on the repository registry's head, Postgres migration
@@ -9525,7 +9548,7 @@ before.
      add's list, the registry read and the copy; the mixed-version gate does not check
      this rule.
 
-464. **A commit that left the branch keeps the index unsettled** (`abandoned_slice` in
+465. **A commit that left the branch keeps the index unsettled** (`abandoned_slice` in
      `code_index_state`; no migration): where N's ingest pass finds the slice cursor of a
      commit it will not resume (the branch moved back to the watermark or past the
      commit, or a watermark reset), it adds that cursor to `abandoned_slice` before it

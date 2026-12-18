@@ -303,9 +303,9 @@ MCP `tools/call` runs the same sequence, but for the single-user fill, which is 
   `422 VALIDATION_FAILED` naming `org` (MCP fills the sign-up org). On HTTP, on a
   single-user server and over MCP alike, a body with another key that has a word
   starting `org` (`Org`, `orgId`, `organization`, `tenant_org`) is taken as naming an
-  org: no default fills `org`, so an op that requires it answers `422 VALIDATION_FAILED`
+  org: no default fills `org`, so an op that requires it answers `VALIDATION_FAILED`
   naming it, and a write op refuses a key close to `org` first with
-  `422 UNKNOWN_ARGUMENT`. A blank or
+  `UNKNOWN_ARGUMENT` (over HTTP a 422, over MCP a tool error with that code). A blank or
   `"-"` namespace that nothing fills is left out of the body before validation: an
   op that requires one answers `422 VALIDATION_FAILED` naming `namespace`; one where
   it is optional runs without it, except a `code.*` op, which takes the code

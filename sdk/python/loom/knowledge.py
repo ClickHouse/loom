@@ -36,8 +36,9 @@ class SearchHit:
     tags: list[str]
     distance: float
     similarity: float
-    # The namespace the chunk came from (a namespace_scope="all_mine" fan-out
-    # reads many) and its heading breadcrumb; empty for unstructured text.
+    # The namespace the chunk came from (a namespace_scope="all_mine" fan-out, or a
+    # collection's search with the collections inside it, reads many) and its heading
+    # breadcrumb; empty for unstructured text.
     namespace: str = ""
     section_path: tuple[str, ...] = ()
     section: str = ""
