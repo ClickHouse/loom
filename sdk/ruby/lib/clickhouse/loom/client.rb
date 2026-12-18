@@ -430,11 +430,12 @@ module ClickHouse
         raise SessionProtectionUnavailable.new, cause: nil
       end
 
-      # A base URL no request can be sent to builds no client: one URI() refuses, or one
-      # that is no http or https URL with a host. Neither does one Logging.server_shown
-      # cannot show: an "@" is left once its user information is cut, and an "@" in a path
-      # is written %40. The message holds no part of the value. Raised after the rescue
-      # has ended, so the error has no cause.
+      # A base URL no request can be sent to builds no client: one URI() refuses, one that
+      # is no http or https URL with a host, or one whose host holds an "@" written %40.
+      # Neither does one that holds an "@": an "@" Logging.server_shown cannot cut is left
+      # once the user information is cut, and an "@" in a path is written %40; any other
+      # "@" ends user information. The message holds no part of the value. Raised after
+      # the rescue has ended, so the error has no cause.
       def check_base_url
         uri = begin
           URI(@base_url)
@@ -442,10 +443,13 @@ module ClickHouse
           nil
         end
         refusal = "Client: base_url must be an http(s) URL with a host"
-        raise ArgumentError, refusal unless uri.is_a?(URI::HTTP) && !uri.host.to_s.empty?
-        return unless Logging.server_shown(@base_url) == Logging::SERVER_PLACEHOLDER
+        raise ArgumentError, refusal unless uri.is_a?(URI::HTTP) && !uri.host.to_s.empty? && !uri.host.include?("%40")
+        return unless @base_url.include?("@")
+        if Logging.server_shown(@base_url) == Logging::SERVER_PLACEHOLDER
+          raise ArgumentError, "#{refusal}; an @ in its path is written %40"
+        end
 
-        raise ArgumentError, "#{refusal}; an @ in its path is written %40"
+        raise ArgumentError, "Client: base_url must be an http(s) URL without user:password@"
       end
 
       # The credential, first found wins: the token_provider: argument, the api_key:

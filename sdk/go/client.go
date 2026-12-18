@@ -33,7 +33,7 @@ const DefaultBaseURL = "http://localhost:7777"
 
 // Config describes the server and the identity a Client acts as.
 type Config struct {
-	// BaseURL is the server, an http or https URL with a host; blank reads
+	// BaseURL is the server, an http or https URL with a host and no "@"; blank reads
 	// LOOM_BASE_URL, then DefaultBaseURL. On any other address every call returns an
 	// error before a request is sent, which names this option and holds no part of
 	// the address.

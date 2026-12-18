@@ -174,8 +174,9 @@ Retry once every Loom process runs the new build: until then `add` answers 503
 0 to 365, 30 by default. It applies to channels added later too, and is fixed once the
 source is added. A source holds 1 to 50 channels.
 
-An agent on MCP can check a source but cannot confirm that members were told: MCP
-refuses `members_notified: true` with `OP_NOT_ON_MCP`.
+An agent on MCP can neither add a source nor confirm that members were told. MCP serves
+no `knowledge.source.add`, since its input carries the bot token, and refuses
+`members_notified: true` on `knowledge.source.update` with `OP_NOT_ON_MCP`.
 
 ## Add or remove a channel
 

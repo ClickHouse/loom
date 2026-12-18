@@ -60,7 +60,7 @@ _COPY_COLUMNS = (
 )
 # A client used by a sign-in is kept this long after its registration, as ClickHouse's TTL
 # keeps every row.
-_USED_CLIENT_DAYS = 90
+_USED_CLIENT_DAYS = 90  # not a setting: the TTL of ClickHouse's loom.oauth_state
 
 
 def _refuse_unstorable(values: Any, what: str) -> None:
