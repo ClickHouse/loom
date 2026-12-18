@@ -23,6 +23,7 @@ module ClickHouse
       "CODED_WIDTH_MISMATCH" => "configuration",
       "GATEWAY_REQUIRED" => "configuration",
       "MODEL_CALL_UNATTRIBUTED" => "internal",
+      "MODEL_ENDPOINT_INSECURE" => "configuration",
       "PUBLICATION_PENDING" => "dependency",
       "RETRY_BUDGET_EXHAUSTED" => "dependency",
       "TENANCY_REFUSED" => "configuration"

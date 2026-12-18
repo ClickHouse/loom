@@ -1,0 +1,134 @@
+"""A model call for a restricted scope goes to a plain-HTTP or keyless endpoint only when
+its host is loopback or allowed with a reason (`server.llm.endpoint_posture`): the
+posture of a URL, the loopback rule, and the scope rule with a directory that restricts,
+does not, or cannot be read."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+
+import pytest
+
+from server.auth import directory as directory_mod
+from server.auth.directory import ClassificationUnavailable
+from server.llm import endpoint_posture as ep
+from server.settings import settings
+
+ORG = "acme"
+MIRROR = "acl-" + "0123456789abcdef01234567"
+INSECURE = "http://emb.internal:8080/v1/embeddings"
+
+
+class _Directory:
+    """Restricts `restricted` in ORG; `broken` raises as an unreadable directory does."""
+
+    def __init__(self, restricted: frozenset[str] = frozenset(), *, broken: bool = False):
+        self.restricted, self.broken = restricted, broken
+
+    async def is_restricted(self, org: str, namespace: str) -> bool:
+        if self.broken:
+            raise ClassificationUnavailable("no snapshot")
+        return org == ORG and namespace in self.restricted
+
+    async def restricted_set(self, org: str) -> frozenset[str]:
+        if self.broken:
+            raise ClassificationUnavailable("no snapshot")
+        return self.restricted if org == ORG else frozenset()
+
+    def restricted_code_namespaces(self, org: str) -> set[str]:
+        return set()
+
+
+@pytest.fixture
+def names() -> Iterator[_Directory]:
+    """The process's directory, put back after the test."""
+    kept = directory_mod._directory
+    d = _Directory(frozenset({"secret"}))
+    directory_mod.use_directory(d)  # type: ignore[arg-type]
+    yield d
+    directory_mod.use_directory(kept)
+
+
+@pytest.mark.parametrize(
+    ("url", "keyed", "want"),
+    [
+        ("https://api.example/v1", True, "ok"),
+        ("http://api.example/v1", True, "plain_http"),
+        ("https://api.example/v1", False, "keyless"),
+        ("http://api.example/v1", False, "plain_http"),
+    ],
+)
+def test_plain_http_is_named_before_a_missing_key(url: str, keyed: bool, want: str) -> None:
+    assert ep.posture(url, keyed=keyed) == want
+
+
+@pytest.mark.parametrize(
+    "host", ["localhost", "a.localhost", "127.0.0.2", "::1", "::ffff:127.0.0.1"]
+)
+def test_loopback_hosts(host: str) -> None:
+    assert ep.is_loopback(host)
+
+
+@pytest.mark.parametrize("host", ["localhost.example", "127.example", "0.0.0.0", "10.0.0.1", ""])
+def test_hosts_that_only_look_local_are_not_loopback(host: str) -> None:
+    assert not ep.is_loopback(host)
+
+
+async def test_a_restricted_namespace_is_held_from_an_insecure_endpoint(names) -> None:
+    assert await ep.may_send(INSECURE, keyed=False, org=ORG, namespace="secret") == ep.HOLD_REASON
+    assert await ep.may_send(INSECURE, keyed=True, org=ORG, namespace="secret") == ep.HOLD_REASON
+    assert await ep.may_send(INSECURE, keyed=False, org=ORG, namespace="open") == ""
+
+
+async def test_a_secure_endpoint_takes_a_restricted_call(names) -> None:
+    url = "https://emb.internal/v1/embeddings"
+    assert await ep.may_send(url, keyed=True, org=ORG, namespace="secret") == ""
+    assert await ep.may_send(url, keyed=False, org=ORG, namespace="secret") == ep.HOLD_REASON
+
+
+async def test_a_mirror_is_restricted_whatever_the_directory_says(names) -> None:
+    assert await ep.may_send(INSECURE, keyed=False, org=ORG, namespace=MIRROR) == ep.HOLD_REASON
+
+
+async def test_an_org_wide_call_is_restricted_while_the_org_holds_a_restricted_namespace(
+    names,
+) -> None:
+    assert await ep.may_send(INSECURE, keyed=False, org=ORG, namespace="") == ep.HOLD_REASON
+    assert await ep.may_send(INSECURE, keyed=False, org="other", namespace="") == ""
+
+
+@pytest.mark.parametrize("namespace", ["open", ""])
+async def test_a_directory_that_cannot_be_read_holds_the_call(names, namespace: str) -> None:
+    names.broken = True
+    assert await ep.may_send(INSECURE, keyed=False, org=ORG, namespace=namespace) == ep.HOLD_REASON
+
+
+@pytest.mark.parametrize("org", ["", "-", "*"])
+async def test_a_call_naming_no_org_carries_no_tenant_content(names, org: str) -> None:
+    names.broken = True
+    assert await ep.may_send(INSECURE, keyed=False, org=org, namespace="secret") == ""
+
+
+@pytest.mark.parametrize(
+    ("allowed", "url"),
+    [
+        ('{"emb.internal": "lab model server"}', INSECURE),
+        ('{"EMB.Internal.": "lab model server"}', INSECURE),
+        ('{"emb.internal": "lab model server"}', "http://EMB.internal.:8080/v1/embeddings"),
+    ],
+)
+async def test_an_allowed_host_takes_a_restricted_call(
+    names, monkeypatch: pytest.MonkeyPatch, allowed: str, url: str
+) -> None:
+    monkeypatch.setattr(settings, "model_endpoint_insecure_allowed", allowed)
+    assert await ep.may_send(url, keyed=False, org=ORG, namespace="secret") == ""
+    # Another host is still held.
+    other = "http://other.internal/v1/embeddings"
+    assert await ep.may_send(other, keyed=False, org=ORG, namespace="secret") == ep.HOLD_REASON
+
+
+@pytest.mark.parametrize(
+    "url", ["http://localhost:11434/v1", "http://127.0.0.1:8080/v1", "http://[::1]/v1"]
+)
+async def test_a_loopback_endpoint_takes_a_restricted_call(names, url: str) -> None:
+    assert await ep.may_send(url, keyed=False, org=ORG, namespace="secret") == ""

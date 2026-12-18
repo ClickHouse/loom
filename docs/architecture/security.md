@@ -3220,6 +3220,54 @@ other user. The scope table is one row per grant behind one fixed filter in each
 and a grant or a revocation is an insert. `insights.query` keeps its signed policies:
 there the scope comes from the caller's token on each statement, not from the login.
 
+## Model endpoint posture
+
+A model call carries tenant text: a memory or a document's chunks to embed, a search's
+candidates to rerank, a transcript to extract from. Before the model client sends a
+request, its request hook (`server/clients/_http.py`, on every request and on every
+redirect hop it follows) asks `server/llm/endpoint_posture.py` whether the call may go:
+
+- **Posture.** An endpoint whose scheme is not `https` is plain HTTP: anyone on the path
+  reads what is sent. An https call with no credential (no `Authorization` header that
+  carries one, no provider key header) is keyless: the endpoint answers whoever reaches
+  it.
+- **Restricted scope.** A call is for a restricted scope when whom it is for
+  (`customer.attribution`) is a mirror, a namespace classified
+  [restricted](#restricted-namespaces), or, for a call that names its org and no
+  namespace (a job batching several namespaces' rows), an org that holds a restricted
+  namespace. A directory that cannot be read counts as restricted. A request is judged by
+  the namespace it names. A call that names no org is the deployment's own (the startup
+  probe, the recalibration pairs) and carries no tenant text.
+- **The rule.** A plain-HTTP or keyless call for a restricted scope goes only when its
+  host is loopback (`localhost`, a `.localhost` name or a loopback address literal, never
+  resolved) or `LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED` lists the host with a reason.
+  Otherwise nothing is sent: a request answers 503 `MODEL_ENDPOINT_INSECURE` (category
+  `configuration`, never retried) naming the endpoint's setting and the allowance, and
+  the host only to a platform admin; a background job leaves the scope's rows for five
+  minutes with no attempt spent, as for any held model call; a reranker keeps its input
+  order and a classifier the caller's type. A hold is logged once a minute per host and
+  scope, with the host, org and namespace, never the URL's path or the text.
+- **Health.** The `model_endpoint_insecure` problem
+  ([monitoring](../operations/monitoring.md#v1health)) names each configured endpoint
+  that is plain HTTP and each host this process called plain or keyless: `warn` while
+  restricted text is held from it, `info` with its reason once allowed.
+
+The allowance is a JSON object of host to reason, such as
+`{"models.internal": "the lab model server on the private network"}`: a bare host (no
+scheme, port or wildcard), a reason of 1 to 200 characters, at most 100 hosts. The empty
+object, the default, allows nothing beyond loopback. It is a live setting: `loom settings
+set model_endpoint_insecure_allowed '<json>'` or Deployment settings in the dashboard
+stores it for every process and records who changed it from what to what, which `loom
+settings history model_endpoint_insecure_allowed` lists. A value set in the environment
+is a deployment change and has no such record. A host is not allowed by being an
+inference gateway host: a gateway can be plain HTTP, and the allowance carries a reason.
+The installer's local model preset writes an allowance for `host.docker.internal`, where
+the container reaches the model server on the host.
+
+Each process checks its own calls. During a rolling upgrade a process of the previous
+release sends as before, so the rule holds once every process runs a release that has
+it.
+
 ## Outbound webhooks
 
 Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.py`).
@@ -3362,6 +3410,7 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
 | Sensitivity                 | `server/memory/domain/sensitivity.py`, `server/memory/app/sensitivity_sweep.py`                                             |
 | Audit                       | `server/observability/audit.py`, `server/insights/domain/audit_checkpoints.py`, `server/insights/workers/audit_verifier.py` |
 | Erasure                     | `server/erasure/app/saga.py`, `server/erasure/store/`, `server/erasure/workers/recovery.py`                                 |
+| Model endpoint posture      | `server/llm/endpoint_posture.py` (`check_request`, `may_send`), run by `server/clients/_http.py` (`_on_request`)            |
 | Outbound webhooks           | `server/core/webhooks.py`, `server/memory/app/webhooks.py`, `server/memory/workers/webhook_deliver.py`                      |
 | SQL surface                 | `schemas/migrations/090_sql_surface.sql`, `server/insights/domain/sql_surface.py`, `server/insights/app/sql_access.py`      |
 | Leakage gate                | `tests/integration/test_cross_principal_leakage.py`                                                                         |

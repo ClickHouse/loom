@@ -1068,3 +1068,84 @@ def test_the_audit_problem_names_five_event_types_and_counts_them_all(
     ).message
     assert "7 audit rows" in message
     assert "(skill.save 3, grants.create 2, memory.set 2)" in message
+
+
+_EMB = "http://emb.internal:8080/v1"
+
+
+def _endpoint_problems(s: Settings, **state: Any) -> list[Problem]:
+    return [
+        p
+        for p in collect_problems(s, HealthState(env={}, **state))
+        if p.code == "model_endpoint_insecure"
+    ]
+
+
+def test_a_plain_http_model_endpoint_is_named_by_its_setting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Restricted content is held from it, so the banner says which setting to fix; the
+    host is deployment detail, named only where `endpoint_names` allows."""
+    s = _settings(monkeypatch, LOOM_EMBEDDING_BASE_URL=_EMB)
+    (anyone,) = _endpoint_problems(s)
+    assert (anyone.severity, anyone.source) == ("warn", "settings")
+    assert anyone.message == (
+        "`embedding_base_url` is plain HTTP; restricted content is held from it."
+    )
+    assert "emb.internal" not in anyone.message + anyone.fix
+    assert 'model_endpoint_insecure_allowed \'{"<host>": "<reason>"}\'' in anyone.fix
+    (admin,) = _endpoint_problems(s, endpoint_names="hosts")
+    assert admin.message.startswith("`embedding_base_url` (emb.internal) is plain HTTP")
+    assert '\'{"emb.internal": "<reason>"}\'' in admin.fix
+    # A held send serves on: the deployment is not degraded by it.
+    assert derive_status(True, [anyone]) == "ok"
+
+
+def test_an_allowed_model_endpoint_is_info_with_its_reason(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    s = _settings(
+        monkeypatch,
+        LOOM_EMBEDDING_BASE_URL=_EMB,
+        LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED='{"emb.internal": "lab model server"}',
+    )
+    (admin,) = _endpoint_problems(s, endpoint_names="hosts")
+    assert admin.severity == "info"
+    assert admin.message.endswith("restricted content may go to it, allowed: lab model server.")
+    (anyone,) = _endpoint_problems(s)
+    assert anyone.message.endswith("allowed with a reason.")
+    assert "lab model server" not in anyone.message
+
+
+def test_the_local_model_root_counts_only_while_it_is_the_provider(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    url = "http://models.internal:11434/v1"
+    assert _endpoint_problems(_settings(monkeypatch, LOOM_LOCAL_LLM_BASE_URL=url)) == []
+    local = _settings(
+        monkeypatch, LOOM_LOCAL_LLM_BASE_URL=url, LOOM_LLM_PROVIDER="local", LOOM_LLM_MODEL="m"
+    )
+    (p,) = _endpoint_problems(local)
+    assert p.message.startswith("`local_llm_base_url` is plain HTTP")
+    # The default local root is loopback, which needs no allowance.
+    monkeypatch.delenv("LOOM_LOCAL_LLM_BASE_URL")
+    default = _settings(monkeypatch, LOOM_LLM_PROVIDER="local", LOOM_LLM_MODEL="m")
+    assert default.local_llm_base_url.startswith("http://localhost:")
+    assert _endpoint_problems(default) == []
+
+
+def test_a_host_called_with_no_key_is_a_runtime_problem(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only a running server knows a call went out with no key; a loopback host or one
+    called securely raises nothing."""
+    s = _settings(monkeypatch, LOOM_RERANK_ENDPOINTS_JSON='{"gw": "https://rerank.internal/v1"}')
+    seen = {"rerank.internal": "keyless", "localhost": "plain_http", "api.example": "ok"}
+    (p,) = _endpoint_problems(s, model_endpoints_seen=seen)
+    assert (p.severity, p.source) == ("warn", "runtime")
+    assert p.message == (
+        "`rerank_endpoints_json[gw]` was called with no key; restricted content is held from it."
+    )
+    # Hosts no setting names read alike without their names: one line for both.
+    other = {"a.internal": "keyless", "b.internal": "keyless"}
+    (unnamed,) = _endpoint_problems(s, model_endpoints_seen=other)
+    assert unnamed.message.startswith("A model endpoint was called with no key")
+    assert len(_endpoint_problems(s, model_endpoints_seen=other, endpoint_names="hosts")) == 2

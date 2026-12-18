@@ -28,7 +28,9 @@ Contract — response body:
 
 Fail-open: any error returns empty string; caller's original
 memory_type wins. A `customer.HOLDS` exception (the gateway refused or held the
-call's identity) passes through instead: the write fails, not "kept the type".
+call's identity) passes through instead: the write fails, not "kept the type". A
+plain-HTTP or keyless endpoint a restricted scope's call may not reach
+(`ModelEndpointInsecure`) keeps the type: nothing was sent.
 """
 
 from __future__ import annotations
@@ -43,6 +45,7 @@ import httpx
 
 from server.clients import _http
 from server.core import pg, pg_registry, request_work, webhooks
+from server.core.errors import ModelEndpointInsecure
 from server.llm import customer
 from server.memory.app.log_once import LogOnce
 from server.memory.domain.classify_endpoints import classify_refusal, classify_route
@@ -108,6 +111,9 @@ async def classify(
                 payload = await _post_vetted(endpoint, body, scope=(org, namespace))
     except _NotCalled:
         return ""  # noted and logged where it was refused
+    except ModelEndpointInsecure as e:
+        _degradations.note("classify", "caller_type_kept", type(e).__name__)  # held unsent
+        return ""
     except customer.HOLDS:
         raise  # the gateway refused or held the call's identity: never "kept the caller's type"
     except Exception as e:  # noqa: BLE001 — a failed classifier keeps the caller's type

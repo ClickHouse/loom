@@ -665,6 +665,11 @@ module ClickHouse
       CODE = "MODEL_CHANGE_IN_PROGRESS"
     end
 
+    # `MODEL_ENDPOINT_INSECURE`: HTTP 503. 503 — a model call for a restricted scope named a plain-HTTP or keyless endpoint whose host is neither loopback nor listed with a reason in `model_endpoint_insecure_allowed`; nothing was sent.
+    class ModelEndpointInsecure < Error
+      CODE = "MODEL_ENDPOINT_INSECURE"
+    end
+
     # `MODEL_VALIDATION_FAILED`: Server code
     class ModelValidationFailed < Error
       CODE = "MODEL_VALIDATION_FAILED"
@@ -1504,6 +1509,7 @@ module ClickHouse
       "MODEL_CALL_REFUSED" => ModelCallRefused,
       "MODEL_CALL_UNATTRIBUTED" => ModelCallUnattributed,
       "MODEL_CHANGE_IN_PROGRESS" => ModelChangeInProgress,
+      "MODEL_ENDPOINT_INSECURE" => ModelEndpointInsecure,
       "MODEL_VALIDATION_FAILED" => ModelValidationFailed,
       "NAMESPACE_CLAIMED" => NamespaceClaimed,
       "NAMESPACE_HAS_ADMIN" => NamespaceHasAdmin,

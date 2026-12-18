@@ -40,7 +40,8 @@ entry naming it takes that key's next candidate in input order.
 
 If the endpoint times out / errors / returns malformed JSON, the
 candidate pool is returned in its original order — fail-open. Rerank
-is a quality knob, not a correctness gate.
+is a quality knob, not a correctness gate. So is a plain-HTTP or keyless endpoint a
+restricted scope's call may not reach (`ModelEndpointInsecure`): nothing was sent.
 """
 
 from __future__ import annotations
@@ -54,6 +55,7 @@ import httpx
 
 from server.clients import _http
 from server.core import pg, pg_registry, request_work
+from server.core.errors import ModelEndpointInsecure
 from server.core.llm_free import reads_llm_free
 from server.llm import customer
 from server.llm.json_text import strip_code_fence
@@ -213,6 +215,9 @@ async def rerank(
                 resp = await _post(url, body, headers)
             resp.raise_for_status()
             payload = resp.json()
+    except ModelEndpointInsecure as e:
+        _degradations.note("rerank", "input_order_kept", e)  # held unsent, logged where held
+        return candidates
     except customer.HOLDS:
         raise  # the gateway refused or held the call's identity: never "kept the input order"
     except Exception as e:  # noqa: BLE001 — a failed reranker keeps the input order
@@ -377,6 +382,9 @@ async def _rerank_with_builtin_openai(
                     user=user_prompt,
                     max_tokens=rerank_max_tokens,
                 )
+    except ModelEndpointInsecure as e:
+        _degradations.partial("rerank:openai", "input_order_kept", e)  # held unsent
+        return candidates
     except customer.HOLDS:
         raise  # a refusal or an unread switch: never "kept the input order"
     except Exception as e:  # noqa: BLE001 — a failed LLM rerank keeps the input order
@@ -406,18 +414,20 @@ async def _rerank_with_builtin_openai(
         _degradations.partial("rerank:openai", "input_order_kept", f"parse: {e}")
         return candidates
 
-    # Apply the ranking — kept indices first (in LLM order), dropped
-    # ones appended after (so we never lose a hit).
+    return _in_index_order(candidates, indices)
+
+
+def _in_index_order(candidates: list[RerankCandidate], indices: list[int]) -> list[RerankCandidate]:
+    """The candidates `indices` names first, each once and in that order, then the others
+    in input order: a ranking that leaves a hit out never drops it."""
     n = len(candidates)
-    seen_ix: set[int] = set()
+    seen: set[int] = set()
     ordered: list[RerankCandidate] = []
     for ix in indices:
-        if 0 <= ix < n and ix not in seen_ix:
+        if 0 <= ix < n and ix not in seen:
             ordered.append(candidates[ix])
-            seen_ix.add(ix)
-    for i, c in enumerate(candidates):
-        if i not in seen_ix:
-            ordered.append(c)
+            seen.add(ix)
+    ordered.extend(c for i, c in enumerate(candidates) if i not in seen)
     return ordered
 
 

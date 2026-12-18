@@ -1276,6 +1276,18 @@ class ModelCallDeferred(ModelCallRefused):
     status_code = 503
 
 
+class ModelEndpointInsecure(ModelCallRefused):
+    """503 — a model call for a restricted scope named a plain-HTTP or keyless endpoint
+    whose host is neither loopback nor listed with a reason in
+    `model_endpoint_insecure_allowed`; nothing was sent. The message names the endpoint's
+    setting, and its host only to a platform admin. A setting to fix: never retried. A
+    background job leaves the scope's calls for `hold_s`, no attempt spent; a reranker or
+    a classifier keeps its input order or the caller's type."""
+
+    code = "MODEL_ENDPOINT_INSECURE"
+    status_code = 503
+
+
 class BackendUnavailableError(LoomServerError):
     """503 — ClickHouse, the document bucket, a cell's tenancy read or placement, the
     router's directory or git failed, an `at_commit` read's mirror is not ready, or a
@@ -1709,6 +1721,7 @@ CLASS_BY_CODE: dict[str, tuple[ErrorCategory, bool]] = {
     "ASSISTANT_UNAVAILABLE": ("configuration", False),
     "ASSISTANT_UPSTREAM_FAILED": ("dependency", True),
     "GATEWAY_REQUIRED": ("configuration", False),
+    "MODEL_ENDPOINT_INSECURE": ("configuration", False),
     "INTEGRATION_NOT_CONFIGURED": ("configuration", False),
     "MODEL_CALLS_DISABLED": ("configuration", False),
     "NO_SIGNING_KEY": ("configuration", False),

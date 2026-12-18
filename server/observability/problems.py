@@ -11,6 +11,7 @@ doctor runs before boot) and skips that check rather than guessing.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -18,6 +19,7 @@ import sys
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 from server.core import pg
 from server.core.ch_errors import error_code
@@ -155,6 +157,13 @@ class HealthState:
     # Rows of this process's fail-open audit writes that raised, by event type
     # (`audit.stats()["by_event_type"]`); None = not a server process.
     audit_dropped: Mapping[str, int] | None = None
+    # Each model endpoint host this process called, with how it was last called:
+    # `ok`, `plain_http` or `keyless` (`endpoint_posture.observed()`). Empty before boot.
+    model_endpoints_seen: Mapping[str, str] = field(default_factory=dict)
+    # Whether the `model_endpoint_insecure` problems name each endpoint's host and the
+    # reason it is allowed: `hosts` (a platform admin's `/v1/health`, the doctor) or
+    # `none` (anyone else: the setting alone).
+    endpoint_names: Literal["none", "hosts"] = "none"
     env: Mapping[str, str] = field(default_factory=lambda: os.environ)
     # Saved keys take precedence over the environment, including explicit empty keys.
     saved_keys: Mapping[str, bool] = field(default_factory=saved_key_presence)
@@ -1373,6 +1382,59 @@ def _hidden_text_problems(st: HealthState) -> list[Problem]:
     ]
 
 
+def _model_endpoint_problems(settings: Any, st: HealthState) -> list[Problem]:
+    """One `model_endpoint_insecure` problem per host that is not loopback and that a
+    model endpoint setting names over plain HTTP, or that this process called over plain
+    HTTP or with no key: `warn` while restricted content is held from it, `info` once
+    model_endpoint_insecure_allowed lists it. An endpoint is named by its setting, never
+    its URL, which can carry a credential; its host and the reason it is allowed only as
+    `endpoint_names` allows."""
+    from server.llm.endpoint_posture import is_loopback
+    from server.settings.catalog import parse_insecure_allowed, url_host
+
+    labels: dict[str, list[str]] = {}
+    # host -> (how it is sent, the surface that saw it)
+    found: dict[str, tuple[str, str]] = {}
+    for label, url in settings.model_endpoints():
+        host = url_host(url)
+        labels.setdefault(host, []).append(label)
+        if urlsplit(url.strip()).scheme.lower() != "https":
+            found[host] = ("plain_http", "settings")
+    for host, seen in st.model_endpoints_seen.items():
+        if seen != "ok":
+            found.setdefault(host, (seen, "runtime"))
+    allowed = parse_insecure_allowed(settings.model_endpoint_insecure_allowed)
+    hosts = st.endpoint_names == "hosts"
+    out: list[Problem] = []
+    for host, (seen, source) in sorted(found.items()):
+        if not host or is_loopback(host):
+            continue
+        named = " and ".join(f"`{n}`" for n in labels.get(host, ())) or "A model endpoint"
+        named += f" ({host})" if hosts else ""
+        how = "is plain HTTP" if seen == "plain_http" else "was called with no key"
+        reason = allowed.get(host)
+        if reason is not None:
+            severity: Severity = "info"
+            why = f": {reason}" if hosts else " with a reason"
+            message = f"{named} {how}; restricted content may go to it, allowed{why}."
+            fix = (
+                "Serve it over https with a key, then remove its host from "
+                "model_endpoint_insecure_allowed."
+            )
+        else:
+            severity = "warn"
+            message = f"{named} {how}; restricted content is held from it."
+            entry = json.dumps({host if hosts else "<host>": "<reason>"})
+            fix = (
+                "Serve it over https with a key, or allow its host with a reason beside the "
+                f"hosts already allowed: `loom settings set model_endpoint_insecure_allowed "
+                f"'{entry}'`."
+            )
+        out.append(Problem("model_endpoint_insecure", severity, message, fix, source=source))
+    # Unnamed hosts read alike to a caller who may not see them: list each wording once.
+    return list(dict.fromkeys(out))
+
+
 # How many repositories and forge hosts the doctor's `out_of_date_checks_*` problem names,
 # and how many event types the `audit_writes_dropped` problem names.
 _OUT_OF_DATE_NAMED = 5
@@ -1482,6 +1544,7 @@ def collect_problems(settings: Any, state: HealthState | None = None) -> list[Pr
         + _hidden_text_problems(st)
         + _out_of_date_problems(st)
         + _audit_problems(st)
+        + _model_endpoint_problems(settings, st)
     )
     # A failed ping leads, since what needs ClickHouse fails behind it; within a severity,
     # the deployment's own problems first.

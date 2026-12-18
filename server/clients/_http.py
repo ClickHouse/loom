@@ -19,11 +19,13 @@ for a caller-supplied address (webhook delivery) builds its own.
 
 The model client runs `_on_request` before every request it sends: while the
 gateway is required no model call leaves for a host
-LOOM_INFERENCE_GATEWAY_HOSTS does not list, the identity headers go only to a
-host it lists, and a job's call for an identity the gateway holds is refused
-unsent (`server.llm.gateway.sending`). `_on_response` runs after every answer,
-which tells the gateway's bearer and its identity holds what it said
-(`server.llm.gateway.answered`).
+LOOM_INFERENCE_GATEWAY_HOSTS does not list; a restricted scope's call goes to a
+plain-HTTP or keyless endpoint only at a loopback host or one
+LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED lists (`server.llm.endpoint_posture`); the
+identity headers go only to a host the gateway list names; and a job's call for an
+identity the gateway holds is refused unsent (`server.llm.gateway.sending`).
+`_on_response` runs after every answer, which tells the gateway's bearer and its
+identity holds what it said (`server.llm.gateway.answered`).
 """
 
 from __future__ import annotations
@@ -104,6 +106,9 @@ def refuse_off_gateway(url: str) -> None:
 
 async def _on_request(request: httpx.Request) -> None:
     refuse_off_gateway(str(request.url))
+    from server.llm import endpoint_posture
+
+    await endpoint_posture.check_request(request)
     identity = settings.identity_headers()
     if identity and url_host(str(request.url)) not in settings.gateway_hosts():
         # Whom a call is for is the gateway's to know: a reranker, a classifier or a
