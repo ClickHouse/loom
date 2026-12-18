@@ -10134,7 +10134,7 @@ in ClickHouse as before.
      writing there, or `namespace.snapshot` and then `namespace.restore` into the new name
      moves them. N-1's plugin hook writing for a new project whose folder name is not of
      that form is refused by N, and the hook drops the refusal as it drops any failed
-     write. `loom ingest-sessions` reads the off-the-record ledger under both the new and
+     write. `loom ingest-transcript` reads the off-the-record ledger under both the new and
      the old name, and `loom import-native-memory` writes by default where the plugin now
      writes. Nothing new is stored, so a rollback leaves nothing behind.
      `tests/unit/test_new_namespace_names.py` checks N's side; the mixed-version gate does
