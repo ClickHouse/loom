@@ -820,7 +820,8 @@ async def open_tier_delta(
 class Watermark(NamedTuple):
     """A tier's watermark as a pass read it before it built: its commit ('' while unset or
     cleared), the version of its row (0 for none) and its detail: an uploaded batch's move
-    writes its ID and parts there (`moved_detail`), a native pass none or a reason."""
+    writes its ID, its parts' digest and, for a late batch, the later commit there
+    (`moved_detail`), a native pass none or a reason."""
 
     commit: str
     version: int

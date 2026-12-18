@@ -303,9 +303,9 @@ async def apply_delta(
     deleted paths go last. A `late` delta, an uploaded batch whose commit `late` follows,
     the commit its tier's watermark holds or kept (`watermark_past`), leaves each file a
     later build up to `late` wrote, its rows and marks (`_written_past`), and marks it
-    stale at its commit: its move takes the watermark
-    back to its commit, which vouches for none of that build's rows, and the tier's next
-    build from there builds the files that build changed again. `tier` is the compiler tier
+    stale at its commit: its move takes the watermark back to its commit, which vouches for
+    none of that build's rows. The mark ends when a delta of the tier applies the file, as
+    the next build from there does for a file its window lists. `tier` is the compiler tier
     the delta comes from: its skipped files are marked stale under it, and so is each file
     it applies whose row nothing here ties to the delta's commit (`_mark_stale`,
     `uncovered_of`), but for a tier dated by indexed_at (`INDEXED_AT_TIERS`). A native

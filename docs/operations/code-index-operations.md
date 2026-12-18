@@ -2812,9 +2812,11 @@ configuration may resolve elsewhere, and the batch marks it stale at its commit;
 the stale marks of the files that build added too. It applies the other files of its
 window and takes the watermark back to its commit, which vouches for none of the later
 build's rows, and keeps the later commit in the watermark's detail, so another batch of
-its commit, or of one that later commit follows, is late as well: the files it left read
-stale until a build applies them, as the tier's next build, from there, does for those the
-later build changed. A batch's move writes the watermark's detail as a JSON object of the
+its commit, or of one that later commit follows, is late as well. The files it left read
+stale until a delta of the tier applies them: the tier's next build, from there, applies
+those its window lists, and a file whose bytes did not change after the batch's commit,
+whose rows the later build wrote, reads stale until it changes again or a full run of the
+tier applies it. A batch's move writes the watermark's detail as a JSON object of the
 batch's ID (`batch`), the digest of the parts it applied (`digest`) and, for a late batch,
 that later commit (`past`). Where no mirror here holds both commits,
 nothing orders them, and batches apply in upload order. A batch writes, retires and marks
