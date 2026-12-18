@@ -240,9 +240,9 @@ async def test_a_key_too_long_for_an_index_refuses_naming_the_addresses_that_can
 
     rows = [
         {"source_uri": "fits" + "u" * 2_554, "user_id": "x" * 2_559},
-        {"source_uri": "it's\naddress" + "u" * 2_547, "user_id": "x"},
+        {"source_uri": "it's\"\\\naddre" + "u" * 2_547, "user_id": "x"},
         # Another address alike in its first 100 characters and its bytes: named apart.
-        {"source_uri": "it's\naddress" + "u" * 2_546 + "v", "user_id": "x"},
+        {"source_uri": "it's\"\\\naddre" + "u" * 2_546 + "v", "user_id": "x"},
         {"source_uri": "dataset", "dataset_id": "d" * 2_552, "doc_version": 1, "user_id": "x"},
         # A longer dataset of the same document, between two versions of the shorter one,
         # the later written by another user: the document is named once, with the longest.
@@ -263,8 +263,8 @@ async def test_a_key_too_long_for_an_index_refuses_naming_the_addresses_that_can
     text = str(refused.value)
     both = "its address, 2,561 bytes of index text; its user id, 2,561 bytes of index text"
     person = f"{'person' + 'p' * 94!r} (its user id, 2,561 bytes of index text)"
-    # As a Python string literal: the quote and the newline escaped.
-    quoted = "\"it's\\naddress" + "u" * 88 + '" (its address, 2,561 bytes of index text)'
+    # As a Python string literal: the single quote, the backslash and the newline escaped.
+    quoted = "'it\\'s\"\\\\\\naddre" + "u" * 88 + "' (its address, 2,561 bytes of index text)"
     named = [
         quoted,
         quoted,
@@ -684,7 +684,8 @@ async def test_a_refusal_key_too_long_for_an_index_refuses_naming_the_org_and_th
     user of the value and another value of the user are over it too, the last a byte longer
     than the one before it, so the order by size is not the key order. A value and user of
     two-byte characters are under the bound in characters and over it in bytes: named with
-    their characters as themselves, cut at 100 characters, with their UTF-8 bytes."""
+    their characters as themselves, cut at 100 characters, with their UTF-8 bytes. A sixth,
+    last in key order, is counted and not named."""
 
     @asynccontextmanager
     async def dedicated(**_: Any) -> Any:
@@ -706,7 +707,10 @@ async def test_a_refusal_key_too_long_for_an_index_refuses_naming_the_org_and_th
     other_user = _refusal(scope_value="s" * 1_242, user_id="u" * 1_241 + "v")
     other_scope = _refusal(scope_value="s" * 1_242 + "t", user_id="u" * 1_242)
     wide = _refusal(scope_value="é" * 700, user_id="ü" * 700)
-    rows = _insert("memory_refusals", over, first, again, at, erased, other_user, other_scope, wide)
+    sixth = _refusal(scope_value="ü" * 700, user_id="u" * 1_100)
+    rows = _insert(
+        "memory_refusals", over, first, again, at, erased, other_user, other_scope, wide, sixth
+    )
     ch = LocalCH("USE loom", ddl("memory_refusals"), rows)
     with pytest.raises(mover.Refused) as refused:
         await mover.copy_refusals(ch, "o", {}, 1, mover.ServerPin())
@@ -728,7 +732,7 @@ async def test_a_refusal_key_too_long_for_an_index_refuses_naming_the_org_and_th
         "the Postgres authority cannot keep it, and only the org's deletion removes a refusal, so "
         "the deployment stays on the ClickHouse authority while it stands"
     )
-    assert text == f"org o: {error}; {key}; it is among {named}; {kept}", text
+    assert text == f"org o: {error}; {key}; it is among {named} and 1 more; {kept}", text
 
 
 @needs_clickhouse
@@ -739,7 +743,7 @@ async def test_a_hint_too_long_for_an_index_refuses_naming_the_org_and_its_liter
     """Fails when Postgres's refusal of a page's 'unmarked' hint, one byte longer than the
     literal it hints, which Postgres held, reaches the operator without the org and the
     literal, or names the literal's value and user other than as Python string literals: a
-    quote and a newline escaped."""
+    single quote, a backslash and a newline escaped."""
 
     @asynccontextmanager
     async def dedicated(**_: Any) -> Any:
@@ -752,15 +756,15 @@ async def test_a_hint_too_long_for_an_index_refuses_naming_the_org_and_its_liter
 
     monkeypatch.setattr(pg, "dedicated", dedicated)
     literal = _refusal(
-        kind="literal", units=9, scope_value='"s"\n' + "s" * 1_238, user_id="u\n" + "u" * 1_240
+        kind="literal", units=9, scope_value="\"'\\\n" + "s" * 1_238, user_id="u\n" + "u" * 1_240
     )
     ch = LocalCH("USE loom", ddl("memory_refusals"), _insert("memory_refusals", literal))
     with pytest.raises(mover.Refused) as refused:
         await mover.copy_refusals(ch, "o", {}, 1, mover.ServerPin())
     text = str(refused.value)
     assert text.startswith("org o: index row size 2712"), text
-    # As Python string literals: the quote and the newlines escaped.
-    value = '\'"s"\\n' + "s" * 96 + "'"
+    # As Python string literals: the single quote, the backslash and the newlines escaped.
+    value = "'\"\\'\\\\\\n" + "s" * 96 + "'"
     user = "'u\\n" + "u" * 98 + "'"
     named = f"identity {value} of user {user} (2,564 bytes of index text)"
     key = "a refusal's key is longer than a Postgres index entry holds"
