@@ -902,12 +902,15 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    the conflict allowlist pairs takes about five minutes for a million live rows, and that
    of the similarity calibrations seconds; count the blocks and pairs on ClickHouse with
    `SELECT count() FROM loom.conflict_allowlist FINAL WHERE tombstoned_at IS NULL` and
-   `SELECT count() FROM loom.working_memory FINAL WHERE tombstoned_at IS NULL`. The thread
-   copy prints a line per million rows, `SELECT count() FROM loom.conversation_threads`
-   gives their number, and with both stores on one host it copied 1,000,000 rows in 34
-   seconds; a network between them slows it, and its first lines give the rate. A boot runs
-   a step still open, as after a `--target` migrate, before it is ready, and resumes one
-   stopped by its startup probe or a timeout from the last page it recorded ([how a table
+   `SELECT count() FROM loom.working_memory FINAL WHERE tombstoned_at IS NULL`. The copy of
+   the shared copies takes about 8.5 minutes for a million keys of `loom.shared` (an
+   estimate), and the rebuild of `loom.shared` without its partition key after it about 16 s
+   for a million rows, which `SELECT count() FROM loom.shared FINAL` counts. The thread copy
+   prints a line per million rows, `SELECT count() FROM loom.conversation_threads` gives
+   their number, and with both stores on one host it copied 1,000,000 rows in 34 seconds; a
+   network between them slows it, and its first lines give the rate. A boot runs a step
+   still open, as after a `--target` migrate, before it is ready, and resumes one stopped by
+   its startup probe or a timeout from the last page it recorded ([how a table
    moves](../architecture/storage-layout.md#how-a-table-moves) says which steps record one).
    If a step fails, `loom migrate`'s error names it. The step that copies the originals'
    catalog rows and upload records ([rolling

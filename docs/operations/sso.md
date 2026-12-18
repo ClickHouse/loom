@@ -121,9 +121,10 @@ account keeps its subject, grants, namespaces and data; no new one is made.
   below). `--keep-tokens` keeps them, and with them any tokens a squatter made.
   That revocation holds in every org, so `/v1/admin/sso.adopt` applies without
   `keep_tokens` only with auth off or for a caller every org of the namespace
-  directory admits: any other caller is answered 403 `AUTH_INSUFFICIENT`, the
-  same for every body, with nothing linked or revoked, and sends it with
-  `keep_tokens` or runs `loom sso adopt` on the host.
+  directory, and on a cell every org the cell holds, admits: any other caller is
+  answered 403 `AUTH_INSUFFICIENT`, the same for every body, with nothing linked
+  or revoked, and sends it with `keep_tokens` or runs `loom sso adopt` on the
+  host.
   A bot that signed up with a password at the domain is in the list too:
   leave it out with `--skip <its email>` (repeatable), so it keeps the tokens
   it runs on until it moves to `loom bot`. A `--skip` that matches no unlinked
@@ -670,7 +671,8 @@ or an operator on the host sets the flag: the route refuses it to every service
 account's token, a platform-admin bot's included, so a leaked token never mints
 itself a lasting successor, and a third-party MCP client's session reaches no
 admin route at all. The bot's tokens act in every org, so over the API the route
-registers it only for a person every org of the namespace directory admits: any
+registers it only for a person every org of the namespace directory, and on a
+cell every org the cell holds, admits: any
 other caller is answered 403 `AUTH_INSUFFICIENT`, the same for every body whose
 org admits the caller, with no key generated and nothing saved, and 503 while the
 orgs or a decision cannot be read. The host command
@@ -1087,11 +1089,14 @@ after the revocations landed (marking the tokens did not finish) is finished by
 the retry.
 
 Because the revocation holds in every org, Loom writes it with auth off, or for
-a caller every org of the namespace directory admits. A platform admin that one
-of those orgs refuses (on a cell that requires SCIM provisioning, a person for whom
-one of them holds no account with their verified email, or holds an email that is not
-provisioned: [platform admins](#platform-admins)) is answered 403
-`AUTH_INSUFFICIENT`, the same
+a caller every org of the namespace directory, and on a cell every org the cell
+holds, admits. A platform admin that one
+of those orgs refuses (on a cell that requires SCIM provisioning, a person whose
+subject is a handle and for whom one of them holds no account with their verified
+email, or holds an email that is not provisioned:
+[platform admins](#platform-admins),
+[which orgs a cell asks](../architecture/cells.md#the-tenancy-check-and-placement))
+is answered 403 `AUTH_INSUFFICIENT`, the same
 for every subject, and nothing is revoked; while the orgs or one org's decision
 cannot be read the answer is 503. To revoke a subject, send the request as a
 caller every org admits, such as a platform-admin bot, or run

@@ -3,7 +3,7 @@ taking a namespace up and joining one.
 
   loom namespace list
   loom namespace show support
-  loom namespace set support retention_days=30 proposal_policy.mode=auto --apply
+  loom namespace set support retention_days=30 visibility=public --apply
   loom namespace tune support --out drafts.json
   loom namespace tune support --from drafts.json --only 1 --apply
   loom namespace take-up support
@@ -117,6 +117,14 @@ _ASSIST_NOTE = (
     "curator_mode assist sends content of this namespace to the deployment's model "
     "provider; `loom curator mode --help` lists what is sent."
 )
+# `auto` only rejects, at `reject_after_fails` failed graded runs (`policy_verdict`): with a
+# count of 0 the policy changes nothing.
+_AUTO_NOTE = (
+    "proposal_policy mode auto rejects a proposal once its failed graded runs reach "
+    "reject_after_fails, and this policy's reject_after_fails is 0, so it rejects none. "
+    "No mode accepts a proposal: a person who administers the namespace does, with "
+    "`loom proposals accept`."
+)
 # `{listing}` is the command that lists the caller's namespaces, as a run prints it.
 _TAKEN_UP_NOTE = (
     "`{listing}` shows whether it is in your sessions: a memory namespace you "
@@ -213,7 +221,9 @@ What the settings `loom namespace show` prints first take:
   reminder_inbox    a task inbox the namespace owns; `reminder_inbox=` with nothing
                     after it turns the reminder off
   proposal_policy   `proposal_policy.mode` (`manual` or `auto`), `.min_passes`,
-                    `.max_fails` and `.reject_after_fails`
+                    `.max_fails` and `.reject_after_fails`; `auto` rejects a
+                    proposal at `.reject_after_fails` failed graded runs, so it
+                    needs a count above 0, and no mode accepts one
   user_corrections  `user_corrections=false` counts no user correction from the
                     namespace's sessions
   link_suggestions  `link_suggestions=false` makes no link or kind suggestion from
@@ -656,6 +666,13 @@ def _set_lines(
     ]
     if held:
         lines.append(f"already held, not sent: {', '.join(held)}")
+    policy = changed.get("proposal_policy", ("", None))[1]
+    if (
+        isinstance(policy, Mapping)
+        and policy.get("mode") == "auto"
+        and not policy.get("reject_after_fails")
+    ):
+        lines.append(_AUTO_NOTE)
     if answer is not None:
         if applies_by := answer.get("retention_applies_by"):
             lines.append(

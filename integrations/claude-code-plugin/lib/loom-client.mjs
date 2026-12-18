@@ -33,7 +33,8 @@ import { fileURLToPath } from "node:url";
 // than that, and a shorter grace would kill a fire-and-forget post before it
 // left a slow link.
 import { DEFAULT_BOUND_MS, boundMs, rttCachePath } from "./hook-bounds.mjs";
-import { INVISIBLE_CLASS, withoutTrailingSlashes, withoutUserInfo } from "./code-shunt.mjs";
+import { INVISIBLE_CLASS, readReference } from "./code-shunt.mjs";
+import { withoutTrailingSlashes } from "./end-strip.mjs";
 import { hookClient } from "./hook-client.mjs";
 import { readStdinText } from "./hook-stdin.mjs";
 import { escaped, hostAnswer } from "./host-text.mjs";
@@ -582,9 +583,7 @@ export function resolveCodeRepo(env = process.env) {
 
 /** A base URL as the hooks compare and send it: trimmed, no trailing slash. */
 export function normalizeUrl(url) {
-  return String(url || "")
-    .trim()
-    .replace(/\/+$/, "");
+  return withoutTrailingSlashes(String(url || "").trim());
 }
 
 /** Whether this process belongs to Claude Code's configured plugin entry. */
@@ -686,13 +685,14 @@ export function resolveProject(cwd, { top } = {}) {
 // and the readers can scope on it. The normalisation folds every URL shape of
 // one repository onto one string: scheme, user, `.git`, trailing slash and
 // case are dropped; ssh `host:owner/name` and https `host/owner/name` agree.
-// The remote is read without the user info of a URL (`withoutUserInfo`): the
+// The remote is read without the user info of a URL (`readReference`): the
 // string the id is a digest of, the slug and `host/owner/name` hold none.
 
-/** {id, slug, canonical} for a git remote URL read without its user info, or
- *  null when it has no host/owner/name. */
+/** {id, slug, canonical} for a git remote URL read as a repository reference
+ *  (`readReference`: without its user info), or null when it has no
+ *  host/owner/name or is longer than a reference may be. */
 export function repoIdentity(remoteUrl) {
-  let u = withoutUserInfo(remoteUrl);
+  let u = readReference(remoteUrl);
   if (!u) return null;
   u = u.replace(/^[a-z+]+:\/\//i, ""); // https://, ssh://, git+ssh://
   u = u.replace(/^[^@/]+@/, ""); // git@ / user@

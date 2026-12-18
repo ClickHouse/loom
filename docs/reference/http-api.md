@@ -221,8 +221,10 @@ curl -sX POST "$LOOM/v1/memory.set" \
   that write or address a memory by its identity, an empty `user_id` or `session_id` is
   the same as leaving it out. The token decides which of them the caller
   may address. `code.*` and `tracker.*` ops default `org` and `namespace` to the
-  deployment's code or tracker plane when the body omits them, and a token call's
-  blank or `"-"` org is the token's own. On a single-user server, a call with no token
+  deployment's code or tracker plane when the body omits them. A token call that leaves
+  out `org`, or sends a blank or `"-"` one, runs in the token's own org. A token of
+  every org (`*`) has no org of its own, so its call names one, except on an
+  [org host](../architecture/cells.md#org-hosts), whose org it takes. On a single-user server, a call with no token
   that names no `org`, or a blank or `"-"` one, runs in the install's org
   (`LOOM_SELF_SIGNUP_ORG`), the one MCP and the dashboard use; a code or tracker op
   keeps its plane org. A call with no token to `memory.set`, `memory.append_batch`,
@@ -246,8 +248,8 @@ curl -sX POST "$LOOM/v1/memory.set" \
   key that misspells one of these (`namepsace`) is taken as naming it, so that field
   is not filled and, where the op requires it, the call is refused. Every other op
   names its own namespace and agent. A call with a token (one the Python SDK finds by
-  itself included: [Credentials](python-sdk.md#credentials)) gets nothing filled, and
-  neither does any call in another identity mode.
+  itself included: [Credentials](python-sdk.md#credentials)) gets no namespace or agent
+  filled, and neither does any call in another identity mode.
 - **`consumer`.** Any body may carry `consumer`, a short tag for the product or
   module calling; it is stored on the request and audit ledgers. A token minted
   with a consumer overrides it. See
@@ -290,12 +292,16 @@ MCP `tools/call` runs the same sequence, but for the single-user fill, which is 
 - A deployment that requires a token answers an anonymous request 401 whatever
   its body holds, and the anonymous check runs before the rate limiter, so an
   unauthenticated caller can never drain a tenant's bucket.
-- An empty, blank or `"-"` `org` or `namespace` is treated as absent: a code
+- An empty, blank or `"-"` `org` or `namespace` is treated as absent, as is an `org`
+  the body leaves out where the op requires one: a code
   or tracker op takes its plane's org (and a code op the code namespace,
   except the `code.repo.*` writes, which must name their repository), any other
   op the token's own org (on a single-user server with no token, the install's
   org and, on the ops listed under Identity above, its namespace), and a
-  namespace with no org to pair it with is `400 IDENTITY_INCOMPLETE`. A blank or
+  namespace with no org to pair it with is `400 IDENTITY_INCOMPLETE`. A `*` token's
+  call that leaves out `org`, where no plane or org host fills it, answers `422 VALIDATION_FAILED` naming
+  `org`, and so does a call whose body holds another key with `org` in its name
+  (`Org`, `organization`), which is taken as naming one. A blank or
   `"-"` namespace that nothing fills is left out of the body before validation: an
   op that requires one answers `422 VALIDATION_FAILED` naming `namespace`; one where
   it is optional runs without it, except a `code.*` op, which takes the code
@@ -708,7 +714,8 @@ admin reads `knowledge.suites.get`, `knowledge.suites.list`,
   namespace override applies to calls that name that namespace, and sizes no slot. A
   `namespace` override names no org and applies to the namespace of that name in every
   org: it is installed or cleared with auth off, or by a caller that every org of the
-  namespace directory admits, and any other caller answers 403 `AUTH_INSUFFICIENT`. It is
+  namespace directory, and on a cell every org the cell holds, admits, and any other
+  caller answers 403 `AUTH_INSUFFICIENT`. It is
   stored in `loom.runtime_overrides` and every process adopts it within
   `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS` (default 10), so it survives a restart;
   `clear: true` removes it. Bucket fill stays per host.

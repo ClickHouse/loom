@@ -7,7 +7,10 @@ Over HTTP the request's spans and its model calls carry that row's agent, user a
 session; over MCP the validated input's fields come first and the row's fill what the
 input leaves out. A request whose ledger user is unset is published under the token's
 subject. The tenant of the published identity is the one the gate authorized. The budget
-row of a call names the ledger row's agent.
+row of a call names the ledger row's agent. On an MCP connection that has an agent default
+the ledger row of a call that names no agent, or the connection's, is filed under the
+connection's agent for every op, and the spans and the read receipt of an op whose input
+has no agent field carry it.
 """
 
 from __future__ import annotations
@@ -21,6 +24,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from server.llm import customer
+from server.memory.app import read_receipts
 from server.observability import genai, otel
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import http as http_mod
@@ -46,6 +50,8 @@ class _Served:
     stamps: list[tuple[Any, ...]] = dataclasses.field(default_factory=list)
     # Per call: the transport and the agent of its post-handler rows.
     row_agents: list[tuple[str, str]] = dataclasses.field(default_factory=list)
+    # Per handler run: the agent the read receipt of the request names.
+    receipt_agents: list[str] = dataclasses.field(default_factory=list)
     sent: dict[str, Any] = dataclasses.field(default_factory=dict)
 
     def over_http(self, body: dict[str, Any]) -> None:
@@ -82,6 +88,7 @@ def _serve(monkeypatch: pytest.MonkeyPatch, name: str, **token: Any) -> _Served:
                 ledger_identity(served.op.name, served.sent)["user_id"],
             )
         )
+        served.receipt_agents.append(read_receipts._request_reader(input).agent)
         return base.output_model.model_construct()
 
     op = dataclasses.replace(base, handler=handler)
@@ -194,24 +201,84 @@ def test_the_budget_row_names_the_ledger_rows_agent_on_both_transports(
     assert served.row_agents == [("http", agent), ("mcp", agent)]
 
 
+async def _cli_defaults(auth: Any, client_name: str | None = None) -> dict[str, Any]:
+    """The defaults of a connection whose client name gives the agent `cli`."""
+    return {**TENANT, "agent": "cli"}
+
+
 @pytest.mark.parametrize(
     ("name", "body", "agent"),
     [
         # The connection's agent is filled into the call, so the ledger row names it.
         pytest.param("procedure.list", TENANT, "cli", id="filled"),
-        # An update narrows by agent only when the call names one: its arguments carry
-        # an empty agent, which the row writes as the unset sentinel.
-        pytest.param("memory.update", {**TENANT, "memory_key": "k", "value": "v"}, "-", id="empty"),
+        # An update narrows by agent only when the call names one: its handler receives
+        # an empty agent, and the row is filed under the connection's.
+        pytest.param(
+            "memory.update", {**TENANT, "memory_key": "k", "value": "v"}, "cli", id="empty"
+        ),
+        # An op whose input has no agent field: nothing is filled into the call.
+        pytest.param("knowledge.get", DOCUMENT, "cli", id="no-field"),
+        # A read across agents: its handler receives `*`.
+        pytest.param("memory.list", TENANT, "cli", id="across-agents"),
+        pytest.param("memory.list", {**TENANT, "agent": "cli"}, "cli", id="across-agents-own"),
+        # A code op takes no agent default.
+        pytest.param("code.callers", {**TENANT, "name": "f"}, "cli", id="code"),
+        # A call that names another agent, `*` included, is filed under what it names.
+        pytest.param("knowledge.get", {**DOCUMENT, "agent": "planner"}, "planner", id="another"),
+        pytest.param("memory.list", {**TENANT, "agent": "*"}, "*", id="every-agent"),
     ],
 )
 def test_the_mcp_budget_row_of_a_connection_with_an_agent_default(
     monkeypatch: pytest.MonkeyPatch, name: str, body: dict[str, Any], agent: str
 ) -> None:
+    """Fails when the budget row of an MCP call on a connection that has an agent default
+    names another agent than the connection's for a call that names none, or the
+    connection's own, whatever the op; or another than the one the call names."""
     served = _serve(monkeypatch, name)
-
-    async def defaults(auth: Any, client_name: str | None = None) -> dict[str, Any]:
-        return {**TENANT, "agent": "cli"}
-
-    monkeypatch.setattr(mcp_call, "_caller_defaults", defaults)
+    monkeypatch.setattr(mcp_call, "_caller_defaults", _cli_defaults)
     served.over_mcp(body)
     assert served.row_agents == [("mcp", agent)]
+
+
+@pytest.mark.parametrize(
+    ("body", "agent"),
+    [
+        pytest.param(DOCUMENT, "cli", id="names-none"),
+        pytest.param({**DOCUMENT, "agent": "planner"}, "planner", id="names-another"),
+    ],
+)
+def test_the_spans_and_the_receipt_of_an_mcp_document_read_name_the_ledger_rows_agent(
+    monkeypatch: pytest.MonkeyPatch, body: dict[str, Any], agent: str
+) -> None:
+    """Fails when, on a connection that has an agent default, the span stamps of
+    `knowledge.get`, whose input has no agent field, or the reader of its read receipt,
+    carry another agent than the call's ledger row: the connection's for a call that
+    names none, and the one the call names."""
+    served = _serve(monkeypatch, "knowledge.get")
+    monkeypatch.setattr(mcp_call, "_caller_defaults", _cli_defaults)
+    served.over_mcp(body)
+    # The stamps before the handler and after it, then the receipt's reader.
+    published = ([stamp[2] for stamp in served.stamps], served.receipt_agents)
+    assert published == ([agent] * 2, [agent])
+
+
+def test_a_named_consumer_is_the_receipts_agent_of_an_mcp_document_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the read receipt of `knowledge.get` that names a consumer and no agent,
+    on a connection that has an agent default, names the connection's agent in place of
+    the consumer."""
+    served = _serve(monkeypatch, "knowledge.get")
+    monkeypatch.setattr(mcp_call, "_caller_defaults", _cli_defaults)
+    served.over_mcp({**DOCUMENT, "consumer": "review-bot"})
+    assert served.receipt_agents == ["review-bot"]
+
+
+def test_the_receipt_of_an_http_document_read_that_names_no_agent_names_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the read receipt of `knowledge.get` sent over HTTP with no agent names
+    one: no connection fills it."""
+    served = _serve(monkeypatch, "knowledge.get")
+    served.over_http(DOCUMENT)
+    assert served.receipt_agents == [""]

@@ -6,11 +6,13 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
+from server.core.listed_names import quoted_name
 from server.memory.api.models_search import _MemorySearchHit
 from server.memory.app.search.context import SearchContext
 from server.memory.app.search.evidence_support import _evidence_support_count
 from server.memory.app.search.scope import _SearchRun
 from server.memory.domain.context_block import NEWEST_OF_KEY, NEWEST_OF_KEY_LIFT
+from server.memory.domain.search_sql import agent_filter
 from server.memory.domain.search_types import TIER_COMPONENTS
 from server.observability import degradations
 
@@ -114,6 +116,7 @@ def _finalize_abstain(
     abstain_threshold: float,
     query_text: str = "",
     work: dict[str, Any] | None = None,
+    agent: str = "",
 ) -> tuple[bool, str, str]:
     """Decide the abstain envelope for a finished hit list; `hits` arrive in the gates'
     order (`gate_order`).
@@ -163,13 +166,21 @@ def _finalize_abstain(
     flagged = _flag_below_threshold(hits, abstain_threshold)
     if flagged and work is not None:
         work["below_threshold_hits"] = flagged
-    return finalize_abstain(
+    abstain, code, reason = finalize_abstain(
         top_similarity=_gate_top_sim(hits),
         calibration=calibration,
         abstain_threshold=abstain_threshold,
         no_match_reason="no memories matched the query above the noise floor",
         grounding_reason=grounding_reason,
     )
+    if abstain and agent:
+        # An agent filter narrows the search to one writer's rows; unsaid, an empty answer
+        # reads as the namespace holding nothing on the query.
+        reason += (
+            f"; it read only the rows agent {quoted_name(agent)} wrote: leave out agent, "
+            'or send "*", to read every agent\'s'
+        )
+    return abstain, code, reason
 
 
 def _calibrate_final_hits(
@@ -232,6 +243,7 @@ def _calibrate_final_hits(
         abstain_threshold=abstain_threshold,
         query_text=input.query,
         work=actual_work,
+        agent=agent_filter(input.agent) if input.scope == "private" else "",
     )
     return calibration, (abstain, abstain_code, abstain_reason)
 

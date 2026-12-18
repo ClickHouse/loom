@@ -312,6 +312,53 @@ async def test_adc_network_call_obeys_the_completion_deadline(
     assert 0 < timeout <= 1.0
 
 
+async def test_a_credential_refresh_answered_a_redirect_asks_no_other_address(
+    credentials: Credentials, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a credential refresh answered a redirect sends a request to the
+    address its `Location` names, or ends with another error than the one a credential
+    service that cannot be reached gives."""
+    import requests
+    from requests.adapters import BaseAdapter
+
+    asked: list[requests.PreparedRequest] = []
+
+    class Recording(BaseAdapter):
+        def send(self, request: requests.PreparedRequest, **kwargs: Any) -> requests.Response:
+            asked.append(request)
+            answer = requests.Response()
+            answer.request, answer.url, answer._content = request, str(request.url), b"{}"
+            answer.status_code = 200
+            if httpx.URL(str(request.url)).host == "identity.example":
+                answer.status_code = 307
+                answer.headers["Location"] = "https://other.example/token"
+            return answer
+
+        def close(self) -> None:
+            return None
+
+    class Session(requests.Session):
+        def __init__(self) -> None:
+            super().__init__()
+            self.mount("https://", Recording())
+
+    def refresh(request: transport.Request, method: str, url: str, headers: dict[str, str]) -> None:
+        request(
+            "https://identity.example/token",
+            method="POST",
+            body=b"assertion=word-a",
+            headers={"x-made-up": "word-b"},
+        )
+        headers["authorization"] = "Bearer test-token-1"
+
+    monkeypatch.setattr(requests, "Session", Session)
+    monkeypatch.setattr(credentials, "before_request", refresh)
+    with pytest.raises(httpx.ConnectError) as unreached:
+        await vertex_auth.headers("https://aiplatform.googleapis.com", 5.0)
+    assert str(unreached.value) == "Could not reach the Google credential service"
+    assert [str(request.url) for request in asked] == ["https://identity.example/token"]
+
+
 async def test_vertex_cannot_bypass_gateway_or_an_assistant_tool_budget(
     credentials: Credentials,
     model_responses: tuple[list[httpx.Request], list[httpx.Response]],
