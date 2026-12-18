@@ -437,8 +437,9 @@ def hold_slack_follow(rows: list[tuple[str, str]]) -> None:
 
 
 def _slack_follow_read() -> list[tuple[str, str]] | None:
-    """The worker's last reading while it is fresh: no older than two of the longest gaps
-    between the ends of two passes, an idle sleep and a whole pass. None otherwise."""
+    """The worker's last reading while it is fresh: no older than twice the longest gap
+    between the ends of two passes, the longer of the sync interval and the idle interval
+    plus a whole pass. None otherwise."""
     held = _slack_follow
     gap = max(
         settings.knowledge_source_sync_interval_seconds,

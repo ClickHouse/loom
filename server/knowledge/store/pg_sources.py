@@ -148,12 +148,14 @@ async def configs(org: str, namespace: str) -> list[str]:
 
 
 async def slack_follow_details(*, limit: int) -> list[str]:
-    """The sync state `detail` of every active Slack source, `limit` at most: one walk of
-    the active sources' index, each row joined to its `loom.cursors` head by key."""
+    """The sync state `detail` of every active Slack source, `limit` at most: each
+    source's head of `loom.cursors` by its name and source id, so a head written for an
+    earlier registration of the name is left out, as the sync worker leaves it."""
     found = await pg.fetch(
         f"SELECT c.detail FROM {TABLE} s JOIN loom.cursors c ON c.org = s.org"
         " AND c.consumer = $1 AND c.namespace = s.namespace AND c.scope = s.name"
-        " WHERE s.active AND s.source_kind = 'slack' LIMIT $2",
+        " AND c.source_id = s.source_id::text WHERE s.active AND s.source_kind = 'slack'"
+        " LIMIT $2",
         SYNC_STATE_CONSUMER,
         limit,
     )

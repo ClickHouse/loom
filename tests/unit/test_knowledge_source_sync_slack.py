@@ -903,9 +903,16 @@ def test_under_postgres_a_sync_pass_feeds_the_follow_gauge(
         (86400.0, {"check": "walk"}),
         (3600.0, {"check": "recent_replies"}),
     ]
+    # Fresh for twice the longest gap between two passes' ends: the longer of the interval
+    # and the idle interval, plus a whole pass.
+    monkeypatch.setattr(otel_probes.settings, "knowledge_source_sync_interval_seconds", 900)
+    monkeypatch.setattr(otel_probes.settings, "knowledge_source_sync_idle_interval_seconds", 300)
+    monkeypatch.setattr(otel_probes.settings, "knowledge_source_sync_max_pass_seconds", 600)
     held = otel_probes._slack_follow
     assert held is not None
-    monkeypatch.setattr(otel_probes, "_slack_follow", (held[0], held[1] - 10**6))
+    monkeypatch.setattr(otel_probes.time, "monotonic", lambda: held[1] + 2 * 1500 - 1)
+    assert len(otel_probes._probe_slack_follow(_Frozen(), now)) == 2
+    monkeypatch.setattr(otel_probes.time, "monotonic", lambda: held[1] + 2 * 1500 + 1)
     assert otel_probes._probe_slack_follow(_Frozen(), now) == []
 
 
