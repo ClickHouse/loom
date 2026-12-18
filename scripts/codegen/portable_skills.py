@@ -84,6 +84,11 @@ EDITS: dict[str, tuple[Edit, ...]] = {
             "nothing\nto read first; a Loom defect is `improve-loom-for-my-repo`.",
             "nothing\nto read first.",
         ),
+        # `loom_decision_record` is a tool only in the coding listing the plugin selects.
+        Edit(
+            "(`decision.record` is the tool\n`loom_decision_record`)",
+            "(`memory.set` is the tool\n`loom_memory_set`)",
+        ),
         # Without the plugin no session start names the trunk or, under Codex, the run.
         Edit(
             "trunk code namespace (the session\n",

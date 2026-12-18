@@ -81,6 +81,10 @@ SERVED: dict[str, dict[str, Served]] = {
                     "with nothing\nto read first; a Loom defect is `improve-loom-for-my-repo`.",
                     "with nothing\nto read first.",
                 ),
+                (  # `loom_decision_record` is a tool only in the coding listing
+                    "(`decision.record` is the tool\n`loom_decision_record`)",
+                    "(`memory.set` is the tool\n`loom_memory_set`)",
+                ),
                 (  # no session start names the trunk or, under Codex, the run
                     "trunk code namespace (the session\n"
                     "start names it, else `primary_namespace` on its `code.repos` entry); if that\n"
@@ -106,8 +110,8 @@ SERVED: dict[str, dict[str, Served]] = {
                     "",
                 ),
                 (
-                    "when a task ends, and to review or hold Loom memories.",
-                    "and when a task ends.",
+                    "at task end, to review or hold memories.",
+                    "and at task end.",
                 ),
                 (  # the `loom:` switches are read by the plugin's prompt hook
                     "If the user asks you not to remember something or not to use memory, give\n"

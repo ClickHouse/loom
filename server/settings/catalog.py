@@ -592,6 +592,14 @@ class AuthSettings(BaseModel):
     # `oauth_signin_state_full`; codes, sessions and browser sign-ins are never refused by
     # it. ClickHouse-only bounds its sign-in state by the KeeperMap's key limit instead.
     oauth_device_starts_per_window: Annotated[int, LIVE] = Field(default=500000, ge=1)
+    # Under the Postgres authority, the OAuth client registrations (/oauth/register) the
+    # deployment admits per 15 minutes, beside the 60 per address. Past it a registration
+    # answers 429 and /v1/health reports `auth_attempts_full`; ClickHouse-only has no such
+    # bound.
+    oauth_registrations_per_window: Annotated[int, LIVE] = Field(default=10000, ge=1)
+    # Under the Postgres authority, seconds a registered OAuth client is kept while no
+    # sign-in has used it; one a sign-in used is kept 90 days after its registration.
+    oauth_unused_client_seconds: Annotated[int, LIVE] = Field(default=86400, ge=60)
     # Workload-token exchanges (RFC 8693) one trust may make in 10 minutes,
     # deployment-wide; past it /oauth/token answers 429 until older ones age out.
     workload_exchanges_per_trust: int = Field(default=50000, ge=1)
@@ -1266,7 +1274,8 @@ class CodeSettings(BaseModel):
     # Files indexed per pass while a new entry's initial index builds; the
     # cursor persists in code_index_state (400 ≈ 1 min at the live rate).
     code_bootstrap_files_per_pass: int = 400
-    # Seconds between re-reads of loom.code_repos.
+    # Seconds between re-reads of loom.code_repos; under the Postgres authority each
+    # re-read reads only the orgs whose repository entries changed.
     code_repos_refresh_seconds: int = 30
     # Seconds a bare clone may take before the worker gives up for the pass
     # and retries next pass.
@@ -5112,8 +5121,9 @@ class NamespaceSettings(BaseModel):
 
     # ---- namespace registration and GC ----
     # A principal's first write into a namespace with no loom.namespaces row
-    # inserts one: owner = token subject (none on a name already in use or from
-    # a token of another org), `kind = 'bench'` under a bench prefix,
+    # inserts one: owner = the person whose own token wrote (none on a name
+    # already in use, for a service account's or delegated token, or from a token
+    # of another org), `kind = 'bench'` under a bench prefix,
     # `retention_days = 0` (never a TTL). No ALTER.
     namespace_autoregister_enabled: bool = True
     # Op-name prefixes the auto-register hook ignores: ops on a namespace

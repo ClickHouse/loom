@@ -1363,20 +1363,19 @@ async def test_the_namespace_moved_to_is_registered_under_the_transports_rule(
     from server.identity.app import namespace_autoregister
     from server.settings import settings
 
-    registered: list[tuple[str, str, bool]] = []
+    registered: list[tuple[str, str, Any]] = []
 
-    async def ensure(
-        org: str, ns: str, *, subject: str, op_name: str, ownerless: bool = False
-    ) -> bool:
-        registered.append((ns, op_name, ownerless))
+    async def ensure(org: str, ns: str, *, auth: Any, op_name: str) -> bool:
+        registered.append((ns, op_name, auth))
         return True
 
+    caller = SimpleNamespace(subject="svc", org=ORG)
     monkeypatch.setattr(namespace_autoregister, "ensure_registered", ensure)
     monkeypatch.setattr(settings, "namespace_autoregister_enabled", enabled)
-    monkeypatch.setattr(move, "current_auth", lambda: SimpleNamespace(subject="svc", org=ORG))
+    monkeypatch.setattr(move, "current_auth", lambda: caller)
     assert _answers(await _run()) == [(URI, True, "")]
-    # A token of the org the move lands in registers the namespace as its owner.
-    assert registered == ([("dst", "knowledge.move", False)] if enabled else [])
+    # The caller goes along, so the row's owner is read from it as for the transports.
+    assert registered == ([("dst", "knowledge.move", caller)] if enabled else [])
 
 
 async def test_a_wildcard_namespace_is_refused(store: dict[str, Any]) -> None:

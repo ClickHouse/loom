@@ -252,16 +252,17 @@ def _retired(births, nodes):
 
 
 async def _pg_token_rows(dsn):
-    """The bots and the assertion replay marks, which the Postgres authority keeps."""
+    """The bots, OAuth state rows and assertion replay marks the Postgres authority keeps."""
     import asyncpg
 
     conn = await asyncpg.connect(dsn)
     try:
         bots = await conn.fetchval("SELECT count(*) FROM loom.machine_identities")
+        states = await conn.fetchval("SELECT count(*) FROM loom.oauth_state")
         marks = await conn.fetch(
             "SELECT claim_key, value, expires_at FROM loom.oauth_signin_state LIMIT 3"
         )
-        return bots, [tuple(mark) for mark in marks]
+        return bots, states, [tuple(mark) for mark in marks]
     finally:
         await conn.close()
 
@@ -269,12 +270,9 @@ async def _pg_token_rows(dsn):
 def _token_writes(node):
     params = {"db": node["database"]}
     ch = node["ch"]
-    bots, marks = asyncio.run(_pg_token_rows(node["env"]["LOOM_PG_DSN"]))
+    bots, states, marks = asyncio.run(_pg_token_rows(node["env"]["LOOM_PG_DSN"]))
     assert bots == 2
-    assert ch.query(
-        "SELECT count() FROM {db:Identifier}.oauth_state",
-        parameters=params,
-    ).result_rows == [(0,)]
+    assert states == 0
     assert len(marks) == 2
     for key, value, expires in marks:
         assert re.fullmatch(r"assertion:[0-9a-f]{64}", key)

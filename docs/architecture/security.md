@@ -245,8 +245,8 @@ credential is spent exactly once" below. A read that fails answers a retryable 5
 leaves the credential usable.
 
 Every token an OAuth exchange mints takes its issue time before it reads the subject's
-revocations from ClickHouse, so a `revoke-token --subject` that landed while it ran still
-postdates the token.
+revocations from their store (ClickHouse, or Postgres under the Postgres authority), so a
+`revoke-token --subject` that landed while it ran still postdates the token.
 
 ## Authorization
 
@@ -1774,19 +1774,20 @@ the next token, so none was handed out) is taken over by the next presenter of t
 one of them by compare-and-set. The guarantee is the store's, Keeper's or Postgres's, not a
 lease's: no timing or replica lag can let two requests through. Codes and device grants are
 the key's value itself; a refresh token's grant is a `loom.oauth_state` row written before
-the token is handed out and read with sequential consistency. Each key carries its
-credential's expiry and is swept once it passes. Starting a sign-in writes nothing on the
-server, so every key is created by a credential (an authenticated callback, a device sign-in
-start, a code) or by a sign-out, and expires with it. Sign-in starts are limited per address
-(an IPv6 /64 counts as one), and the table's key limit is the backstop: past it new sign-ins
-answer 503 and `/v1/health` reports `oauth_signin_state_full` ([the
-limit](../operations/sso.md#in-clickhouse-keeper)). Under the Postgres authority the table
-has no key limit: the device sign-in start, the one key written before anyone has vouched
-for the person, is bounded across the deployment instead, and past the bound answers 429
-([the bound](../operations/sso.md#under-the-postgres-authority)). When Keeper fails
-mid-change, the change is undone before the client is told to retry, so its retry is not
-taken for a replay; a session's end is kept, since another request may already have acted on
-it. A refresh token without a family is refused, so its owner signs in again.
+the token is handed out and read with sequential consistency (from Postgres under the
+Postgres authority). Each key carries its credential's expiry and is swept once it passes.
+Starting a sign-in writes nothing on the server, so every key is created by a credential (an
+authenticated callback, a device sign-in start, a code) or by a sign-out, and expires with
+it. Sign-in starts are limited per address (an IPv6 /64 counts as one), and the table's key
+limit is the backstop: past it new sign-ins answer 503 and `/v1/health` reports
+`oauth_signin_state_full` ([the limit](../operations/sso.md#in-clickhouse-keeper)). Under
+the Postgres authority the table has no key limit: the device sign-in start, the one key
+written before anyone has vouched for the person, is bounded across the deployment instead,
+and past the bound answers 429 ([the
+bound](../operations/sso.md#under-the-postgres-authority)). When Keeper fails mid-change,
+the change is undone before the client is told to retry, so its retry is not taken for a
+replay; a session's end is kept, since another request may already have acted on it. A
+refresh token without a family is refused, so its owner signs in again.
 
 The OIDC-verified email is carried explicitly through resolved sign-in, consent, codes,
 device approval and refresh grants. `verified_email` is optional session metadata in the
@@ -2206,11 +2207,11 @@ in use, and a first write's auto-registration names no owner on a name in use (r
 or a run leaves aside, `namespace_autoregister.READ_TRACES`, which a fresh
 `namespace.register` still counts), so only an admin of the name completes the registration,
 a writer that is one included. It names none either for a token of another org (a platform
-administrator's, `namespace_autoregister.maybe_autoregister`): a name in a tenant org is
-that org's to own. The exchange sets aside the rows a request writes about itself under the
-name it names (`namespace_census.REQUEST_TRACES`: a latency reading, an exposure, a search
-trace), so a lookup of an agent's name before its first exchange does not take the name
-from the agent; a run's ledger row counts there. Every other path that registers a name
+administrator's): a name in a tenant org is that org's to own. A workload trust's exchange
+sets aside the rows a request writes about itself under the name it names
+(`namespace_census.REQUEST_TRACES`: a latency reading, an exposure, a search trace), so a
+lookup of an agent's name before its first exchange does not take the name from the agent; a
+run's ledger row counts there. Every other path that registers a name
 as new and makes its caller admin (`namespace.register`, `namespace.restore` into a
 fresh target, `collection.create`, a self-service code repository or tracker source,
 which checks again under the account's claim after its remote probe) refuses a name in
@@ -2224,6 +2225,17 @@ rest, an ownerless auto-registered row (`owner_email = ''`, tagged `auto-registe
 included. An auto-registered row written before first writes checked for use may name an
 owner of a name that held another identity's data; an operator reviews rows tagged
 `auto-registered` and not `adopted`, with an owner, and re-registers one as its admin.
+
+On a free name, the first write's row names a person as owner, or nobody
+(`namespace_autoregister.row_owner`). A person's own token names its subject, and so does a
+trusted caller acting for a subject, unless that subject is a bot or one of its agents
+(`sa:`, which `authz.check_acted_for` admits). A service-account token (`loom mint-token`
+without `--user-token`, a bot's token) names nobody, and so does a token pinned to one end
+user's rows. A delegated token names nobody either: the gate admits its write only through
+its creator's live grant on the name (`authz._check_delegated`), and that grant puts the
+name in use. An auto-registered row written before first writes checked the token may name
+a service account's subject; an admin of the namespace re-registers it with the
+`owner_email` it should name (`''` for none).
 
 JIT sign-in and an IdP owner redeem pass over a name in use to the next name through one
 walk (`jit.free_name`, which asks `jit.holds_state` of a name with no account), so both give

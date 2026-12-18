@@ -2634,6 +2634,16 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "erasure takes the user off the ones they made; swept a week past expiry, no "
         "memory content."
     ),
+    "loom.revoked_tokens": (
+        "token ids and subjects revoked, with who revoked them and why; swept 10 days past "
+        "expiry, no memory content."
+    ),
+    "loom.oauth_state": (
+        "registered OAuth clients, sessions' refresh grants (who signed in, to which "
+        "namespaces, an identity provider token sealed with the root secret, optional "
+        "verified sign-in email metadata) and owed revocations; swept past expiry, no "
+        "memory content."
+    ),
     "loom.signing_keys": (
         "token signing keys sealed with the root secret, and the root secret's own record; "
         "no tenant data."
@@ -2710,6 +2720,10 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "owner/name, branch, join rule, a sealed fetch token), deployment configuration "
         "keyed by (org, namespace) holding no memory or source content; retired by "
         "active = false with no token, as its ClickHouse table, and deleted with the org."
+    ),
+    "loom.code_repos_changes": (
+        "an org and the change number of its last repository registry write; no content; "
+        "kept when the org is deleted, so a process that reads afterwards drops the org."
     ),
     "loom.graph_inflight": (
         "a random token and a start time per graph projection in flight; no content; "

@@ -51,8 +51,13 @@ copied once too, by `loom migrate` or that boot, into Postgres heads that ClickH
 then projects (`server/knowledge/app/threads_boot.py`). Service-account tokens and bots are
 copied whole, revoked and disabled ones too, since a revocation still reaches what their
 tokens made. Namespace invitations are copied for as long as the ClickHouse TTL keeps them,
-a week past their expiry, so a user's erasure still finds the ones that user made.
-ClickHouse-only reads and writes those tables in ClickHouse as before.
+a week past their expiry, so a user's erasure still finds the ones that user made. Every
+unexpired revocation is copied, its text stored escaped so none is skipped, and the boot
+stops if a page's revocations did not all land. OAuth clients registered within 90 days,
+unexpired refresh grants and owed revocations are copied, then ClickHouse's partition of
+refresh grants is dropped, so no identity provider token sealed under a root a later reseal
+retires stays in ClickHouse. ClickHouse-only reads and writes those tables in ClickHouse as
+before.
 
 ## The rules
 
@@ -6560,7 +6565,7 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
      ([how a table moves](storage-layout.md#how-a-table-moves)); `loom migrate` run before
-     the start runs them first. N names these twenty-five steps:
+     the start runs them first. N names these twenty-eight steps:
      `queue_carried:delete_version_checks`, which carries the owed delete_version checks
      into Postgres jobs (rule 323), `run_claims_copied`, which copies the run id claims
      (rule 343), `tasks_copied`, which copies the live tasks and empties the lease KeeperMap
@@ -6581,8 +6586,13 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      Postgres, revoked and disabled ones too, `table_copied:namespace_invites`, which copies
      the invitations the ClickHouse TTL still keeps, `head_copied:namespaces`, which copies
      the namespace registry into its Postgres head and keeps the ClickHouse table as the
-     head's mirror (rule 445), `heads_copied:conflict_allowlist`, which copies the live
-     conflict allowlist pairs and keeps the ClickHouse table (rule 440),
+     head's mirror (rule 445), `head_copied:code_repos`, which copies the repository
+     registry into its Postgres head and keeps the ClickHouse table as the head's mirror
+     without the sealed fetch tokens, `heads_copied:conflict_allowlist`, which copies the
+     live conflict allowlist pairs and keeps the ClickHouse table (rule 440),
+     `table_copied:revoked_tokens`, which copies every unexpired revocation,
+     `table_copied:oauth_state`, which copies the live OAuth clients, refresh grants and
+     owed revocations and drops ClickHouse's partition of refresh grants,
      `heads_copied:document_catalog` and `heads_copied:document_uploaders`, the document
      catalog's and upload records' copies (rule 417),
      `queue_carried:memory_projection_failures`, which copies the active and abandoned
@@ -9177,7 +9187,23 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/integration/test_suggestion_decide.py` checks N's side; the mixed-version
      gate does not check this rule.
 
-452. **A document write stores no name a user erasure replaced** (`knowledge.add`,
+452. **A first write's namespace row names a person as owner, or nobody** (no migration, no
+     stored form): N's auto-registration names nobody for a service-account token, a
+     trusted caller acting for a bot or one of its agents (`sa:`) or a token pinned to one
+     end user's rows (`namespace_autoregister.row_owner`), where N-1 names the token's
+     subject, or the `sa:` subject acted for. A delegated token's first write names nobody
+     on both builds: its creator's grant on the name, through which the gate admits it,
+     puts the name in use. While both builds serve, a first write that N-1 answers for such
+     a token names it as owner, which may then complete the registration while nobody else
+     holds a live grant there. N reads that row as N-1 does, and nothing rewrites it, nor a
+     row N-1 wrote before the upgrade: such a row is tagged `auto-registered` and names a
+     service account's subject in `owner_email`, and an admin of the namespace re-registers
+     it with the `owner_email` it should name (`''` for none). A row N writes is one N-1
+     also writes (an owner, or none on a name in use), so a rollback needs no step.
+     `tests/unit/test_namespace_autoregister.py` checks N's side; the mixed-version gate
+     does not check this rule.
+
+453. **A document write stores no name a user erasure replaced** (`knowledge.add`,
      `knowledge.upsert`, `knowledge.bulk_add`, `knowledge.update_metadata`,
      `knowledge.move`, `knowledge.restore`, an ingest's publication and a write that
      replaces a document under another address; no migration, no stored form): N's write
