@@ -21,6 +21,7 @@ from fastapi import HTTPException
 
 from server.auth import revocation
 from server.auth.jwt import mint_token
+from server.core.errors import LoomServerError
 from server.identity.app import account_admin
 from server.identity.app import claim_release as cr
 from server.identity.app import namespace_classification as nc
@@ -110,7 +111,9 @@ def _tok(roles: list[str], org: str = "acme") -> str:
 
 
 def _status(run: Any, *a: Any, **k: Any) -> int:
-    with pytest.raises(HTTPException) as ei:
+    # The auth gates refuse with an HTTPException; a name the caller may not release is
+    # refused with the NamespaceNotFoundError a missing one gets.
+    with pytest.raises((HTTPException, LoomServerError)) as ei:
         run(*a, **k)
     return ei.value.status_code
 

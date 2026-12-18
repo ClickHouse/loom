@@ -575,7 +575,7 @@ def _pointers_parser(sub: Any) -> None:
     )
     p.add_argument(
         "--server",
-        help="server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+        help=credentials.SERVER_HELP,
     )
     p.add_argument("--profile", help="credentials profile (default: LOOM_PROFILE or 'default')")
 
@@ -591,7 +591,7 @@ def _connect_parser(sub: Any) -> None:
     p.add_argument("--profile", help="credentials profile (default: LOOM_PROFILE or 'default')")
     p.add_argument(
         "--server",
-        help="server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+        help=credentials.SERVER_HELP,
     )
 
 
@@ -640,7 +640,7 @@ def _token_parser(sub: Any) -> None:
     )
     common.add_argument(
         "--server",
-        help="server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+        help=credentials.SERVER_HELP,
     )
     p = sub.add_parser(
         "token",
@@ -723,7 +723,7 @@ def _call_parser(sub: Any) -> None:
     p.add_argument("--profile", help="credentials profile (default: LOOM_PROFILE or 'default')")
     p.add_argument(
         "--server",
-        help="server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+        help=credentials.SERVER_HELP,
     )
     p.add_argument(
         "target",
@@ -914,12 +914,15 @@ def _op_help(args: argparse.Namespace) -> int:
             # `help.get` is an op call: it sends the org.
             read_on = cli_output.printed_command(words, cli_output.session_words(args))
             print(
-                f"loom call: the reference for {name} is longer than five reads; the rest "
-                f"starts at offset {reference.rest} ({read_on})",
+                f"loom {_typed(args)}: the reference for {name} is longer than five reads; "
+                f"the rest starts at offset {reference.rest} ({read_on})",
                 file=sys.stderr,
             )
         return 0
-    unread = f"loom call: the server's reference for {name} could not be read ({reference.why})"
+    unread = (
+        f"loom {_typed(args)}: the server's reference for {name} could not be read "
+        f"({reference.why})"
+    )
     if op in OPS:
         print(_offline_help(op))
         sys.stdout.flush()
@@ -1005,13 +1008,15 @@ def _list_ops(args: argparse.Namespace) -> int:
 
 def run(args: argparse.Namespace) -> int:
     """Run one parsed command: prints the answer, returns the exit code. The command
-    runs inside its declaration scope, so every agent it builds declares or none does.
+    looks up its server and credential in a command's order (`credentials.command_order`),
+    and runs inside its declaration scope, so every agent it builds declares or none does.
     `loom call --list` runs outside it and declares nothing: the operation list is a JSON
     list, which a declaring command's capsule withholds, and it is public."""
-    if args.cmd == "call" and args.list:
-        return _run(args)
-    with scope():
-        return _run(args)
+    with credentials.command_order():
+        if args.cmd == "call" and args.list:
+            return _run(args)
+        with scope():
+            return _run(args)
 
 
 def _run(args: argparse.Namespace) -> int:
@@ -1055,9 +1060,14 @@ def _run(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
         else:
-            cli_output.report(args.cmd, e)
+            cli_output.report(_typed(args), e)
         return 1
     return 0
+
+
+def _typed(args: argparse.Namespace) -> str:
+    """The command as its errors name it: `memory set` for the `call` it runs as."""
+    return str(getattr(args, "typed", None) or args.cmd)
 
 
 def _run_call(args: argparse.Namespace) -> int:
@@ -1106,7 +1116,12 @@ def _check(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
 
 def main(argv: list[str] | None = None, prog: str = "python -m loom") -> int:
     parser = build_parser(prog)
-    args, extra = parser.parse_known_args(argv)
+    words = list(sys.argv[1:] if argv is None else argv)
+    # `loom memory get|set|search` is `loom call memory.get|set|search`, help included.
+    called = cli_memory.as_call(words)
+    args, extra = parser.parse_known_args(called or words)
+    if called:
+        args.typed = " ".join(words[:2])  # what its errors name
     _take_tokens(parser, args, extra)
     text = getattr(args, "help", None)
     target = getattr(args, "target", None) or ""

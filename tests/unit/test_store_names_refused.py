@@ -526,11 +526,18 @@ async def test_only_a_platform_admin_names_a_store_in_an_erasure(
         await erasure_handlers.handle_erasure_request(request)
 
 
-@pytest.mark.parametrize("scope_type", ["namespace", "namespace_list"])
+@pytest.mark.parametrize(
+    ("scope_type", "scope_value"),
+    [("namespace", STORE), ("namespace_list", json.dumps(["team", STORE]))],
+)
 @pytest.mark.parametrize("auth", [None, _org_admin(), _platform_admin()])
-async def test_no_export_names_a_store(scope_type: str, auth: AuthInfo | None) -> None:
+async def test_no_export_names_a_store(
+    scope_type: str, scope_value: str, auth: AuthInfo | None
+) -> None:
     set_current_auth(auth)
-    export = ErasureExportInput(org="o", scope_type=scope_type, scope_value=STORE, requester="r")
+    export = ErasureExportInput(
+        org="o", scope_type=scope_type, scope_value=scope_value, requester="r"
+    )
     with pytest.raises(AuthInsufficientError, match="no export names one"):
         await erasure_handlers.handle_erasure_export(export)
 
@@ -676,6 +683,7 @@ _MIRROR_ONLY = {
     "server/knowledge/app/mirrors.py",
     "server/knowledge/app/private_sync.py",
     "server/knowledge/app/source_access.py",  # the registry's own answers
+    "server/knowledge/store/mirrors.py",  # the latch counts a mirror's documents
     "server/knowledge/store/source_retirements.py",
     "server/observability/events.py",  # `write_private_event`
 }

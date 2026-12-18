@@ -620,6 +620,14 @@ def render_errors() -> str:
 
 def _error_class_text(code: str, status: int) -> str:
     category, retryable = error_class(code, status)
+    if code == "ASSISTANT_UPSTREAM_FAILED":
+        # Raised by assistant.ask alone, whose `detail.reason` decides the class
+        # (server.assistant.domain.outcomes), on HTTP and MCP alike.
+        return (
+            f" Category `{category}`, retryable: yes; an exhausted answer bound is `input` and"
+            " a model provider's refusal of the request itself (`reason: provider_refused`)"
+            " is `configuration`, neither retryable."
+        )
     answer = "yes" if retryable else "no"
     # server.core.errors.handler_failure_detail: a handler's 5xx on an op that is not idempotent.
     if retryable and status >= 500:
@@ -632,12 +640,6 @@ def _error_class_text(code: str, status: int) -> str:
         answer += (
             "; when the check could not run, `dependency` and yes"
             " ([the error envelope](#the-error-envelope-over-http))"
-        )
-    if code == "ASSISTANT_UPSTREAM_FAILED":
-        # server.core.errors.AssistantUpstreamError(configuration=True)
-        answer += (
-            "; a model provider's refusal of the request itself is `configuration` and not"
-            " retryable"
         )
     return f" Category `{category}`, retryable: {answer}."
 

@@ -44,7 +44,7 @@ const TIMED_OUT = "The preview took too long. Preview fewer namespaces, or try a
 const STALE =
   "This person's words in a selected document changed since the preview. Preview again; your choices are kept.";
 const STARTED = "Erasure started; it shows below as in progress until it ends";
-const ALSO_USER = "Also erase this user's memories…";
+const ALSO_USER = "Also erase what is filed under this email…";
 /** The word the admin types to erase. */
 export const CONFIRM_WORD = "erase";
 

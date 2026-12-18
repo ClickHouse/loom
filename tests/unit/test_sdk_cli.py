@@ -15,7 +15,7 @@ from typing import Any
 
 import httpx
 import pytest
-from loom import Agent, cli, cli_output, ops
+from loom import Agent, cli, cli_memory, cli_output, credentials, ops
 from loom._address import SERVER_PLACEHOLDER
 from loom.cli_fields import ANY_OP_KEYS, FieldError, FieldForm, build_body, forms, with_flags
 from loom.errors import AuthInsufficient
@@ -108,6 +108,54 @@ def test_an_op_is_posted_with_the_identity_filled_in(wire, capsys) -> None:
     assert (method, path) == ("POST", "/v1/grants.approve")
     assert body["org"] == "acme" and body["namespace"] == "support" and body["subject"] == "bob"
     assert json.loads(capsys.readouterr().out) == {"ok": True}
+
+
+@pytest.mark.parametrize(
+    ("verb", "fields"),
+    [
+        ("set", ["memory_key=k", "value=v"]),
+        ("get", ["memory_key=k"]),
+        ("search", ["query=deploy window"]),
+    ],
+)
+def test_loom_memory_get_set_and_search_are_loom_call(wire, capsys, verb, fields) -> None:
+    """Fails when `loom memory get|set|search` is refused as an invalid choice, or sends,
+    prints or takes options other than `loom call memory.<verb>` does."""
+    options = ["--org", "acme", "--namespace", "team"]
+    assert cli.main(["memory", verb, *fields, *options]) == 0
+    called = capsys.readouterr()
+    assert cli.main(["call", f"memory.{verb}", *fields, *options]) == 0
+    assert capsys.readouterr() == called
+    assert wire.seen[0] == wire.seen[1] and wire.seen[0][1] == f"/v1/memory.{verb}"
+    assert wire.seen[0][2]["namespace"] == "team"
+
+
+@pytest.mark.parametrize(
+    ("words", "fields"),
+    [
+        (
+            ["set", "deploy/runbook", "Fridays after 16:00"],
+            ["memory_key=deploy/runbook", "value=Fridays after 16:00"],
+        ),
+        (["set", "deploy/runbook", "value=@-"], ["memory_key=deploy/runbook", "value=@-"]),
+        (["get", "deploy/runbook"], ["memory_key=deploy/runbook"]),
+        (["search", "deploy window", "top_k:=5"], ["query=deploy window", "top_k:=5"]),
+        (["search", "query=deploy window"], ["query=deploy window"]),
+    ],
+)
+def test_loom_memory_takes_the_key_or_the_query_as_its_first_word(
+    words: list[str], fields: list[str]
+) -> None:
+    """Fails when `loom memory get <key>`, `search <query>` or `set <key> <value>` is
+    refused for a word with no `=`, or a `name=value` field is read as the key."""
+    assert cli_memory.as_call(["memory", *words]) == ["call", f"memory.{words[0]}", *fields]
+
+
+def test_a_refused_loom_memory_call_names_the_command_typed(wire, capsys) -> None:
+    """Fails when a refusal of `loom memory set` is printed under `loom call`."""
+    wire.status, wire.body = 403, {"detail": {"code": "AUTH_INSUFFICIENT", "message": "no"}}
+    assert cli.main(["memory", "set", "k", "v", "--org", "acme", "--namespace", "team"]) == 1
+    assert capsys.readouterr().err.startswith("loom memory set: ")
 
 
 def test_run_id_labels_an_op_call_with_the_header_and_changes_no_body_field(wire, capsys) -> None:
@@ -1456,6 +1504,33 @@ def test_login_words_name_the_server_of_the_profiles_session(tmp_path, monkeypat
     assert words(profile="work", org="acme") == ["--server", staging, "--profile", "work"]
 
 
+def test_a_printed_login_names_the_server_the_config_file_gave(tmp_path, monkeypatch) -> None:
+    """Fails when a run that called the config file's `url`, for want of `LOOM_BASE_URL`
+    and a stored session, is told to run a `loom login` that signs in at localhost, whose
+    session then outranks that url; or when the url outranks a session, `LOOM_BASE_URL`,
+    or `--server`, or is printed for a run given `--profile`, which reads no config file."""
+    team = "https://team.loom.example"
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"url": f"{team}/", "token": "expired"}))
+    monkeypatch.setattr("loom.credentials.CONFIG_FILE", config)
+
+    with credentials.command_order():
+        assert credentials.call_server() == team
+    assert cli_output.login_words(_run()) == ["--server", team]
+    assert cli_output.sign_in(_run()) == f"run `loom login --server {team}`"
+    assert cli_output.login_words(_run(profile="new")) == ["--profile", "new"]
+    assert cli_output.login_words(_run(server="https://l.example")) == [
+        "--server",
+        "https://l.example",
+    ]
+    monkeypatch.setenv("LOOM_BASE_URL", "https://other.loom.example")
+    assert cli_output.login_words(_run()) == []
+    monkeypatch.delenv("LOOM_BASE_URL")
+    session = {"server": "https://first.loom.example", "access_token": "t"}
+    (tmp_path / "credentials").write_text(json.dumps({"profiles": {"default": session}}))
+    assert cli_output.login_words(_run()) == ["--server", "https://first.loom.example"]
+
+
 # Addresses that hold an `@` the URL parser does not read as the end of a
 # `user:password@`: the printer shows none of them.
 _AT_LEFT = (
@@ -1557,8 +1632,10 @@ def test_the_placeholder_address_sends_no_request(wire, capsys, monkeypatch) -> 
     assert "this is the installed SDK's table" in capsys.readouterr().err
     for more in ([], ["--profile", "work"]):
         assert cli.main(["login", *given, *more]) == 1
-        out, err = capsys.readouterr()
-        assert out == "" and err.startswith("loom login: cannot reach <server-url>: ")
+        assert capsys.readouterr() == (
+            "",
+            "loom login: server must be an http(s) URL with a host\n",
+        )
     assert wire.seen == []
 
 

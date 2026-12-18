@@ -20,7 +20,7 @@ import { must } from "../../test/must";
 import { reviewDecision, type ReviewResult } from "../../api/decisionReview";
 import { listReviewQueue, type ReviewQueuePage } from "../../api/reviewQueue";
 import { queueRow } from "../../test/reviewQueue";
-import { OTHER_KINDS, ReviewQueue } from "./ReviewQueue";
+import { decidedLine, OTHER_KINDS, ReviewQueue } from "./ReviewQueue";
 import { useFactResolves } from "./CuratorDraftReview";
 import { ApiError } from "../../lib/errors";
 import { SENSITIVE_READ_BY_KEY } from "../../lib/format";
@@ -973,9 +973,9 @@ describe("ReviewQueue", () => {
   });
 
   // Fails if a queue that holds more than what waits shows under To decide while its count
-  // is read and then jumps, if the first count's placement is said as a move, or if a later
-  // move is not said.
-  it("keeps Reports under Browse while counting, and says when a later count moves it", async () => {
+  // is read and then jumps, if the first count's placement is said as a move, if deciding
+  // the last of it moves the page to Browse, or if a later move is not said.
+  it("keeps Reports under Browse while counting, under To decide after its last decision, and says when a later count moves it", async () => {
     let count: (w: ReviewWork) => void = () => {};
     vi.mocked(readReviewWork).mockReturnValueOnce(new Promise((r) => (count = r)));
     window.history.replaceState(null, "", `${QUEUE}?tab=reports`);
@@ -983,27 +983,34 @@ describe("ReviewQueue", () => {
     render(<ReviewQueue />);
     await waitFor(() => selected(/Reports/), WAIT);
     expect(screen.getByRole("button", { name: "Browse" })).toHaveAttribute("aria-pressed", "true");
-    await act(async () => count(counted({ report: 1 })));
-    await waitFor(() => expect(tabNames()).toEqual(["Reports1"]), WAIT);
+    await act(async () => count(counted({ report: 1, conflict: 2 })));
+    await waitFor(() => expect(tabNames()).toEqual(["Conflicts2", "Reports1"]), WAIT);
     expect(screen.queryByText(/it is under/)).toBeNull();
-    // The last report decided: Reports goes back under Browse, and that is said.
-    vi.mocked(readReviewWork).mockResolvedValue(counted({}));
+    // The last report decided while conflicts still wait: Reports stays open under To
+    // decide, with no count, and nothing moved.
+    vi.mocked(readReviewWork).mockResolvedValue(counted({ conflict: 2 }));
     act(() => reviewDecided());
-    expect(await screen.findByText("Nothing waits in Reports: it is under Browse.", {}, WAIT)).toBeInTheDocument();
+    await waitFor(() => expect(tabNames()).toEqual(["Conflicts2", "Reports"]), WAIT);
     selected(/Reports/);
-    expect(screen.getByRole("button", { name: "Browse" })).toHaveAttribute("aria-pressed", "true");
-    // A count cut short before it found any moves it back, as a queue that may hold some.
-    const cut = counted({});
+    expect(screen.getByRole("button", { name: "To decide" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByText(/it is under/)).toBeNull();
+    // Another tab opened regroups it: Reports is under Browse again.
+    await userEvent.click(screen.getByRole("tab", { name: /Conflicts/ }));
+    await waitFor(() => expect(tabNames()).toEqual(["Conflicts2"]), WAIT);
+    await openIn("Browse", /Reports/);
+    // A count cut short before it found any moves it, as a queue that may hold some.
+    const cut = counted({ conflict: 2 });
     cut.counts.report = { n: 0, capped: true, settleRole: "admin" };
     vi.mocked(readReviewWork).mockResolvedValue(cut);
     act(() => reviewDecided());
     expect(
       await screen.findByText("Reports may have something to decide: it is under To decide.", {}, WAIT),
     ).toBeInTheDocument();
-    vi.mocked(readReviewWork).mockResolvedValue(counted({}));
+    // Nothing waited in it while open, so a count of 0 moves it back, and that is said.
+    vi.mocked(readReviewWork).mockResolvedValue(counted({ conflict: 2 }));
     act(() => reviewDecided());
     await screen.findByText("Nothing waits in Reports: it is under Browse.", {}, WAIT);
-    vi.mocked(readReviewWork).mockResolvedValue(counted({ report: 1 }));
+    vi.mocked(readReviewWork).mockResolvedValue(counted({ conflict: 2, report: 1 }));
     act(() => reviewDecided());
     expect(
       await screen.findByText("Reports has something to decide: it is under To decide.", {}, WAIT),
@@ -2404,7 +2411,160 @@ describe("ReviewQueue", () => {
     expect(screen.getByText("value of a/x")).toBeInTheDocument();
     // Said as not resolved, never as "Resolved".
     expect(toast).toHaveBeenCalledWith(expect.stringMatching(/could not be resolved/), "error");
-    expect(toast).not.toHaveBeenCalledWith("Resolved", "ok");
+    expect(toast).not.toHaveBeenCalledWith(expect.anything(), "ok");
+  });
+
+  it("Drop A deletes memory A only once the person confirms, naming the memory that stays", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({
+      rows: pairOf("cache.ttl", "cache.ttl.v2", 1),
+      next_before_version: null,
+    });
+    vi.mocked(resolveConflict).mockResolvedValue({
+      resolved: true,
+      affected_memory_ids: ["id-cache.ttl", "id-cache.ttl.v2"],
+    });
+    toast.mockClear();
+    confirmAction.mockResolvedValueOnce(false);
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await screen.findByText("value of cache.ttl", {}, WAIT);
+    await userEvent.click(screen.getByRole("button", { name: /Drop A/ }));
+    expect(confirmAction).toHaveBeenCalledWith({
+      title: "Delete cache.ttl?",
+      message:
+        "cache.ttl.v2 stays. Memories → Recently deleted can restore cache.ttl for 14 days. It comes back active, unless a memory then in conflict still names it.",
+      confirmLabel: "Delete",
+      danger: true,
+    });
+    // Cancelled: nothing is sent.
+    expect(resolveConflict).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: /Drop A/ }));
+    await waitFor(
+      () => expect(resolveConflict).toHaveBeenCalledWith(expect.anything(), "id-cache.ttl", "contract", {}),
+      WAIT,
+    );
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Deleted cache.ttl; cache.ttl.v2 stays", "ok"), WAIT);
+  });
+
+  it("names side B as its card read it by id, when the queue does not list it", async () => {
+    // `conflict` names a peer no row of the page is.
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [conflict("a/x")], next_before_version: null });
+    vi.mocked(resolveConflict).mockResolvedValue({
+      resolved: true,
+      affected_memory_ids: ["id-a/x", "peer-000000000000"],
+    });
+    vi.mocked(getMemoryById).mockResolvedValue({
+      found: true,
+      memory_id: "peer-000000000000",
+      namespace: "ns-a",
+      memory_key: "a/far",
+      value: "the far value",
+      version: 2,
+      pinned: false,
+      created_at: "2026-11-01T10:00:00Z",
+    });
+    toast.mockClear();
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await screen.findByText("the far value", {}, WAIT);
+    await userEvent.click(screen.getByRole("button", { name: /Drop A/ }));
+    expect(confirmAction).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: expect.stringMatching(
+          /^a\/far stays\. .* restore a\/x for 14 days\. It comes back active, unless a memory then in conflict still names it\./,
+        ),
+      }),
+    );
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Deleted a/x; a/far stays", "ok"), WAIT);
+  });
+
+  // Fails when the key read for one conflict's side B names the memory that stays in the
+  // next conflict's confirm, or when a side B is read more than once.
+  it("names no memory that stays when the next conflict's side B reads nothing", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({
+      rows: [
+        { ...conflict("a/x"), version: 2, conflict_with: ["peer-readable"] },
+        { ...conflict("a/y"), conflict_with: ["peer-gone"] },
+      ],
+      next_before_version: null,
+    });
+    vi.mocked(resolveConflict)
+      .mockResolvedValueOnce({ resolved: true, affected_memory_ids: ["peer-readable", "id-a/x"] })
+      .mockResolvedValueOnce({ resolved: true, affected_memory_ids: ["id-a/y", "peer-gone"] });
+    vi.mocked(getMemoryById).mockImplementation(async (_org, id) =>
+      id === "peer-readable"
+        ? {
+            found: true,
+            memory_id: id,
+            namespace: "ns-a",
+            memory_key: "a/far",
+            value: "the far value",
+            version: 2,
+            pinned: false,
+            created_at: "2026-11-01T10:00:00Z",
+          }
+        : {
+            found: false,
+            memory_id: "",
+            namespace: "",
+            memory_key: "",
+            value: null,
+            version: null,
+            pinned: false,
+            created_at: null,
+          },
+    );
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await screen.findByText("the far value", {}, WAIT);
+    await userEvent.click(screen.getByRole("button", { name: /Keep A/ }));
+    await screen.findByText("value of a/y", {}, WAIT);
+    await userEvent.click(screen.getByRole("button", { name: /Drop A/ }));
+    expect(confirmAction).toHaveBeenLastCalledWith(
+      expect.objectContaining({ message: expect.stringMatching(/^Memories → Recently deleted can restore a\/y /) }),
+    );
+    const reads = vi.mocked(getMemoryById).mock.calls.map(([, id]) => id);
+    expect(reads.filter((id) => id === "peer-readable")).toHaveLength(1);
+    expect(reads.filter((id) => id === "peer-gone")).toHaveLength(1);
+  });
+
+  it("a decision's notice counts the memories it wrote, and says 'the other memory' for one it cannot name", () => {
+    expect(decidedLine("revise", "a", "b", 1)).toBe("Kept a; b retired");
+    expect(decidedLine("revise", "a", "b", 2)).toBe("Kept a; 2 memories retired");
+    expect(decidedLine("revise", "a", undefined, 1)).toBe("Kept a; the other memory retired");
+    // A resolve that wrote no peer retired none.
+    expect(decidedLine("revise", "a", "b", 0)).toBe("Kept a");
+    expect(decidedLine("contract", "a", "b", 1)).toBe("Deleted a; b stays");
+    expect(decidedLine("contract", "a", "b", 3)).toBe("Deleted a; 3 memories stay");
+    expect(decidedLine("contract", "a", undefined, 1)).toBe("Deleted a; the other memory stays");
+    // A restatement's removal writes no peer: the value that replaced it stays.
+    expect(decidedLine("contract", "note", "successor", 0)).toBe("Deleted note; successor stays");
+    expect(decidedLine("allow", "a", "b", 1)).toBe("a and b both stand");
+    expect(decidedLine("allow", "a", "b", 2)).toBe("a and 2 memories stand");
+    expect(decidedLine("allow", "a", undefined, 1)).toBe("a and the other memory both stand");
+    // Both still hold, on a restatement.
+    expect(decidedLine("allow", "note", "successor", 0)).toBe("note and successor both stand");
+  });
+
+  it("Keep A and Allow both send at once, and each notice says what the decision did", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({
+      rows: [...pairOf("region", "region.v2", 3), ...pairOf("window", "window.v2", 1)],
+      next_before_version: null,
+    });
+    vi.mocked(resolveConflict)
+      .mockResolvedValueOnce({ resolved: true, affected_memory_ids: ["id-region.v2", "id-region"] })
+      .mockResolvedValueOnce({ resolved: true, affected_memory_ids: ["id-window", "id-window.v2"] });
+    toast.mockClear();
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await screen.findByText("value of region", {}, WAIT);
+    await userEvent.click(screen.getByRole("button", { name: /Keep A/ }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Kept region; region.v2 retired", "ok"), WAIT);
+    await screen.findByText("value of window", {}, WAIT);
+    await userEvent.click(screen.getByRole("button", { name: /Allow both/ }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("window and window.v2 both stand", "ok"), WAIT);
+    // Neither takes a memory out of service for good: neither asks first.
+    expect(confirmAction).not.toHaveBeenCalled();
   });
 
   it("a resolve takes the peers it wrote out of the queue too, and off the count", async () => {
@@ -2621,6 +2781,13 @@ describe("ReviewQueue", () => {
         expect(screen.queryByRole("button", { name })).toBeNull();
       }
       await user.click(screen.getByRole("button", { name: "Remove this restatement" }));
+      // It deletes the restating row, so it asks first, naming the value that stays.
+      expect(confirmAction).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "Delete deploy_schedule_note?",
+          message: expect.stringMatching(/^staging_deploy_day stays\. /),
+        }),
+      );
       await waitFor(() => expect(resolveConflict).toHaveBeenCalledTimes(1), WAIT);
       expect(vi.mocked(resolveConflict).mock.calls[0]).toEqual([
         expect.anything(),
@@ -2628,6 +2795,10 @@ describe("ReviewQueue", () => {
         "contract",
         {},
       ]);
+      await waitFor(
+        () => expect(toast).toHaveBeenCalledWith("Deleted deploy_schedule_note; staging_deploy_day stays", "ok"),
+        WAIT,
+      );
       expect(screen.queryByRole("button", { name: "Both still hold" })).toBeNull();
     });
 

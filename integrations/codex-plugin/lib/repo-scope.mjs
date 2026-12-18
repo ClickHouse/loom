@@ -35,7 +35,8 @@ import {
   resolveToken,
   shuntCachePath,
 } from "./loom-client.mjs";
-import { repoSlug, withoutTrailingSlashes, withoutUserInfo } from "./code-shunt.mjs";
+import { readReference, repoSlug } from "./code-shunt.mjs";
+import { withoutTrailingSlashes } from "./end-strip.mjs";
 import { resolveTimeoutMs } from "./hook-bounds.mjs";
 import { checkoutDir, readCache } from "./repo-due.mjs";
 import { readJsonFile, removeFile, writeJsonFile } from "./tmp-state.mjs";
@@ -54,9 +55,7 @@ export function standsFor(entry, timeoutMs) {
  *  of a host other than GitHub is named `host/owner/name`, and the checkout's
  *  `owner/name` finds it. "" for a name of one segment. */
 export function nameSlug(repo) {
-  const parts = String(repo || "")
-    .trim()
-    .replace(/\/+$/, "")
+  const parts = withoutTrailingSlashes(String(repo || "").trim())
     .replace(/\.git$/, "")
     .split(/[:/]/)
     .filter(Boolean);
@@ -77,11 +76,12 @@ const HOST_ALIASES = {
 /** `host/path` of a git remote's URL, lower-cased, without scheme, user, port
  *  or `.git`: `git@host:owner/name.git`, `ssh://git@host:7999/owner/name` and
  *  `https://host/owner/name` give one answer. The remote is read by
- *  `withoutUserInfo`, as every other field of a candidate is. The host is the
+ *  `readReference`, as every other field of a candidate is. The host is the
  *  one the URL spells: an alias of the SSH configuration is not resolved. ""
- *  for a local path and for anything that names no host. */
+ *  for a local path, for anything that names no host and for a remote longer
+ *  than a reference may be. */
 export function remoteAt(remoteUrl) {
-  const url = withoutUserInfo(remoteUrl);
+  const url = readReference(remoteUrl);
   // `[user@]host:path`; a host of one letter is a Windows drive.
   const scp = url.includes("://") ? null : url.match(/^(?:[^@/\s]+@)?([^:/@\s]{2,}):([^\s]+)$/);
   let host = scp ? scp[1] : "";
@@ -117,9 +117,7 @@ export function namesRemote(repo, at) {
 /** An index entry's name as written, lower-cased, without a trailing `/` or
  *  `.git`; the host of a name that has one is folded as a remote's is. */
 function plainName(repo) {
-  const name = String(repo || "")
-    .trim()
-    .replace(/\/+$/, "")
+  const name = withoutTrailingSlashes(String(repo || "").trim())
     .replace(/\.git$/i, "")
     .toLowerCase();
   const [host, ...rest] = name.split("/");
@@ -374,10 +372,10 @@ function remoteLines(root) {
   return out;
 }
 
-/** owner/name as the remote spells it (the primer prints it), read without
- *  its user info from the shapes `repoSlug` reads; "" if none. */
+/** owner/name as the remote spells it (the primer prints it), read as a
+ *  repository reference from the shapes `repoSlug` reads; "" if none. */
 function displaySlug(remoteUrl) {
-  const m = withoutTrailingSlashes(withoutUserInfo(remoteUrl))
+  const m = withoutTrailingSlashes(readReference(remoteUrl))
     .replace(/\.git$/, "")
     .match(/[:/]([^/:]+)\/([^/]+)$/);
   return m ? `${m[1]}/${m[2]}` : "";
@@ -395,8 +393,15 @@ const GITHUB_REMOTE =
  *  whether it is a fork; any other is the slug alone, and the server names
  *  that to no code host. */
 function statedCandidate(remoteUrl, slug) {
-  return GITHUB_REMOTE.test(withoutUserInfo(remoteUrl)) ? `github.com/${slug}` : slug;
+  return GITHUB_REMOTE.test(readReference(remoteUrl)) ? `github.com/${slug}` : slug;
 }
+
+// What one `code.repos` lookup takes (`CodeReposInput` in
+// server/code/api/models_repos.py): the entries of its `repos`, and the
+// characters of one, counted as the server counts them. The server refuses a
+// lookup over either whole, which reads as no answer.
+export const LOOKUP_ENTRIES_MAX = 8;
+export const LOOKUP_ENTRY_CHARS_MAX = 256;
 
 /**
  * The checkout's repository candidates, in match order, as
@@ -410,20 +415,36 @@ function statedCandidate(remoteUrl, slug) {
  * lookup sends for the candidate (`statedCandidate`); `at` is a remote's
  * `host/path` (`remoteAt`), absent for the configured repository;
  * de-duplicated; one bounded git call, none outside a checkout. A remote and
- * the configured repository are read without the user info of a URL
- * (`withoutUserInfo`), so no field of a candidate holds any.
+ * the configured repository are read as repository references
+ * (`readReference`), so no field of a candidate holds the user info of a URL
+ * and one longer than a reference may be is no candidate. The answer is what
+ * one lookup takes (`withinLookup`), so every caller names the candidates
+ * that are asked about.
  */
 export function checkoutRemotes(root, env = process.env) {
   const out = root ? gitRemotes(root) : [];
-  const configured = withoutUserInfo(resolveCodeRepo(env));
-  if (configured) {
-    const slug = repoSlug(configured) || configured.toLowerCase().replace(/\.git$/, "");
-    if (!out.some((c) => c.slug === slug)) {
-      const stated = statedCandidate(configured, slug);
-      out.push({ slug, stated, via: "configured", name: displaySlug(configured) || configured });
-    }
+  const configured = readReference(resolveCodeRepo(env));
+  const slug = configured ? repoSlug(configured) || configured.toLowerCase().replace(/\.git$/, "") : null;
+  if (configured && !out.some((c) => c.slug === slug)) {
+    const stated = statedCandidate(configured, slug);
+    out.push({ slug, stated, via: "configured", name: displaySlug(configured) || configured });
   }
-  return out;
+  return withinLookup(out, slug);
+}
+
+/** `candidates` as one lookup takes them, in their order: none whose `stated`
+ *  is longer than LOOKUP_ENTRY_CHARS_MAX characters, and at most
+ *  LOOKUP_ENTRIES_MAX. Of more, `origin`, `upstream` and the configured
+ *  repository (`configured`, its slug, null for none: a remote that names it
+ *  is listed once, as the remote) are kept and the other remotes fill the
+ *  rest in their order. */
+function withinLookup(candidates, configured) {
+  // A `stated` is a reduction of a reference: its characters are counted whole.
+  const sendable = candidates.filter((c) => [...c.stated].length <= LOOKUP_ENTRY_CHARS_MAX);
+  if (sendable.length <= LOOKUP_ENTRIES_MAX) return sendable;
+  const kept = (c) => c.via === "origin" || c.via === "upstream" || c.slug === configured;
+  let room = LOOKUP_ENTRIES_MAX - sendable.filter(kept).length;
+  return sendable.filter((c) => kept(c) || room-- > 0);
 }
 
 /** The checkout's own remotes as candidates (see `checkoutRemotes`). */

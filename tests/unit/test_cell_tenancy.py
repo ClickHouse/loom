@@ -1982,6 +1982,39 @@ def test_is_held_reads_the_row_on_a_miss_and_places_nothing(cell_pg: _PG) -> Non
     assert cell_pg.writes == []
 
 
+def test_the_held_orgs_are_the_rows_of_the_tenancy_table(
+    cell_pg: _PG, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the orgs a cell holds are read from anything but its tenancy rows, when
+    the row of a deleted org is left out, when a second call answers from the first and
+    so misses an org recorded since, when a read that fails answers a list, or when a
+    deployment that is no cell sends the statement."""
+    from server.core import org_registry, pg
+
+    statements: list[tuple[str, tuple[Any, ...]]] = []
+    failing = False
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        statements.append((sql, args))
+        if failing:
+            raise RuntimeError("the statement failed")
+        return [{"org": org} for org in sorted(cell_pg.held)]
+
+    monkeypatch.setattr(pg, "fetch", fetch)
+    # The registry reads `held` as deleted, and the cell keeps its row.
+    monkeypatch.setattr(org_registry, "retired", lambda org: org == "held")
+    assert asyncio.run(tenancy.held_orgs()) == ["held"]
+    cell_pg.held.add("recorded-since")
+    assert asyncio.run(tenancy.held_orgs()) == ["held", "recorded-since"]
+    assert statements == [("SELECT org FROM loom.tenancy", ())] * 2
+    failing = True
+    with pytest.raises(RuntimeError):
+        asyncio.run(tenancy.held_orgs())
+    monkeypatch.setattr(settings, "cell", "")
+    assert asyncio.run(tenancy.held_orgs()) == []
+    assert len(statements) == 3 and cell_pg.writes == []
+
+
 @pytest.mark.asyncio
 async def test_a_platform_admin_of_an_org_held_elsewhere_reaches_org_free_routes(
     monkeypatch: pytest.MonkeyPatch,
@@ -2476,8 +2509,9 @@ def test_the_mcp_pre_check_refuses_a_scim_deactivated_subject_before_the_cells_c
 def test_the_mcp_pre_check_refuses_a_tracker_call_with_the_role_refusal(
     cell_pg: _PG, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A tracker call refused by the acted-for check gets the role refusal's code, with no
-    index reason or namespace and nothing of the cell, ledgered as the caller's failure."""
+    """A tracker call refused by the acted-for check gets the role refusal's code and the
+    refused subject's reason, with no index reason or namespace and nothing of the cell,
+    ledgered as the caller's failure."""
     _scim_users(monkeypatch, [{"x": 1}])
     rows = _pre_check_rows(monkeypatch)
     args = {"namespace": "tracker-acme", "numbers": [1]}
@@ -2485,7 +2519,7 @@ def test_the_mcp_pre_check_refuses_a_tracker_call_with_the_role_refusal(
     assert answer is not None
     body = answer["result"]["structuredContent"]
     assert body["code"] == "AUTH_INSUFFICIENT"
-    assert "reason" not in body and "namespace" not in body
+    assert body["reason"] == "subject_refused" and "namespace" not in body
     assert "us-1" not in str(answer)
     assert rows == [("AUTH_INSUFFICIENT", "placed-elsewhere", False)]
 

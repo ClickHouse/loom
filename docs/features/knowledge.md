@@ -183,6 +183,23 @@ A person protects a document from agents' changes with `knowledge.update_metadat
 `protected: true`, or every document under an address prefix with `namespace.register`
 `protected_prefixes` ([protected documents](./living-documents.md#protected-documents)).
 
+### Publishing a set of documents
+
+A writer that publishes several documents as one set writes them as parts, then one
+marker document. Each part is a `knowledge.add` tagged `publication:<id>`, sent with an
+`Idempotency-Key` under the prefix `pub:<id>:` (over MCP, the `idempotency_key`
+argument), so a part sent again after a lost answer is stored once and answers as it
+did the first time. The marker, at `publication/<id>` and tagged the same way, holds in
+its metadata the manifest: each part's name and digest and, for a document, its address,
+document id and revision.
+
+The reader rule: a set whose marker is missing is absent, and so is one whose part is
+live at another revision than the manifest names. Parts without a marker stay in the
+namespace and plain search returns them, so a reader that needs whole sets applies the
+rule to its hits. The Python and TypeScript SDKs do both sides
+([Python](../reference/python-sdk.md#publications),
+[TypeScript](../reference/typescript-sdk.md#publications)). A changed set takes a new id.
+
 ## Document sources
 
 A namespace's admins register the document sources Loom pulls the namespace's documents
@@ -506,6 +523,18 @@ whose lease store cannot answer is refused, never run unlocked. `loom secrets re
 takes the lease too: it reads each row again under it, leaves one that was erased since
 its scan, so it never brings back an erased row, and writes the rest at that row's
 version + 1.
+
+Under the Postgres authority a namespace's sources, their push setup and its mirrors are
+Postgres rows, one row a name, which the first boot copies from ClickHouse once
+([storage layout](../architecture/storage-layout.md#the-postgres-tables)). A write
+rewrites its row in place, and an `add` that finds the name held by another active
+source answers `SOURCE_EXISTS` from the write itself, whatever the checks before it read.
+The namespace erasure retires the Postgres rows first
+(`pg_knowledge_sources.retire`), then `knowledge_sources.retire` retires the rows the copy
+left in ClickHouse. `loom secrets reseal` writes a Postgres row only while it still holds
+the value read, and reseals the rows left in ClickHouse as above. An owner's deletion and
+a restore's cleanup list the owner's rows in both stores, so a row the copy left in
+ClickHouse alone, such as an older binding of a name, is deleted with the rest.
 
 A removed source's row stays, inactive and with its credential cleared. With
 `delete_documents`, the row also carries the request for the sync worker, even when no
@@ -2458,9 +2487,10 @@ channels, answers `BAD_CONFIG` with `reason` `members_not_notified` and the noti
 notice as `notice`. It names the namespace's title and the window, and says whether a
 language model reads the messages. The audit row records the statement and the notice's
 SHA-256, never its text. When the namespace's title cannot be read the notice is empty,
-and a confirmed call answers 503 `BACKEND_UNAVAILABLE` without writing. MCP refuses
-`members_notified: true` with `OP_NOT_ON_MCP`, so an agent can check a Slack source and
-never confirm for a person.
+and a confirmed call answers 503 `BACKEND_UNAVAILABLE` without writing. MCP serves no
+`knowledge.source.add`, since its input can carry a credential, and refuses
+`members_notified: true` on `update` with `OP_NOT_ON_MCP`, so an agent never confirms for
+a person.
 
 `add` and `update` of a `slack` source answer 503 `OVERLOADED` (`retry_after_s` 30)
 until every live Loom process runs the build that knows the kind.
@@ -2492,7 +2522,8 @@ hold ends, and still happens if the source was removed. Clearing it brings remov
 back at their channel's next read. The notice names the reaction once set, and `list` and
 `inspect` answer it to every reader as `optout_reaction`; Source details lists it as the
 last row of **Excluded**. MCP refuses `optout_reaction` with `OP_NOT_ON_MCP`; a person sets
-it in the dashboard or with `loom sources optout-reaction` from the clickhouse-loom CLI.
+it in the dashboard or with the Python SDK's `loom sources optout-reaction` (with the SDK
+alone, `python -m loom sources optout-reaction`).
 
 **Documents.** A thread with replies is one document, at
 `slack://<team>/<channel>/<thread ts>`, titled `#design · thread started 14:02 UTC · 3 Dec
@@ -2601,7 +2632,7 @@ an exact-key leg, and fuses them by reciprocal rank:
 | `match`             | `any`       | `all` keeps only the chunks whose text or context holds every word of the query ([exact matches](#matching-every-word-or-an-exact-string)).                                                                                                      |
 | `contains`          | unset       | Keep only the chunks whose text holds this exact string, in any case ([exact matches](#matching-every-word-or-an-exact-string)).                                                                                                                 |
 | `lexical_weight`    | `1.0`       | The BM25 leg's weight in fusion. Lower it when the query's tokens are everywhere (paths, boilerplate).                                                                                                                                           |
-| `namespace_scope`   | `all_mine`  | `this` searches only `namespace`; `all_mine` fans out over the caller's namespaces.                                                                                                                                                              |
+| `namespace_scope`   | `all_mine`  | `this` searches only `namespace`, and for a collection the collections inside it the caller reads; `all_mine` fans out over the caller's namespaces.                                                                                             |
 | `uri_prefix`        | `[]`        | Up to 8 prefixes (`docs/guides/`); a primary-key range on `loom.chunks`, not a post-filter. An assigned source's `uri_prefix` [searches that source alone](#searching-one-source-and-reading-a-copy-by-its-id).                                  |
 | `tags`              | `[]`        | Keep chunks carrying any of these tags, exact case.                                                                                                                                                                                              |
 | `tags_every`        | `false`     | Require every one of `tags` on the chunk's document instead of any one.                                                                                                                                                                          |
@@ -3212,6 +3243,14 @@ addressed one; the rest come back in `namespaces_skipped`. The addressed namespa
 the private ones are searched first, whatever the addressed one's visibility; public team
 namespaces are searched only when no hit in that first pass reaches a similarity of 0.30.
 
+**A collection and the collections inside it.** Under `this`, a search addressed to a
+[collection](../architecture/sharing.md) also reads the collections inside it that the
+caller reads, level by level, as a search of a folder reads its sub-folders, up to
+`LOOM_KNOWLEDGE_SEARCH_MAX_NAMESPACES` besides the collection; the rest come back in
+`namespaces_skipped`. One the caller may not read, or whose check could not run, is left
+out and never refuses the search, and each hit names its namespace. A search that names
+`namespaces`, and one at a record time (`known_as_of`), read the collection alone.
+
 **Noise sections.** Each section is labelled at ingest, with no model call. A section
 that records a decision ("Agreed: drop the cache, its memory cost is too high") is
 content wherever it is written. Otherwise a section is noise when it lists unanswered
@@ -3483,10 +3522,11 @@ Search finds a passage; three other reads cover the rest of the work with a long
   It needs a real LLM provider.
 
 `memory.ask` also reads knowledge: it runs one hybrid knowledge search over the same
-namespace and appends the passages as a citable block (per request `knowledge=false`
-opts out), and routes a summary-shaped question to `knowledge.synthesize` when the
-knowledge search concentrates on a few documents. See
-[search and ask](./memory/search-and-ask.md).
+namespace, a collection with the collections inside it, and appends the passages as a
+citable block, each named by its namespace when they come from several (per request
+`knowledge=false` opts out). It routes a summary-shaped question to
+`knowledge.synthesize` when the knowledge search concentrates on a few documents of one
+namespace, and reads them there. See [search and ask](./memory/search-and-ask.md).
 
 ### Hidden text
 

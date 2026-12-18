@@ -5447,7 +5447,7 @@ OPS: dict[str, OpSpec] = {
         True,
         "writer",
         "experimental",
-        900,
+        1050,
         True,
         False,
     ),
@@ -11426,7 +11426,7 @@ class CodeRepoPrDecisionsEffects(TypedDict, total=False):
 
 
 class CodeRepoSetSourceInput(TypedDict, total=False):
-    "A maintainer sets the trackers this repository reads (records of issues, PRs,"
+    "A maintainer sets the trackers this repository reads (the registered records of its"
 
     org: Required[str]
     namespace: Required[str]
@@ -11434,7 +11434,7 @@ class CodeRepoSetSourceInput(TypedDict, total=False):
 
 
 class CodeRepoSetSourceBody(TypedDict, total=False):
-    "A maintainer sets the trackers this repository reads (records of issues, PRs,"
+    "A maintainer sets the trackers this repository reads (the registered records of its"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -14826,7 +14826,7 @@ class SettledNote(TypedDict, total=False):
 
     upstream_key: Required[str]
     relation: Required[Literal["depends_on", "derived_from"]]
-    change: Required[Literal["revised", "superseded", "retired", "expired"]]
+    change: Required[Literal["revised", "superseded", "retired", "expired", "refuted", "set_aside"]]
     changed_at: Required[str]  # date-time as ISO-8601 text
     rows: Required[list["SettledRow"]]
 
@@ -15343,16 +15343,26 @@ class ErasureRequestOutput(TypedDict, total=False):
     residue: NotRequired[dict[str, int]]
     verified_at: NotRequired[Optional[str]]
     census: NotRequired[Optional[dict[str, int]]]
+    held_skipped: NotRequired[Optional[int]]
+    waiting_on_holds: NotRequired[Optional[list["WaitingOnHold"]]]
+    holds_partial: NotRequired[Optional[bool]]
     purge: NotRequired[bool]
     failure_reason: NotRequired[str]
     steps_completed: NotRequired[list[str]]
     ignored_args: NotRequired[list[str]]
+    memories_written_left: NotRequired[Optional[list["MemoriesWrittenLeft"]]]
+    memories_written_left_truncated: NotRequired[bool]
 
 
 class ErasureStepResult(TypedDict, total=False):
     step: Required[str]
     rows_affected: Required[int]
     notes: NotRequired[str]
+
+
+class MemoriesWrittenLeft(TypedDict, total=False):
+    namespace: Required[str]
+    memories: Required[int]
 
 
 class ErasureSpeakerPreviewInput(TypedDict, total=False):
@@ -15519,6 +15529,8 @@ class ErasureStatusOutput(TypedDict, total=False):
     purge: NotRequired[bool]
     sources_without_reader: NotRequired[Optional[list["SourceWithoutReader"]]]
     sources_without_reader_truncated: NotRequired[bool]
+    memories_written_left: NotRequired[Optional[list["MemoriesWrittenLeft"]]]
+    memories_written_left_truncated: NotRequired[bool]
     held_skipped: NotRequired[Optional[int]]
     waiting_on_holds: NotRequired[Optional[list["WaitingOnHold"]]]
     holds_partial: NotRequired[Optional[bool]]
@@ -23739,7 +23751,7 @@ class UpstreamFlag(TypedDict, total=False):
     "The newest upstream change of a search hit."
 
     key: Required[str]
-    change: Required[Literal["revised", "superseded", "retired", "expired"]]
+    change: Required[Literal["revised", "superseded", "retired", "expired", "refuted", "set_aside"]]
     changed_at: Required[str]  # date-time as ISO-8601 text
     more: NotRequired[int]
 
@@ -24098,9 +24110,10 @@ class UpstreamChange(TypedDict, total=False):
     user_id: Required[str]
     session_id: Required[str]
     relation: Required[Literal["depends_on", "derived_from"]]
-    change: Required[Literal["revised", "superseded", "retired", "expired"]]
+    change: Required[Literal["revised", "superseded", "retired", "expired", "refuted", "set_aside"]]
     changed_at: Required[str]  # date-time as ISO-8601 text
     changed_by: NotRequired[Optional[str]]
+    cause: NotRequired[Optional["UpstreamCause"]]
     successor: NotRequired[Optional["SuccessorRef"]]
     since: Required[str]  # date-time as ISO-8601 text
     version_then: NotRequired[Optional[str]]
@@ -24109,6 +24122,15 @@ class UpstreamChange(TypedDict, total=False):
     version_now: NotRequired[Optional[str]]
     also_settles_other_writers: NotRequired[int]
     keep_call: NotRequired[Optional["KeepCall"]]
+
+
+class UpstreamCause(TypedDict, total=False):
+    "What made an upstream row refuted or set aside."
+
+    kind: Required[Literal["experiment", "writer", "set_aside"]]
+    experiment_key: NotRequired[str]
+    reason: NotRequired[Optional[Literal["priority", "constraint", "scope", "premise", "other"]]]
+    note: NotRequired[str]
 
 
 class SuccessorRef(TypedDict, total=False):
@@ -27410,6 +27432,9 @@ class MemoryProvenanceOutput(TypedDict, total=False):
     written_at: NotRequired[str]
     source_resource_id: NotRequired[str]
     links: NotRequired[list["MemoryProvenanceLink"]]
+    copied_from_namespace: NotRequired[str]
+    copied_from_memory_id: NotRequired[str]
+    copied_from_key: NotRequired[str]
 
 
 class MemoryProvenanceLink(TypedDict, total=False):
@@ -29994,6 +30019,7 @@ class NamespaceEntry(TypedDict, total=False):
     review_policy: NotRequired[str]
     user_corrections: NotRequired[Optional[bool]]
     link_suggestions: NotRequired[Optional[bool]]
+    classification: NotRequired[Literal["standard", "restricted"]]
     created_at: Required[str]  # date-time as ISO-8601 text
     updated_at: Required[str]  # date-time as ISO-8601 text
 
@@ -30108,7 +30134,7 @@ class NamespaceRegisterInput(TypedDict, total=False):
     owner_email: Required[str]
     description: NotRequired[Optional[str]]
     kind: NotRequired[Optional[Literal["memory", "code", "bench"]]]
-    tags: NotRequired[list[str]]
+    tags: NotRequired[Optional[list[str]]]
     traffic_class: NotRequired[Optional[Literal["production", "interactive", "bench"]]]
     active: NotRequired[Optional[bool]]
     conversation_logging_enabled: NotRequired[Optional[bool]]
@@ -30194,7 +30220,7 @@ class NamespaceRegisterBody(TypedDict, total=False):
     owner_email: Required[str]
     description: NotRequired[Optional[str]]
     kind: NotRequired[Optional[Literal["memory", "code", "bench"]]]
-    tags: NotRequired[list[str]]
+    tags: NotRequired[Optional[list[str]]]
     traffic_class: NotRequired[Optional[Literal["production", "interactive", "bench"]]]
     active: NotRequired[Optional[bool]]
     conversation_logging_enabled: NotRequired[Optional[bool]]
@@ -30964,6 +30990,10 @@ class WorklistEntry(TypedDict, total=False):
     upstream: NotRequired[Optional["UpstreamChange"]]
     upstream_changed_rows: NotRequired[Optional[int]]
     upstream_dependents_flagged: NotRequired[Optional[int]]
+    dependent_kind: NotRequired[
+        Optional[Literal["requirement", "hypothesis", "experiment", "decision"]]
+    ]
+    dependent_state: NotRequired[Optional[Literal["refuted", "set_aside"]]]
     open_drafts: NotRequired[Optional[list["OpenDraftOut"]]]
 
 

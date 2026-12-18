@@ -27,7 +27,13 @@ from server.erasure.app.saga_steps import (
     USER_STEPS,
 )
 from server.erasure.store.ledger import trusted_row as _trusted_row
-from server.knowledge.app import latch_boot, source_states_boot, state_restore, thread_rebuild
+from server.knowledge.app import (
+    latch_boot,
+    source_states_boot,
+    sources_boot,
+    state_restore,
+    thread_rebuild,
+)
 from server.knowledge.app import restore_reconcile as knowledge_reconcile
 from server.knowledge.domain.restore import RestoreRefused
 from server.knowledge.domain.sources import KnowledgeSource
@@ -86,6 +92,7 @@ def _restored_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     # worker row.
     from server.knowledge.app import connected_restore, crawl_restore, worker_restore
     from server.knowledge.store import pg_mcp_worker_enrollment as worker_accounts
+    from server.knowledge.store import pg_sources
 
     async def no_private_sources(*a: Any, **k: Any) -> None:
         pass
@@ -97,8 +104,11 @@ def _restored_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(connected_restore, "restore_all", no_private_sources)
     monkeypatch.setattr(crawl_restore, "restore_all", no_private_sources)
     monkeypatch.setattr(worker_accounts, "owner_identities", no_owners)
-    # Nor any document source sync row to copy, or source changed past the point.
+    monkeypatch.setattr(pg_sources, "worker_restore_inventory", no_rows)
+    # Nor any document source sync row or registry row to copy, or source changed past
+    # the point.
     monkeypatch.setattr(source_states_boot, "copy_at_boot", _zero_knowledge)
+    monkeypatch.setattr(sources_boot, "copy_after_restore", _zero_knowledge)
     monkeypatch.setattr(knowledge_reconcile, "request_full_listings", _zero_knowledge)
 
 
@@ -172,12 +182,15 @@ def test_a_postgres_restore_runs_only_the_postgres_steps(scope_type: str, steps:
     assert ran == _names(steps) & replay.PG_STEPS
     # Every Postgres-only step but the namespace's own, which have no user axis: the
     # suites', the vector index state's, the unsent task events' and the allowlist's, each
-    # of which names user '-' (`steps_pg.PG_NAMESPACE_ONLY`).
+    # of which names user '-' (`steps_pg.PG_NAMESPACE_ONLY`), and the source registry's.
     namespace_only = {
         "pg_suites.delete",
         "pg_vector_state.delete",
         "pg_task_outbox.delete",
         "pg_curation.delete",
+        "pg_knowledge_sources.retire",
+        "pg_source_push.delete",
+        "pg_knowledge_mirrors.forget",
     }
     assert PG_ONLY_STEPS - namespace_only <= ran and "idempotency.delete" in ran
     assert ("pg_vector_state.delete" in ran) == (scope_type == "namespace")
@@ -962,6 +975,7 @@ def test_refusals_not_copied_back_run_no_erasure(
     assert [step.step for step in steps] == [
         "leases",
         "source_states",
+        "source_registry",
         "mirror_latch",
         "link_cursors",
         "list",
@@ -1253,6 +1267,7 @@ def test_a_step_time_keeps_its_width_on_a_whole_second(monkeypatch: pytest.Monke
             [
                 "leases",
                 "source_states",
+                "source_registry",
                 "mirror_latch",
                 "link_cursors",
                 "list",
@@ -1302,7 +1317,7 @@ def test_only_an_applied_postgres_reconcile_sets_the_mirror_latch_again(
     assert rc == 0
     assert reassert.await_args_list == ([((ch,),)] if ran else [])
     out = capsys.readouterr().out
-    assert ("knowledge mirror latch: set, since ClickHouse holds a live mirror" in out) is ran
+    assert ("knowledge mirror latch: set, since a mirror's documents may remain" in out) is ran
 
 
 def test_a_step_that_stops_the_run_is_still_timed(
@@ -1322,6 +1337,7 @@ def test_a_step_that_stops_the_run_is_still_timed(
     assert [step.step for step in steps] == [
         "leases",
         "source_states",
+        "source_registry",
         "mirror_latch",
         "link_cursors",
         "list",
@@ -1335,7 +1351,7 @@ def test_a_step_that_stops_the_run_is_still_timed(
 @pytest.mark.parametrize(
     "restored, apply, calls",
     [
-        ("postgres", True, ["copy", ("listings", True), "replay"]),
+        ("postgres", True, ["copy", "registry", ("listings", True), "replay"]),
         ("postgres", False, [("listings", False)]),
         ("clickhouse", True, ["replay"]),
         ("clickhouse", False, []),
@@ -1348,15 +1364,19 @@ def test_a_postgres_restore_copies_the_sync_states_before_any_replay(
     apply: bool,
     calls: list[Any],
 ) -> None:
-    """After a Postgres restore the sync states are copied before an erasure runs again,
-    and the sources changed past the point get a full listing; the dry run counts them,
-    and a ClickHouse restore runs neither."""
+    """After a Postgres restore the sync states and the registry are copied before an
+    erasure runs again, and the sources changed past the point get a full listing; the dry
+    run counts them, and a ClickHouse restore runs neither."""
     _timed_steps(monkeypatch, ManualClock(t=100.0))
     seen: list[Any] = []
 
     async def copy(ch: Any) -> int:
         seen.append("copy")
         return 2
+
+    async def registry(ch: Any, past_batches: Any) -> int:
+        seen.append("registry")
+        return 3
 
     async def listings(after: datetime, *, apply: bool, ch: Any) -> int:
         seen.append(("listings", apply))
@@ -1367,6 +1387,7 @@ def test_a_postgres_restore_copies_the_sync_states_before_any_replay(
         return "completed"
 
     monkeypatch.setattr(source_states_boot, "copy_at_boot", copy)
+    monkeypatch.setattr(sources_boot, "copy_after_restore", registry)
     monkeypatch.setattr(knowledge_reconcile, "request_full_listings", listings)
     monkeypatch.setattr(replay, "replay", replayed)
     rc = asyncio.run(
@@ -3147,7 +3168,7 @@ def test_a_partitioned_loom_shared_is_rebuilt_before_any_key_is_read(
     exchange = statements.index("EXCHANGE TABLES loom.shared AND loom.shared_rebuild")
     first_read = next(i for i, sql in enumerate(statements) if "FROM loom.shared FINAL" in sql)
     assert exchange < first_read
-    assert statements[exchange + 2] == "DROP TABLE loom.shared_rebuild SYNC"
+    assert statements[exchange + 2] == "DROP TABLE IF EXISTS loom.shared_rebuild SYNC"
 
 
 def test_the_step_runs_only_once_the_boot_copy_has_passed(monkeypatch: pytest.MonkeyPatch) -> None:

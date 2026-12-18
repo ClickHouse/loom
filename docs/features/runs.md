@@ -2430,10 +2430,11 @@ ungraded, graded, passed or failed runs (`run.list(grade=...)`). The **Relied on
 wrote once its close names and counts them, and the run's replay reads its writes live. A
 session heading's sums count its closed runs only.
 
-An address that names an agent opens the page on that agent's runs, with the runs that
-have no memory activity shown. The page does not write its agent filter to the address:
-picking an agent, **Every agent** and **Clear filters** remove `agent`, and so does
-switching namespace.
+An address that names an agent opens the page on that agent's runs, with the runs that have
+no memory activity shown. Picking a status shows them as well, a failed or cancelled run
+included, and **Clear filters** shows every run. The page does not write its agent filter to
+the address: picking an agent, **Every agent** and **Clear filters** remove `agent`, and so
+does switching namespace.
 
 The page reads the run with `run.get` under the reader's own token, whether or not the
 list shows it. A run id the namespace holds no run for and a run the reader may not read

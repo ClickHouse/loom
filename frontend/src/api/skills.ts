@@ -583,6 +583,10 @@ export interface SkillDecideResponse {
    *  the serving build; empty for a reject and an archive, absent from a server one
    *  release behind. */
   operations?: SkillOperation[];
+  /** True when a contributor of the revision published it, which a review rule that is
+   *  off allows; the audit row records it as self-published. Absent from a server one
+   *  release behind. */
+  self_published?: boolean;
 }
 
 /** POST /v1/skill.decide: one decision on a namespace's skill. Each decision sends its own

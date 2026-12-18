@@ -337,6 +337,31 @@ export async function getNamespace(
   return r.found ? r : null;
 }
 
+/** One row of `namespace.list`: a namespace of the org, as an org admin reads it. */
+export interface OrgNamespace {
+  namespace: string;
+  kind: string;
+  owner_email: string;
+  description: string;
+  tags: string[];
+  visibility: "private" | "public";
+  /** Absent from a server a release behind, which is read as standard. */
+  classification?: "standard" | "restricted";
+}
+
+/** The rows of `namespace.list` one page holds at most. */
+export const ORG_NAMESPACES_LIMIT = 2000;
+
+/** POST /v1/namespace.list: the org's live namespaces, in name order, for an org admin (the
+ *  server leaves out the collections and restricted namespaces it cannot read). One page:
+ *  `truncated` says more namespaces follow it. */
+export async function listOrgNamespaces(
+  org: string,
+  opts: RequestOpts = {},
+): Promise<{ rows: OrgNamespace[]; truncated: boolean }> {
+  return post("/v1/namespace.list", { org, limit: ORG_NAMESPACES_LIMIT }, opts.signal);
+}
+
 /** Toggle whether this namespace records conversation transcripts.
  *  When disabled, conversation.append accepts calls but stores nothing. */
 export async function setConversationLogging(
@@ -414,12 +439,13 @@ export async function registerNamespace(
     owner_email: opts.owner_email,
     description: opts.description ?? "",
     visibility: opts.visibility ?? "private",
-    tags: opts.tags ?? [],
     active: opts.active ?? true,
     daily_cost_cap_usd: opts.daily_cost_cap_usd ?? 0.0,
     consolidation_enabled: opts.consolidation_enabled ?? false,
     requires_approval: opts.requires_approval ?? false,
   };
+  // Omitted tags keep the stored ones; a list sent replaces them.
+  if (opts.tags !== undefined) body["tags"] = opts.tags;
   if (opts.daily_user_cost_cap_usd !== undefined) {
     body["daily_user_cost_cap_usd"] = opts.daily_user_cost_cap_usd;
   }
@@ -476,7 +502,7 @@ export async function registerNamespace(
 
 /** Rewrite an existing namespace's row with `patch` applied. The fields the settings
  * views show are carried from `ns` (a fresh namespace.get); every setting not sent here
- * keeps its stored value server-side. `tags` are replaced whole, so they are always sent. */
+ * keeps its stored value server-side. */
 export async function reregisterNamespace(
   id: Pick<Identity, "org" | "namespace">,
   ns: NamespaceInfo,
@@ -708,7 +734,8 @@ export async function listErasures(
   return out;
 }
 
-/** What an erasure or an export covers: one namespace, or one user across the org. */
+/** What an erasure or an export covers: one namespace, or the rows filed under one user id
+ *  across the org. */
 export interface ErasureScope {
   scope_type: "namespace" | "user_id";
   scope_value: string;
@@ -724,12 +751,29 @@ export interface ErasureStepResult {
 export type ErasureStatusValue = "in_progress" | "completed" | "failed";
 
 /** Mirrors `server/erasure/api/erasure.py::ErasureRequestOutput` (the parts shown). */
-export interface ErasureRequestResult {
+export interface ErasureRequestResult extends MemoriesWrittenLeftFields {
   erasure_id: string;
   status: ErasureStatusValue;
   steps: ErasureStepResult[];
   residue_count: number;
   failure_reason: string;
+}
+
+/** Mirrors `server/erasure/api/erasure.py::MemoriesWrittenLeft`. */
+export interface MemoriesWrittenLeft {
+  namespace: string;
+  memories: number;
+}
+
+/** For a user erasure: the memories the person wrote under their own account, deleted ones
+ *  included, filed under another user id (usually '-'), so outside its scope
+ *  (`server/erasure/api/erasure.py`). */
+export interface MemoriesWrittenLeftFields {
+  /** By namespace, at most 100; `[]` none; `null` could not be read; absent from a server
+   *  a release behind. */
+  memories_written_left?: MemoriesWrittenLeft[] | null;
+  /** More namespaces hold such memories than the list names. */
+  memories_written_left_truncated?: boolean;
 }
 
 /** POST /v1/erasure.request: runs the delete saga, which deletes every row of the scope
@@ -745,7 +789,7 @@ export async function requestErasure(
 }
 
 /** Mirrors `server/erasure/api/erasure.py::ErasureStatusOutput` (the parts shown). */
-export interface ErasureStatus extends ErasureHoldFields {
+export interface ErasureStatus extends ErasureHoldFields, MemoriesWrittenLeftFields {
   found: boolean;
   erasure_id: string;
   scope_type: string | null;

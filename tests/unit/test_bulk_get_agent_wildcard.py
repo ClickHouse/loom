@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
-from server.memory.store import Identity, get_many_by_keys
+from server.memory.store import Identity, get_many_by_keys, reads
 
 
 class StubCH:
@@ -63,9 +63,9 @@ async def test_wildcard_agent_opens_the_unset_user_and_session_axes() -> None:
     sql, params = ch.query_all_calls[0]
     assert "user_id = {uid:String}" not in sql and "uid" not in params
     assert "session_id = {sid:String}" not in sql and "sid" not in params
-    # several identities may hold the key: the newest row answers, as get_by_key
+    # several identities may hold the key: one row answers, picked as get_by_key picks it
     assert "LIMIT 1 BY memory_key" in sql
-    assert "ORDER BY memory_key ASC, version DESC, created_at DESC" in sql
+    assert f"ORDER BY memory_key ASC, {reads.WILDCARD_KEY_ORDER}" in sql
 
 
 @pytest.mark.asyncio

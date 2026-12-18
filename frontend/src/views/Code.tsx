@@ -41,12 +41,12 @@ import { VerticalStepper } from "@clickhouse/click-ui/VerticalStepper";
 import { PageContainer } from "../layout/PageContainer";
 import { useNamespaceRoleRead } from "../lib/namespaceRole";
 import { repoRoleWord } from "../lib/namespace";
-import { restrictedReason } from "../lib/namespaceUpdate";
+import { holdsAdminGrant, restrictedReason } from "../lib/namespaceUpdate";
 import { useGrantRows } from "../lib/useGrantRows";
 import { setViewParam, urlParam, useStore, useIdentity } from "../lib/state";
 import { useUrlParam } from "../lib/useUrlParam";
 import { isSessionId } from "../lib/sessionId";
-import { hasPlatformAdminClaim, holdsAdminGrant } from "../lib/role";
+import { hasPlatformAdminClaim } from "../lib/role";
 import { fmtInt, relativeTime, listTime } from "../lib/format";
 import { parseChTime } from "../lib/chTime";
 import { refreshDetail } from "../lib/refreshDetail";
@@ -3509,7 +3509,7 @@ export function AccessTab({
     if (canManage) return null;
     if ((grants !== null || refused) && gateReason) return gateReason;
     if (grants === null) {
-      if (refused && repoRow?.classification !== "restricted") return needsMaintainer(repoName);
+      if (refused && repoRow?.classification !== "restricted") return needsMaintainer(repoName, whoami);
       return error ? unreadLine(false, repoName) : null;
     }
     if (!whoami) return loadingLine(repoName, id.namespace);

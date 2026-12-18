@@ -302,6 +302,14 @@ External harnesses with loom plugged in live in their own folders:
   by PR / issue, from the agent's invocation ledger. `--metric` reads a series
   ledger instead (the Harbor corrections study): per-arm means, the paired
   delta, the normalized gain and, for the correction counts, one verdict per arm.
+- **`trace_decompose.py`** — what an agent's reads cost, from its exported
+  OpenTelemetry GenAI spans, with no server and no credential: per cohort, tokens per
+  question split into tool definitions, system, history and tool results, priced at
+  each share's cache rate; calls and turns; time to answer with parallel tool batches on
+  the critical path; time to first evidence against a citation map; failed or retried
+  reads from a query log; and, after a cutover, the fallback rate per integration and
+  week. `--selftest` runs it on `fixtures/spans/`.
+  [Guide](../docs/guides/measure-agent-read-cost.md).
 
 ## Workload
 

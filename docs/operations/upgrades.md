@@ -902,37 +902,44 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    the conflict allowlist pairs takes about five minutes for a million live rows, and that
    of the similarity calibrations seconds; count the blocks and pairs on ClickHouse with
    `SELECT count() FROM loom.conflict_allowlist FINAL WHERE tombstoned_at IS NULL` and
-   `SELECT count() FROM loom.working_memory FINAL WHERE tombstoned_at IS NULL`. The thread
-   copy prints a line per million rows, `SELECT count() FROM loom.conversation_threads`
-   gives their number, and with both stores on one host it copied 1,000,000 rows in 34
-   seconds; a network between them slows it, and its first lines give the rate. A boot runs
-   a step still open, as after a `--target` migrate, before it is ready, and resumes one
-   stopped by its startup probe or a timeout from the last page it recorded ([how a table
+   `SELECT count() FROM loom.working_memory FINAL WHERE tombstoned_at IS NULL`. The copy of
+   the shared copies takes about 8.5 minutes for a million keys of `loom.shared` (an
+   estimate), and the rebuild of `loom.shared` without its partition key after it about 16 s
+   for a million rows, which `SELECT count() FROM loom.shared FINAL` counts. The thread copy
+   prints a line per million rows, `SELECT count() FROM loom.conversation_threads` gives
+   their number, and with both stores on one host it copied 1,000,000 rows in 34 seconds; a
+   network between them slows it, and its first lines give the rate. A boot runs a step
+   still open, as after a `--target` migrate, before it is ready, and resumes one stopped by
+   its startup probe or a timeout from the last page it recorded ([how a table
    moves](../architecture/storage-layout.md#how-a-table-moves) says which steps record one).
    If a step fails, `loom migrate`'s error names it. The step that copies the originals'
    catalog rows and upload records ([rolling
    upgrades](../architecture/rolling-upgrades.md#the-rules), rule 417) writes one row per
-   namespace and original and one per uploader of each, at about 25,000 rows a second. A
-   router runs `loom router migrate` and starts on the new build before the cells ([the org
-   registry](#the-org-registry)). Then, before any process of a cell with
-   `LOOM_JWT_END_USER_ISSUERS_JSON` set starts, stage the new build's fingerprint of its
-   unchanged configuration, which no longer lists its end-user issuers: run the new build's
-   `loom cell update --cell <cell> --config <file>` with the cell's settings and a file of
-   `version: 1` alone ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules),
-   rule 254). Without it the cell's processes stay unready, their reason naming that
-   command. A platform end-user issuer's token for an org placed nowhere now goes to the
-   first cell, which places the org on itself, where a later cell that alone listed the
-   issuer placed it before: set every platform end-user issuer on the first cell too, with
-   the value the other cells have, before its processes start, or such an org's first
-   sign-in answers 401. If the first boot fails or stalls, never start the old build to take
-   the new one out, as step 3 of the upgrade procedure does on a rolling upgrade: the old
-   build would serve on a partly migrated schema. Stop the new build as rollback step 2
-   does, then start it again once the cause is fixed, or roll back (below). Under the
-   Postgres authority the first boot also copies the live tasks into Postgres before any
-   process serves (the one-time step `tasks_copied`): the processes booting together share
-   the copy, an inbox at a time and an inbox of more than a million row versions in 16
-   parts. In a local test one process copied about 15,000 tasks a second and four together
-   about 35,000. Count the tasks while the old build serves:
+   namespace and original and one per uploader of each, at about 25,000 rows a second. The
+   steps that copy the document sources' registry, their push setups and the mirrors
+   ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 454) write one
+   row per source name, push setup and mirror, and the steps of rule 460 write one row per
+   pending retirement and one per exclusion list. A router runs `loom router migrate` and
+   starts on the new build before the cells ([the org registry](#the-org-registry)). Then,
+   before any process of a cell with `LOOM_JWT_END_USER_ISSUERS_JSON` set starts, stage the
+   new build's fingerprint of its unchanged configuration, which no longer lists its
+   end-user issuers: run the new build's `loom cell update --cell <cell> --config <file>`
+   with the cell's settings and a file of `version: 1` alone ([rolling
+   upgrades](../architecture/rolling-upgrades.md#the-rules), rule 254). Without it the
+   cell's processes stay unready, their reason naming that command. A platform end-user
+   issuer's token for an org placed nowhere now goes to the first cell, which places the org
+   on itself, where a later cell that alone listed the issuer placed it before: set every
+   platform end-user issuer on the first cell too, with the value the other cells have,
+   before its processes start, or such an org's first sign-in answers 401. If the first boot
+   fails or stalls, never start the old build to take the new one out, as step 3 of the
+   upgrade procedure does on a rolling upgrade: the old build would serve on a partly
+   migrated schema. Stop the new build as rollback step 2 does, then start it again once the
+   cause is fixed, or roll back (below). Under the Postgres authority the first boot also
+   copies the live tasks into Postgres before any process serves (the one-time step
+   `tasks_copied`): the processes booting together share the copy, an inbox at a time and an
+   inbox of more than a million row versions in 16 parts. In a local test one process copied
+   about 15,000 tasks a second and four together about 35,000. Count the tasks while the old
+   build serves:
 
    ```sql
    SELECT count() FROM loom.tasks FINAL WHERE is_deleted = 0

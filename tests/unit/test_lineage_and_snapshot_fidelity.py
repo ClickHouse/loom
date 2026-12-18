@@ -133,6 +133,51 @@ def test_a_restored_row_drops_a_copy_rules_marker() -> None:
     assert restored("ticket 12") == ("ticket 12", "finance", "proposed")
 
 
+def test_a_restored_set_aside_decision_carries_the_set_aside_trace() -> None:
+    """Fails when a restore writes a set-aside decision without memory.set_aside's prefix,
+    so the upstream rule reads no state for a row every read labels set aside. A decision
+    not set aside, and a set-aside row of a kind whose state is always read, keep the
+    payload's trace."""
+    from server.memory.app.snapshot_rows import restore_rows
+    from server.memory.domain.delete_marks import SET_ASIDE_TRACE
+
+    aside = ["decision", "set-aside:priority", "set-aside-on:2026-12-15"]
+
+    def restored(memory_type: str, tags: list[str], trace: str) -> str:
+        row = _SnapshotMemoryRow(
+            memory_id="55555555-5555-5555-5555-555555555555",
+            agent="a",
+            user_id="-",
+            session_id="-",
+            run_id="-",
+            memory_key="decision/ledger-locks",
+            memory_type=memory_type,
+            value='"v"',
+            confidence=1.0,
+            source_trace=trace,
+            pinned=False,
+            tags=tags,
+        )
+        (out,) = restore_rows(
+            [row],
+            org="o",
+            target_namespace="n",
+            rebind_agent=None,
+            version_base=7,
+            actor="human:restorer",
+        )
+        assert out["tags"] == tags
+        return str(out["source_trace"])
+
+    assert restored("decision", aside, "ticket 12") == f"{SET_ASIDE_TRACE}ticket 12"
+    # A payload that holds the prefix gets it once.
+    assert restored("decision", aside, f"{SET_ASIDE_TRACE}ticket 12") == (
+        f"{SET_ASIDE_TRACE}ticket 12"
+    )
+    assert restored("decision", ["decision"], f"{SET_ASIDE_TRACE}ticket 12") == "ticket 12"
+    assert restored("hypothesis", ["set-aside:scope"], "ticket 12") == "ticket 12"
+
+
 def test_consolidation_writer_links_derived_from() -> None:
     src = (ROOT / "server/memory/app/consolidate.py").read_text()
     assert 'support_type="derived_from"' in src

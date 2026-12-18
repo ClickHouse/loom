@@ -307,5 +307,6 @@ class MemorySetAsideOutput(BaseModel):
     # The state of the caller's own row at the key as this call left it, else the first
     # team row's.
     kind_state: KindState
-    # Upstream notes on these rows that setting aside or restoring cleared.
+    # Upstream notes on these rows that setting them aside cleared; a restore clears none,
+    # and the notes the set-aside cleared show again.
     notes_settled: list[SettledNote] = Field(default_factory=list)

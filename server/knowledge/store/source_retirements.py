@@ -1,7 +1,9 @@
 """Source-id retirement queue under each source's home, in the erased sync-state table.
 
 A source's home is where its copies live: its namespace's mirror, or for a source
-assigned to a worker subject the namespace itself.
+assigned to a worker subject the namespace itself. Under the Postgres authority the queue
+is loom.knowledge_source_retirements (`pg_source_retirements`): each function below
+branches there once, and the ClickHouse rows the first boot copied stay where they were.
 """
 
 from __future__ import annotations
@@ -13,9 +15,11 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
+from server.core import pg
 from server.core.naming import is_mirror_name
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource, valid_name
+from server.knowledge.store import pg_source_retirements
 
 TABLE = "loom.code_index_state"
 PREFIX = "knowledge_source_retire:"
@@ -73,7 +77,7 @@ class Retirement:
         )
 
 
-def _check(item: Retirement) -> None:
+def check(item: Retirement) -> None:
     """ValueError unless the entry names a source id, a namespace that is no mirror, and
     as its home a mirror or that namespace, the latter with the time it was queued."""
     if (
@@ -107,13 +111,20 @@ def from_row(row: dict[str, Any]) -> Retirement:
     )
     if row["state_key"] != item.key or not valid_name(item.name):
         raise ValueError("SYNC_FAILED")
-    _check(item)
+    check(item)
     return dataclasses.replace(item, kind=detail["kind"])
 
 
 async def write(item: Retirement, *, pending: bool, ch: _CHClient | None = None) -> None:
-    """A full version row; the source lease serializes enqueue and completion."""
-    _check(item)
+    """A full version row; the source lease serializes enqueue and completion. Under the
+    Postgres authority a pending entry is upserted and a finished one deleted."""
+    check(item)
+    if pg.enabled():
+        if pending:
+            await pg_source_retirements.put(item)
+        else:
+            await pg_source_retirements.finish(item)
+        return
     await (ch or _default_client()).insert(
         TABLE,
         [
@@ -142,6 +153,8 @@ async def write(item: Retirement, *, pending: bool, ch: _CHClient | None = None)
 
 async def page(after: tuple[str, str], *, ch: _CHClient | None = None) -> list[dict[str, Any]]:
     """Global worker discovery, ordered by registration id and org, never file data."""
+    if pg.enabled():
+        return await pg_source_retirements.page(PREFIX, after, PAGE_SIZE)
     rows = await (ch or _default_client()).query_all(
         f"SELECT org, namespace, state_key, detail, hex(SHA256(org)) AS org_cursor "
         f"FROM {TABLE} FINAL "
@@ -160,6 +173,8 @@ async def page(after: tuple[str, str], *, ch: _CHClient | None = None) -> list[d
 
 
 async def pending(item: Retirement, *, ch: _CHClient | None = None) -> bool:
+    if pg.enabled():
+        return await pg_source_retirements.pending(item)
     row = await (ch or _default_client()).query_one(
         f"SELECT state_value FROM {TABLE} FINAL WHERE org = {{org:String}} "
         "AND namespace = {ns:String} AND state_key = {key:String} LIMIT 1",

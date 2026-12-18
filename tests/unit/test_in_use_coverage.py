@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from server.erasure.store.census import namespace_tables
-from server.erasure.store.steps_pg import PG_IN_USE_LIVE, PG_IN_USE_TABLES
+from server.erasure.store.steps_pg import PG_IN_USE_FROZEN, PG_IN_USE_LIVE, PG_IN_USE_TABLES
 from server.identity.store.namespace_census import STATE_TABLES
 from tests.unit._pg_tables import migrated_sql
 from tests.unit.test_migrations_additive import _without_comments
@@ -192,6 +192,11 @@ PG_EXEMPT: dict[str, str] = {
         "id matches, replaced by the next write of the current source, and deleted with it "
         "by the namespace erasure"
     ),
+    "loom.knowledge_source_exclusions": (
+        "a source's exclusion list; each row names the source id it was written for and a "
+        "source reads only a list written for its own id, so a later owner of the name "
+        "reads none of an earlier source's, and the namespace erasure deletes them"
+    ),
     "loom.memory_refusals": "hash-only refusal policy intentionally survives namespace reuse; no content or outside target",
     "loom.namespaces": "the registry's head, which every path reads before the check",
     "loom.memory_deliveries": "which targets a revision still owes; beside its journal row",
@@ -327,6 +332,13 @@ def test_every_postgres_table_keyed_by_namespace_is_read_or_exempt() -> None:
 
 def test_each_postgres_head_the_check_reads_stands_in_for_a_state_table() -> None:
     """Under Postgres the ClickHouse statement leaves out the mirror of each head
-    `pg_holds_namespace` reads its live rows from (`ledger_reads.pg_in_use_heads`)."""
+    `pg_holds_namespace` reads its live rows from (`ledger_reads.pg_answered_tables`)."""
     assert set(PG_IN_USE_LIVE) <= set(STATE_TABLES)
     assert not set(PG_IN_USE_LIVE) & set(PG_IN_USE_TABLES)
+
+
+def test_each_frozen_table_the_check_leaves_out_is_read_in_postgres() -> None:
+    """Under Postgres the ClickHouse statement leaves out each table whose ClickHouse rows
+    go stale, and `pg_holds_namespace` reads its Postgres rows."""
+    assert PG_IN_USE_FROZEN <= set(PG_IN_USE_TABLES)
+    assert PG_IN_USE_FROZEN <= set(STATE_TABLES) | set(namespace_tables())

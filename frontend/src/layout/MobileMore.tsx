@@ -81,7 +81,11 @@ export default function MoreSheet({ onClose }: { onClose: () => void }) {
   // The same rules as the header's New: a read-only role, or no namespace picked, sees both
   // unavailable with the reason, Document goes while the Library shows a collection (its
   // own Add document adds there), and a code or tracker namespace takes neither.
-  const reason = !namespace ? NO_NAMESPACE_PICKED : canWrite(role) ? null : needsRole("writer", namespace);
+  const reason = !namespace
+    ? NO_NAMESPACE_PICKED
+    : canWrite(role)
+      ? null
+      : needsRole("writer", namespace, whoami, role);
   const offersNew = !namespace || isMemoryNamespace(namespace, myNamespaces);
   const add = (which: "memory" | "document") => {
     onClose();

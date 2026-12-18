@@ -29,7 +29,7 @@ from server.memory.app import after_write
 from server.memory.app.provenance import acting_actor
 from server.memory.domain import lock, trust
 from server.memory.domain.copy_outcome import Outcome, destination_outcome, source_exclusion
-from server.memory.domain.delete_marks import copied_trace, copy_rule_of
+from server.memory.domain.delete_marks import copied_trace, copy_rule_of, set_aside_marked
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.grounding import CITED
 from server.memory.domain.memory_types import is_embedded
@@ -102,7 +102,8 @@ def copied_memory_row(
     namespace. `proposed` stores the copy as a proposal, which is served only once a
     review accepts it. `origin` is stored as the copy's
     `source_trace`; without it the source's trace is carried, less a marker only the
-    server writes (`copied_trace`)."""
+    server writes (`copied_trace`). A set-aside decision's trace takes memory.set_aside's
+    prefix (`set_aside_marked`), which tells the upstream rule to read its state."""
     from server.memory.store import build_memory_version_row, uuid_or_none
 
     stamp = now or naive_utc_now()
@@ -116,6 +117,7 @@ def copied_memory_row(
         # its namespace keeps them and the grade.
         review.update(grounding="", evidence="")
     trace = copied_trace(getattr(src, "source_trace", "")) if origin is None else origin
+    trace = set_aside_marked(trace, src.memory_type, src.tags)
     return build_memory_version_row(
         src,
         org=org,

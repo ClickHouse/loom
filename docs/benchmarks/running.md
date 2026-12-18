@@ -264,6 +264,7 @@ make bench-revision-dry             # pi_llm scorer, gate and artifact writer on
 python bench/coding_agent_qa.py --dry
 python bench/code_plane_ablation.py selftest
 python bench/acceptance/code_agent.py --dry
+PYTHONPATH=$PWD .venv/bin/python bench/trace_decompose.py --selftest
 ```
 
 These prove the scorers, not Loom. They exit non-zero when a self-check fails.

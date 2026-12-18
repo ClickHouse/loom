@@ -71,8 +71,11 @@ def test_a_platform_admin_spans_orgs_whole() -> None:
     assert _scope("a", Role.PLATFORM_ADMIN, "b").where == _NO_MIRROR
 
 
-def test_a_wildcard_org_admin_spans_orgs_but_their_unread_collections() -> None:
-    assert _scope("*", Role.ORG_ADMIN, "b").where == _UNREAD_COLLECTIONS
+def test_an_org_admin_of_every_org_gets_the_member_filter() -> None:
+    """A token of `*` that holds org_admin is the org admin of no org: an org's rollup is
+    the member filter, whatever its claim."""
+    assert _scope("*", Role.ORG_ADMIN, "b").accessible is False  # no namespace of org b is theirs
+    assert _scope("*", Role.ORG_ADMIN, "a").params == {"ns_list": ["own-ns"]}
 
 
 def test_an_org_admin_whose_claim_lists_namespaces_reads_its_own_org_whole() -> None:

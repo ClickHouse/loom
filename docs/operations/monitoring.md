@@ -301,9 +301,18 @@ extracting a deferred batch, indexing a commit.
   the server answered no state for.
 - A pass runs for every org, so the text it wrote can name any of them. The route serves
   `last_error`, `namespace` and the strings of `last_outcome` and `detail` with auth off,
-  and to a caller that every org of the namespace directory admits. Any other caller
-  (a platform admin who is not provisioned in every org of a cell that requires SCIM
-  provisioning), and every token caller while the orgs or one org's decision cannot be
+  and to a caller that every org of the namespace directory, and on a cell every org the
+  cell holds, admits. A cell asks an org for as long as it holds the org's name, an org
+  with no namespace and a deleted org among them, and an org with no account of a person
+  refuses a subject that is a handle. So on a cell that requires SCIM provisioning the
+  caller every org admits is a registered bot or a person whose subject is a provisioned
+  address, here and for what else holds for every org: a namespace's rate limit, a
+  subject's revocation, an `sso.adopt` that cuts tokens off and the registration of a
+  platform-admin bot, of which the last two take a person
+  ([the tenancy check](../architecture/cells.md#the-tenancy-check-and-placement)). Any
+  other caller (on such a cell, a person whose subject is a handle and who has
+  no account in one of the orgs the cell asks), and every token caller while
+  the orgs or one org's decision cannot be
   read, gets each row without `last_error` and `namespace`, its outcome and detail cut
   to their numbers and flags; the state, `last_error_kind` and the counts are served to
   everyone. The error's text is then in the server log: the supervisor logs the error of
@@ -984,8 +993,10 @@ so a benchmark cannot spend production's budget. Limits are enforced per replica
 `POST /v1/admin/ratelimit.set` with `{namespace|org, op_class, capacity, rate}` (or
 `clear: true`) overrides a bucket. A `namespace` override names no org: it applies to the
 namespace of that name in every org, so it is set or cleared with auth off, or by a
-caller that every org of the namespace directory admits (any other answers 403
-`AUTH_INSUFFICIENT`); an `org` override is decided in the org it names. The override is
+caller that every org of the namespace directory, and on a cell every org the cell holds,
+admits (any other answers 403 `AUTH_INSUFFICIENT`;
+[who that is on a cell](#worker-status)); an `org` override is decided in the org it
+names. The override is
 stored in `loom.runtime_overrides`, and
 every process adopts it within `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS` (default 10); it
 survives a restart. `POST /v1/admin/budget.set` stores latency-budget overrides the same

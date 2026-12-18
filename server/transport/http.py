@@ -18,6 +18,7 @@ Error codes are listed in docs/reference/errors.md.
 
 from __future__ import annotations
 
+import difflib
 import json
 import logging
 import time
@@ -48,6 +49,7 @@ from server.core.errors import (
     handler_failure_detail,
     unverified_class,
 )
+from server.core.listed_names import quoted_name, shown_name
 from server.core.naming import present
 from server.identity.app.me_callers import route_operation
 from server.memory.domain.request_repo import (
@@ -97,6 +99,7 @@ from server.transport._common import (
 from server.transport.arg_check import header_value as arg_header_value
 from server.transport.arg_check import named_argument_error, unencodable_identity
 from server.transport.arg_check import response_body as arg_response_body
+from server.transport.mcp_op import UNKNOWN_OP
 from server.transport.post_rows import post_handler_rows
 
 SENTINEL = "-"
@@ -461,7 +464,8 @@ async def _resolve_branch_name(
     except UnknownBranchError as e:
         raise _refuse(op, call, e.status_code, error_code=e.code, e=e, detail=e.extra) from e
     except ActedForRefused as e:  # a refused subject, answered as `_authorize` answers it
-        raise _refuse(op, call, 403, error_code=gates.ROLE_REFUSAL_CODE, e=e) from e
+        why = {"reason": e.reason}
+        raise _refuse(op, call, 403, error_code=gates.ROLE_REFUSAL_CODE, e=e, detail=why) from e
     except PermissionError as e:
         # Refused as `_authorize` refuses a code index whose check could not run: the
         # server's failure, worth a retry, never a branch that is not there.
@@ -580,6 +584,8 @@ async def _authorize(
         why: dict[str, object] = (
             ar.reason_fields(ns, unverified=unverified)
             if ns and indexed
+            else {"reason": e.reason}
+            if isinstance(e, ActedForRefused)
             else unverified_class(gates.ROLE_REFUSAL_CODE, unverified)
         )
         raise _refuse(op, call, 403, error_code=gates.ROLE_REFUSAL_CODE, e=e, detail=why) from e
@@ -893,6 +899,7 @@ async def _finish_success(
 
 def _with_error_headers(
     endpoint: Callable[[Request, Response], Awaitable[Any]],
+    error_detail: Callable[[dict[str, Any], int], dict[str, Any]] | None = None,
 ) -> Callable[[Request, Response], Awaitable[Any]]:
     async def respond(request: Request, response: Response) -> Any:
         try:
@@ -907,6 +914,10 @@ def _with_error_headers(
                     error.to_detail(),
                     dict(error.headers() or {}),
                 )
+            # The op's own fields (`Operation.error_detail`) on every coded refusal, the
+            # gates' included.
+            if error_detail is not None and isinstance(detail, dict) and detail.get("code"):
+                detail = error_detail(detail, status)
             # FastAPI replaces the injected response on errors. Copy only
             # diagnostic metadata, never body framing or cookies.
             for name in (
@@ -971,7 +982,8 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
             call.raw_body = raw_body = await gates.with_single_user_identity(op, body, auth)
 
             call.raw_body = raw_body = await _resolve_branch_name(op, call, raw_body)
-            payload = _validate_payload(op, request_id, gates.with_resolved_org(op, raw_body, auth))
+            resolved = gates.with_resolved_org(op, raw_body, auth, fill_missing=True)
+            payload = _validate_payload(op, request_id, resolved)
             payload, raw_body = _resolve_personal(op, call, payload, raw_body, auth)
             call.raw_body = raw_body
 
@@ -1021,7 +1033,7 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
             invocation.record_outcome(span, "success")
             return result
 
-    return _with_error_headers(observed)
+    return _with_error_headers(observed, op.error_detail)
 
 
 def _success_headers(
@@ -1129,9 +1141,34 @@ def _emit_event(
     )
 
 
+async def _route_miss(request: Request, exc: Exception) -> Response:
+    """A 404, answered by the app's handler of every HTTP error. A POST to `/v1/<name>`
+    that matched no route names no operation, and is answered as `loom_op` answers one:
+    `UNKNOWN_OP` with the closest names."""
+    from starlette.exceptions import HTTPException as StarletteHTTPException
+
+    name = request.url.path.removeprefix("/v1/")
+    missed = "endpoint" not in request.scope  # a matched route raises its own 404
+    if request.method == "POST" and missed and name != request.url.path and "/" not in name:
+        # The search is linear in the name: it runs only on a name the answer can repeat.
+        known = shown_name(name) is not None
+        names = [op.name for op in ALL_OPERATIONS]
+        near = difflib.get_close_matches(name, names, n=5, cutoff=0.6) if known else []
+        said = f"no operation {quoted_name(name)}" if known else "no such operation"
+        detail = {
+            "code": UNKNOWN_OP,
+            "message": f"{said}; GET /v1/operations lists them",
+            "did_you_mean": near,
+        }
+        exc = HTTPException(404, detail=detail)
+    handler = request.app.exception_handlers[StarletteHTTPException]
+    return await handler(request, exc)  # type: ignore[no-any-return]
+
+
 def attach(app: FastAPI) -> None:
     components: dict[str, Any] = {}
     app.include_router(build_router(components))
+    app.add_exception_handler(404, _route_miss)
     app.middleware("http")(me_route_measured)
     # Outermost: what a request deferred is committed before its answer starts.
     from server.core.request_tail import RequestTailMiddleware

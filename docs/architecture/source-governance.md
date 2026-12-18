@@ -156,6 +156,21 @@ exclusions with **Let back in**, then each rule by number with what it deleted, 
 which opens **Privacy and retention…** at that rule's **Remove…**. A reader who is not an
 admin is told how many rules there are, never their values or notes.
 
+### Profile rows
+
+The kinds `reference`, `facet`, `machine_block`, `boilerplate`, `trust` and `profile` of
+`knowledge_source_rules` are reserved for source-profile rows, which this build neither
+writes nor applies. A profile row never keeps an item out, so every exclusion reader
+leaves these kinds out in its statement (`server/knowledge/store/source_rules.py`): the
+sync gate, the governance pass, `knowledge.source.set_rules`, list and inspect. A row of
+one of these kinds therefore never blocks a sync as an unreadable rule, never moves the
+rules version a turn rechecks, counts toward neither the 100 rules nor a read's row
+limit, and is never listed among a source's rules; `set_rules` answers `rule_not_found`
+for its id. A kind that is neither an exclusion kind nor a profile kind still blocks the
+source. The next rule number and the next version still pass every row of the table,
+and removing a source blanks its profile rows with its rules. The namespace erasure step
+deletes them with the table's other rows (`knowledge_sources.retire`).
+
 ## Preview, confirm and the pending hour
 
 `knowledge.source.set_retention` is a partial update. A change that deletes nothing (a
@@ -618,7 +633,10 @@ source controls (`set_retention` that writes or starts a store check, an add wit
 with `retry_after_s` 30 until every live replica runs migration 254; a dry run is
 answered. The governance worker runs on the leader only. The rule is
 [rolling upgrades](rolling-upgrades.md) rule 334. Migration 260 adds the rules table,
-and every rule write waits for it the same way (rule 367). A replica without
+and every rule write waits for it the same way (rule 367). A build that reads every
+row of the rules table as an exclusion rule takes a [profile row](#profile-rows) for one
+it cannot decode and blocks the source, so no profile row may be written while such a
+build serves. A replica without
 follow-the-store keeps the switch as stored but neither checks Zoom nor removes what Zoom
 deleted (rule 401).
 
@@ -650,20 +668,21 @@ sources has ended.
 
 ## Every action on every surface
 
-| Action                                        | Op                                                        | MCP | Python SDK                                    | TypeScript SDK                                   | CLI                                                                                 | Dashboard                                                                                                   |
-| --------------------------------------------- | --------------------------------------------------------- | --- | --------------------------------------------- | ------------------------------------------------ | ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| Read retention, pending changes, counts       | `knowledge.source.list`, `knowledge.source.inspect`       | yes | `agent.client.knowledge.source_inspect`       | `loom.call("knowledge.source.inspect", …)`       | `loom sources show`; `loom knowledge source list`, `inspect`                        | the source's row; Source details' **Privacy and retention**                                                 |
-| Preview, confirm, cancel                      | `knowledge.source.set_retention`                          | no  | `agent.client.knowledge.source_set_retention` | `loom.call("knowledge.source.set_retention", …)` | `loom sources retention`                                                            | **Privacy and retention…**; the row's **Cancel**                                                            |
-| Add, preview, remove an exclusion rule        | `knowledge.source.set_rules`                              | no  | `agent.client.knowledge.source_set_rules`     | `loom.call("knowledge.source.set_rules", …)`     | `loom sources rules`; `loom knowledge source add --rule-json`                       | **Privacy and retention…** → Exclusion rules; Source details' **Excluded**                                  |
-| Delete one document or its series for good    | `knowledge.source.set_rules` (`document`, `meeting`)      | no  | `agent.client.knowledge.source_set_rules`     | `loom.call("knowledge.source.set_rules", …)`     | `loom sources rules add --document`, `--meeting`                                    | the Documents page's **Exclude from its source…**                                                           |
-| Set retention when adding                     | `knowledge.source.add` `retention`                        | yes | `agent.client.knowledge.source_add`           | `loom.call("knowledge.source.add", …)`           | `loom knowledge source add --retention-days`, `--retention-scope`, `--follow-store` | the add form's **Delete automatically**; the Zoom add form's **Delete transcripts Zoom has deleted** switch |
-| Turn recording links on or off                | `knowledge.source.add`, `update` `recording_links`        | yes | `agent.client.knowledge.source_update`        | `loom.call("knowledge.source.update", …)`        | `loom sources links`; `loom knowledge source add --recording-links`                 | the Zoom add form's **Recording links** switch; **Privacy and retention…**                                  |
-| Check Zoom, follow Zoom's deletions           | `set_retention` `start_store_check`, `follow_store`       | no  | `agent.client.knowledge.source_set_retention` | `loom.call("knowledge.source.set_retention", …)` | `loom sources retention --check-store`, `--follow-store`                            | **Privacy and retention…**; the row's **Review and turn on…**                                               |
-| Warn of documents a hold keeps past retention | `knowledge.legal_hold.place`, `get`, `list` (`conflicts`) | yes | `agent.client.knowledge.legal_hold_place`     | `loom.call("knowledge.legal_hold.place", …)`     | `loom holds`                                                                        | the hold dialog and the hold page                                                                           |
-| Recently deleted past retention               | `knowledge.list` `deleted_only` (`past_retention`)        | yes | `agent.client.knowledge.list`                 | `loom.call("knowledge.list", …)`                 | `loom docs deleted`                                                                 | Recently deleted (Restore unavailable)                                                                      |
-| Check whether a document was deleted          | `audit.list` `document` or `document_day`                 | yes | `agent.audit.list(document=…)`                | `loom.call("audit.list", …)`                     | `loom audit document`                                                               | Audit log, **Check a document**                                                                             |
+| Action                                        | Op                                                        | MCP      | Python SDK                                    | TypeScript SDK                                   | CLI                                                                                 | Dashboard                                                                                                   |
+| --------------------------------------------- | --------------------------------------------------------- | -------- | --------------------------------------------- | ------------------------------------------------ | ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| Read retention, pending changes, counts       | `knowledge.source.list`, `knowledge.source.inspect`       | yes      | `agent.client.knowledge.source_inspect`       | `loom.call("knowledge.source.inspect", …)`       | `loom sources show`; `loom knowledge source list`, `inspect`                        | the source's row; Source details' **Privacy and retention**                                                 |
+| Preview, confirm, cancel                      | `knowledge.source.set_retention`                          | no       | `agent.client.knowledge.source_set_retention` | `loom.call("knowledge.source.set_retention", …)` | `loom sources retention`                                                            | **Privacy and retention…**; the row's **Cancel**                                                            |
+| Add, preview, remove an exclusion rule        | `knowledge.source.set_rules`                              | no       | `agent.client.knowledge.source_set_rules`     | `loom.call("knowledge.source.set_rules", …)`     | `loom sources rules`; `loom knowledge source add --rule-json`                       | **Privacy and retention…** → Exclusion rules; Source details' **Excluded**                                  |
+| Delete one document or its series for good    | `knowledge.source.set_rules` (`document`, `meeting`)      | no       | `agent.client.knowledge.source_set_rules`     | `loom.call("knowledge.source.set_rules", …)`     | `loom sources rules add --document`, `--meeting`                                    | the Documents page's **Exclude from its source…**                                                           |
+| Set retention when adding                     | `knowledge.source.add` `retention`                        | no       | `agent.client.knowledge.source_add`           | `loom.call("knowledge.source.add", …)`           | `loom knowledge source add --retention-days`, `--retention-scope`, `--follow-store` | the add form's **Delete automatically**; the Zoom add form's **Delete transcripts Zoom has deleted** switch |
+| Turn recording links on or off                | `knowledge.source.add`, `update` `recording_links`        | `update` | `agent.client.knowledge.source_update`        | `loom.call("knowledge.source.update", …)`        | `loom sources links`; `loom knowledge source add --recording-links`                 | the Zoom add form's **Recording links** switch; **Privacy and retention…**                                  |
+| Check Zoom, follow Zoom's deletions           | `set_retention` `start_store_check`, `follow_store`       | no       | `agent.client.knowledge.source_set_retention` | `loom.call("knowledge.source.set_retention", …)` | `loom sources retention --check-store`, `--follow-store`                            | **Privacy and retention…**; the row's **Review and turn on…**                                               |
+| Warn of documents a hold keeps past retention | `knowledge.legal_hold.place`, `get`, `list` (`conflicts`) | yes      | `agent.client.knowledge.legal_hold_place`     | `loom.call("knowledge.legal_hold.place", …)`     | `loom holds`                                                                        | the hold dialog and the hold page                                                                           |
+| Recently deleted past retention               | `knowledge.list` `deleted_only` (`past_retention`)        | yes      | `agent.client.knowledge.list`                 | `loom.call("knowledge.list", …)`                 | `loom docs deleted`                                                                 | Recently deleted (Restore unavailable)                                                                      |
+| Check whether a document was deleted          | `audit.list` `document` or `document_day`                 | yes      | `agent.audit.list(document=…)`                | `loom.call("audit.list", …)`                     | `loom audit document`                                                               | Audit log, **Check a document**                                                                             |
 
 `set_retention` and `set_rules` are not served on MCP: they delete documents for good, and
 only a person decides that, at a surface that shows the counts and asks for the source's
 name. An agent reads the retention and the rule counts through
-`knowledge.source.inspect`.
+`knowledge.source.inspect`. Nor is `knowledge.source.add`, whose input can carry a
+credential: an agent turns recording links on or off with `knowledge.source.update`.

@@ -762,6 +762,24 @@ async def _source_push(ch: RecordingCH, c: dict[str, Any]) -> None:
     await source_push.sealed_page(("", "", ""), ch=ch)
 
 
+async def _saved_embeddings(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A save and both unsaves of an embedding row: mutations under ClickHouse-only,
+    version rows under the Postgres authority, where a restore also writes a head's saved
+    state onto the row."""
+    from server.knowledge.store import conversations as R
+
+    table = "loom.conversation_embeddings"
+    await R.mark_message_saved(table, ORG, NS, AGENT, "t1", "m1", user_id="u1", ch=ch)
+    for remove in (False, True):
+        await R.unsave_message(
+            table, ORG, NS, AGENT, "t1", "m1", user_id="u1", remove=remove, when=_DT, ch=ch
+        )
+    if c["storage_authority"] == "postgres":
+        await R.write_saved_embeddings(
+            ORG, NS, AGENT, "t1", "m1", user_id="u1", is_saved=True, saved_at=_DT, ch=ch
+        )
+
+
 async def _save_logged_turn(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.knowledge.api.models_conversations import ConversationSaveMessageInput
     from server.knowledge.app.conversations import handle_conversation_save_message
@@ -2653,18 +2671,19 @@ async def _source_controls(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _source_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """Every statement of a source's exclusion rules: the active rows of some sources,
-    the rules version, the deployment's ruled sources, a namespace's document notes and
-    their rewrite, the next rule number and version, the namespace delete of an erasure;
-    and the governance reads the rules make: a page of stored items (with and without
-    content and parts), stored copies by address (with and without content and parts),
-    turn-map headers, the deferred rule removals of a namespace and the active rule ids
-    across namespaces."""
+    """Every statement of a source's exclusion rules: the active rows of some sources
+    (without and with their profile rows), the rules version, the deployment's ruled
+    sources, a namespace's document notes and their rewrite, the next rule number and
+    version, the namespace delete of an erasure; and the governance reads the rules make:
+    a page of stored items (with and without content and parts), stored copies by address
+    (with and without content and parts), turn-map headers, the deferred rule removals of
+    a namespace and the active rule ids across namespaces."""
     from server.knowledge.store import source_governance as gov
     from server.knowledge.store import source_rules as store
 
     tag = "source:calls"
     await store.read_active(ORG, NS, ["calls", "decks"], ch=ch)
+    await store.read_active(ORG, NS, ["calls"], with_profile=True, ch=ch)
     await store.active_rule_ids(ORG, [(NS, "calls"), ("n2", "decks")], ch=ch)
     await store.rules_version(ORG, NS, "calls", ch=ch)
     await store.ruled_sources(ch=ch)
@@ -3802,6 +3821,12 @@ def cases() -> list[Case]:
             "server.knowledge.store.thread_turns",
             _thread_heads,
             {"by_user": (False, True)},
+        ),
+        Case(
+            "conversation_saved_embeddings",
+            "server.knowledge.store.conversations",
+            _saved_embeddings,
+            {"storage_authority": ("clickhouse", "postgres")},
         ),
         Case(
             "conversation_save_logged_turn",

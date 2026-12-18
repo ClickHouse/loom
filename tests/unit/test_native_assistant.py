@@ -14,7 +14,7 @@ from server.assistant.app import agent, evidence, runtime, service, tools
 from server.assistant.app.tools import Receipt
 from server.assistant.domain import context, history
 from server.code.api.models_symbol import CodeSymbolInput
-from server.core.errors import AssistantUpstreamError, AuthInsufficientError, classified
+from server.core.errors import AssistantUpstreamError, classified
 from server.llm import agent as model
 from server.llm.agent_bedrock import BedrockStream, converse_body
 from server.llm.agent_http import AnthropicStream, ChatCompletionsStream
@@ -165,11 +165,13 @@ def test_every_planned_read_is_inside_the_tool_bound(
     async def scenario() -> None:
         tool = tools.Tools("org", "ns", "t", "r")
         for op, args in plan:
-            await tool.call("loom_" + op.replace(".", "_"), args, origin="host_context")
+            await tool.call(OPERATIONS_BY_NAME[op].mcp_tool_name, args, origin="host_context")
 
     # The transport is replaced here, so the bound is the one check a planned read meets.
     asyncio.run(scenario())
-    assert [name for name, _ in offline] == ["loom_" + op.replace(".", "_") for op in operations]
+    assert [name for name, _ in offline] == [
+        OPERATIONS_BY_NAME[op].mcp_tool_name for op in operations
+    ]
     for (_, sent), (_, planned) in zip(offline, plan, strict=True):
         assert {k: sent[k] for k in planned if k in sent} == planned
 
@@ -322,7 +324,7 @@ def test_every_tool_the_model_may_be_offered_says_what_it_does(
     every = context.relevant({"insights.catalog", "help.search"})
     offered = tools.Tools("org", "ns", "t", "r").descriptors(every)
     assert {t["function"]["name"] for t in offered} == {
-        "loom_" + op.replace(".", "_") for op in every
+        OPERATIONS_BY_NAME[op].mcp_tool_name for op in every
     }
     for tool in offered:
         name, text = tool["function"]["name"], tool["function"]["description"]
@@ -578,10 +580,12 @@ def test_model_cannot_expand_the_tool_roster(
 def test_scope_and_duplicate_queries_refuse_before_dispatch(offline: list) -> None:
     async def scenario() -> None:
         tool = tools.Tools("org", "ns", "t", "r")
-        with pytest.raises(AuthInsufficientError):
+        with pytest.raises(AssistantUpstreamError, match="scope") as refused:
             await tool.call(
                 "loom_memory_search", {"query": "x", "org": "other"}, origin="model_tool"
             )
+        # The model asked for another scope: its own fault, never the caller's grant.
+        assert refused.value.extra["reason"] == "model_failed"
         await tool.call(
             "loom_memory_search", {"query": "  Policy  ", "top_k": 3}, origin="host_context"
         )
@@ -1548,7 +1552,7 @@ def test_tool_failure_records_no_receipt_and_withholds_done(offline, monkeypatch
     async def request(self, name, args):
         attempted.append(name)
         if origin == "host_context" or name == "loom_memory_get":
-            raise AssistantUpstreamError("injected tool failure")
+            raise AssistantUpstreamError("injected tool failure", reason="tool_failed")
         return {"results": []}
 
     class Followup:

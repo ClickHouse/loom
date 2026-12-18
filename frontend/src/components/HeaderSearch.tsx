@@ -207,7 +207,7 @@ export function HeaderSearch({
     [open, identity?.org],
   );
 
-  // Merged at render, so a reached namespace leaves Jump to once whoami loses platform_admin.
+  // Merged at render, so a reached namespace leaves Jump to once whoami loses the reach.
   const nsRows = useMemo(() => {
     // Repositories (kind = code) are not memory identities: they live in
     // the Repositories section and never appear as a namespace to switch

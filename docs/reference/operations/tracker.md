@@ -259,7 +259,7 @@ The reports that already say it: duplicate and related issues / PRs for a pasted
 
 Register a tracker source: a ClickHouse endpoint and database holding the record contract (docs/features/tracker/record-contract.md), a read-only credential, and the tracker namespaces that read it.
 
-`POST /v1/tracker.source.add` · MCP `loom_tracker_source_add` · role `writer` · write · audited · not listed under the MCP `all` toolset
+`POST /v1/tracker.source.add` · not served over MCP · role `writer` · write · audited
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -311,7 +311,7 @@ Run the record-contract check on a configured tracker source now: the same read 
 
 Connect with a read-only credential and say what the database holds — every table the user can read, its columns and types — plus a first mapping of it onto loom's logical model.
 
-`POST /v1/tracker.source.inspect` · MCP `loom_tracker_source_inspect` · role `viewer` · read · not listed under the MCP `all` toolset
+`POST /v1/tracker.source.inspect` · not served over MCP · role `viewer` · read
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -372,7 +372,7 @@ Retire a registered tracker source and its namespaces.
 
 Replace a registered source's credential.
 
-`POST /v1/tracker.source.rotate` · MCP `loom_tracker_source_rotate` · role `writer` · write · audited · not listed under the MCP `all` toolset
+`POST /v1/tracker.source.rotate` · not served over MCP · role `writer` · write · audited
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

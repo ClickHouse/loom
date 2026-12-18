@@ -211,24 +211,28 @@ def resolve_org(op: Operation, org: Any, auth: AuthInfo | None) -> str | None:
     return org_for_op(op.name, org, auth)
 
 
-def with_resolved_org(op: Operation, args: dict[str, Any], auth: AuthInfo | None) -> dict[str, Any]:
+def with_resolved_org(
+    op: Operation, args: dict[str, Any], auth: AuthInfo | None, *, fill_missing: bool = False
+) -> dict[str, Any]:
     """The arguments to validate, with `org` and `namespace` as the gate reads
-    them: an org sent as a blank or "-" string is the org the call acts in, a
-    namespace sent as one is left out, and a padded org or namespace is stripped.
-    The handler, and a validator that reads the org (an inbox's webhook secret
-    names it), then see the tenant the gate authorizes, never the literal "-"
-    every token reaches or a padded name an erasure of the org would miss. The
-    gate checks no namespace for a blank one, so an op that requires one answers
-    VALIDATION_FAILED naming it; one where it is optional runs without it, except
-    a `code.*` op, which takes the code namespace (`with_target`). A copy:
-    validation, and its own refusal row, read it; every later refusal's ledger
-    row reads the arguments as admitted (over HTTP, after the single-user fill
-    and the `@me` mapping). A missing, null or non-string value is left for
-    validation."""
+    them: an org sent as a blank or "-" string, or with `fill_missing` (HTTP) left
+    out where the op requires one, is the org the call acts in, a namespace sent as
+    one is left out, and a padded org or namespace is stripped. MCP fills a missing
+    org from the caller's defaults before this (`mcp_identity.filled_org`). The
+    handler, and a validator that reads the org (an inbox's webhook secret names
+    it), then see the tenant the gate authorizes, never the literal "-" every token
+    reaches or a padded name an erasure of the org would miss. The gate checks no
+    namespace for a blank one, so an op that requires one answers VALIDATION_FAILED
+    naming it; one where it is optional runs without it, except a `code.*` op,
+    which takes the code namespace (`with_target`). A copy: validation, and its own
+    refusal row, read it; every later refusal's ledger row reads the arguments as
+    admitted (over HTTP, after the single-user fill and the `@me` mapping). A null
+    or non-string value is left for validation, as is a missing org that nothing
+    fills (a `*` token's) or that another key names (`arg_check.names_an_org`)."""
     update: dict[str, str] = {}
-    if isinstance(args.get("org"), str):
-        org = resolve_org(op, args["org"], auth)
-        if org and org != args["org"]:
+    if isinstance(args.get("org"), str) or (fill_missing and _fills_missing_org(op, args)):
+        org = resolve_org(op, args.get("org"), auth)
+        if org and org != args.get("org"):
             update["org"] = org
     blank_namespace = False
     if isinstance(args.get("namespace"), str):
@@ -239,6 +243,18 @@ def with_resolved_org(op: Operation, args: dict[str, Any], auth: AuthInfo | None
     if blank_namespace:
         return {**{k: v for k, v in args.items() if k != "namespace"}, **update}
     return {**args, **update} if update else args
+
+
+def _fills_missing_org(op: Operation, args: dict[str, Any]) -> bool:
+    """Whether a call that left out `org` takes the org it acts in, as a "-" one does: the
+    op requires an org, and no other key names one (`arg_check.names_an_org`). An optional
+    org keeps its default for `with_target`."""
+    from server.transport.arg_check import names_an_org
+
+    field = op.input_model.model_fields.get("org")
+    if "org" in args or field is None or not field.is_required():
+        return False
+    return not names_an_org(op.input_model, args)
 
 
 async def may_read(auth: AuthInfo, org: str, namespace: str) -> tuple[bool, bool]:
@@ -326,7 +342,7 @@ async def with_single_user_identity(
     from server.auth.context import caller_org
     from server.identity.app.caller_home import default_namespace
     from server.settings import settings
-    from server.transport.arg_check import did_you_mean, unknown_args
+    from server.transport.arg_check import did_you_mean, names_an_org, unknown_args
 
     if auth is not None or settings.effective_identity_provider() != "single-user":
         return args
@@ -344,10 +360,12 @@ async def with_single_user_identity(
         if op.name != "memory.history" or not names_scope:
             fill["agent"] = SINGLE_USER_FILLED_OPS[op.name]
     fields = op.input_model.model_fields
-    # A key that misspells a field this would fill (`namepsace`) means the call
-    # named one: it is not filled, so validation names it instead of the call
-    # running in the install's namespace.
+    # A key that misspells a field this would fill (`namepsace`), or names an org under
+    # another key (`organization`), means the call named one: it is not filled, so
+    # validation names it instead of the call running in the install's identity.
     meant = set(did_you_mean(op.input_model, unknown_args(op.input_model, args)).values())
+    if names_an_org(op.input_model, args):
+        meant.add("org")
     update = {
         name: value
         for name, value in fill.items()

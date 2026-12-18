@@ -118,6 +118,10 @@ describe("a Recently deleted row", () => {
     expect(deletedLine(row({ deleted_reason: "moved", deleted_by: "ana" }))).toBe(
       "Moved to another namespace on Dec 3, 2026 by ana",
     );
+    // A move records its writer as an actor; the row names the person as a delete does.
+    expect(deletedLine(row({ deleted_reason: "moved", deleted_by: "human:ana" }))).toBe(
+      "Moved to another namespace on Dec 3, 2026 by ana",
+    );
     expect(deletedLine(row({ deleted_reason: "excluded", deleted_source: "board-calls" }))).toBe(
       "Excluded from board-calls on Dec 3, 2026",
     );
@@ -174,7 +178,8 @@ describe("a Recently deleted row", () => {
   it("offers a moved document no Restore, which would leave it in both places", () => {
     expect(deletedAction(row({ deleted_reason: "moved", decisions_retired: 2 }))).toEqual({
       kind: "disabled",
-      reason: "A move took it to another place: restore it from that place's Recently deleted, or move it back.",
+      reason:
+        "A move took it to another place: move it back from there, or, if it was deleted there, restore it from that place's Recently deleted.",
       letIn: false,
     });
     expect(deletedLine(row({ deleted_reason: "moved", decisions_retired: 2 }))).not.toMatch(/decisions/);
@@ -186,7 +191,8 @@ describe("a Recently deleted row", () => {
     expect(deletedLine(moved, nameOf)).toMatch(/^Moved to Roadmap/);
     expect(deletedAction(moved, nameOf)).toEqual({
       kind: "disabled",
-      reason: "A move took it to Roadmap: restore it from Roadmap's Recently deleted, or move it back.",
+      reason:
+        "A move took it to Roadmap: move it back from there, or, if it was deleted there, restore it from Roadmap's Recently deleted.",
       letIn: false,
     });
   });

@@ -1286,7 +1286,7 @@ async def test_an_answer_the_engine_does_not_know_ends_the_turn_with_internal() 
     assert (report.error, report.listing) == ("", "complete")
 
 
-@pytest.mark.parametrize("code", ["RATE_LIMITED", "MODEL_CALL_DEFERRED"])
+@pytest.mark.parametrize("code", ["RATE_LIMITED", "SERVER_BUSY", "MODEL_CALL_DEFERRED"])
 async def test_a_rate_limit_answer_is_waited_out_once_then_the_turn_ends(code: str) -> None:
     upstream, server = _four(), _Server()
     server.scripted["put"] = [_refused(code, retry_after_s=2)]

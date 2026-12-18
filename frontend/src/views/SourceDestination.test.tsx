@@ -340,7 +340,7 @@ describe("the add-source dialog's destination", () => {
     const review = screen.getByText(/Access checked for 1 item/).closest('[role="status"]') as HTMLElement;
     expect([...review.querySelectorAll("p")].map((p) => p.textContent)).toEqual([
       "Destination: Research",
-      "Who can see it: You and bob · 2 people here",
+      "Who can see it: You and bob · 2 people granted here",
       "Account: reader@example.com",
       "Access checked for 1 item. This check does not import documents.",
       "Of the people who can see Research:",
@@ -514,7 +514,7 @@ describe("the add-source dialog's destination", () => {
     for (const name of ["Shared credential", RECORDING]) {
       const radio = screen.getByRole("radio", { name });
       expect(radio).toBeDisabled();
-      expect(reasonOf(radio)).toBe(needsRole("admin", "Research"));
+      expect(reasonOf(radio)).toBe(needsRole("admin", "Research", null));
     }
     expect(screen.getByLabelText(/^Name/)).toHaveValue("selected");
     // Back where the person is an admin the option returns, with nothing typed in it.
@@ -554,7 +554,7 @@ describe("the add-source dialog's destination", () => {
     open();
     await pick("Research");
     await waitFor(() => expect(workerChoice()).toBeDisabled());
-    expect(reasonOf(workerChoice())).toBe(needsRole("admin", "Research"));
+    expect(reasonOf(workerChoice())).toBe(needsRole("admin", "Research", null));
     expect(screen.queryByLabelText("Worker subject")).toBeNull();
     // Where the person is an admin the choice says what it is.
     await pick("Team library");
@@ -1207,7 +1207,7 @@ describe("the add-source dialog from a person's own My files", () => {
     // The server answers with the collection the title names there: found, not made.
     await create("research", { namespace: "col-research", parent: "", created: false, title: "Research" });
     expect(select()).toHaveTextContent("Research");
-    await waitFor(() => expect(described()).toHaveTextContent("You and bob · 2 people here"));
+    await waitFor(() => expect(described()).toHaveTextContent("You and bob · 2 people granted here"));
     expect(described()).not.toHaveTextContent("Only you");
     // The list's row decides the role: a writer there, the person is offered no shared credential.
     expect(screen.getByRole("radio", { name: "Shared credential" })).toBeDisabled();

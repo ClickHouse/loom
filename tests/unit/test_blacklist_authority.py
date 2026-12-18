@@ -233,6 +233,16 @@ def test_remove_refuses_another_orgs_org_pattern_even_to_its_org_admin(repo: _Re
     assert repo.tombstoned == []
 
 
+def test_remove_refuses_an_org_admin_of_every_org_an_org_pattern(repo: _Repo) -> None:
+    """An org-scoped pattern is removed by an org admin of its org: a token of `*` that
+    holds org_admin is the org admin of no org (`authz.org_admin_of`), whatever its claim."""
+    repo.rows["o1"] = _row("o1", "org")
+    set_current_auth(_auth("ORG_ADMIN", org="*", namespaces=("*",)))
+    with pytest.raises(AuthInsufficientError):
+        asyncio.run(h.handle_blacklist_remove(BlacklistRemoveInput(org=ORG, pattern_id="o1")))
+    assert repo.tombstoned == []
+
+
 def _noted_by_remove(pattern_id: str) -> tuple[bool, tuple[str, str] | None]:
     """Whether a request removed the pattern, and the namespace it noted for its row."""
 
@@ -461,6 +471,20 @@ def test_sweep_by_another_orgs_org_admin_is_refused(repo: _Repo, monkeypatch) ->
     set_current_auth(_auth("ORG_ADMIN", org="other"))
     with pytest.raises(AuthInsufficientError):
         asyncio.run(h.handle_blacklist_sweep(_sweep("g3")))
+    assert swept == []
+
+
+def test_sweep_by_an_org_admin_of_every_org_is_refused(repo: _Repo, monkeypatch) -> None:
+    """An org or global pattern is swept from an org by an org admin of that org: a token
+    of `*` that holds org_admin is the org admin of no org (`authz.org_admin_of`), whatever
+    its claim."""
+    repo.rows["o3"] = _row("o3", "org")
+    repo.rows["g4"] = _row("g4", "global")
+    swept = _record_sweeps(monkeypatch)
+    set_current_auth(_auth("ORG_ADMIN", org="*", namespaces=("*",)))
+    for pattern_id in ("o3", "g4"):
+        with pytest.raises(AuthInsufficientError):
+            asyncio.run(h.handle_blacklist_sweep(_sweep(pattern_id)))
     assert swept == []
 
 

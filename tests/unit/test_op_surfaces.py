@@ -155,7 +155,7 @@ def test_a_field_only_a_person_gives_is_a_field_of_its_op_and_mcp_says_what_inst
     """`Operation.person_fields` keeps an op on MCP and refuses the call that gives one
     of the fields; each name must be its input's, and the refusal must say what to do."""
     declared = [op for op in ALL_OPERATIONS if op.person_fields is not None]
-    assert {op.name for op in declared} >= {"knowledge.source.add", "knowledge.source.update"}
+    assert {op.name for op in declared} >= {"knowledge.source.update"}
     for op in declared:
         assert not mcp_op.is_hidden(op.name), op.name
         named = op.person_fields(_every_flag_on(op.input_model))
