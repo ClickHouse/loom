@@ -4422,7 +4422,7 @@
         "knowledge_text_index_merges": {
           "default": false,
           "type": "boolean",
-          "description": "True: merges keep loom.chunks' two text indexes, so a literal filter reads the index on every part. False: merged parts lack both and a literal filter scans them. `loom migrate` applies it to the table; set it the same on every process."
+          "description": "Merges keep loom.chunks' two text indexes (true) or leave both out, so literal filters scan merged parts (false). Applied by `loom migrate`; set it the same on every process."
         },
         "knowledge_transcript_low_confidence": {
           "default": 0.6,

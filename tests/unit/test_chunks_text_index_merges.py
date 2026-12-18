@@ -1,9 +1,10 @@
-"""The migration runner's table-settings step (`server.core.schema.table_settings`):
-`loom.chunks`' merge exclusion of its two text indexes follows
-`knowledge_text_index_merges`. A non-dry `loom migrate` run sets it after the files,
-whether or not a file was pending, with one `ALTER` only when the value differs; a dry
-run prints the `ALTER` and sends nothing; `--status` reads nothing of it. The
-statements run on a live ClickHouse in tests/integration/test_text_index_merges.py."""
+"""The migration runner's text-index merge step
+(`server.core.schema.chunks_text_index_merges`): `loom.chunks`' merge exclusion names its
+two text indexes or neither, as `knowledge_text_index_merges` says, and keeps every other
+index it names. A non-dry `loom migrate` run sets it after the files, whether or not a
+file was pending, with one `ALTER` only when the value differs; a dry run prints the
+`ALTER` and sends nothing; `--status` reads nothing of it. The statements run on a live
+ClickHouse in tests/integration/test_text_index_merges.py."""
 
 from __future__ import annotations
 
@@ -15,9 +16,11 @@ from typing import Any
 import pytest
 
 from server.core import pg
+from server.core.schema import chunks_text_index_merges as step
 from server.core.schema import migrate as _migrate
-from server.core.schema import mode_views, table_settings
+from server.core.schema import mode_views
 from server.core.schema.replicated_mergetree import LEDGER_ENGINE_SQL
+from server.core.table_settings import ENGINE_SQL, own_setting
 from server.settings import settings
 
 OFF = "content_text,context_text"
@@ -59,8 +62,8 @@ class _CH:
         self.fail_alter: Exception | None = None
 
     def query(self, sql: str, parameters: Any = None, settings: Any = None, **_: Any) -> _Result:
-        if sql == table_settings.ENGINE_SQL:
-            assert parameters == {"db": "loom"}
+        if sql == ENGINE_SQL:
+            assert parameters == {"db": "loom", "t": "chunks"}
             self.engine_reads += 1
             if self.fail_read is not None:
                 raise self.fail_read
@@ -101,14 +104,38 @@ def merges_on(monkeypatch: pytest.MonkeyPatch) -> None:
     ],
 )
 def test_the_exclusion_is_read_from_engine_full(engine_full: str, exclusion: str) -> None:
-    assert table_settings.current(engine_full) == exclusion
+    assert step.current(engine_full) == exclusion
 
 
-def test_the_setting_wants_both_indexes_or_neither(monkeypatch: pytest.MonkeyPatch) -> None:
-    assert table_settings.wanted() == OFF
+def test_an_integer_setting_is_read_from_the_same_clause() -> None:
+    assert own_setting(_engine(OFF), "index_granularity") == "8192"
+    assert own_setting(_engine(OFF), "index_granularity_bytes") is None
+
+
+@pytest.mark.parametrize(
+    ("value", "off", "on"),
+    [
+        ("", OFF, ""),
+        (OFF, OFF, ""),
+        ("context_text", "context_text,content_text", ""),
+        ("context_text,content_text", "context_text,content_text", ""),
+        # An exclusion of another index stays, in its place, whichever way the setting is.
+        ("tags_bloom", "tags_bloom,content_text,context_text", "tags_bloom"),
+        (
+            "content_text,tags_bloom,context_text",
+            "content_text,tags_bloom,context_text",
+            "tags_bloom",
+        ),
+        ("keys_bloom, content_text", "keys_bloom,content_text,context_text", "keys_bloom"),
+    ],
+)
+def test_the_setting_wants_both_indexes_or_neither_and_keeps_the_rest(
+    monkeypatch: pytest.MonkeyPatch, value: str, off: str, on: str
+) -> None:
+    assert step.wanted(value) == off
     monkeypatch.setattr(settings, "knowledge_text_index_merges", True)
-    assert table_settings.wanted() == ""
-    assert table_settings.statement("") == ON_STATEMENT
+    assert step.wanted(value) == on
+    assert step.statement("") == ON_STATEMENT
 
 
 @pytest.mark.parametrize("on", [False, True])
@@ -117,7 +144,7 @@ def test_a_table_that_holds_the_wanted_value_gets_no_statement(
 ) -> None:
     monkeypatch.setattr(settings, "knowledge_text_index_merges", on)
     ch = _CH({}, _engine("" if on else OFF))
-    assert table_settings.apply(ch, lambda stmt: {"alter_sync": 3}) == 0
+    assert step.apply(ch, lambda stmt: {"alter_sync": 3}) == 0
     assert ch.commands == [] and capsys.readouterr().out == ""
 
 
@@ -125,20 +152,34 @@ def test_a_value_that_differs_is_set_with_one_alter(
     merges_on: None, capsys: pytest.CaptureFixture[str]
 ) -> None:
     ch = _CH({}, _engine(OFF))
-    assert table_settings.apply(ch, lambda stmt: {"alter_sync": 3}) == 0
+    assert step.apply(ch, lambda stmt: {"alter_sync": 3}) == 0
     assert ch.commands == [(ON_STATEMENT, {"alter_sync": 3})]
     assert "loom.chunks: merges keep the text indexes" in capsys.readouterr().out
 
 
 def test_turning_it_off_sets_both_indexes_back() -> None:
     ch = _CH({}, _engine(""))
-    assert table_settings.apply(ch, lambda stmt: {}) == 0
+    assert step.apply(ch, lambda stmt: {}) == 0
     assert ch.settings_alters() == [OFF_STATEMENT]
+
+
+def test_another_index_the_table_leaves_out_stays_through_both_values(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ch = _CH({}, _engine("embed_input_bloom"))
+    assert step.apply(ch, lambda stmt: {}) == 0
+    monkeypatch.setattr(settings, "knowledge_text_index_merges", True)
+    ch.engine_full = _engine("embed_input_bloom,content_text,context_text")
+    assert step.apply(ch, lambda stmt: {}) == 0
+    assert ch.settings_alters() == [
+        step.statement("embed_input_bloom,content_text,context_text"),
+        step.statement("embed_input_bloom"),
+    ]
 
 
 def test_no_table_yet_gets_no_statement(merges_on: None) -> None:
     ch = _CH({}, None)
-    assert table_settings.apply(ch, lambda stmt: {}) == 0
+    assert step.apply(ch, lambda stmt: {}) == 0
     assert ch.commands == []
 
 
@@ -146,7 +187,7 @@ def test_a_dry_run_prints_the_alter_and_sends_nothing(
     merges_on: None, capsys: pytest.CaptureFixture[str]
 ) -> None:
     ch = _CH({}, _engine(OFF))
-    assert table_settings.apply(ch, lambda stmt: {}, dry=True) == 0
+    assert step.apply(ch, lambda stmt: {}, dry=True) == 0
     assert ch.commands == []
     assert f"would send: {ON_STATEMENT}" in capsys.readouterr().out
 
@@ -162,8 +203,8 @@ def test_a_failed_read_or_alter_ends_the_step_naming_the_setting(
     address, goes to the log."""
     ch = _CH({}, _engine(OFF))
     setattr(ch, f"fail_{failing}", RuntimeError("readonly user"))
-    with caplog.at_level(logging.ERROR, logger=table_settings.__name__):
-        assert table_settings.apply(ch, lambda stmt: {}) == 1
+    with caplog.at_level(logging.ERROR, logger=step.__name__):
+        assert step.apply(ch, lambda stmt: {}) == 1
     err = capsys.readouterr().err
     assert "chunks merge setting not applied (knowledge_text_index_merges): RuntimeError" in err
     assert "readonly user" not in err

@@ -23,9 +23,10 @@ CANDIDATE = "hasAny(words, {toks:Array(String)})"
 # A chunk with no text is left out of the corpus statistics and the document
 # frequencies, so it is no lexical candidate either, whatever its context.
 HAS_TEXT = "content_lc != ''"
-# The bytes the text indexes' tokenizer splits at and the score's `splitByNonAlpha`
-# keeps inside a word: `~`, the control bytes and DEL.
-_INDEX_SPLIT = re.compile(r"[\x00-\x1f~\x7f]+")
+# The text indexes' tokenizer splits at every ASCII byte that is not a letter or a digit.
+# The score's `splitByNonAlpha` keeps `~`, DEL and the control bytes other than whitespace
+# inside a word, so a query token can hold them.
+_INDEX_SPLIT = re.compile(r"[\x00-/:-@\[-`{-\x7f]+")
 # A candidate holds one of the query's index tokens (`index_tokens`) in its text or its
 # context, so a part or granule the text indexes say holds none is skipped. It keeps
 # every row `CANDIDATE` keeps: `CANDIDATE` still decides.

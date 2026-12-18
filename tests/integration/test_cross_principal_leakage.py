@@ -1979,15 +1979,16 @@ def test_search_from_own_namespace_with_the_canary_text_finds_nothing(
     The lexical leg's ranking asks the text indexes for the query's words, and a
     literal filter asks them for its inner words: the indexes are the table's,
     and the scope stays the request's."""
-    for op, extra in (
-        ("memory.search", {"agent": "a", "top_k": 10}),
-        ("memory.ask", {"agent": "a", "top_k": 10}),
-        ("knowledge.search", {"top_k": 10}),
-        ("knowledge.search", {"top_k": 10, "search_mode": "lexical", "match": "all"}),
-        ("knowledge.search", {"top_k": 10, "search_mode": "lexical", "contains": None}),
+    # op, the request's other fields, and whether its `contains` repeats the query
+    for op, extra, contains in (
+        ("memory.search", {"agent": "a", "top_k": 10}, False),
+        ("memory.ask", {"agent": "a", "top_k": 10}, False),
+        ("knowledge.search", {"top_k": 10}, False),
+        ("knowledge.search", {"top_k": 10, "search_mode": "lexical", "match": "all"}, False),
+        ("knowledge.search", {"top_k": 10, "search_mode": "lexical"}, True),
     ):
         for q in (seed.value_text, seed.nonces[0], seed.nonces[2]):
-            literal = {"contains": q} if "contains" in extra else {}
+            literal = {"contains": q} if contains else {}
             r = _past_own_pace(
                 control_plane_url,
                 tokens[who],

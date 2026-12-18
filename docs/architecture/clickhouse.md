@@ -658,23 +658,26 @@ events in the last quarter hour and reports the error code and this repair; the 
 text stays in `system.part_log`. For the same reason memory-content tables carry no rows
 TTL. The runbook is in [troubleshooting](../operations/troubleshooting.md).
 
-On `chunks` the exclusion follows `LOOM_KNOWLEDGE_TEXT_INDEX_MERGES`. Off (the default),
-it names both text indexes, `content_text` and `context_text`, so a merged part carries
-neither and a literal filter (`contains`, `match: "all"`) scans it. On, it names none, so
-merges build both and the filter reads the index on every part. The setting covers both
-indexes or neither: one that a merge cannot build fails every merge either way. `loom
-migrate` sets the table's value after the files on every run that is not a dry run
-(`server/core/schema/table_settings.py`), with one `ALTER TABLE … MODIFY SETTING`, a
-metadata change that applies from the next merge whichever build wrote the parts, and only
-when the value differs. It sends no `MATERIALIZE`: the parts merged before the change are
-built out of band ([upgrades](../operations/upgrades.md#text-indexes-on-document-chunks-through-merges)).
+On `chunks` the two text indexes, `content_text` and `context_text`, follow
+`LOOM_KNOWLEDGE_TEXT_INDEX_MERGES`. Off (the default), the exclusion names both, so a
+merged part carries neither and a literal filter (`contains`, `match: "all"`) scans it.
+On, it names neither, so merges build both and the filter reads the index on every part.
+The setting covers both indexes or neither: one that a merge cannot build fails every
+merge either way. `loom migrate` adds or removes the two names after the files
+(`server/core/schema/chunks_text_index_merges.py`) and keeps every other index the
+exclusion names, in its place. A run that is not dry sends one `ALTER TABLE … MODIFY
+SETTING` only when the value changes, a metadata change that applies from the next merge
+whichever build wrote the parts; a dry run prints it. It sends no `MATERIALIZE`: the
+parts merged before the change are built out of band
+([upgrades](../operations/upgrades.md#text-indexes-on-document-chunks-through-merges)).
 Every process sets the same value, or each `loom migrate` flips the table. A merge that
-fails on one of the two indexes is repaired by turning the setting off and running `loom
-migrate`, not by editing the exclusion: the next run would set it back.
+fails on one of the two text indexes is repaired by turning the setting off and running
+`loom migrate`, not by editing the exclusion: the next run would set it back. Another
+`chunks` index is excluded by hand as on any table, and every run keeps it.
 
-Every statement that names a text-index function reads the index as a skip index only
-(`query_plan_direct_read_from_text_index = 0`, `lexical.text_index_settings`). A direct
-read answers the filter from the index's posting lists and can drop rows under
+The statements over `chunks` that go through `lexical.text_index_settings` read a text
+index as a skip index only (`query_plan_direct_read_from_text_index = 0`). A direct read
+answers the filter from the index's posting lists and can drop rows under
 `ORDER BY … LIMIT`; the skip-index read keeps the gain of skipping the granules no posting
 names and reads the rows of the rest.
 
@@ -1875,10 +1878,13 @@ query's words, by one key and one score for each.
 It names no vector and no `content`. A candidate is decided on the words the score
 counts, so no candidate scores 0. Beside that test a token guard lets the text indexes
 skip the parts and granules that hold no query token: `hasAnyTokens` over each of the two
-columns, with the query's tokens as the indexes split them (`lexical.index_tokens`). The
-indexes' tokenizer also splits at `~`, at the control bytes and at DEL, where the
-`splitByNonAlpha` function the score uses does not, so `head~1` is guarded by `head` and
-`1`: a chunk whose words hold a token holds each of its pieces as an index token, and the
+columns, joined by `OR`, with the query's tokens as the indexes split them
+(`lexical.index_tokens`). Neither index alone can rule a granule out of an `OR` over two
+columns; the plan's `<Combined skip indexes>` step joins their answers and skips the
+granules both rule out. The indexes' tokenizer splits at every ASCII byte that is not a
+letter or a digit, so it also splits at `~`, at the control bytes and at DEL, where the
+`splitByNonAlpha` function the score uses does not: `head~1` is guarded by `head` and
+`1`. A chunk whose words hold a token holds each of its pieces as an index token, so the
 guard keeps every candidate. A query token made only of those bytes has no piece, and the
 statement then carries no guard. The statement that orders a tie group carries the same
 guard.

@@ -171,7 +171,6 @@ CACHE_NAMES = frozenset(
         "knowledge.copy_stamps",
         "knowledge.decision_links_fleet",
         "knowledge.index_skips",
-        "knowledge.literal_path",
         "knowledge.query_history_breakers",
         "knowledge.repo_docs",
         "knowledge.slack_people",

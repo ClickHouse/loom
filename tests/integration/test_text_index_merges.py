@@ -1,10 +1,10 @@
 """`loom.chunks`' two text indexes through merges, on a live ClickHouse: with
-`knowledge_text_index_merges` on, the table-settings step of `loom migrate`
-(`server.core.schema.table_settings`) lets merges keep both indexes, so a literal filter
-skips the granules of a merged part that hold none of its tokens and the literal path
-reads `index`; off, a merged part lacks both, the filter reads all of its granules and
-the path reads `scan`. The ranked lexical leg answers the same page in both states, and
-no org's search returns another's chunks of the merged part.
+`knowledge_text_index_merges` on, the text-index merge step of `loom migrate`
+(`server.core.schema.chunks_text_index_merges`) lets merges keep both indexes, so a
+literal filter and the ranked lexical leg's token guard skip the granules of a merged
+part that hold none of their tokens; off, a merged part lacks both and both read all of
+its granules. The ranked lexical leg answers the same page in both states, and no org's
+search returns another's chunks of the merged part.
 
 Destructive: it changes the shared table's setting, merges a partition with `OPTIMIZE`
 and builds the indexes into every part out of band; the setting is restored at teardown.
@@ -21,8 +21,11 @@ from typing import Any
 import pytest
 
 from scripts.ops import materialize_partitions
-from server.core.schema import build_check, table_settings
+from server.core.schema import build_check
+from server.core.schema import chunks_text_index_merges as step
+from server.core.table_settings import ENGINE_SQL, engine_params
 from server.knowledge.domain.docset import DocSetFilter, docset_sql
+from server.knowledge.store import lexical
 from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.destructive
@@ -56,21 +59,16 @@ def merges(ch_client: Any, monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable
     table's own value comes back at teardown."""
     from server.settings import settings
 
-    (engine,) = ch_client.query(
-        table_settings.ENGINE_SQL, parameters=table_settings.engine_params()
-    ).result_rows[0]
-    before = table_settings.current(str(engine))
+    (engine,) = ch_client.query(ENGINE_SQL, parameters=engine_params(step.TABLE)).result_rows[0]
+    before = step.current(str(engine))
 
     def set_merges(on: bool) -> None:
         monkeypatch.setattr(settings, "knowledge_text_index_merges", on)
-        assert table_settings.apply(ch_client, lambda stmt: {"alter_sync": 2}) == 0
-        (now,) = ch_client.query(
-            table_settings.ENGINE_SQL, parameters=table_settings.engine_params()
-        ).result_rows[0]
-        assert table_settings.current(str(now)) == table_settings.wanted()
+        assert step.apply(ch_client, lambda stmt: {"alter_sync": 2}) == 0
+        assert step.pending(ch_client) is None
 
     yield set_merges
-    ch_client.command(table_settings.statement(before), settings={"alter_sync": 2})
+    ch_client.command(step.statement(before), settings={"alter_sync": 2})
 
 
 async def _write(ch: Any, org: str, batch: str, *, needle_rows: int) -> None:
@@ -113,15 +111,34 @@ def _merge(ch_client: Any) -> None:
     assert parts == 1
 
 
-def _lacking_in_month(ch_client: Any) -> dict[str, int]:
+def _lacking(ch_client: Any, partition: str | None = PARTITION) -> dict[str, int]:
+    """Index name -> the active parts of the month, or of the table with None, that lack
+    it, by `build_check`'s probe."""
     out = {}
-    for name, column in table_settings.CHUNKS_TEXT_INDEXES.items():
-        sql = build_check.index_probe_sql("loom.chunks", column, in_partition=True)
-        plan = "\n".join(
-            str(r[0]) for r in ch_client.query(sql, parameters={"partition": PARTITION}).result_rows
-        )
-        out[name] = build_check.parts_lacking_index(plan, name)
+    for name, column in step.CHUNKS_TEXT_INDEXES.items():
+        sql = build_check.index_probe_sql(step.TABLE, column, in_partition=partition is not None)
+        bound = None if partition is None else {"partition": partition}
+        rows = ch_client.query(sql, parameters=bound).result_rows
+        out[name] = build_check.parts_lacking_index("\n".join(str(r[0]) for r in rows), name)
     return out
+
+
+# The skip step that applies the AND and OR of every skip index's answer: the token
+# guard's OR over two columns prunes there, where neither index step alone can.
+COMBINED = "<Combined skip indexes>"
+
+
+def _granules(rows: list[dict[str, Any]], index: str) -> tuple[int, int]:
+    """(initial, selected) granules of the skip step named `index` in the plan an
+    `EXPLAIN json = 1, indexes = 1` answered with `rows`."""
+    stack = [p["Plan"] for p in json.loads("\n".join(str(v) for r in rows for v in r.values()))]
+    while stack:
+        node = stack.pop()
+        for found in node.get("Indexes") or []:
+            if found.get("Type") == "Skip" and found.get("Name") == index:
+                return int(found["Initial Granules"]), int(found["Selected Granules"])
+        stack.extend(node.get("Plans") or [])
+    raise AssertionError(f"the plan reads no {index} step")
 
 
 async def _literal_granules(ch: Any, org: str) -> tuple[int, int]:
@@ -133,14 +150,46 @@ async def _literal_granules(ch: Any, org: str) -> tuple[int, int]:
         f"EXPLAIN json = 1, indexes = 1 SELECT source_uri FROM loom.chunks WHERE {where}",
         {**params, "org": org, "ns": NS},
     )
-    stack = [p["Plan"] for p in json.loads("\n".join(str(v) for r in rows for v in r.values()))]
-    while stack:
-        node = stack.pop()
-        for step in node.get("Indexes") or []:
-            if step.get("Type") == "Skip" and step.get("Name") == "content_text":
-                return int(step["Initial Granules"]), int(step["Selected Granules"])
-        stack.extend(node.get("Plans") or [])
-    raise AssertionError("the plan reads no content_text step")
+    return _granules(rows, "content_text")
+
+
+class _Explained:
+    """A client that sends each statement as `EXPLAIN json = 1, indexes = 1` and keeps
+    its plan."""
+
+    def __init__(self, ch: Any) -> None:
+        self.ch = ch
+        self.plans: list[list[dict[str, Any]]] = []
+
+    async def query_all(
+        self, sql: str, params: dict[str, Any] | None = None, *, settings: Any = None
+    ) -> list[dict[str, Any]]:
+        explain = f"EXPLAIN json = 1, indexes = 1 {sql}"
+        self.plans.append(await self.ch.query_all(explain, params, settings=settings))
+        return []
+
+
+async def _guard_granules(ch: Any, org: str) -> tuple[int, int]:
+    """(initial, selected) granules of the combined skip step in the plan of the ranked
+    lexical statement for the needle over the org's namespace, which only the token
+    guard names a text index in."""
+    where = [
+        "org = {org:String}",
+        "namespace IN {nss:Array(String)}",
+        "embedding_model = {model:String}",
+    ]
+    params = {
+        "org": org,
+        "nss": [NS],
+        "model": MODEL,
+        "toks": [NEEDLE],
+        "idfs": [1.0],
+        "avgdl": 4.0,
+    }
+    explained = _Explained(ch)
+    await lexical.ranked(explained, where, params, window=50)
+    (plan,) = explained.plans
+    return _granules(plan, COMBINED)
 
 
 async def _page(ch: Any, org: str) -> list[str]:
@@ -170,44 +219,38 @@ async def _page(ch: Any, org: str) -> list[str]:
     return [h.source_uri for h in page.hits]
 
 
-async def _literal_path(ch: Any) -> str | None:
-    from server.knowledge.app import literal_path
-
-    literal_path._CACHE.clear()
-    return await literal_path.for_search(DocSetFilter(contains=LITERAL), [], ch)
-
-
 async def test_merges_keep_both_indexes_only_with_the_setting_on(
     ch: Any, ch_client: Any, merges: Callable[[bool], None]
 ) -> None:
     """Fails when a merge with the setting on leaves out an index, when a literal filter
-    reads every granule of the merged part there, when the path reads `scan` once every
-    part holds both indexes, when the setting off leaves an index on a merged part, or
-    when the ranked page differs between the two states or holds another org's chunk."""
+    or the ranking's token guard reads every granule of the merged part there, when the
+    setting off leaves an index on a merged part, or when the ranked page differs between
+    the two states or holds another org's chunk."""
     org, other = unique_org("text-merges"), unique_org("text-merges-other")
     merges(True)
     for batch in ("b0", "b1", "b2"):
         await _write(ch, org, batch, needle_rows=20 if batch == "b0" else 0)
     await _write(ch, other, "other", needle_rows=ROWS)
     _merge(ch_client)
-    assert _lacking_in_month(ch_client) == {"content_text": 0, "context_text": 0}
-    initial, selected = await _literal_granules(ch, org)
-    assert 0 < selected < initial
+    assert _lacking(ch_client) == {"content_text": 0, "context_text": 0}
+    for granules in (_literal_granules, _guard_granules):
+        initial, selected = await granules(ch, org)
+        assert 0 < selected < initial, granules.__name__
     # The turn-on procedure's builds, for the parts merged before the change.
     args = ["--table", "chunks", "--poll-s", "0.2", "--yes"]
-    for index in table_settings.CHUNKS_TEXT_INDEXES:
+    for index in step.CHUNKS_TEXT_INDEXES:
         assert materialize_partitions.main([*args, "--index", index], ch=ch_client) == 0
-    assert await _literal_path(ch) == "index"
+    assert _lacking(ch_client, None) == {"content_text": 0, "context_text": 0}
     kept = await _page(ch, org)
     assert len(kept) == 20 and all(uri.startswith("kb://b0/") for uri in kept)
 
     merges(False)
     await _write(ch, org, "b3", needle_rows=0)
     _merge(ch_client)
-    assert _lacking_in_month(ch_client) == {"content_text": 1, "context_text": 1}
-    initial, selected = await _literal_granules(ch, org)
-    assert selected == initial
-    assert await _literal_path(ch) == "scan"
+    assert _lacking(ch_client) == {"content_text": 1, "context_text": 1}
+    for granules in (_literal_granules, _guard_granules):
+        initial, selected = await granules(ch, org)
+        assert selected == initial, granules.__name__
     assert await _page(ch, org) == kept
     theirs = await _page(ch, other)
     assert len(theirs) == 50 and all(uri.startswith("kb://other/") for uri in theirs)

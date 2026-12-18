@@ -71,10 +71,11 @@ each field means is in [monitoring](./monitoring.md#health-checks).
     exclude_materialize_skip_indexes_on_merge = '<existing list>,<index name>';
   ```
 
-  On `loom.chunks`, whose two text indexes `LOOM_KNOWLEDGE_TEXT_INDEX_MERGES` keeps through
-  merges, set it to `false` on every process and run `loom migrate` instead: each run sets
-  that table's exclusion from the setting and would undo an edit by hand
-  ([text indexes through merges](upgrades.md#text-indexes-on-document-chunks-through-merges)).
+  For `content_text` or `context_text` on `loom.chunks`, set
+  `LOOM_KNOWLEDGE_TEXT_INDEX_MERGES=false` on every process and run `loom migrate` instead:
+  each run adds or removes those two names from the setting and would undo an edit of them
+  by hand ([text indexes through merges](upgrades.md#text-indexes-on-document-chunks-through-merges)).
+  Any other `chunks` index is excluded as above, and `loom migrate` keeps it.
 
   Part counts fall within minutes once merges succeed. Do not drop the index first
   (rebuilding it later rewrites the table), and do not only raise

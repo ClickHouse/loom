@@ -279,8 +279,9 @@ nothing and is recorded.
 ## Text indexes on document chunks through merges
 
 `loom.chunks` carries two text indexes, `content_text` and `context_text`, which a
-`knowledge.search` literal filter (`contains`, `match: "all"`) reads. By default merges
-leave both out, so a merged part has neither and the filter scans it.
+`knowledge.search` literal filter (`contains`, `match: "all"`) and its ranked lexical leg
+read. By default merges leave both out, so a merged part has neither and both read all of
+its rows in scope.
 `LOOM_KNOWLEDGE_TEXT_INDEX_MERGES=true` keeps both through merges
 ([merges and skip indexes](../architecture/clickhouse.md#merges-and-skip-indexes)). Each
 merge then builds the two indexes, which costs merge CPU and disk writes in proportion to
@@ -291,11 +292,11 @@ To turn it on:
 1. Set `LOOM_KNOWLEDGE_TEXT_INDEX_MERGES=true` on every process, the server and the
    workers alike. A process with the other value flips the table back at its next
    `loom migrate`.
-2. Run `loom migrate`. After the files it sets the table's
-   `exclude_materialize_skip_indexes_on_merge` to `''` with one
-   `ALTER TABLE ... MODIFY SETTING` and prints the new value; a rerun sends nothing. A
-   boot applies it only when it applies migration files, and `loom migrate --dry-run`
-   prints the statement it would send.
+2. Run `loom migrate`. After the files it removes the two indexes from the table's
+   `exclude_materialize_skip_indexes_on_merge` with one `ALTER TABLE ... MODIFY SETTING`,
+   keeping any other index the setting names, and prints that merges keep them; a rerun
+   sends nothing. A boot applies it only when it applies migration files, and
+   `loom migrate --dry-run` prints the statement it would send.
 3. Build the indexes into the parts merged before the change, out of band, a partition at
    a time:
 
@@ -311,7 +312,7 @@ To turn it on:
    ([merges are failing](troubleshooting.md#writes-fail-with-too_many_parts-or-merges-are-failing)).
 
 To turn it off, set `LOOM_KNOWLEDGE_TEXT_INDEX_MERGES=false` on every process and run
-`loom migrate`: it sets the exclusion back to `'content_text,context_text'`. Parts merged
+`loom migrate`: it adds both indexes back to the exclusion. Parts merged
 from then on carry neither index, and the parts that have them keep them until their next
 merge. This is also the repair when merges on `chunks` fail on one of the two indexes.
 

@@ -26,6 +26,8 @@ MODEL = "embed-a"
 ALPHABET: dict[str, tuple[str, str]] = {
     "tilde": ("", "git reset head~1 now"),
     "control-byte": ("", "one\x01two three"),
+    "unit-separator": ("", "left\x1fright"),
+    "del": ("", "x\x7fy z"),
     # A word made only of bytes the text indexes split at: no index token stands for it.
     "tildes": ("", "see ~~~ here"),
     "underscore": ("snake_case", "__init__ name_"),
@@ -45,6 +47,9 @@ CASES: list[tuple[list[str], set[str]]] = [
     (["head~1"], {"tilde"}),
     (["one"], set()),
     (["one\x01two"], {"control-byte"}),
+    (["left"], set()),
+    (["left\x1fright"], {"unit-separator"}),
+    (["x\x7fy"], {"del"}),
     (["~~~"], {"tildes"}),
     (["~~~", "window"], {"tildes", "context-only", "mixed-case"}),
     (["init"], {"underscore"}),
