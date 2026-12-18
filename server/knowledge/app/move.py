@@ -700,16 +700,20 @@ async def _delete_source(doc: DocumentRow) -> bool:
             actor=writer_actor(),
             in_pg_commit=pg.enabled(),
         ):
-            await documents_repo.insert_one(
-                documents_repo.build_document_row(
-                    doc,
-                    version=documents_repo.version_past(doc.version),
-                    superseded_at=naive_utc_now(),
-                ),
-                admission=NO_NEW_TEXT,
-                over=doc.version,
-                retire_older=True,
-            )
+            try:
+                await documents_repo.insert_one(
+                    documents_repo.build_document_row(
+                        doc,
+                        version=documents_repo.version_past(doc.version),
+                        superseded_at=naive_utc_now(),
+                    ),
+                    admission=NO_NEW_TEXT,
+                    over=doc.version,
+                    retire_older=True,
+                )
+            except writes.STORE_REFUSALS:  # refused before it wrote anything: no record
+                governance_journal.removed_nothing()
+                raise
     except PublicationPending:  # committed: the delivery worker publishes it
         return False
     return True
@@ -739,7 +743,7 @@ async def _delete_and_record(
     # Refused under the Postgres authority, or by a legal hold placed, or the holds unread,
     # since the call's check (the store refuses its tombstone): not deleted, and its copy
     # is taken back. The call's other documents still move (`_raise_first`).
-    except (HeadMoved, DocumentErased, LegalHoldError, HoldsUnreadableError):
+    except writes.STORE_REFUSALS:
         if copy is not None:
             await _remove_copy(copy)
         raise

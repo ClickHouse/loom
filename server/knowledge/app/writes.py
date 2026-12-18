@@ -18,7 +18,7 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, AbstractContextManager, nullcontext
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 from server.core import governance_journal, org_quota, pg
 from server.core.ch import own_write_reads
@@ -30,6 +30,8 @@ from server.core.errors import (
     ChecksRequiredError,
     DocumentLockedError,
     DraftLimitError,
+    HoldsUnreadableError,
+    LegalHoldError,
     OverloadedError,
     PreconditionFailedError,
     ValidationError,
@@ -1761,6 +1763,13 @@ async def handle_knowledge_delete(
             return await _delete(input, review_route)
 
 
+# What the document store raises when it refuses a tombstone before it writes anything: a
+# head that moved since its read, an erasure of the document, a legal hold placed since the
+# call's check, or holds it could not read. Such a removal removed nothing, so under the
+# Postgres authority its governance record is dropped (`removed_nothing`).
+STORE_REFUSALS: Final = (HeadMoved, DocumentErased, LegalHoldError, HoldsUnreadableError)
+
+
 def _removal(path: str, org: str, namespace: str, uris: list[str]) -> Any:
     """The governance removal of the sources at `uris`, named by their address hashes (a
     record per page of them); a Postgres-held head writes its records in the tombstone's
@@ -1885,10 +1894,10 @@ async def _delete_found(
                 input.org, input.namespace, {input.source_uri: doc.version}
             )
             raise
-        except HeadMoved:
-            # The tombstone's commit was refused before it wrote anything: no record.
+        except STORE_REFUSALS as refused:
+            # The tombstone was refused before it wrote anything: no record.
             governance_journal.removed_nothing()
-            if input.expected_revision is None:
+            if not isinstance(refused, HeadMoved) or input.expected_revision is None:
                 raise
             moved = await _settled_after_head_moved(input.org, input.namespace, input.source_uri)
             return _delete_conflict(moved.live.current())
@@ -3316,6 +3325,12 @@ async def _bulk_delete_judged(
             )
         except PublicationPending:  # committed: their datasets go now, as on success
             await datasets_repo.forget_published(input.org, input.namespace, retired)
+            raise
+        except STORE_REFUSALS:
+            # Refused before they wrote anything: with nothing retired before them (the
+            # counts so far are what went of the sources with no tombstone), no record.
+            if not any(n for u, n in counts.items() if u not in live_uris):
+                governance_journal.removed_nothing()
             raise
         actor = writer_actor()
         await document_effects.after_delete_many(

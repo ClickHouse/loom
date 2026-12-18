@@ -22,6 +22,7 @@ from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
 from server.core.errors import (
     BackendUnavailableError,
+    GovernanceOutboxUnavailable,
     PastTimeUnsupportedError,
     ValidationError,
 )
@@ -1168,6 +1169,8 @@ async def _delete_version_locked(
             return answer or MemoryDeleteVersionOutput(tombstoned=False, found=False)
         except Exception as e:  # a recorded check must remain owed on an uncertain result
             raise _check_deferred(e) from e
+    except GovernanceOutboxUnavailable:  # its record was refused: nothing was written
+        raise
     except Exception as e:  # a retry finishes it, or the worker once the check is recorded
         raise _check_deferred(e) from e
     try:
@@ -1833,11 +1836,16 @@ async def handle_memory_clear(input: MemoryClearInput) -> MemoryClearOutput:
     # The tombstoned rows are read back only for a namespace with a webhook that takes them.
     subscribed = await webhooks.subscribers(input.org, input.namespace, "memory.tombstoned")
     # The record names the filter, not the rows: the clear tombstones what it finds. An
-    # open axis is "*" in the body and the identity columns alike, never "-", which is
-    # the value of a row with no agent or user.
+    # open axis (the session's always) is "*" in the body and the identity columns alike,
+    # never "-", which is the value of a row with no agent, user or session.
     scope_agent = "*" if agent is None else agent
     scope_user = "*" if user_id is None else user_id
-    filter_ = {"agent": scope_agent, "user_id": scope_user, "before": naive_utc_now().isoformat()}
+    filter_ = {
+        "agent": scope_agent,
+        "user_id": scope_user,
+        "session_id": "*",
+        "before": naive_utc_now().isoformat(),
+    }
     async with governance_journal.removal(
         "memory.clear",
         org=input.org,
@@ -1846,6 +1854,7 @@ async def handle_memory_clear(input: MemoryClearInput) -> MemoryClearOutput:
         actor=writer_actor(),
         agent=scope_agent,
         user_id=scope_user,
+        session_id="*",
         in_pg_commit=pg.enabled(),
     ):
         counts = await memory_repo.bulk_tombstone_scope(

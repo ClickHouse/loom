@@ -135,16 +135,21 @@ async def test_memory_delete_records_the_calls_identity(api: _Api, ch_client: An
 
 
 async def test_memory_clear_records_its_filter(api: _Api, ch_client: Any) -> None:
-    """A clear of every user's rows names the open axis "*" in its body and its identity
-    columns alike, never "-", the value of a row with no user."""
+    """A clear of every user's rows names the open axes "*", the user's and the session's,
+    in its body and its identity columns alike, never "-", the value of a row with no user
+    or session."""
     await api.ok("memory.set", agent="planner", memory_key="a", value="the plan for monday")
     rid, _ = await api.ok("memory.clear", agent="planner", confirm_subject="planner")
     rows = await _recorded(ch_client, rid)
     if rows:
         assert _kinds(rows) == ["memory.clear"] and "monday" not in rows[0]["body"]
         body = json.loads(rows[0]["body"])
-        assert (body["agent"], body["user_id"]) == ("planner", "*")
-        assert (rows[0]["agent"], rows[0]["user_id"]) == ("planner", "*")
+        assert (body["agent"], body["user_id"], body["session_id"]) == ("planner", "*", "*")
+        assert (rows[0]["agent"], rows[0]["user_id"], rows[0]["session_id"]) == (
+            "planner",
+            "*",
+            "*",
+        )
 
 
 async def test_knowledge_bulk_delete_records_the_addresses(api: _Api, ch_client: Any) -> None:

@@ -1,4 +1,5 @@
-"""A deletion refuses only the exact fact its tombstone actually removes."""
+"""A deletion refuses only the exact fact its tombstone actually removes, and one whose
+governance record could not be written answers that refusal."""
 
 from datetime import datetime
 from unittest.mock import AsyncMock
@@ -275,3 +276,42 @@ async def test_a_foreign_row_at_the_intended_tombstone_version_is_preserved(
     lift.assert_awaited_once()
     assert lift.call_args.args[0].value == "second"
     retire.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_refused_governance_record_answers_its_reason_and_defers_nothing(
+    store, monkeypatch
+):
+    """Fails when a delete whose governance record could not be written answers the
+    deferred 503, or writes a `deferred` audit row: nothing was recorded or written, so the
+    answer is the record's own refusal."""
+    from contextlib import asynccontextmanager
+
+    from server.core.errors import GovernanceOutboxUnavailable
+    from server.core.store import governance_outbox
+    from server.observability import audit
+    from server.settings import settings
+
+    @asynccontextmanager
+    async def held(*key):
+        yield
+
+    async def refused(rows, **kwargs):
+        raise OSError("outbox down")
+
+    tombstone, emitted = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(handlers.key_write_lock.key_write_locks, "hold", held)
+    monkeypatch.setattr(settings, "governance_journal_store", "bucket")
+    monkeypatch.setattr(governance_outbox, "insert_ch", refused)
+    monkeypatch.setattr(handlers, "_write_tombstone_row", tombstone)
+    monkeypatch.setattr(audit, "emit", emitted)
+    fields = {"checked", "tombstone", "checked_state_sha256"}
+    delete = MemoryDeleteVersionInput(
+        **{k: v for k, v in _check().items() if k not in fields}, version=10
+    )
+    with pytest.raises(GovernanceOutboxUnavailable) as raised:
+        await handlers.handle_memory_delete_version(delete)
+    assert raised.value.extra["reason"] == "governance_outbox_unavailable"
+    store.record_delete_check.assert_not_awaited()
+    tombstone.assert_not_awaited()
+    emitted.assert_not_awaited()

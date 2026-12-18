@@ -1,9 +1,9 @@
 """A namespace under an active legal hold is never removed: `namespace.delete` (and with it
 `collection.delete`) answers 423 naming the holds, read under the lock a placement writes
-under, before `namespace.delete` records its removal; unread holds answer 503; `tracker.source.remove` keeps and names a held namespace;
-`namespace_gc` skips one and counts it, and stops on an org whose holds it cannot read.
-`code.repo.remove`'s refusal and a hold landing during it are in
-tests/unit/test_code_repo_remove.py."""
+under, before `namespace.delete` records its removal; unread holds answer 503;
+`tracker.source.remove` keeps and names a held namespace; `namespace_gc` skips one and
+counts it, and stops on an org whose holds it cannot read. `code.repo.remove`'s refusal
+and a hold landing during it are in tests/unit/test_code_repo_remove.py."""
 
 from __future__ import annotations
 

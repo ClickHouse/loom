@@ -119,6 +119,18 @@ def test_paged_bodies_fit():
     assert governance_journal.paged("ids", []) == [{"ids": []}]
 
 
+def test_paged_bodies_of_long_names_fit():
+    """Fails when a page of 200 names at the namespace length limit (128 characters) is
+    cut by count alone: its body would be over BODY_MAX_BYTES, and the removal answers 500
+    on every retry."""
+    names = [f"{n:03d}" + "n" * 125 for n in range(200)]
+    bodies = governance_journal.paged("namespaces", names, repo="acme/widgets")
+    assert len(bodies) == 2
+    assert [n for b in bodies for n in b["namespaces"]] == names
+    for body in bodies:
+        governance_journal.canonical(body)
+
+
 async def test_record_ids(monkeypatch, outbox):
     _stores(monkeypatch, objects="s3", authority="clickhouse")
     token = request_id_var.set("req-1")

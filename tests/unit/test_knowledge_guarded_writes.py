@@ -20,6 +20,7 @@ from server.core.store import governance_outbox
 from server.knowledge.api.models_knowledge import (
     KnowledgeAddInput,
     KnowledgeBulkAddInput,
+    KnowledgeBulkDeleteInput,
     KnowledgeDeleteInput,
     KnowledgeUpdateMetadataInput,
     KnowledgeUpsertInput,
@@ -388,6 +389,17 @@ def _postgres_at_the_row(store: _Claimed, monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setattr(documents_repo, "insert_many", an_unclaimed_write_lands)
 
 
+def _recorded(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The kinds of the governance records written to the Postgres outbox from now on."""
+    recorded: list[str] = []
+
+    async def insert_pg(rows: list[dict[str, Any]], *, conn: Any) -> None:
+        recorded.extend(r["kind"] for r in rows)
+
+    monkeypatch.setattr(governance_outbox, "insert_pg", insert_pg)
+    return recorded
+
+
 def test_guarded_delete_postgres_head_moved(
     monkeypatch: pytest.MonkeyPatch, store: _Claimed
 ) -> None:
@@ -395,18 +407,34 @@ def test_guarded_delete_postgres_head_moved(
     document or writes a governance record: replaying the record would delete a document
     the call kept."""
     _postgres_at_the_row(store, monkeypatch)
-    recorded: list[dict[str, Any]] = []
-
-    async def insert_pg(rows: list[dict[str, Any]], *, conn: Any) -> None:
-        recorded.extend(rows)
-
-    monkeypatch.setattr(governance_outbox, "insert_pg", insert_pg)
+    recorded = _recorded(monkeypatch)
     out = _delete(expected=1)
     assert (out.outcome, out.revision, out.deleted) == ("conflict", 2, False)
     with pytest.raises(HeadMoved):
         _delete()
     assert store.documents[URI].superseded_at is None
     assert recorded == []
+
+
+@pytest.mark.parametrize("leftovers", [False, True])
+def test_bulk_delete_postgres_head_moved(
+    monkeypatch: pytest.MonkeyPatch, store: _Claimed, leftovers: bool
+) -> None:
+    """Fails when a bulk delete whose tombstones' commit the moved head refused deletes the
+    document, or writes a governance record although nothing went before the refusal:
+    replaying it would delete a document the call kept. The leftover chunks of a deleted
+    source it retired first keep the record."""
+    if leftovers:
+        _guarded("b text", 0, uri="b")
+        _delete("b")
+        store.retired = {pair for pair in store.retired if pair[0] != "b"}
+    _postgres_at_the_row(store, monkeypatch)
+    recorded = _recorded(monkeypatch)
+    body = KnowledgeBulkDeleteInput(org="o", namespace="n", source_uris=[URI, "b"])
+    with pytest.raises(HeadMoved):
+        asyncio.run(kh.handle_knowledge_bulk_delete(body))
+    assert store.documents[URI].superseded_at is None
+    assert recorded == (["knowledge.bulk_delete"] if leftovers else [])
 
 
 def _metadata(**edit: Any) -> Any:

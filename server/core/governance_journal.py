@@ -61,8 +61,8 @@ OUTBOX_MIGRATION: Final = 278
 BODY_MAX_BYTES: Final = 16_384
 # not a setting: as BODY_MAX_BYTES; a long list is paged (`paged`)
 BODY_MAX_IDS: Final = 500
-# The ids one body of a paged list holds (`paged`): 200 SHA-256 hex digests with their
-# quotes and commas take 13.4 KB.
+# The most ids one body of a paged list holds (`paged`): 200 SHA-256 hex digests with their
+# quotes and commas take 13.4 KB. A page of longer ids holds fewer, cut at BODY_MAX_BYTES.
 BODY_PAGE_IDS: Final = 200
 # A free-text value up to this many bytes of JSON is recorded as given, a longer one by
 # its SHA-256 and length (`text_field`).
@@ -478,12 +478,16 @@ def outbox_store() -> Literal["clickhouse", "postgres"] | None:
     return pg.authority()
 
 
+def _dumps(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
 def canonical(body: Mapping[str, Any]) -> str:
     """The body as stored: sorted keys, no spaces, UTF-8. Refuses a content key at any
     depth, a list of more than BODY_MAX_IDS items and more than BODY_MAX_BYTES: a
     ValueError, a caller's bug, since bodies are built from ids."""
     _check_body(body)
-    text = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    text = _dumps(body)
     if len(text.encode()) > BODY_MAX_BYTES:
         raise ValueError(f"a governance record body is over {BODY_MAX_BYTES} bytes")
     return text
@@ -503,13 +507,20 @@ def _check_body(value: Any) -> None:
 
 
 def paged(key: str, ids: Sequence[Any], **rest: Any) -> list[dict[str, Any]]:
-    """The bodies of a removal over a long list: `rest` and a page of at most
-    BODY_PAGE_IDS of `ids` under `key` each, one record per page."""
-    items = list(ids)
-    return [
-        {**rest, key: items[i : i + BODY_PAGE_IDS]}
-        for i in range(0, max(len(items), 1), BODY_PAGE_IDS)
-    ]
+    """The bodies of a removal over a long list: `rest` and a page of `ids` under `key`
+    each, one record per page. A page holds at most BODY_PAGE_IDS ids, and fewer when
+    theirs would take its body over BODY_MAX_BYTES (long names)."""
+    room = BODY_MAX_BYTES - len(_dumps({**rest, key: []}).encode())
+    pages: list[list[Any]] = [[]]
+    used = 0
+    for item in ids:
+        size = len(_dumps(item).encode()) + 1  # with its comma
+        if pages[-1] and (len(pages[-1]) == BODY_PAGE_IDS or used + size > room):
+            pages.append([])
+            used = 0
+        pages[-1].append(item)
+        used += size
+    return [{**rest, key: page} for page in pages]
 
 
 def text_field(key: str, value: str) -> dict[str, Any]:
@@ -729,8 +740,8 @@ async def commit_pending(conn: Any) -> None:
 
 
 def removed_nothing() -> None:
-    """Inside a Postgres-held removal whose block removed nothing after all (its head
-    commit was refused, the head having moved): the records no commit wrote are dropped,
+    """Inside a Postgres-held removal whose block removed nothing after all (its store
+    refused the commit before writing anything): the records no commit wrote are dropped,
     so none is written on the way out. No-op in a removal that recorded before its block."""
     pending = _pending.get()
     if pending is not None:

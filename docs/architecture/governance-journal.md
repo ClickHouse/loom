@@ -27,9 +27,15 @@ A removal runs inside `governance_journal.removal(path, ...)`:
    raises, the record is written on the way out: a commit may have landed although its
    caller saw an error, and replaying a restrictive record only restricts. A block that
    knows it removed nothing drops the record instead (`removed_nothing`): a
-   `knowledge.delete` whose tombstone commit was refused because the head moved. A row per
-   record id is kept, so a record written twice is stored once. A failed write on the way
-   out never hides the block's own error.
+   `knowledge.delete`, a `knowledge.bulk_delete` or the source side of a `knowledge.move`
+   whose tombstone the document store refused before writing anything, because the head
+   moved, an erasure removed the document, a legal hold was placed since the call's check
+   or the holds could not be read. A `knowledge.bulk_delete` that retired chunks of
+   already-deleted or orphaned sources before that refusal keeps its record. A
+   `memory.delete_version` whose tombstone was refused keeps its record too: it then
+   reconciles the key, which can write the tombstone after all. A row per record id is
+   kept, so a record written twice is stored once. A failed write on the way out never
+   hides the block's own error.
 
 A handler that reads before it writes enters its removal once the read found something to
 remove and its preconditions held, so a refused removal writes no record:
@@ -46,13 +52,16 @@ Postgres pages. An allowed `knowledge.bulk_delete` records every source it names
 not. Replaying such a record removes nothing.
 
 The identity columns of a record name the scope the removal was asked for. A
-`memory.clear` across every agent or every user stores `*` on that axis, in its body and
-its `agent` or `user_id` column alike: `-` is the value of a row with no agent or user.
+`memory.clear` stores `*` on each open axis, in its body and its identity columns alike:
+the agent or user axis when it clears every agent or every user, and always the session
+axis, since it clears every session's rows. `-` is the value of a row with no agent, user
+or session.
 
 A record body holds ids, offsets, filters and org-salted person hashes, never memory or
 document text: `canonical` refuses a `content`, `text`, `title`, `summary`, `query` or
 `prompt` key at any depth, a list of more than 500 items and a body over 16 KB. A removal
-over a long list writes one record per page of 200 ids (`paged`). A document is named by
+over a long list writes one record per page of at most 200 ids, fewer when long names
+would take the page over 16 KB (`paged`). A document is named by
 the SHA-256 of its address. A free-text value, an erasure's scope or a blacklist pattern,
 is recorded as given up to 4 KB of JSON, else by its SHA-256 and length (`text_field`):
 the erasure ledger and the pattern's row keep the whole text. An erasure's record has the
@@ -75,7 +84,7 @@ delete, so rows leave only as whole day partitions; an org's deletion keeps its 
 (build N-1's excepted, see [rolling upgrades](#rolling-upgrades)).
 Nothing reads or drops outbox rows yet. The default store (`''`) is on wherever originals
 go to the document bucket or Postgres holds live memory, so those deployments write rows
-from the upgrade on, with nothing set: one row per removal (one per page of 200 ids), of
+from the upgrade on, with nothing set: one row per removal (one per page of ids), of
 some 200 bytes plus a body of ids, usually under 1 KB. A deployment that serves ten
 removals a second adds under a million rows, a few hundred MB before compression, a day.
 
