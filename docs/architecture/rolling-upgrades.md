@@ -8528,13 +8528,13 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      `NAMESPACE_NOT_FOUND`; it reads only the names the erasure sends, refuses a name it
      refuses for sure whatever else could not be read, and otherwise refuses with a
      retryable 403 `AUTH_INSUFFICIENT` while the restricted set or a named namespace's
-     grant cannot be read, and with a 503 while the repository registry cannot be read;
-     N-1 admits each. A platform admin and the namespace's admins erase it on both
-     builds. N's `erasure.list` and `erasure.status` leave out a namespace-list saga that
-     names a namespace an org-wide read hides from the caller, which N-1 lists to an org
-     admin and serves by id to any flat token of the org; a platform admin is decided the
-     same way, so one that holds no grant on a restricted namespace no longer sees its
-     own namespace-list saga naming it, as for a namespace saga. N's `erasure.export`
+     grant cannot be read, and with a 503 while the repository registry or a grant map
+     cannot be read; N-1 admits each. A platform admin and the namespace's admins erase it
+     on both builds. N's `erasure.list` and `erasure.status` leave out a namespace-list saga
+     that names a namespace an org-wide read hides from the caller, which N-1 lists to an
+     org admin and serves by id to any flat token of the org; a platform admin that holds no
+     grant on a restricted namespace other than a repository no longer sees its own
+     namespace-list saga naming it, as for a namespace saga. N's `erasure.export`
      that cannot tell what to leave out refuses with a retryable 403, N-1's with one that
      is not. N also serves `org.admin.add`, `org.admin.remove`, `org.update`'s
      `add_org_admin` and `admin.users`' `is_org_admin`: N-1 answers the two ops as

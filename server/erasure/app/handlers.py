@@ -123,44 +123,55 @@ def _named_namespaces(input: ErasureRequestInput) -> list[str]:
     return []
 
 
+async def _shown(auth: AuthInfo, gate: authz.CachedGate, org: str, ns: str) -> bool | None:
+    """Whether an org-wide read shows `ns` to `auth`, as `auth_context.org_wide_read_hidden`
+    decides it for the whole org: a restricted namespace only where its gate admits a
+    viewer (a platform admin reads a repository there without a grant), a repository only
+    where the token without its own reach is admitted, but to a platform admin or a `*`
+    claim of the org, which read every repository. None when a grant or the restricted set
+    could not be read; the caller marks the answer the server's where that decides it.
+    Raises `ClassificationUnavailable` when the repository registry cannot be read and
+    `BackendUnavailableError` when a grant map cannot."""
+    try:
+        if await directory().is_restricted(org, ns):
+            verdict = await authz.restricted_verdict(auth, Role.VIEWER, org, ns)
+            if not verdict:
+                return verdict
+    except ClassificationUnavailable:
+        return None
+    if auth.has_role(Role.PLATFORM_ADMIN) or ("*" in auth.namespaces and auth.org in ("*", org)):
+        return True
+    if not await directory().is_repository(org, ns, self_service_off_too=True):
+        return True
+    return await gate.admits_without_reach(ns, Role.VIEWER)
+
+
 async def _refuse_hidden_namespace(input: ErasureRequestInput, auth: AuthInfo) -> None:
     """An org admin's org-wide view erases a namespace, a session or a namespace list only
-    where an org-wide read shows every namespace it names. One the read hides (a
-    restricted namespace it holds no grant and claim for, a repository its reach does not
-    cover, as `auth_context.org_wide_read_hidden` decides for the whole org) refuses the
-    whole request, before any saga, with the 404 `namespace.adopt` answers an unknown name
-    with. That 404 names no reason, though an unknown name's erasure is admitted, so it
-    tells a hidden name from a missing one. No namespace saga is left that its requester
-    cannot read; a session saga's status still asks admin of the namespace of anyone but
-    the session's owner. Only the names sent are read, and a name refused for sure is
-    refused whatever else could not be read. Otherwise a grant or a restricted set that
-    could not be read answers a retryable 403 that names no classification, as the gate's
-    own refusal does, and an unread repository registry the gate's 503. A user erasure
-    reaches every namespace, and a collection is erased though not read."""
+    where an org-wide read shows every namespace it names (`_shown`). One the read hides
+    (a restricted namespace it holds no grant and claim for, a repository its reach does
+    not cover) refuses the whole request, before any saga, with the 404 `namespace.adopt`
+    answers an unknown name with. That 404 names no reason, though an unknown name's
+    erasure is admitted, so it tells a hidden name from a missing one. No namespace saga
+    is left that its requester cannot read; a session saga's status still asks admin of
+    the namespace of anyone but the session's owner. Only the names sent are read, and a
+    name refused for sure is refused whatever else could not be read. Otherwise a grant
+    or a restricted set that could not be read answers a retryable 403 that names no
+    classification, as the gate's own refusal does, and an unread repository registry or
+    grant map the gate's 503. A user erasure reaches every namespace, and a collection is
+    erased though not read."""
     names = _named_namespaces(input)
     gate = authz.CachedGate(auth, input.org)
     unverified = False
-    registry_unread: ClassificationUnavailable | None = None
+    # A store that could not be read: raised once no name is refused for sure.
+    outage: ClassificationUnavailable | BackendUnavailableError | None = None
     with repositories_read_once(names):
         for ns in names:
             try:
-                restricted = await directory().is_restricted(input.org, ns)
-                shown = (
-                    await authz.restricted_verdict(auth, Role.VIEWER, input.org, ns)
-                    if restricted
-                    else True
-                )
-            except ClassificationUnavailable:
-                shown = None
-            if shown:
-                try:
-                    repository = await directory().is_repository(
-                        input.org, ns, self_service_off_too=True
-                    )
-                except ClassificationUnavailable as e:
-                    registry_unread = e
-                    continue
-                shown = not repository or await gate.admits_without_reach(ns, Role.VIEWER)
+                shown = await _shown(auth, gate, input.org, ns)
+            except (ClassificationUnavailable, BackendUnavailableError) as e:
+                outage = e
+                continue
             if shown is None:
                 unverified = True
             elif not shown:
@@ -174,10 +185,12 @@ async def _refuse_hidden_namespace(input: ErasureRequestInput, auth: AuthInfo) -
             "this caller may read; retry",
             **unverified_class("AUTH_INSUFFICIENT", True),
         )
-    if registry_unread is not None:
+    if isinstance(outage, ClassificationUnavailable):
         raise BackendUnavailableError(
             "the repository registry could not be read", operation="code_repos"
-        ) from registry_unread
+        ) from outage
+    if outage is not None:
+        raise outage
 
 
 async def require_session_rollout() -> None:
@@ -753,11 +766,21 @@ async def _authorize_status_read(row: RequestStatusRow) -> bool:
     if auth.org not in ("*", row_org) or auth.has_ns_roles():
         return False
     try:
-        named = set(parse_namespace_list(str(row["scope_value"])))
+        named = parse_namespace_list(str(row["scope_value"]))
     except ValueError:  # a value no ledger row holds: `begin_erasure` stores the parsed list
         return False
-    hidden = await auth_context.org_wide_read_hidden(row_org)
-    return "*" not in hidden and not named & set(hidden)
+    gate = authz.CachedGate(auth, row_org)
+    with repositories_read_once(named):
+        for ns in named:
+            try:
+                shown = await _shown(auth, gate, row_org, ns)
+            except ClassificationUnavailable:  # the repository registry
+                shown = None
+            if shown is None:
+                note_answered_unverified()
+            if not shown:
+                return False
+    return True
 
 
 async def handle_erasure_status(input: ErasureStatusInput) -> ErasureStatusOutput:
