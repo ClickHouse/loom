@@ -15,7 +15,13 @@ import { Icon } from "@clickhouse/click-ui/Icon";
 import { Link } from "@clickhouse/click-ui/Link";
 import { Select } from "@clickhouse/click-ui/Select";
 import { SearchField } from "@clickhouse/click-ui/SearchField";
-import { browseNamespaces, type BrowseEntry, type MyNamespaceEntry, type OrgNamespace } from "../api";
+import {
+  browseNamespaces,
+  type BrowseEntry,
+  type CompletableEntry,
+  type MyNamespaceEntry,
+  type OrgNamespace,
+} from "../api";
 import { invalidateShared, sharedMine } from "../lib/sharedReads";
 import { sharedOrgNamespaces } from "../lib/ownReach";
 import { hasOwnReach } from "../lib/role";
@@ -35,7 +41,7 @@ import {
 } from "../lib/namespace";
 import { RANK } from "../lib/canCall";
 import { roleOnNamespace } from "../lib/namespaceRole";
-import { canEditGuide } from "../lib/namespaceUpdate";
+import { AUTO_REGISTER_TAG, canEditGuide, ownerSetupLine } from "../lib/namespaceUpdate";
 import { callReason } from "../lib/callReason";
 import { CreateNamespaceDialog } from "../flows/CreateNamespaceDialog";
 import { InvitationCard } from "./InvitationCard";
@@ -140,6 +146,8 @@ export function Browse() {
   // Where a client token reads through its creator's grant (`inherited`): it has none to leave.
   const [inherited, setInherited] = useState<Set<string>>(new Set());
   const [mineRows, setMineRows] = useState<MyNamespaceEntry[] | null>(null);
+  // The namespaces the caller may set up as the owner a first write named (list_mine's).
+  const [completes, setCompletes] = useState<CompletableEntry[]>([]);
   const [pending, setPending] = useState<Set<string>>(new Set());
   // Namespaces I can invite to (admin, active), memory ones and code / tracker ones apart.
   const [adminNs, setAdminNs] = useState<MyNamespaceEntry[]>([]);
@@ -201,6 +209,7 @@ export function Browse() {
       // A failed membership read keeps the standing the page last read (none in a new org).
       if (mineResult) {
         setMineRows(mineResult);
+        setCompletes(mineResult.completes_registration ?? []);
         setMine(new Set(mineResult.map((r) => r.namespace)));
         // Roles held only: a request's own row holds none until it is approved.
         setMyRole(new Map(mineResult.filter((r) => r.status !== "pending").map((r) => [r.namespace, r.role] as const)));
@@ -216,6 +225,7 @@ export function Browse() {
   // Another org's standing is not this one's; a Retry keeps it, as a failed membership read does.
   useEffect(() => {
     setMineRows(null);
+    setCompletes([]);
     setMine(new Set());
     setMyRole(new Map());
     setInherited(new Set());
@@ -276,11 +286,24 @@ export function Browse() {
     (r) => !isCodeKind(r.kind) && !isTrackerKind(r.kind) && !isCollectionName(r.namespace),
   );
   // An org admin manages every memory namespace of its org (`authz.org_reach`): the org's
-  // list adds those no admin grant names, in name order after them.
+  // list adds those no admin grant names, in name order after them. The owner a first write
+  // named sets its namespace up with no admin grant, until someone else joins.
   const orgManaged = useMemo(() => new Set((orgRows?.rows ?? []).map((r) => r.namespace)), [orgRows]);
-  const managedMemory: Array<{ namespace: string; visibility: string; description?: string }> = [
+  const managedMemory: ManagedRow[] = [
     ...granted,
-    ...(orgRows?.rows ?? []).filter((r) => !granted.some((g) => g.namespace === r.namespace)),
+    ...completes
+      .filter(
+        (r) =>
+          !isCodeKind(r.kind) &&
+          !isTrackerKind(r.kind) &&
+          !orgManaged.has(r.namespace) &&
+          !granted.some((g) => g.namespace === r.namespace),
+      )
+      .map((r) => ({ ...r, setup: true })),
+    ...(orgRows?.rows ?? [])
+      .filter((r) => !granted.some((g) => g.namespace === r.namespace))
+      // A first write that named no person leaves the namespace with no owner.
+      .map((r) => ({ ...r, ownerless: !r.owner_email && r.tags.includes(AUTO_REGISTER_TAG) })),
   ];
   const managedCode = adminNs.filter((r) => isCodeKind(r.kind));
   const managedTracker = adminNs.filter((r) => isTrackerKind(r.kind));
@@ -540,7 +563,8 @@ export function Browse() {
                   visibility={r.visibility}
                   description={r.description}
                   members={memberCount(r.namespace)}
-                  standing="admin"
+                  standing={r.setup ? "setup" : "admin"}
+                  ownerless={r.ownerless}
                   role={myRole.get(r.namespace)}
                   inherited={inherited.has(r.namespace)}
                   actions={rowActions}
@@ -795,7 +819,9 @@ const matchesSpace = (r: { namespace: string; description?: string }, q: string)
   !q || r.namespace.toLowerCase().includes(q) || (r.description || "").toLowerCase().includes(q);
 
 /** Where the caller stands in a namespace: its row's open action, inline button and menu follow. */
-type SpaceStanding = "none" | "pending" | "member" | "admin";
+// `setup`: the owner a first write named, who changes its settings with no admin grant.
+type SpaceStanding = "none" | "pending" | "member" | "setup" | "admin";
+type ManagedRow = { namespace: string; visibility: string; description?: string; setup?: boolean; ownerless?: boolean };
 
 interface SpaceActions {
   withdraw: (ns: string) => void;
@@ -862,6 +888,7 @@ const SpaceRow = memo(function SpaceRow({
   guideSummary,
   members,
   standing,
+  ownerless = false,
   role,
   inherited = false,
   delegated = false,
@@ -877,6 +904,8 @@ const SpaceRow = memo(function SpaceRow({
   guideSummary?: string;
   members?: number;
   standing: SpaceStanding;
+  /** The org's row names no owner (an org admin's list says it). */
+  ownerless?: boolean;
   role?: string;
   /** The role is the creator's grant a client token reads through, not one of its own. */
   inherited?: boolean;
@@ -895,8 +924,15 @@ const SpaceRow = memo(function SpaceRow({
   // namespace.browse excludes restricted non-code rows; Browse removes its code rows.
   const creatorJoins =
     !!entry && joinsThroughCreator(delegated, "standard") && (standing === "none" || standing === "member");
-  const open = creatorJoins ? undefined : standing === "pending" ? withdraw : standing === "admin" ? settings : join;
-  const member = standing === "member" || standing === "admin";
+  const open = creatorJoins
+    ? undefined
+    : standing === "pending"
+      ? withdraw
+      : standing === "admin" || standing === "setup"
+        ? settings
+        : join;
+  // A first write grants nothing: its owner is a member only through a grant of its own.
+  const member = standing === "member" || standing === "admin" || (standing === "setup" && !!role);
   // Reading a guide takes a role on the namespace (a public row's visibility widens no
   // read); a viewer waiting on an upgrade still holds one.
   const canReadGuide = member || !!role;
@@ -932,6 +968,12 @@ const SpaceRow = memo(function SpaceRow({
       <Tip content="Your request is waiting for an admin">
         <Button type="secondary" htmlType="button" iconLeft="clock" onClick={withdraw}>
           Withdraw request
+        </Button>
+      </Tip>
+    ) : standing === "setup" ? (
+      <Tip content={ownerSetupLine(namespace)}>
+        <Button type="secondary" htmlType="button" iconLeft="gear" onClick={settings}>
+          Settings
         </Button>
       </Tip>
     ) : standing === "admin" ? (
@@ -986,6 +1028,7 @@ const SpaceRow = memo(function SpaceRow({
             {/* Visibility is not a status: neutral either way. */}
             <Badge text={sentenceCase(visibility)} state="neutral" size="sm" />
             {kind && <Badge text={sentenceCase(kind)} state="neutral" size="sm" />}
+            {ownerless && <Badge text="No owner" state="warning" size="sm" />}
             {/* A public row says where you already stand; a managed row's section says it. */}
             {entry && member && (
               <Badge

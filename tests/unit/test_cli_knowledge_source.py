@@ -15,7 +15,7 @@ import pytest
 
 from server.cli import knowledge_source as cli
 from tests.unit.cli_commands import session_of
-from tests.unit.cli_notes import NOTED, NOTES
+from tests.unit.cli_notes import NOTED, NOTES, UNAPPLIED
 from tests.unit.login_session import empty_home, jwt, sign_in
 
 LINK = "https://drive.google.com/drive/folders/1AbCdEfGhIjKlMnOp"
@@ -1183,9 +1183,9 @@ def test_an_attestation_an_older_server_did_not_apply_ends_with_1(
     _slack_server(monkeypatch, 200, {"name": "eng", "ignored_args": ["members_notified"]})
     argv = ["knowledge", "source", "update", "--namespace", "eng", "--org", "acme", "--name", "eng"]
     assert cli._cmd_update(_command([*argv, "--link", SLACK_LINK, "--members-notified"])) == 1
+    # An update can be sent again once the server reads the field.
     assert capsys.readouterr().err.strip() == (
-        "The server that answered did not apply members_notified: a Loom process runs an "
-        "older build; retry once the rollout is done."
+        "not applied by this server: members_notified; try again after the upgrade"
     )
 
 
@@ -1227,8 +1227,7 @@ def test_a_read_again_an_older_server_did_not_apply_ends_with_1(
     argv = [*UPDATE_ENG, "--read-again", "C0123ABCD", "--members-notified"]
     assert cli._cmd_update(_command(argv)) == 1
     assert capsys.readouterr().err.strip() == (
-        "The server that answered did not apply read_again: a Loom process runs an "
-        "older build; retry once the rollout is done."
+        "not applied by this server: read_again; try again after the upgrade"
     )
 
 
@@ -1517,7 +1516,11 @@ def test_a_recording_add_whose_links_were_not_applied_ends_with_1(
     assert _run(argv) == 1
     printed = capsys.readouterr()
     assert json.loads(printed.out) == answer
-    assert printed.err.strip() == cli._LINKS_NOT_ADDED
+    # The source stands without the links: the line never asks for the add again.
+    assert printed.err.splitlines() == [
+        "not applied by this server: recording_links; the server stored the source without it",
+        cli._LINKS_NOT_ADDED,
+    ]
     # Without the flag, the same answer names a field the command did not send.
     assert _run(argv[:-1]) == 0
 
@@ -1541,20 +1544,109 @@ def test_an_add_whose_retention_was_not_applied_ends_with_1(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     # A replica a release behind adds the source and drops the retention it does not read.
-    answer = {"name": "weekly", "kind": "recording", "ignored_args": ["retention"]}
+    answer = {"name": "weekly", "kind": "recording", **UNAPPLIED}
     _answers(monkeypatch, 200, answer)
     argv = [*ADD_ZOOM, "--credential-file", _zoom_key(tmp_path), "--retention-days", "30"]
     assert _run(argv) == 1
     printed = capsys.readouterr()
     assert json.loads(printed.out) == answer
-    lead, command = printed.err.strip().split("\n")
-    assert lead == "This server can't apply retention yet. Set it after the upgrade with:"
+    assert "try again" not in printed.err
+    line, lead, command = printed.err.strip().split("\n")
+    assert line == "not applied by this server: retention; the server stored the source without it"
+    assert lead == "Set the retention after the upgrade with:"
     # The SDK CLI's command, in the run's namespace and org, with the retention it asked for.
     words = shlex.split(command)
     assert words[:3] == ["loom", "sources", "retention"]
     assert {"--namespace", "calls", "--name", "weekly", "--org", "acme"} <= set(words)
     assert words[words.index("--retention-days") + 1] == "30"
     assert _run(argv[:-2]) == 0
+
+
+def test_a_dry_run_whose_retention_was_not_applied_asks_for_the_add_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A dry run stores nothing: no source stands without the retention, so no remedy follows.
+    answer = {"name": "weekly", "kind": "recording", **UNAPPLIED}
+    _answers(monkeypatch, 200, answer)
+    argv = [*ADD_ZOOM, "--credential-file", _zoom_key(tmp_path), "--retention-days", "30"]
+    assert _run([*argv, "--dry-run"]) == 1
+    printed = capsys.readouterr()
+    assert json.loads(printed.out) == answer
+    assert printed.err.splitlines() == [
+        "not applied by this server: retention; try again after the upgrade"
+    ]
+
+
+def test_an_add_that_missed_two_fields_prints_one_line_and_each_remedy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    answer = {
+        "name": "weekly",
+        "kind": "recording",
+        "ignored_args": ["retention", "recording_links"],
+    }
+    _answers(monkeypatch, 200, answer)
+    argv = [*ADD_ZOOM, "--credential-file", _zoom_key(tmp_path), "--recording-links"]
+    assert _run([*argv, "--retention-days", "30"]) == 1
+    lines = capsys.readouterr().err.splitlines()
+    # In the order the request sent them, each remedy after the one line.
+    assert lines[:3] == [
+        "not applied by this server: recording_links, retention; the server stored the source "
+        "without them",
+        cli._LINKS_NOT_ADDED,
+        cli._RETENTION_NOT_ADDED,
+    ]
+    assert shlex.split(lines[3])[:3] == ["loom", "sources", "retention"]
+    assert len(lines) == 4
+
+
+def test_any_field_an_older_server_did_not_apply_ends_with_1(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a field the command sent outside a fixed list (the mining switch, the
+    file kinds) reads as applied, or one it did not send is reported."""
+    answer = {"name": "decks", "kind": "gdrive", "ignored_args": ["mine_decisions", "include"]}
+    _answers(monkeypatch, 200, answer)
+    update = ["update", "--namespace", "docs", "--org", "acme", "--name", "decks"]
+    assert _run([*update, "--no-mining", "--include", "pdf"]) == 1
+    printed = capsys.readouterr()
+    assert json.loads(printed.out) == answer
+    assert printed.err.splitlines() == [
+        "not applied by this server: include, mine_decisions; try again after the upgrade"
+    ]
+    # An add made the source: the line says it stands without the switch, with no retry.
+    key = tmp_path / "key.json"
+    key.write_text("k", encoding="utf-8")
+    add = ["add", "--namespace", "docs", "--org", "acme", "--name", "decks", "--kind", "gdrive"]
+    add += ["--link", LINK, "--credential-file", str(key)]
+    assert _run([*add, "--no-mining"]) == 1
+    assert capsys.readouterr().err.splitlines() == [
+        "not applied by this server: mine_decisions; the server stored the source without it"
+    ]
+    # Neither command sent a named field here.
+    assert _run(add) == 0 and _run([*update, "--link", LINK]) == 0
+    assert capsys.readouterr().err == ""
+
+
+def test_a_key_every_body_carries_is_not_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a key the run did not ask for (an item list sent empty, the add's dry-run
+    switch) reads as not applied: a server that stops reading one names it in
+    `ignored_args`, and every update and add would then exit 1."""
+    ignored = ["add_items", "remove_items", "remove_links", "add_links", "dry_run"]
+    _answers(monkeypatch, 200, {"name": "decks", "kind": "gdrive", "ignored_args": ignored})
+    update = ["update", "--namespace", "docs", "--org", "acme", "--name", "decks"]
+    assert _run([*update, "--link", LINK]) == 1
+    assert capsys.readouterr().err.splitlines() == [
+        "not applied by this server: add_links; try again after the upgrade"
+    ]
+    assert _run([*update, "--no-mining"]) == 0
+    key = tmp_path / "key.json"
+    key.write_text("k", encoding="utf-8")
+    add = ["add", "--namespace", "docs", "--org", "acme", "--name", "decks", "--kind", "gdrive"]
+    assert _run([*add, "--link", LINK, "--credential-file", str(key)]) == 0
+    assert capsys.readouterr().err == ""
 
 
 def test_update_takes_no_recording_links_flag(

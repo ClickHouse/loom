@@ -16,7 +16,7 @@ import {
 import { type PrefixEdit, prefixesAfter } from "../api/documentRules";
 import { useStore } from "../lib/state";
 import { isNamespaceAdmin } from "../lib/role";
-import { canUpdateNamespace, restrictedMisses, restrictedReason } from "../lib/namespaceUpdate";
+import { canUpdateNamespace, ownerLine, restrictedMisses, restrictedReason } from "../lib/namespaceUpdate";
 import { useGrantRows } from "../lib/useGrantRows";
 import { holdsDirectRow, manageLine, unreadLine } from "../lib/callReason";
 import { toast, toastError } from "../components/Toast";
@@ -24,9 +24,9 @@ import { confirmAction } from "../components/ConfirmDialog";
 import { useAbortableEffect } from "../lib/hooks";
 import { oneOf } from "../lib/oneOf";
 import { ApiError } from "../lib/errors";
-import { asSentence, humanizeError } from "../lib/errorWords";
+import { refusalLine } from "../lib/errorWords";
 import { Modal } from "../components/ui/Modal";
-import { Loading, Unavailable } from "../components/ui";
+import { Alert, Loading, Unavailable } from "../components/ui";
 import { COST_CAP_EFFECT } from "../lib/costCap";
 import { NamespaceBudgetAlerts, type BudgetAlertsHandle } from "./NamespaceBudgetAlerts";
 import { NamespaceCuratorControl } from "./NamespaceCuratorControl";
@@ -36,8 +36,8 @@ import { AgentDraftsControl, ProtectedPrefixesControl } from "./DocumentRulesCon
 import { NamespaceVectorSearchControl } from "./NamespaceVectorSearchControl";
 import { SqlAccessLine } from "./SqlAccessLine";
 import { NamespaceAnchorSettings } from "../components/docs/NamespaceAnchorSettings";
-import { docsText } from "../lib/docsText";
-import { notApplied } from "../lib/notApplied";
+import { NAMESPACE_FIELD_LABELS } from "../lib/namespaceFields";
+import { notApplied, notAppliedLine, requireApplied } from "../lib/notApplied";
 
 // What a turn-on of the review rule is told while a rollout is under way.
 const ROLLOUT_UNFINISHED = "Not every replica enforces the policy yet. Try again when the rollout is done.";
@@ -97,6 +97,9 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
   const capDraft = capEdit?.key === key ? capEdit.text : null;
   const [captureConfidenceEdit, setCaptureConfidenceEdit] = useState<{ key: string; text: string } | null>(null);
   const captureConfidenceDraft = captureConfidenceEdit?.key === key ? captureConfidenceEdit.text : null;
+  // The fields an older server answered a save without, until a later save of each is
+  // applied: the dialog's warning names them all.
+  const [unapplied, setUnapplied] = useState<readonly string[]>([]);
 
   useAbortableEffect(
     async (signal, live) => {
@@ -104,6 +107,7 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
       // blur (overlay click, parent-driven close) must not bring it back on reopen.
       setCapEdit(null);
       setCaptureConfidenceEdit(null);
+      setUnapplied([]);
       if (!open) return;
       const info = await getNamespace({ org, namespace }, { signal }).catch(() => null);
       if (!live()) return;
@@ -160,17 +164,18 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
     setSaving(true);
     try {
       const answer = await reregisterNamespace({ org, namespace }, ns, patch);
-      // A field the server ignored was not saved: the caller says so.
-      if (!notApplied(answer, Object.keys(patch)).length) toast("Settings saved", "ok");
+      // A field the server ignored was not saved: no success is said, and its draft stays.
+      const missed = notApplied(answer, Object.keys(patch));
+      if (!missed.length) toast("Settings saved", "ok");
       const next = await getNamespace({ org, namespace });
       // The dialog moved to another namespace while this save was in flight.
       if (keyRef.current !== savedKey) return answer;
       setLoaded({ key: savedKey, info: next });
-      if (patch.description !== undefined) {
+      if (patch.description !== undefined && !missed.includes("description")) {
         setDescDraft(next?.description || "");
         setDescDirty(false);
       }
-      if (patch.captured_conflict_confidence !== undefined) {
+      if (patch.captured_conflict_confidence !== undefined && !missed.includes("captured_conflict_confidence")) {
         setCaptureConfidenceEdit(null);
       }
       return answer;
@@ -181,10 +186,17 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
       setSaving(false);
     }
   };
-  const save = async (patch: Partial<NamespaceRegisterFields>) => {
+  // Saves `patch` and returns the fields the server answered without, whose drafts stay
+  // under the dialog's warning; none for a save that was applied, failed or answered after
+  // the dialog moved on.
+  const save = async (patch: Partial<NamespaceRegisterFields>): Promise<string[]> => {
+    const savedKey = key;
     const answer = await register(patch);
-    const field = answer ? notApplied(answer, Object.keys(patch))[0] : undefined;
-    if (field) toast(docsText("ui.not_saved_write", { field }), "info");
+    if (!answer || keyRef.current !== savedKey) return [];
+    const sent = Object.keys(patch);
+    const missed = notApplied(answer, sent);
+    setUnapplied((held) => [...held.filter((f) => !sent.includes(f)), ...missed]);
+    return missed;
   };
 
   // The review rule's own save: a refusal is answered in words for the control to show
@@ -203,7 +215,7 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
       // rollout refusal is worded here.
       if (e instanceof ApiError && e.status === 503 && e.serverMessage.startsWith(ROLLOUT_REFUSAL))
         refused = ROLLOUT_UNFINISHED;
-      else refused = e instanceof ApiError && e.serverMessage ? asSentence(e.serverMessage) : humanizeError(e);
+      else refused = refusalLine(e);
     }
     // A read that fails leaves the row as it was, with the rule the server took.
     const next = await getNamespace({ org, namespace }).catch(() =>
@@ -232,11 +244,11 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
       if (stored && patch) {
         const r = await reregisterNamespace({ org, namespace }, stored, patch);
         // A server a release behind names the document rule fields among those it ignored.
-        if (notApplied(r, Object.keys(patch)).length) refused = docsText("ui.review.rules_unknown");
-        else toast("Settings saved", "ok");
+        requireApplied("namespace.register", r, Object.keys(patch), { labels: NAMESPACE_FIELD_LABELS });
+        toast("Settings saved", "ok");
       }
     } catch (e) {
-      refused = e instanceof ApiError && e.serverMessage ? asSentence(e.serverMessage) : humanizeError(e);
+      refused = refusalLine(e);
     }
     const next = await getNamespace({ org, namespace }).catch(() => ns);
     setSaving(false);
@@ -255,8 +267,9 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
   const commitCap = async () => {
     if (capDraft === null || !ns) return;
     const v = Number(capDraft);
+    // A cap the server answered without stays typed under the dialog's warning.
     if (capDraft.trim() !== "" && Number.isFinite(v) && v >= 0 && v !== (ns.daily_cost_cap_usd ?? 0)) {
-      await save({ daily_cost_cap_usd: v });
+      if ((await save({ daily_cost_cap_usd: v })).length) return;
     }
     setCapEdit(null);
   };
@@ -271,7 +284,7 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
       value <= 1 &&
       value !== (ns.captured_conflict_confidence ?? 0.98)
     ) {
-      await save({ captured_conflict_confidence: value });
+      if ((await save({ captured_conflict_confidence: value })).length) return;
     }
     setCaptureConfidenceEdit(null);
   };
@@ -334,11 +347,16 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
                 {lockedReason}
               </p>
             )}
+            {!isRepo && (
+              <p className="m-0 text-xs text-text-muted" data-testid="settings-owner">
+                {ownerLine(ns, namespace)}
+              </p>
+            )}
             <div className="flex items-end gap-2">
               <div className="min-w-0 flex-1">
                 <TextField
                   id="ns-settings-description"
-                  label="Description"
+                  label={NAMESPACE_FIELD_LABELS.description}
                   value={descDraft}
                   disabled={locked}
                   onChange={(value) => {
@@ -367,7 +385,7 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
               <>
                 <div>
                   <Select
-                    label="Captured-memory conflicts"
+                    label={NAMESPACE_FIELD_LABELS.captured_conflict_policy}
                     value={ns.captured_conflict_policy ?? "manual_review"}
                     disabled={locked}
                     onSelect={(value) => {
@@ -395,7 +413,7 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
                     <div className="mt-2 max-w-48">
                       <NumberField
                         id="ns-captured-conflict-confidence"
-                        label="Minimum confidence"
+                        label={NAMESPACE_FIELD_LABELS.captured_conflict_confidence}
                         step="0.01"
                         min="0.5"
                         max="1"
@@ -413,7 +431,7 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
                 </div>
                 {/* A Select, not radios: each pick saves, and arrow keys in a radio group pick. */}
                 <Select
-                  label="Visibility"
+                  label={NAMESPACE_FIELD_LABELS.visibility}
                   value={visibility}
                   disabled={locked}
                   onSelect={(v) => {
@@ -440,7 +458,7 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
                     <div className="w-32">
                       <NumberField
                         id="ns-cost-cap"
-                        label="Daily cost cap (USD)"
+                        label={NAMESPACE_FIELD_LABELS.daily_cost_cap_usd}
                         step="0.01"
                         min="0"
                         value={capDraft ?? String(ns.daily_cost_cap_usd ?? 0)}
@@ -473,7 +491,7 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
 
             <div>
               <Select
-                label="How people join"
+                label={NAMESPACE_FIELD_LABELS.join_policy}
                 value={joinPolicy}
                 disabled={locked}
                 onSelect={(v) => {
@@ -510,7 +528,7 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
               <>
                 <div>
                   <Checkbox
-                    label="Require approval for viewer (read-only) joins too"
+                    label={NAMESPACE_FIELD_LABELS.requires_approval}
                     aria-describedby="ns-requires-approval-hint"
                     checked={!!ns.requires_approval}
                     disabled={locked}
@@ -530,7 +548,7 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
                 silently re-enable someone. */}
                 <div>
                   <Checkbox
-                    label="Record what I search and what I store, for debugging"
+                    label={NAMESPACE_FIELD_LABELS.capture_generation_io}
                     aria-describedby="ns-capture-hint"
                     checked={ns.capture_generation_io === true}
                     disabled={locked}
@@ -616,6 +634,14 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
 
             {/* Read-only, for every kind of namespace: who reads it through the SQL views. */}
             <SqlAccessLine key={`${key}:${open}`} org={org} namespace={namespace} />
+
+            {unapplied.length > 0 && (
+              <Alert
+                role="status"
+                state="warning"
+                text={notAppliedLine(unapplied, { labels: NAMESPACE_FIELD_LABELS })}
+              />
+            )}
 
             <div className="mt-2 border-t border-border pt-4">
               <div className="mb-2 text-xs font-medium text-danger">Danger zone</div>

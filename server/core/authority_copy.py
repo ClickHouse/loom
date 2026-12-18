@@ -66,6 +66,7 @@ TABLE_CLASSES: Mapping[str, str] = {
     "chunk_vector_state": "empty by design",
     "conversation_threads": "empty by design",
     "threads_backfill": "empty by design",
+    "saved_states_backfill": "empty by design",
     "content_deliveries": "empty by design",
     "knowledge_schema_checks": "empty by design",
     "auth_attempts": "empty by design",

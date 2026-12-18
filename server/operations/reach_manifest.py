@@ -947,10 +947,12 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "knowledge.vector_search_set": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "knowledge.vector_search_status": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "learnings.list": (
@@ -1255,7 +1257,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "plugin_hook",
         "dashboard",
     ),
-    "memory.set_aside": ("sdk_method",),
+    "memory.set_aside": (
+        "sdk_method",
+        "dashboard",
+    ),
     "memory.set_from_messages": (
         "sdk_method",
         "sdk_example",

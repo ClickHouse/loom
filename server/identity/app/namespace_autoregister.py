@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import logging
 import math
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final
 
@@ -69,6 +70,9 @@ AUTO_ROW_VERSION = datetime(1970, 1, 1, 0, 0, 1, tzinfo=UTC)
 # race, the owned row of the one that found the name free wins.
 OWNERLESS_ROW_VERSION = datetime(1970, 1, 1, tzinfo=UTC)
 _MISSING = ("", "-", "*")
+# The (org, namespace) this request's first write registered with no owner, which the
+# write's answer names (`ownerless_advisory`).
+_ownerless: ContextVar[tuple[str, str] | None] = ContextVar("ownerless_registration", default=None)
 # The census tables a read or a run writes under a name (telemetry, a query, a run's
 # ledger row with its request and response), so a writer who searched first still owns
 # the name; a name holding only these rows goes to its first writer.
@@ -220,6 +224,8 @@ async def ensure_registered(
             with identity_write(org):
                 await ch.insert("loom.namespaces", [row])
         _remember(org, namespace)
+        if not owner:
+            _ownerless.set((org, namespace))
         from server.identity.app.traffic_class_registry import note_registered
 
         note_registered(org, namespace, row)
@@ -240,6 +246,19 @@ async def ensure_registered(
             log_value(e),
         )
         return False
+
+
+def ownerless_advisory(org: str, namespace: str) -> str | None:
+    """The advisory a write's answer carries when this request registered `namespace` with
+    no owner, else None: nobody may then change its settings or decide who joins but an
+    admin, which the writer would not otherwise learn."""
+    if _ownerless.get() != (org, namespace):
+        return None
+    return (
+        f"ownerless_namespace: this first write registered {namespace!r} with no owner. An"
+        " admin of this namespace or of the org can change its settings (namespace.register)"
+        " and choose who manages it (grants.create)."
+    )
 
 
 async def maybe_autoregister(

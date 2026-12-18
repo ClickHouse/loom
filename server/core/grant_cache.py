@@ -545,10 +545,14 @@ def _warn_once(what: str, message: str, *args: object) -> None:
 
 
 async def _load(key: _Key, hit: _Entry | None, writes: int | None) -> GrantMap:
+    from server.core.ch import decision_reads
+
     org = key[0]
     generation = _generation[(org, GRANTS)]
     try:
-        fresh = await _read(org, key[1])
+        # A decision statement: a wrong read admits or refuses a principal.
+        with decision_reads():
+            fresh = await _read(org, key[1])
     except Exception as e:
         if (
             hit is not None

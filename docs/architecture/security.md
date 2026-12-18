@@ -37,7 +37,7 @@ it is optional runs without it, except a `code.*` op, which takes the code names
 | A collection is read without a grant                                  | Only grants of the request's principals, inherited down the tree, open one                                                                                                                                                                                                                                                                                                                               | `server/auth/sharing.py`, `server/auth/authz.py` (`check_authorized`)                                                             |
 | A hostile document takes over a parser                                | Parsing runs in the extractor service, never the server: each extraction in a child with no token, no environment, no socket (seccomp) while extractions run one at a time (the default), no new process and bounded memory and CPU; the server checks what it returns as untrusted                                                                                                                      | `extractor/loom_extractor/child.py`, `server/knowledge/domain/extract/validate.py`, [document extraction](document-extraction.md) |
 | A hostile repository file stalls a code parser or exhausts its memory | Every tree-sitter parse runs first in a child process (resource limits, not a sandbox) under `code_parse_timeout_s` and `code_parse_memory_mb`, and is parsed in the server, one parse at a time and off the event loop, only when it finished there within both; a PR overlay starts no overlay job later than one parse deadline past its window. The bounds and their overhead are in `bounded_parse` | `server/code/domain/extract/bounded_parse.py`, `server/code/domain/extract/parse_child.py`, `server/code/app/index/pr_overlay.py` |
-| A hostile chat export exhausts a server process                       | A workspace export's ZIP is opened in the server with the standard library alone: the end records and the directory's size and entry count are bounded before `zipfile` reads the directory, a member past its bound is refused from its directory sizes, inflation stops at the declared size and checks the CRC, and every step runs off the event loop                                                | `server/knowledge/app/archive_parts.py`, [document extraction](document-extraction.md#the-service-boundary)                       |
+| A hostile chat export exhausts a server process                       | A workspace export's ZIP is opened in the server with the standard library alone, one step at a time per process, off the event loop: part sizes, the end records and the directory are checked before `zipfile` reads it, each member's size and inflation ratio before it is read; inflation stops at the declared size and checks the CRC, and a member's JSON values are counted before it is parsed | `server/knowledge/app/archive_parts.py`, [document extraction](document-extraction.md#the-service-boundary)                       |
 
 Out of scope: an attacker who already operates the ClickHouse database, vulnerabilities
 in ClickHouse or the integrated backends, and third-party MCP clients.
@@ -704,6 +704,16 @@ which settles no conflict: that branch (`server/memory/app/definition_allow.py`)
 `admin` on the token itself, so the agent gets `resolved: false` there and records
 nothing.
 
+The owner a first write named reads that namespace's settings (`namespace.get`, the one op
+in `namespace.OWNER_READ_OPS`) with no grant there, while they may complete its registration
+([registering a namespace](../features/namespaces-and-sharing.md#registering-a-namespace)).
+The rule (`namespace.owner_reads`) admits a token of the namespace's org, used by its
+principal itself (`principal_own`), within its write claim, that the gate passes on the org
+alone at viewer, while the namespace's live row names that subject as owner, as spelled,
+carries the first write's `auto-registered` marker, is not restricted, and no other subject
+holds a live grant there. It reaches none of the namespace's memory or any other op. When the
+row or the grants cannot be read it admits nobody, and the refusal counts as the server's.
+
 The `all_mine` fan-out and the org-wide rollups use the same predicate, so they never exceed
 the gate. A platform admin, an org admin's own token of the org and an unscoped org admin's
 token of the org whose claim is `*` read the rollups whole. An org admin's token of `*`
@@ -1139,6 +1149,20 @@ exist:
   writes its own `namespace.restricted_access` row. A row's `source_trace` is its
   writer's own text and is served as written, so the dashboard's **Propose to
   namespace…** states its source only when that namespace reads as `standard`.
+- A copy's source namespace is named by the same rule, whether it is restricted or not,
+  with each distinct source checked once per answer
+  (`restricted_access.named_namespaces`): `memory.copy_rule.list`'s `from_namespace`,
+  `memory.proposals`' `copied_from`, a service account's `memory.copy_rule.run` answer,
+  the `from_namespace` (and a cross-promotion's `from_memory_id`) of the
+  `memory.copy_rule.run`, `memory.copy_rule.set`, `memory.copy_to` and
+  `memory.cross_promote` audit rows that `audit.list`, `erasure.export` and a snapshot's
+  audit tail answer, the source those calls' ledger rows keep (`from_namespace`, and a
+  run's `out_from_namespace`), and the original's namespace a `skill.fork` ledger row
+  keeps, that `erasure.export` answers, and the lineage of a `namespace.snapshot` row. Any
+  other caller gets the name blank, so a blank does not tell whether the source is
+  restricted, and a check that fails withholds the name and marks the request. A preview
+  or run refused for the source says the caller cannot read the rule's source and does not
+  name it.
 
 A token whose claim covers every name (`*`), or names the namespace, is admitted to a name
 that does not exist, so for it the refusal itself sets a restricted namespace apart, and
@@ -1570,6 +1594,15 @@ another org, provisions nothing there, so acting for `carol` alone does not stop
 signing up as `carol` and sharing that subject. With self-signup open, have a trusted caller
 act for email subjects, which a sign-up name cannot spell, or grant each handle in
 `LOOM_SELF_SIGNUP_ORG` first ([tokens and grants](../guides/tokens-and-grants.md)).
+
+`/v1/whoami` sent with `X-Loom-On-Behalf-Of` reports how a call resolves the header:
+`effective_subject` is the subject the call runs as and `impersonated_by` the trusted caller
+acting for it, `""` when the header is ignored, as it is from a bearer outside
+`LOOM_TRUSTED_CALLERS`. An end-user token reports the service that signed it as
+`impersonated_by`, with or without the header. Whoami answers for the bearer and its own
+header only: it checks nothing of the subject the header names, so a revoked or unknown
+subject is reported as sent, and it lists none of that subject's roles, groups or grants. A
+header no trusted caller may send, such as a grant principal, is refused 403 as on a call.
 
 **OIDC and OAuth.** OIDC login trusts only the configured issuer's discovery, verified
 emails, nonce-bound id_tokens (a refresh's ID token, from Loom's own token request, is
@@ -2136,6 +2169,37 @@ reads no store.
 Behind a router no cell lists an end-user issuer: the router sends a token of an issuer no
 cell lists to the cell its `org` claim is placed on ([cells](cells.md#the-router), rule 3),
 which verifies it and refuses an org it does not hold.
+
+#### Required claim conditions
+
+One service often signs tokens for several applications, and the signature alone does not
+say which one a token was issued to. An issuer's `required_claims`, on an org's row
+(`org.issuers.set`) or on a platform issuer's entry in `LOOM_JWT_END_USER_ISSUERS_JSON`,
+map up to 16 claim names to the value each token must carry: exact, or a prefix when it
+ends in `*` (`server/core/star_patterns.py`, the matcher a workload trust's claims use too).
+In `server/core/claim_conditions.py`, a list claim meets a condition when one of its elements
+does, a string, boolean or integer is compared by its JSON spelling, and a missing claim
+meets none; a bare `*` is refused, since any value would meet it. Each name and value is at
+most 256 characters.
+
+The conditions run last in `_verify_end_user`, after the signature, issuer, audience,
+expiry, end-user shape and revocation checks, so a token refused for any of those reasons
+is refused for that one and the conditions tell nothing about it. A token that misses one
+is refused 401 with `reason: authorized_party` on HTTP (`detail.reason`) and on MCP
+(`error.data.reason`, and the challenge's `error_description` starts with the reason),
+whichever claim names the application (`azp`, `client_id`, `appid`); it is counted in
+`loom.auth.refusals{reason="authorized_party"}` and logged with the issuer, the org and the
+claim's name, never a value. An org's row whose stored conditions cannot be read refuses
+every token of the issuer with 503 `AUTH_UNAVAILABLE` until a set replaces them, and lists
+them as null. A platform entry with a bad value refuses the boot.
+
+`org.issuers.set` refuses conditions outside these limits with 422 before anything is
+written. An older build ignores the column and would accept a token the conditions refuse,
+so a set that names any answers 503 `rollout_incomplete` until every live process runs
+migration 268 (`ISSUER_CONDITIONS_MIGRATION`,
+[rolling upgrades](rolling-upgrades.md), rule 473); leaving the field out keeps the stored
+conditions, and `{}` clears them. The audit row names the claims and not their values. The
+values name applications, not people, and are deleted with the org.
 
 ### The one user
 
@@ -3183,7 +3247,9 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   per-purpose salt (`seal` and `unseal` in `server/core/secrets_at_rest.py`), as are
   the signing keys in `loom.signing_keys`. Changing the secret makes them
   undecryptable; re-enter the credentials and re-mint tokens. A removed repository's
-  `loom.code_repos` row keeps no token: `code.repo.remove` writes it empty.
+  `loom.code_repos` row keeps no token: `code.repo.remove` writes it empty. A removed
+  tracker source's `loom.qa_sources` row keeps no password: `tracker.source.remove`
+  writes it empty.
 - **Ledger arguments.** `loom.agent_events` stores free-text arguments as
   `sha256:<digest>/<length>`, not text (`server/observability/event_args.py`).
 - **Errors.** A 500 carries only the request id, never exception text.

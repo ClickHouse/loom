@@ -289,7 +289,7 @@ These tables stay committed:
 | `MergeTree`                                        | Append-only logs: `events`, `agent_events`, `audit_log`, `conversations`, `task_events`, `entity_edges`, traces                                                                                                                                                                   | Rows are facts about a moment.                                                        |
 | `SummingMergeTree`                                 | Counters: `entity_degree`, `memory_usage_totals`, `memory_served_daily`, `code_unit_signal`                                                                                                                                                                                       | A counter is an INSERT of a delta, never a read-modify-write.                         |
 | `AggregatingMergeTree`                             | Non-additive rollups: `memory_term_freq`, `memory_spelling_freq`, `chunk_term_freq`, `code_term_freq`, `session_term_freq`, `agent_cost_rollup_daily`, `memory_exposure_breadth_hourly`, `query_nodes`, `namespace_write_marks`, `subject_last_seen`, `loom_telemetry.sli_minute` | Partial aggregate states (a distinct count cannot be summed), finished with `-Merge`. |
-| `KeeperMap`                                        | the migration lock `loom._migration_lock` (and, outside the Postgres authority, `task_leases`, `agent_run_claims`, `oauth_signin_state`, the `workers_supervisor` lease, the claims and the compiler-tier `scip_entry:*` and `scip_rows:*` keys)                                  | Linearizable compare-and-swap across processes.                                       |
+| `KeeperMap`                                        | the migration lock `loom._migration_lock` (and, outside the Postgres authority, `task_leases`, `agent_run_claims`, `oauth_signin_state`, `upstream_budgets_km`, the `workers_supervisor` lease, the claims and the compiler-tier `scip_entry:*` and `scip_rows:*` keys)           | Linearizable compare-and-swap across processes.                                       |
 
 **One `keeper_map_path_prefix` per deployment.** The KeeperMap paths are fixed in the
 migrations (`/loom/migration_lock`, `/loom/instances`, `/loom/task_leases`,
@@ -839,7 +839,7 @@ flush never fails a request; a crash loses the queue.
   ([a search through the index](#a-search-through-the-index)). Every other search scans.
   [Where there is a vector index, and why not elsewhere](#where-there-is-a-vector-index-and-why-not-elsewhere)
   has its layout and the measurements.
-- **Quantized codes.** On ClickHouse 26.8+, a fresh install creates the vector columns of
+- **Quantized codes.** A fresh install creates the vector columns of
   `CODED_TABLES` (`server/core/schema/vector_codec_ddl.py`) with `CODEC(Quantized('rabitq', <dim>, 0))`
   where `enable_quantized_codec` is on, or Loom's ClickHouse user may turn it on. The runner
   rewrites the `CREATE` at apply time ([Gated ClickHouse settings](#gated-clickhouse-settings)).
@@ -856,12 +856,12 @@ flush never fails a request; a crash loses the queue.
   at least `LOOM_VECTOR_SEARCH_QUANTIZED_MIN_SHORTLIST` (90), and rescores them at full
   precision: a read with a short `LIMIT` sends a larger multiplier, since a few rescored
   rows lose exact top hits. Coding and patch parts are re-probed every
-  `LOOM_VECTOR_CODES_STATE_PROBE_SECONDS`; a failed probe reads as "not patch-free". A
-  replica that rejects the setting has it dropped and the read retried. The memory fact leg
-  has its own switch, `LOOM_MEMORY_SEARCH_FACT_CODES_FIRST`. Its `auto` follows its own
-  patch-parts probe (every `LOOM_MEMORY_EMBEDDINGS_PATCH_PARTS_PROBE_SECONDS`). Both `on`
-  and `auto` read as off while `LOOM_VECTOR_SEARCH_QUANTIZED_CODES` is false or the replica
-  does not know the setting. Its over-fetch is
+  `LOOM_VECTOR_CODES_STATE_PROBE_SECONDS`; a failed probe reads as "not patch-free". Every
+  release Loom runs on knows the setting, so it is sent without a probe of the replicas. The
+  memory fact leg has its own switch, `LOOM_MEMORY_SEARCH_FACT_CODES_FIRST`. Its `auto`
+  follows its own patch-parts probe (every `LOOM_MEMORY_EMBEDDINGS_PATCH_PARTS_PROBE_SECONDS`).
+  Both `on` and `auto` read as off while `LOOM_VECTOR_SEARCH_QUANTIZED_CODES` is false. Its
+  over-fetch is
   `LOOM_MEMORY_SEARCH_FACT_CODES_FETCH_MULTIPLIER`. `scripts/ops/vector_codes_recall.py`
   measures each codes-first read on a live install: it reads the cell's largest namespaces
   exact and codes-first and passes a read when each of at least 20 probes keeps at least
@@ -877,7 +877,7 @@ flush never fails a request; a crash loses the queue.
   codes-first reads off for the whole table until it merges.
 - **One model per row.** `embedding_model` is in the sort key, so a search compares only
   its own model's vectors. `loom reembed` regenerates vectors after a model change
-  (`--in-database` uses `aiEmbed` on 26.7+).
+  (`--in-database` uses `aiEmbed`).
 
 **Query shape.** ClickHouse pushes a top-k into the codes-first scan only for the plan
 `Limit → Sorting → Expression → [Filter] → ReadFromMergeTree` with one ascending sort key
@@ -891,9 +891,7 @@ one value are taken in row order and the sort keeps no more rows than the pool h
 second sort key is not a shape the codes serve, so codes first an inner read ranks by the
 distance alone and the outer read puts the rows it took in row order where they tie. That
 pool holds the rows the codes kept, as on every codes-first read: of rows that hold one
-value any number can be missing, wherever they rank. A replica that rejects the codes
-flag gets that statement again without it, and that read takes its tied rows in no row
-order either.
+value any number can be missing, wherever they rank.
 `tests/unit/test_vector_search_query_shape.py` guards the shape. A
 `knowledge.search` ordered by date (`order: "recent"`) therefore runs no vector leg: its
 one statement sorts the lexical matches by `dated_at` with `LIMIT 1 BY` the document
@@ -904,6 +902,54 @@ distance read those aliases. On 21k rows of 3,072-dim vectors in one part, one
 placeholder cost 44.9 ms of CPU and two cost 48.4 ms.
 `test_the_fact_statement_names_the_query_vector_once` in
 `tests/unit/test_memory_search_service.py` guards the one placeholder.
+
+### Vector classes
+
+Every vector column belongs to one vector class, the unit a vector search method is
+chosen for, or is excluded with the reason no method applies to it
+(`server/core/vectors/index/classes.py`; `tests/unit/test_vector_classes.py` fails on a
+float-array column of `schemas/schema.sql` the map does not name, the state of an
+aggregate function included):
+
+| Class           | Columns                                                                                                                                                                        |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `documents`     | `chunks.embedding`                                                                                                                                                             |
+| `memory`        | `memory_embeddings.embedding` and `.memory_key_embedding`, `memory_chunks.embedding`                                                                                           |
+| `code`          | `code_chunks.embedding` (and the table of each `LOOM_CODE_VECTOR_TABLES` label), `code_chunks_prefix.embedding`, `code_summaries.embedding`, `code_answers.question_embedding` |
+| `conversations` | `conversation_embeddings.embedding`, `session_summaries.summary_embedding`                                                                                                     |
+| `entities`      | `entity_vectors.entity_embedding`, `entity_summaries.summary_embedding`                                                                                                        |
+| `tracker`       | `qa_item_embeddings.embedding`                                                                                                                                                 |
+| `other`         | `categories.embedding`, `query_nodes.embedding`, `events.embedding`                                                                                                            |
+
+Excluded: the graph tables `chunk_vectors` and `memory_vectors` (copies of a class's
+column), `embedding_cache` (provider embeddings kept by text, which no search ranks), and
+lists of scores or confidences that are not vectors (`search_trace_log.returned_scores`,
+`code_search_trace.returned_scores`, `discussion_turns.turn_confidence`, `events.scores`).
+
+A method is `exact` (a full-precision scan), `codes_first` (a scan of the Quantized
+codes, rescored at full precision), `hnsw` (a graph index) or `ivf` (clustered codes).
+Each class has a default method, the live setting `LOOM_VECTOR_METHOD_DEFAULT_<CLASS>`:
+`hnsw` for documents and `codes_first` for every other class, which reads a table whose
+column carries no codec (`code_chunks_prefix`, `query_nodes`, `events`, or every table of
+an install without the codec) exactly. A setting admits only the methods this release
+serves for its class: `exact`, `codes_first` and, for documents, `hnsw`.
+`knowledge.vector_search_status` reports every class's default; no search reads them yet.
+
+A class's slots are rows of `chunk_vector_state` (under the Postgres authority, its
+Postgres table), or of `memory_vector_state` for memory. The namespace-wide scope of
+documents in the first and of memory in the second keeps the bare names the builds
+already write (`method`, `build`, `reset`, `purge`, `purge_due`, `size`); every other
+class or scope is `<kind>/<class>/<scope>`, and a kind a class holds once is
+`<kind>/<class>`. A scope can hold `/` (a branch name), so a name is looked up whole and
+never parsed; the `vector_class` column (default `documents`) lets a read filter one class.
+`methods.method_for` resolves a scope's method from those rows: a scope with no row of
+its own takes the namespace-wide row, a stored `default` is the class default with no
+such fallback, a stored `brute_force` is the class's scan, and a method this release
+does not serve for the class (`ivf`) or a word it does not know is served as the scan.
+`hnsw` serves once its `build` row is `ready`, and an unreadable state serves the scan.
+A writer of a slot of another class or scope, or of a method other than `hnsw` and
+`brute_force`, waits until every live process runs the migration that adds
+`vector_class` (`METHOD_SLOTS_MIGRATION`, [rolling upgrades rule 480](rolling-upgrades.md#the-rules)).
 
 ### Where there is a vector index, and why not elsewhere
 
@@ -1112,7 +1158,7 @@ would ([backup and recovery](../operations/backup-and-recovery.md)).
 namespace admin. For `hnsw` it first checks that the deployment can serve the index and
 refuses with one sentence, writing nothing, when it cannot: the option is turned off,
 a process below the state table's migration is live, a ClickHouse replica runs a
-release older than 26.4 or its release cannot be read, the namespace is an access
+release older than 26.8.66.20 or its release cannot be read, the namespace is an access
 mirror or a code store, it holds fewer live chunks than `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS`
 (200,000 by default), chunks expire by a deployment or a namespace retention, the org
 already has `LOOM_KNOWLEDGE_VECTOR_INDEX_MAX_NAMESPACES_PER_ORG` (4 by default) indexed
@@ -2382,9 +2428,9 @@ versions.
   matching link again, with its projection, without the link
   ([rows that hold facts](memory-architecture.md#rows-that-hold-facts)). No statement
   sends a lightweight delete to a table that carries a projection, and
-  `LIGHTWEIGHT_PURGE_TABLES` names none: a lightweight delete keeps a row in its part
-  behind a mask, and ClickHouse 26.4 builds the projection of a masked part with the
-  masked rows in it. `tests/unit/test_clickhouse_mutation_inventory.py` fails on a
+  `LIGHTWEIGHT_PURGE_TABLES` names none: a lightweight delete only masks rows, and a part
+  masked before an upgrade can keep them in its projection.
+  `tests/unit/test_clickhouse_mutation_inventory.py` fails on a
   `DELETE FROM` that names such a table, in the statement or through a constant of its
   module; it does not see a table that a caller passes in or another module names.
 
@@ -2554,6 +2600,12 @@ versions.
 - **Remaining `ALTER … UPDATE/DELETE` call sites** are listed in
   `tests/unit/test_clickhouse_mutation_inventory.py`, which fails on a new one until it is
   classified there.
+- **Lightweight `UPDATE`s** are listed in the same test, which tells a ClickHouse
+  `UPDATE … SET` from a Postgres one by its placeholders and its module. The one there is
+  the retention restamp's (`server/erasure/store/retention_restamp.py`), which rewrites
+  the retention stamp columns of rows already stored, partition by partition, and touches
+  no content or vector; only its worker calls it. A governance or sync path writes a new
+  version row or a tombstone instead.
 - **Private definition redaction** scrubs all versions of a matching learnings candidate
   in place, including status copies. A replacement version would leave the redacted text
   stored in older versions. This runs with the source's historical redaction, under the
@@ -2631,6 +2683,13 @@ versions.
   are Keeper key operations, not MergeTree mutations. Under the Postgres authority the keys
   are Postgres rows: the upgrade's boot copies them and drops each copied page's keys from
   Keeper, 500 to an `ALTER … DELETE`, and no sweep runs on the KeeperMap.
+- **Upstream budgets** (`loom.upstream_budgets_km`, KeeperMap) hold one key per budget
+  under the ClickHouse authority. A write is an `ALTER … UPDATE` of the key under strict
+  mode whose `throwIf` raises unless the key still holds the fencing token the writer
+  read, so the statement answers whether it landed: a Keeper operation, not a MergeTree
+  mutation. Under the Postgres authority the budgets are `loom.upstream_budgets` rows
+  and no request reaches the KeeperMap; under either authority an org's deletion drops
+  the org's keys ([upstream budgets](upstream-budgets.md)).
 - **Grant change and account claims** are leases (`server.core.leases`): keys of
   `loom._migration_lock`, or `loom.leases` rows under the Postgres authority. A grant
   change holds the grant's claim from its read to its write, so a concurrent change of
@@ -2964,11 +3023,11 @@ carries it (`server/core/schema/migrate.py`, `_stmt_experimental_settings`):
 | --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `allow_experimental_nlp_functions`                  | Statements calling `stem(` or `lemmatize(`, and any `ALTER` on `memory_embeddings`. Dropped where read-only, as on ClickHouse Cloud, which runs `stem()` without it. |
 | `allow_experimental_statistics`                     | Statements with `STATISTICS`.                                                                                                                                        |
-| `enable_quantized_codec`, `allow_suspicious_codecs` | A coded `CREATE` on 26.8+, where the user may set it to 1 (below); `allow_suspicious_codecs` only when a codec is chained after `Quantized`.                         |
+| `enable_quantized_codec`, `allow_suspicious_codecs` | A coded `CREATE`, where the user may set it to 1 (below); `allow_suspicious_codecs` only when a codec is chained after `Quantized`.                                  |
 
 A `vector_similarity` index is declared with no setting:
 `allow_experimental_vector_similarity_index` is obsolete and does nothing on ClickHouse
-26.4, the oldest release Loom runs on, and on the release `latest` names. CI runs the
+26.8.66.20, the oldest release Loom runs on, and on the release `latest` names. CI runs the
 integration cases marked `oldest_clickhouse` on both
 ([the oldest release](../development/testing.md#integration-tests)).
 
@@ -2989,8 +3048,7 @@ server refuses it (code 452).
 The provider rebuild's candidate table and `dev/restore_loom.py` follow the same table,
 but refuse a coded table where the codec cannot be on instead of creating it plain: the
 restore before it writes anything, the provider rebuild before the candidate's `CREATE`
-(an owned stale candidate is dropped first). On 26.7 the provider rebuild takes
-`allow_experimental_codecs` in place of `enable_quantized_codec`.
+(an owned stale candidate is dropped first).
 `scripts/ops/vector_codec_rebuild.py` refuses to run where the codec cannot be on, and
 refuses `--chain` where `allow_suspicious_codecs` cannot be; run with `--chain LZ4` once it
 can, it adds the chain back.
@@ -3008,9 +3066,9 @@ Supported server versions are in
 | ---------------------------------- | ----------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Connection                         | HTTP on 8123                                                                              | TLS on 8443 (`LOOM_CH_PORT=8443` or `LOOM_CH_SECURE=true`). Keep `LOOM_CH_KEEPALIVE_TIMEOUT` below the load balancer's idle cutoff.                                                                                                    |
 | Read-your-writes                   | A waited insert is visible to the next read.                                              | Replicas may lag; see [Read-your-writes](#read-your-writes).                                                                                                                                                                           |
-| Rolling upgrades                   | One version.                                                                              | Replicas can differ for a while; setting support is probed per replica, and a rejected setting is dropped and the read retried.                                                                                                        |
+| Rolling upgrades                   | One version.                                                                              | Replicas can differ for a while; the oldest replica's version decides Loom's floor check, and features a replica may hold off are probed per replica.                                                                                  |
 | NLP functions                      | `stem()` available.                                                                       | `allow_experimental_nlp_functions` is read-only; migrations run without it. The lemma column is filled by the application on both.                                                                                                     |
-| Codecs                             | `Quantized` needs 26.8+; both codec settings are writable.                                | Read-only: `enable_quantized_codec` at its default 0 until the operator enables it (plain install), then 1 (coded); `allow_suspicious_codecs` at 0 until enabled for Loom's user (then the LZ4 chain on a fresh install or a rebuild). |
+| Codecs                             | Both codec settings are writable.                                                         | Read-only: `enable_quantized_codec` at its default 0 until the operator enables it (plain install), then 1 (coded); `allow_suspicious_codecs` at 0 until enabled for Loom's user (then the LZ4 chain on a fresh install or a rebuild). |
 | `MODIFY SETTING index_granularity` | Rejected by OSS `ReplacingMergeTree` (code 472); tolerated.                               | Accepted.                                                                                                                                                                                                                              |
 | Lightweight updates                | Supported on recent versions; `ALTER UPDATE` fallback otherwise.                          | Each `UPDATE` is a patch part plus a Keeper entry; statements are batched and back off while mutations are pending.                                                                                                                    |
 | `OPTIMIZE … FINAL`                 | Returns after the merge.                                                                  | Returns before the merge completes; code compaction polls `system.merges` on every replica.                                                                                                                                            |
@@ -3018,12 +3076,31 @@ Supported server versions are in
 | Keeper                             | Required: the bundled stack runs an embedded one (`deploy/clickhouse-config/keeper.xml`). | Keeper is available.                                                                                                                                                                                                                   |
 | Durability                         | A single node has no replication or backups unless you add them.                          | Replication and backups are managed by the service.                                                                                                                                                                                    |
 
+### Decision statements
+
 A statement can record wrong entries in the query condition cache, and a later plain
-`SELECT` with the same condition can then return fewer rows: before 26.8 a vector-search
-read with a `WHERE` clause, and before 26.12 a statement with a `JOIN`, or with a filter
-above `LIMIT` or `LIMIT BY` on a join side. When any replica is older than 26.12, every
-Loom connection turns the cache off when it connects (`server/core/ch.py`,
-`condition_cache_unsafe`).
+`SELECT` with the same condition can then return fewer rows: before 26.12 a statement with
+a `JOIN`, or with a filter above `LIMIT` or `LIMIT BY` on a join side. When any replica is
+older than 26.12, every Loom connection turns the cache off when it connects
+(`server/core/ch.py`, `condition_cache_unsafe`).
+
+A statement whose answer decides access, erasure or existence runs with the cache off on
+every release, whatever a settings profile says: a short answer there admits a revoked
+token or a reader a row's access list leaves out, or passes an erasure with rows still
+live. Such a statement runs inside `ch.decision_reads()`, which adds
+`use_query_condition_cache = 0` over a caller's own value as each statement in the block is
+built, tasks spawned inside it included, or sends `ch.decision_settings()` itself. The
+funnels that do are the erasure residue census, the speaker erasure's census, the org
+deletion's residue count, the residue count of a released hold's documents and the whole
+speaker release runner, the directory read of a person's spellings, the revocation
+snapshot and the keyed and outright revocation reads, the grant load, a mirror's per-row
+permission check, the source retirement listing and the idempotency replay read
+(`tests/unit/test_ch_decision_settings.py`, where a new decision statement adds its own).
+Other reads keep the cache: a sequential read is not a decision read, so the mirror
+candidate stream, whose every candidate still passes the permission check, keeps what the
+cache skips. No statement under `server/` turns the query cache or the condition cache on,
+in SQL text, a settings mapping or the JSON default of `LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS`
+(`tests/unit/test_clickhouse_statement_lint.py`).
 
 ## Invariants
 

@@ -95,6 +95,10 @@ TIME_FIELDS = ("as_of", "known_as_of")
 # Characters of a failed call's body kept in its trace and shown to the model.
 ERROR_EXCERPT_CHARS = 400
 
+# The input schema of a tool that lists none. Shared, never mutated: the listing hashes
+# read it in place of a missing schema.
+EMPTY_INPUT_SCHEMA: dict[str, Any] = {"type": "object", "properties": {}}
+
 
 def listed_descriptor(op_name: str) -> dict[str, Any]:
     """The op's descriptor as the MCP listing builds it for a coding client with the
@@ -141,6 +145,23 @@ def canonical_json(value: Any) -> str:
 
 def tools_sha256(tools: Sequence[dict[str, Any]]) -> str:
     return hashlib.sha256(canonical_json(list(tools)).encode()).hexdigest()
+
+
+def definition_sha256(descriptors: Sequence[Mapping[str, Any]]) -> str:
+    """sha256 of a tool listing as its client fetched it: `{name, description,
+    input_schema}` per tool in listing order, as canonical JSON, from MCP descriptors
+    (`inputSchema`) or model tools (`input_schema`). A client's name prefix is not part
+    of it: hash the descriptors the server listed, not the prefixed model tools."""
+    return tools_sha256(
+        [
+            {
+                "name": str(d["name"]),
+                "description": str(d.get("description") or ""),
+                "input_schema": d.get("inputSchema") or d.get("input_schema") or EMPTY_INPUT_SCHEMA,
+            }
+            for d in descriptors
+        ]
+    )
 
 
 def forced_args(op: str, observation_date: str, *, credit: bool = False) -> dict[str, Any]:
@@ -371,7 +392,7 @@ def anthropic_tools(descriptors: Sequence[Mapping[str, Any]], prefix: str) -> li
         tool: dict[str, Any] = {
             "name": prefix + str(d["name"]),
             "description": str(d.get("description") or ""),
-            "input_schema": d.get("inputSchema") or {"type": "object", "properties": {}},
+            "input_schema": d.get("inputSchema") or EMPTY_INPUT_SCHEMA,
         }
         if not (d.get("_meta") or {}).get("anthropic/alwaysLoad"):
             tool["defer_loading"] = True
@@ -518,16 +539,30 @@ class McpError(Exception):
 
 
 class McpSession:
-    """One MCP connection to the plugin endpoint, opened as Claude Code opens it."""
+    """One MCP connection to the plugin endpoint, opened as Claude Code opens it.
+    `endpoint_query` and `headers` mount another client's profile in place of the
+    recorded plugin's endpoint query and `x-loom-*` headers."""
 
-    def __init__(self, client: httpx.AsyncClient, base_url: str, token: str, *, name: str) -> None:
+    def __init__(
+        self,
+        client: httpx.AsyncClient,
+        base_url: str,
+        token: str,
+        *,
+        name: str,
+        endpoint_query: str | None = None,
+        headers: Mapping[str, str] | None = None,
+    ) -> None:
         self.client = client
         recorded = claude_code()["mcp"]
-        self.url = f"{base_url.rstrip('/')}/mcp?{recorded['endpoint_query']}"
+        query = recorded["endpoint_query"] if endpoint_query is None else endpoint_query
+        self.url = f"{base_url.rstrip('/')}/mcp" + (f"?{query}" if query else "")
         # The plugin's own headers (its loading header and the tool-call headers).
-        self.plugin_headers = {
-            k: v for k, v in recorded["headers"].items() if k.lower().startswith("x-loom-")
-        }
+        self.plugin_headers = (
+            {k: v for k, v in recorded["headers"].items() if k.lower().startswith("x-loom-")}
+            if headers is None
+            else dict(headers)
+        )
         self.token = token
         self.name = name  # clientInfo.name: the server reads it as the caller's agent
         self.session_id = ""

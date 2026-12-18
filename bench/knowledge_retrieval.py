@@ -157,12 +157,12 @@ def mean_by_kind(rows: list[dict]) -> dict[str, dict[str, float]]:
 # searched, the filters that would score a subset of the corpus as the whole, and the
 # order and its cursor: a page ordered by date is not a ranking these metrics score.
 # `known_as_of` is one of those filters and stays unset: a record time reads the passages
-# the namespace held at that instant, not the corpus `check_corpus` counted. `match` and
-# `contains` are two more: the queries ask by meaning, and a search that keeps only the
-# passages holding every word or a literal string is measured by the literal leg of
-# `bench/documents_scale.py`. `include_hidden` stays unset too: it adds the passages an
-# original hid, which no agent's search reads. `include_turns` lists a meeting hit's
-# turns, which changes no ranking.
+# the namespace held at that instant, not the corpus `check_corpus` counted. `match`,
+# `contains` and `contains_whole` are three more: the queries ask by meaning, and a search
+# that keeps only the passages holding every word or a literal, whole or not, is measured
+# by the literal leg of `bench/documents_scale.py`. `include_hidden` stays unset too: it
+# adds the passages an original hid, which no agent's search reads. `include_turns` lists
+# a meeting hit's turns, which changes no ranking.
 FIXED_FIELDS = (
     "top_k",
     "org",
@@ -172,6 +172,7 @@ FIXED_FIELDS = (
     "query",
     "match",
     "contains",
+    "contains_whole",
     "tags",
     "tags_every",
     "uri_prefix",

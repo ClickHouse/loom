@@ -350,6 +350,13 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   `embedding` settles it the same way, and if a run ends in between, the next worker pass
   finishes it. An entry an older build's `--limit` run left `queued`
   with a watermark stays `queued` until a run of the whole tree settles it.
+  A configured entry whose index is complete but still reports `queued`, `cloning` or
+  `embedding` is repaired by a rerun of the full `loom code backfill`: it takes a
+  configured `cloning` entry as it takes a `queued` one, and leaves a registry entry in
+  `cloning` to the worker. A configured entry stays in `embedding` after a run that ends
+  once the watermark is written, and after a run without `--embed` followed by
+  `--phase embed`, because no worker pass finishes it and `--phase embed` writes no
+  stage; the rerun settles it from the vector coverage.
   A run of the whole tree (no `--paths-file`, `--languages`,
   `--contract-facets`, `--limit` or `--embedding-model-suffix`) also tombstones the rows of
   indexed files that its commit does not have, once its index phase has ended and before
@@ -2743,7 +2750,7 @@ batch that publishes meanwhile holds a later version and keeps its commit
 and its batch id, and the next pass builds from it (a Go pass runs every module). A batch
 the previous build publishes during a rolling upgrade can take a native pass's version
 when ClickHouse's clock is not past the row the pass read
-([rolling upgrades](../architecture/rolling-upgrades.md), rule 474). The pass that moves
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 482). The pass that moves
 the stamp forward leaves it as it is until no write that read the row can still take its
 version, and a later pass moves it. The Python and C++ workers, and `code_scip_apply` for
 an uploaded batch, stamp the watermark two seconds before their last read of the files to
@@ -2896,7 +2903,7 @@ read, or a retry whose earlier attempt left its rows). `loom code scip-full
 --apply-delta` that finds such a batch applies nothing and exits 75, as it does once
 after it clears the watermark. During a rolling upgrade the previous build takes no
 such lease, so its passes and batches can still overlap with this
-build's ([rolling upgrades](../architecture/rolling-upgrades.md), rule 474). A batch
+build's ([rolling upgrades](../architecture/rolling-upgrades.md), rule 482). A batch
 applies while the pass builds, before its first apply; a Go pass of more
 than one run (a retry from an older base and the window) holds them through its later
 runs' builds. A batch that publishes while a native pass builds keeps the watermark, so

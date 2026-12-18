@@ -880,10 +880,10 @@ async def delete_copy_rules_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
     """Every copy rule stored in the namespace or reading from it, tombstones included:
-    names, typed conditions and the owner's subject. Before them, the last unattended
-    run of each such rule, a deleted rule's included: times, counts and codes. The run
-    rows go first: a step that stops between the two leaves rules to delete, never a
-    run row whose rule is gone."""
+    names, typed conditions and the owner's subject. Before them, the last run of each
+    such rule, a deleted rule's included: times, counts and codes. The run rows go
+    first: a step that stops between the two leaves rules to delete, never a run row
+    whose rule is gone."""
     return await _delete_many(_COPY_RULE_TABLES, org, COPY_RULE_NS_EQ, {"ns": namespace}, ch)
 
 

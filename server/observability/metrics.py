@@ -766,7 +766,16 @@ def _init_assistant_instruments(meter: Any) -> None:
     )
 
 
-AUTH_REFUSAL_REASONS = ("missing", "malformed", "expired", "revoked", "invalid", "unavailable")
+# `authorized_party`: a token that misses one of its end-user issuer's required claims.
+AUTH_REFUSAL_REASONS = (
+    "missing",
+    "malformed",
+    "expired",
+    "revoked",
+    "invalid",
+    "unavailable",
+    "authorized_party",
+)
 AUTH_REFUSAL_TRANSPORTS = ("http", "mcp", "scim")
 # The transports of a request metric; anything else is counted as the last.
 TRANSPORTS = ("http", "mcp", "other")

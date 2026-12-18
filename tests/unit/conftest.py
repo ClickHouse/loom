@@ -942,12 +942,13 @@ _KNOWN_PROCESS_STATE_LEAKS: frozenset[str] = frozenset()
 # pytest rewrites this for every phase; it is not a test's state.
 _PYTEST_ENV = frozenset({"PYTEST_CURRENT_TEST"})
 # The session loop's default executor threads and the process-wide pools (the document
-# bucket's, the blacklist matchers', the PR overlay's parses, the mail's sends)
-# outlive every test by design.
+# bucket's, the blacklist matchers', the PR overlay's parses, the mail's sends, the export
+# reader's steps) outlive every test by design.
 _SHARED_THREAD_PREFIXES = (
     "asyncio_",
     "loom-object-store",
     "loom-blacklist",
+    "loom-archive",
     "loom-overlay-parse",
     "loom-rename-parse",
     "loom-rename-pass",
@@ -2199,7 +2200,7 @@ def _tracker_contract_not_enforced() -> Iterator[None]:
 @pytest.fixture(autouse=True)
 def _vector_read_state_not_probed() -> Iterator[None]:
     """`CHClient.connect()` probes the vector read state
-    (replica check, coded columns, patch parts) and the replicas' versions for
+    (coded columns, patch parts) and the replicas' versions for
     the condition cache. Unit clients are fakes, so both connect probes are
     replaced by no-ops here and the module state starts
     and ends empty — a test that wants a reading sets it
@@ -2227,17 +2228,13 @@ def _vector_read_state_not_probed() -> Iterator[None]:
 
 @pytest.fixture
 def codes_first_reads(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """A deployment with the codes switch on whose replicas know the codes setting, so a
-    read of a coded table is codes first. The table readings start empty
-    (`_vector_read_state_not_probed`); a test that wants a patch part or a plain column
-    sets that reading."""
-    from server.core.vectors import quantized_setting
+    """A deployment with the codes switch on, so a read of a coded table is codes first.
+    The table readings start empty (`_vector_read_state_not_probed`); a test that wants a
+    patch part or a plain column sets that reading."""
     from server.settings import settings
 
     monkeypatch.setattr(settings, "vector_search_quantized_codes", True)
-    quantized_setting.set_quantized_codes_supported(True)
     yield
-    quantized_setting.set_quantized_codes_supported(None)
 
 
 @pytest.fixture(autouse=True)
@@ -2306,17 +2303,19 @@ def scalar_code_repo(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 @pytest.fixture(autouse=True)
 def _clickhouse_preflight_passes() -> Iterator[None]:
     """Boot and `loom migrate` check a real ClickHouse before they connect
-    (`server.core.schema.preflight`). Unit tests run against fakes, so the
-    check answers ready; tests/unit/test_ch_preflight.py covers it. Set by
+    (`server.core.schema.preflight`), and the doctor reads its version. Unit tests
+    run against fakes, so the check answers ready on an admitted version;
+    tests/unit/test_ch_preflight.py covers both. Set by
     hand, like the vector probe above, so it is undone after the settings
     guard has looked."""
     from server.core.schema import preflight
 
-    ready = preflight.Server(version="26.5.1.882", keeper=True, lightweight_updates=True)
-    before = preflight.require_ready
+    ready = preflight.Server(version="26.9.1.882", keeper=True, lightweight_updates=True)
+    before = preflight.require_ready, preflight.read_oldest_version
     preflight.require_ready = lambda **_: ready  # type: ignore[assignment]
+    preflight.read_oldest_version = lambda: ready.version  # type: ignore[assignment]
     yield
-    preflight.require_ready = before  # type: ignore[assignment]
+    preflight.require_ready, preflight.read_oldest_version = before  # type: ignore[assignment]
 
 
 @pytest.fixture(autouse=True)

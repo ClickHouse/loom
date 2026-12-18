@@ -585,21 +585,45 @@ async def require_admin_of_existing(
             raise AuthInsufficientError(
                 f"{quoted_scope(org, namespace)} is restricted and cannot be made public"
             )
-    # A first write's row names the person who used the token as owner (none on a name in
-    # use, or for a service account's token: `namespace_autoregister.row_owner`), who may
-    # complete the form while nobody else holds a live grant there (the form sets who may
-    # join); anyone else needs admin. A token with a role map completes it only where it
-    # writes, as the first write that registered the name did.
-    owner_completes = (
-        owner_may_complete
-        and _is_auto_registered_owner(existing, caller)
-        and await scoped_token_reaches(org, namespace, Role.WRITER)
-        and not await grants_repo.held_by_another(
-            org, namespace, await subject_aliases(org, caller), ch=get_client()
-        )
-    )
-    if not owner_completes and not await _is_admin(auth, org, namespace, caller):
+    completes = owner_may_complete and await owner_completes(existing, org, namespace, caller)
+    if not completes and not await _is_admin(auth, org, namespace, caller):
         raise await registration.not_admin_error(org, namespace, caller)
+
+
+async def owner_completes(existing: dict[str, Any], org: str, namespace: str, caller: str) -> bool:
+    """Whether `caller` may complete the registration of `existing` without admin
+    (`owners_complete`, for one row)."""
+    return namespace in await owners_complete(org, {namespace: existing}, caller)
+
+
+async def owners_complete(org: str, rows: dict[str, dict[str, Any]], caller: str) -> set[str]:
+    """The namespaces of `rows` (registry rows by name) whose registration `caller` may
+    complete without admin. A first write's row names the person who used the token as
+    owner (none on a name in use, or for a service account's token:
+    `namespace_autoregister.row_owner`), who may complete the form while nobody else holds
+    a live grant there (the form sets who may join), one read for every row. A restricted
+    row is never completed so: only its two-factor admin updates it. Only a token its
+    principal uses itself completes it (`principal_own`): a role map, a delegated token, a
+    subject acted for and a third-party client's session reach no further than their
+    claim. A write claim bounds it as it bounded the first write."""
+    from server.auth.context import current_auth
+
+    auth = current_auth()
+    if auth is not None and not auth.principal_own:
+        return set()
+    asked = [
+        ns
+        for ns, row in rows.items()
+        if _is_auto_registered_owner(row, caller)
+        and str(row.get("classification") or "standard") != "restricted"
+        and await scoped_token_reaches(org, ns, Role.WRITER)
+    ]
+    if not asked:
+        return set()
+    held = await grants_repo.held_by_others(
+        org, asked, await subject_aliases(org, caller), ch=get_client()
+    )
+    return set(asked) - held
 
 
 def refuse_sso_name(namespace: str) -> None:
@@ -1243,11 +1267,12 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
         or max(0, settings.retention_conversations_days)
     )
 
-    tag_registry, guides, ownership, rules = await asyncio.gather(
+    tag_registry, guides, ownership, rules, completes = await asyncio.gather(
         list_type_configs(input.org, input.namespace),
         namespace_guides.summaries(input.org, [input.namespace]),
         _ownership(input.org, input.namespace, row),
         document_rules.served_of(input.org, input.namespace),
+        _caller_completes(input.org, input.namespace, row),
     )
     guide = guides.get(input.namespace) or {"revision": 0, "summary": ""}
     rules_note = await document_rules.rules_note(input.org, input.namespace, rules)
@@ -1275,6 +1300,7 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
         conversation_logging_set_at=int(row.get("conversation_logging_set_at") or 0),
         own=ownership.own,
         own_with_personal_token=ownership.own_with_personal_token,
+        completes_registration=completes,
         logging_never_set=ownership.logging_never_set,
         consolidation_enabled=bool(row.get("consolidation_enabled") or False),
         daily_cost_cap_usd=float(row.get("daily_cost_cap_usd") or 0.0),
@@ -1319,6 +1345,68 @@ class _Ownership:
     own: bool
     own_with_personal_token: bool
     logging_never_set: bool
+
+
+async def _caller_completes(org: str, namespace: str, row: dict[str, Any]) -> bool:
+    """Whether the caller may complete the registration of `row` without admin
+    (`owner_completes`). With sign-in off, for a token with no subject, and when the
+    grants cannot be read, False: `namespace.register` decides again."""
+    from server.auth.context import current_auth
+
+    auth = current_auth()
+    if auth is None or not auth.subject:
+        return False
+    try:
+        return await owner_completes(row, org, namespace, auth.subject)
+    except Exception as e:  # noqa: BLE001 — the settings answer without the owner's flag
+        degradations.partial("namespace.get", "owner_unread", e)
+        return False
+
+
+# The ops the owner a first write named calls with no role while it may complete the
+# registration: it reads the row `namespace.register` lets it update.
+OWNER_READ_OPS = frozenset({"namespace.get"})
+
+
+async def owner_reads(auth: Any, op_name: str, org: str | None, namespace: str | None) -> bool:
+    """True when `auth` is the owner a first write named who may complete the registration
+    of (org, namespace)'s live row (`owner_completes`), calling an op that reads it. Asked
+    once the role gate refused; the token must still pass the gate on the org alone at
+    the viewer role, as `namespace.register` does, so every refusal but the namespace's
+    stands (another org, an ended subject, an end user). An unread row admits nobody, and
+    the refusal is counted as the server's (`fail_closed.note_unreadable`)."""
+    from server.auth.authz import check_authorized
+    from server.auth.fail_closed import note_unreadable
+    from server.auth.gateway import is_end_user
+    from server.core.errors import IdentityIncompleteError
+
+    if auth is None or not org or not namespace or op_name not in OWNER_READ_OPS:
+        return False
+    # Only a token its principal uses itself (`owners_complete`), asked of `auth` itself.
+    if auth.org != org or not auth.subject or is_end_user(auth) or not auth.principal_own:
+        return False
+    try:
+        await check_authorized(auth, Role.VIEWER, org=org, deployment_scoped=True)
+    except (PermissionError, IdentityIncompleteError):
+        return False
+    try:
+        row = await _registry_row(org, namespace)
+        return (
+            row is not None
+            and bool(row.get("active"))
+            and await owner_completes(row, org, namespace, auth.subject)
+        )
+    except Exception as e:  # noqa: BLE001 — an unread owner admits nobody: the refusal stands
+        from server.core.logging_config import log_value
+
+        note_unreadable()
+        log.warning(
+            "namespace owner read check failed for %s/%s: %s",
+            log_value(org),
+            log_value(namespace),
+            log_value(e),
+        )
+        return False
 
 
 async def _ownership(org: str, namespace: str, row: dict[str, Any]) -> _Ownership:

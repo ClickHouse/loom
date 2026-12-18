@@ -740,13 +740,6 @@ async def test_the_acted_join_statement_passes_the_analyzer(ch_client) -> None:
     ch_client.query(ACTED_STATEMENT, parameters=params)
 
 
-def _server_knows(ch_client, setting: str) -> bool:
-    rows = ch_client.query(
-        "SELECT count() FROM system.settings WHERE name = {n:String}", parameters={"n": setting}
-    ).result_rows
-    return bool(rows and rows[0][0])
-
-
 async def test_reinforcement_side_table_statements_pass_the_analyzer_and_round_trip(
     ch_client,
 ) -> None:
@@ -802,11 +795,8 @@ def test_patch_part_probe_and_reemit_reads_pass_the_analyzer(ch_client) -> None:
 
 async def test_main_fact_leg_with_the_codes_flag_passes_the_analyzer(ch_client) -> None:
     """The main leg's SETTINGS with `vector_search_use_quantized_codes = 1`
-    and its SELECT columns. Skipped on a server that does not know the
-    setting (26.6-): the name itself would fail the statement there, which is
-    exactly why the flag rides the replica probe."""
+    and its SELECT columns."""
     from server.core.vectors import patch_parts as P
-    from server.core.vectors.quantized_setting import set_quantized_codes_supported
     from server.memory.app.retrieval import vector_search
 
     class _CH(StubCH):
@@ -816,7 +806,6 @@ async def test_main_fact_leg_with_the_codes_flag_passes_the_analyzer(ch_client) 
             return await super().query_all(sql, params)
 
     P.reset()
-    set_quantized_codes_supported(_server_knows(ch_client, "vector_search_use_quantized_codes"))
     try:
         ch = _CH()
         q = _q(embedding_model="text-embedding-3-small", execution_planes=["fact"])
@@ -825,15 +814,9 @@ async def test_main_fact_leg_with_the_codes_flag_passes_the_analyzer(ch_client) 
             (s, p) for s, p in ch.query_all_calls if "FROM loom.memory_embeddings AS e FINAL" in s
         )
         assert "e.reinforcement_count AS reinforcement_base" in sql
-        if set_quantized_codes_supported.__module__ and _server_knows(
-            ch_client, "vector_search_use_quantized_codes"
-        ):
-            assert "vector_search_use_quantized_codes = 1" in sql
-        else:
-            assert "vector_search_use_quantized_codes" not in sql
+        assert "vector_search_use_quantized_codes = 1" in sql
         ch_client.query("EXPLAIN QUERY TREE " + sql, parameters=params)
     finally:
-        set_quantized_codes_supported(None)
         P.reset()
 
 

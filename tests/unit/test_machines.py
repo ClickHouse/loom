@@ -934,6 +934,16 @@ def test_an_exchange_naming_no_client_finds_its_trust_by_issuer_and_claims(
     assert r.status_code == 400 and "several trusts" in r.json()["error_description"]
 
 
+def test_a_trust_condition_ending_in_a_star_takes_any_value_under_its_prefix(bots) -> None:
+    """`deploy` trusts `ref: refs/heads/*` through `star_patterns.matches`, the matcher an
+    end-user issuer's required claims use; this module keeps no copy of it."""
+    assert not hasattr(machines, "matches")
+    c = TestClient(oauth_app())
+    assert _exchange(c, _ci_token(bots, ref="refs/heads/release/1")).status_code == 200
+    r = _exchange(c, _ci_token(bots, ref="refs/heads"))
+    assert r.status_code == 400 and "'ref' does not match" in r.json()["error_description"]
+
+
 def test_a_workload_token_living_longer_than_the_trust_allows_is_refused(bots) -> None:
     now = int(time.time())
     long_lived = _ci_token(bots, iat=now, exp=now + 7200)  # the trust takes an hour at most

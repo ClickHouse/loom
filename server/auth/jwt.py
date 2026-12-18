@@ -20,6 +20,7 @@ import jwt
 
 from server.auth import org_host
 from server.auth.authz import Role, grant_role
+from server.core import claim_conditions
 from server.core.principals import BLANK_SUBJECT, subject_refusal
 from server.settings import EndUserIssuer, settings
 
@@ -808,6 +809,9 @@ def _verify_end_user(
     # user names its org (`loom revoke-token --subject <org>/user:<id>`): one
     # tenant's never reaches the same id at another.
     _check_not_revoked({**decoded, "sub": end_user_revocation_subject(org, USER + user)})
+    # Last, so a token refused for any other reason is refused for that one, and these
+    # conditions answer nothing about a token that would not verify anyway.
+    _check_required_claims(decoded, issuer, spec, org)
     return AuthInfo(
         subject=USER + user,
         org=org,
@@ -824,6 +828,30 @@ def _verify_end_user(
         consumer=_consumer_claim(decoded.get("consumer")),
         issued_at=iat,
         expires_at=int(exp),
+    )
+
+
+def _check_required_claims(
+    decoded: dict[str, Any], issuer: str, spec: EndUserIssuer | OrgIssuer, org: str
+) -> None:
+    """Refuse an end-user token that misses one of its issuer's required claim conditions
+    (`authorized_party`, whichever claim names the application), and every token of an
+    org's issuer whose stored conditions cannot be read (503). The log names the claim,
+    never a value."""
+    if spec.required_claims is None:
+        raise OrgIssuersUnavailable(f"the claim conditions of issuer {issuer!r} cannot be read")
+    missed = claim_conditions.unmet(spec.required_claims, decoded)
+    if missed is None:
+        return
+    logging.getLogger(__name__).info(
+        "auth: issuer %r for org %r refused a token: claim %r does not meet its condition",
+        issuer,
+        org,
+        missed,
+    )
+    raise TokenError(
+        f"claim {missed!r} does not meet a condition of issuer {issuer!r}",
+        reason="authorized_party",
     )
 
 

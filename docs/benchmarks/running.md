@@ -1260,6 +1260,39 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.raw_sessions blind-score \
   <OUT>/<stage folder>/blind_pairs.csv <OUT>/<stage folder>/blind_key.json graded.csv
 ```
 
+### Read surface against per-system tools
+
+`bench/read_surface.py` plans a replay of Loom's read tools against each cohort's
+per-system tools ([method](./methodology.md#read-surface-against-per-system-tools)). The
+plan and its check run offline and spend nothing; the synthetic inputs under
+`bench/fixtures/read_surface/` show the shape of each input file:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/read_surface.py plan \
+  --items bench/fixtures/read_surface/items.jsonl \
+  --cohorts bench/fixtures/read_surface/cohorts.json \
+  --model claude-sonnet-5-5 --judge-model claude-sonnet-5-5 \
+  --margin-pp 7 --budget 400 --out /tmp/read_surface/plan.json
+PYTHONPATH=$PWD .venv/bin/python bench/read_surface.py check --plan /tmp/read_surface/plan.json \
+  --items bench/fixtures/read_surface/items.jsonl \
+  --cohorts bench/fixtures/read_surface/cohorts.json
+```
+
+`plan` writes the plan and its item ids beside it (`plan.ids`), and prints the plan's
+sha256, each cohort's listing and arm B hashes, the estimate and the budget. Its optional
+flags are `--arms` (`a0,a5,b`; add `aa` for the A/A sample), `--strata` (all six),
+`--trials` (3), `--hold-out` (0.3), `--seed` (0), `--judge-j` (the judge's measured J,
+which records the judged-set size) and `--time-sd` (the log-ratio standard deviation of
+time to answer that the baseline decomposition measured). `check` prints
+`plan: ok <sha256>` or every refusal line and exits 2. With `--base-url <server>` it opens
+one MCP session per cohort, mounted as the cohort's client mounts Loom, and compares the
+listing it fetches with the recorded one; the token comes from `LOOM_API_KEY`, or from
+the variable `--token-env` names.
+
+**Private inputs.** Real items, cohort files, listings and recordings describe a
+deployment's own systems: keep them outside the repository, and commit only synthetic
+fixtures. A refusal names an input by its name, hash and count, never by its content.
+
 ### The corrections study (Harbor)
 
 The study spends real provider money and runs for days, so each paid stage needs the
