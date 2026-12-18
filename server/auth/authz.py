@@ -1806,9 +1806,9 @@ async def row_in_scope(
     """Second gate for ops addressed by an org-wide id (memory_id, …), asked
     once the handler has the row. True when the current principal may act on
     (org, namespace) at `required_role`, or with no auth context (but never on
-    a mirror); False on any refusal, so the caller hides the row
-    (`found=False`): a 403 would confirm the id exists. A refusal that could
-    not be verified marks the request the server's (`fail_closed`);
+    a mirror, nor under a name past its bound); False on any refusal, so the
+    caller hides the row (`found=False`): a 403 would confirm the id exists. A
+    refusal that could not be verified marks the request the server's (`fail_closed`);
     `hides_answer=False` when this refusal does not decide what the caller
     asked for. `files_row`: this check decides the namespace of the row the call
     acts on, and a true verdict files the call's ledger row there

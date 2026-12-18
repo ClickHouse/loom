@@ -685,14 +685,22 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
     )
 
 
-def _reads_unnamed(auth: AuthInfo | None, row_org: str, namespace: str) -> bool | None:
+async def _reads_unnamed(auth: AuthInfo | None, row_org: str, namespace: str) -> bool | None:
     """Who reads the status of an erasure of a namespace no call may name, one past the
     bound a call may send (`sent_name_refusal`), which the row check opens to nobody:
-    whoever may still request that erasure, which is every caller with auth off and an
-    org-wide admin of the saga's org. None for a namespace within the bound."""
+    every caller with auth off, a platform admin, whose role alone requests that erasure,
+    and an org-wide admin of the saga's org from whom an org-wide read does not hide the
+    namespace (`auth_context.org_wide_read_hidden`). One it hides from that admin is a
+    saga `erasure.list` leaves out and an erasure `erasure.request` refuses it. None for
+    a namespace within the bound."""
     if not sent_name_refusal("namespace", namespace):
         return None
-    return auth is None or authz.org_wide_admin(auth, row_org)
+    if auth is None or authz.is_platform_admin(auth):
+        return True
+    if not authz.org_wide_admin(auth, row_org):
+        return False
+    hidden = await auth_context.org_wide_read_hidden(row_org)
+    return hidden != ["*"] and namespace not in hidden
 
 
 async def _authorize_status_read(row: RequestStatusRow) -> bool:
@@ -713,7 +721,8 @@ async def _authorize_status_read(row: RequestStatusRow) -> bool:
     notes the saga's namespace, so that namespace's history rules judge the read; any other
     saga is True, but one whose scope names mirrors and code stores only, which only a
     platform admin's token reads. A namespace or a session saga of a namespace past the
-    bound a call may send is read by who may request it (`_reads_unnamed`).
+    bound a call may send is read with auth off, by a platform admin, and by an org-wide
+    admin from whom an org-wide read does not hide the namespace (`_reads_unnamed`).
     """
     auth = auth_context.current_auth()
     if only_reserved(str(row["scope_type"]), str(row["scope_value"])):
@@ -721,7 +730,7 @@ async def _authorize_status_read(row: RequestStatusRow) -> bool:
     row_org = str(row["org"])
     if str(row["scope_type"]) == "namespace":
         namespace = str(row["scope_value"])
-        if (verdict := _reads_unnamed(auth, row_org, namespace)) is not None:
+        if (verdict := await _reads_unnamed(auth, row_org, namespace)) is not None:
             return verdict
         # An org admin may erase a collection its grants do not open (a deleted
         # one's documents go no other way), so it sees that erasure's status.
@@ -734,7 +743,7 @@ async def _authorize_status_read(row: RequestStatusRow) -> bool:
         return await authz.row_in_scope(row_org, namespace, Role.VIEWER, files_row=True)
     if str(row["scope_type"]) == "session":
         namespace = parse_session_scope(str(row["scope_value"])).namespace
-        if (verdict := _reads_unnamed(auth, row_org, namespace)) is not None:
+        if (verdict := await _reads_unnamed(auth, row_org, namespace)) is not None:
             return verdict
         # With no principal the row check admits at either role: the viewer's is asked.
         if auth is None or str(row["requester"]) == session_owner():

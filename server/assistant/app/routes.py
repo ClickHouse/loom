@@ -44,6 +44,7 @@ from server.core.errors import (
     LoomServerError,
     ValidationError,
 )
+from server.core.naming import sent_name_refusal
 from server.core.ratelimit import admit_route
 from server.identity.app.caller_home import default_namespace
 from server.identity.app.restricted_access import note_restricted_access
@@ -273,6 +274,16 @@ def _charge(
     return charge
 
 
+def _sent_namespace(row: _Row) -> str:
+    """The namespace the header names, refused past the bound a call may send
+    (`naming.sent_name_refusal`) once the call is charged and before the name is read or
+    bound. The refusal's row is filed under no namespace: it holds no name past the bound."""
+    if reason := sent_name_refusal("namespace", row.namespace):
+        row.namespace = ""
+        raise AuthInsufficientError(reason)
+    return row.namespace
+
+
 @router.post("/v1/assistant/chat/completions")
 async def chat_completions(request: Request) -> Any:
     """One answer from the Loom assistant. Body: OpenAI's chat request (`messages`,
@@ -296,7 +307,7 @@ async def chat_completions(request: Request) -> Any:
         payload = await _body(request)
         org = auth.org
         charge = _charge(auth, row.namespace, payload, slots)
-        namespace = row.namespace or await default_namespace(auth, org)
+        namespace = _sent_namespace(row) or await default_namespace(auth, org)
         if not namespace:
             raise ValidationError("name a namespace (X-Loom-Namespace)")
         row.bind_identity(auth, org, namespace)

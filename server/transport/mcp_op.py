@@ -575,6 +575,16 @@ def op_of(req: Any) -> tuple[Operation | None, Any]:
     return TOOLS_BY_NAME.get(str(name or "")), args
 
 
+def envelope_of(req: Any) -> Any:
+    """The arguments of a `loom_op` call itself, which hold the op's own (`op_of`): on an
+    assistant connection `route` leaves the call as it is, and the screen reads their
+    `org` and `namespace`. None for any other call."""
+    params = req.get("params") if isinstance(req, dict) else None
+    if isinstance(params, dict) and params.get("name") == LOOM_OP_TOOL_NAME:
+        return params.get("arguments")
+    return None
+
+
 def route(
     req: Any, *, toolset: str | None, auth: Any, schema_profile: str | None = None
 ) -> tuple[Any, dict[str, Any] | None]:

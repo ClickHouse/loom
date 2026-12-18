@@ -109,6 +109,7 @@ from server.transport.mcp_ledger import emit_token_refusal
 from server.transport.mcp_op import (
     LOOM_OP_TOOL_NAME,
     REQUEST_ID_ERROR,
+    envelope_of,
     invalid_request_id,
     op_of,
     private_op_name,
@@ -624,7 +625,7 @@ async def _charged_call(
     and the screen read or write anything (a refusal row, a grant read, a branch lookup).
     Charged and holding its slot, a call whose identity field UTF-8 cannot encode, or whose
     org or namespace name is past its bound (`unservable_name`), is refused before either
-    reads the field."""
+    reads the field, in the op's arguments and in the keys of a `loom_op` call itself."""
     op, args = op_of(req)
     charge = gates.charge_call(op.name if op is not None else "", auth, args)
     if charge.refused:
@@ -638,7 +639,8 @@ async def _charged_call(
                 slots.enter_context(gates.tenant_slot(auth, None))
             except RateLimitedError as e:
                 return _early_refused(req, op, auth, e)
-        unservable = unservable_name(args)
+        # `loom_op`'s own keys too: on an assistant connection the screen reads them.
+        unservable = unservable_name(args) or unservable_name(envelope_of(req))
         if unservable is not None:
             return _early_refused(req, op, auth, unservable)
         return await routed()

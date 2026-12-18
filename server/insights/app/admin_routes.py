@@ -341,14 +341,21 @@ async def admin_workers_status(
 # ============================================================
 
 
+def refuse_unsendable_namespace(namespace: str | None) -> None:
+    """A namespace name past the bound a call may send (`naming.sent_name_refusal`) is a
+    422 that names the field and two sizes, for every caller of an admin route that takes
+    one, before a statement, a stored override or a limiter map holds the name."""
+    if namespace and (reason := sent_name_refusal("namespace", namespace)):
+        raise ValidationError(f"`namespace`: {reason}", field="namespace")
+
+
 def _refuse_unserved(namespace: str | None) -> None:
     """These reads run outside the gate (with auth off, for anyone), so they refuse a
     mirror's or a code store's name themselves, whose rows their statements leave out
     besides, and a name past the bound a call may send (422), before a statement holds it."""
     if namespace and is_reserved_name(namespace):
         raise AuthInsufficientError(RESERVED_REFUSED)
-    if namespace and (reason := sent_name_refusal("namespace", namespace)):
-        raise ValidationError(f"`namespace`: {reason}", field="namespace")
+    refuse_unsendable_namespace(namespace)
 
 
 @admin_router.post("/v1/admin/audit.summary")
@@ -793,6 +800,9 @@ async def admin_ratelimit_set(
                 "op_class": input.op_class,
             }
         )
+    # An install refuses a namespace name past the bound a call may send. The clear above
+    # asks no bound, so an override stored under a longer name can still be removed.
+    refuse_unsendable_namespace(ns)
     if input.capacity is None or input.rate is None:
         raise HTTPException(
             status_code=422,
@@ -1558,6 +1568,7 @@ async def admin_namespace_adopt(
     from server.auth.single_user import single_user_subject
 
     info = await require_org_admin(request)
+    refuse_unsendable_namespace(input.namespace)
     await admit_org(info, input.org, "adopt a namespace in")
     if info is not None and not authz.org_wide_admin(info, input.org):
         # Adoption makes a namespace's admin: an org admin's own token only, never a

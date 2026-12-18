@@ -253,6 +253,7 @@ def test_quoted_scope_is_the_pair_as_one_listed_name() -> None:
     assert quoted_scope("o", "a\nb") == r"'o/a\nb'"
     assert quoted_scope("o", _NAMES["at-bound"]) == "'o/" + "x" * 2_042 + "'"
     assert quoted_scope("o", _NAMES["past-bound"]) == NAME_NOT_SHOWN
+    assert quoted_scope(*_PAIRS["past-bound"]) == NAME_NOT_SHOWN
     assert quoted_scope("o", "a\ud800b") == NAME_NOT_SHOWN
     assert quoted_scope("o", "team-alpha") == quoted_name("o/team-alpha")
     # The pair is written as one name, so the separator inside a part is not told apart.
@@ -340,10 +341,6 @@ def test_a_role_refusal_names_the_scope_quoted_or_not_shown(
     assert detail["code"] == "AUTH_INSUFFICIENT"
     assert f"{before}{quoted_scope(ORG, name)}{after}" in detail["message"]
     assert _holds_nothing_unseen(detail["message"])
-    if name_id in _UNLISTED:
-        assert NAME_NOT_SHOWN in detail["message"]
-        assert _holds_no_run_of(detail["message"], name, 32)
-        assert len(refused.content) < 2_000
 
 
 @pytest.mark.parametrize("over", ["http", "mcp"])
@@ -409,10 +406,11 @@ def test_a_role_refusal_past_the_mcp_screen_shows_no_unlisted_scope(
 
 def _row_holds_a_placeholder(row: Any, name_id: str, before: str, after: str) -> None:
     """The row's error reads `before`, the placeholder and `after` in a row, so the
-    placeholder stands for the whole scope, and holds nothing else of the name."""
+    placeholder stands for the whole scope, and holds nothing else of the name. Every
+    caller has seen that the call was not refused for the length of its namespace, so the
+    scope is one an answer lists and the placeholder is the quoted span's."""
     name, error = _NAMES[name_id], _error_of(row)
-    placeholder = _SPAN if name_id in _LISTED else NAME_NOT_SHOWN
-    assert f"{before}{placeholder}{after}" in error, error
+    assert f"{before}{_SPAN}{after}" in error, error
     assert _holds_nothing_unseen(error)
     assert _holds_no_run_of(error, name, 16) and _REST not in error
     assert not {"\n", "\x1b", "\x00", '"', "\\"} & set(error)
@@ -620,9 +618,18 @@ def test_a_policy_refusal_names_the_scope_quoted_or_not_shown(
 
 # ------------------------------------------------------------------ every other gate text
 
-# Each remaining text is raised with a line break, with a pair past the bound and with
-# both quote marks, so a text that writes the scope another way fails on one of them.
-_EACH = pytest.mark.parametrize("name_id", ["line-break", "past-bound", "both-marks"])
+# Each remaining text is raised with a line break, with both quote marks and with a pair
+# an answer cannot list, so a text that writes the scope another way fails on one of
+# them. The pair that cannot be listed is an org near its byte bound with a namespace
+# within its own, which the claims check admits: a namespace that long is refused for its
+# length before any of these texts is written.
+_LONG_ORG = "x" * (ORG_MAX_BYTES - 8)
+_PAIRS = {
+    "line-break": (ORG, _NAMES["line-break"]),
+    "past-bound": (_LONG_ORG, "team-alpha"),
+    "both-marks": (ORG, _NAMES["both-marks"]),
+}
+_EACH = pytest.mark.parametrize(("org", "name"), list(_PAIRS.values()), ids=list(_PAIRS))
 
 
 def _raised(check: Any) -> str:
@@ -632,37 +639,31 @@ def _raised(check: Any) -> str:
     return str(refused.value)
 
 
-def _names_the_scope(
-    message: str, before: str, name: str, after: str, *, claims_checked: bool = True
-) -> None:
-    """`message` reads `before`, the scope of `name` as the rule writes it and `after` in
-    a row, and holds nothing a reader cannot see and no part of a pair past the bound. For
-    a namespace longer than a call may send, `message` is the length refusal of the claims
-    check; a gate asked without it (`claims_checked` False) writes its text."""
+def _names_the_scope(message: str, before: str, org: str, name: str, after: str) -> None:
+    """`message` reads `before`, the scope of `org` and `name` as the rule writes it and
+    `after` in a row, and holds nothing a reader cannot see and no part of a pair past
+    the bound on listed names."""
+    assert not sent_name_refusal("org", org) and not sent_name_refusal("namespace", name)
     assert _holds_nothing_unseen(message)
-    assert _holds_no_run_of(message, name, 32)
-    if len(name) > NAMESPACE_MAX_LEN and claims_checked:
-        # Longer than a call may send: the claims check refuses it before any of these.
-        assert message == sent_name_refusal("namespace", name)
-        return
-    assert f"{before}{quoted_scope(ORG, name)}{after}" in message, message
+    assert _holds_no_run_of(message, org, 32) and _holds_no_run_of(message, name, 32)
+    assert f"{before}{quoted_scope(org, name)}{after}" in message, message
 
 
-def _claims(name: str) -> AuthInfo:
+def _claims(name: str, org: str = ORG) -> AuthInfo:
     """A writer's token whose claim names the namespace."""
     return AuthInfo(
         subject="alice",
-        org=ORG,
+        org=org,
         namespaces=(name,),
         roles=(Role.WRITER,),
         is_service_account=False,
     )
 
 
-def _scoped(name: str, role: str = "viewer", **claims: Any) -> AuthInfo:
+def _scoped(name: str, role: str = "viewer", org: str = ORG, **claims: Any) -> AuthInfo:
     return AuthInfo(
         subject="sa:bot",
-        org=ORG,
+        org=org,
         namespaces=(name,),
         roles=(),
         is_service_account=True,
@@ -682,20 +683,18 @@ def _granted(monkeypatch: pytest.MonkeyPatch, role: Role) -> None:
 
 @_EACH
 def test_a_grant_below_the_role_names_the_scope_quoted(
-    plane: None, monkeypatch: pytest.MonkeyPatch, name_id: str
+    plane: None, monkeypatch: pytest.MonkeyPatch, org: str, name: str
 ) -> None:
     """Fails when the refusal of a grant below the op's role names the scope bare."""
-    name = _NAMES[name_id]
     _granted(monkeypatch, Role.VIEWER)
-    message = _raised(
-        authz.check_authorized(_token("uncovered"), Role.WRITER, org=ORG, namespace=name)
-    )
-    _names_the_scope(message, "has VIEWER on ", name, " through a grant")
+    token = dataclasses.replace(_token("uncovered"), org=org)
+    message = _raised(authz.check_authorized(token, Role.WRITER, org=org, namespace=name))
+    _names_the_scope(message, "has VIEWER on ", org, name, " through a grant")
 
 
 @_EACH
 def test_a_delegated_token_below_the_role_names_the_scope_quoted(
-    plane: None, monkeypatch: pytest.MonkeyPatch, name_id: str
+    plane: None, monkeypatch: pytest.MonkeyPatch, org: str, name: str
 ) -> None:
     """Fails when the refusal of a delegated token whose creator's grant is below the op's
     role names the scope bare."""
@@ -706,73 +705,72 @@ def test_a_delegated_token_below_the_role_names_the_scope_quoted(
     async def _viewer(*_a: Any) -> Role:
         return Role.VIEWER
 
-    name = _NAMES[name_id]
     monkeypatch.setattr(authz, "_creator_grant", _viewer)
     monkeypatch.setattr(authz, "_check_creator", _creator_stands)
     token = AuthInfo(
         subject="sa:bot",
-        org=ORG,
+        org=org,
         namespaces=(name,),
         roles=(Role.WRITER,),
         is_service_account=True,
         creator="carol",
     )
-    message = _raised(authz.check_authorized(token, Role.WRITER, org=ORG, namespace=name))
-    _names_the_scope(message, "holds VIEWER on ", name, ", which does not allow")
+    message = _raised(authz.check_authorized(token, Role.WRITER, org=org, namespace=name))
+    _names_the_scope(message, "holds VIEWER on ", org, name, ", which does not allow")
 
 
 @_EACH
-def test_a_scoped_token_below_the_role_names_the_scope_quoted(plane: None, name_id: str) -> None:
+def test_a_scoped_token_below_the_role_names_the_scope_quoted(
+    plane: None, org: str, name: str
+) -> None:
     """Fails when the refusal of a scoped token whose own role on the namespace is below
     the op's names the scope bare."""
-    name = _NAMES[name_id]
-    message = _raised(authz.check_authorized(_scoped(name), Role.WRITER, org=ORG, namespace=name))
-    _names_the_scope(message, "WRITER required on ", name, "; token grants VIEWER")
+    token = _scoped(name, org=org)
+    message = _raised(authz.check_authorized(token, Role.WRITER, org=org, namespace=name))
+    _names_the_scope(message, "WRITER required on ", org, name, "; token grants VIEWER")
 
 
 @_EACH
 def test_a_scoped_token_refused_a_members_write_names_the_scope_quoted(
-    plane: None, monkeypatch: pytest.MonkeyPatch, name_id: str
+    plane: None, monkeypatch: pytest.MonkeyPatch, org: str, name: str
 ) -> None:
     """Fails when the refusal of a member's own write on a repository, to a scoped token
     whose role there is below the op's, names the scope bare."""
     import server.code.domain.index.repos as repos
 
-    name = _NAMES[name_id]
     entry = SimpleNamespace(org_readable=False, classification="standard")
     monkeypatch.setattr(repos, "config_entry", lambda _org, _ns: entry)
     message = _raised(
         authz.check_authorized(
-            _scoped(name), Role.WRITER, org=ORG, namespace=name, member_write=True
+            _scoped(name, org=org), Role.WRITER, org=org, namespace=name, member_write=True
         )
     )
-    _names_the_scope(message, "WRITER required on ", name, "; token grants VIEWER there.")
-    assert ("This is a repository namespace" in message) is (name_id not in _UNSENT)
+    _names_the_scope(message, "WRITER required on ", org, name, "; token grants VIEWER there.")
+    assert "This is a repository namespace" in message
 
 
 @_EACH
 def test_a_scoped_token_outside_its_write_claim_names_the_scope_quoted(
-    plane: None, name_id: str
+    plane: None, org: str, name: str
 ) -> None:
     """Fails when the refusal of a scoped token whose write claim leaves the namespace out
     names the scope bare."""
-    name = _NAMES[name_id]
-    token = _scoped(name, "writer", write_namespaces=("elsewhere",))
-    message = _raised(authz.check_authorized(token, Role.WRITER, org=ORG, namespace=name))
-    _names_the_scope(message, "WRITER required on ", name, "; token grants no write")
+    token = _scoped(name, "writer", org=org, write_namespaces=("elsewhere",))
+    message = _raised(authz.check_authorized(token, Role.WRITER, org=org, namespace=name))
+    _names_the_scope(message, "WRITER required on ", org, name, "; token grants no write")
 
 
 @_EACH
 def test_a_capped_claim_names_the_scope_quoted(
-    plane: None, monkeypatch: pytest.MonkeyPatch, name_id: str
+    plane: None, monkeypatch: pytest.MonkeyPatch, org: str, name: str
 ) -> None:
     """Fails when the refusal of a claim capped at its subject's grant names the scope
     bare, or holds a quote mark before it."""
-    name = _NAMES[name_id]
     monkeypatch.setattr(authz, "claim_cap", AsyncMock(return_value=0))
-    message = _raised(authz.check_authorized(_claims(name), Role.WRITER, org=ORG, namespace=name))
-    _names_the_scope(message, "the reach of this token on ", name, " goes no further")
-    assert message.startswith("the reach of this token on ") is (name_id not in _UNSENT)
+    token = _claims(name, org)
+    message = _raised(authz.check_authorized(token, Role.WRITER, org=org, namespace=name))
+    _names_the_scope(message, "the reach of this token on ", org, name, " goes no further")
+    assert message.startswith("the reach of this token on ")
 
 
 @pytest.mark.parametrize("name_id", ["line-break", "long", "both-marks"])
@@ -791,22 +789,23 @@ def test_a_namespace_with_no_org_is_named_alone(plane: None, name_id: str) -> No
 
 @_EACH
 def test_a_collection_refusal_names_the_scope_quoted(
-    plane: None, monkeypatch: pytest.MonkeyPatch, name_id: str
+    plane: None, monkeypatch: pytest.MonkeyPatch, org: str, name: str
 ) -> None:
     """Fails when the collection gate names the collection bare."""
-    name = f"{sharing.COLLECTION_PREFIX}{_NAMES[name_id]}"
+    name = f"{sharing.COLLECTION_PREFIX}{name}"
 
     async def _no_role(*_a: Any, **_k: Any) -> None:
         return None
 
     monkeypatch.setattr(sharing, "role", _no_role)
-    message = _raised(sharing.check(_token("uncovered"), Role.VIEWER, ORG, name))
-    _names_the_scope(message, "cannot access the collection ", name, "", claims_checked=False)
+    token = dataclasses.replace(_token("uncovered"), org=org)
+    message = _raised(sharing.check(token, Role.VIEWER, org, name))
+    _names_the_scope(message, "cannot access the collection ", org, name, "")
 
 
 @_EACH
 def test_a_member_claim_refusal_names_the_scope_quoted(
-    plane: None, monkeypatch: pytest.MonkeyPatch, name_id: str
+    plane: None, monkeypatch: pytest.MonkeyPatch, org: str, name: str
 ) -> None:
     """Fails when the refusal of a member's write whose claim does not reach the
     repository names the scope bare."""
@@ -817,7 +816,6 @@ def test_a_member_claim_refusal_names_the_scope_quoted(
     async def _member(*_a: Any, **_k: Any) -> bool:
         return True
 
-    name = _NAMES[name_id]
     monkeypatch.setattr(authz, "check_authorized", _refused)
     monkeypatch.setattr(member_writes, "is_member", _member)
     op = dataclasses.replace(
@@ -825,14 +823,14 @@ def test_a_member_claim_refusal_names_the_scope_quoted(
     )
     token = AuthInfo(
         subject="alice",
-        org=ORG,
+        org=org,
         namespaces=("*",),
         roles=(Role.WRITER,),
         is_service_account=False,
         write_namespaces=("elsewhere",),
     )
-    message = _raised(member_writes.authorize_op(token, op, org=ORG, namespace=name))
-    _names_the_scope(message, "memory.set on ", name, ": ", claims_checked=False)
+    message = _raised(member_writes.authorize_op(token, op, org=org, namespace=name))
+    _names_the_scope(message, "memory.set on ", org, name, ": ")
     assert message.startswith("memory.set on ")
 
 

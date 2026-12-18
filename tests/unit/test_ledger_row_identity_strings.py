@@ -585,22 +585,22 @@ def test_an_admitted_call_that_fails_is_filed_under_the_namespace_it_was_admitte
     env: dict[str, Any],
 ) -> None:
     """Fails when the row of a call the gate admitted, which then failed, is filed
-    outside the namespace it was admitted in: a namespace one character past the bound
-    is unset as the call sent it and filled from the scope the gate admitted. No call
-    through `/v1/{op}` or `/mcp` is admitted in such a namespace, so the tool call is run
-    past both, with the role gate stubbed."""
+    outside the namespace it was admitted in: the longest namespace a call may send, 128
+    characters, is the row's namespace as the call sent it, on both transports. The tool
+    call starts past the MCP screen, which admits a token to the namespaces it lists."""
     op, wired, rows = env["fails"], env["wired"], env["rows"]
-    admitted = "n" * (NAMESPACE_MAX_LEN + 1)
+    admitted = "n" * NAMESPACE_MAX_LEN
     body = {**IDENT, "namespace": admitted, "memory_key": "k"}
-    assert ledger_identity(op.name, body, failed=True)["namespace"] == "-"
-    assert wired.post(op, body).status_code == 422 and rows.pop().namespace == "-"
+    assert ledger_identity(op.name, body, failed=True)["namespace"] == admitted
+    assert wired.post(op, body).status_code == 500
     params = {"name": tool(op), "arguments": body}
     answer = asyncio.run(mcp_call._call_tool(1, params, auth=wired.auth))
     assert "result" not in answer  # the handler's failure is the protocol's error
-    (row,) = rows
-    assert (row.success, row.error_code) == (False, "INTERNAL_ERROR")
-    assert _columns(row) == {**_FILED, "namespace": admitted, "memory_key": ""}
-    assert _of_the_call(row, body) == []
+    assert len(rows) == 2
+    # MCP files no `memory_key` column.
+    for row, key in zip(rows, ("k", ""), strict=True):
+        assert (row.success, row.error_code) == (False, "INTERNAL_ERROR")
+        assert _columns(row) == {**_FILED, "namespace": admitted, "memory_key": key}
 
 
 @pytest.mark.parametrize("transport", ["http", "mcp"])

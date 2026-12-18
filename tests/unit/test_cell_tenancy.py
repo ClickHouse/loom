@@ -1460,8 +1460,12 @@ _CELL_CHECKS = {"ensure_held", "is_held"}
 # What refuses an org or a namespace name past the bound a call may send
 # (`naming.sent_name_refusal`): the claims check, the admin routes' admission, or the
 # rule itself, called by a route that admits a name another way. `acted_for_and_held`
-# is not one: with no token it asks no bound. `admit_org` measures the org alone: the
-# census does not ask the bound of a namespace such a route takes.
+# is not one: with no token it asks no bound. The census proves that one of these checks
+# is called on the route, by its handler or by a function of its module the handler
+# calls. It does not prove which name the check measures, nor that the check runs before
+# the name is read: `admit_org` measures the org alone, and a "token" route that takes a
+# namespace (the saved default, the assistant chat route) is not asked here. The cases
+# that send each route a name past the bound are in `tests/unit/test_sent_names_bounded.py`.
 _BOUND_CHECKS = {"check_authorized", "admit_org", "sent_name_refusal"}
 # The "named" routes that call none of `_BOUND_CHECKS`, and why none of their reads is
 # keyed by a name the request sends.

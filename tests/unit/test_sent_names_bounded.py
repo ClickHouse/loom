@@ -3,10 +3,12 @@ bytes. A longer one is refused by the field's name and two sizes on `POST /v1/{o
 `/mcp`, with auth on and off, before a gate after the early charge reads the name: no
 handler runs, and no limiter bucket, traffic class entry, statement, log line or ledger
 column holds it. The claims check refuses the same two bounds for every route and handler
-that authorizes a pair itself, the admin routes, the saved default, the task watch, the
-source push hook and the owner claim refuse them where they admit a name, and the status
-of an erasure of such a namespace is read by who may request it. No alphabet is judged:
-every name within the bound is admitted, whatever its characters."""
+that authorizes a pair itself, and the admin routes, the saved default, the assistant
+chat route, the task watch, the source push hook and the owner claim refuse them where
+they admit a name. The status of an erasure of such a namespace is read with auth off, by
+a platform admin, and by an org-wide admin from whom an org-wide read does not hide the
+namespace. The bound counts length only: it judges no alphabet, and a name within it must
+still encode as UTF-8 and is still subject to the reserved names."""
 
 from __future__ import annotations
 
@@ -126,27 +128,36 @@ class _Env:
         answer = self.wired.frames(self.ops[op], arguments, batch=False, loom_op=loom_op)
         return answer.json()["result"]  # type: ignore[no-any-return]
 
-    def named_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        """A `tools/call` of the tool `name` through `/mcp`: the JSON-RPC `result`."""
+    def named_tool(
+        self, name: str, arguments: dict[str, Any], *, toolset: str = ""
+    ) -> dict[str, Any]:
+        """A `tools/call` of the tool `name` through `/mcp`, on a connection of `toolset`
+        when one is given: the JSON-RPC `result`."""
         call = {"name": name, "arguments": arguments}
         request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": call}
+        url = f"http://test/mcp?toolset={toolset}" if toolset else "http://test/mcp"
 
         async def _post() -> httpx.Response:
             transport = httpx.ASGITransport(app=self.wired.app)
             async with httpx.AsyncClient(transport=transport) as client:
-                return await client.post("http://test/mcp", json=request)
+                return await client.post(url, json=request)
 
         return asyncio.run(_post()).json()["result"]  # type: ignore[no-any-return]
 
     def kept(self) -> str:
-        """Every key the limiter holds and every statement the client was sent, as text."""
+        """Every key the limiter holds, in a bucket map or an override map, and every
+        statement the client was sent, as text."""
         tables = (
             self.limiter._ns_buckets,
+            self.limiter._slot_buckets,
             self.limiter._org_buckets,
             self.limiter._actor_buckets,
             self.limiter._subject_buckets,
             self.limiter._group_buckets,
             self.limiter._group_seen,
+            self.limiter._ns_overrides,
+            self.limiter._org_overrides,
+            self.limiter._actor_overrides,
         )
         keys = [key for table in tables for key in table]
         sent = [(call.sql, call.params, call.table, call.rows) for call in self.ch.calls]
@@ -221,6 +232,14 @@ def _row_org(caller: str, transport: str) -> str:
     return "-"
 
 
+def _class_entries(name: str) -> list[tuple[str, str]]:
+    """The traffic class entries, keyed (org, namespace), that hold a run of `name` in
+    either place."""
+    return traffic_class_registry._cache.keys_where(
+        lambda key: not all(_holds_no_run_of(part, name) for part in key)
+    )
+
+
 def _nothing_kept(env: _Env, caplog: pytest.LogCaptureFixture, name: str, org: str) -> None:
     """The handler did not run, and one row, no limiter key, no traffic class entry, no
     statement and no log record hold a run of `name`."""
@@ -228,12 +247,19 @@ def _nothing_kept(env: _Env, caplog: pytest.LogCaptureFixture, name: str, org: s
     (row,) = env.rows
     assert (row.success, row.error_code) == (False, "VALIDATION_FAILED")
     assert (row.org, row.namespace, row.agent) == (org, "-", "-")
-    assert _holds_no_run_of(json.dumps(row.args), name)
+    # Written as the name is, not as its ASCII escapes: a name outside ASCII is seen.
+    assert _holds_no_run_of(json.dumps(row.args, ensure_ascii=False), name)
     assert _holds_no_run_of(env.kept(), name)
     assert env.ch.calls == []
-    assert traffic_class_registry.cached_class(ORG, name) is None
+    assert _class_entries(name) == []
     for record in caplog.records:
         assert _holds_no_run_of(record.getMessage(), name), record.name
+
+
+def _charged_before_refused(env: _Env, caller: str) -> None:
+    """The refusal came after the early rate charge: a token's call drew its credential's
+    bucket, the one map the charge keys by no name the body sends."""
+    assert len(env.limiter._subject_buckets) == (0 if caller == "off" else 1)
 
 
 # ------------------------------------------------------------------ the two transports
@@ -257,6 +283,7 @@ def test_a_namespace_past_the_bound_is_refused_before_any_gate_over_http(
     assert detail["message"] == told
     assert len(refused.content) < 300 and _holds_no_run_of(refused.text, name)
     _nothing_kept(env, caplog, name, _row_org(caller, "http"))
+    _charged_before_refused(env, caller)
 
 
 @_NAMESPACE_CALLERS
@@ -277,6 +304,7 @@ def test_a_namespace_past_the_bound_is_refused_before_the_screen_over_mcp(
     assert body["message"] == told and told in result["content"][0]["text"]
     assert len(json.dumps(result)) < 600 and _holds_no_run_of(json.dumps(result), name)
     _nothing_kept(env, caplog, name, _row_org(caller, "mcp"))
+    _charged_before_refused(env, caller)
 
 
 @_NAMESPACE_CALLERS
@@ -289,6 +317,32 @@ def test_loom_search_refuses_a_namespace_past_the_bound(env: _Env, caller: str) 
     assert result["structuredContent"]["code"] == "VALIDATION_FAILED"
     assert result["structuredContent"]["field"] == "namespace"
     assert env.ch.calls == []
+
+
+@_NAMESPACE_CALLERS
+@pytest.mark.parametrize(
+    ("field", "value", "told"),
+    [
+        ("namespace", _PAST, "namespace name is 129 characters; the maximum is 128"),
+        ("org", _ORG_PAST, _ORG_SENTENCE),
+    ],
+    ids=["namespace", "org"],
+)
+def test_a_loom_op_call_on_the_assistant_toolset_is_measured_by_its_own_keys(
+    env: _Env, caller: str, field: str, value: str, told: str
+) -> None:
+    """Fails when a `loom_op` call on an assistant connection, where the screen reads the
+    `org` and `namespace` keys of the call itself, answers one past its bound another way
+    than every other call does, or with a run of the name."""
+    env.carry(caller)
+    call = {"op": "test.sent_read", "arguments": {"org": ORG, "namespace": "n"}, field: value}
+    result = env.named_tool("loom_op", call, toolset="assistant")
+    body = result["structuredContent"]
+    assert result["isError"] is True
+    assert (body["code"], body["field"]) == ("VALIDATION_FAILED", field)
+    assert body["message"] == f"`{field}`: {told}"
+    assert len(json.dumps(result)) < 600 and _holds_no_run_of(json.dumps(result), value)
+    assert env.ran == [] and env.ch.calls == [] and _holds_no_run_of(env.kept(), value)
 
 
 @_ORG_CALLERS
@@ -317,15 +371,24 @@ def test_an_org_past_the_bound_is_refused_on_both_transports(
             body = result["structuredContent"]
     assert (body["code"], body["field"], body["message"]) == ("VALIDATION_FAILED", "org", told)
     _nothing_kept(env, caplog, org, _row_org(caller, transport))
+    _charged_before_refused(env, caller)
 
 
-@pytest.mark.parametrize("caller", ["every-org", "platform"])
-def test_an_org_at_the_bound_is_admitted(env: _Env, caller: str) -> None:
-    """Fails when an org of exactly 2,048 bytes is refused for its length."""
+@_ORG_CALLERS
+@pytest.mark.parametrize("transport", ["http", "mcp"])
+def test_an_org_at_the_bound_is_admitted(env: _Env, caller: str, transport: str) -> None:
+    """Fails when an org of exactly 2,048 bytes is refused for its length on either
+    transport, for a token of every org, a platform admin or with auth off."""
     env.carry(caller)
     org = "g" * ORG_MAX_BYTES
-    assert env.post("read", {"org": org, "namespace": "n"}).status_code == 200
+    body = {"org": org, "namespace": "n"}
+    if transport == "http":
+        assert env.post("read", body).status_code == 200
+    else:
+        assert env.tool("read", body).get("isError") is not True
     assert [inp.org for inp in env.ran] == [org]
+    # A served call keys its buckets by the org, and the helper sees a name that is kept.
+    assert not _holds_no_run_of(env.kept(), org)
 
 
 @pytest.mark.parametrize("op", ["memory.copy_to", "memory.cross_promote", "procedure.fork"])
@@ -357,13 +420,15 @@ def test_a_second_org_past_the_bound_is_refused_by_its_field(
     ids=["every-alphabet", "four-byte-characters", "repository-at-branch"],
 )
 @pytest.mark.parametrize("transport", ["http", "mcp"])
+@pytest.mark.parametrize("caller", ["platform", "off"])
 def test_a_name_within_the_bound_is_admitted_whatever_its_characters(
-    env: _Env, transport: str, name: str
+    env: _Env, caller: str, transport: str, name: str
 ) -> None:
     """Fails when the bound judges an alphabet: 128 characters with upper case, `_`, `.`,
-    a slash, a colon, a space and a NUL, and 128 four-byte characters, are served."""
+    a slash, a colon, a space and a NUL, and 128 four-byte characters, are served to a
+    platform admin and with auth off."""
     assert len(name) <= NAMESPACE_MAX_LEN and not sent_name_refusal("namespace", name)
-    env.carry("platform")
+    env.carry(caller)
     body = {"org": ORG, "namespace": name}
     if transport == "http":
         assert env.post("read", body).status_code == 200
@@ -504,6 +569,45 @@ def test_an_upload_naming_an_org_past_the_bound_reads_nothing_by_it(env: _Env, r
 # ------------------------------------------------------------------ routes with their own admission
 
 
+@pytest.mark.parametrize("caller", ["star", "off"])
+@pytest.mark.parametrize("name", [_PAST, "n" * 2_000], ids=["129", "2000"])
+def test_an_ask_naming_a_namespace_past_the_bound_is_filed_under_no_namespace(
+    env: _Env, caplog: pytest.LogCaptureFixture, caller: str, name: str
+) -> None:
+    """Fails when `POST /v1/assistant/chat/completions`, which takes its namespace from the
+    `X-Loom-Namespace` header, authorizes an ask in one of more than 128 characters, files
+    the refusal's row under it, repeats it in the refusal, or keeps it in a limiter map,
+    the traffic class cache, a statement or a log line."""
+    from server.assistant.app import routes as assistant_routes
+
+    env.carry(caller)
+    env.monkeypatch.setattr(settings, "assistant_enabled", True)
+    env.wired.app.include_router(assistant_routes.router)
+    with caplog.at_level(logging.DEBUG):
+        refused = env.wired.http.post(
+            "/v1/assistant/chat/completions",
+            headers={**env._headers(), "X-Loom-Namespace": name},
+            json={"messages": [{"role": "user", "content": "q"}]},
+        )
+    assert refused.status_code == 403, refused.text[:300]
+    detail = refused.json()["detail"]
+    told = f"namespace name is {len(name)} characters; the maximum is 128"
+    assert (detail["code"], detail["message"]) == ("AUTH_INSUFFICIENT", told)
+    assert _holds_no_run_of(refused.text, name)
+    org = _row_org(caller, "http")
+    (row,) = env.rows
+    assert (row.operation, row.success, row.error_code) == (
+        "assistant.ask",
+        False,
+        "AUTH_INSUFFICIENT",
+    )
+    assert (row.org, row.namespace, row.agent) == (org, "-", "-")
+    assert _holds_no_run_of(env.kept(), name) and env.ch.calls == []
+    assert traffic_class_registry.cached_class(org, name) is None
+    for record in caplog.records:
+        assert _holds_no_run_of(record.getMessage(), name), record.name
+
+
 def test_a_saved_default_past_the_bound_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when `POST /v1/me/set-default-namespace` stores a name of more than 128
     characters, or refuses one of 128."""
@@ -549,6 +653,109 @@ def test_an_admin_read_refuses_a_name_past_the_bound(
     assert (detail["code"], detail["field"]) == ("VALIDATION_FAILED", field)
     assert detail["message"] == f"`{field}`: {told}"
     assert ch.calls == []
+
+
+@pytest.fixture
+def admin(env: _Env) -> TestClient:
+    """The admin routes beside the transports on a deployment with auth off, the caller
+    every admin route admits, with an override table that answers a version."""
+    from server.core import runtime_overrides
+    from server.identity.app import admin_account_routes
+
+    env.carry("off")
+    env.monkeypatch.setattr(runtime_overrides, "_own", {})
+    env.monkeypatch.setattr(runtime_overrides, "_last_version", 0)
+    env.ch.on("toUnixTimestamp64Nano", [{"v": 1}])
+    for router in (
+        admin_routes.admin_router,
+        admin_routes.org_admin_router,
+        admin_account_routes.router,
+    ):
+        env.wired.app.include_router(router)
+    return env.wired.http
+
+
+def _names_the_namespace_bound(refused: httpx.Response) -> None:
+    """The 422 of a namespace of 129 characters: the field and two sizes, no run of it."""
+    assert refused.status_code == 422, refused.text[:300]
+    detail = refused.json()["detail"]
+    assert (detail["code"], detail["field"]) == ("VALIDATION_FAILED", "namespace")
+    assert detail["message"] == "`namespace`: namespace name is 129 characters; the maximum is 128"
+    assert _holds_no_run_of(refused.text, _PAST)
+
+
+def test_a_rate_limit_is_installed_only_for_a_namespace_within_the_bound(
+    env: _Env, admin: TestClient
+) -> None:
+    """Fails when `/v1/admin/ratelimit.set` stores or installs an override for a namespace
+    of more than 128 characters, or does not remove an override held under one."""
+    from server.core import runtime_overrides
+
+    limit = {"op_class": "write", "capacity": 5, "rate": 1}
+    refused = admin.post("/v1/admin/ratelimit.set", json={"namespace": _PAST, **limit})
+    _names_the_namespace_bound(refused)
+    assert env.ch.calls == [] and runtime_overrides._own == {}
+    assert env.limiter._ns_overrides == {} and _holds_no_run_of(env.kept(), _PAST)
+    cleared = admin.post(
+        "/v1/admin/ratelimit.set", json={"namespace": _PAST, "op_class": "write", "clear": True}
+    )
+    assert cleared.status_code == 200 and cleared.json()["cleared"] is True
+    stored = env.ch.inserted(runtime_overrides.TABLE)
+    assert [(row["key"], row["deleted"]) for row in stored] == [(json.dumps([_PAST, "write"]), 1)]
+    within = "N" * NAMESPACE_MAX_LEN
+    installed = admin.post("/v1/admin/ratelimit.set", json={"namespace": within, **limit})
+    assert installed.status_code == 200 and installed.json()["key"] == within
+    assert list(env.limiter._ns_overrides) == [(within, "write")]
+
+
+def test_an_adoption_reads_no_namespace_past_the_bound(env: _Env, admin: TestClient) -> None:
+    """Fails when `/v1/admin/namespace.adopt` reads the registry by a namespace of more
+    than 128 characters, or refuses one of 128 for its length."""
+    adopt = {"org": ORG, "new_admin": "bob"}
+    refused = admin.post("/v1/admin/namespace.adopt", json={**adopt, "namespace": _PAST})
+    _names_the_namespace_bound(refused)
+    assert env.ch.calls == [] and _holds_no_run_of(env.kept(), _PAST)
+    within = "N" * NAMESPACE_MAX_LEN
+    unknown = admin.post("/v1/admin/namespace.adopt", json={**adopt, "namespace": within})
+    assert unknown.status_code == 404, unknown.text[:300]
+    assert unknown.json()["detail"]["code"] == "NAMESPACE_NOT_FOUND"
+    assert within in env.kept()
+
+
+def test_an_sso_link_reads_no_namespace_past_the_bound(env: _Env, admin: TestClient) -> None:
+    """Fails when `/v1/admin/sso.link` looks an account up by a namespace of more than 128
+    characters or repeats the name, or refuses one of 128 for its length."""
+    from server.identity.app import account_admin
+
+    no_account = ValueError("no such account")
+    link = AsyncMock(side_effect=no_account)
+    env.monkeypatch.setattr(account_admin, "link_account", link)
+    account = {"email": "a@example.com", "org": ORG}
+    refused = admin.post("/v1/admin/sso.link", json={**account, "namespace": _PAST})
+    _names_the_namespace_bound(refused)
+    assert link.await_count == 0 and env.ch.calls == []
+    within = "N" * NAMESPACE_MAX_LEN
+    unknown = admin.post("/v1/admin/sso.link", json={**account, "namespace": within})
+    assert unknown.status_code == 422
+    assert unknown.json()["detail"]["message"] == "no such account"
+    assert link.await_args is not None and link.await_args.args[2] == within
+
+
+@pytest.mark.parametrize("org", [f" {_ORG_PAST}", f"{_ORG_PAST}*"], ids=["padded", "star"])
+def test_a_revocation_naming_no_one_org_does_not_repeat_an_org_past_the_bound(
+    env: _Env, admin: TestClient, org: str
+) -> None:
+    """Fails when `/v1/admin/revoke_subject`, which refuses an org that is padded or holds
+    a `*` before it measures it, repeats one of more than 2,048 bytes in that refusal, or
+    stops naming one within the bound."""
+    refused = admin.post("/v1/admin/revoke_subject", json={"org": org, "subject": "bob"})
+    assert refused.status_code == 422, refused.text[:300]
+    detail = refused.json()["detail"]
+    assert detail["code"] == "VALIDATION_FAILED"
+    assert detail["message"] == "org must name one org, got (name not shown)"
+    assert _holds_no_run_of(refused.text, _ORG_PAST) and env.ch.calls == []
+    named = admin.post("/v1/admin/revoke_subject", json={"org": " acme", "subject": "bob"})
+    assert named.json()["detail"]["message"] == "org must name one org, got ' acme'"
 
 
 @pytest.mark.parametrize("caller", sorted(_CALLERS))
@@ -675,6 +882,65 @@ def test_the_status_of_an_erasure_of_a_namespace_past_the_bound_is_read_by_who_m
         return await erasure_handlers._authorize_status_read(row)
 
     assert asyncio.run(_read()) is reads
+
+
+# The readers of the erasure of a restricted namespace past the bound, on which nobody
+# holds a grant: whether `erasure.status` answers it.
+_RESTRICTED_READERS: dict[str, tuple[AuthInfo | None, bool]] = {
+    "auth-off": (None, True),
+    "platform-admin": (_token("*", Role.PLATFORM_ADMIN), True),
+    "org-admin": (_token(ORG, Role.ORG_ADMIN), False),
+    "org-admin-of-every-org": (_token("*", Role.ORG_ADMIN), False),
+}
+
+
+@pytest.mark.parametrize("reader", sorted(_RESTRICTED_READERS))
+@pytest.mark.parametrize("scope_type", ["namespace", "session"])
+def test_a_hidden_namespace_past_the_bound_keeps_its_erasure_status_from_an_org_admin(
+    monkeypatch: pytest.MonkeyPatch, scope_type: str, reader: str
+) -> None:
+    """Fails when `erasure.status` answers the erasure of a restricted namespace no call
+    may name to an org admin who holds no grant on it, the caller `erasure.list` keeps
+    that saga from, or answers it as an unknown id to a platform admin or with auth off."""
+    from server.core import grant_cache
+    from server.erasure.api.erasure import ErasureStatusInput
+    from server.erasure.store import ledger as erasure_ledger
+    from server.identity.app import namespace_classification
+
+    auth, reads = _RESTRICTED_READERS[reader]
+    RecordingCH(strict=False).install(monkeypatch)
+    restricted = AsyncMock(return_value=frozenset({_PAST}))
+    monkeypatch.setattr(namespace_classification, "restricted_set", restricted)
+    monkeypatch.setattr(authz, "grant_role_for", AsyncMock(return_value=None))
+    monkeypatch.setattr(authz, "_lookup_grant", AsyncMock(return_value=None))
+    monkeypatch.setattr(grant_cache, "grant_map", AsyncMock(return_value=grant_cache.GrantMap({})))
+    monkeypatch.setattr(tenancy, "acted_for_and_held", AsyncMock(return_value=None))
+    scope_value = _PAST
+    if scope_type == "session":
+        scope_value = json.dumps({"namespace": _PAST, "session_id": "s-1"})
+    row = {
+        "id": "e1",
+        "org": ORG,
+        "scope_type": scope_type,
+        "scope_value": scope_value,
+        "requester": "someone",
+        "status": "completed",
+        "current_step": 99,
+        "requested_at": None,
+        "completed_at": None,
+        "failure_reason": "",
+    }
+    monkeypatch.setattr(erasure_ledger, "fetch_request_status", AsyncMock(return_value=row))
+
+    async def _status() -> Any:
+        set_current_auth(auth)
+        return await erasure_handlers.handle_erasure_status(ErasureStatusInput(erasure_id="e1"))
+
+    answered = asyncio.run(_status())
+    assert answered.found is reads
+    assert (answered.scope_value, answered.requester) == (
+        (scope_value, "someone") if reads else (None, None)
+    )
 
 
 # ------------------------------------------------------------------ guards
