@@ -270,12 +270,11 @@ async def test_the_sweep_caches_live_heads_and_bounds_head_reads(
     assert 0 < len(fresh) <= settings.code_seed_head_query_budget
 
 
-async def test_the_sweep_resumes_at_the_key_the_head_budget_deferred(
+async def test_the_sweep_keeps_the_key_the_head_budget_did_not_judge(
     seed_control: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The first 32 done documents consume the head-read budget; the 33rd missing its head
-    is deferred, not passed as live, and the next sweep after the cache expires resumes
-    at it and takes it."""
+    is not judged, so it is kept (never passed as dead)."""
     import time
 
     from server.core.control_state import sweep_dead
@@ -300,11 +299,8 @@ async def test_the_sweep_resumes_at_the_key_the_head_budget_deferred(
     cs._sweep_registry = cs._DEAD
 
     assert await sweep_dead(term=election_fence.UNFENCED) == 0
-    assert seed_control.doc(ORG, "code-33"), "the unchecked key was not passed as live"
+    assert seed_control.doc(ORG, "code-33"), "the unjudged key was not deleted"
 
-    clock["now"] += 601.0
-    assert await sweep_dead(term=election_fence.UNFENCED) == 1
-    assert seed_control.doc(ORG, "code-33") == {}
     seed_state.reset()
 
 

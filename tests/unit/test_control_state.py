@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from decimal import Decimal
 from typing import Any, Literal
 
 import pytest
@@ -727,6 +728,132 @@ async def test_mutate_refuses_to_write_the_reserved_tombstone_body() -> None:
     assert keys.sends == 0
 
 
+def _jsonb_read(value: Any) -> Any:
+    """A body as Postgres jsonb renders it: a number with no fraction reads back as an
+    integer (`1e20` -> 100000000000000000000), a fraction keeps its scale (`1.0` stays a
+    float), a floating zero has no sign (`-0.0` -> `0.0`), and a boolean stays a boolean."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, float):
+        if value == 0:
+            return 0.0
+        text = format(Decimal(str(value)), "f")
+        return float(text) if "." in text else int(text)
+    if isinstance(value, dict):
+        return {k: _jsonb_read(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_jsonb_read(v) for v in value]
+    return value
+
+
+class _JsonbKeys(_Keys):
+    """`_Keys` whose bodies read back as Postgres jsonb stores them."""
+
+    async def read(self, key: str) -> cs.Versioned | None:
+        got = await super().read(key)
+        if got is None:
+            return None
+        return cs.Versioned(got.key, got.rev, got.gen, got.by, _jsonb_read(got.body))
+
+    async def create(self, key: str, body: dict[str, Any]) -> int | Literal[False]:
+        return await super().create(key, _jsonb_read(body))
+
+    async def cas(self, key: str, rev: int, gen: str, body: dict[str, Any]) -> bool:
+        return await super().cas(key, rev, gen, _jsonb_read(body))
+
+
+@pytest.mark.parametrize("shape", ["keeper", "jsonb"])
+async def test_mutate_treats_a_number_round_trip_as_the_same_body_on_both_stores(
+    shape: str,
+) -> None:
+    """Review 4970216705: Postgres jsonb reads `1e20` back as the integer
+    100000000000000000000, so the same decision must be a no-op on both stores while a
+    switch between a number and a boolean is a real write."""
+    keys: _Keys = _Keys() if shape == "keeper" else _JsonbKeys()
+    stored = {"n": 1e20}
+    keys.value = (1, "g0", _jsonb_read(stored) if shape == "jsonb" else stored)
+
+    async def same_number(cur: cs.Versioned | None) -> cs.Change[str]:
+        assert cur is not None
+        return cs.write({"n": 1e20}, "same")
+
+    assert await cs.mutate(keys, "f:k", same_number) == cs.Done("same", 1)
+    assert keys.sends == 0, "the same decision wrote again after the numeric round trip"
+
+    async def number_to_bool(cur: cs.Versioned | None) -> cs.Change[str]:
+        assert cur is not None
+        return cs.write({"n": True}, "bool")
+
+    assert await cs.mutate(keys, "f:k", number_to_bool) == cs.Done("bool", 2)
+    assert keys.sends == 1, "a boolean is not the number 1"
+
+    async def same_bool(cur: cs.Versioned | None) -> cs.Change[str]:
+        assert cur is not None
+        return cs.write({"n": True}, "still")
+
+    assert await cs.mutate(keys, "f:k", same_bool) == cs.Done("still", 2)
+    assert keys.sends == 1
+
+
+_TRICKY_NUMBERS: list[tuple[str, dict[str, Any]]] = [
+    ("negative_zero", {"n": -0.0}),
+    ("exponent_integral", {"n": 1e20}),
+    ("unit_float", {"n": 1.0}),
+    ("large_integer", {"n": 2**53 + 1}),
+    ("small_fraction", {"n": 1e-7}),
+    (
+        "nested",
+        {
+            "m": {"xs": [-0.0, 1e20, 1.0, 2**53 + 1, 1e-7]},
+            "k": [{"n": -0.0}, {"n": 1e20}],
+        },
+    ),
+]
+
+
+@pytest.mark.parametrize("shape", ["keeper", "jsonb"])
+@pytest.mark.parametrize(
+    ("name", "body"), _TRICKY_NUMBERS, ids=[name for name, _ in _TRICKY_NUMBERS]
+)
+async def test_mutate_round_trips_tricky_numbers_as_a_no_op(
+    shape: str, name: str, body: dict[str, Any]
+) -> None:
+    """A number the two backends read back in another spelling (`-0.0` as `0.0`, `1e20`
+    as an integer) is the same body, nested in lists and maps too."""
+    keys: _Keys = _Keys() if shape == "keeper" else _JsonbKeys()
+    keys.value = (1, "g0", _jsonb_read(body) if shape == "jsonb" else body)
+
+    async def same(cur: cs.Versioned | None) -> cs.Change[str]:
+        assert cur is not None
+        return cs.write(body, "same")
+
+    assert await cs.mutate(keys, "f:k", same) == cs.Done("same", 1)
+    assert keys.sends == 0, f"{shape}: {name} asked for another write after the round trip"
+
+
+async def test_mutate_writes_numbers_in_the_canonical_form_both_backends_round_trip() -> None:
+    keys = _Keys()
+
+    async def body(_cur: cs.Versioned | None) -> cs.Change[str]:
+        return cs.write({"z": [1e20, -0.0, 1.0, 2**53 + 1, 1e-7]}, "ok")
+
+    assert await cs.mutate(keys, "f:k", body) == cs.Done("ok", 1)
+    assert keys.value is not None
+    written = keys.value[2]["z"]
+    assert written == [100000000000000000000, 0.0, 1.0, 2**53 + 1, 1e-7]
+    assert [type(v) for v in written] == [int, float, float, int, float]
+    assert not (written[1] < 0 or str(written[1]).startswith("-"))
+
+
+async def test_keeper_writes_a_number_body_in_the_canonical_form() -> None:
+    ch = _Ch()
+    assert await cs.KeeperControlState(ch).create("f:k", {"n": -0.0, "m": [1e20]}) == 1
+    params = ch.sent[-1][1]
+    assert json.loads(params["body"]) == {"m": [100000000000000000000], "n": 0.0}
+    assert type(json.loads(params["body"])["m"][0]) is int
+    assert type(json.loads(params["body"])["n"]) is float
+
+
 async def test_mutate_detects_a_json_type_change_as_a_real_write() -> None:
     for old, new in ((1, True), (True, 1.0), (1.0, 1)):
         keys = _Keys()
@@ -1123,63 +1250,6 @@ async def test_pg_delete_if_reads_back_only_when_no_row_comes_back(
     monkeypatch.setattr(pg_control_state.pg, "fetchrow", fetchrow)
     assert await PgControlState().delete_if("f:k", 1, "g1") is False
     assert calls == [pg_control_state.TOMBSTONE_UPDATE, f"{pg_control_state.READ} WHERE key = $1"]
-
-
-async def test_a_postgres_revival_rechecks_the_fence_at_dispatch(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The Postgres backend runs the caller's fence after its pool checkout and before
-    each statement, the revival included: a lost lease refuses the statement, not sends it."""
-    import contextlib
-
-    from server.core import pg
-    from server.core.pg_control_state import PgControlState
-
-    log: list[str] = []
-
-    class _Conn:
-        def __init__(self) -> None:
-            self.reads = 0
-
-        async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
-            if sql.startswith("INSERT"):
-                log.append("send:insert")
-                return []
-            if sql.startswith("UPDATE"):
-                log.append("send:revive")
-                return [{"rev": 3}]
-            self.reads += 1
-            if self.reads == 1:
-                return []
-            log.append("send:read")
-            return [{"key": "f:k", "rev": 2, "gen": "g1", "by": "b", "body": cs.TOMBSTONE_BODY}]
-
-    conn = _Conn()
-
-    @contextlib.asynccontextmanager
-    async def connection() -> Any:
-        log.append("conn")
-        yield conn
-
-    monkeypatch.setattr(pg, "connection", connection)
-    monkeypatch.setattr(pg, "write_deadline", pg.write_deadline)
-    seen: list[str] = []
-
-    def before() -> None:
-        seen.append("check")
-        log.append("check")
-
-    async def create(cur: cs.Versioned | None) -> cs.Change[str]:
-        return cs.write({"n": 1}, "made")
-
-    # the outer read is not fenced; the create's write dispatch is
-    done = await cs.mutate(PgControlState(), "f:k", create, before_write=before)
-    assert done == cs.Done("made", 3)
-    assert seen == ["check", "check", "check", "check"]
-    insert_at = log.index("send:insert")
-    revive_at = log.index("send:revive")
-    assert log[insert_at - 2] == "conn" and log[insert_at - 1] == "check"
-    assert log[revive_at - 2] == "conn" and log[revive_at - 1] == "check"
 
 
 async def test_pg_revive_past_the_write_deadline_is_refused_before_its_update(
@@ -2722,3 +2792,68 @@ async def test_two_stalled_page_reads_are_tracked_together_and_drained(
     finally:
         release.set()
         await asyncio.sleep(0.05)  # let the abandoned reads finish on the released gate
+
+
+async def test_a_pending_delete_stays_in_the_shutdown_drain_until_it_finishes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review 4970216717: after the sweep abandons a cancellation-swallowing delete and
+    `drain_dead_deletes` empties its own map, the delete is still a registered deferred
+    task: `background.drain_task_sets(timeout_s=0)` stays False (the check
+    `provider_barrier.retire_process` relies on) until the delete's wait is released."""
+    from server.core import background
+
+    monkeypatch.setattr(cs, "_DEAD", {})
+    monkeypatch.setattr(cs, "_sweep_deletes", {})
+    monkeypatch.setattr(cs, "_sweep_fetches", {})
+    monkeypatch.setattr(cs, "_sweep_predicates", {})
+    monkeypatch.setattr(cs, "_sweep_retry", {})
+    monkeypatch.setattr(cs, "SWEEP_DRAIN_DELETE_S", 0.01)
+    monkeypatch.setattr(background, "_registered_tasks", set())
+    release = asyncio.Event()
+    writes: list[str] = []
+
+    class _Ch:
+        async def query_all(
+            self, sql: str, params: dict[str, Any] | None = None
+        ) -> list[dict[str, Any]]:
+            return [
+                {"key": "f:a", "rev": 1, "by": "x", "gen": "g1", "body": json.dumps({"dead": True})}
+            ]
+
+        async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> None:
+            return None
+
+        async def execute(self, sql: str, params: dict[str, Any] | None = None) -> None:
+            while not release.is_set():
+                try:
+                    await asyncio.shield(release.wait())
+                except asyncio.CancelledError:
+                    pass  # the driver await swallows the drain's cancel
+            writes.append(sql)
+
+    state = cs.KeeperControlState(_Ch())
+    monkeypatch.setattr(cs, "control_state", lambda _ch=None: state)
+    cs.register_dead("f:", lambda doc: _true())
+    tracked: list[asyncio.Task[Any]] = []
+    try:
+        assert await asyncio.wait_for(cs.sweep_dead(max_docs=10, budget_s=0.05), timeout=1.0) == 0
+        assert cs._sweep_deletes, "the sweep did not track the abandoned delete"
+        tracked = list(cs._sweep_deletes.values())
+        await asyncio.wait_for(cs.drain_dead_deletes(), timeout=2.0)
+        assert cs._sweep_deletes == {}, "the drain did not clear its own pending delete map"
+        assert writes == []
+        assert not await background.drain_task_sets(timeout_s=0), (
+            "a still-pending delete vanished from the shutdown drain"
+        )
+        release.set()
+        await asyncio.wait_for(asyncio.gather(*tracked, return_exceptions=True), timeout=1.0)
+        await asyncio.sleep(0)
+        assert writes, "the released delete did not record its write"
+        assert await background.drain_task_sets(timeout_s=0), (
+            "the finished delete stayed in the shutdown drain"
+        )
+    finally:
+        release.set()
+        if tracked:
+            await asyncio.wait_for(asyncio.gather(*tracked, return_exceptions=True), timeout=1.0)

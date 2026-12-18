@@ -27,6 +27,7 @@ from server.core.control_state import (
     TOMBSTONE_BODY,
     Change,
     ControlStore,
+    Done,
     KeeperControlState,
     Versioned,
     keep,
@@ -343,6 +344,96 @@ async def test_a_decision_returning_the_same_body_leaves_the_revision(store: Con
     assert (done.result, done.rev) == ("same", 1)
     got = await store.read(key)
     assert got is not None and got.rev == 1
+
+
+async def test_a_decision_returning_the_same_large_number_leaves_the_revision(
+    store: ControlStore,
+) -> None:
+    """Review 4970216705: Postgres jsonb reads `1e20` back as the integer
+    100000000000000000000; the same decision is a no-op on every backend."""
+    key = _key()
+    assert await store.create(key, {"n": 1e20}) == 1
+
+    async def same(cur: Versioned | None) -> Change[str]:
+        assert cur is not None
+        return write({"n": 1e20}, "same")
+
+    done = await mutate(store, key, same)
+    assert (done.result, done.rev) == ("same", 1)
+    got = await store.read(key)
+    assert got is not None and got.rev == 1
+
+
+_TRICKY_BODIES: list[tuple[str, dict[str, Any]]] = [
+    ("negative_zero", {"n": -0.0}),
+    ("exponent_integral", {"n": 1e20}),
+    ("unit_float", {"n": 1.0}),
+    ("large_integer", {"n": 2**53 + 1}),
+    ("small_fraction", {"n": 1e-7}),
+    (
+        "nested",
+        {
+            "m": {"xs": [-0.0, 1e20, 1.0, 2**53 + 1, 1e-7]},
+            "k": [{"n": -0.0}, {"n": 1e20}],
+        },
+    ),
+]
+
+
+@pytest.mark.parametrize(("name", "body"), _TRICKY_BODIES, ids=[name for name, _ in _TRICKY_BODIES])
+async def test_a_tricky_number_body_round_trips_without_a_second_write(
+    store: ControlStore, name: str, body: dict[str, Any]
+) -> None:
+    """A number the backend reads back in another spelling (`-0.0` as `0.0`, `1e20` as
+    the integer 100000000000000000000) is still the same body: the same decision twice
+    leaves the revision at 1, nested in lists and maps too."""
+    key = _key()
+    assert await store.create(key, body) == 1
+    for _ in range(2):
+
+        async def same(cur: Versioned | None, body: dict[str, Any] = body) -> Change[str]:
+            assert cur is not None
+            return write(body, "same")
+
+        assert await mutate(store, key, same) == Done("same", 1)
+    final = await store.read(key)
+    assert final is not None and final.rev == 1, f"{name} wrote again after the round trip"
+
+
+async def test_a_number_body_reads_back_in_the_canonical_form_on_every_backend(
+    store: ControlStore,
+) -> None:
+    key = _key()
+    assert await store.create(key, {"z": [-0.0, 1e20, 1.0, 2**53 + 1, 1e-7]}) == 1
+    got = await store.read(key)
+    assert got is not None
+    z = got.body["z"]
+    assert z == [0.0, 100000000000000000000, 1.0, 2**53 + 1, 1e-7]
+    assert [type(v) for v in z] == [float, int, float, int, float]
+    assert str(z[0]) == "0.0", "a floating zero has no sign on either backend"
+
+
+async def test_a_boolean_stays_distinct_from_a_number_across_the_numeric_round_trip(
+    store: ControlStore,
+) -> None:
+    key = _key()
+    assert await store.create(key, {"n": 1e20}) == 1
+
+    async def to_bool(cur: Versioned | None) -> Change[str]:
+        assert cur is not None
+        return write({"n": True}, "bool")
+
+    done = await mutate(store, key, to_bool)
+    assert (done.result, done.rev) == ("bool", 2)
+    got = await store.read(key)
+    assert got is not None and got.body == {"n": True}
+
+    async def same_bool(cur: Versioned | None) -> Change[str]:
+        assert cur is not None
+        return write({"n": True}, "still")
+
+    done = await mutate(store, key, same_bool)
+    assert (done.result, done.rev) == ("still", 2)
 
 
 async def test_a_tombstone_body_is_refused_as_a_feature_body(store: ControlStore) -> None:

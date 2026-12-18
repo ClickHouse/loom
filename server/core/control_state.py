@@ -61,9 +61,10 @@ import time
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Any, Literal, Protocol
 
-from server.core import election_fence, pg, write_deadline
+from server.core import background, election_fence, pg, write_deadline
 from server.core.errors import OverloadedError
 
 log = logging.getLogger(__name__)
@@ -122,8 +123,9 @@ SWEEP_DEAD_MAX_DELETES = 8  # not a setting: bounds abandoned deletes across pas
 # predicates one process may have in flight at once (a stalled predicate cannot grow the
 # set), and a key whose predicate is still outstanding is not examined again.
 SWEEP_DEAD_MAX_PREDICATES = 8  # not a setting: bounds abandoned predicates across passes
-# A shutdown's drain gives an abandoned delete this long to die after its cancel.
-SWEEP_DRAIN_DELETE_S = 2.0  # not a setting: inside the sweep drain setting's whole window
+# A shutdown's drain gives an abandoned delete this long to die after its cancel;
+# the drain itself runs inside control_state_sweep_drain_timeout_s's whole drain.
+SWEEP_DRAIN_DELETE_S = 2.0  # not a setting: bounded by that drain timeout
 
 
 def key_exists(e: BaseException) -> bool:
@@ -329,7 +331,7 @@ class KeeperControlState:
         _reject_tombstone_body(body)
         by = _nonce()
         gen = _nonce()
-        params = {"key": key, "by": by, "gen": gen, "body": json.dumps(body, sort_keys=True)}
+        params = {"key": key, "by": by, "gen": gen, "body": _body_json(body)}
         try:
             await self.ch.execute(INSERT, params=params)
             return 1
@@ -354,7 +356,7 @@ class KeeperControlState:
             "old_gen": tombstone.gen,
             "gen": gen,
             "by": by,
-            "body": json.dumps(body, sort_keys=True),
+            "body": _body_json(body),
             "tombstone": TOMBSTONE_JSON,
         }
         write_deadline.check("a control-state revive")
@@ -389,7 +391,7 @@ class KeeperControlState:
             "rev": rev,
             "gen": gen,
             "by": by,
-            "body": json.dumps(body, sort_keys=True),
+            "body": _body_json(body),
             "tombstone": TOMBSTONE_JSON,
         }
         write_deadline.check("a control-state write")
@@ -441,19 +443,18 @@ class KeeperControlState:
 @contextmanager
 def _send_fence(check: Callable[[], None] | None) -> Iterator[None]:
     """`check` (a mutate `before_write`, None for a caller with no fence) also runs at
-    dispatch, once the connection is out of the pool: a lease that moved during a pool
-    checkout or a tombstone read still refuses the write. `pg.send_check` composes it
-    with any check already armed (the backend's own deadline fence): both decide."""
+    dispatch, once the connection is out of the pool, and before every attempt the
+    ClickHouse client may send internally (a replica-bound 242 retry included): a lease
+    that moved during a pool checkout, a tombstone read or a first attempt still refuses
+    the next write. `pg.send_check` and `ch.checked_attempts` each compose it with any
+    check already armed (the backend's own deadline fence): both decide."""
     if check is None:
         yield
         return
-    with pg.send_check(check):
+    from server.core.ch import checked_attempts
+
+    with pg.send_check(check), checked_attempts(check):
         yield
-
-
-class SweepDeferred(Exception):
-    """A dead-document predicate could not judge this document now (its read budget is
-    spent): the sweep stops at the key before it so the next pass resumes there."""
 
 
 @dataclass(frozen=True)
@@ -485,6 +486,62 @@ def keep[T](result: T) -> Change[T]:
     return Change(None, result)
 
 
+def _canonical_number(n: int | float) -> int | float:
+    """A JSON number in the canonical form both backends round-trip to: KeeperMap stores
+    the JSON text and jsonb stores numeric, rendering it without an exponent, so a float
+    whose decimal expansion has no fraction reads back as an integer (`1e20` reads back
+    as `100000000000000000000`), a floating zero has no sign (`-0.0` reads back as
+    `0.0`), an integer stays an integer and a fraction keeps its scale (`1.0` stays
+    `1.0`, distinct from `1`)."""
+    if isinstance(n, int):
+        return n
+    if n == 0:
+        return 0.0
+    text = format(Decimal(str(n)), "f")
+    return float(text) if "." in text else int(text)
+
+
+def _canonical_body(value: Any) -> Any:
+    """A JSON body value in the canonical form of `_canonical_number`, object keys
+    sorted: applied before a body is compared and before it is written, so the same
+    decision is a no-op on both backends whatever number spelling it handed back."""
+    if isinstance(value, bool) or value is None or isinstance(value, str):
+        return value
+    if isinstance(value, (int, float)):
+        return _canonical_number(value)
+    if isinstance(value, dict):
+        return {k: _canonical_body(v) for k, v in sorted(value.items())}
+    if isinstance(value, list):
+        return [_canonical_body(v) for v in value]
+    raise TypeError(f"not a JSON body value: {type(value).__name__}")
+
+
+def _body_json(body: dict[str, Any]) -> str:
+    """The JSON text a backend writes: canonical numbers and sorted keys."""
+    return json.dumps(_canonical_body(body), sort_keys=True)
+
+
+def _body_key(value: Any) -> Any:
+    """A decoded JSON body in the shape two readings of one document compare equal in:
+    object key order and the number round trip (jsonb renders `1e20` as an integer and a
+    floating zero without sign) do not matter, while a boolean is never a number and an
+    integer is distinct from a float whose scale the round trip keeps (`1` is not `1.0`)."""
+    if isinstance(value, bool):
+        return ("bool", value)
+    if value is None:
+        return ("null",)
+    if isinstance(value, (int, float)):
+        n = _canonical_number(value)
+        return ("int", n) if isinstance(n, int) else ("float", n)
+    if isinstance(value, str):
+        return ("str", value)
+    if isinstance(value, dict):
+        return ("obj", tuple((k, _body_key(v)) for k, v in sorted(value.items())))
+    if isinstance(value, list):
+        return ("arr", tuple(_body_key(v) for v in value))
+    raise TypeError(f"not a JSON body value: {type(value).__name__}")
+
+
 async def mutate[T](
     state: Keyed,
     key: str,
@@ -501,7 +558,11 @@ async def mutate[T](
     landed (a third writer superseded it before the read-back, or a driver retried a lost
     create answer) is a no-op — `keep`, or the same body and answer — so the change applies
     once. A body equal to the current body is a no-op too: nothing is written and the answer
-    carries the revision read. `decide` runs between the read and the write and may wait on
+    carries the revision read. Bodies compare and write in the canonical form both backends
+    round-trip to: the number jsonb and KeeperMap both read back (`1e20` as the integer
+    `100000000000000000000`, a floating zero `0.0` without sign, `1.0` still a float
+    distinct from `1`), while a boolean is never a number. `decide` runs between the read
+    and the write and may wait on
     anything: what it saw is only used if the key is still at the `rev` and `gen` it was read
     at when the write lands. The body read is snapshotted before `decide`, so a decision may
     edit the object it was handed in place: the comparison is against the body as read.
@@ -509,12 +570,13 @@ async def mutate[T](
     that must know the write may land from there on whatever the answer."""
     for attempt in range(ATTEMPTS):
         cur = await state.read(key)
-        original = None if cur is None else json.dumps(cur.body, sort_keys=True)
+        original = None if cur is None else _body_key(cur.body)
         change = await decide(cur)
         body = change.body
         if body is not None:
             _reject_tombstone_body(body)
-        if body is None or (cur is not None and json.dumps(body, sort_keys=True) == original):
+            body = _canonical_body(body)
+        if body is None or (cur is not None and _body_key(body) == original):
             return Done(change.result, cur.rev if cur is not None else 0)
         if before_write is not None:
             before_write()
@@ -617,6 +679,7 @@ async def _bounded[T](
     track it: a delete abandoned alive here is still this sweep's delete, not an
     orphan."""
     task = asyncio.ensure_future(awaitable)
+    background.register_deferred_task(task)
     if on_task is not None:
         on_task(task)
     try:
@@ -683,7 +746,7 @@ async def drain_dead_deletes() -> None:
     this drain they outlive shutdown and run into a closed pool. Each gets a cancel and
     `SWEEP_DRAIN_DELETE_S` to land; a task that swallows the cancel is left to finish on
     its own with its result collected — the whole drain is bounded by
-    `settings.control_state_sweep_drain_timeout_s` above this call."""
+    `control_state_sweep_drain_timeout_s` above this call."""
     tasks = [*_sweep_deletes.values(), *_sweep_fetches.values(), *_sweep_predicates.values()]
     if not tasks:
         return
@@ -757,6 +820,7 @@ async def _fetch_page(
         state.read_prefix(prefix, limit=remaining, after_key=page_after),
         name="loom-sweep-page-fetch",
     )
+    background.register_deferred_task(fetch)
     _sweep_fetches[prefix] = fetch
     fetch.add_done_callback(_forget_fetch(prefix))
     try:
@@ -898,11 +962,6 @@ async def _process_page(
             )
             if gone:
                 deleted += 1
-        except SweepDeferred:
-            # The predicate spent its budget before judging this key: leave the cursor
-            # at the key before it so the next sweep resumes at this first unchecked key.
-            _sweep_cursor = (i, prev)
-            return deleted, seen, True
         except Exception:  # noqa: BLE001 — one bad document must not starve later keys
             continue
     if len(docs) < remaining:
@@ -945,9 +1004,7 @@ async def sweep_dead(
     prefix moves the sweep to the next registered prefix, wrapping around. A document whose
     predicate or delete raises is skipped and the cursor moves past it; a document `is_dead`
     confirmed dead that the page budget left undeleted keeps the cursor at the previous key,
-    so the next pass examines it again instead of paging past a known-dead key; a predicate
-    that defers (`SweepDeferred`) stops the page at the key before it, so the next sweep
-    resumes at the first key the budget prevented checking. A timed-out
+    so the next pass examines it again instead of paging past a known-dead key. A timed-out
     prefix's saved position is popped only by the pass that visits that prefix, so an
     intervening pass that stops before reaching it cannot clear it. `term` (the
     leader's `election_fence.Term`, captured by the beat that started this sweep) is passed
@@ -1025,7 +1082,6 @@ __all__ = [
     "ControlStore",
     "Done",
     "KeeperControlState",
-    "SweepDeferred",
     "Versioned",
     "control_state",
     "dead_prefixes",
