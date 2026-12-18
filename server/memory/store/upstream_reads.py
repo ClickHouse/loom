@@ -4,12 +4,12 @@
 columns the rule reads and no value: the identities holding each key from
 `loom.memory_versions`' `by_key` projection, then their versions by full sort-key prefix,
 as `past_time.ladder` does. Only for a key where it read a requirement, hypothesis or
-experiment version, or a decision version `memory.set_aside` wrote, a second statement
-reads the state and cause of each kind version (`version_states`), so a namespace without
-kinds reads no `tags`; a caller that reads no state, or the states it needs beside the
-ladder, turns it off. The value of a version is read only where two hashes differ
-(`past_time.version_rows`). Under the Postgres authority `pg_head_versions` reads the
-heads the history must hold for the read to be caught up. The worklist narrows the
+experiment version, or a decision version carrying `memory.set_aside`'s trace mark, a
+second statement reads the state and cause of each kind version (`version_states`), so a
+namespace without kinds reads no `tags`; a caller that reads no state, or the states it
+needs beside the ladder, turns it off. The value of a version is read only where two
+hashes differ (`past_time.version_rows`). Under the Postgres authority `pg_head_versions`
+reads the heads the history must hold for the read to be caught up. The worklist narrows the
 upstream keys it evaluates to those whose rows changed after the first edge into them
 (`changed_upstreams`), and in a namespace that holds kind rows (`holds_state_rows`) also to
 those whose refuted or set-aside state began after it or before an edge into them was
@@ -184,8 +184,9 @@ async def ladder_versions(
     sql = _LADDER_VERSIONS_SQL.replace(_SCOPE, scope_and(scope, params))
     listed: dict[KeyId, int] = {}
     cut: set[KeyId] = set()
-    # A decision's state changes on a version carrying `memory.set_aside`'s trace mark
-    # (`delete_marks` names the writes that stamp it): a key with none read needs no state.
+    # A decision is set aside anew only on a version carrying `memory.set_aside`'s trace
+    # mark (`delete_marks` names the writes that stamp it, a restore and a copy included):
+    # a key with none read needs no state.
     stated: set[str] = set()
     for r in await query_all_sliced(ch, sql, params, "keys"):
         key_id: KeyId = (str(r["agent"]), str(r["user_id"]), str(r["session_id"]), r["memory_key"])
@@ -327,8 +328,7 @@ _CLAIM_CHANGES_SQL = (
         WHERE (ev > since AND (n = 1 OR state != before))
            OR (on_expire != 'demote' AND expires_at > since AND expires_at <= now())
            OR (valid_to > since AND valid_to <= now())
-        GROUP BY memory_key
-        """
+        GROUP BY memory_key"""
 )
 
 # The keys whose kind row is refuted or set aside in a run of versions that started after

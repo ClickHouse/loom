@@ -9589,8 +9589,14 @@ before.
      lists the notes it settles in `notes_settled`, which N-1 answers empty. N's
      `memory.chain` dates a row's state by its first version's stamp, as the notes do,
      where N-1 takes its event time: the two differ only after an older version was
-     redacted. Nothing is stored, so a rollback leaves nothing behind: N-1 serves the
-     notes it served before. The mixed-version gate does not check this rule.
+     redacted. N reads a decision's state only when a version it reads carries the
+     `memory.set_aside:` prefix (rule 399), so N's `namespace.restore` and copy ops store
+     it on each set-aside decision they write. A restore or copy N-1 serves adds none:
+     until N sets such a decision aside again or moves it, N raises no note on the rows
+     that rest on it, and its set-aside settles none of its own notes. The notes are
+     computed and N-1 serves a stored prefix as rule 399 says, so a rollback leaves
+     nothing else behind: N-1 serves the notes it served before. The mixed-version gate
+     does not check this rule.
 
 ## What checks them
 

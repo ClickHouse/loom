@@ -4,11 +4,11 @@ reports by state answers as the served `kind_state` reads it.
 
 The upstream reads that take a version's state from them: `ladder_versions` reads each
 kind version's state with a second statement, only for a key with a requirement,
-hypothesis or experiment version or a decision version `memory.set_aside` wrote, and
-never for a caller that turns the states off; `changed_upstreams` lists a refuted or
-set-aside key whose state began after its time or before its declaration, in a namespace
-whose gate read (`holds_state_rows`) found kind rows, which reads no granule of a
-namespace without them.
+hypothesis or experiment version or a decision version carrying `memory.set_aside`'s
+trace mark (a set-aside or a restore wrote it), and never for a caller that turns the
+states off; `changed_upstreams` lists a refuted or set-aside key whose state began after
+its time or before its declaration, in a namespace whose gate read (`holds_state_rows`)
+found kind rows, which reads no granule of a namespace without them.
 
 Skips without LOOM_CH_HOST; the cases seeded through the record ops skip without
 LOOM_BASE_URL too.
@@ -227,6 +227,36 @@ async def test_a_set_aside_decision_runs_the_follow_up_and_reads_set_aside(
     decision = await _decision(ns)
     await set_aside(ns.agent, decision, "priority")
     versions, statements = await _ladder(ns, [decision])
+    assert statements == 2
+    head = versions[decision][0]
+    assert (head.state, head.state_cause) == ("set_aside", "priority\n")
+
+
+async def test_a_restored_set_aside_decision_runs_the_follow_up_and_reads_set_aside(
+    ns: KindsNamespace, control_plane_url: str, mint_test_token: Any
+) -> None:
+    # Restored into a new namespace, the decision lands over no head: only the restored
+    # version's own trace mark tells the ladder to read its state.
+    from server.core.ch import get_client
+    from server.memory.domain.delete_marks import SET_ASIDE_TRACE
+    from tests.integration.test_copy_rule_preview import ok
+
+    decision = await _decision(ns)
+    await set_aside(ns.agent, decision, "priority")
+    token = mint_test_token(org=ns.org, namespaces=["*"], roles=["admin", "org_admin"])
+    snapshot = ok(
+        control_plane_url, token, "namespace.snapshot", {"org": ns.org, "namespace": ns.namespace}
+    )
+    target = KindsNamespace(ns.agent, ns.org, f"{ns.namespace}-restored")
+    restore = {"org": ns.org, "target_namespace": target.namespace, "payload": snapshot}
+    assert ok(control_plane_url, token, "namespace.restore", restore)["restored"] is True
+    rows = await get_client().query_all(
+        "SELECT source_trace FROM loom.memory_versions FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String} AND memory_key = {k:String}",
+        params={"org": ns.org, "ns": target.namespace, "k": decision},
+    )
+    assert [str(r["source_trace"]).startswith(SET_ASIDE_TRACE) for r in rows] == [True]
+    versions, statements = await _ladder(target, [decision])
     assert statements == 2
     head = versions[decision][0]
     assert (head.state, head.state_cause) == ("set_aside", "priority\n")
