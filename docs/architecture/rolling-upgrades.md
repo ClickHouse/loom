@@ -10174,8 +10174,11 @@ in ClickHouse as before.
      [security invariants](security.md#invariants) list, the admin routes,
      `GET /v1/task/watch` and `POST /v1/me/set-default-namespace` answer that 422, the
      upload, the download and the assistant chat route 403 `AUTH_INSUFFICIENT`, the source
-     push hook a 403 with no body, and an owner claim as a claim no org has. N answers a
-     read by id of a row stored under such a name as for a missing row.
+     push hook a 403 with no body, and an owner claim as a claim no org has. The bound
+     counts length alone and N asks it before anything is read of the name: a name past
+     it gets this refusal whatever its characters, and a new name within it is judged by
+     rule 492. N answers a read by id of a row stored under such a name as for a missing
+     row.
      `/v1/admin/ratelimit.set` on N installs no override for a longer namespace and clears
      one an N-1 server stored, and `/v1/admin/cell.ratelimit_namespace_set` on N refuses
      the same install as `invalid_arguments`, where N-1 installs it. A token whose saved

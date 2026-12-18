@@ -309,9 +309,11 @@ MCP `tools/call` runs the same sequence, but for the single-user fill, which is 
   than 128 characters, or an `org` or `from_org` longer than 2,048 UTF-8 bytes, answers
   `422 VALIDATION_FAILED` with `field` naming it, after the early rate charge and before
   the call is authorized, with auth on and off. The message gives the size sent and the
-  bound, never the name. The bound counts length only: a name within it must still encode
-  as UTF-8 and is still subject to the reserved names. The value is measured as sent, so
-  padding counts.
+  bound, never the name. The bound counts length only, for a new name and for one in use:
+  a name past it gets this answer whatever its characters, and a name within it follows
+  [the rule for new names](../features/namespaces-and-sharing.md#limits), must still
+  encode as UTF-8 and is still subject to the reserved names. The value is measured as
+  sent, so padding counts.
 - A deployment that requires a token answers an anonymous request 401 whatever
   its body holds, and the anonymous check runs before the rate limiter, so an
   unauthenticated caller can never drain a tenant's bucket.

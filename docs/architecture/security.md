@@ -3568,8 +3568,12 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   routes no token reaches, the source push hook answers its 403 and an owner claim
   answers as for a claim no org has, each before a read is keyed by the name. A 422 or a
   403 for the length that carries a message gives the size sent and the bound, never the
-  name. The bound counts length only: a name within it must still encode as UTF-8 and is
-  still subject to the reserved names.
+  name. The bound counts length only, for a new name and for one in use, and each path
+  asks it before the rule for new names
+  ([what a new name may claim](#what-a-new-name-may-claim)): a name past the bound is
+  refused by the bound, before anything is read, whatever its characters. A name within
+  it follows that rule, must still encode as UTF-8 and is still subject to the reserved
+  names.
 
 ## Source entry points
 
