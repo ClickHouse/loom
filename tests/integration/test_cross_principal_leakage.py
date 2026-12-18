@@ -1465,7 +1465,24 @@ def _seed_answer_draft(ch_client: Any, s: _Seed) -> None:
         "agent": "loom-curator",
         "version": 1,
     }
-    ch_client.insert("loom.learnings_queue", [list(row.values())], column_names=list(row))
+    _queue_learning(ch_client, row)
+
+
+def _queue_learning(ch_client: Any, row: dict[str, Any]) -> None:
+    """A learnings candidate written as its writer writes one, in the queue the storage
+    authority keeps: under Postgres a row in ClickHouse alone is never read."""
+    from server.core import pg
+
+    if not pg.enabled():
+        ch_client.insert("loom.learnings_queue", [list(row.values())], column_names=list(row))
+        return
+    from server.memory.store import pg_learnings
+
+    async def upsert() -> None:
+        async with pg_learnings.locked(row["org"]) as conn:
+            await pg_learnings.upsert(conn, row)
+
+    _in_process.run(upsert)
 
 
 def _names_the_retired_document(s: _Seed, response: httpx.Response) -> bool:
@@ -11186,19 +11203,18 @@ def test_a_narrowed_token_is_served_no_source_ref_outside_its_scope(
     turn = {"agent": "a", "thread_id": thread, "role": "user", "user_id": "u-2"}
     ok(writer, "conversation.append", {**turn, "content": "Another user's planning notes"})
     run = ok(writer, "run.begin", {"agent": "a", "goal": "ship", "session_id": "s-9"})["run_id"]
-    ch_client.insert(
-        "loom.learnings_queue",
-        [[org, ns, candidate, "lesson/deploys", "lesson", "a rule", "review", 1]],
-        column_names=[
-            "org",
-            "namespace",
-            "candidate_id",
-            "memory_key",
-            "memory_type",
-            "proposed_value",
-            "source_kind",
-            "version",
-        ],
+    _queue_learning(
+        ch_client,
+        {
+            "org": org,
+            "namespace": ns,
+            "candidate_id": candidate,
+            "memory_key": "lesson/deploys",
+            "memory_type": "lesson",
+            "proposed_value": "a rule",
+            "source_kind": "review",
+            "version": 1,
+        },
     )
     traces = {
         "from_their_chat": f"conversation:{thread}",
