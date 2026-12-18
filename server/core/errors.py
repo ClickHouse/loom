@@ -1201,7 +1201,11 @@ class OverloadedError(LoomServerError):
     (`retry_after_s` 30; nothing was written); a `code.scip_ingest` part whose upload lease
     ended before it was stored (`retry_after_s` 1; nothing was stored); an `org.issuers.set`
     naming required claim conditions while a live replica runs a build that does not enforce
-    them (`reason: "rollout_incomplete"`, `retry_after_s` 30; nothing was written).
+    them (`reason: "rollout_incomplete"`, `retry_after_s` 30; nothing was written); a write
+    that waits until every live replica runs its build (`reason: "rollout_incomplete"`,
+    `retry_after_s` 30, the text `machines.ROLLOUT_INCOMPLETE`; nothing was written): a
+    source rule or control, and a legal hold on a mirrored source or a repository's
+    documents.
     Safe to resend on an idempotent op, or when it came before the handler ran;
     `retry_after_s` is the wait."""
 
@@ -1273,6 +1277,18 @@ class ModelCallDeferred(ModelCallRefused):
     the wait in `detail.retry_after_s` and the `Retry-After` header."""
 
     code = "MODEL_CALL_DEFERRED"
+    status_code = 503
+
+
+class ModelEndpointInsecure(ModelCallRefused):
+    """503 — a model call for a restricted scope named a plain-HTTP or keyless endpoint
+    whose host is neither loopback nor listed with a reason in
+    `model_endpoint_insecure_allowed`; nothing was sent. The message names the endpoint's
+    setting, and its host only to a platform admin. A setting to fix: never retried. A
+    background job leaves the scope's calls for `hold_s`, no attempt spent; a reranker or
+    a classifier keeps its input order or the caller's type."""
+
+    code = "MODEL_ENDPOINT_INSECURE"
     status_code = 503
 
 
@@ -1709,6 +1725,7 @@ CLASS_BY_CODE: dict[str, tuple[ErrorCategory, bool]] = {
     "ASSISTANT_UNAVAILABLE": ("configuration", False),
     "ASSISTANT_UPSTREAM_FAILED": ("dependency", True),
     "GATEWAY_REQUIRED": ("configuration", False),
+    "MODEL_ENDPOINT_INSECURE": ("configuration", False),
     "INTEGRATION_NOT_CONFIGURED": ("configuration", False),
     "MODEL_CALLS_DISABLED": ("configuration", False),
     "NO_SIGNING_KEY": ("configuration", False),

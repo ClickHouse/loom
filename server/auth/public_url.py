@@ -62,14 +62,18 @@ def on_own_host(request: Any) -> str:
 
 
 def is_loopback_host(host: str) -> bool:
-    """True for localhost, 127.0.0.0/8 and ::1 (a bind address or hostname)."""
-    host = host.strip().strip("[]").lower()
-    if host == "localhost":
+    """True for `localhost`, a `.localhost` name (RFC 6761), 127.0.0.0/8, ::1 and an
+    IPv4-mapped loopback address (a bind address or hostname); never resolved, so a name
+    that resolves to loopback is not one."""
+    host = host.strip().strip("[]").lower().rstrip(".")
+    if host == "localhost" or host.endswith(".localhost"):
         return True
     try:
-        return ipaddress.ip_address(host).is_loopback
+        address = ipaddress.ip_address(host)
     except ValueError:
         return False
+    mapped = getattr(address, "ipv4_mapped", None)
+    return address.is_loopback or (mapped is not None and mapped.is_loopback)
 
 
 def host_header_allowed(host_header: str, public_base: str) -> bool:

@@ -744,3 +744,109 @@ def test_a_hold_warns_of_what_it_keeps_past_retention_or_matched_by_a_rule(
     else:
         (line,) = lines
         assert line.startswith(said) and "until it is released" in line
+
+
+# ---- repository document sets and mirrored copies ----
+
+REMOTE = "https://git.example/acme/handbook.git"
+RID = "9dc8f06881"
+HELD_ELSEWHERE = {
+    **HOLD,
+    "targets": [
+        {"kind": "source", "value": "drive", "source_state": "live", "title": ""},
+        {"kind": "repository", "value": RID, "title": ""},
+    ],
+    "coverage": [
+        {"target": "source:drive", "documents": 0, "mirrored": True},
+        {"target": f"repository:{RID}", "documents": 12, "mirrored": False},
+    ],
+    "documents": 12,
+}
+
+
+def test_place_a_repository_sends_its_kind_and_prints_its_count(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wire = wired((200, {"placed": False, "hold": HELD_ELSEWHERE}))
+    argv = ["place", "--namespace", "legal", "--reason", "Matter 2026-14"]
+    code, out, _ = _run(capsys, *argv, "--source", "drive", "--repository", REMOTE, "--dry-run")
+    assert code == 0
+    _, body = wire.calls[0]
+    assert body["dry_run"] is True
+    assert body["targets"] == [
+        {"kind": "source", "value": "drive"},
+        {"kind": "repository", "value": REMOTE},
+    ]
+    lines = out.splitlines()
+    assert lines[0] == (
+        "Would cover 12 documents: source drive 0 (copies in the mirror are kept, not counted); "
+        f"repository {RID} 12"
+    )
+    assert lines[-1].strip() == (
+        "loom holds place --namespace legal --reason 'Matter 2026-14' --source drive "
+        f"--repository {REMOTE}"
+    )
+
+
+def test_show_words_a_repository_target_and_a_mirrored_source(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wired((200, {"hold": HELD_ELSEWHERE, "documents": [], "next_cursor": None}))
+    _, out, _ = _run(capsys, "show", "H-7", "--namespace", "legal")
+    assert out.splitlines()[1] == (
+        "Targets: source drive (live) · 0 documents (copies in the mirror are kept, not "
+        f"counted); repository {RID} · 12 documents"
+    )
+
+
+def test_update_adds_and_removes_a_repository(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wire = wired(
+        (200, {"changed": True, "would_run": NOTHING, "hold": HOLD}),
+        (200, {"changed": False, "would_run": WAITING, "hold": HOLD}),
+    )
+    _run(capsys, "update", "H-7", "--namespace", "legal", "--add-repository", f"repo:{RID}")
+    assert wire.calls[0][1]["add_targets"] == [{"kind": "repository", "value": f"repo:{RID}"}]
+    argv = ["update", "H-7", "--namespace", "legal", "--remove-repository", RID, "--dry-run"]
+    _, out, _ = _run(capsys, *argv)
+    assert wire.calls[1][1]["remove_targets"] == [{"kind": "repository", "value": RID}]
+    lines = out.splitlines()
+    assert lines[0].startswith(f"Removing repository {RID} from H-7 stops preserving")
+    assert (
+        "List them with: loom holds show H-7 --namespace legal --documents --waiting "
+        f"--if-removed-repository {RID}"
+    ) in lines
+
+
+def test_removing_a_repository_with_nothing_waiting_says_what_it_let_go(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wired((200, {"changed": True, "would_run": NOTHING, "hold": HOLD}))
+    _, out, _ = _run(capsys, "update", "H-7", "--namespace", "legal", "--remove-repository", RID)
+    assert out.strip() == (
+        "Changed H-7 in legal. It no longer preserves 32 documents. Nothing waited on it."
+    )
+
+
+def test_show_if_removed_repository_sends_the_target(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wire = wired((200, {"hold": HOLD, "documents": [], "next_cursor": None}))
+    _run(capsys, "show", "H-7", "--namespace", "legal", "--if-removed-repository", REMOTE)
+    _, body = wire.calls[0]
+    assert body["documents"] is True
+    assert body["if_removed"] == [{"kind": "repository", "value": REMOTE}]
+
+
+@pytest.mark.parametrize(
+    ("command", "flags"),
+    [("place", ["--repository"]), ("update", ["--add-repository", "--remove-repository"])],
+)
+def test_the_help_names_the_repository_flags(
+    capsys: pytest.CaptureFixture[str], command: str, flags: list[str]
+) -> None:
+    with pytest.raises(SystemExit):
+        cli.main(["holds", command, "--help"])
+    out = capsys.readouterr().out
+    assert all(flag in out for flag in flags) and "repository's document set" in out

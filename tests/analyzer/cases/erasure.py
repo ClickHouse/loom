@@ -529,12 +529,12 @@ async def _legal_hold_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     scope: Any = "alice" if user else (["n", "n2"] if c["scope"] == "namespace_list" else "n")
     spellings = ["alice"] if user else []
     uid = "alice" if user else ""
-    held_ns = await steps_held.held_namespaces(ORG, scope_type, scope, ch=ch)
+    holders = await steps_held.scope_holders(ORG, scope_type, scope, ch=ch)
     await steps_held.scope_has_held_documents(
         ORG, scope_type, scope, user_id=uid, spellings=spellings, ch=ch
     )
     held = await steps_held.held_scope(
-        ORG, scope_type, scope, user_id=uid, spellings=spellings, held_ns=held_ns, ch=ch
+        ORG, scope_type, scope, user_id=uid, spellings=spellings, holders=holders, ch=ch
     )
     await steps_held.held_addresses(ORG, scope_type, scope, spellings=spellings, ch=ch)
     pages = [

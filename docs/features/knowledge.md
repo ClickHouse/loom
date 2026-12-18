@@ -20,7 +20,8 @@ A repository's own Markdown files need no source. With
 in the same namespace, at `repo-doc:<repo id>:<path>`, tagged `source-kind:repo_file` and
 `repo:<id>`, with a link to the code host and the date of the commit that last changed
 the file. `knowledge.search` reads them when `namespaces` names that namespace, beside
-any collection the call names. See
+any collection the call names. A [legal hold](memory/retention-and-erasure.md#legal-holds)
+can keep the whole set (a `repository` target). See
 [Markdown files as documents](code-index/repositories.md#markdown-files-as-documents).
 
 This groups the repository's documents for retrieval. The
@@ -1828,9 +1829,10 @@ A document under a [legal hold](memory/retention-and-erasure.md#legal-holds) is 
 retired: it stays live and readable, and its deletion waits on the hold, counted on the
 hold by cause (`gone from the source`, `source retired`). A held document already waiting
 is not looked up in the store again. A file the listing names again at the same address
-stops waiting. A removed source's delete request is cleared once only held documents are
-left, and `knowledge.source.remove` with `delete_documents` answers `documents_on_hold`,
-the live documents a hold keeps. Within 15 minutes of the release the
+stops waiting. A hold on a source synced into the namespace's mirror keeps its copies in
+the mirror the same way. A removed source's delete request is cleared once only held
+documents are left, and `knowledge.source.remove` with `delete_documents` answers
+`documents_on_hold`, the live documents a hold keeps. Within 15 minutes of the release the
 `knowledge_source_governance` worker starts retiring, up to 1,000 a namespace every 30
 seconds, each waiting document that is still the sync's unchanged copy, restorable for 89
 days; one a person rewrote during the hold, or whose source was added again, stays

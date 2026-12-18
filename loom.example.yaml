@@ -711,6 +711,10 @@ settings:
   # bars the cascade from that tier. Unlisted = every tier eligible. [restart]
   # llm_policy_by_traffic_class: '{"bench": {"llm_cache": true}}'
 
+  # JSON {host: reason}: the plain-HTTP or keyless model endpoints that may receive
+  # restricted content; '{}' allows none beyond loopback. [live]
+  # model_endpoint_insecure_allowed: "{}"
+
   # Skip the rerank when the vector top hit's cosine is ≥ this (strong matches rank
   # reliably; the rerank costs ~500 ms). Fallback when the adaptive gate has no probe.
   # Also the fallback for the cosine at which code.search's `retrieval_confidence` reads

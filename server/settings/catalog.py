@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from email.message import EmailMessage
 from email.utils import getaddresses
+from types import MappingProxyType
 from typing import Annotated, Any, Final, Literal
 from urllib.parse import urlsplit
 
@@ -5582,13 +5583,14 @@ def ascii_host_set(hosts: str) -> frozenset[str]:
     return frozenset(out)
 
 
-def url_host(url: str) -> str:
-    """The host httpx sends `url` to, as LOOM_INFERENCE_GATEWAY_HOSTS names it:
-    ASCII (an IDN as punycode), lower-case, no trailing dot; "" when httpx
-    cannot parse it. httpx's own parser, so the check and the send never read
-    a URL differently (several `@`, a backslash)."""
+def url_host(url: str | httpx.URL) -> str:
+    """The host httpx sends `url` (a string, or a request's parsed URL) to, as
+    LOOM_INFERENCE_GATEWAY_HOSTS names it: ASCII (an IDN as punycode), lower-case, no
+    trailing dot; "" when httpx cannot parse it. httpx's own parser, so the check and the
+    send never read a URL differently (several `@`, a backslash)."""
     try:
-        return httpx.URL(url.strip()).raw_host.decode("ascii").lower().rstrip(".")
+        parsed = url if isinstance(url, httpx.URL) else httpx.URL(url.strip())
+        return parsed.raw_host.decode("ascii").lower().rstrip(".")
     except (httpx.InvalidURL, UnicodeDecodeError):
         return ""
 
@@ -5649,6 +5651,48 @@ def host_list_refusal(setting: str, hosts: str) -> str:
     return ""
 
 
+# The most hosts model_endpoint_insecure_allowed lists, and the longest reason one takes.
+INSECURE_ALLOWED_MAX = 100
+INSECURE_REASON_MAX = 200
+
+
+@functools.lru_cache(maxsize=4)
+def parse_insecure_allowed(raw: str) -> Mapping[str, str]:
+    """`model_endpoint_insecure_allowed` as {host: reason}, each host as `ascii_host`
+    spells it; decoded once per value, since every model call to a listed host reads it.
+    ValueError names the entry that is not a bare hostname or IP literal with a reason of
+    1 to INSECURE_REASON_MAX characters, or a map past INSECURE_ALLOWED_MAX hosts."""
+    name = "model_endpoint_insecure_allowed"
+    if not raw.strip():
+        return MappingProxyType({})
+    items = json_map_items(raw, name, strings_only=True)
+    if len(items) > INSECURE_ALLOWED_MAX:
+        raise ValueError(f"{name}: at most {INSECURE_ALLOWED_MAX} hosts")
+    out: dict[str, str] = {}
+    for host, reason in items:
+        # One host per key: host_list_refusal reads a comma as two entries and skips a blank.
+        if not host.strip() or "," in host:
+            raise ValueError(f"{name}: {host[:64]!r} is not one hostname or IP literal")
+        if refusal := host_list_refusal(name, host):
+            raise ValueError(refusal)
+        if not 1 <= len(reason.strip()) <= INSECURE_REASON_MAX:
+            raise ValueError(
+                f"{name}: {host[:64]!r} needs a reason of 1 to {INSECURE_REASON_MAX} characters"
+            )
+        out[ascii_host(host)] = reason.strip()
+    return MappingProxyType(out)
+
+
+def _insecure_allowed(raw: str) -> str:
+    parse_insecure_allowed(raw)
+    return raw
+
+
+# Startup, the settings file and `loom settings set` refuse an entry that is not one host
+# with a reason, so an empty map, the default, allows nothing beyond loopback.
+InsecureAllowedMap = AfterValidator(_insecure_allowed)
+
+
 # The gateway check merges these settings with the proposed dashboard configuration.
 _GATEWAY_CHECKED = (
     "llm_provider",
@@ -5660,6 +5704,17 @@ _GATEWAY_CHECKED = (
     "embedding_provider",
     "embedding_model",
 )
+
+
+def _model_roots(v: Mapping[str, Any], *, local: bool) -> list[tuple[str, str]]:
+    """(setting, URL) of each model API root `v` sets. Both hosted roots count, a provider
+    unused included: a model named per request may be either provider's. The local root
+    counts only with `local`, where a provider sends to it, since no model name reaches it
+    otherwise."""
+    fields = ["openai_base_url", "anthropic_base_url", "embedding_base_url"]
+    if local:
+        fields.append("local_llm_base_url")
+    return [(f, v[f]) for f in fields if v[f]]
 
 
 # The rerank choice that calls Cohere's own API, optionally `:<model>`.
@@ -6274,7 +6329,8 @@ class ProviderSettings(ModelSettings):
     # `rerank_endpoint`, LOOM_CODE_SEARCH_RERANK_DEFAULT and
     # LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT may name. Names are
     # short identifiers, URLs http(s). Loom posts candidate text only to these. A
-    # secret: its URLs can carry a credential.
+    # secret: its URLs can carry a credential, though one in the query string is no key
+    # (model_endpoint_insecure_allowed).
     rerank_endpoints_json: Annotated[str, JsonObject] = "{}"
 
     def rerank_endpoint_map(self) -> dict[str, str]:
@@ -6283,6 +6339,23 @@ class ProviderSettings(ModelSettings):
         if not raw:
             return {}
         return dict(json_map_items(raw, "rerank_endpoints_json"))
+
+    # JSON {host: reason}: the plain-HTTP or keyless model endpoints that may receive
+    # restricted content; '{}' allows none beyond loopback.
+    model_endpoint_insecure_allowed: Annotated[str, JsonObject, InsecureAllowedMap, LIVE] = "{}"
+
+    def model_endpoints(self) -> list[tuple[str, str]]:
+        """(setting, URL) of every model endpoint these settings configure that carries
+        tenant content: the API roots (`_model_roots`) and each rerank endpoint as
+        `rerank_endpoints_json[<name>]`; the token exchange carries none. The local root
+        counts while it is the provider of model calls or of the assistant, which sends
+        every turn there. Name an endpoint by its setting, never its URL, which can carry a
+        credential."""
+        local = "local" in (self.llm_provider, self.assistant_provider)
+        out = _model_roots(self.model_dump(include=set(_GATEWAY_CHECKED)), local=local)
+        for name, url in self.rerank_endpoint_map().items():
+            out.append((f"rerank_endpoints_json[{name}]", url))
+        return out
 
     def gateway_required(self) -> bool:
         """Whether model calls may go only to the gateway's hosts."""
@@ -6314,21 +6387,12 @@ class ProviderSettings(ModelSettings):
             return f"{why} refuses native Bedrock: use the inference gateway"
         if v["llm_provider"] == "vertex":
             return f"{why} refuses native Vertex AI: use the inference gateway"
-        # Both hosted API roots count, a provider unused included: a model named per
-        # request may be either provider's. The local root is called only while it is
-        # the provider, since no model name reaches it otherwise.
-        roots = [
-            ("openai_base_url", "LOOM_OPENAI_BASE_URL"),
-            ("anthropic_base_url", "LOOM_ANTHROPIC_BASE_URL"),
-            ("embedding_base_url", "LOOM_EMBEDDING_BASE_URL"),
-        ]
-        if v["llm_provider"] == "local":
-            roots.append(("local_llm_base_url", "LOOM_LOCAL_LLM_BASE_URL"))
-        for field, what in roots:
-            host = self.off_gateway(v[field]) if v[field] else ""
+        # The assistant's local root is refused by its own readiness check
+        # (`local_requires_gateway_host`).
+        for field, url in _model_roots(v, local=v["llm_provider"] == "local"):
+            host = self.off_gateway(url)
             if host:
-                if field in saved:
-                    what = "the saved embedding base URL"
+                what = "the saved embedding base URL" if field in saved else f"LOOM_{field.upper()}"
                 return f"{why} needs {what} at a host in LOOM_INFERENCE_GATEWAY_HOSTS, not {host}"
         host = self.off_gateway(v["inference_token_url"]) if v["inference_token_url"] else ""
         if host:

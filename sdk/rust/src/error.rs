@@ -120,12 +120,13 @@ impl ErrorKind {
 }
 
 /// 5xx codes the SDK never resends, with their class.
-const NEVER_RETRIED: [(&str, ErrorCategory); 8] = [
+const NEVER_RETRIED: [(&str, ErrorCategory); 9] = [
     ("ANALYSIS_UNAVAILABLE", ErrorCategory::Configuration),
     ("ASSISTANT_UNAVAILABLE", ErrorCategory::Configuration),
     ("CODED_WIDTH_MISMATCH", ErrorCategory::Configuration),
     ("GATEWAY_REQUIRED", ErrorCategory::Configuration),
     ("MODEL_CALL_UNATTRIBUTED", ErrorCategory::Internal),
+    ("MODEL_ENDPOINT_INSECURE", ErrorCategory::Configuration),
     ("PUBLICATION_PENDING", ErrorCategory::Dependency),
     ("RETRY_BUDGET_EXHAUSTED", ErrorCategory::Dependency),
     ("TENANCY_REFUSED", ErrorCategory::Configuration),
@@ -787,6 +788,7 @@ mod tests {
             ("CODED_WIDTH_MISMATCH", ErrorCategory::Configuration),
             ("GATEWAY_REQUIRED", ErrorCategory::Configuration),
             ("MODEL_CALL_UNATTRIBUTED", ErrorCategory::Internal),
+            ("MODEL_ENDPOINT_INSECURE", ErrorCategory::Configuration),
             ("PUBLICATION_PENDING", ErrorCategory::Dependency),
             ("RETRY_BUDGET_EXHAUSTED", ErrorCategory::Dependency),
             ("TENANCY_REFUSED", ErrorCategory::Configuration),

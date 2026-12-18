@@ -6605,6 +6605,11 @@
           "type": "number",
           "description": "Seconds between each process's reads of the orgs whose model calls are switched off (loom.org_model_calls) and of the operators' extraction policies (loom.extraction_policies); a change reaches every process within it."
         },
+        "model_endpoint_insecure_allowed": {
+          "default": "{}",
+          "type": "string",
+          "description": "JSON {host: reason}: the plain-HTTP or keyless model endpoints that may receive restricted content; '{}' allows none beyond loopback."
+        },
         "namespace_audit_index_row_scan_cap": {
           "default": 20000,
           "minimum": 1,

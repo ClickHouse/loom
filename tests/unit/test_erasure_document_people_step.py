@@ -384,8 +384,8 @@ def _saga_over(monkeypatch: pytest.MonkeyPatch, *, postgres: bool) -> list[str]:
     async def nothing(*a: Any, **kw: Any) -> int:
         return 0
 
-    async def no_holds(*a: Any, **kw: Any) -> list[str]:
-        return []
+    async def no_holds(*a: Any, **kw: Any) -> tuple[list[str], dict[str, str]]:
+        return [], {}
 
     async def do_step(*, step_name: str, completed: set[str], **kw: Any) -> Any:
         ran.append(step_name)
@@ -401,7 +401,7 @@ def _saga_over(monkeypatch: pytest.MonkeyPatch, *, postgres: bool) -> list[str]:
     monkeypatch.setattr(saga, "_do_step", do_step)
     monkeypatch.setattr(saga, "_checkpoint_running", nothing)
     monkeypatch.setattr(saga.erasure_backends, "all_backends", lambda: backends)
-    monkeypatch.setattr(saga_steps.held_steps, "held_namespaces", no_holds)
+    monkeypatch.setattr(saga_steps.held_steps, "scope_holders", no_holds)
     monkeypatch.setattr("server.core.namespace_write_marks.bump", nothing)
     return ran
 
@@ -481,13 +481,13 @@ async def test_the_saga_rewrites_no_name_on_a_document_a_legal_hold_covers(
     ran = _saga_over(monkeypatch, postgres=False)
     held = HeldScope(namespaces=(B[0],), docs=((*B, ""),), doc_keys=(7,))
 
-    async def held_namespaces(*a: Any, **kw: Any) -> list[str]:
-        return [B[0]]
+    async def scope_holders(*a: Any, **kw: Any) -> tuple[list[str], dict[str, str]]:
+        return [B[0]], {}
 
     async def held_scope(*a: Any, **kw: Any) -> HeldScope:
         return held
 
-    monkeypatch.setattr(saga_steps.held_steps, "held_namespaces", held_namespaces)
+    monkeypatch.setattr(saga_steps.held_steps, "scope_holders", scope_holders)
     monkeypatch.setattr(saga_steps.held_steps, "held_scope", held_scope)
     await saga._saga_user_id(ORG, "alice", completed=set(), row={})
     assert STEP in ran

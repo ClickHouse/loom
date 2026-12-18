@@ -8316,7 +8316,7 @@ export interface KnowledgeInspectOutput {
 }
 
 export interface HoldTargetInput {
-  kind: "source" | "document";
+  kind: "source" | "document" | "repository";
   value: string;
 }
 
@@ -8351,7 +8351,7 @@ export interface Hold {
 }
 
 export interface HoldTargetOut {
-  kind: "source" | "document";
+  kind: "source" | "document" | "repository";
   value: string;
   source_state?: "live" | "retired" | null;
   title?: string | null;
@@ -8360,6 +8360,7 @@ export interface HoldTargetOut {
 export interface TargetCoverage {
   target: string;
   documents: number;
+  mirrored?: boolean;
 }
 
 export interface WaitingErasure {

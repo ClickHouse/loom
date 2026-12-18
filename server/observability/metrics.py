@@ -1103,7 +1103,9 @@ def record_search_quality(
                         query=query,
                         hits=hits,
                         org=org,
-                        namespace=_short_label(namespace),
+                        # The whole name, uncut: the judge's call is consented, judged
+                        # and metered by it.
+                        namespace=namespace or "-",
                     )
         except Exception:  # noqa: BLE001 — judging is additive
             pass

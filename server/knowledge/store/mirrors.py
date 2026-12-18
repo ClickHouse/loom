@@ -6,11 +6,12 @@ erasure still writes (`forget_frozen`). The listings stay in ClickHouse in both 
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime
 
 from server.core import pg
 from server.core.naming import mirror_name_sql
-from server.core.repo_base import _CHClient, _default_client
+from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.knowledge.store import pg_knowledge_mirrors
 
 TABLE = "loom.knowledge_mirrors"
@@ -41,6 +42,25 @@ async def _ch_mirrors_of(
         params={"org": org, "namespaces": namespaces},
     )
     return {str(r["mirror"]): str(r["namespace"]) for r in rows}
+
+
+async def owners_of(
+    keys: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
+) -> dict[tuple[str, str], str]:
+    """The namespace of each (org, mirror) of `keys` the registry names, written `deleted`
+    or not: its namespace's legal holds keep a mirror's copies until its erasure."""
+    if not keys:
+        return {}
+    if pg.enabled():
+        return await pg_knowledge_mirrors.owners_of(keys)
+    rows = await query_all_sliced(
+        ch or _default_client(),
+        f"SELECT org, mirror, namespace FROM {TABLE} FINAL "
+        "WHERE (org, mirror) IN {keys:Array(Tuple(String, String))}",
+        {"keys": sorted(set(keys))},
+        "keys",
+    )
+    return {(str(r["org"]), str(r["mirror"])): str(r["namespace"]) for r in rows}
 
 
 async def any_live(*, ch: _CHClient | None = None) -> bool:
@@ -128,5 +148,6 @@ __all__ = [
     "forget_frozen",
     "forget_mirrors",
     "mirrors_of",
+    "owners_of",
     "record_listing",
 ]

@@ -16,7 +16,7 @@ from server.code.app.spans import code_span
 from server.code.domain.units import CodeUnit
 from server.core.errors import ModelCallRefused
 from server.core.llm_free import reads_llm_free
-from server.llm import customer
+from server.llm import customer, endpoint_posture
 from server.llm.traits import is_complete_stop
 from server.memory.domain.rerank_names import BUILTIN_PICK
 from server.observability import degradations
@@ -171,13 +171,15 @@ async def _rerank_units(
         for u in head
     ]
     try:
-        ordered = await rerank(
-            endpoint=endpoint,
-            prompt_template="",
-            query=query,
-            candidates=candidates,
-            excerpt_chars=excerpt_chars,
-        )
+        # A search over several namespaces judges the call by each unit's (`u.namespace`).
+        with endpoint_posture.carrying(u.namespace for u in head):
+            ordered = await rerank(
+                endpoint=endpoint,
+                prompt_template="",
+                query=query,
+                candidates=candidates,
+                excerpt_chars=excerpt_chars,
+            )
     except customer.HOLDS:
         raise  # a refusal or an unread switch, not a provider fault
     except Exception as e:  # noqa: BLE001 — fail-open keeps fused order
@@ -315,7 +317,8 @@ async def _pick_units(
         "Return the JSON object now."
     )
     try:
-        with llm_stage("code_pick"):
+        # Judged by the namespace of each unit the pool sends, as the cross-encoder is.
+        with llm_stage("code_pick"), endpoint_posture.carrying(u.namespace for u in candidates):
             reply = await client.complete(
                 _PICK_SYSTEM,
                 user,
@@ -423,7 +426,10 @@ async def _cause_stage(report: str, ranked: list[CodeUnit], st: _SearchState) ->
             budget.drop("cause skipped")
             return
     noted = degradations.current()
-    with code_span("search.cause", results=len(places)):
+    with (
+        code_span("search.cause", results=len(places)),
+        endpoint_posture.carrying(u.namespace for u in places),
+    ):
         try:
             async with asyncio.timeout(None if left_ms is None else left_ms / 1000.0):
                 sentence = await _cause_sentence(st.picker, report, places)

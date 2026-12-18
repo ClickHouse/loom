@@ -1143,6 +1143,7 @@
  "model_calls_off_max_wait_days": 7,
  "model_calls_policy_max_stale_seconds": 60.0,
  "model_calls_policy_refresh_seconds": 10.0,
+ "model_endpoint_insecure_allowed": "{}",
  "namespace_audit_index_row_scan_cap": 20000,
  "namespace_autoregister_enabled": true,
  "namespace_autoregister_skip_prefixes": "namespace.,code.,admin.,ops.,grants.,policy.,blacklist.,erasure.",

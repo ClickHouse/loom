@@ -146,6 +146,7 @@ describe("Transport", () => {
       "CODED_WIDTH_MISMATCH",
       "GATEWAY_REQUIRED",
       "MODEL_CALL_UNATTRIBUTED",
+      "MODEL_ENDPOINT_INSECURE",
       "TENANCY_REFUSED",
     ]) {
       sleeps.length = 0;

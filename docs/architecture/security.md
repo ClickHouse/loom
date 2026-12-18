@@ -3220,6 +3220,84 @@ other user. The scope table is one row per grant behind one fixed filter in each
 and a grant or a revocation is an insert. `insights.query` keeps its signed policies:
 there the scope comes from the caller's token on each statement, not from the login.
 
+## Model endpoint posture
+
+A model call carries tenant text: a memory or a document's chunks to embed, a search's
+candidates to rerank, a transcript to extract from. Before the model client sends a
+request, its request hook (`server/clients/_http.py`, on every request and on every
+redirect hop it follows) asks `server/llm/endpoint_posture.py` whether the call may go:
+
+- **Posture.** An endpoint whose scheme is not `https` is plain HTTP: anyone on the path
+  reads what is sent. An https call with no credential (no `Authorization` header that
+  carries one, no provider key header) is keyless: the endpoint answers whoever reaches
+  it. A credential in the URL's query string is not a key: such an endpoint takes a
+  restricted call only with a header key or an allowance.
+- **Restricted scope.** A call is judged by the namespace it is for
+  (`customer.attribution`) and by the namespaces of the text it carries that was read
+  elsewhere (`endpoint_posture.carrying`). The reranks of memory, code and knowledge
+  search, code search's pick, memory search's relevance judge, the code search's cause
+  sentence and the tracker's duplicate check, its rerank and its judge, name each
+  candidate's namespace: for the tracker, the tracker read, which a code namespace's
+  binding or a fan-out makes another than the request's. `memory.ask`'s answer,
+  premise and consistency calls name the namespace of each window row and of each
+  knowledge passage, the bound code index for a code grounding row, and, under a deep
+  pass, each row of the ranked pool it selects from. A knowledge synthesis names the
+  namespace storing each chunk it reads, and a code answer each unit's namespace and the
+  bound memory namespace its excerpts come from. The retrieval judge names the namespace
+  storing each excerpt it grades. An assistant answer's turns name the code namespace
+  once a code read's result is among their messages, and an answer whose token reads
+  mirrored sources (a namespace with them, asked under session protection) counts as
+  carrying a mirror's text from its first turn: its tools serve those documents under the
+  namespace. A mirrored hit or chunk is named by the mirror that stores it. The scope is
+  restricted when one of those is a mirror, a namespace classified
+  [restricted](#restricted-namespaces), or no single namespace: a call for the whole org
+  may carry any of its namespaces' text, a mirror's included. A directory that cannot be
+  read counts as restricted. A search's query embedding is the caller's own text, judged
+  by the request's namespace. A call that names no org is the deployment's own (the
+  startup probe, the recalibration pairs) and carries no tenant text.
+- **Batched jobs.** A job batches rows into calls by whom a call is for
+  (`customer.groups`). While an endpoint may hold a call (a model endpoint setting that
+  names a plain-HTTP URL, or a host this process called plain HTTP or keyless in the
+  last hour, neither loopback nor allowed), each namespace's rows go in calls of their
+  own, so a restricted namespace holds its own rows and the org's other namespaces' go
+  on. With none, an org's rows share calls. A keyless https endpoint shows only once
+  called, and stops showing after an hour with no keyless call and on a restart: the
+  batches a job forms until its next call lists it again are held whole, for five
+  minutes.
+- **The rule.** A plain-HTTP or keyless call for a restricted scope goes only when its
+  host is loopback (`localhost`, a `.localhost` name or a loopback address literal, never
+  resolved) or `LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED` lists the host with a reason.
+  Otherwise nothing is sent: a request answers 503 `MODEL_ENDPOINT_INSECURE` (category
+  `configuration`, never retried) naming the endpoint's setting and the allowance, and
+  the host only to a platform admin; a background job leaves the scope's rows for five
+  minutes with no attempt spent, as for any held model call; a reranker keeps its input
+  order and a classifier the caller's type. A namespace's own classifier off the gateway
+  sends no key, so a restricted namespace's text reaches it only at a loopback or allowed
+  host. A hold is logged once a minute per host and scope, with the host, org and
+  namespace, never the URL's path or the text.
+- **Health.** The `model_endpoint_insecure` problem
+  ([monitoring](../operations/monitoring.md#v1health)) names each configured endpoint
+  that is plain HTTP and each host this process called plain or keyless in the last
+  hour, keyed calls to the same host notwithstanding: `warn` while restricted text is
+  held from it, `info` with its reason once allowed. The identity token exchange
+  (`LOOM_INFERENCE_TOKEN_URL`) carries no tenant text and is not checked.
+
+The allowance is a JSON object of host to reason, such as
+`{"models.example": "the lab model server on the private network"}`: a bare host (no
+scheme, port or wildcard), a reason of 1 to 200 characters, at most 100 hosts. The empty
+object, the default, allows nothing beyond loopback. It is a live setting: `loom settings
+set model_endpoint_insecure_allowed '<json>'` or Deployment settings in the dashboard
+stores it for every process and records who changed it from what to what, which `loom
+settings history model_endpoint_insecure_allowed` lists. A value set in the environment
+is a deployment change and has no such record. A host is not allowed by being an
+inference gateway host: a gateway can be plain HTTP, and the allowance carries a reason.
+The installer's local model preset writes an allowance for `host.docker.internal`, where
+the container reaches the model server on the host.
+
+Each process checks its own calls. During a rolling upgrade a process of the previous
+release sends as before, so the rule holds once every process runs a release that has
+it.
+
 ## Outbound webhooks
 
 Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.py`).
@@ -3362,6 +3440,7 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
 | Sensitivity                 | `server/memory/domain/sensitivity.py`, `server/memory/app/sensitivity_sweep.py`                                             |
 | Audit                       | `server/observability/audit.py`, `server/insights/domain/audit_checkpoints.py`, `server/insights/workers/audit_verifier.py` |
 | Erasure                     | `server/erasure/app/saga.py`, `server/erasure/store/`, `server/erasure/workers/recovery.py`                                 |
+| Model endpoint posture      | `server/llm/endpoint_posture.py` (`check_request`, `check`), run by `server/clients/_http.py` (`_on_request`)               |
 | Outbound webhooks           | `server/core/webhooks.py`, `server/memory/app/webhooks.py`, `server/memory/workers/webhook_deliver.py`                      |
 | SQL surface                 | `schemas/migrations/090_sql_surface.sql`, `server/insights/domain/sql_surface.py`, `server/insights/app/sql_access.py`      |
 | Leakage gate                | `tests/integration/test_cross_principal_leakage.py`                                                                         |

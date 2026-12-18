@@ -361,6 +361,10 @@ def test_rerank_requests_carry_the_identity_to_the_gateway_only(directory, monke
 
     sent = _sent_headers(monkeypatch)
     monkeypatch.setattr(settings, "inference_gateway_hosts", "rerank.example")
+    # The gateway takes the call with no key: allowed, as a deployment allows its gateway.
+    monkeypatch.setattr(
+        settings, "model_endpoint_insecure_allowed", '{"rerank.example": "the gateway"}'
+    )
     monkeypatch.setattr(settings, "rerank_endpoints_json", '{"gw": "https://rerank.example/v1"}')
     monkeypatch.setenv("COHERE_API_KEY", "key")
     _as(AGENT)
@@ -378,6 +382,9 @@ def test_classify_requests_carry_the_identity(directory, monkeypatch) -> None:
 
     sent = _sent_headers(monkeypatch)
     monkeypatch.setattr(settings, "inference_gateway_hosts", "classify.example")
+    monkeypatch.setattr(
+        settings, "model_endpoint_insecure_allowed", '{"classify.example": "the gateway"}'
+    )
     _as(AGENT)
     asyncio.run(
         classify_mod.classify(

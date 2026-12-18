@@ -382,6 +382,7 @@ new install or an existing one, and `LOOM_LOCAL_MODELS=off` never offers it. It 
 LOOM_LLM_PROVIDER=local
 LOOM_LLM_MODEL=qwen2.5:3b
 LOOM_LOCAL_LLM_BASE_URL=http://host.docker.internal:11434/v1
+LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED={"host.docker.internal":"the model server on this machine"}
 LOOM_MEMORY_EXTRACT_VERIFY_MODELS=
 LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED=false
 LOOM_LLM_REQUEST_TIMEOUT_S=900
@@ -405,6 +406,12 @@ lose facts. Writes still flag conflicts for the Review queue; set
 `LOOM_CONFLICT_RESOLVER_MODEL` (`gpt-6.1-sol`, OpenAI) to judge them. On an existing
 install, a configuration saved in Models & keys wins over `.env`: after the restart,
 choose **Use environment configuration** there for the preset to apply.
+
+The container reaches the server over plain HTTP with no key, so the preset also allows
+`host.docker.internal` to receive restricted content
+([model endpoint posture](../architecture/security.md#model-endpoint-posture)); an
+upgrade adds the same line to a `.env` whose local model is there and that holds no
+allowance, and keeps one it holds.
 
 Pull the model first (`ollama pull qwen2.5:3b`, about 2 GB), and give Ollama a context
 window that holds Loom's prompts: extraction sends about 15,000 tokens, and Ollama cuts a
