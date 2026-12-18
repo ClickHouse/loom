@@ -517,11 +517,10 @@ async def _apply_held(
     up once it is recorded applied (`_give_key_up`), or under the Postgres authority once
     its watermark moved, before its job ends (`_apply_job`). One whose apply or move fails
     marks its files stale and gives the key up before it is recorded failed (`_keep_stale`),
-    as no claim waits for a failed batch, unless its move landed (`_moved`, for the parts
-    it read, `digest`); a batch the key
-    still names when it fails stays pending (`_named`). Each write phase runs in `leased()`,
-    as `apply_delta`'s do: a run that holds a job renews it there, and one that lost it
-    writes nothing more (`jobs.JobLost`)."""
+    as no claim waits for a failed batch, unless the move of its parts (`digest`) landed
+    (`_moved`); a batch the key still names when it fails stays pending (`_named`). Each
+    write phase runs in `leased()`, as `apply_delta`'s do: a run that holds a job renews it
+    there, and one that lost it writes nothing more (`jobs.JobLost`)."""
     from server.code.app.index.entry_lock import EntryLockHeld, batch_held
     from server.code.app.index.scip_delta import apply_delta, watermark_past, watermark_stamp
 
@@ -553,7 +552,7 @@ async def _apply_held(
             )
             try:
                 stats = await apply_delta(
-                    repo, org, ns, delta, tier=tier, leased=leased, late=bool(later)
+                    repo, org, ns, delta, tier=tier, leased=leased, late=later
                 )
                 async with leased():
                     attempt = moved_detail(str(batch["batch_id"]), digest, later)
@@ -619,8 +618,8 @@ async def _give_key_up(repo: CodeRepo, batch: PendingScipBatch, tier: str) -> No
     gone, as every record is 30 days on, reads expired (`named_batch`). Under the Postgres
     authority it is emptied once the watermark moved, before the job ends, while the
     job's lease bounds the write: a run stopped between the two applies the batch again,
-    late where a mirror here holds its commit (`_apply_held`), and its move marks the rows
-    a pass wrote since that its commit lacks.
+    late where it was late, as its move kept the later commit (`watermark_past`), and its
+    move marks the rows a pass wrote since that its commit lacks.
     A write that fails is logged, and the key keeps the ID, which the tier's next batch
     replaces."""
     org, ns = str(batch["org"]), str(batch["namespace"])
@@ -693,15 +692,14 @@ async def _publish(
     attempt: str,
 ) -> bool:
     """Move the batch's producer's watermark, its detail `attempt` (`moved_detail`), and
-    record the batch applied, under the
-    ClickHouse authority (a job's end records it under Postgres's). The batch first
-    takes and releases its namespace's file-rows fence (`file_rows_fence`), after which
-    every file row insert admitted before it has landed or can no longer land, and a row
-    the fast tier inserts after it is stamped after it (`insert_rows`). Before it moves,
-    the files whose fast-tier row the move reads as current and that hold bytes the
-    batch's commit lacks are marked (`mark_uncovered`), and it is stamped `CLOCK_MARGIN`
-    before the second it took the fence in, or at `at`, the delta's indexed_at
-    (`watermark_time`), when that is earlier. A tier dated by indexed_at
+    record the batch applied, under the ClickHouse authority (a job's end records it under
+    Postgres's). The batch first takes and releases its namespace's file-rows fence
+    (`file_rows_fence`), after which every file row insert admitted before it has landed or
+    can no longer land, and a row the fast tier inserts after it is stamped after it
+    (`insert_rows`). Before it moves, the files whose fast-tier row the move reads as
+    current and that hold bytes the batch's commit lacks are marked (`mark_uncovered`), and
+    it is stamped `CLOCK_MARGIN` before the second it took the fence in, or at `at`, the
+    delta's indexed_at (`watermark_time`), when that is earlier. A tier dated by indexed_at
     (`INDEXED_AT_TIERS`) marks none and takes no fence, as its move reads no row: its
     stamp alone reads a row the fast tier wrote for a later commit as stale. A Go batch
     marks those files and the ones it does not hold (`_mark_unlisted`); then, inside the

@@ -297,12 +297,13 @@ async def apply_delta(
     *,
     tier: str,
     leased: Callable[[], AbstractAsyncContextManager[Any]] = contextlib.nullcontext,
-    late: bool = False,
+    late: str = "",
 ) -> ScipApplyStats:
     """Apply `delta` a round of files at a time, each round read off the event loop; its
-    deleted paths go last. A `late` delta, an uploaded batch whose commit the tier's
-    watermark follows (`watermark_past`), leaves each file a later build wrote, its rows and
-    marks (`_written_past`), and marks it stale at its commit: its move takes the watermark
+    deleted paths go last. A `late` delta, an uploaded batch whose commit `late` follows,
+    the commit its tier's watermark holds or kept (`watermark_past`), leaves each file a
+    later build up to `late` wrote, its rows and marks (`_written_past`), and marks it
+    stale at its commit: its move takes the watermark
     back to its commit, which vouches for none of that build's rows, and the tier's next
     build from there builds the files that build changed again. `tier` is the compiler tier
     the delta comes from: its skipped files are marked stale under it, and so is each file
@@ -390,7 +391,7 @@ async def apply_delta(
             marked,
             applied,
             restored=restored,
-            late=late,
+            late=bool(late),
         )
     if claims:
         async with leased():
@@ -420,14 +421,16 @@ async def _restored(
 
 
 async def _written_past(
-    repo: CodeRepo, org: str, ns: str, commit: str, asked: set[str]
+    repo: CodeRepo, org: str, ns: str, commit: str, asked: set[str], later: str
 ) -> set[str]:
     """Of `asked`, the paths whose compiler rows' newest versions, a retirement's included
-    (`scip_row_commits`), a build wrote at a commit `commit` does not contain, by the
-    entry's mirror: a later build, whose rows a late delta of `commit` leaves
-    (`apply_delta`'s `late`), as one that only retired an edge leaves no live row of its
-    commit. Raises where no mirror here reads `commit`, which `watermark_past` read: the
-    batch fails, its files marked."""
+    (`scip_row_commits`), a build wrote at a commit after `commit` and up to `later`, which
+    follows it (`watermark_past`), by the entry's mirror: a later build, whose rows a late
+    delta of `commit` leaves (`apply_delta`'s `late`), as one that only retired an edge
+    leaves no live row of its commit. A row of a commit `later` does not contain, as a
+    retirement at a commit a push rewrote away, is no build the watermark stood for. Raises
+    where no mirror here reads `commit`, which `watermark_past` read: the batch fails, its
+    files marked."""
     from server.code.app.index import gitrepo
 
     if not asked:
@@ -440,6 +443,7 @@ async def _written_past(
     if not (git_dir := await _mirror_for(org, ns, commit)):
         raise RuntimeError(f"no mirror here reads {commit[:12]}, which the watermark follows")
     beyond = await gitrepo.not_contained(git_dir, others, commit)
+    beyond -= await gitrepo.not_contained(git_dir, beyond, later)
     return {p for p, commits in at.items() if commits & beyond}
 
 
@@ -454,7 +458,7 @@ async def _apply_rounds(
     stats: ScipApplyStats,
     leased: Callable[[], AbstractAsyncContextManager[Any]],
     *,
-    late: bool,
+    late: str,
 ) -> tuple[set[str], set[str], set[str], set[str], set[str]]:
     """Apply `rounds`, each read off the event loop and written in `leased()`: the paths
     the rounds refreshed, those they applied, the tier's marks read before them, the
@@ -486,9 +490,8 @@ async def _apply_rounds(
                 if not (f.deleted and (f.path in skipped_paths or not owns_path(tier, f.path)))
             ]
             batch = await _with_rows_to_retire(repo, org, ns, batch, marked)
-            if late and (
-                newer := await _written_past(repo, org, ns, delta.commit, {f.path for f in batch})
-            ):
+            paths = {f.path for f in batch}
+            if late and (newer := await _written_past(repo, org, ns, delta.commit, paths, late)):
                 stats.files_skipped_later += len(newer)
                 left |= newer
                 batch = [f for f in batch if f.path not in newer]
@@ -634,7 +637,8 @@ async def watermark_past(repo: CodeRepo, org: str, ns: str, tier: str, commit: s
     with own_write_reads():
         entry = await repo.get_state_entry(org, ns, _WATERMARKS[tier]) or {}
     held = str(entry.get("value") or "")
-    others = [c for c in (held, moved_detail_of(entry.get("detail"))[2]) if c and c != commit]
+    # the kept commit first: a late move keeps one that follows the commit it moved to
+    others = [c for c in (moved_detail_of(entry.get("detail"))[2], held) if c and c != commit]
     if not held or not commit or not others:
         return ""
     if not (git_dir := await _mirror_for(org, ns, commit)):

@@ -1691,7 +1691,7 @@ async def test_a_batch_past_an_expired_one_that_only_ended_a_mark_leaves_its_fil
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("named", ["pass", "batch", "moved"])
+@pytest.mark.parametrize("named", ["pass", "batch", "moved", "moved-by-the-previous-build"])
 async def test_a_file_an_apply_wrote_before_its_move_reads_stale_while_its_key_names_it(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch, named: str
 ) -> None:
@@ -1701,7 +1701,9 @@ async def test_a_file_an_apply_wrote_before_its_move_reads_stale_while_its_key_n
     clock margin reads stale, and so does one whose mark of the tier was ended since; a
     file written before, after the batch's upload too, and one of another tier, read
     fresh. So does each once the key is given up, or while it names a batch whose move
-    landed, as the watermark's row names it beside its commit."""
+    landed, as the watermark's row names it and its parts' digest beside its commit. A
+    move the previous build wrote names the ID alone, which vouches for no attempt here:
+    the files read stale until the key is given up."""
     from server.code.domain.index.compiler_tiers import named_detail
     from server.code.workers import scip_py_delta as py_worker
 
@@ -1732,14 +1734,15 @@ async def test_a_file_an_apply_wrote_before_its_move_reads_stale_while_its_key_n
     await build(before, 20)  # after the batch's upload, before the key named the apply
     uploaded = None if named == "pass" else _ago(30)
     value = f"pass:{b}" if named == "pass" else str(uuid.uuid4())
+    digest = "" if named == "pass" else hashlib.sha256(value.encode()).hexdigest()
     applying = f"{py_worker.WATERMARK}_applying"
-    await repo.set_state(org, ns, applying, value, detail=named_detail(b, uploaded))
+    await repo.set_state(org, ns, applying, value, detail=named_detail(b, uploaded, digest))
     await build(after, name=f"{after}#2")  # an apply that finds them unchanged writes none
     await build(TS)
     await repo.set_states(org, ns, {mark: ""})
-    if named == "moved":  # its move landed, and the key's give-up failed
-        # a key a native pass or a build before the digest names no parts
-        await repo.set_state(org, ns, py_worker.WATERMARK, b, detail=moved_detail(value, ""))
+    if named.startswith("moved"):  # its move landed, and the key's give-up failed
+        detail = moved_detail(value, digest) if named == "moved" else value
+        await repo.set_state(org, ns, py_worker.WATERMARK, b, detail=detail)
     stale = set() if named == "moved" else {after, ended}
     assert await repo.scip_stale_paths(org, ns, paths) == stale
     await repo.set_state(org, ns, applying, "")
@@ -2200,8 +2203,15 @@ async def test_a_late_batch_leaves_the_files_a_later_build_wrote(
     assert await repo.scip_stale_paths(org, ns, [TS]) == {TS}
     assert await repo.scip_stale_marks(org, ns, "typescript", value=c["a"]) == {TS}
     assert (await repo.get_scip_batch(org, ns, batch) or {}).get("status") == "applied"
-    # Another batch of `a`, under its own ID, finds the watermark at `a`: the move back
-    # keeps `b`, which follows it, so this batch is late too and leaves the file as well.
+    # A batch of `base`, older still, then finds the watermark at `a` and the `b` its move
+    # kept, and keeps `b`, the later of the two, as it moves the watermark back again.
+    oldest = ScipDelta(commit=c["base"], files=[_symbol_file(TS, "base.f")])
+    await _stage(repo, org, ns, oldest, producer="scip-typescript")
+    await _apply_uploads(org, monkeypatch, _ago(45))
+    assert await repo.get_state(org, ns, "scip_commit_ts") == c["base"]
+    assert await _names(repo, org, ns, TS) == {"b.f"}
+    # Another batch of `a`, under its own ID, finds the watermark at `base` and `b` kept
+    # beside it, which follows `a`: this batch is late too and leaves the file as well.
     again = ScipDelta(commit=c["a"], files=[_symbol_file(TS, "a.g")])
     second = await _stage(repo, org, ns, again, producer="scip-typescript")
     await _apply_uploads(org, monkeypatch, _ago(30))
@@ -2251,15 +2261,17 @@ async def test_a_late_batch_leaves_a_file_whose_later_build_only_retired_an_edge
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("second", ["held", "fails"])
 async def test_other_parts_under_a_moved_batch_s_id_read_stale_until_they_move(
-    ch_client: Any, monkeypatch: pytest.MonkeyPatch
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, second: str
 ) -> None:
     """A batch's first attempt applies `web/app.ts` and moves the watermark, and its
     applied record does not land, so it stays pending. The uploader then sends other parts
     under the same ID and commit, listing `web/b.ts`, and their attempt applies and is
     held before its move. The watermark names the batch's ID, but it moved for the first
     attempt's parts: `web/b.ts`, which only the second wrote, reads stale until its move,
-    and then current."""
+    and then current. An attempt of those parts whose move fails instead is not the one
+    that moved: it marks `web/b.ts` stale and the batch is recorded failed."""
     org, ns = unique_org("scip-ts-reparted"), "code-ts-reparted"
     other = "web/b.ts"
     repo = await _repo()
@@ -2282,18 +2294,28 @@ async def test_other_parts_under_a_moved_batch_s_id_read_stale_until_they_move(
     assert result.batches_failed == 1
     assert await repo.get_state(org, ns, "scip_commit_ts") == C1  # the move landed
     assert (await repo.get_scip_batch(org, ns, batch) or {}).get("status") == "pending"
-    second = ScipDelta(commit=C1, files=[_symbol_file(other, "b")])
+    reparted = ScipDelta(commit=C1, files=[_symbol_file(other, "b")])
     await asyncio.sleep(1.1)  # a later second: `scip_parts` reads the newest part of a seq
-    await _stage(repo, org, ns, second, producer="scip-typescript", batch=batch)
+    await _stage(repo, org, ns, reparted, producer="scip-typescript", batch=batch)
 
     async def held(*_args: Any, **_kw: Any) -> bool:
+        if second == "fails":
+            raise RuntimeError("the move did not land")
         return False
 
-    with monkeypatch.context() as patch:
+    result = scip_apply.CodeScipApplyResult()
+    with own_scip_batches(monkeypatch, org), monkeypatch.context() as patch:
         patch.setattr(scip_apply, "_publish", held)
-        await _apply_uploads(org, monkeypatch, _ago(90))
+        patch.setattr(store_base, "_now", lambda: _ago(90))
+        await scip_apply._run(result)
     assert await _names(repo, org, ns, other) == {"b"}
     assert await repo.scip_stale_paths(org, ns, [other]) == {other}
+    if second == "fails":
+        assert result.batches_failed == 1
+        assert (await repo.get_scip_batch(org, ns, batch) or {}).get("status") == "failed"
+        marks = await repo.scip_stale_marks(org, ns, "typescript", value=C1)
+        assert marks == {TS, other}
+        return
     await _apply_uploads(org, monkeypatch, _ago(60))
     assert (await repo.get_scip_batch(org, ns, batch) or {}).get("status") == "applied"
     assert await repo.scip_stale_paths(org, ns, [TS, other]) == {TS}
