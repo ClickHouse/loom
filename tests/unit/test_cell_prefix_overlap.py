@@ -65,14 +65,6 @@ _PREFIX_READERS = {
     ("server/core/cell_probe.py", "_bucket_served"),
 }
 
-# The object store's builders of a whole key.
-_LOCATION_BUILDERS = {
-    "new_location",
-    "offload_location",
-    "new_scip_placement",
-    "scip_part_location",
-}
-
 
 def _scopes_reading_the_prefix(node: ast.AST, scope: str) -> Iterator[str]:
     """The innermost function (or `<module>`) of each place under `node` that names
@@ -135,7 +127,6 @@ def test_every_key_prefix_the_object_store_builds_lies_in_one_of_its_roots(
         for name, fn in functions.items()
         if "Location" in str(inspect.signature(fn).return_annotation)
     }
-    assert builders == _LOCATION_BUILDERS
     built = {}
     for name, fn in functions.items():
         if not name.endswith(("_root", "_prefix")):
@@ -149,5 +140,6 @@ def test_every_key_prefix_the_object_store_builds_lies_in_one_of_its_roots(
     built["offload_location"] = object_store.offload_location("x", "x", "x", "0" * 32).key
     built["new_scip_placement"] = placement.key
     built["scip_part_location"] = object_store.scip_part_location(placement, 1, uuid.uuid4()).key
+    assert builders <= set(built)
     roots = tuple(f"cells/a{suffix}/" for suffix in directory._ROOT_SUFFIXES)
     assert [name for name, key in built.items() if not key.startswith(roots)] == []

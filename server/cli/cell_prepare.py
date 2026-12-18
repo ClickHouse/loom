@@ -221,8 +221,8 @@ def _state_rows(rows: _CellRows) -> int:
 
 
 async def _prefix_objects() -> int:
-    """Objects under every root the cell writes under (`object_store.roots`), other than
-    the probe's (0 with no bucket), counted up to two each."""
+    """Objects under every root the cell writes under (`object_store.roots`), other than the
+    probe's (0 with no bucket), counted up to two each."""
     from server.core import cell_probe, object_store
 
     if not settings.document_s3_bucket:
