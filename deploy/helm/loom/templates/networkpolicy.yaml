@@ -7,8 +7,63 @@
 {{- fail "networkPolicy.egressExcept must be a list of CIDRs" }}
 {{- end }}
 {{- $listed := include "loom.listedComponents" . | fromJsonArray }}
-{{- if and $listed (not .Values.networkPolicy.enabled) }}
-{{- fail "networkPolicy.components needs networkPolicy.enabled: true" }}
+{{- /* A listed component's policies render before the release policy: Helm applies the
+objects of one kind in render order, so an upgrade creates them before the release
+policy drops the any-address rule, and `-egress-any` narrows only once the newly
+listed component's own policy exists. NetworkPolicies add up: a listed component's
+pods take the release policy and their own. `NotIn` selects every release pod whose
+component is not listed, the helm test pod (which has no component label) included. */}}
+{{- range $component := $listed }}
+{{- $lists := index $.Values.networkPolicy.components $component }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "loom.suffixed" (dict "root" $ "suffix" (printf "egress-%s" $component)) }}
+  labels:
+    {{- include "loom.labels" $ | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "loom.selectorLabels" $ | nindent 6 }}
+      app.kubernetes.io/component: {{ $component }}
+  policyTypes: [Egress]
+  egress:
+    {{- range $lists.httpsCidrs }}
+    {{- $port := include "loom.egressPort" . }}
+    - to:
+        - ipBlock:
+            cidr: {{ include "loom.egressCidr" (dict "cidr" .cidr "except" $.Values.networkPolicy.egressExcept) | quote }}
+      ports:
+        - { port: {{ $port }}, protocol: TCP }
+    {{- end }}
+    {{- range $lists.httpsPods }}
+    {{- $port := include "loom.egressPort" . }}
+    - to:
+        - {{ include "loom.egressPodPeer" . | nindent 10 | trim }}
+      ports:
+        - { port: {{ $port }}, protocol: TCP }
+    {{- end }}
+---
+{{- end }}
+{{- if $listed }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "loom.suffixed" (dict "root" . "suffix" "egress-any") }}
+  labels:
+    {{- include "loom.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "loom.selectorLabels" . | nindent 6 }}
+    matchExpressions:
+      - key: app.kubernetes.io/component
+        operator: NotIn
+        values: {{ toJson $listed }}
+  policyTypes: [Egress]
+  egress:
+    {{- include "loom.anyAddressEgress" . | nindent 4 }}
+---
 {{- end }}
 {{- /* Off: every pod and every address but `egressExcept`; pods are named apart
 because engines differ on whether an ipBlock matches pod IPs. A missing
@@ -91,61 +146,5 @@ spec:
     - to:
         - namespaceSelector: {}
         {{- include "loom.anywhereBut" . | nindent 8 }}
-{{- end }}
-{{- end }}
-{{- if $listed }}
----
-{{- /* NetworkPolicies add up: a listed component's pods take the full policy above
-and their own below. `NotIn` also matches a pod without the component label, so the
-hook Jobs, the analytics export, helm test and an unlisted component keep the
-any-address rule. */}}
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: {{ include "loom.suffixed" (dict "root" . "suffix" "egress-any") }}
-  labels:
-    {{- include "loom.labels" . | nindent 4 }}
-spec:
-  podSelector:
-    matchLabels:
-      {{- include "loom.selectorLabels" . | nindent 6 }}
-    matchExpressions:
-      - key: app.kubernetes.io/component
-        operator: NotIn
-        values: {{ toJson $listed }}
-  policyTypes: [Egress]
-  egress:
-    {{- include "loom.anyAddressEgress" . | nindent 4 }}
-{{- range $component := $listed }}
-{{- $lists := index $.Values.networkPolicy.components $component }}
----
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: {{ include "loom.suffixed" (dict "root" $ "suffix" (printf "egress-%s" $component)) }}
-  labels:
-    {{- include "loom.labels" $ | nindent 4 }}
-spec:
-  podSelector:
-    matchLabels:
-      {{- include "loom.selectorLabels" $ | nindent 6 }}
-      app.kubernetes.io/component: {{ $component }}
-  policyTypes: [Egress]
-  egress:
-    {{- range $lists.httpsCidrs }}
-    {{- $port := include "loom.egressPort" . }}
-    - to:
-        - ipBlock:
-            cidr: {{ include "loom.egressCidr" .cidr | quote }}
-      ports:
-        - { port: {{ $port }}, protocol: TCP }
-    {{- end }}
-    {{- range $lists.httpsPods }}
-    {{- $port := include "loom.egressPort" . }}
-    - to:
-        - {{ include "loom.egressPodPeer" . | nindent 10 | trim }}
-      ports:
-        - { port: {{ $port }}, protocol: TCP }
-    {{- end }}
 {{- end }}
 {{- end }}

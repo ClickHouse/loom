@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Render the chart and check `networkPolicy.components`: a component that lists
 its destinations reaches those and no other address, every other Loom pod keeps
-the any-address rule through `<release>-egress-any`, no case opens the instance
-metadata service, empty lists render as the chart did without the key, and a
-malformed list is refused by name.
+the any-address rule through `<release>-egress-any`, the lists render before the
+policies that stop admitting their components, no case opens the instance metadata
+service, empty lists render as the chart did without the key, and a malformed list,
+or one that shares an address with `egressExcept`, is refused by name.
 
     python -m scripts.gates.helm_component_egress
 
@@ -117,6 +118,10 @@ def check_both_listed(overlay: str, *args: str) -> None:
     docs = render(*args, *ON, *WEB_CIDRS, *WORKERS_PODS)
     check_metadata_denied(docs, what)
     policies = {d["metadata"]["name"]: d["spec"] for d in docs if d["kind"] == "NetworkPolicy"}
+    # Helm applies one kind in render order: each list exists before `-egress-any` or
+    # the release policy stops admitting its component.
+    order = [n for n in policies if n == "loom" or n.startswith("loom-egress-")]
+    assert order == ["loom-egress-web", "loom-egress-workers", "loom-egress-any", "loom"], order
     rest = policies["loom-egress-any"]
     assert rest["podSelector"]["matchExpressions"] == [
         {"key": COMPONENT, "operator": "NotIn", "values": ["web", "workers"]}
@@ -140,13 +145,26 @@ def check_both_listed(overlay: str, *args: str) -> None:
 
 
 def check_refusals() -> None:
+    """Each malformed list is refused by name. `refused` renders with the EKS overlay,
+    so every case sets `networkPolicy.enabled` itself."""
+    enabled = sets("networkPolicy.enabled=true")
+    refused("needs networkPolicy.enabled: true", *sets("networkPolicy.enabled=false"), *WEB_CIDRS)
+    refused("needs workers.enabled: true", *enabled, *sets("workers.enabled=false"), *WORKERS_PODS)
     no_labels = {"namespace": "proxy", "port": 3128}
     for want, args in (
-        ("needs networkPolicy.enabled: true", (*sets("networkPolicy.enabled=false"), *WEB_CIDRS)),
         ("lists every address", cidrs("0.0.0.0/0")),
         ("lists every address", cidrs("::/0")),
-        ("is not an IPv4 or IPv6 network", cidrs("10.0.0.0/33")),
+        ("overlaps networkPolicy.egressExcept 169.254.169.254/32", cidrs("128.0.0.0/1")),
+        ("overlaps networkPolicy.egressExcept 169.254.169.254/32", cidrs("169.254.169.252/30")),
+        ("overlaps networkPolicy.egressExcept fd00:ec2::254/128", cidrs("fd00::/8")),
+        ("overlaps networkPolicy.egressExcept fd00:ec2::254/128", cidrs("fd00:ec2::254/127")),
+        ("is not an IPv4 or IPv6 network", cidrs("192.0.2.0/33")),
         ("is not an IPv4 or IPv6 network", cidrs("fd00::/129")),
+        ("is not an IPv4 or IPv6 network", cidrs("1:2:3:4:5:6:7::1/64")),
+        (
+            "egressExcept entry 169.254.169.254 is not an IPv4 or IPv6 network",
+            (*WEB_CIDRS, "--set-json", 'networkPolicy.egressExcept=["169.254.169.254"]'),
+        ),
         ("needs a port", cidrs("203.0.113.0/24", port=None)),
         ("needs a port", cidrs("203.0.113.0/24", port=0)),
         ("needs a namespace and nonempty matchLabels", lists("workers", "httpsPods", [no_labels])),
@@ -158,7 +176,13 @@ def check_refusals() -> None:
         ("takes only httpsCidrs and httpsPods", lists("web", "httpCidrs", [])),
         ("httpsPods must be a list", lists("web", "httpsPods", "proxy")),
     ):
-        refused(want, *args)
+        refused(want, *enabled, *args)
+
+
+def check_beside_except() -> None:
+    """A range next to an `egressExcept` address renders, and the address stays shut."""
+    for cidr in ("169.254.169.255/32", "fd00:ec2::256/127"):
+        check_metadata_denied(render(*ON, *cidrs(cidr)), f"web lists {cidr}")
 
 
 def main() -> None:
@@ -168,6 +192,7 @@ def main() -> None:
     for overlay, args in (("defaults", ()), ("eks overlay", eks), ("cloud overlay", cloud)):
         check_web_listed(overlay, *args)
         check_both_listed(overlay, *args)
+    check_beside_except()
     check_refusals()
     print("component egress: listed components reach only their lists; other pods keep the rule")
 

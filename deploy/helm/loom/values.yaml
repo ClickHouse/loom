@@ -576,8 +576,9 @@ networkPolicy:
   # agent and extraEgress. A component with either list set loses the rule above that
   # allows 443, the ClickHouse port and the Postgres port to every address but
   # egressExcept, so list ClickHouse, Postgres, the model providers, the IdP and git
-  # remotes here; other pods keep that rule. Each entry names its TCP port. With
-  # workers.enabled off the web pods run the workers: list theirs under web.
+  # remotes here; other pods keep that rule. Each entry names its TCP port, and a
+  # range may share no address with egressExcept. With workers.enabled off the web
+  # pods run the workers: list theirs under web; a workers list then fails the render.
   #   httpsCidrs: [{cidr: 203.0.113.0/24, port: 443}]
   #   httpsPods: [{namespace: proxy, matchLabels: {app: egress-proxy}, port: 3128}]
   components:

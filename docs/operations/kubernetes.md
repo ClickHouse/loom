@@ -708,24 +708,25 @@ networkPolicy:
   list empty, neither policy renders and the release's policy keeps the rule.
 - The ClickHouse and Postgres ports move with that rule, so list the database endpoints
   too, or the component loses them. With `workers.enabled` off the web pods run the
-  workers: list the workers' destinations under `web`.
+  workers, so list the workers' destinations under `web`: a `workers` list then fails
+  the render.
 - The rules match addresses, not names. A provider whose addresses change needs its
   published range, or an egress proxy in the cluster that allows names, listed under
   `httpsPods`.
-- A listed range is reached as listed: `egressExcept` does not cut it. Never list a range
-  that covers the instance metadata service.
 - A pod peer needs a namespace and nonempty `matchLabels`, since an empty selector admits
-  every pod. A CIDR that is not one IPv4 or IPv6 network, a `/0`, an entry without a
-  port, and a key other than `web`, `workers`, `httpsCidrs` and `httpsPods` fail the
-  render.
+  every pod. A CIDR that is not one IPv4 or IPv6 network, a `/0`, a range that shares an
+  address with an IPv4 or IPv6 `egressExcept` entry (so no list reaches the instance
+  metadata service), an entry without a port, and a key other than `web`, `workers`,
+  `httpsCidrs` and `httpsPods` fail the render.
 
 Before you list a component, collect what it reaches: the databases, the model and
 embedding providers, the IdP, git remotes and webhook targets. A destination left out
 fails at run time as a connection timeout from that component's pods.
 
-An upgrade that sets the lists replaces the release's policy and adds the new ones in
-one apply. A policy engine applies them one at a time, so for a moment the pods may
-hold both the any-address rule and the lists, which allows more, never less. A
+Helm applies the policies in the order the chart renders them, a component's own list
+first. An upgrade that sets the lists creates them before it takes the any-address rule
+out of the release's policy, and one that clears them puts the rule back before it
+deletes them, so for a moment the pods hold both, which allows more, never less. A
 `helm upgrade --reuse-values` from a release without `components` renders as before.
 
 ## TLS on the Loom port
@@ -956,7 +957,8 @@ The kubelet renews the file before it expires and Loom rereads it on each exchan
 so nothing restarts. The gateway trusts the cluster's OIDC issuer for this service
 account (`serviceAccount.name`); that trust is set up on the gateway's side. The
 NetworkPolicy's egress to port 443 already covers the gateway and the identity
-provider.
+provider, unless `networkPolicy.components` lists the component: then list them there
+([per-component egress](#per-component-egress)).
 
 A gateway that verifies the projected token itself takes it as the bearer: drop the
 token URL and set the bearer mode. Loom rereads the file at most once a minute, and at
@@ -1009,7 +1011,9 @@ The kubelet renews the token file and Loom reads it again for every git job, so 
 restarts. A job presents the token it read at its start for as long as it runs (a fetch
 up to `LOOM_CODE_GIT_FETCH_TIMEOUT_S`, an hour by default), so the proxy must accept a
 token for that long after Loom read it. With `networkPolicy.enabled`, a proxy on a port
-other than 443 needs a `networkPolicy.extraEgress` rule.
+other than 443 needs a `networkPolicy.extraEgress` rule, and a component that
+`networkPolicy.components` lists reaches a proxy on 443 only if its list names it
+([per-component egress](#per-component-egress)).
 
 An `http://` proxy URL, as above, sends the identity and the token to the proxy in clear
 on every job: keep that path inside a network you trust, or give the proxy an `https://`

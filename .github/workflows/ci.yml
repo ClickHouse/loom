@@ -635,9 +635,12 @@ jobs:
           refused "networkPolicy.egressExcept must be a list of CIDRs" --set networkPolicy.egressExcept=169.254.169.254/32
           refused "networkPolicy.egressExcept must be a list of CIDRs" --set networkPolicy.egressExcept=
           refused "networkPolicy.egressExcept must be a list of CIDRs" --set networkPolicy.egressExcept=0
-          # Egress lists take the full policy, and never every address.
+          # Egress lists take the full policy, a workers list the workers pods, and never
+          # every address or an egressExcept one.
           refused "networkPolicy.components needs networkPolicy.enabled: true" "${components[@]}"
-          refused "networkPolicy.components egress CIDR 0.0.0.0/0 lists every address" --set networkPolicy.enabled=true --set-json 'networkPolicy.components.workers.httpsCidrs=[{"cidr":"0.0.0.0/0","port":443}]'
+          refused "networkPolicy.components.workers needs workers.enabled: true" --set networkPolicy.enabled=true "${components[@]}"
+          refused "networkPolicy.components egress CIDR 0.0.0.0/0 lists every address" --set networkPolicy.enabled=true --set-json 'networkPolicy.components.web.httpsCidrs=[{"cidr":"0.0.0.0/0","port":443}]'
+          refused "networkPolicy.components egress CIDR 128.0.0.0/1 overlaps networkPolicy.egressExcept 169.254.169.254/32" --set networkPolicy.enabled=true --set-json 'networkPolicy.components.web.httpsCidrs=[{"cidr":"128.0.0.0/1","port":443}]'
           # An existing claim needs its name.
           refused "cache.volume existingClaim needs cache.existingClaim" --set cache.volume=existingClaim
           # A workers existing claim needs no claim size: the template it replaces is not rendered.

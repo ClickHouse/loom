@@ -1215,8 +1215,9 @@ for every release pod outside the listed components. */}}
 {{- end }}
 
 {{/* The components whose `networkPolicy.components` entry lists a destination, as a
-JSON list. A misspelt key is refused rather than read as unlisted, which would leave
-its component on the any-address rule. */}}
+JSON list. A misspelt key would leave its component unlisted, and a workers list while
+the web pods run the workers would select no pod: both are refused, since either keeps
+those pods on the any-address rule. */}}
 {{- define "loom.listedComponents" -}}
 {{- $components := .Values.networkPolicy.components }}
 {{- if not (or (kindIs "invalid" $components) (kindIs "map" $components)) }}
@@ -1242,20 +1243,63 @@ its component on the any-address rule. */}}
 {{- end }}
 {{- if $set }}{{ $listed = append $listed $name }}{{ end }}
 {{- end }}
+{{- if and $listed (not .Values.networkPolicy.enabled) }}
+{{- fail "networkPolicy.components needs networkPolicy.enabled: true" }}
+{{- end }}
+{{- if and (has "workers" $listed) (not .Values.workers.enabled) }}
+{{- fail "networkPolicy.components.workers needs workers.enabled: true; list the workers' destinations under web" }}
+{{- end }}
 {{- toJson $listed }}
 {{- end }}
 
-{{/* A `networkPolicy.components` CIDR: one IPv4 or IPv6 network, never every address. */}}
-{{- define "loom.egressCidr" -}}
-{{- $cidr := toString . }}
+{{/* A CIDR's network as its family and leading bits, such as `4:1010100111111110`
+for 169.254.0.0/16: two networks share an address exactly when the bits of one begin
+the other's. `what` names the value a malformed CIDR is refused as. */}}
+{{- define "loom.cidrBits" -}}
+{{- $cidr := toString .cidr }}
+{{- $malformed := printf "%s %s is not an IPv4 or IPv6 network" .what $cidr }}
 {{- $v4 := `^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])/([0-9]|[12][0-9]|3[0-2])$` }}
 {{- $group := `[0-9A-Fa-f]{1,4}` }}
 {{- $v6 := printf `^((%s:){7}%s|((%s:){0,6}%s)?::((%s:){0,6}%s)?)/([0-9]|[1-9][0-9]|1[01][0-9]|12[0-8])$` $group $group $group $group $group $group }}
-{{- if not (or (regexMatch $v4 $cidr) (regexMatch $v6 $cidr)) }}
-{{- fail (printf "networkPolicy.components egress CIDR %s is not an IPv4 or IPv6 network" $cidr) }}
+{{- $address := first (splitList "/" $cidr) }}
+{{- $family := "4" }}
+{{- $bits := "" }}
+{{- if regexMatch $v4 $cidr }}
+{{- range splitList "." $address }}{{ $bits = printf "%s%08b" $bits (int .) }}{{ end }}
+{{- else if regexMatch $v6 $cidr }}
+{{- $family = "6" }}
+{{- $head := list }}
+{{- $tail := list }}
+{{- $halves := splitList "::" $address }}
+{{- with first $halves }}{{ $head = splitList ":" . }}{{ end }}
+{{- if gt (len $halves) 1 }}
+{{- with last $halves }}{{ $tail = splitList ":" . }}{{ end }}
+{{- /* `::` stands for one zero group or more. */}}
+{{- $zeros := sub 8 (add (len $head) (len $tail)) }}
+{{- if lt $zeros 1 }}{{ fail $malformed }}{{ end }}
+{{- range until (int $zeros) }}{{ $head = append $head "0" }}{{ end }}
 {{- end }}
+{{- range concat $head $tail }}{{ $bits = printf "%s%016b" $bits (int (printf "0x%s" .)) }}{{ end }}
+{{- else }}
+{{- fail $malformed }}
+{{- end }}
+{{- printf "%s:%s" $family (substr 0 (int (last (splitList "/" $cidr))) $bits) }}
+{{- end }}
+
+{{/* A `networkPolicy.components` CIDR: one IPv4 or IPv6 network, never every address,
+and sharing none with `except` (`networkPolicy.egressExcept`), which keeps every Loom
+pod off the instance metadata service. */}}
+{{- define "loom.egressCidr" -}}
+{{- $cidr := toString .cidr }}
+{{- $bits := include "loom.cidrBits" (dict "cidr" $cidr "what" "networkPolicy.components egress CIDR") }}
 {{- if hasSuffix "/0" $cidr }}
 {{- fail (printf "networkPolicy.components egress CIDR %s lists every address" $cidr) }}
+{{- end }}
+{{- range .except }}
+{{- $kept := include "loom.cidrBits" (dict "cidr" . "what" "networkPolicy.egressExcept entry") }}
+{{- if or (hasPrefix $bits $kept) (hasPrefix $kept $bits) }}
+{{- fail (printf "networkPolicy.components egress CIDR %s overlaps networkPolicy.egressExcept %s" $cidr .) }}
+{{- end }}
 {{- end }}
 {{- $cidr }}
 {{- end }}
