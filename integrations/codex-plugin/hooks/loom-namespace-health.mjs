@@ -93,8 +93,12 @@ async function main() {
     scheduleExit(0);
     return;
   }
-  const healthLine = HEALTH ? await healthVerdict(scopeOf, token, cp) : "";
-  const reviewLine = captureReviewLine(payload, scopeOf, healthLine, await countAtStop(counting));
+  // At once: on a Stop-only wiring's first Stop both ask, and the agent waits for this Stop.
+  const [healthLine, count] = await Promise.all([
+    HEALTH ? healthVerdict(scopeOf, token, cp) : "",
+    countAtStop(counting),
+  ]);
+  const reviewLine = captureReviewLine(payload, scopeOf, healthLine, count);
   scheduleExit(0);
   return healthPayload(healthLine || reviewLine);
 }

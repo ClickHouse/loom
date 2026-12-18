@@ -82,7 +82,7 @@ export const APPLY_HELP =
 
 const EMPTY = "No Loom memories are waiting for review.";
 const SILENT = "Loom did not answer; try again in a minute.";
-const NOT_OFFERED = "Loom did not decide the suggestions; this server does not offer them yet.";
+const UNREAD = "Loom's suggestions could not be read; try again in a minute.";
 // Where an item's line puts the target text its fenced data holds.
 const TARGET = '"…"';
 
@@ -314,6 +314,7 @@ export function buildList(page, namespace, answer = {}) {
     paused: "",
     empty: "",
     unavailable: "",
+    unread: "",
   };
   if (!supports(page)) return { out: { ...out, unavailable: UNSUPPORTED }, saved: null };
   const proposals = Array.isArray(page.proposals) ? page.proposals : [];
@@ -351,7 +352,9 @@ export function buildList(page, namespace, answer = {}) {
 }
 
 /** Both reads at once. A suggestions read that is refused (an older server's
- *  404, a 403) or not answered lists none, and the held list is as before. */
+ *  404, a 403) or not answered lists none, and the held list is as before;
+ *  one not answered says so (`unread`). Only an answered read moves the mark
+ *  the Stop's count starts from: what the person saw is not offered again. */
 async function list(ctx) {
   const on = captureReviewOn(ctx.env);
   const before = offeredBefore(ctx.entry, { sessionId: "", startedAt: Date.now(), on });
@@ -366,9 +369,15 @@ async function list(ctx) {
     ctx.post("memory.suggestions", { ...ctx.where, mine: true, limit: SUGGESTIONS_ASKED }),
   ]);
   if (!ok(res)) return finish(SILENT, 1);
-  const { out, saved } = buildList(res.body, ctx.scope.namespace, ok(suggestions) ? suggestions.body : {});
+  const read = ok(suggestions);
+  const { out, saved } = buildList(res.body, ctx.scope.namespace, read ? suggestions.body : {});
+  if (!read && suggestions.status !== 404 && suggestions.status !== 403) out.unread = UNREAD;
   const now = Date.now();
-  updateEntry(ctx.key, { listed_at: now, last_list: saved ? { at: now, ...saved } : null });
+  updateEntry(ctx.key, {
+    listed_at: now,
+    ...(read ? { suggestions_listed_at: now } : {}),
+    last_list: saved ? { at: now, ...saved } : null,
+  });
   return finish(JSON.stringify(out, null, 2), 0);
 }
 
@@ -460,12 +469,23 @@ export function refusal(decisions, list, namespace, now = Date.now()) {
   ];
   const unhashed = [...kinds.edited, ...kinds.kept].find((ref, i) => revised[i] && !revised[i].sha);
   if (unhashed) return `Not applied: ${byRef.get(unhashed).n} replaces a sensitive memory; review it in the dashboard.`;
-  // A held row's suggestions go with it: dropping or editing it drops them.
+  // A held row's suggestions go with it: dropping or editing it drops them, and
+  // so does a keep that saves its text over the memory it replaces (`keepByEdit`),
+  // which rejects the held row.
   const gone = new Set([...kinds.dropped, ...kinds.edited]);
-  const orphan = decisions.accept.find((ref) => gone.has(suggestions.get(ref).held_ref));
-  if (orphan) {
-    const n = byRef.get(suggestions.get(orphan).held_ref).n;
-    return `Not applied: ${orphan} belongs to ${n}, which this round drops; accept it after keeping ${n}, or drop both.`;
+  const savedOver = new Set(kinds.kept.filter((ref) => byRef.get(ref).replaces.some((r) => r.by_edit)));
+  for (const ref of decisions.accept) {
+    const held = suggestions.get(ref).held_ref;
+    const n = held && byRef.get(held).n;
+    if (gone.has(held)) {
+      return `Not applied: ${ref} belongs to ${n}, which this round drops; accept it after keeping ${n}, or drop both.`;
+    }
+    if (savedOver.has(held)) {
+      return (
+        `Not applied: ${ref} belongs to ${n}, whose text a keep saves over the memory it replaces, and its ` +
+        `suggestions go with it; keep ${n} without accepting ${ref}.`
+      );
+    }
   }
   const accepted = new Set(decisions.accept);
   for (const ref of decisions.accept) {
@@ -510,6 +530,13 @@ const CODE_WORDS = {
   write_failed: "not saved; try again",
 };
 
+/** An item's words for the code Loom left it with: `not_permitted` refuses a
+ *  kind on another person's row, and any link (an item with no kind) under a
+ *  token narrowed to one user or session, since an edge reaches every user's
+ *  rows at its keys. */
+const codeWords = (code, item) =>
+  code === "not_permitted" && !item.kind ? "this token cannot add links here" : CODE_WORDS[code] || "run list again";
+
 /** What a round did: rows kept, edited and dropped, the keeps whose revision
  *  of the row they replace landed (`revised`), the rows left waiting with
  *  why, the suggestions accepted, rejected and not applied (with why),
@@ -543,9 +570,8 @@ function failed(round, res, ns) {
   return ROW_REFUSALS.has(res.status) ? "" : unanswered(round);
 }
 
-/** E11 once something landed, else the line that nothing was applied. */
-function unanswered(round) {
-  if (!round.landed) return "Nothing was applied: Loom did not answer; the memories still wait. Try again in a minute.";
+/** What a round landed ("Saved 1 edit and kept 2"), or "" when nothing did. */
+function landedWords(round) {
   // A keep whose revision landed is kept, whether or not its capture was decided yet.
   const kept = round.kept.length + round.revised.filter((row) => !round.kept.includes(row)).length;
   const done = [
@@ -555,7 +581,33 @@ function unanswered(round) {
     round.accepted.length ? `accepted ${count(round.accepted.length, "suggestion")}` : "",
     round.rejected.length ? `rejected ${count(round.rejected.length, "suggestion")}` : "",
   ].filter(Boolean);
-  return `${capitalize(done.join(" and "))}; the rest were not applied and still wait (Loom did not answer).`;
+  return capitalize(done.join(" and "));
+}
+
+/** E11 once something landed, else the line that nothing was applied. */
+function unanswered(round) {
+  const done = landedWords(round);
+  return done
+    ? `${done}; the rest were not applied and still wait (Loom did not answer).`
+    : "Nothing was applied: Loom did not answer; the memories still wait. Try again in a minute.";
+}
+
+/** The line that ends a round on a failed `memory.suggestion_decide`, after
+ *  what landed. Loom refused it, so trying again does not help: an older
+ *  server's 404, or a 403 for a token below the writer role, which the list
+ *  and the count do not need. Any other failure is E11's. */
+function suggestionsStopped(round, res, ns) {
+  const why =
+    res.status === 404
+      ? "this server does not offer them yet"
+      : res.status === 403
+        ? `deciding them needs write access to ${ns}`
+        : "";
+  if (!why) return unanswered(round);
+  const done = landedWords(round);
+  return done
+    ? `${done}; Loom did not decide the suggestions (${why}), and the rest still wait.`
+    : `Loom did not decide the suggestions; ${why}.`;
 }
 
 /** One call of a round: its answer, or null when the round stops on it. */
@@ -666,10 +718,9 @@ async function decide(ctx, round, rows, decision, reason, consumer, decided = []
   return decided;
 }
 
-/** One suggestion decision over `items`, DECIDE_MAX ids a call, acting as
- *  the scope's user. A decided id joins `round.accepted` or `round.rejected`;
- *  any other is not applied, with its code's words. A 404 (a server without
- *  suggestions) or any other failed call stops the round. */
+/** One suggestion decision over `items`, DECIDE_MAX ids a call. A decided id
+ *  joins `round.accepted` or `round.rejected`; any other is not applied, with
+ *  its code's words. A failed call stops the round (`suggestionsStopped`). */
 async function decideSuggestions(ctx, round, items, decision) {
   for (let i = 0; i < items.length; i += DECIDE_MAX) {
     const part = items.slice(i, i + DECIDE_MAX);
@@ -678,10 +729,12 @@ async function decideSuggestions(ctx, round, items, decision) {
       ids: part.map((item) => item.id),
       decision,
       approved_sha256: Object.fromEntries(part.map((item) => [item.id, item.sha])),
-      user_id: ctx.scope.user_id || "-",
+      // The plugin's captures are team rows, so it acts as the team identity; a
+      // token narrowed to one user acts as that user whatever this says.
+      user_id: "-",
     });
     if (!ok(res)) {
-      round.stopped = res.status === 404 ? NOT_OFFERED : unanswered(round);
+      round.stopped = suggestionsStopped(round, res, ctx.scope.namespace);
       return;
     }
     const results = new Map((res.body.results || []).map((r) => [r.id, r]));
@@ -691,7 +744,7 @@ async function decideSuggestions(ctx, round, items, decision) {
         (decision === "accept" ? round.accepted : round.rejected).push(item);
         round.landed = true;
       } else {
-        round.not_applied.push({ item, why: CODE_WORDS[result && result.code] || "run list again" });
+        round.not_applied.push({ item, why: codeWords(result && result.code, item) });
       }
     }
   }
@@ -713,9 +766,13 @@ function decisionPart(kept) {
   return `${quotes(decided)} ${verb}`;
 }
 
-/** T15: the line the agent relays after a round. `droppedWith`: the
- *  suggestions of held rows the round dropped or edited, which went with them. */
-export function relayLine(round, { replacing, leftServedKept, leftServedEdited, droppedWith = 0 }) {
+/** How a held row the round rejected went, as the relay names it; its
+ *  undecided suggestions went with it. */
+const WENT = ["dropped", "edited", "kept over an older memory"];
+
+/** T15: the line the agent relays after a round. `droppedWith`: one `WENT`
+ *  word for each suggestion that went with its held row. */
+export function relayLine(round, { replacing, leftServedKept, leftServedEdited, droppedWith = [] }) {
   const parts = [];
   if (round.kept.length) {
     const said = [
@@ -732,16 +789,21 @@ export function relayLine(round, { replacing, leftServedKept, leftServedEdited, 
     parts.push(`edited ${round.edited.length}${said}`);
   }
   if (round.dropped.length) parts.push(`dropped ${round.dropped.length} (${quotes(round.dropped)})`);
-  if (round.accepted.length || round.rejected.length) {
-    parts.push(`${count(round.accepted.length, "suggestion")} accepted, ${round.rejected.length} rejected`);
+  const { accepted, rejected, not_applied: notDone } = round;
+  if (accepted.length) parts.push(`${count(accepted.length, "suggestion")} accepted`);
+  if (rejected.length) {
+    parts.push(`${accepted.length ? rejected.length : count(rejected.length, "suggestion")} rejected`);
   }
-  const notApplied = round.not_applied.length
-    ? `${round.not_applied.length} not applied (${[...new Set(round.not_applied.map(({ why }) => why))].join("; ")})`
+  // "suggestion" once a line: after an accepted or rejected count, the number alone.
+  const notApplied = notDone.length
+    ? `${accepted.length || rejected.length ? notDone.length : count(notDone.length, "suggestion")} not applied ` +
+      `(${[...new Set(notDone.map(({ why }) => why))].join("; ")})`
     : "";
-  const withHeld = droppedWith
-    ? `${count(droppedWith, "suggestion")} dropped with the memories you dropped or edited`
+  const went = WENT.filter((word) => droppedWith.includes(word)).join(" or ");
+  const withHeld = droppedWith.length
+    ? `${count(droppedWith.length, "suggestion")} dropped with the memories you ${went}`
     : "";
-  const done = parts.length ? capitalize(parts.join(", ")) : "Nothing was applied";
+  const done = parts.length ? capitalize(parts.join(", ")) : notApplied ? "" : "Nothing was applied";
   const sentences = [`${[done, notApplied, withHeld].filter(Boolean).join("; ")}.`];
   if (round.waiting.length) {
     const whys = [...new Set(round.waiting.map((w) => w.why))];
@@ -800,16 +862,22 @@ async function apply(ctx, stdinText) {
   if (round.stopped) return finish(round.stopped, 1);
   for (const row of list.rows) if (!named.has(row.ref)) round.waiting.push({ row, why: WHY.absent });
   const servedBeside = (row) => row.replaces.length > 1;
-  // Rejecting a held row drops its suggestions, apart from the ones this round decided.
-  const gone = new Set([...round.dropped, ...rejectedEdits].map((row) => row.ref));
+  // Rejecting a held row drops its suggestions, apart from the ones this round
+  // decided: a drop, an edit, or a keep saved over the memory it replaces.
+  const went = new Map([
+    ...round.dropped.map((row) => [row.ref, WENT[0]]),
+    ...rejectedEdits.map((row) => [row.ref, round.revised.includes(row) ? WENT[2] : WENT[1]]),
+  ]);
   const decidedRefs = new Set([...decisions.accept, ...decisions.reject]);
-  const droppedWith = [...suggestions.values()].filter((item) => gone.has(item.held_ref) && !decidedRefs.has(item.ref));
+  const droppedWith = [...suggestions.values()]
+    .filter((item) => went.has(item.held_ref) && !decidedRefs.has(item.ref))
+    .map((item) => went.get(item.held_ref));
   return finish(
     relayLine(round, {
       replacing: round.kept.filter((row) => row.replaces.length).length,
       leftServedKept: round.revised.filter((row) => round.kept.includes(row) && servedBeside(row)).length,
       leftServedEdited: round.edited.filter((row) => servedBeside(row)).length,
-      droppedWith: droppedWith.length,
+      droppedWith,
     }),
     0,
   );
@@ -863,11 +931,11 @@ function writeSwitch(ctx, patch) {
 async function switchOn(ctx) {
   if (!writeSwitch(ctx, { capture_review: true })) return finish(overridden(ctx.env), 1);
   const { own, shaped } = await ownership(ctx);
-  const count = await ctx.post("memory.proposals", { ...ctx.where, count_only: true, mine: true }, `${CONSUMER}:on`);
-  const supported = ok(count) && supports(count.body);
+  const counted = await ctx.post("memory.proposals", { ...ctx.where, count_only: true, mine: true }, `${CONSUMER}:on`);
+  const supported = ok(counted) && supports(counted.body);
   const ns = ctx.scope.namespace;
   if (own === true && supported) {
-    const ttl = Number(count.body.capture_ttl_days) || 0;
+    const ttl = Number(counted.body.capture_ttl_days) || 0;
     return finish(
       `Capture review is on for this machine. In ${ns}, which is yours alone under this token, memories Loom ` +
         "learns from your sessions are not used until you keep them (what your agent saves on purpose is not held); " +
@@ -878,7 +946,7 @@ async function switchOn(ctx) {
   const general =
     "Capture review is on for this machine; it applies only in namespaces that are yours alone, under a token " +
     'that acts as you (a sign-in, a "My coding agent" token, or loom mint-token --user-token).';
-  const unsupported = ok(count) && !supports(count.body);
+  const unsupported = ok(counted) && !supports(counted.body);
   const why = own === false ? gapText(ns, shaped, { full: true }) : unsupported ? UNSUPPORTED : "";
   return finish(why ? `${general}\n${why}` : general, 0);
 }
@@ -906,17 +974,17 @@ async function switchOff(ctx) {
   let waiting = "";
   if (own === true) {
     // offered_before = now: the sentence names every memory still waiting.
-    const count = await ctx.post(
+    const counted = await ctx.post(
       "memory.proposals",
       { ...ctx.where, count_only: true, mine: true, offered_before: new Date(now).toISOString() },
       `${CONSUMER}:off`,
     );
-    if (ok(count) && supports(count.body)) {
-      const n = Number(count.body.total) || 0;
+    if (ok(counted) && supports(counted.body)) {
+      const n = Number(counted.body.total) || 0;
       updateEntry(ctx.key, offPatch(n, now, now));
-      const expiring = Number(count.body.expiring_3d) || 0;
+      const expiring = Number(counted.body.expiring_3d) || 0;
       if (n > 0)
-        waiting = stillWaiting(ctx.scope.namespace, n, expiring, Number(count.body.capture_ttl_days) || 0, ctx.env);
+        waiting = stillWaiting(ctx.scope.namespace, n, expiring, Number(counted.body.capture_ttl_days) || 0, ctx.env);
     }
   }
   const others = otherOwn(ctx.key)

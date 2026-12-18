@@ -10,6 +10,7 @@ import {
   SUGGEST_STATE,
   countAtStop,
   countDue,
+  countIfDue,
   readCount,
   readSuggestState,
   targetState,
@@ -101,14 +102,15 @@ test("readCount: body carries scope and flags only", async () => {
 test("countAtStop: asks when no ask was stamped", async () => {
   fs.rmSync(reviewFile(), { force: true });
   const listedAt = NOW - 90 * MIN;
-  updateEntry(entryKey(serverUrl, scope.org, scope.namespace), { listed_at: listedAt });
+  // A later list whose suggestions read failed does not move the bound.
+  updateEntry(entryKey(serverUrl, scope.org, scope.namespace), { suggestions_listed_at: listedAt, listed_at: NOW });
   const sid = sessionId();
   const { calls, post } = fakePost({ status: 200, body: { total: 3 } });
   const stop = () => countAtStop({ sessionId: sid, scopeOf: () => scope, token: "t", serverUrl, post, now: NOW });
   try {
     assert.deepEqual(await stop(), { waiting: 3, read_at: NOW });
     assert.equal(calls.length, 1);
-    assert.equal(calls[0].body.since, new Date(listedAt).toISOString(), "since the person's last list");
+    assert.equal(calls[0].body.since, new Date(listedAt).toISOString(), "since the person's last list of them");
     assert.deepEqual(readSuggestState(sid), { asked_at: NOW, waiting: 3, read_at: NOW });
     // The next Stop tells the stored count with no call.
     assert.deepEqual(await stop(), { waiting: 3, read_at: NOW });
@@ -130,6 +132,48 @@ test("countAtStop: an ask still at work is not asked over; one that died is", as
     assert.equal(calls.length, 0);
     assert.deepEqual(await stop(NOW + 6001), { waiting: 1, read_at: NOW + 6001 });
     assert.equal(calls.length, 1);
+  } finally {
+    fs.rmSync(sessionStatePath(SUGGEST_STATE, sid), { force: true });
+  }
+});
+
+test("countAtStop: an ask that ended with no answer is not asked again at every Stop", async () => {
+  const sid = sessionId();
+  const { calls, post } = fakePost({ status: 0, body: null });
+  const stop = (now) =>
+    countAtStop({ sessionId: sid, scopeOf: () => scope, token: "t", serverUrl, post, now, overdueMs: 6000 });
+  try {
+    assert.deepEqual(await stop(NOW), { waiting: 0, read_at: 0 });
+    assert.equal(calls.length, 1);
+    assert.deepEqual(readSuggestState(sid), { asked_at: NOW, failed_at: NOW });
+    assert.deepEqual(await stop(NOW + MIN), { waiting: 0, read_at: 0 });
+    assert.equal(calls.length, 1, "the ask ended: only countDue asks again");
+    // A copy that asked later and died is asked over once more.
+    writeSuggestState(sid, { asked_at: NOW + 2 * MIN });
+    await stop(NOW + 3 * MIN);
+    assert.equal(calls.length, 2);
+  } finally {
+    fs.rmSync(sessionStatePath(SUGGEST_STATE, sid), { force: true });
+  }
+});
+
+test("countIfDue: the ask is stamped before the checkout is looked up", async () => {
+  const sid = sessionId();
+  const { calls, post } = fakePost({ status: 200, body: { total: 2 } });
+  const scopeOf = () => {
+    assert.deepEqual(readSuggestState(sid), { asked_at: NOW }, "a Stop meanwhile sees an ask at work");
+    return scope;
+  };
+  try {
+    await countIfDue({ sessionId: sid, scopeOf, token: "t", serverUrl, post, now: NOW });
+    assert.equal(calls.length, 1);
+    assert.deepEqual(readSuggestState(sid), { asked_at: NOW, waiting: 2, read_at: NOW });
+    // No scope: the ask ends with nothing sent, and the next prompt waits as after any ask.
+    const none = sessionId();
+    await countIfDue({ sessionId: none, scopeOf: () => null, token: "t", serverUrl, post, now: NOW });
+    assert.equal(calls.length, 1);
+    assert.deepEqual(readSuggestState(none), { asked_at: NOW, failed_at: NOW });
+    fs.rmSync(sessionStatePath(SUGGEST_STATE, none), { force: true });
   } finally {
     fs.rmSync(sessionStatePath(SUGGEST_STATE, sid), { force: true });
   }

@@ -399,7 +399,8 @@ starts a review and decides nothing. Helper (run it in the same Bash call as eac
 below):
 `LR="${CLAUDE_PLUGIN_ROOT:-$(ls -d ~/.codex/plugins/cache/loom/loom/*/ 2>/dev/null | sort -V | tail -1)}"; LW="${LR%/}/bin/loom-memories-waiting.mjs"; LN="${LR%/}/bin/loom-node"`
 
-1. `sh "$LN" "$LW" list --json`. Say its `empty` or `unavailable` line if set; else its `header`.
+1. `sh "$LN" "$LW" list --json`. Say its `empty` or `unavailable` line if set, else its `header`;
+   then `unread` when set.
 2. Show the rows numbered, one line each: `text`, then `(note)` when set. Then `legend` and
    `sensitive` when set. Never show a row's `ref` or hashes.
    Suggestions: a row's `suggestions` go under it; then each `suggested` group (its

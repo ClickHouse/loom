@@ -537,6 +537,19 @@ test("refusal: accept on a dropped row", () => {
   assert.equal(refusal(decisions({ reject: ["2.1"], drop: ["k/2"] }), list, NS, NOW), "");
 });
 
+test("refusal: accept on a row a keep saves over the memory it replaces", () => {
+  const pinned = { id: "pinned-1", sha: sha("p"), by_edit: true, kept_tags: [] };
+  const list = listOf([saved(1, "k/1", { replaces: [pinned] })], {
+    suggestions: [savedSuggestion("1.1", { held_ref: "k/1" })],
+  });
+  assert.equal(
+    refusal(decisions({ accept: ["1.1"], keep: ["k/1"] }), list, NS, NOW),
+    "Not applied: 1.1 belongs to 1, whose text a keep saves over the memory it replaces, and its suggestions go " +
+      "with it; keep 1 without accepting 1.1.",
+  );
+  assert.equal(refusal(decisions({ reject: ["1.1"], keep: ["k/1"] }), list, NS, NOW), "");
+});
+
 test("refusal: needs kind", () => {
   const list = withSuggestions([
     savedSuggestion("3.1", { kind: "hypothesis" }),
@@ -555,9 +568,14 @@ test("relayLine: counts accepted and rejected", () => {
     relayLine(roundOf({ accepted: items(2), rejected: items(1) }), {}),
     "2 suggestions accepted, 1 rejected.",
   );
+  assert.equal(relayLine(roundOf({ rejected: items(2) }), {}), "2 suggestions rejected.");
   assert.equal(
-    relayLine(roundOf({ kept: [{ quote: "q" }], accepted: items(1) }), { droppedWith: 2 }),
-    "Kept 1, 1 suggestion accepted, 0 rejected; 2 suggestions dropped with the memories you dropped or edited.",
+    relayLine(roundOf({ kept: [{ quote: "q" }], accepted: items(1) }), { droppedWith: ["edited", "dropped"] }),
+    "Kept 1, 1 suggestion accepted; 2 suggestions dropped with the memories you dropped or edited.",
+  );
+  assert.equal(
+    relayLine(roundOf({ kept: [{ quote: "q" }] }), { droppedWith: ["kept over an older memory"] }),
+    "Kept 1; 1 suggestion dropped with the memories you kept over an older memory.",
   );
 });
 
@@ -570,11 +588,16 @@ test("relayLine: not applied names the words, and nothing stays waiting for it",
       { item: { ref: "1.4" }, why: "expired" },
     ],
   });
-  assert.equal(
-    relayLine(round, {}),
-    "1 suggestion accepted, 0 rejected; 3 not applied (expired; keep its memory first).",
-  );
+  assert.equal(relayLine(round, {}), "1 suggestion accepted; 3 not applied (expired; keep its memory first).");
   assert.doesNotMatch(relayLine(round, {}), /wait/);
+  assert.equal(
+    relayLine(roundOf({ not_applied: round.not_applied }), {}),
+    "3 suggestions not applied (expired; keep its memory first).",
+  );
+  assert.equal(
+    relayLine(roundOf({ kept: [{ quote: "q" }], not_applied: round.not_applied.slice(0, 1) }), {}),
+    "Kept 1; 1 suggestion not applied (expired).",
+  );
 });
 
 // --- the script as a process, against a stand-in server ----------------------------------
@@ -1079,7 +1102,7 @@ async function listThenApply(server, h, input) {
   return runScript(["apply"], { home: h.home, url: server.url, stdin: JSON.stringify(input) });
 }
 
-test("apply: accept sends the scope's user_id", async () => {
+test("apply: decide acts as the team identity", async () => {
   const server = await standIn({
     "memory.proposals": () => page([]),
     "memory.suggestions": () => answer([suggestion(1), suggestion(2)]),
@@ -1144,11 +1167,29 @@ test("apply: each code prints its words, never the code", async () => {
     assert.deepEqual(applied, {
       code: 0,
       text:
-        "Nothing was applied; 11 not applied (no longer available; already decided; expired; changed since the " +
-        "list; run list again; keep its memory first; only its writer can set this kind; accept the kind too; a " +
-        "planned experiment cannot support or refute; not saved; try again; run list again).",
+        "11 suggestions not applied (no longer available; already decided; expired; changed since the list; run " +
+        "list again; keep its memory first; this token cannot add links here; accept the kind too; a planned " +
+        "experiment cannot support or refute; not saved; try again; run list again).",
     });
     for (const code of codes.filter((c) => c.includes("_"))) assert.ok(!applied.text.includes(code), code);
+  } finally {
+    server.close();
+    h.remove();
+  }
+});
+
+test("apply: not_permitted names the kind for a kind, and the token for a link", async () => {
+  const server = await standIn({
+    "memory.proposals": () => page([]),
+    "memory.suggestions": () => answer([kindSuggestion(1), suggestion(2)]),
+    "memory.suggestion_decide": decideBy({ [wireId(1)]: "not_permitted", [wireId(2)]: "not_permitted" }),
+  });
+  const h = scratchHome();
+  try {
+    assert.deepEqual(await listThenApply(server, h, { accept: ["1.1", "1.2"] }), {
+      code: 0,
+      text: "2 suggestions not applied (only its writer can set this kind; this token cannot add links here).",
+    });
   } finally {
     server.close();
     h.remove();
@@ -1215,6 +1256,47 @@ test("apply: 404 on decide stops with the line", async () => {
   }
 });
 
+test("apply: a refused decide after a keep names what landed and what did not", async () => {
+  const server = await standIn({
+    "memory.proposals": () => page([proposal(1), proposal(2)]),
+    "memory.suggestions": () => answer([suggestion(1, { memory_key: "k/1", held: true })]),
+    "memory.proposal_decide": decideAll,
+  });
+  const h = scratchHome();
+  try {
+    const input = { keep: ["k/1"], drop: ["k/2"], accept: ["1.1"] };
+    assert.deepEqual(await listThenApply(server, h, input), {
+      code: 1,
+      text: "Kept 1; Loom did not decide the suggestions (this server does not offer them yet), and the rest still wait.",
+    });
+    assert.deepEqual(opsOf(server.calls), [
+      ["memory.proposal_decide", "accept", ""],
+      ["memory.suggestion_decide", "accept", ""],
+    ]);
+  } finally {
+    server.close();
+    h.remove();
+  }
+});
+
+test("apply: a 403 on decide says it needs write access, not to try again", async () => {
+  const server = await standIn({
+    "memory.proposals": () => page([]),
+    "memory.suggestions": () => answer([suggestion(1)]),
+    "memory.suggestion_decide": () => ({ http: 403, body: { error: "forbidden" } }),
+  });
+  const h = scratchHome();
+  try {
+    assert.deepEqual(await listThenApply(server, h, { accept: ["1.1"] }), {
+      code: 1,
+      text: "Loom did not decide the suggestions; deciding them needs write access to personal-dev.",
+    });
+  } finally {
+    server.close();
+    h.remove();
+  }
+});
+
 test("list: a server without suggestions lists the held memories as before", async () => {
   const server = await standIn({ "memory.proposals": () => page([proposal(1)]) });
   const h = scratchHome();
@@ -1222,12 +1304,64 @@ test("list: a server without suggestions lists the held memories as before", asy
     const out = JSON.parse((await runScript(["list", "--json"], { home: h.home, url: server.url })).text);
     assert.equal(out.header, "1 memory from your recent sessions is waiting for review:");
     assert.deepEqual(out.suggested, []);
+    assert.equal(out.unread, "", "a refusal is no failure to read");
     assert.deepEqual(server.calls.find((c) => c.op === "memory.suggestions").body, {
       org: "acme",
       namespace: "personal-dev",
       mine: true,
       limit: 50,
       consumer: "loom-memories-waiting",
+    });
+  } finally {
+    server.close();
+    h.remove();
+  }
+});
+
+test("list: a suggestions read that fails says so and keeps the Stop count's mark", async () => {
+  let suggestionsAnswer = () => ({ http: 503, body: { error: "busy" } });
+  const server = await standIn({
+    "memory.proposals": () => page([]),
+    "memory.suggestions": (body) => suggestionsAnswer(body),
+  });
+  const h = scratchHome();
+  try {
+    const failed = JSON.parse((await runScript(["list", "--json"], { home: h.home, url: server.url })).text);
+    assert.equal(failed.empty, "No Loom memories are waiting for review.");
+    assert.equal(failed.unread, "Loom's suggestions could not be read; try again in a minute.");
+    const entry = () => Object.values(h.entries())[0];
+    assert.ok(entry().listed_at > 0);
+    assert.equal(entry().suggestions_listed_at, undefined, "the suggestions were not seen");
+    suggestionsAnswer = () => answer([suggestion(1)]);
+    const read = JSON.parse((await runScript(["list", "--json"], { home: h.home, url: server.url })).text);
+    assert.equal(read.unread, "");
+    assert.equal(entry().suggestions_listed_at, entry().listed_at);
+  } finally {
+    server.close();
+    h.remove();
+  }
+});
+
+test("apply: a keep saved over a pinned memory takes its row's suggestions with it", async () => {
+  const pinned = {
+    memory_id: "pinned-1",
+    content_sha256: sha("p"),
+    value_preview: "the pinned rule",
+    by_edit: true,
+    kept_tags: [],
+  };
+  const server = await standIn({
+    "memory.proposals": () => page([proposal(1, { replaces: [pinned] })]),
+    "memory.suggestions": () => answer([suggestion(1, { memory_key: "k/1", held: true })]),
+    "memory.get_by_id": () => ({ found: true, content_sha256: sha("1"), value: "the whole captured value" }),
+    "memory.update_by_id": () => ({ memory_id: "pinned-1", status: "active" }),
+    "memory.proposal_decide": decideAll,
+  });
+  const h = scratchHome();
+  try {
+    assert.deepEqual(await listThenApply(server, h, { keep: ["k/1"] }), {
+      code: 0,
+      text: "Kept 1 (1 replaces an older memory); 1 suggestion dropped with the memories you kept over an older memory.",
     });
   } finally {
     server.close();

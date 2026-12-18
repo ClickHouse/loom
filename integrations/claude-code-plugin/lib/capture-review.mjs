@@ -430,8 +430,8 @@ export function stopLine({ state, entry, on, sessionId, suggestions = 0, suggest
   const heldOk = Boolean(state) && state.own === true && state.supported;
   if (heldOk && state.question === "stop" && on) return { line: STOP_HOLDING_LINE, patch: { stop_holding_at: now } };
   if (heldOk && state.question === "x2" && !on) return { line: x2Line(state.corrected_7d), patch: { x2_at: now } };
-  // A list since the count was read: the person has seen those suggestions.
-  const sugg = suggestions >= 1 && !((entry.listed_at || 0) > suggestReadAt);
+  // A list of suggestions since the count was read: the person has seen them.
+  const sugg = suggestions >= 1 && !((entry.suggestions_listed_at || 0) > suggestReadAt);
   // A round, or `off`, since this session began: the held counts it read are stale.
   const held =
     heldOk && reviewing(on, entry) && !(Math.max(entry.listed_at || 0, entry.off_at || 0) > state.started_at);

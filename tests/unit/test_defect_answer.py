@@ -269,6 +269,7 @@ def test_loom_output_markers_are_real_plugin_strings() -> None:
         for base in (
             "integrations/claude-code-plugin/lib",
             "integrations/claude-code-plugin/hooks",
+            "integrations/claude-code-plugin/bin",
             "server",
         )
         for p in (root / base).rglob("*")
@@ -308,6 +309,9 @@ def test_loom_output_markers_are_real_plugin_strings() -> None:
         "Loom: you corrected the agent on",
         'from your recent sessions. Say "',
         'waiting for your review. Say "',
+        # The review list's headers, as the script builds them
+        " from your recent sessions${showing}:",
+        ' and ${count(total, "suggestion")}${showing}:',
     ):
         assert marker in corpus, marker
 
@@ -340,6 +344,14 @@ def test_loom_output_markers_are_real_plugin_strings() -> None:
             True,
         ),
         ("[user] the PR is waiting for your review, then merge it", False),
+        ("[assistant] Loom has 60 suggestions from your recent sessions (showing 50):", True),
+        (
+            "[assistant] 3 memories from your recent sessions are waiting for review "
+            "(oldest first) and 1 suggestion:",
+            True,
+        ),
+        ("[user] two suggestions from your recent sessions look wrong", False),
+        ("[user] I have 3 comments and 2 suggestions: rename the flag first", False),
     ],
 )
 def test_the_native_memory_and_save_lines_are_loom_output_and_a_like_sentence_is_not(

@@ -1875,8 +1875,8 @@ only once a save is 2 minutes old. At a natural break, at most once a session, t
 ends with `Loom has 3 suggestions from your recent sessions. Say "review Loom memories".`,
 or, when memories also wait for review,
 `Loom has 2 memories and 3 suggestions waiting for your review. Say "review Loom memories".`
-A list since the count was taken answers it, so the offer is not made again. Off the
-record nothing is counted.
+A list that showed them since the count was taken answers it, so the offer is not made
+again. Off the record nothing is counted.
 
 **Going through them.** "review Loom memories" lists the suggestions with the memories
 waiting. A held memory's suggestions are numbered under it (`1.1`, `1.2`); the others are
@@ -1885,11 +1885,12 @@ kind, or the link in words with the other memory's text, its state when that mem
 refuted or set aside, and who stated it ("said by you" in your own session). The agent
 does not decide them for you: say "accept 2.1 and 3.2", "reject 2.2" or "accept all".
 Accepting some rejects nothing, and a rejected suggestion does not come back for the same
-pair. Dropping a held memory drops its suggestions. A link that needs a suggested kind is
-accepted with that kind or not at all. "undo" does not reverse a decided suggestion;
-remove an accepted link with `memory.link` and `tombstone=true`. The list says when more
-suggestions name memories you cannot read, and when suggestions are paused or off for the
-namespace.
+pair. Dropping or editing a held memory drops its suggestions, as does keeping one whose
+text is saved over a pinned, locked or definition memory it replaces. A link that needs a
+suggested kind is accepted with that kind or not at all. "undo" does not reverse a decided
+suggestion; remove an accepted link with `memory.link` and `tombstone=true`. The list says
+when more suggestions name memories you cannot read, when suggestions are paused or off
+for the namespace, and when they could not be read.
 
 Suggestions need a server that makes them; with an older one nothing is counted or
 offered.

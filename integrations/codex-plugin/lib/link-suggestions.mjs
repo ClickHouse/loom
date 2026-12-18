@@ -6,10 +6,13 @@
 // prompt, then at most every 10 minutes and only once a hand-off is 2 minutes
 // old, so the suggestion pass of that capture has had time to run. A wiring
 // that starts the hook at Stop only (Codex), or a Stop that finds an ask that
-// died, asks at Stop. `since` is the person's last list in this namespace:
-// what they listed is not offered again. The session's state ("suggest"):
+// died, asks at Stop. `since` is the person's last list in this namespace that
+// read the suggestions: what they saw is not offered again. The session's
+// state ("suggest"):
 //   {asked_at}                     an ask is at work, or died
 //   {asked_at, read_at, waiting}   its answer
+//   {asked_at, failed_at}          it ended with no answer: the last answer,
+//                                  if any, stands until the next ask
 //   {..., unsupported: true}       the server does not serve suggestions to
 //                                  this token: no more asks this session
 
@@ -58,28 +61,33 @@ export async function readCount({ scope, token, serverUrl, since, post = postBou
   return answered ? { waiting: Number(res.body.total) || 0, read_at: now } : null;
 }
 
-/** Stamp the ask, read the count and keep its answer in the session's state. */
-async function askCount({ sessionId, scope, token, serverUrl, post, now }) {
+/** Stamp the ask, then look the checkout up (`scopeOf()` runs git), read the
+ *  count and keep how the ask ended: its answer, or `failed_at` when there was
+ *  none, so a Stop does not take it for an ask whose copy died. */
+async function askCount({ sessionId, scopeOf, token, serverUrl, post, now }) {
   writeSuggestState(sessionId, { asked_at: now });
-  const { listed_at: since } = readEntry(entryKey(serverUrl, scope.org, scope.namespace));
-  const read = await readCount({ scope, token, serverUrl, since, post, now });
-  if (read) writeSuggestState(sessionId, read);
+  const scope = scopeOf();
+  let read = null;
+  if (scope && scope.namespace) {
+    const since = readEntry(entryKey(serverUrl, scope.org, scope.namespace)).suggestions_listed_at;
+    read = await readCount({ scope, token, serverUrl, since, post, now });
+  }
+  writeSuggestState(sessionId, read || { failed_at: now });
   return read;
 }
 
-/** At a prompt (the detached copy): read the count when `countDue` says so.
- *  `scopeOf()` is the session's scope, looked up only then: it runs git. */
+/** At a prompt (the detached copy): read the count when `countDue` says so. */
 export async function countIfDue({ sessionId, scopeOf, token, serverUrl, post, now = Date.now() }) {
-  if (!countDue(readSuggestState(sessionId), handedOffAt(sessionId), now)) return;
-  const scope = scopeOf();
-  if (scope && scope.namespace) await askCount({ sessionId, scope, token, serverUrl, post, now });
+  if (countDue(readSuggestState(sessionId), handedOffAt(sessionId), now)) {
+    await askCount({ sessionId, scopeOf, token, serverUrl, post, now });
+  }
 }
 
 /** The count for this Stop, {waiting, read_at}: the stored one; or, when no
  *  ask was ever stamped (a wiring with no prompt copy) or the last ask is
- *  older than `overdueMs` with no read since (its copy died), a read made
- *  here. Twice the request bound: a live copy looks the checkout up and then
- *  answers or gives up inside one bound. */
+ *  older than `overdueMs` and never ended (its copy died), a read made here.
+ *  Twice the request bound: a live copy stamps its ask, looks the checkout up
+ *  and then answers or gives up inside one bound. */
 export async function countAtStop({
   sessionId,
   scopeOf,
@@ -90,11 +98,10 @@ export async function countAtStop({
   overdueMs = 2 * requestTimeoutMs(),
 }) {
   const state = readSuggestState(sessionId);
-  const died = state.asked_at > (state.read_at || 0) && now - state.asked_at > overdueMs;
+  const ended = Math.max(state.read_at || 0, state.failed_at || 0);
+  const died = state.asked_at > ended && now - state.asked_at > overdueMs;
   if (state.asked_at && !died) return { waiting: Number(state.waiting) || 0, read_at: state.read_at || 0 };
-  const scope = scopeOf();
-  const read = scope && scope.namespace ? await askCount({ sessionId, scope, token, serverUrl, post, now }) : null;
-  return read || { waiting: 0, read_at: 0 };
+  return (await askCount({ sessionId, scopeOf, token, serverUrl, post, now })) || { waiting: 0, read_at: 0 };
 }
 
 // --- words --------------------------------------------------------------------------

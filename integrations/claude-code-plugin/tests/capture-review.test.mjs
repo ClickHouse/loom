@@ -886,12 +886,16 @@ test("stopLine: one combined line with held", () => {
 });
 
 test("stopLine: a list after the count is stale", () => {
-  const entry = { ...ownEntry, listed_at: NOW + 10 };
+  const entry = { ...ownEntry, listed_at: NOW + 10, suggestions_listed_at: NOW + 10 };
   const state = held({ waiting: 4 });
   assert.equal(stopLine({ state, entry, on: true, sessionId: "s", suggestions: 3, suggestReadAt: NOW }), null);
   // A count read after the list is fresh; the held count, read at the start, is not.
   const fresh = stopLine({ state, entry, on: true, sessionId: "s", suggestions: 3, suggestReadAt: NOW + 20 });
   assert.deepEqual(fresh, { line: suggestionsLine(3), patch: {} });
+  // A list whose suggestions read failed showed none of them: the count still stands.
+  const unread = { ...ownEntry, listed_at: NOW + 10 };
+  const offered = stopLine({ state, entry: unread, on: true, sessionId: "s", suggestions: 3, suggestReadAt: NOW });
+  assert.deepEqual(offered, { line: suggestionsLine(3), patch: {} });
 });
 
 test("stopLine: team namespace offers suggestions", () => {
