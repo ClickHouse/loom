@@ -18,7 +18,7 @@ import {
   type CodeIndexStatus,
   type CodeRepoSummary,
   type Identity,
-  type MyNamespaceEntry,
+  type MineRows,
   getTaxonomy,
   getBudgetStatus,
   type BudgetStatus,
@@ -54,7 +54,7 @@ export function invalidateShared(prefix = ""): void {
 
 /** The caller's memberships: the store's copy when present, else one
  *  list_mine per org per 30 s shared by every asker. */
-export function sharedMine(org: string): Promise<MyNamespaceEntry[]> {
+export function sharedMine(org: string): Promise<MineRows> {
   return shared(`mine:${org}`, 30_000, () => listMine(org));
 }
 

@@ -24,10 +24,14 @@ signing keys and tenant data, and lets an operator swap in their own utility for
 `tests/unit/test_package_contracts.py` checks that no server module imports the extractor, sqlglot or pypdf, and that
 the knowledge plane imports no parser library apart from one reader. A chat workspace export is not a document to
 extract: it is a ZIP of JSON day files, uploaded in parts and often several gigabytes, read member by member.
-`server/knowledge/app/archive_parts.py` opens it in place with the standard library's `zipfile`, and bounds each step
-before it runs: the end records, the central directory's size and entry count, each member's size, and inflation in
-1 MiB steps that stop at the declared size and check the CRC. It extracts nothing to disk, and every step runs on a
-worker thread.
+`server/knowledge/app/archive_parts.py` opens it in place with the standard library's `zipfile` and bounds each step
+before it runs. Before `zipfile` reads the central directory, the reader checks each part's size, the end records, and
+the directory's place, size and entry count. From the directory, the members' compressed sizes must add up to no more
+than the bytes before it, and no member may declare more than 100 times its compressed size. A member past its size
+bound is refused before it is read; any other is inflated in 1 MiB steps that stop at the declared size and check the
+CRC. A member's JSON values are counted before it is parsed, because its parse tree takes up to 8 times its bytes for
+its text and about 110 bytes for each value: about 0.77 GiB for one member at both bounds, its own bytes included. It
+extracts nothing to disk, and every step runs on one worker thread per process.
 
 **Routing.** The server names the format from what the caller says (a declared format, else the file extension, else the
 media type, else `text`) without reading the bytes, and sends the original to the service

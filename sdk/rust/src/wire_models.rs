@@ -2904,7 +2904,11 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ("knowledge.outline", &[("include_hidden", "")]),
     (
         "knowledge.search",
-        &[("include_hidden", ""), ("include_turns", "")],
+        &[
+            ("contains_whole", ""),
+            ("include_hidden", ""),
+            ("include_turns", ""),
+        ],
     ),
     (
         "knowledge.synthesize",
@@ -6847,6 +6851,12 @@ pub struct KnowledgeSearchInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub contains_whole: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub lexical_weight: Option<f64>,
     #[serde(
         default,
@@ -6958,6 +6968,7 @@ impl KnowledgeSearchInput {
             cursor: None,
             r#match: None,
             contains: None,
+            contains_whole: None,
             lexical_weight: None,
             narrow_spans: None,
             include_turns: None,
@@ -7054,6 +7065,10 @@ impl KnowledgeSearchInput {
     }
     pub fn contains_null(mut self) -> Self {
         self.contains = Some(None);
+        self
+    }
+    pub fn contains_whole(mut self, contains_whole: bool) -> Self {
+        self.contains_whole = Some(contains_whole);
         self
     }
     pub fn lexical_weight(mut self, lexical_weight: f64) -> Self {
@@ -77204,6 +77219,8 @@ pub struct NamespaceGetOutput {
     pub own: bool,
     #[serde(default = "default_namespace_get_output_own_with_personal_token")]
     pub own_with_personal_token: bool,
+    #[serde(default = "default_namespace_get_output_completes_registration")]
+    pub completes_registration: bool,
     #[serde(default = "default_namespace_get_output_capture_generation_io")]
     pub capture_generation_io: Option<bool>,
     #[serde(default = "default_namespace_get_output_coverage_sweep")]
@@ -78401,12 +78418,37 @@ pub struct MineEntry {
     pub open_marks: Option<Integer>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CompletableEntryVisibility {
+    #[serde(rename = "private")]
+    Private,
+    #[serde(rename = "public")]
+    Public,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CompletableEntry {
+    pub namespace: String,
+    #[serde(default = "default_completable_entry_kind")]
+    pub kind: String,
+    #[serde(default = "default_completable_entry_visibility")]
+    pub visibility: CompletableEntryVisibility,
+    #[serde(default = "default_completable_entry_title")]
+    pub title: String,
+    #[serde(default = "default_completable_entry_description")]
+    pub description: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct NamespaceListMineOutput {
     pub rows: Vec<MineEntry>,
     #[serde(default = "default_namespace_list_mine_output_token_roles_read")]
     pub token_roles_read: bool,
+    #[serde(default = "default_namespace_list_mine_output_completes_registration")]
+    pub completes_registration: Vec<CompletableEntry>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -114400,6 +114442,9 @@ fn default_namespace_get_output_own() -> bool {
 fn default_namespace_get_output_own_with_personal_token() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_namespace_get_output_completes_registration() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_namespace_get_output_capture_generation_io() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -114695,6 +114740,21 @@ fn default_mine_entry_open_marks() -> Option<Integer> {
 }
 fn default_namespace_list_mine_output_token_roles_read() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_completable_entry_kind() -> String {
+    serde_json::from_str("\"memory\"").expect("schema default")
+}
+fn default_completable_entry_visibility() -> CompletableEntryVisibility {
+    serde_json::from_str("\"private\"").expect("schema default")
+}
+fn default_completable_entry_title() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_completable_entry_description() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_namespace_list_mine_output_completes_registration() -> Vec<CompletableEntry> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_ontology_entry_cardinality() -> String {
     serde_json::from_str("\"\"").expect("schema default")

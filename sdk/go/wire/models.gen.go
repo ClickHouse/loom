@@ -4171,6 +4171,15 @@ type CompareBlock struct {
 	OnlyThere TouchedSet `json:"only_there"`
 }
 
+// CompletableEntry is a model used by Loom operations.
+type CompletableEntry struct {
+	Namespace   string  `json:"namespace"`
+	Kind        *string `json:"kind,omitempty"`
+	Visibility  *string `json:"visibility,omitempty"`
+	Title       *string `json:"title,omitempty"`
+	Description *string `json:"description,omitempty"`
+}
+
 // ConfirmIn is a model used by Loom operations.
 type ConfirmIn struct {
 	Section      string                 `json:"section"`
@@ -10205,6 +10214,7 @@ type KnowledgeSearchInput struct {
 	Cursor             Optional[string] `json:"cursor,omitempty"`
 	Match              *string          `json:"match,omitempty"`
 	Contains           Optional[string] `json:"contains,omitempty"`
+	ContainsWhole      *bool            `json:"contains_whole,omitempty"`
 	LexicalWeight      *float64         `json:"lexical_weight,omitempty"`
 	NarrowSpans        *bool            `json:"narrow_spans,omitempty"`
 	IncludeTurns       *bool            `json:"include_turns,omitempty"`
@@ -15824,6 +15834,7 @@ type NamespaceGetOutput struct {
 	LoggingNeverSet                     *bool                                  `json:"logging_never_set,omitempty"`
 	Own                                 *bool                                  `json:"own,omitempty"`
 	OwnWithPersonalToken                *bool                                  `json:"own_with_personal_token,omitempty"`
+	CompletesRegistration               *bool                                  `json:"completes_registration,omitempty"`
 	CaptureGenerationIo                 Optional[bool]                         `json:"capture_generation_io,omitempty"`
 	CoverageSweep                       Optional[bool]                         `json:"coverage_sweep,omitempty"`
 	UserCorrections                     Optional[bool]                         `json:"user_corrections,omitempty"`
@@ -16043,12 +16054,13 @@ type NamespaceListMineInput struct {
 
 // NamespaceListMineOutput is the response from namespace.list_mine.
 type NamespaceListMineOutput struct {
-	IgnoredArgs    *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean     *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored       *bool              `json:"mirrored,omitempty"`
-	Degraded       *[]string          `json:"degraded,omitempty"`
-	Rows           []MineEntry        `json:"rows"`
-	TokenRolesRead *bool              `json:"token_roles_read,omitempty"`
+	IgnoredArgs           *[]string           `json:"ignored_args,omitempty"`
+	DidYouMean            *map[string]string  `json:"did_you_mean,omitempty"`
+	Mirrored              *bool               `json:"mirrored,omitempty"`
+	Degraded              *[]string           `json:"degraded,omitempty"`
+	Rows                  []MineEntry         `json:"rows"`
+	TokenRolesRead        *bool               `json:"token_roles_read,omitempty"`
+	CompletesRegistration *[]CompletableEntry `json:"completes_registration,omitempty"`
 }
 
 // NamespaceListOntologyInput is the request to namespace.list_ontology.

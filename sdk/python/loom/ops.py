@@ -7917,7 +7917,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     "knowledge.ingest": {"recheck_hidden": ""},
     "knowledge.outline": {"include_hidden": ""},
-    "knowledge.search": {"include_hidden": "", "include_turns": ""},
+    "knowledge.search": {"contains_whole": "", "include_hidden": "", "include_turns": ""},
     "knowledge.synthesize": {"include_hidden": "", "include_turns": ""},
     "knowledge.update_metadata": {
         "auto_anchors": "",
@@ -20584,6 +20584,7 @@ class KnowledgeSearchInput(TypedDict, total=False):
     cursor: NotRequired[Optional[str]]
     match: NotRequired[Literal["any", "all"]]
     contains: NotRequired[Optional[str]]
+    contains_whole: NotRequired[bool]
     lexical_weight: NotRequired[float]
     narrow_spans: NotRequired[bool]
     include_turns: NotRequired[bool]
@@ -20626,6 +20627,7 @@ class KnowledgeSearchBody(TypedDict, total=False):
     cursor: NotRequired[Optional[str]]
     match: NotRequired[Literal["any", "all"]]
     contains: NotRequired[Optional[str]]
+    contains_whole: NotRequired[bool]
     lexical_weight: NotRequired[float]
     narrow_spans: NotRequired[bool]
     include_turns: NotRequired[bool]
@@ -29798,6 +29800,7 @@ class NamespaceGetOutput(TypedDict, total=False):
     logging_never_set: NotRequired[bool]
     own: NotRequired[bool]
     own_with_personal_token: NotRequired[bool]
+    completes_registration: NotRequired[bool]
     capture_generation_io: NotRequired[Optional[bool]]
     coverage_sweep: NotRequired[Optional[bool]]
     user_corrections: NotRequired[Optional[bool]]
@@ -30133,6 +30136,7 @@ class NamespaceListMineBody(TypedDict, total=False):
 class NamespaceListMineOutput(TypedDict, total=False):
     rows: Required[list["MineEntry"]]
     token_roles_read: NotRequired[bool]
+    completes_registration: NotRequired[list["CompletableEntry"]]
 
 
 class MineEntry(TypedDict, total=False):
@@ -30153,6 +30157,14 @@ class MineEntry(TypedDict, total=False):
     in_sessions: NotRequired[Optional[bool]]
     open_document_drafts: NotRequired[Optional[int]]
     open_marks: NotRequired[Optional[int]]
+
+
+class CompletableEntry(TypedDict, total=False):
+    namespace: Required[str]
+    kind: NotRequired[str]
+    visibility: NotRequired[Literal["private", "public"]]
+    title: NotRequired[str]
+    description: NotRequired[str]
 
 
 class NamespaceListOntologyInput(TypedDict, total=False):

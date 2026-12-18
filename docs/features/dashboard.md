@@ -119,7 +119,9 @@ Open **Namespaces in your org**
 a namespace you belong to) from the namespace picker. For an org admin, the namespaces it
 manages are every memory namespace of its org but a restricted one, which it reads only
 through a grant (`namespace.list`, up to 2,000; a line says when the org holds more), and it
-manages a public one from its row rather than joining it.
+manages a public one from its row rather than joining it. A row a first write registered with no owner says **No
+owner**. The owner a first write named finds that namespace under **Namespaces you manage**, with **Settings**, until
+someone else joins ([registering a namespace](namespaces-and-sharing.md#registering-a-namespace)).
 A public namespace you belong to says the role you hold there (**You: viewer**). A row's **Join** asks which role to
 join at: viewer, picked when you hold no role there, is granted at once where the
 namespace's rule resolves to `open`; a writer or admin request, and any request where the

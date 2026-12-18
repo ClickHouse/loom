@@ -3727,6 +3727,7 @@
           "cursor",
           "match",
           "contains",
+          "contains_whole",
           "include_hidden",
           "include_turns",
           "extra"
@@ -3744,6 +3745,7 @@
           "cursor",
           "match",
           "contains",
+          "contains_whole",
           "include_hidden",
           "include_turns",
           "extra"
