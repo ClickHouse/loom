@@ -9739,7 +9739,7 @@ in ClickHouse as before.
      and `tests/unit/test_auth_routes.py` check N's side; the mixed-version gate does not
      check this rule.
 
-474. **Upstream budgets live in the deployment's store** (`loom.upstream_budgets`, Postgres
+475. **Upstream budgets live in the deployment's store** (`loom.upstream_budgets`, Postgres
      migration `106_upstream_budgets.sql`; `loom.upstream_budgets_km`, migration
      `269_upstream_budgets_km.sql`; no gate): both tables are new, and only N reads or
      writes them, the Postgres one under the Postgres authority and the KeeperMap one
@@ -9761,7 +9761,7 @@ in ClickHouse as before.
      `tests/integration/test_upstream_budget_stores.py` checks both stores; the
      mixed-version gate does not check this rule.
 
-475. **A removed tracker source's row keeps no password** (migration
+476. **A removed tracker source's row keeps no password** (migration
      `270_tracker_source_removed_passwords.sql`): N's `tracker.source.remove` writes the
      retired `loom.qa_sources` version with `password_enc` empty, and the migration writes
      each row removed before it that still holds a password again without it, one version
