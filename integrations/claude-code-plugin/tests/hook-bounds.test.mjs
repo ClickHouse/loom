@@ -84,6 +84,11 @@ test("the exit grace follows the request bound unless LOOM_HOOK_EXIT_MS is a pos
   assert.equal(exitGraceIn({ exit: "abc", rttMs: 1000 }), 5000, "the cached round trip still applies");
 });
 
+test("a timeout at the floor pins the grace below a measured bound that removing it restores", () => {
+  assert.equal(exitGraceIn({ timeout: "0xbb8", rttMs: 1000 }), DEFAULT_BOUND_MS);
+  assert.equal(exitGraceIn({ rttMs: 1000 }), 5000);
+});
+
 test("an unusable LOOM_HOOK_EXIT_MS does not hide LOOM_HOOK_TIMEOUT_MS", () => {
   for (const exit of ["abc", "0", "-5", "Infinity", "  "]) {
     assert.equal(exitGraceIn({ exit, timeout: "20000" }), 20000, JSON.stringify(exit));

@@ -1317,7 +1317,11 @@ def hook_override_check(home: Path, env: dict[str, str], project: Path | None) -
             timeout = _timeout_beside_exit(timeouts, labels, source)
             why = _exit_grace_message(setting, value, timeout)
         elif value == _HOOK_BOUND_DEFAULT_MS:
-            why = f"{setting} equals the built-in floor; it is redundant — remove it."
+            # Not redundant: the measured bound it replaces can be up to 8 s.
+            why = (
+                f"{setting} fixes the request bound at 3000 ms. "
+                "Remove it to use the measured 3–8 s bound."
+            )
         elif value > _HOOK_BOUND_DEFAULT_MS:
             why = (
                 f"{setting}: every blocking hook (session primer, code shunt, file "

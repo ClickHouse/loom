@@ -56,6 +56,17 @@ def test_each_override_is_named_with_its_source_and_effect(tmp_path: Path) -> No
     assert "bench arm" in cap_line and "product default" in cap_line
 
 
+@pytest.mark.parametrize("raw", ["3000", "0xbb8", "3e3"])
+def test_a_timeout_at_the_floor_is_not_named_redundant(tmp_path: Path, raw: str) -> None:
+    # The measured bound it replaces is 5 x the round trip, so removing it can raise both
+    # timers (to 5000 ms with a 1000 ms round trip).
+    (out,) = _texts(dc.hook_override_check(tmp_path, {"LOOM_HOOK_TIMEOUT_MS": raw}, None))
+    assert out == (
+        f"LOOM_HOOK_TIMEOUT_MS={raw} in the environment fixes the request bound at 3000 ms. "
+        "Remove it to use the measured 3–8 s bound."
+    )
+
+
 def test_a_bound_below_the_floor_is_named_too(tmp_path: Path) -> None:
     out = _texts(dc.hook_override_check(tmp_path, {"LOOM_HOOK_TIMEOUT_MS": "500"}, None))
     assert len(out) == 1 and "below the built-in floor" in out[0]
