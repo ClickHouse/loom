@@ -1064,7 +1064,9 @@ does not hide the namespace from that caller. A session erasure in it is listed 
 off, to that org admin or platform admin, and to that token only as its requester. A list
 erasure that names it is listed with auth off, and to an org admin or a platform admin
 from whom an org-wide read hides no namespace of the list. `erasure.export` of such a
-namespace is refused to every token and served with auth off.
+namespace is refused to every token and served with auth off; an export of a namespace
+list that names it is served as any list export is, with auth off and to the org-wide
+view, without the namespaces an org-wide read hides from the caller.
 
 ### Example
 

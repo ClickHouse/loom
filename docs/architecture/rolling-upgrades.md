@@ -9379,7 +9379,8 @@ before.
      an org-wide read hides no namespace of the list from it. It answers no caller that
      reads a list only where the gate admits it to every name, since N's gate admits no
      caller to a longer namespace. `erasure.export` of such a namespace answers on N only
-     with auth off. N-1 answers
+     with auth off, and of a namespace list that names one as of any namespace list: with
+     auth off and to the org-wide view. N-1 answers
      each as it answers any namespace's. Nothing is migrated or deleted. Rows under a
      longer namespace stay until an erasure names it in `scope_value`: N takes that
      request with auth off, from a platform admin, and from an org admin from whom an
