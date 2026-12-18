@@ -303,15 +303,17 @@ extracting a deferred batch, indexing a commit.
   `last_error`, `namespace` and the strings of `last_outcome` and `detail` with auth off,
   and to a caller that every org of the namespace directory, and on a cell every org the
   cell holds, admits. A cell asks an org for as long as it holds the org's name, an org
-  with no namespace and a deleted org among them, and an org with no account of a person
-  refuses a subject that is a handle. So on a cell that requires SCIM provisioning the
+  with no namespace and a deleted org among them, and an org that holds no account with a
+  person's verified email, or holds an email that is not provisioned, refuses a subject
+  that is a handle. So on a cell that requires SCIM provisioning the
   caller every org admits is a registered bot or a person whose subject is a provisioned
   address, here and for what else holds for every org: a namespace's rate limit, a
   subject's revocation, an `sso.adopt` that cuts tokens off and the registration of a
   platform-admin bot, of which the last two take a person
   ([the tenancy check](../architecture/cells.md#the-tenancy-check-and-placement)). Any
-  other caller (on such a cell, a person whose subject is a handle and who has
-  no account in one of the orgs the cell asks), and every token caller while
+  other caller (on such a cell, a person whose subject is a handle and for whom one of
+  the orgs the cell asks holds no account with their verified email, or holds an email
+  that is not provisioned), and every token caller while
   the orgs or one org's decision cannot be
   read, gets each row without `last_error` and `namespace`, its outcome and detail cut
   to their numbers and flags; the state, `last_error_kind` and the counts are served to

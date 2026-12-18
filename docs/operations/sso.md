@@ -139,7 +139,7 @@ link --email <their provider address> --org <org> --namespace <ns>` shows
   their next SSO sign-in lands on it with its subject, grants, data and tokens
   (none are revoked). On a cell that requires SCIM provisioning, every org from
   then on decides the tokens issued for the account before the link by the
-  address the account now holds ([platform admins](#platform-admins)). It
+  address the account now holds ([platform admins](#platform-admins)). The link
   needs SSO on, as adopt does: with self-signup closed,
   nobody can register the freed address and inherit what it named. The old
   address's links go, and a grant once revoked under it is carried to the
