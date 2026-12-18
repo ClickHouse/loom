@@ -599,9 +599,9 @@ erase it. A collection the org admin's grants do not open is erased, and its sag
 is the org admin's to read. In `erasure.list` and `erasure.status`, a platform admin that
 the restricted gate does not admit to a restricted namespace other than a repository does
 not see a namespace-list saga naming it, its own included, as for a namespace saga. One
-namespace saga differs: `erasure.status` answers a platform admin the namespace or session
-saga of a namespace longer than 128 characters, which no call can name, though
-`erasure.list` leaves it out
+namespace saga differs: where such a namespace is longer than 128 characters, which no
+call can name, `erasure.status` answers that platform admin its namespace or session saga,
+though `erasure.list` leaves it out
 ([a namespace longer than 128 characters](../features/memory/retention-and-erasure.md#a-namespace-longer-than-128-characters)).
 
 **Who may change who administers an org** (`org_admin.own_authority` in
