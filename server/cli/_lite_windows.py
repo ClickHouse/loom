@@ -59,7 +59,10 @@ def _windowless(executable: str) -> Path:
     return python
 
 
-def register() -> None:
+def register(directory: Path) -> None:
+    # Surface an unsuitable profile ACL in the installing terminal, before sign-in.
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    lite._check_private(directory)
     _shortcut(_windowless(sys.executable))
 
 
@@ -128,7 +131,13 @@ class WindowsService:
                     return _State(loaded)
                 except ValueError as exc:
                     raise ServiceError(f"Invalid supervisor PID in {self.pid}") from exc
-            os.close(lock)
+            try:
+                # Clear crash residue before starting. Otherwise readiness polls
+                # compete with the new supervisor for its lifetime lock.
+                self.pid.unlink(missing_ok=True)
+                self.request.unlink(missing_ok=True)
+            finally:
+                os.close(lock)
         failed = self.process is not None and self.process.poll() is not None
         return _State(loaded, failed=failed)
 
@@ -159,6 +168,8 @@ class WindowsService:
             raise ServiceError("Loom Lite is starting. Retry service uninstall.")
         try:
             _shortcut(None)
+            self.pid.unlink(missing_ok=True)
+            self.request.unlink(missing_ok=True)
             self.path.unlink()
         finally:
             os.close(lock)

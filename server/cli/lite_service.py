@@ -318,7 +318,7 @@ def _start(manager: _Manager, args: argparse.Namespace, installed: _Config | Non
             from server.cli._lite_windows import register
 
             # A shortcut conflict must leave the previous service running.
-            register()
+            register(manager.path.parent)
         if not installed or manager.path.read_text(encoding="utf-8") != text:
             if installed and state.loaded:
                 manager.stop(state)

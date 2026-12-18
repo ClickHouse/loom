@@ -116,10 +116,30 @@ def test_stale_pid_cannot_stop_foreground_lite(
     config = service._Config(tmp_path, 7777)
     write_private(manager.path, manager.definition(config))
     write_private(manager.pid, "13")
+    write_private(manager.request, "13")
     write_private(tmp_path / "lite.json", json.dumps(dict(pid=13, server_pid=55, url=config.url)))
     assert manager.state().pid == 0
+    assert not manager.pid.exists() and not manager.request.exists()
     manager.stop(manager.state())
     assert not manager.request.exists() and not (tmp_path / "lite.stop").exists()
+
+
+def test_install_reports_a_shared_profile_before_registering(
+    manager: windows.WindowsService,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def check(directory: Path) -> None:
+        if directory == manager.path.parent:
+            raise SystemExit(f"Use a private Loom Lite directory: {directory}")
+
+    shortcut = Mock()
+    monkeypatch.setattr(windows, "_shortcut", shortcut)
+    monkeypatch.setattr(lite, "_check_private", check)
+    with pytest.raises(SystemExit, match="private Loom Lite directory"):
+        service.run(_args("install", tmp_path / "private", lite._free_port()))
+    shortcut.assert_not_called()
+    assert not manager.path.exists()
 
 
 def test_login_owns_the_pid_and_writes_both_streams(
