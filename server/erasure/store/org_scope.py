@@ -316,6 +316,10 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
         "loom.code_coverage_watches",
         (("namespace", "text"), ("commit_sha", "text"), ("inbox", "text")),
     ),
+    Batch(
+        "loom.conflict_allowlist",
+        (("namespace", "text"), ("memory_key_a", "text"), ("memory_key_b", "text")),
+    ),
 )
 
 # The org-keyed Postgres tables whose rows stay, and why.
