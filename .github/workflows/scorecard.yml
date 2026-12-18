@@ -8,10 +8,10 @@ on:
     - cron: "41 3 * * 2"
   workflow_dispatch:
 
-# Only the latest score counts, so a newer run cancels an older one.
+# Let the active run publish. A newer push replaces only the waiting run.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 permissions:
   contents: read

@@ -837,7 +837,7 @@ so a token that reads the whole namespace decides it. The queue compares
 `conflict_with`, not the version: a later flag or unlink of the row writes at its read
 version + 1, which an epoch-nanosecond version read as a JSON number does not show.
 `memory.health` reports `conflicted` (`conflicts_ops.conflicted_count`): the count the
-session primer's conflicts line reads, and `total` beside the Review queue badge's
+session primer's conflicts line reads, and `total` beside the Review queue's
 `open_conflicts`, cached per read scope for `LOOM_MEMORY_CONFLICTS_COUNT_TTL_S`.
 
 **After the response.** The probe's reads run before the write answers; the mark and

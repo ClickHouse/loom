@@ -81880,6 +81880,12 @@ pub struct NamespaceWorklistInput {
         deserialize_with = "present_value"
     )]
     pub count_only: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub fresh: Option<bool>,
 }
 impl Default for NamespaceWorklistInput {
     fn default() -> Self {
@@ -81896,6 +81902,7 @@ impl NamespaceWorklistInput {
             kinds: None,
             upstream_key: None,
             count_only: None,
+            fresh: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -81932,6 +81939,10 @@ impl NamespaceWorklistInput {
     }
     pub fn count_only(mut self, count_only: bool) -> Self {
         self.count_only = Some(count_only);
+        self
+    }
+    pub fn fresh(mut self, fresh: bool) -> Self {
+        self.fresh = Some(fresh);
         self
     }
     pub async fn send(

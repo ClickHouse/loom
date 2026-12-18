@@ -180,6 +180,12 @@ test("the Meetings and chat tab lists a waiting decision with its marks, and Con
     reviews.push(call);
     return r.fulfill({ json: decisionReviewed(row, call) });
   });
+  // The Review queue's counts: the tab counts what namespace.worklist counts.
+  await page.route("**/v1/namespace.worklist", (r) =>
+    r.fulfill({
+      json: { kinds: [{ kind: "discussion_decision", total: reviews.length ? 0 : 1, settle_role: "writer" }] },
+    }),
+  );
   await page.goto("/admin/review_queue?tab=meetings_chat");
   const tab = page.getByRole("tab", { name: /Meetings and chat/ });
   await expect(tab).toHaveAttribute("aria-selected", "true");

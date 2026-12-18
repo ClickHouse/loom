@@ -1399,6 +1399,27 @@ def test_a_count_only_call_counts_the_kinds_it_names_and_reads_nothing_else(
     assert out.kinds == [] and [n.kind for n in out.not_listed] == ["document_draft"]
 
 
+def test_a_fresh_count_reads_with_sequential_consistency(
+    monkeypatch: pytest.MonkeyPatch, waiting_drafts: _WaitingDrafts
+) -> None:
+    """Fails when `fresh` leaves a count's reads plain, or a plain call reads sequentially:
+    the Review queue's count after its own decision could come from a replica that has not
+    seen it, and every other count would pay the Keeper round-trip."""
+    seen: list[bool] = []
+    open_counts = waiting_drafts.open_counts
+
+    async def counts(*args: Any, **kwargs: Any) -> dict[str, OpenCounts]:
+        seen.append(sequential_reads_var.get())
+        return await open_counts(*args, **kwargs)
+
+    monkeypatch.setattr(knowledge_worklist.document_drafts, "open_counts", counts)
+    RecordingCH().install(monkeypatch)
+    _as(monkeypatch, "writer")
+    _run(kinds=["document_draft"], count_only=True)
+    _run(kinds=["document_draft"], count_only=True, fresh=True)
+    assert seen == [False, True]
+
+
 def test_a_stale_section_names_its_documents_open_drafts_to_a_writer_only(
     monkeypatch: pytest.MonkeyPatch, stale_marks: _StaleMarks, waiting_drafts: _WaitingDrafts
 ) -> None:
