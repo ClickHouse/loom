@@ -71,7 +71,7 @@ from loom.errors import (
 
 CREDENTIALS_FILE = Path("~/.loom/credentials")
 # The client config file `loom init` writes, which a command reads its server and token
-# from after a stored session (`call_server`, `transport.command_order`).
+# from after a stored session (`call_server`, `command_order`).
 CONFIG_FILE = Path("~/.loom/config.json")
 DEFAULT_SERVER = "http://localhost:7777"
 CLIENT_ID = "loom-cli"

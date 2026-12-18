@@ -892,7 +892,9 @@ def _check_not_revoked(decoded: dict[str, Any]) -> None:
             f"token creator {creator!r} is revoked{REVOKED_PRINCIPAL_NEXT}", reason="revoked"
         )
     if any(is_revoked(parent, issued_at=iat) for parent, iat in chain):
-        raise TokenError(f"a parent of this token is revoked{_REVOKED_NEXT}", reason="revoked")
+        raise TokenError(
+            f"a parent of this token is revoked{REVOKED_PRINCIPAL_NEXT}", reason="revoked"
+        )
 
 
 def _holders(decoded: dict[str, Any]) -> list[tuple[str, int | None]]:

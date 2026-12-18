@@ -541,6 +541,10 @@ def named_file_token(named: str) -> str | None:
         return None
 
 
+# How the server's 401 for a request with no bearer token begins (`server.auth.bearer`).
+_MISSING_BEARER = "missing bearer token"
+
+
 def _no_credential(server: str) -> str:
     """What a call refused for sending no credential is told: where a token comes from
     (in a command with `LOOM_API_KEY_FILE` set, the file it names, which held none), or,
@@ -591,8 +595,10 @@ class Transport:
         auth: StoredLogin | MachineLogin | None = None,
         session_protection: SessionProtection | None = None,
         declare_session_protection: bool = False,
+        key_source: str = "api_key",
     ) -> None:
-        # Refused when built, not on the first call.
+        # Refused when built, not on the first call. `key_source` names where `api_key`
+        # came from (`Credential.source`) in a refusal of it.
         self._base_url = checked_base_url(base_url)
         if declare_session_protection and session_protection is None:
             # The declaration promises what only a capsule enforces.
@@ -614,9 +620,8 @@ class Transport:
             # Refused when built, so no request is built on it; the refusal holds no
             # part of the key.
             bad = LoomError(
-                "Transport: api_key (the argument, LOOM_API_KEY or ~/.loom/token) must be "
-                "printable ASCII: it holds a line break or another character outside "
-                "printable ASCII"
+                f"Transport: {key_source} must be printable ASCII: it holds a line break or "
+                "another character outside printable ASCII"
             )
             _set_sdk_class(bad, "input", False)
             raise bad
@@ -1341,8 +1346,9 @@ class Transport:
     def _error_for(self, op_path: str, resp: httpx.Response, request_id: str) -> LoomError:
         """The exception for an answer `_is_error` raises (`from_response`), with the
         request id and the server's bounded retry hint. A redirect's is built from
-        `_redirect_detail` in place of its body. A 401 to a call that sent no credential
-        says, in place of the server's line, where one comes from (`_no_credential`)."""
+        `_redirect_detail` in place of its body. The server's missing-bearer 401 to a call
+        that sent no credential says, in place of its line, where one comes from
+        (`_no_credential`); any other 401 refused a token a proxy added, and keeps it."""
         body: object
         if resp.status_code in _REDIRECTS:
             body = {"detail": _redirect_detail(resp.status_code)}
@@ -1351,10 +1357,14 @@ class Transport:
                 body = resp.json()
             except ValueError:  # a text or HTML error page
                 body = resp.text
-        if resp.status_code == 401 and self._anonymous:
-            detail = body.get("detail") if isinstance(body, dict) else None
-            kept = detail if isinstance(detail, dict) else {"code": "AUTH_INVALID"}
-            body = {"detail": {**kept, "message": _no_credential(self._base_url)}}
+        detail = body.get("detail") if isinstance(body, dict) else None
+        if (
+            resp.status_code == 401
+            and self._anonymous
+            and isinstance(detail, dict)
+            and str(detail.get("message", "")).startswith(_MISSING_BEARER)
+        ):
+            body = {"detail": {**detail, "message": _no_credential(self._base_url)}}
         err = from_response(body, resp.status_code, request_id=request_id)
         if hasattr(err, "retry_after_s"):
             err.retry_after_s = retry_after_from(resp, err.detail)

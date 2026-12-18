@@ -2430,14 +2430,16 @@ def test_a_call_that_sent_no_token_says_where_one_comes_from(monkeypatch, tmp_pa
     """Fails when a 401 to a call that sent no credential reads the server's missing-bearer
     line, in place of or beside where a token comes from (LOOM_API_KEY, `loom login`,
     `~/.loom/token`, or in a command the file LOOM_API_KEY_FILE names); and when a call
-    that sent one gets other than the server's line."""
+    that sent one, or a 401 for a token a proxy added (revoked), gets other than the
+    server's line."""
     from loom import Agent
 
     from server.auth.bearer import MISSING_BEARER
 
+    refusal = {"code": "AUTH_INVALID", "message": MISSING_BEARER}
+
     def handler(request: httpx.Request) -> httpx.Response:
-        detail = {"code": "AUTH_INVALID", "message": MISSING_BEARER}
-        return httpx.Response(401, json={"detail": detail})
+        return httpx.Response(401, json={"detail": refusal})
 
     async def call(api_key: str | None) -> str:
         agent = Agent("acme", "team", "a", base_url=_SERVER, api_key=api_key)
@@ -2457,6 +2459,9 @@ def test_a_call_that_sent_no_token_says_where_one_comes_from(monkeypatch, tmp_pa
         "token in ~/.loom/token"
     )
     assert asyncio.run(call("sk-key")) == f"[AUTH_INVALID] {MISSING_BEARER}"
+    refusal["message"] = "token revoked; get a new token"
+    assert asyncio.run(call(None)) == "[AUTH_INVALID] token revoked; get a new token"
+    refusal["message"] = MISSING_BEARER
     named = tmp_path / "missing.token"
     monkeypatch.setenv("LOOM_API_KEY_FILE", str(named))
     with credentials.command_order():

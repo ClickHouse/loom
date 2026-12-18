@@ -146,9 +146,9 @@ Commands fall into three kinds:
     reached the server the `default` profile signed in to or, with no session stored,
     `http://localhost:7777`; a `loom login` line, only when the run read no `LOOM_BASE_URL`
     and reached `http://localhost:7777`, since `loom login` reads no stored session. The
-    line of any other such run names, as `--server`, the server the run reached: these
-    commands read no `~/.loom/config.json` and no `.env` file, and the shell the line is
-    run in need not hold a variable the run was given. A run given no `--profile` that
+    line of any other such run names, as `--server`, the server the run reached: `loom login`
+    reads no `~/.loom/config.json`, none of these commands reads a `.env` file, and the
+    shell the line is run in need not hold a variable the run was given. A run given no `--profile` that
     signed its call with the session of the profile it read from `LOOM_PROFILE` names that
     profile, as `--profile`, on a `loom call` or `loom proposals` line: in place of the
     server when it was given no `--server-url`, and beside the address when it was given

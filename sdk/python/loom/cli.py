@@ -1006,8 +1006,7 @@ def _list_ops(args: argparse.Namespace) -> int:
 def run(args: argparse.Namespace) -> int:
     """Run one parsed command: prints the answer, returns the exit code. The command
     looks up its server and credential in a command's order (`credentials.command_order`),
-    and runs
-    inside its declaration scope, so every agent it builds declares or none does.
+    and runs inside its declaration scope, so every agent it builds declares or none does.
     `loom call --list` runs outside it and declares nothing: the operation list is a JSON
     list, which a declaring command's capsule withholds, and it is public."""
     with credentials.command_order():

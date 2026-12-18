@@ -873,7 +873,9 @@ def _stored_server() -> str | None:
 def _sdk_server(*, session: bool) -> str | None:
     """The server a command of the SDK given no server option resolves from what is
     stored alone: with `session` the server the default profile signed in to, for an
-    agent too, else the default. `loom login` reads no stored session. None where this
+    agent too, else the default. The client config file's `url`, which such a command
+    reads after a session, is left out, so a line of a run that reached it names it.
+    `loom login` reads no stored session and no config file. None where this
     run's environment holds a variable that command resolves its server from
     (`LOOM_BASE_URL` with any value, with `session` `LOOM_PROFILE`): the shell a printed
     command is run in need not hold it."""

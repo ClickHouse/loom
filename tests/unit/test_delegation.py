@@ -802,8 +802,12 @@ async def test_an_ancestor_cutoff_is_judged_by_the_ancestors_own_iat(
     raw_grandchild = await _mint_from(child, "sa:g")
     monkeypatch.setattr(revocation, "_revoked_before", {"sa:old": now - 60})
     for raw in (raw_child, raw_grandchild):
-        with pytest.raises(TokenError, match="parent"):
+        with pytest.raises(TokenError, match="parent") as refused:
             verify_token(raw)
+        # A revoked principal gets no new token either, so the next step names both.
+        assert str(refused.value).endswith(
+            "is revoked; get a new token, or ask an org admin if a new one is refused too"
+        )
     # the creator's cutoff is judged by the root's iat
     monkeypatch.setattr(revocation, "_revoked_before", {"alice": now - 5000})
     with pytest.raises(TokenError, match="creator"):
