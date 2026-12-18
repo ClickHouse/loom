@@ -923,10 +923,11 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    under, the other's `<prefix>-scip` or `<prefix>-offloads` and that other runs under the
    Postgres authority, as every cell does: one that runs ClickHouse-only lists and writes
    neither root, so it pairs only once it moves to the Postgres authority. Check those by
-   hand: back out a cell of such a pair that is still `attaching` with no placement, as
-   above, and otherwise keep the deployment whose `<prefix>-scip` or `<prefix>-offloads`
-   holds the other's prefix on 1.4. The other may upgrade, as the new build writes nothing
-   under that deployment's prefix.
+   hand: back out a later cell of such a pair that is still `attaching` with no placement,
+   as above (a first cell's prefix holds its deployment's objects, which a new prefix would
+   leave under the other's root), and otherwise keep the deployment whose `<prefix>-scip` or
+   `<prefix>-offloads` holds the other's prefix on 1.4. The other may upgrade, as the new
+   build writes nothing under that deployment's prefix.
 
 2. Pause the scheduled jobs and maintenance commands that run `loom` (cron jobs, CI,
    scripts), and keep the old image from starting again.
