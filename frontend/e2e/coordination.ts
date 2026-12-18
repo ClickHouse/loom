@@ -451,8 +451,8 @@ async function routeQuestions(
     record("decision.precedents", bodyOf(route.request().postDataJSON()));
     await route.fulfill({ json: { precedents: scenario.precedents ?? [] } });
   });
-  await page.route("**/v1/decision.chain", async (route) => {
-    await route.fulfill({ json: { seed_decision: null, chain: [] } });
+  await page.route("**/v1/memory.chain", async (route) => {
+    await route.fulfill({ json: { seed_decision: null, nodes: [], edges: [] } });
   });
 }
 

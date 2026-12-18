@@ -105,9 +105,10 @@ def org_wide_admin(auth: AuthInfo, org: str) -> bool:
     its exports and legal holds, and namespace adoption. Never a scoped token, whose
     authority is its namespaces, nor a delegated or impersonated token or a third-party
     client's session. It admits to the org, not to what an org-wide read hides from the
-    caller (`context.org_wide_read_hidden`: a restricted namespace without its grant, a
-    repository an org admin's reach does not cover), where an org admin's namespace,
-    session or namespace-list erasure is refused as unknown (a platform admin's is not),
+    caller, decided for each name the request sends (`context.org_wide_read_shows`: a
+    restricted namespace without its grant, a repository an org admin's reach does not
+    cover), where an org admin's namespace, session or namespace-list erasure is refused
+    as unknown (a platform admin's is not),
     nor to reading the collections the caller may not read
     (`context.every_namespace_scope`). A user or speaker erasure by it stays complete."""
     return is_platform_admin(auth) or (

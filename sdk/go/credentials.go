@@ -526,7 +526,8 @@ const shellBare = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz012345678
 // own a parser reads it as an option. A character that is not printable is written as
 // its escape. The profile is always named: the shell that runs the line need not hold
 // this process's LOOM_PROFILE. An empty server is a client that holds none, and the
-// line names the profile alone. The server is shown by shownAddress, and by
+// line names the profile alone. The server is shown by shownAddress, so the line names
+// a host outside ASCII in the ASCII form this client connects to, and by
 // serverURLPlaceholder when it is no http or https URL: no call is sent to such an
 // address, and no error holds a part of it.
 func loginCommand(profile, server string) string {

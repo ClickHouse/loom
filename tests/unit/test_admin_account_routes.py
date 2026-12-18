@@ -452,6 +452,82 @@ def test_a_link_points_one_account_at_the_providers_address(calls) -> None:
     assert refused.status_code == 422 and "release that one first" in refused.text
 
 
+def test_a_link_stores_no_address_that_spells_a_subject_key(monkeypatch) -> None:
+    """`sso.link` answers 422 for an address that spells an end user's revocation key
+    and stores, links, indexes and audits nothing, over the real `link_account`."""
+    from contextlib import asynccontextmanager
+    from datetime import datetime
+
+    from server.auth import identity_index
+    from server.core import leases
+    from server.identity.store import namespaces
+    from server.insights.app import admin_routes
+
+    wrote: list[tuple[str, str]] = []
+    row = {"org": "acme", "namespace": "lee", "owner_email": "lee", "contact_email": ""}
+    row |= {"active": True, "password_hash": "h", "updated_at": datetime(2026, 1, 1)}
+
+    class _CH:
+        async def query_one(self, *_a: Any, **_k: Any) -> None:
+            return None  # no other account names the address
+
+        async def query_all(self, *_a: Any, **_k: Any) -> list[dict[str, Any]]:
+            return []  # no grant under the account's old address
+
+        async def insert(self, table: str, rows: list[dict[str, Any]], *_a: Any) -> None:
+            wrote.extend((table, r["contact_email"]) for r in rows)
+
+    @asynccontextmanager
+    async def held(*_a: Any, **_k: Any):
+        yield True
+
+    async def fetch_row(org: str, namespace: str) -> dict[str, Any]:
+        return row
+
+    async def linked(email: str) -> list[tuple[str, str]]:
+        return []
+
+    async def link(email: str, accounts: Any, by: str) -> None:
+        wrote.append(("link", email))
+
+    async def account_added(email: str, org: str, **_k: Any) -> None:
+        wrote.append(("index", email))
+
+    async def emit(event_type: str, **kw: Any) -> str:
+        wrote.append((event_type, kw["subject"]["email"]))
+        return ""
+
+    monkeypatch.setattr(type(admin_routes.settings), "auth_actually_required", lambda self: False)
+    monkeypatch.setattr(account_admin.settings, "oauth_login_provider", "oidc")
+    monkeypatch.setattr(account_admin, "account_change", held)
+    monkeypatch.setattr(leases, "holding", held)
+    monkeypatch.setattr(namespaces, "fetch_row", fetch_row)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _CH())
+    monkeypatch.setattr(account_admin.sso_links, "linked", linked)
+    monkeypatch.setattr(account_admin.sso_links, "link", link)
+    monkeypatch.setattr(identity_index, "account_added", account_added)
+    monkeypatch.setattr(account_admin.audit, "emit", emit)
+    c = _client()
+    body = {"email": "lee@acme.io", "org": "acme", "namespace": "lee"}
+    # A plain address lands first: each recorder below sees a write when one is made.
+    assert c.post("/v1/admin/sso.link", json=body).status_code == 200
+    landed = [
+        ("index", "lee@acme.io"),
+        ("loom.namespaces", "lee@acme.io"),
+        ("link", "lee@acme.io"),
+        ("auth.sso_linked", "lee@acme.io"),
+    ]
+    assert sorted(wrote) == sorted(landed)
+    for address in ("acme/user:u-1@acme.example", " Acme/User:u-1@acme.example "):
+        refused = c.post("/v1/admin/sso.link", json={**body, "email": address})
+        assert refused.status_code == 422, refused.text
+        assert refused.json()["detail"] == {
+            "code": "VALIDATION_FAILED",
+            "message": "'acme/user:u-1@acme.example' is not an email address",
+        }
+    assert sorted(wrote) == sorted(landed)
+
+
 # The calls that change how an account signs in: the link points the admin
 # account `ops` at an address someone else holds at the provider.
 _REBINDS = [
