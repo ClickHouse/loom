@@ -526,3 +526,30 @@ def test_an_unpriced_model_on_the_llm_path_is_named_once(caplog) -> None:
         assert cost.turn_cost_usd("gpt-10-unlisted", input_tokens=5, output_tokens=5) == 0.0
     hits = [r for r in caplog.records if "no price for model 'gpt-10-unlisted'" in r.getMessage()]
     assert len(hits) == 1
+
+
+@pytest.mark.parametrize(
+    "model", [*sorted(cost._LONG_CONTEXT), "claude-opus-4-8", "anthropic/claude-haiku-5.5"]
+)
+@pytest.mark.parametrize("above", [False, True])
+def test_the_per_share_rates_add_up_to_the_turn_cost(model: str, above: bool) -> None:
+    """Each share of a request priced at its rate, at the tier the whole input reaches,
+    adds up to `turn_cost_usd` on either side of a long-context threshold."""
+    tier = cost._LONG_CONTEXT.get(cost._price_key(model))
+    threshold = tier[0] if tier else 200_000
+    whole = threshold + 1 if above else threshold
+    shares = dict(cache_read_tokens=whole // 2, cache_creation_5m_tokens=1_000)
+    shares["cache_creation_1h_tokens"] = 2_000
+    shares["input_tokens"] = whole - sum(shares.values())
+    rates = cost.token_rates_per_1k(model, input_tokens=whole)
+    by_share = (
+        shares["input_tokens"] * rates.fresh
+        + shares["cache_read_tokens"] * rates.cache_read
+        + shares["cache_creation_5m_tokens"] * rates.cache_write_5m
+        + shares["cache_creation_1h_tokens"] * rates.cache_write_1h
+        + 3_000 * rates.output
+    ) / 1000
+    assert cost.turn_cost_usd(model, output_tokens=3_000, **shares) == pytest.approx(by_share)
+    if tier:
+        below = cost.token_rates_per_1k(model, input_tokens=threshold)
+        assert (rates.fresh > below.fresh) is above

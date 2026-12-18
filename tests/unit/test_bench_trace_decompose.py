@@ -1,0 +1,548 @@
+"""bench/trace_decompose.py: exported agent spans split into per-cohort token, time and
+cost components, offline, over the synthetic spans in bench/fixtures/spans/."""
+
+from __future__ import annotations
+
+import gzip
+import json
+import os
+import socket
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+
+from bench import trace_decompose as td
+from server.observability.cost_accumulator import token_rates_per_1k, turn_cost_usd
+
+FIXTURES = td.FIXTURES
+COHORTS = FIXTURES / "cohorts.json"
+MODEL = td.FIXTURE_MODEL
+COUNT_URL = "http://counter.example.com/count"
+
+
+def run(
+    tmp_path: Path,
+    *spans: str | Path,
+    extra: tuple[str, ...] = (),
+    cohorts: Path = COHORTS,
+    transport: httpx.BaseTransport | None = None,
+) -> tuple[int, dict[str, Any], dict[str, dict[str, Any]]]:
+    """Exit code, components.json and the question records of one run."""
+    out = tmp_path / "out"
+    paths = [str(s if isinstance(s, Path) else FIXTURES / s) for s in spans]
+    code = td.main(
+        [*paths, "--cohorts", str(cohorts), *extra, "--out", str(out)], transport=transport
+    )
+    if not (out / "components.json").exists():
+        return code, {}, {}
+    report = json.loads((out / "components.json").read_text())
+    lines = (out / "questions.jsonl").read_text().splitlines()
+    return code, report, {r["question"]: r for r in map(json.loads, lines)}
+
+
+def cohort_file(tmp_path: Path, **changes: Any) -> Path:
+    """The fixture cohort file with top-level fields replaced (None drops one)."""
+    spec = json.loads(COHORTS.read_text())
+    for key, value in changes.items():
+        if value is None:
+            spec.pop(key, None)
+        else:
+            spec[key] = value
+    path = tmp_path / "cohorts.json"
+    path.write_text(json.dumps(spec))
+    return path
+
+
+def counter(tokens: int, requests: list[httpx.Request], status: int = 200) -> httpx.MockTransport:
+    def handle(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(status, json={"tokens": tokens})
+
+    return httpx.MockTransport(handle)
+
+
+def test_a_cached_prefix_splits_in_prompt_order_and_prices_each_cache_share(tmp_path: Path) -> None:
+    """10,000 input tokens, 6,000 read from the cache and 2,000 written: the reads cover the
+    definitions, the system prompt and the first history message, the writes the next."""
+    code, report, records = run(tmp_path, "cached_prefix.otlp.json")
+    assert code == td.EXIT_OK
+    record = records["q-cached-prefix"]
+    assert record["tokens"] == {
+        "definitions": 3000,
+        "system": 1000,
+        "history": 6000,
+        "tool_results": 0,
+        "unsplit_input": 0,
+        "output": 400,
+        "reasoning": 100,
+    }
+    assert sum(record["tokens"].values()) == 10_000 + 500
+    assert {c: record["labels"][c] for c in ("definitions", "system", "history")} == dict.fromkeys(
+        ("definitions", "system", "history"), "estimated"
+    )
+    assert record["labels"]["output"] == record["labels"]["reasoning"] == "exact"
+    rates = token_rates_per_1k(MODEL, input_tokens=10_000)
+    assert record["cost_usd"] == pytest.approx(
+        {
+            "definitions": 3000 * rates.cache_read / 1000,
+            "system": 1000 * rates.cache_read / 1000,
+            "history": (2000 * rates.cache_read + 2000 * rates.cache_write_5m + 2000 * rates.fresh)
+            / 1000,
+            "tool_results": 0.0,
+            "unsplit_input": 0.0,
+            "output": 400 * rates.output / 1000,
+            "reasoning": 100 * rates.output / 1000,
+        },
+        abs=1e-12,
+    )
+    whole = turn_cost_usd(
+        MODEL,
+        input_tokens=2000,
+        output_tokens=500,
+        cache_read_tokens=6000,
+        cache_creation_5m_tokens=2000,
+    )
+    assert abs(sum(record["cost_usd"].values()) - whole) < 1e-9
+    definitions = report["cohorts"]["cohort-a"]["components"]["definitions"]
+    assert (
+        definitions["by_class"]["consumer_read"]
+        == definitions["by_class"]["consumer_write"]
+        == 1500
+    )
+
+
+def test_an_hour_long_cache_write_takes_its_own_rate(tmp_path: Path) -> None:
+    _, _, records = run(
+        tmp_path, "cached_prefix.otlp.json", cohorts=cohort_file(tmp_path, cache_write_ttl="1h")
+    )
+    rates = token_rates_per_1k(MODEL, input_tokens=10_000)
+    history = (2000 * rates.cache_read + 2000 * rates.cache_write_1h + 2000 * rates.fresh) / 1000
+    assert records["q-cached-prefix"]["cost_usd"]["history"] == pytest.approx(history, abs=1e-12)
+
+
+def test_a_count_above_the_input_fails_the_sum_check_after_writing_the_outputs(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, report, records = run(
+        tmp_path,
+        "parallel_batch.otlp.json",
+        extra=("--count-endpoint", COUNT_URL),
+        transport=counter(1_000_000, []),
+    )
+    assert code == td.EXIT_SUM
+    assert {p.name for p in (tmp_path / "out").iterdir()} == {
+        "components.json",
+        "components.md",
+        "questions.jsonl",
+    }
+    assert records
+    check = report["cohorts"]["cohort-a"]["sum_check"]
+    assert not check["ok"] and len(check["overflow_calls"]) == 2
+    assert report["cohorts"]["cohort-b"]["sum_check"]["ok"]
+    err = capsys.readouterr().err
+    assert "sum check failed: cohort cohort-a" in err and "cohort-b" not in err
+
+
+def test_absent_definitions_read_unavailable_with_the_share_of_calls_missing_them(
+    tmp_path: Path,
+) -> None:
+    code, report, _ = run(tmp_path, "missing_definitions.jsonl")
+    assert code == td.EXIT_OK
+    definitions = report["cohorts"]["cohort-a"]["components"]["definitions"]
+    assert definitions["label"] == "unavailable"
+    assert definitions["missing_share"] == 0.5
+    assert definitions["tokens"] > 0
+
+    spec = td.load_cohorts(COHORTS)
+    spans = td.read_spans([FIXTURES / "missing_definitions.jsonl"], spec, {})
+    first, second = sorted(spans.calls, key=lambda c: c.start_ns)
+    counts = td.DefinitionCounts()
+    with_all, without = (td.decompose_call(c, counts, spec) for c in (first, second))
+    assert with_all["definitions"].label == "estimated" and with_all["unsplit_input"].tokens == 0
+    assert without["definitions"] == td.Part(0, 0.0, "unavailable")
+    # the estimates are not scaled up: the rest of the input stays unsplit
+    assert without["system"].tokens == second.system_tokens
+    regions = sum(without[c].tokens for c in ("system", "history", "tool_results"))
+    assert without["unsplit_input"].tokens == second.input_tokens - regions > 0
+
+
+def test_an_empty_definitions_array_is_an_exact_zero() -> None:
+    spec = td.load_cohorts(COHORTS)
+    call = td.Call(
+        question="q",
+        trace_id="t",
+        start_ns=0,
+        end_ns=1,
+        model=MODEL,
+        input_tokens=100,
+        output_tokens=10,
+        cache_read=0,
+        cache_write=0,
+        reasoning=0,
+        usage_exact=True,
+        definitions_hash="empty",
+        definitions=(),
+        system_tokens=None,
+        messages=None,
+    )
+    parts = td.decompose_call(call, td.DefinitionCounts(), spec)
+    assert parts["definitions"].tokens == 0 and parts["definitions"].label == "exact"
+    assert parts["system"].label == "unavailable"
+    assert parts["unsplit_input"].tokens == 100
+
+
+def test_a_parallel_batch_adds_only_its_slowest_call_to_the_critical_path(tmp_path: Path) -> None:
+    """Tools of 200, 900 and 400 ms between two generations."""
+    _, _, records = run(tmp_path, "parallel_batch.otlp.json")
+    record = records["q-parallel"]
+    assert record["critical_tool_ms"] == 900
+    assert record["serial_tool_ms"] == 1500
+    assert (record["batches"], record["tool_calls"]) == (1, 3)
+    assert record["overlap_ms"] == 0
+    assert record["wall_ms"] == record["model_ms"] + record["critical_tool_ms"] + record["gap_ms"]
+    assert (record["wall_ms"], record["model_ms"], record["gap_ms"]) == (3100, 1900, 300)
+
+
+def _call(start_ms: int, end_ms: int) -> td.Call:
+    return td.Call(
+        "q",
+        "t",
+        start_ms * 10**6,
+        end_ms * 10**6,
+        MODEL,
+        0,
+        0,
+        0,
+        0,
+        0,
+        False,
+        None,
+        (),
+        None,
+        None,
+    )
+
+
+def _tool(start_ms: int, end_ms: int, name: str = "search_notes") -> td.ToolSpan:
+    return td.ToolSpan("q", "t", start_ms * 10**6, end_ms * 10**6, name, "", False, 0, False)
+
+
+def test_a_tool_that_ends_after_the_next_generation_starts_stays_in_its_batch() -> None:
+    calls = [_call(0, 100), _call(300, 400)]
+    tools = [_tool(150, 500), _tool(160, 200)]
+    batches = td.assign_batches(calls, tools)
+    assert [len(b) for b in batches] == [0, 2, 0]
+    split = td.time_split(calls, tools)
+    assert (split.critical_tool_ms, split.serial_tool_ms, split.batches) == (350, 390, 1)
+    # the slow tool overlaps the second generation: the overlap, not a negative gap
+    assert (split.wall_ms, split.model_ms, split.gap_ms, split.overlap_ms) == (500, 200, 0, 50)
+
+
+def test_first_evidence_ends_at_the_first_tool_result_holding_a_cited_id(tmp_path: Path) -> None:
+    """The third tool result, by end time, holds the cited id; the tokens are those of the
+    two calls that ended before it."""
+    extra = ("--citation-map", str(FIXTURES / "citation_map.jsonl"))
+    _, report, records = run(tmp_path, "first_evidence.otlp.json", extra=extra)
+    found = records["q-first-evidence"]
+    assert (found["first_evidence"], found["first_evidence_ms"]) == ("found", 2000)
+    assert found["tokens_to_first_evidence"] == (800 + 50) + (1200 + 60)
+    assert records["q-no-cite"]["first_evidence"] == "not_found"
+    assert records["q-no-entry"]["first_evidence"] == "unavailable"
+    assert report["cohorts"]["cohort-a"]["first_evidence"]["ms"]["median"] == 2000
+
+    _, _, without_map = run(tmp_path, "first_evidence.otlp.json")
+    assert {r["first_evidence"] for r in without_map.values()} == {"unavailable"}
+
+
+def test_the_harness_runs_with_no_server_no_network_and_no_credential(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("the harness opened a connection")
+
+    for name in list(os.environ):
+        if name.startswith("LOOM_") or name.endswith(("_API_KEY", "_TOKEN")) or name == "HOME":
+            monkeypatch.delenv(name)
+    monkeypatch.setattr(socket.socket, "connect", refuse)
+    monkeypatch.setattr(socket.socket, "connect_ex", refuse)
+    from server.core import ch, pg
+
+    monkeypatch.setattr(ch, "get_client", refuse)
+    for entry in ("open_pool", "connection", "connect_dedicated"):
+        monkeypatch.setattr(pg, entry, refuse)
+    extra = (
+        *("--citation-map", str(FIXTURES / "citation_map.jsonl")),
+        *("--query-log", str(FIXTURES / "query_log.jsonl")),
+        *("--integration-map", str(FIXTURES / "integration_map.json")),
+    )
+    code, report, records = run(tmp_path, *td.SELFTEST_SPANS, extra=extra)
+    assert code == td.EXIT_OK
+    assert report["cohorts"] and records
+
+
+def test_definitions_are_counted_once_per_hash_and_a_failed_count_stays_estimated(
+    tmp_path: Path,
+) -> None:
+    """The batch's two calls offer the same definitions: one request makes both exact."""
+    requests: list[httpx.Request] = []
+    extra = ("--count-endpoint", COUNT_URL)
+    code, report, records = run(
+        tmp_path / "ok", "parallel_batch.otlp.json", extra=extra, transport=counter(90, requests)
+    )
+    assert code == td.EXIT_OK
+    assert len(requests) == 1
+    body = json.loads(requests[0].content)
+    assert (body["model"], body["kind"]) == (MODEL, "definitions")
+    assert [d["name"] for d in json.loads(body["content"])] == [
+        "search_notes",
+        "read_file",
+        "loom_search",
+    ]
+    assert "authorization" not in requests[0].headers
+    assert records["q-parallel"]["labels"]["definitions"] == "exact"
+    assert records["q-parallel"]["tokens"]["definitions"] == 2 * 90
+    assert (report["counting"], report["count_failures"]) == ("exact", 0)
+
+    failing: list[httpx.Request] = []
+    code, report, records = run(
+        tmp_path / "fail",
+        "parallel_batch.otlp.json",
+        extra=extra,
+        transport=counter(90, failing, status=500),
+    )
+    assert code == td.EXIT_OK
+    assert len(failing) == 1 and report["count_failures"] == 1
+    assert records["q-parallel"]["labels"]["definitions"] == "estimated"
+
+
+def test_both_generations_of_the_conventions_give_identical_components(tmp_path: Path) -> None:
+    """The same call, once with older attribute names and per-message events, once with
+    the newer names and the input messages attribute."""
+    _, report, records = run(tmp_path, "mixed_conventions.jsonl")
+    old, new = records["q-mixed-old"], records["q-mixed-new"]
+    for key in ("tokens", "labels", "cost_usd"):
+        assert old[key] == new[key]
+    assert all(old["tokens"][c] > 0 for c in ("definitions", "system", "history", "tool_results"))
+    # a tool message carries only its call id: the tool span with that id names the tool
+    results = report["cohorts"]["cohort-a"]["components"]["tool_results"]
+    assert results["by_class"]["consumer_read"] == results["tokens"]
+
+
+def test_input_tokens_that_exclude_the_cache_are_read_as_the_uncached_share(tmp_path: Path) -> None:
+    """1,000 input tokens beside 6,000 read and 2,000 written: `auto` reads the input as
+    the uncached share, `true` as the whole input."""
+
+    def whole_input(records: dict[str, dict[str, Any]]) -> int:
+        return sum(records["q-uncached-only"]["tokens"][c] for c in td.INPUT_COMPONENTS)
+
+    _, report, records = run(tmp_path / "auto", "cached_prefix.otlp.json")
+    assert whole_input(records) == 1000 + 6000 + 2000
+    assert report["input_read_as"] == {"including_cache": 1, "uncached_only": 1}
+    markdown = (tmp_path / "auto" / "out" / "components.md").read_text()
+    assert "Input tokens include the cache: auto" in markdown
+
+    explicit = cohort_file(tmp_path, input_includes_cache="true")
+    _, report, records = run(tmp_path / "true", "cached_prefix.otlp.json", cohorts=explicit)
+    assert whole_input(records) == 6000 + 2000
+    assert report["input_includes_cache"] == "true"
+
+
+def test_an_unpriced_model_keeps_its_tokens_and_leaves_the_cohort_cost_unknown(
+    tmp_path: Path,
+) -> None:
+    _, report, records = run(tmp_path, "after_cutover.jsonl")
+    unpriced = records["q-w1-4"]
+    assert unpriced["tokens"]["unsplit_input"] == 900 and unpriced["tokens"]["output"] == 60
+    assert set(unpriced["cost_usd"].values()) == {None}
+    cohort = report["cohorts"]["cohort-a"]
+    assert cohort["cost_usd"] is None and cohort["spend_share"] is None
+    assert cohort["unpriced_share"] == pytest.approx(1 / cohort["calls"])
+    assert cohort["cost_usd_priced"] > 0
+
+
+def test_a_question_takes_the_first_cohort_rule_any_of_its_spans_matches(tmp_path: Path) -> None:
+    _, report, records = run(tmp_path, "first_evidence.otlp.json")
+    # spans of both services: the first rule wins
+    assert records["q-no-cite"]["cohort"] == "cohort-a"
+    # no rule matches: reported, never dropped
+    assert records["q-no-entry"]["cohort"] == td.UNASSIGNED
+    assert report["cohorts"][td.UNASSIGNED]["questions"] == 1
+    # the trace's root names the question for children that carry no question attribute
+    assert records["q-first-evidence"]["calls"] == 3
+
+
+def test_failed_statements_are_classed_and_re_issues_counted_within_the_window(
+    tmp_path: Path,
+) -> None:
+    extra = ("--query-log", str(FIXTURES / "query_log.jsonl"))
+    _, report, records = run(tmp_path, "parallel_batch.otlp.json", extra=extra)
+    record = records["q-parallel"]
+    assert record["failed_statements"] == 5
+    assert record["failed_by_class"] == dict.fromkeys(
+        ("unknown_column", "wrong_join", "syntax", "unknown_relation", "other"), 1
+    )
+    # a changed-shape re-issue and a same-shape retry inside the window; the statement
+    # after the syntax error comes outside it
+    assert (record["reissued_changed_shape"], record["reissued_same_shape"]) == (1, 1)
+    statements = report["cohorts"]["cohort-a"]["statements"]
+    assert statements["statements"] == 8
+    assert statements["per_turn"]["failed"] == 5 / report["cohorts"]["cohort-a"]["turns"]
+    assert report["cohorts"]["cohort-b"]["statements"] is None
+
+
+def test_a_statement_shape_ignores_its_literals() -> None:
+    assert td.statement_shape(
+        "SELECT a FROM t1 WHERE x = 'it''s'  AND n = 3.5"
+    ) == td.statement_shape("select a   from t1 where x = 'other' and n = 7")
+    assert td.statement_shape("SELECT a FROM t") != td.statement_shape("SELECT b FROM t")
+
+
+def test_each_cohort_section_carries_the_report_inputs(tmp_path: Path) -> None:
+    _, report, _ = run(tmp_path, "parallel_batch.otlp.json")
+    cohorts = report["cohorts"]
+    for section in cohorts.values():
+        assert {
+            "window_start",
+            "window_end",
+            "spend_share",
+            "traffic_share",
+            "shares",
+            "models",
+            "prompt_versions",
+            "live_query_turns",
+            "dependent_chain_turns",
+            "integrations",
+            "tool_calls_by_class",
+            "tokens_basis",
+        } <= section.keys()
+        assert (
+            section["window_start"].endswith("Z")
+            and section["window_start"] < section["window_end"]
+        )
+        assert set(section["shares"]) == {*td.COMPONENTS, "tool_time", "index_tool_time"}
+        assert sum(section["shares"][c] for c in td.COMPONENTS) == pytest.approx(1)
+        [(model, first, last)] = section["models"]
+        assert model == MODEL and section["window_start"] <= first < last <= section["window_end"]
+        assert section["tokens_basis"] == "measured"
+        assert section["integrations"] is None
+    assert sum(s["traffic_share"] for s in cohorts.values()) == pytest.approx(1)
+    assert sum(s["spend_share"] for s in cohorts.values()) == pytest.approx(1)
+    live = cohorts["cohort-b"]
+    # two sequential live-query steps chain once; two calls in one batch do not
+    assert (live["live_query_turns"], live["dependent_chain_turns"]) == (3, 1)
+    assert [v[0] for v in live["prompt_versions"]] == ["v1", "v2"]
+    markdown = (tmp_path / "out" / "components.md").read_text()
+    assert "| dependent-chain share | - | 33.3% |" in markdown
+
+    _, report, _ = run(
+        tmp_path, "parallel_batch.otlp.json", cohorts=cohort_file(tmp_path, live_query_tools=None)
+    )
+    assert report["cohorts"]["cohort-b"]["live_query_turns"] is None
+    assert report["cohorts"]["cohort-b"]["dependent_chain_turns"] is None
+
+
+def test_fallback_questions_are_counted_per_integration_and_week_after_the_cutover(
+    tmp_path: Path,
+) -> None:
+    extra = ("--integration-map", str(FIXTURES / "integration_map.json"))
+    _, report, _ = run(tmp_path, "after_cutover.jsonl", extra=extra)
+    cohort_a, cohort_b = report["cohorts"]["cohort-a"], report["cohorts"]["cohort-b"]
+    # week 1: one of four in-scope questions read through the per-system tool; the
+    # question before the cutover and the held-back one are not counted. Week 2: a
+    # lookup before a write is counted apart and is no fallback.
+    assert cohort_a["integrations"] == {
+        "integration-a": {"2026-03-02": [1, 4, 0], "2026-03-09": [0, 3, 1]}
+    }
+    assert cohort_b["integrations"] == {}
+    for section in (cohort_a, cohort_b):
+        assert sum(section["tool_calls_by_class"].values()) == section["tool_calls"]
+    assert cohort_a["tool_calls_by_class"] == {
+        "loom_read": 3,
+        "loom_write": 0,
+        "consumer_read": 4,
+        "consumer_write": 1,
+        "other": 1,
+    }
+    markdown = (tmp_path / "out" / "components.md").read_text()
+    assert "| integration-a, 2026-03-02 | 1 of 4 (lookups 0) | - |" in markdown
+
+    _, report, _ = run(tmp_path, "after_cutover.jsonl")
+    assert report["cohorts"]["cohort-a"]["integrations"] is None
+
+
+def test_gzipped_spans_in_a_directory_read_like_the_plain_file(tmp_path: Path) -> None:
+    spans = tmp_path / "spans" / "nested"
+    spans.mkdir(parents=True)
+    (spans / "batch.otlp.json.gz").write_bytes(
+        gzip.compress((FIXTURES / "parallel_batch.otlp.json").read_bytes())
+    )
+    (spans / "notes.txt").write_text("not spans")
+    _, _, plain = run(tmp_path / "plain", "parallel_batch.otlp.json")
+    _, _, zipped = run(tmp_path / "zipped", tmp_path / "spans")
+    assert zipped == plain
+
+
+def _write(tmp_path: Path, name: str, content: Any) -> Path:
+    path = tmp_path / name
+    path.write_text(content if isinstance(content, str) else json.dumps(content))
+    return path
+
+
+@pytest.mark.parametrize(
+    ("case", "field"),
+    [
+        ("cohort_version", "version must be 1"),
+        ("unknown_tool_class", "tool_classes[0] names unknown class 'reader'"),
+        (
+            "unknown_cohort",
+            "integrations[0].cohorts names a cohort the cohort file lacks (cohort-z)",
+        ),
+        ("naive_cutover", "integrations[0].cutover is naive"),
+        ("missing_spans", "missing.jsonl: no such file"),
+        ("query_log_section", "query log given but the cohort file has no query_log section"),
+        ("no_generation", "no generation span in 1 files"),
+    ],
+)
+def test_a_setup_error_exits_2_with_one_line_naming_the_field(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], case: str, field: str
+) -> None:
+    spans: list[str | Path] = ["parallel_batch.otlp.json"]
+    cohorts, extra = COHORTS, ()
+    imap = json.loads((FIXTURES / "integration_map.json").read_text())
+    if case == "cohort_version":
+        cohorts = cohort_file(tmp_path, version=2)
+    elif case == "unknown_tool_class":
+        cohorts = cohort_file(tmp_path, tool_classes=[["read_*", "reader"]])
+    elif case in ("unknown_cohort", "naive_cutover"):
+        integration = imap["integrations"][0]
+        if case == "unknown_cohort":
+            integration["cohorts"] = ["cohort-z"]
+        else:
+            integration["cutover"] = "2026-03-02T00:00:00"
+        extra = ("--integration-map", str(_write(tmp_path, "map.json", imap)))
+    elif case == "missing_spans":
+        spans = [tmp_path / "missing.jsonl"]
+    elif case == "query_log_section":
+        cohorts = cohort_file(tmp_path, query_log=None)
+        extra = ("--query-log", str(FIXTURES / "query_log.jsonl"))
+    else:
+        span = {"trace_id": "t", "span_id": "s", "name": "GET /", "attributes": {"session.id": "q"}}
+        spans = [_write(tmp_path, "http.jsonl", json.dumps(span) + "\n")]
+    code, report, _ = run(tmp_path, *spans, cohorts=cohorts, extra=extra)
+    assert code == td.EXIT_SETUP and not report
+    err = capsys.readouterr().err.strip()
+    assert len(err.splitlines()) == 1 and field in err
+
+
+def test_the_cohorts_flag_is_required(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exit_:
+        td.main([str(FIXTURES / "parallel_batch.otlp.json")])
+    assert exit_.value.code == td.EXIT_SETUP
+    assert "--cohorts" in capsys.readouterr().err
+
+
+def test_selftest_passes(capsys: pytest.CaptureFixture[str]) -> None:
+    assert td.main(["--selftest"]) == td.EXIT_OK
+    assert capsys.readouterr().out.strip() == "selftest ok"
