@@ -195,8 +195,7 @@ def _parse(
     return out, seen
 
 
-# Rows a page of the first boot's copy reads.
-_COPY_PAGE = 1000
+_COPY_PAGE = 1000  # not a setting: rows a page of the copy reads and inserts
 
 
 def copy_step(ch: Any) -> Step:
