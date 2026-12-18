@@ -16,7 +16,9 @@ credential's, and `past_rate_limit_sync` does so for a blocking client.
 refuses it as contended. `as_person` runs an in-process handler call as a person's token.
 `letters_id` draws a random id of letters alone, for a value the server is to grade no
 sensitivity. `auth_on` tells whether the server checks bearers. `register_rows` writes
-namespace registry rows where the server keeps them.
+namespace registry rows where the server keeps them, and `seed_namespaces` does so for a
+sync test seeding an org no server has read. `in_postgres` runs a Postgres call from a
+sync helper.
 """
 
 from __future__ import annotations

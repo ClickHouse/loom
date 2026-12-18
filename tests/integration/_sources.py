@@ -6,6 +6,7 @@ a seed leaves out; under the Postgres authority the registry is a Postgres head
 from __future__ import annotations
 
 import json
+import uuid
 from typing import Any
 
 from server.core import pg
@@ -34,6 +35,8 @@ def seed_source(
             "org": org,
             "namespace": ns,
             "name": name,
+            # Its own id: Postgres keeps one source per (org, source_id).
+            "source_id": str(uuid.uuid4()),
             "kind": "gdrive",
             "config_json": json.dumps(CONFIG),
             "credential_enc": credential,
@@ -57,7 +60,7 @@ def put_source(ch: Any, row: dict[str, Any]) -> None:
                 f"DELETE FROM {pg_sources.TABLE} WHERE org = $1 AND namespace = $2 AND name = $3",
                 *key.values(),
             )
-            await pg_sources.copy(conn, stored)
+            assert await pg_sources.copy(conn, stored) == 1, key
 
     in_postgres(copy)
 
