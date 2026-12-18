@@ -304,7 +304,7 @@ def test_without_a_kind_it_prints_each_kind_and_lists_nothing(
     assert "deploy/window" not in out
 
 
-def test_by_default_a_kind_with_nothing_waiting_is_named_on_one_line(
+def test_by_default_the_kinds_with_nothing_waiting_are_counted_on_one_line(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when a kind with nothing waiting prints its three lines without `-v`, or is
@@ -322,7 +322,7 @@ def test_by_default_a_kind_with_nothing_waiting_is_named_on_one_line(
     _, out, _ = _run(capsys, "--kind", "stale_verification")
     assert out.startswith("conflict: ") and "\nstale_verification: 0 waiting, " in out
     # The kind it names is no longer idle; the other idle kind still is.
-    assert "nothing waiting in the other 1 kind (-v prints each)" in out.split("\n")
+    assert "nothing waiting in the other kind (-v prints it)" in out.split("\n")
 
 
 def test_with_nothing_waiting_one_line_names_the_namespace_read(
@@ -332,20 +332,26 @@ def test_with_nothing_waiting_one_line_names_the_namespace_read(
     idle = (BY_NAME["stale_verification"], BY_NAME["duplicate"])
     _wired(monkeypatch, tmp_path, _Server(kinds=idle))
     code, out, err = _run(capsys)
-    assert (code, out, err) == (0, "nothing waiting in team: 2 kinds read (-v prints each)\n", "")
+    assert (code, out, err) == (
+        0,
+        "nothing waiting in the 2 kinds read in team (-v prints each)\n",
+        "",
+    )
 
 
-def test_a_kind_prints_what_its_rows_are_and_v_why_in_full(
+def test_a_waiting_kind_prints_its_whole_reason(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Fails when a kind prints its whole reason by default, a paragraph of who settles it
-    and how, or when `-v` leaves any of it out."""
-    _wired(monkeypatch, tmp_path, _Server())
-    proposal = BY_NAME["proposal"].reason
-    gist = proposal.partition(". ")[0] + "."
-    assert len(gist.split()) < len(proposal.split()) // 2
-    assert _headers(_run(capsys)[1])["proposal"][1] == f"  {gist}"
-    assert _headers(_run(capsys, "-v")[1])["proposal"][1] == f"  {proposal}"
+    """Fails when a kind with something waiting prints less than its reason: a waiting
+    review would read as one the header's role settles, and an agent's token cannot."""
+    monkeypatch.setitem(TOTALS, "review", 1)
+    _wired(monkeypatch, tmp_path, _Server(kinds=(BY_NAME["review"],)))
+    code, out, err = _run(capsys)
+    assert (code, err) == (0, "")
+    header, reason = out.split("\n")[:2]
+    assert header == "review: 1 waiting, settled by writer (stewardship.review)"
+    assert "A signed-in person who can write the namespace records a review; an agent's" in reason
+    assert "token cannot." in reason
 
 
 def test_without_a_namespace_it_reads_the_tokens_first(
@@ -1037,7 +1043,7 @@ def test_upstream_changes_print_under_their_upstream_with_the_commands_that_sett
         " settled by writer (memory.link)"
     )
     assert lines[first + 1 : first + 3] == [
-        f"  {BY_NAME['upstream_changed'].reason.partition('. ')[0]}.",
+        f"  {BY_NAME['upstream_changed'].reason}",
         f"  settle one with `python -m loom call memory.link --namespace team {session}`"
         f" {SETTLE_HINT}",
     ]

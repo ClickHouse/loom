@@ -508,7 +508,7 @@ def test_every_console_line_of_an_sdk_command_parses(page: Path) -> None:
     assert not console_faults(page)
 
 
-def test_the_worklist_sample_names_every_kind_as_the_command_prints_it() -> None:
+def test_the_worklist_sample_reads_as_the_command_prints_it() -> None:
     assert not worklist_faults(GUIDE)
 
 
@@ -572,14 +572,17 @@ def _idle_kinds_miscounted() -> str:
     two kinds."""
     sample = _worklist_sample_of(KINDS, idle=KINDS[-1].kind)
     return sample.replace(
-        "nothing waiting in the other 1 kind ", "nothing waiting in the other 2 kinds "
+        "nothing waiting in the other kind (-v prints it)",
+        "nothing waiting in the other 2 kinds (-v prints each)",
     )
 
 
 def test_a_kind_with_no_header_is_read_as_none_waiting(tmp_path: Path) -> None:
     page = tmp_path / "page.md"
     page.write_text(_worklist_sample_of(KINDS, idle=KINDS[-1].kind), encoding="utf-8")
-    assert "\nnothing waiting in the other 1 kind " in page.read_text(encoding="utf-8")
+    assert "\nnothing waiting in the other kind (-v prints it)\n" in page.read_text(
+        encoding="utf-8"
+    )
     assert not worklist_faults(page)
 
 

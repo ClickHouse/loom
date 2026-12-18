@@ -891,53 +891,52 @@ loom call namespace.findings_history namespace=<ns> days:=30
 `loom worklist` prints what waits for a person's decision in a namespace, by kind, as
 [`namespace.worklist`](../features/namespaces-and-sharing.md#the-worklist) answers it:
 each kind with something waiting, its total, the role and the operation that settle it,
-and what its rows are, the first sentence of the server's reason. One line after them
-counts the kinds with nothing waiting; `-v` prints those as the others and every reason
-in full. `--namespace` defaults to the token's first namespace. It lists nothing until
-`--kind` names a kind, which adds that kind's rows (10 by default, `--limit` up to 100).
-A row prints its key, its writer and how often its key was served to agents, never its
-value.
+and why its rows wait. One line after them counts the kinds with nothing waiting, and
+`-v` prints those as the others. `--namespace` defaults to the token's first namespace.
+It lists nothing until `--kind` names a kind, which adds that kind's rows (10 by default,
+`--limit` up to 100). A row prints its key, its writer and how often its key was served
+to agents, never its value.
 
 ```console
 $ loom worklist --namespace support
 conflict: 12 waiting in 7 conflicts, settled by admin (conflicts.resolve)
-  The row contradicts another live row of the namespace; both stay marked as conflicted until the pair is settled.
+  The row contradicts another live row of the namespace; both stay marked as conflicted until the pair is settled. An admin of the namespace settles it; in an agent's own namespace that agent settles it too.
   settle one with `loom call conflicts.resolve --namespace support` (add `--help` for its fields; this command's `--json` prints each row's ids)
 definition_dispute: 1 waiting, settled by writer (memory.update_by_id)
-  Two or more current definitions of one name in the namespace disagree and none is preferred, so a reader is served one of them or told to ask.
+  Two or more current definitions of one name in the namespace disagree and none is preferred, so a reader is served one of them or told to ask. A writer revises the definition that is wrong; an admin can instead record that both apply.
   read one with `loom definitions disputes --term REF --namespace support` (REF: a row's first cell, listed with `--kind definition_dispute`)
 user_contradicted: 1 waiting, settled by writer (memory.update_by_id)
-  Two or more people said in coding sessions that were served this memory that it is wrong, and it still holds the text they saw.
+  Two or more people said in coding sessions that were served this memory that it is wrong, and it still holds the text they saw. A writer revises it, which clears the mark; if it still holds, an admin dismisses the corrections with memory.user_corrections.dismiss.
   settle one with `loom call memory.update_by_id --namespace support` (add `--help` for its fields; this command's `--json` prints each row's ids)
 evidence_changed: 1 waiting, settled by writer (memory.update_by_id)
-  The fact cites a document whose title or text has changed since it was cited, or that was deleted.
+  The fact cites a document whose title or text has changed since it was cited, or that was deleted. Read the document and save the fact's text, changed or not: the save stands behind the text as it is now.
   settle one with `loom call memory.update_by_id --namespace support` (add `--help` for its fields; this command's `--json` prints each row's ids)
 upstream_changed: 3 waiting on 2 changed upstreams, settled by writer (memory.link)
-  The memory rests on another through a depends_on or derived_from edge, and that memory was revised, superseded, retired or expired after this one was written or last confirmed.
+  The memory rests on another through a depends_on or derived_from edge, and that memory was revised, superseded, retired or expired after this one was written or last confirmed. Read the change first. A writer settles the note on the edge by writing the edge again with memory.link, which settles it for every row at the memory's key; when the upstream was replaced at another key, point the edge at the replacement instead, since an edge left on the old key never raises a note again. Revising the memory (memory.update_by_id) or verifying it (memory.verify) also settles its note and leaves its edges where they are. The settle applies to the memory that rests on the change, never to the upstream.
   settle one with `loom call memory.link --namespace support` (add `--help` for its fields; this command's `--json` prints each row's ids)
 stale_section: 4 waiting, settled by writer (knowledge.update_metadata)
-  A document section may no longer match what it describes: code it is anchored to changed, moved or went, or a document it was built from changed.
+  A document section may no longer match what it describes: code it is anchored to changed, moved or went, or a document it was built from changed. A writer fixes the text where it is owned (knowledge.upsert; a repository document's file, which the mirror copies) or, after reading the change, confirms it with knowledge.update_metadata.
   settle one with `loom call knowledge.update_metadata --namespace support` (add `--help` for its fields; this command's `--json` prints each row's ids)
 report: 2 waiting, settled by admin (knowledge.reports.update)
-  Someone reported that knowledge is missing, incorrect or outdated, and the report is open, taken or waits for evidence.
+  Someone reported that knowledge is missing, incorrect or outdated, and the report is open, taken or waits for evidence. A namespace admin takes it, then resolves it with the revision that corrected the target or dismisses it with a reason.
   read one with `loom reports show REF --namespace support` (REF: a row's first cell, listed with `--kind report`)
 review: 2 waiting, settled by writer (stewardship.review)
-  The item is under stewardship and its review needs a person: no review is recorded, the content changed since the last one, the last one asked for a correction or for evidence, the review ran out, or the item is unavailable.
+  The item is under stewardship and its review needs a person: no review is recorded, the content changed since the last one, the last one asked for a correction or for evidence, the review ran out, or the item is unavailable. A signed-in person who can write the namespace records a review; an agent's token cannot. An unavailable item leaves the list when it is live again or an admin ends its stewardship.
   read one with `loom stewardship show --kind KIND REF --namespace support` (REF: a row's first cell, listed with `--kind review`; KIND: its target's kind, memory or document; a memory also takes `--agent AGENT`, the agent in its brackets)
 discussion_decision: 2 waiting, settled by writer (decision.review)
-  A decision mined from a meeting or a chat conversation in the last 30 days waits for a person: readers are served it as unconfirmed.
+  A decision mined from a meeting or a chat conversation in the last 30 days waits for a person: readers are served it as unconfirmed. A writer of the namespace confirms it, corrects it or marks it wrong, and a person who took part in the conversation confirms it with read access. The count can hold a decision a review confirmed moments ago.
   read one with `loom review show REF --namespace support` (REF: a row's first cell, listed with `--kind discussion_decision`)
 proposal: 3 waiting, settled by admin (memory.proposal_decide)
-  The row was written as a proposal and waits for a person to accept or reject it.
+  The row was written as a proposal and waits for a person to accept or reject it. A signed-in admin of the namespace who did not propose it accepts it, and an admin rejects it; in a namespace that is its writer's own, the writer keeps or drops a session memory it wrote. Outside the caller's own namespace a session memory another writer captured waits unseen for its writer and is not counted, as memory.proposals leaves it out. Its served count holds the reads of every live copy of its key; 0 means no read returned the key, and a read returns a proposal only when it asks for proposals.
   read one with `loom proposals show REF --namespace support` (REF: a row's first cell, listed with `--kind proposal`)
 duplicate: 1 waiting, settled by admin (memory.dedup_resolve)
-  The row was stored as a duplicate of another live row of the namespace, the same fact in other words, and readers are served the other row in its place.
+  The row was stored as a duplicate of another live row of the namespace, the same fact in other words, and readers are served the other row in its place. An admin keeps one of the two, which deletes the other (it can be restored for 14 days), or keeps both. A duplicate whose other row was deleted is made active again by memory.resolve_orphan_duplicates.
   read one with `loom call memory.dedup_list --namespace support` (it lists each duplicate under its canonical, with the ids and the canonical key `memory.dedup_resolve` takes)
 learning: 3 waiting, settled by admin (learnings.review)
-  A seeder proposed a candidate for promotion: a fact several memories support, a rule people told an assistant, or a definition drafted from the query history or a knowledge gap, which only an admin is shown.
+  A seeder proposed a candidate for promotion: a fact several memories support, a rule people told an assistant, or a definition drafted from the query history or a knowledge gap, which only an admin is shown. It is not a fact, and no reader is served it until an admin promotes or rejects it.
   read one with `loom learnings show REF --source-kind SEEDER --namespace support` (REF: a row's first cell, listed with `--kind learning`; SEEDER: its producer, the cell after REF)
 curator_draft: 2 waiting, settled by admin (learnings.review)
-  The curator drafted an answer to a repeated question or to a missing-knowledge report from a shared document.
+  The curator drafted an answer to a repeated question or to a missing-knowledge report from a shared document. It is a candidate, not a fact, and no reader is served it until an admin accepts or rejects it.
   read one with `loom learnings show REF --source-kind curator_draft --namespace support` (REF: a row's first cell, listed with `--kind curator_draft`)
 skill_draft: 1 waiting, settled by admin (skill.decide)
   A saved revision of one of the namespace's skills is a draft: no reader is served it until an admin publishes it or sends it back.
@@ -946,15 +945,15 @@ document_draft: 1 waiting, settled by writer (knowledge.draft_decide)
   An agent's edit to a published document, or its new document that replaces one, is held as a draft: readers get the published revision until a person with writer role publishes the draft, or rejects it with a note.
   settle one with `loom call knowledge.draft_decide --namespace support` (add `--help` for its fields; this command's `--json` prints each row's ids)
 suite_draft: 1 waiting, settled by admin (knowledge.suites.publish)
-  An agent filed a draft case for the regression suite, and nobody has taken or dismissed it.
+  An agent filed a draft case for the regression suite, and nobody has taken or dismissed it. A draft is in no revision of the suite until an admin publishes a case under its id; an admin who dismisses it ends the wait too.
   read one with `loom suites show REF --namespace support` (REF: a row's first cell, listed with `--kind suite_draft`)
 question: 2 waiting, settled by writer (question.answer)
-  An agent asked a person a question and waits for the answer.
+  An agent asked a person a question and waits for the answer. A writer of the namespace answers it with question.answer, or dismisses it with task.cancel; the list holds the questions for the caller and for anyone.
   settle one with `loom call question.answer --namespace support` (add `--help` for its fields; this command's `--json` prints each row's ids)
 correction: 1 waiting, settled by admin (knowledge.corrections.apply)
-  The correction stopped before it ended, or ended with a change plan that waits for review.
+  The correction stopped before it ended, or ended with a change plan that waits for review. A signed-in admin of the namespace who did not prepare the plan accepts it; the correction's opener or an admin rejects it, or cancels a correction that stopped.
   read one with `loom corrections show REF --namespace support` (REF: a row's first cell, listed with `--kind correction`)
-nothing waiting in the other 1 kind (-v prints each)
+nothing waiting in the other kind (-v prints it)
 $ loom worklist --namespace support --kind conflict --limit 2
 ...
 conflict: 2 of 12 listed

@@ -14,15 +14,14 @@ Without `--kind` the command prints each kind `namespace.worklist` read for you 
 something waiting, in the server's fixed order, on three lines: its name, how many things
 of it wait (`at least N` when the read stopped at a scan cap) and, for `upstream_changed`,
 on how many changed upstream keys or, for `conflict`, in how many open conflicts, and the
-role and the operation that settle it; what its rows are, the first sentence of the
-server's reason (`-v` prints all of it, which says who settles one and how); and the
-command to run next. That is the command that reads one row of the kind (for
-`duplicate`, the listing that holds the ids its settling operation takes), or
-`loom call <operation>` on its settling operation where no command reads one, to which
-`--help` adds the operation's fields. Nothing is listed. One line counts the kinds with
-nothing waiting, `nothing waiting in the other N kinds`, or with nothing waiting at all,
-`nothing waiting in <namespace>: N kinds read`; `-v` prints them as the others, and
-`--kind` prints the kind it names either way.
+role and the operation that settle it; why its rows wait; and the command to run next.
+That is the command that reads one row of the kind (for `duplicate`, the listing that
+holds the ids its settling operation takes), or `loom call <operation>` on its settling
+operation where no command reads one, to which `--help` adds the operation's fields.
+Nothing is listed. One line counts the kinds with nothing waiting, `nothing waiting in
+the other N kinds`, or, when nothing waits at all, `nothing waiting in the N kinds read
+in <namespace>`; `-v` prints them as the others, each with its reason, and `--kind`
+prints the kind it names either way.
 
 In a printed command `REF` stands for the first cell of a row as `--kind` lists it,
 `KIND` and `AGENT` for the row's target kind and the agent in its brackets, `SEEDER` for
@@ -152,7 +151,10 @@ def add_parser(sub: Any) -> None:
     )
     p.add_argument("--namespace", help="the namespace to read (default: the token's first)")
     p.add_argument(
-        "-v", "--verbose", action="store_true", help="also print the kinds with nothing waiting"
+        "-v",
+        "--verbose",
+        action="store_true",
+        help="also print the kinds with nothing waiting, each with its reason",
     )
     p.add_argument("--kind", metavar="K", help="also list this kind's rows")
     p.add_argument(
@@ -204,26 +206,14 @@ def _upstreams(count: object) -> str:
     return f"{_line(count)} changed upstream{'' if count == 1 else 's'}"
 
 
-def _gist(reason: str) -> str:
-    """The first sentence of a kind's reason: what its rows are. The rest says who
-    settles one and how, which `-v` prints."""
-    head, sep, _ = reason.partition(". ")
-    return f"{head}." if sep else reason
-
-
 def _kind_lines(
-    kind: Mapping[str, Any],
-    program: Sequence[str],
-    namespace: str,
-    session: Sequence[str],
-    verbose: bool = False,
+    kind: Mapping[str, Any], program: Sequence[str], namespace: str, session: Sequence[str]
 ) -> list[str]:
     """One kind: its name, its total and, under `upstream_changed`, on how many changed
     upstream keys or, under `conflict`, in how many open conflicts, who settles it with
-    which operation, why its rows wait (its first sentence, all of it with `verbose`),
-    then the command that reads one of them or, with none, settles one."""
+    which operation, why its rows wait, then the command that reads one of them or, with
+    none, settles one."""
     name, settle_op = _line(kind.get("kind")), str(kind.get("settle_op") or "")
-    reason = str(kind.get("reason") or "-")
     floor = "at least " if kind.get("capped") else ""
     total = f"{floor}{_line(kind.get('total', 0))} waiting"
     if kind.get("groups_total") is not None:
@@ -233,7 +223,7 @@ def _kind_lines(
     lines = [
         f"{name}: {total},"
         f" settled by {_line(kind.get('settle_role') or '-')} ({_line(settle_op or '-')})",
-        f"  {_line(reason if verbose else _gist(reason))}",
+        f"  {_line(kind.get('reason') or '-')}",
     ]
     if read := READ_COMMANDS.get(str(kind.get("kind"))):
         words, more = read[0].split(), read[1]
@@ -492,16 +482,19 @@ def render(
     verbose: bool = False,
 ) -> str:
     """The worklist as lines: every kind that was read with something waiting, `kind`
-    and with `verbose` the others too, then the names of the rest, the kinds that were not
-    read, then the rows of `kind` when one was named. `program`, `namespace` and `session`
+    and with `verbose` the others too, then one line that counts the rest, the kinds that
+    were not read, then the rows of `kind` when one was named. `program`, `namespace` and `session`
     are the words the printed commands start with, name and end with."""
     kinds = _mappings(answer.get("kinds"))
     shown = [k for k in kinds if verbose or k.get("total") or (kind and k.get("kind") == kind)]
-    lines = [line for k in shown for line in _kind_lines(k, program, namespace, session, verbose)]
+    lines = [line for k in shown for line in _kind_lines(k, program, namespace, session)]
     if idle := [k for k in kinds if k not in shown]:
-        counted = _plural(len(idle), "kind")
-        where = f"the other {counted}" if shown else f"{_line(namespace)}: {counted} read"
-        lines.append(f"nothing waiting in {where} (-v prints each)")
+        one = len(idle) == 1
+        if shown:
+            where = "the other kind" if one else f"the other {len(idle)} kinds"
+        else:
+            where = f"the {_plural(len(idle), 'kind')} read in {_line(namespace)}"
+        lines.append(f"nothing waiting in {where} (-v prints {'it' if one else 'each'})")
     not_listed = _mappings(answer.get("not_listed"))
     if not_listed:
         lines += ["not listed", *(_not_listed_line(k) for k in not_listed)]
