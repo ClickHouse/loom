@@ -179,6 +179,23 @@ class _ErasureStepResult(BaseModel):
     notes: str = ""
 
 
+# The legal-hold fields of an erasure, answered only to the admins of the namespaces
+# holding its skipped documents and dropped when None.
+ERASURE_HOLD_FIELDS = ("held_skipped", "waiting_on_holds", "holds_partial")
+
+
+class WaitingOnHold(BaseModel):
+    # The hold that keeps the documents, as "H-7"; null when no active hold keeps them any
+    # more: their hold was released, and the release leg erases them on its next pass.
+    hold_id: str | None
+    # The namespace of the hold and its documents.
+    namespace: str
+    # Documents of the erasure the hold keeps, not erased yet.
+    documents: int
+    # Turns of a speaker erasure the hold keeps.
+    turns: int = 0
+
+
 class MemoriesWrittenLeft(BaseModel):
     # A namespace holding memories the erased user wrote under their own account.
     namespace: str
@@ -213,6 +230,15 @@ class ErasureRequestOutput(BaseModel):
     verified_at: datetime | None = None
     # Complete census counts including zeros, or `None` when unavailable or withheld.
     census: dict[str, int] | None = None
+    # Documents the erasure skipped because a legal hold covered them, as `erasure.status`
+    # answers them; namespace admins of their namespaces and org admins, less the
+    # restricted namespaces and collections an org admin may not read.
+    held_skipped: int | None = None
+    # Those not erased yet, by the hold that keeps them; the same readers.
+    waiting_on_holds: list[WaitingOnHold] | None = None
+    # True when the erasure's scope reaches namespaces whose legal holds you may not read,
+    # so the two fields above may leave some out; the same readers.
+    holds_partial: bool | None = None
     # Always true: every erasure deletes its scope's rows and never tombstones them.
     purge: bool = True
     # Failure reason, or `""` on success; withheld mirror receipts use `ERASURE_FAILED`
@@ -234,6 +260,10 @@ class ErasureRequestOutput(BaseModel):
     # True when more namespaces hold such memories than the list names.
     memories_written_left_truncated: bool = False
 
+    @model_serializer(mode="wrap")
+    def _omit_hold_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        return omit_none(handler(self), ERASURE_HOLD_FIELDS)
+
 
 # ============================================================
 # erasure.status
@@ -252,23 +282,6 @@ class SourceWithoutReader(BaseModel):
     name: str
     # The source's kind, as `knowledge.source.list` answers it (`mcp` for a worker source).
     kind: str
-
-
-# The legal-hold fields of an erasure, answered only to the admins of the namespaces
-# holding its skipped documents and dropped when None.
-ERASURE_HOLD_FIELDS = ("held_skipped", "waiting_on_holds", "holds_partial")
-
-
-class WaitingOnHold(BaseModel):
-    # The hold that keeps the documents, as "H-7"; null when no active hold keeps them any
-    # more: their hold was released, and the release leg erases them on its next pass.
-    hold_id: str | None
-    # The namespace of the hold and its documents.
-    namespace: str
-    # Documents of the erasure the hold keeps, not erased yet.
-    documents: int
-    # Turns of a speaker erasure the hold keeps.
-    turns: int = 0
 
 
 class ErasureStatusOutput(BaseModel):
@@ -369,7 +382,7 @@ class ErasureStatusOutput(BaseModel):
 
 
 # ============================================================
-# erasure.export — the rows about a user or namespace, as one dump
+# erasure.export — the rows about a user, a namespace or a namespace list, as one dump
 # ============================================================
 
 

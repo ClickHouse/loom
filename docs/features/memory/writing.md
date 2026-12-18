@@ -1378,7 +1378,7 @@ a `code` with its `reason` sentence. A client shows a code it does not know by i
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `""`               | The key is decided                                                                                                       | `""`                                                                                                                                                                        |
 | `not_found`        | No live row holds the key                                                                                                | `no memory holds this key`                                                                                                                                                  |
-| `not_proposed`     | The key's newest row is not pending                                                                                      | `not a proposal (status <status>)`                                                                                                                                          |
+| `not_proposed`     | No row of the key is pending                                                                                             | `not a proposal (status <status>)`                                                                                                                                          |
 | `hash_required`    | The call sent no hash for the key                                                                                        | `send the content hash of the text you read for this key`                                                                                                                   |
 | `changed`          | The hash names no pending row of the key                                                                                 | `the text changed since it was read; read it again`                                                                                                                         |
 | `ambiguous`        | Several pending rows of the key match                                                                                    | `several pending proposals of this key match`                                                                                                                               |
@@ -1401,8 +1401,9 @@ nothing; a decided key that still holds a pending proposal of other text answers
 between the call's read and its write, the call answers 503 `ADMISSION_CONTENDED` and
 writes no row of the batch; the retry answers each key. A decision sent while another
 call decides the same row writes nothing for its key and answers as the same decision
-sent after that call does: `not_proposed` with the status the row now holds
-(`not_rejected` for a reopen), or that 503. One call's decisions are one insert into
+sent after that call does: `changed` while another pending row of the key waits, else
+`not_proposed` with the status of the row a read of the key serves (`not_rejected` for a
+reopen), or that 503. One call's decisions are one insert into
 the audit log.
 
 ### The labelled proposal set

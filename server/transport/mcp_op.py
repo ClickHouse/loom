@@ -705,6 +705,10 @@ def route(
         emit_token_refusal(op.name, auth, error_code=code)
         # The op's arguments ride the refusal, so the retry needs no help call.
         row = {k: v for k, v in _row(op).items() if k != "purpose"}
-        return req, _result(req.get("id"), {**body, **row}, error=True)
+        body = {**body, **row}
+        if op.error_detail is not None:
+            # The op's own fields, as on its other refusals, before the text is rendered.
+            body = op.error_detail(body, 0)
+        return req, _result(req.get("id"), body, error=True)
     rewritten = {**req, "params": {**params, "name": op.mcp_tool_name, "arguments": dict(raw)}}
     return rewritten, None

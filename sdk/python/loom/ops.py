@@ -15343,6 +15343,9 @@ class ErasureRequestOutput(TypedDict, total=False):
     residue: NotRequired[dict[str, int]]
     verified_at: NotRequired[Optional[str]]
     census: NotRequired[Optional[dict[str, int]]]
+    held_skipped: NotRequired[Optional[int]]
+    waiting_on_holds: NotRequired[Optional[list["WaitingOnHold"]]]
+    holds_partial: NotRequired[Optional[bool]]
     purge: NotRequired[bool]
     failure_reason: NotRequired[str]
     steps_completed: NotRequired[list[str]]
@@ -30006,6 +30009,7 @@ class NamespaceEntry(TypedDict, total=False):
     review_policy: NotRequired[str]
     user_corrections: NotRequired[Optional[bool]]
     link_suggestions: NotRequired[Optional[bool]]
+    classification: NotRequired[Literal["standard", "restricted"]]
     created_at: Required[str]  # date-time as ISO-8601 text
     updated_at: Required[str]  # date-time as ISO-8601 text
 

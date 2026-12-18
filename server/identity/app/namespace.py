@@ -999,6 +999,7 @@ _LISTED = (
     "review_policy",
     "user_corrections",
     "link_suggestions",
+    "classification",
     "created_at",
     "updated_at",
 )
@@ -1051,7 +1052,7 @@ async def _listed_in_clickhouse(
         where.append("hasAny(tags, {tags:Array(String)})")
         params["tags"] = input.tags
     columns = ", ".join(
-        "toString(visibility) AS visibility" if c == "visibility" else c for c in _LISTED
+        f"toString({c}) AS {c}" if c in ("visibility", "classification") else c for c in _LISTED
     )
     return await get_client().query_all(
         f"""
@@ -1115,6 +1116,9 @@ async def handle_namespace_list(input: NamespaceListInput) -> NamespaceListOutpu
                 review_policy=review_policy.served(r.get("review_policy")),
                 user_corrections=_switch(r.get("user_corrections")),
                 link_suggestions=_switch(r.get("link_suggestions")),
+                classification=(
+                    "restricted" if r.get("classification") == "restricted" else "standard"
+                ),
                 created_at=r["created_at"],
                 # An auto-registered row's version is the epoch; it was last changed when made.
                 updated_at=max(r["updated_at"], r["created_at"]),

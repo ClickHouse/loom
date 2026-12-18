@@ -608,7 +608,9 @@ The LangGraph and Strands adapters import without their framework installed. See
 Every error subclasses `loom.errors.LoomError` and carries `.code` (the
 server's `detail.code`), `.status`, `.request_id` and `.detail` (the server's
 whole `detail` object: a 422's `errors`, a `SCHEMA_PENDING`'s `table` and
-`migration`). The class follows `detail.code`, else the HTTP status when the
+`migration`, an assistant error's `reason`, `next_step` and `outcome`
+([failures and next steps](../architecture/assistant.md#failures-and-next-steps))). The
+class follows `detail.code`, else the HTTP status when the
 body has no code (`loom.errors.from_response`); a 429 is always `RateLimited`
 and a 5xx always a `BackendUnavailable`.
 

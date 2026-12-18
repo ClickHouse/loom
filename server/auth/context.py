@@ -528,6 +528,19 @@ def flat_star_claim(auth: AuthInfo) -> bool:
     return "*" in auth.namespaces and not auth.has_ns_roles() and not auth.creator
 
 
+def reads_past_claims(auth: AuthInfo) -> bool:
+    """Whether the gate admits `auth` in its own org past the namespaces its claim names
+    and its grants: a platform or org admin's own reach there (`authz.own_reach`), or a
+    flat `*` claim (`flat_star_claim`) in a tenant org (not blank, `-` or `*`). A
+    restricted namespace and a collection keep their own gates either way, and an org
+    admin's reach covers no repository. `/v1/whoami` answers it, so the dashboard opens a
+    link to such a namespace."""
+    from server.auth.authz import own_reach
+    from server.core.cell import ORG_FREE
+
+    return own_reach(auth, auth.org) or (flat_star_claim(auth) and auth.org not in ORG_FREE)
+
+
 def reads_every_namespace(auth: AuthInfo, org: str) -> bool:
     """Whether `auth` reads `org` whole, but for the restricted namespaces it holds no
     grant for and, by an org admin's reach, the repositories it does not read
@@ -617,6 +630,7 @@ __all__ = [
     "readable_collections",
     "readable_named_claims",
     "reads_every_namespace",
+    "reads_past_claims",
     "resolve_my_namespaces",
     "resolve_org_scope",
     "restricted_hidden",

@@ -46,10 +46,11 @@ SDK_COMMANDS = {
     "holds": "Place, change, list, read and release a namespace's legal holds, with what each "
     "covers and what a release lets run (`loom holds --help`).",
     "audit": "Check whether and why one document was deleted (`loom audit --help`).",
-    "erasure": "Preview one person's words in a namespace's meetings and chats, with what "
-    "could not be checked, names they may appear under and titles that name them, erase "
-    "what the preview answered, follow the erasures, and list or remove the words they keep "
-    "out of later syncs (`loom erasure --help`).",
+    "erasure": "Erase or export what is filed under a user id or namespaces; preview one "
+    "person's words in a namespace's meetings and chats, with what could not be checked, "
+    "names they may appear under and titles that name them, and erase what the preview "
+    "answered; follow the erasures, and list or remove the words they keep out of later "
+    "syncs (`loom erasure --help`).",
     "sources": "Read and change one source's retention and exclusion rules, previewed and "
     "confirmed, and turn a Zoom source's recording links on or off (`loom sources --help`); "
     "adding a source or its channels is the server CLI's `loom knowledge source`.",
