@@ -900,7 +900,8 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    database:
 
    ```sql
-   SELECT a.cell, a.bucket_prefix, b.cell, b.bucket_prefix
+   SELECT a.cell, a.state, a.placed, a.bucket_prefix,
+          b.cell, b.state, b.placed, b.bucket_prefix
    FROM loom_router.cells a
    JOIN loom_router.cells b ON a.bucket = b.bucket AND a.cell <> b.cell
    CROSS JOIN unnest(ARRAY['-scip', '-offloads']) AS s(suffix)
@@ -909,12 +910,12 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
           OR starts_with(a.bucket_prefix, b.bucket_prefix || s.suffix || '/'))
    ```
 
-   Cell `a` then writes under a root of cell `b`, where `b`'s offload sweep or the lifecycle
-   rule of `b`'s parts' root can delete what it holds. While the cell of a pair that
-   registered second is `attaching` with no placement, back it out ([fenced state
+   The two cells of a pair then share a root, where one of them can delete the other's
+   objects as its own. While a cell of a pair is `attaching` with no placement (`placed` 0),
+   back that cell out ([fenced state
    cleanup](cell-control.md#clear-a-registered-unattached-cells-state), then
    `loom cell remove --cell <cell>`) and prepare it again under another prefix. A pair whose
-   cells both serve or hold placements has no fix, since a cell's prefix never changes after
+   cells each serve or hold placements has no fix, since a cell's prefix never changes after
    prepare: keep that deployment on 1.4.
 
 2. Pause the scheduled jobs and maintenance commands that run `loom` (cron jobs, CI,

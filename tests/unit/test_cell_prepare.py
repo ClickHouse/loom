@@ -285,8 +285,8 @@ async def test_the_prefix_count_leaves_the_probe_out(monkeypatch) -> None:
 
     monkeypatch.setattr(object_store, "list_page", _page)
     assert await cell_prepare._prefix_objects() == 3
-    # Every root the cell writes under is counted: the originals', the compiler-tier
-    # parts' and the context offloads'.
+    # Every root the cell writes under is counted: the originals', the compiler-tier parts'
+    # and the context offloads'.
     assert listed == [
         ("docs", "eu-2/", 2),
         ("docs", "eu-2-scip/", 2),

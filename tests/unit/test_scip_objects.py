@@ -1,7 +1,7 @@
-"""The parts of compiler-tier uploads in the document bucket: their keys beside the originals'
-root, a put bounded by when it must land (one that lands later deletes its own object, also
-once its caller is gone), the census key that re-opens `code_index.purge`, and under
-ClickHouse-only, which keeps the parts in ClickHouse, no listing of their root
+"""The parts of compiler-tier uploads in the document bucket: their keys beside the
+originals' root, a put bounded by when it must land (one that lands later deletes its own
+object, also once its caller is gone), the census key that re-opens `code_index.purge`, and
+under ClickHouse-only, which keeps the parts in ClickHouse, no listing of their root
 (server/core/object_store.py, server/code/store/index/scip_objects.py,
 server/erasure/store/census.py, server/erasure/store/org_scope.py)."""
 
