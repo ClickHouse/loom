@@ -714,17 +714,21 @@ async def _reads_unnamed(auth: AuthInfo | None, row_org: str, namespace: str) ->
     bound a call may send (`sent_name_refusal`), which the row check opens to nobody:
     every caller with auth off, a platform admin, whose role alone requests that erasure,
     and an org-wide admin of the saga's org from whom an org-wide read does not hide the
-    namespace (`auth_context.org_wide_read_hidden`). One it hides from that admin is a
-    saga `erasure.list` leaves out and an erasure `erasure.request` refuses. None for
-    a namespace within the bound."""
+    namespace (`auth_context.org_wide_read_shows`, the one name decided as a namespace
+    list's status and `erasure.request` decide each of theirs). One it hides from that
+    admin is an erasure `erasure.request` refuses. Where a grant or the restricted set
+    could not be read the refusal is the server's, as the list's is. None for a namespace
+    within the bound."""
     if not sent_name_refusal("namespace", namespace):
         return None
     if auth is None or authz.is_platform_admin(auth):
         return True
     if not authz.org_wide_admin(auth, row_org):
         return False
-    hidden = await auth_context.org_wide_read_hidden(row_org)
-    return hidden != ["*"] and namespace not in hidden
+    shown = await auth_context.org_wide_read_shows(authz.CachedGate(auth, row_org), namespace)
+    if shown is None:
+        note_answered_unverified()
+    return bool(shown)
 
 
 async def _authorize_status_read(row: RequestStatusRow) -> bool:

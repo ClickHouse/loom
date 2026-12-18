@@ -328,9 +328,10 @@ def _charge(
 def _sent_namespace(row: _Row) -> str:
     """The namespace the header names, refused past the bound a call may send
     (`naming.sent_name_refusal`) once the call is charged and before the name is
-    authorized or bound. The row is filed under no such name (`_Row.sent`)."""
-    if reason := sent_name_refusal("namespace", row.sent):
-        raise AuthInsufficientError(reason)
+    authorized or bound: `no_read`, as no caller reads a namespace of that length. The
+    row is filed under no such name (`_Row.sent`)."""
+    if told := sent_name_refusal("namespace", row.sent):
+        raise AuthInsufficientError(told, reason="no_read")
     return row.sent
 
 

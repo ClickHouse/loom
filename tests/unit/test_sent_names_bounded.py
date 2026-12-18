@@ -33,6 +33,7 @@ import server.auth.bearer as bearer_mod
 import server.code.app.member_writes as member_writes
 from server.auth import attempts, org_claims, scim_people, tenancy
 from server.auth.context import set_current_auth
+from server.auth.directory import ClassificationUnavailable
 from server.auth.jwt import AuthInfo
 from server.core import org_admins, ratelimit, tenant_slots
 from server.core.cell import ORG_MAX_BYTES
@@ -579,9 +580,12 @@ def test_an_ask_naming_a_namespace_past_the_bound_is_filed_under_no_namespace(
     """Fails when `POST /v1/assistant/chat/completions`, which takes its namespace from the
     `X-Loom-Namespace` header, authorizes an ask in one of more than 128 characters, files
     the refusal's row under it, repeats it in the refusal, or keeps it in a limiter map,
-    the traffic class cache, a statement or a log line. A token of every org is refused
-    before the bound is asked, and its row is filed under no namespace as well."""
+    the traffic class cache, a statement or a log line. The refusal reads as a namespace
+    the caller cannot read (`no_read`), with the outcome and next step every refusal of
+    the route carries. A token of every org is refused before the bound is asked, and its
+    row is filed under no namespace as well."""
     from server.assistant.app import routes as assistant_routes
+    from server.assistant.domain import outcomes as assistant_outcomes
 
     env.carry(caller)
     env.monkeypatch.setattr(settings, "assistant_enabled", True)
@@ -594,10 +598,13 @@ def test_an_ask_naming_a_namespace_past_the_bound_is_filed_under_no_namespace(
         )
     assert refused.status_code == 403, refused.text[:300]
     detail = refused.json()["detail"]
-    told = f"namespace name is {len(name)} characters; the maximum is 128"
+    told, reason = f"namespace name is {len(name)} characters; the maximum is 128", "no_read"
     if caller == "every-org":
         told = "an org-wide token cannot ask the assistant: an answer reads one org"
+        reason = "org_wide"
     assert (detail["code"], detail["message"]) == ("AUTH_INSUFFICIENT", told)
+    assert (detail["reason"], detail["outcome"]) == (reason, "misconfigured")
+    assert detail["next_step"] == assistant_outcomes.ROWS["misconfigured"].next_step
     assert _holds_no_run_of(refused.text, name)
     org = _row_org(caller, "http")
     (row,) = env.rows
@@ -851,6 +858,32 @@ def test_an_owner_claim_naming_an_org_past_the_bound_looks_no_org_up(
 
 # ------------------------------------------------------------------ the erasure of such a namespace
 
+
+def _past_scope(scope_type: str) -> str:
+    """The scope of a namespace erasure of the namespace past the bound, or of a session
+    erasure in it."""
+    if scope_type == "session":
+        return json.dumps({"namespace": _PAST, "session_id": "s-1"})
+    return _PAST
+
+
+def _saga_row(scope_type: str, scope_value: str) -> dict[str, Any]:
+    """The ledger row of the completed erasure `e1` of `scope_value` in `ORG`, as
+    `erasure.status` reads it."""
+    return {
+        "id": "e1",
+        "org": ORG,
+        "scope_type": scope_type,
+        "scope_value": scope_value,
+        "requester": "someone",
+        "status": "completed",
+        "current_step": 99,
+        "requested_at": None,
+        "completed_at": None,
+        "failure_reason": "",
+    }
+
+
 _STATUS_READERS: dict[str, tuple[AuthInfo | None, bool]] = {
     "auth-off": (None, True),
     "org-admin": (_token(ORG, Role.ORG_ADMIN), True),
@@ -872,15 +905,7 @@ def test_the_status_of_an_erasure_of_a_namespace_past_the_bound_is_read_by_who_m
     monkeypatch.setattr(authz, "_lookup_grant", AsyncMock(return_value=None))
     monkeypatch.setattr(authz, "may_be_restricted", AsyncMock(return_value=False))
     monkeypatch.setattr(tenancy, "acted_for_and_held", AsyncMock(return_value=None))
-    scope_value = _PAST
-    if scope_type == "session":
-        scope_value = json.dumps({"namespace": _PAST, "session_id": "s-1"})
-    row: Any = {
-        "org": ORG,
-        "scope_type": scope_type,
-        "scope_value": scope_value,
-        "requester": "someone",
-    }
+    row: Any = _saga_row(scope_type, _past_scope(scope_type))
 
     async def _read() -> bool:
         set_current_auth(auth)
@@ -920,21 +945,8 @@ def test_a_hidden_namespace_past_the_bound_keeps_its_erasure_status_from_an_org_
     monkeypatch.setattr(authz, "_lookup_grant", AsyncMock(return_value=None))
     monkeypatch.setattr(grant_cache, "grant_map", AsyncMock(return_value=grant_cache.GrantMap({})))
     monkeypatch.setattr(tenancy, "acted_for_and_held", AsyncMock(return_value=None))
-    scope_value = _PAST
-    if scope_type == "session":
-        scope_value = json.dumps({"namespace": _PAST, "session_id": "s-1"})
-    row = {
-        "id": "e1",
-        "org": ORG,
-        "scope_type": scope_type,
-        "scope_value": scope_value,
-        "requester": "someone",
-        "status": "completed",
-        "current_step": 99,
-        "requested_at": None,
-        "completed_at": None,
-        "failure_reason": "",
-    }
+    scope_value = _past_scope(scope_type)
+    row = _saga_row(scope_type, scope_value)
     monkeypatch.setattr(erasure_ledger, "fetch_request_status", AsyncMock(return_value=row))
 
     async def _status() -> Any:
@@ -948,29 +960,22 @@ def test_a_hidden_namespace_past_the_bound_keeps_its_erasure_status_from_an_org_
     )
 
 
-@pytest.mark.parametrize("error", BACKEND_NOT_NOW)
+@pytest.mark.parametrize("error", [ClassificationUnavailable, *BACKEND_NOT_NOW])
 @pytest.mark.parametrize("scope_type", ["namespace", "session"])
-def test_an_unread_hidden_set_answers_the_status_of_a_namespace_past_the_bound_as_an_unknown_id(
+def test_a_failed_org_wide_read_answers_the_status_of_a_namespace_past_the_bound_as_an_unknown_id(
     monkeypatch: pytest.MonkeyPatch, scope_type: str, error: type[Exception]
 ) -> None:
     """Fails when `erasure.status` of an erasure of a namespace no call may name raises for
-    an org admin while what an org-wide read hides from that admin cannot be read: a 503
-    or 504 would tell the caller the id exists. The read is refused as the server's."""
+    an org admin while whether an org-wide read hides the namespace from that admin cannot
+    be read (the repository registry, a grant map): a 503 or 504 would tell the caller the
+    id exists. The read is refused as the server's."""
     import server.auth.context as auth_context
     from server.auth import fail_closed
     from server.core import request_work
 
-    unread = AsyncMock(side_effect=error("grants could not be read"))
-    monkeypatch.setattr(auth_context, "org_wide_read_hidden", unread)
-    scope_value = _PAST
-    if scope_type == "session":
-        scope_value = json.dumps({"namespace": _PAST, "session_id": "s-1"})
-    row: Any = {
-        "org": ORG,
-        "scope_type": scope_type,
-        "scope_value": scope_value,
-        "requester": "someone",
-    }
+    unread = AsyncMock(side_effect=error("could not be read"))
+    monkeypatch.setattr(auth_context, "org_wide_read_shows", unread)
+    row: Any = _saga_row(scope_type, _past_scope(scope_type))
 
     async def _read() -> tuple[bool, bool]:
         set_current_auth(_token(ORG, Role.ORG_ADMIN))
@@ -990,11 +995,48 @@ def _claiming(auth: AuthInfo, *namespaces: str) -> AuthInfo:
     return dataclasses.replace(auth, namespaces=namespaces)
 
 
+@pytest.mark.parametrize("scope_type", ["namespace", "session"])
+def test_an_unread_grant_marks_the_unknown_id_of_a_restricted_namespace_past_the_bound_the_servers(
+    monkeypatch: pytest.MonkeyPatch, scope_type: str
+) -> None:
+    """Fails when `erasure.status` answers the erasure of a restricted namespace no call
+    may name as an unknown id that is the caller's own while the direct grant of the org
+    admin whose claim names it cannot be read. That admin may hold the grant, so the
+    answer is marked the server's, as that of a namespace-list erasure is."""
+    from server.auth import fail_closed
+    from server.core import request_work
+    from server.erasure.api.erasure import ErasureStatusInput
+    from server.erasure.store import ledger as erasure_ledger
+    from server.identity.app import namespace_classification
+
+    RecordingCH(strict=False).install(monkeypatch)
+    restricted = AsyncMock(return_value=frozenset({_PAST}))
+    monkeypatch.setattr(namespace_classification, "restricted_set", restricted)
+    unread = AsyncMock(side_effect=ConnectionError("the grants could not be read"))
+    monkeypatch.setattr(authz, "read_grant_role", unread)
+    monkeypatch.setattr(tenancy, "acted_for_and_held", AsyncMock(return_value=None))
+    row = _saga_row(scope_type, _past_scope(scope_type))
+    monkeypatch.setattr(erasure_ledger, "fetch_request_status", AsyncMock(return_value=row))
+
+    async def _status() -> tuple[Any, bool]:
+        set_current_auth(_claiming(_token(ORG, Role.ORG_ADMIN), _PAST))
+        request_work.begin()
+        status = ErasureStatusInput(erasure_id="e1")
+        answered = await erasure_handlers.handle_erasure_status(status)
+        return answered, fail_closed.answered_unverified()
+
+    answered, the_servers = asyncio.run(_status())
+    assert (answered.found, answered.scope_value, answered.requester) == (False, None, None)
+    assert the_servers
+    unread.assert_awaited()
+
+
 # The readers of a namespace-list erasure that names a namespace past the bound and
 # `team`: the caller, the listed name that is restricted with no grant on it, whether
 # `erasure.status` answers that erasure, and whether it answers one of `team` alone. The
-# member's claim names both namespaces and the delegated token's creator holds a grant on
-# both, so the gate admits each to every listed name within the bound.
+# claims of the member and of the org admin of every org name both namespaces and the
+# delegated token's creator holds a grant on both, so the gate admits each to every listed
+# name within the bound.
 _LIST_READERS: dict[str, tuple[AuthInfo | None, str, bool, bool]] = {
     "auth-off": (None, "", True, True),
     "org-admin": (_claiming(_token(ORG, Role.ORG_ADMIN), "personal"), "", True, True),
@@ -1008,6 +1050,13 @@ _LIST_READERS: dict[str, tuple[AuthInfo | None, str, bool, bool]] = {
         True,
     ),
     "platform-admin-of-another-org": (_token("other", Role.PLATFORM_ADMIN), "", False, False),
+    # An org admin of every org holds no org-wide view: it reads a list as a member does.
+    "org-admin-of-every-org": (
+        _claiming(_token("*", Role.ORG_ADMIN), _PAST, "team"),
+        "",
+        False,
+        True,
+    ),
     "org-admin-hidden": (_claiming(_token(ORG, Role.ORG_ADMIN), "personal"), _PAST, False, True),
     "platform-admin-hidden": (_token("*", Role.PLATFORM_ADMIN), "team", False, False),
 }
@@ -1019,26 +1068,26 @@ def test_a_list_erasure_naming_a_namespace_past_the_bound_is_read_by_no_caller_a
 ) -> None:
     """Fails when `erasure.status` answers a namespace-list erasure that names a namespace
     no call may name to a caller that reads a list by being admitted to each name (a
-    member, a delegated token whatever its claim), to a token of another org, or to a
-    caller from whom an org-wide read hides a listed name; or answers it as an unknown id
-    with auth off, to an org admin, to a platform admin or to a `*` claim that is not
-    delegated. The list of `team` alone is the control: the member and the delegated token
-    read it."""
+    member, an org admin of every org, a delegated token whatever its claim), to a token
+    of another org, or to a caller from whom an org-wide read hides a listed name; or
+    answers it as an unknown id with auth off, to an org admin of the erasure's org, to a
+    platform admin or to a `*` claim that is not delegated. The list of `team` alone is
+    the control: the member, the org admin of every org and the delegated token read it."""
     from server.auth import delegation
     from server.core import grant_cache
     from server.erasure.api.erasure import ErasureStatusInput
     from server.erasure.store import ledger as erasure_ledger
     from server.identity.app import namespace_classification
 
-    auth, restricted, reads, reads_team = _LIST_READERS[reader]
+    auth, restricted_name, reads, reads_team = _LIST_READERS[reader]
 
     async def _grants(_org: str, subject: str) -> grant_cache.GrantMap:
         held = dict.fromkeys((_PAST, "team"), 1) if subject == _CREATOR else {}
         return grant_cache.GrantMap(held)
 
     RecordingCH(strict=False).install(monkeypatch)
-    hidden = AsyncMock(return_value=frozenset({restricted} - {""}))
-    monkeypatch.setattr(namespace_classification, "restricted_set", hidden)
+    restricted = AsyncMock(return_value=frozenset({restricted_name} - {""}))
+    monkeypatch.setattr(namespace_classification, "restricted_set", restricted)
     monkeypatch.setattr(authz, "grant_role_for", AsyncMock(return_value=None))
     monkeypatch.setattr(authz, "_lookup_grant", AsyncMock(return_value=None))
     monkeypatch.setattr(grant_cache, "grant_map", _grants)
@@ -1046,18 +1095,7 @@ def test_a_list_erasure_naming_a_namespace_past_the_bound_is_read_by_no_caller_a
     monkeypatch.setattr(delegation, "creator_account_active", AsyncMock(return_value=True))
 
     async def _status(*listed: str) -> Any:
-        row = {
-            "id": "e1",
-            "org": ORG,
-            "scope_type": "namespace_list",
-            "scope_value": json.dumps(list(listed)),
-            "requester": "someone",
-            "status": "completed",
-            "current_step": 99,
-            "requested_at": None,
-            "completed_at": None,
-            "failure_reason": "",
-        }
+        row = _saga_row("namespace_list", json.dumps(list(listed)))
         monkeypatch.setattr(erasure_ledger, "fetch_request_status", AsyncMock(return_value=row))
         set_current_auth(auth)
         return await erasure_handlers.handle_erasure_status(ErasureStatusInput(erasure_id="e1"))
