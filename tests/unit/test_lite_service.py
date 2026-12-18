@@ -80,7 +80,7 @@ def test_definition_keeps_arguments_and_no_secrets(
     monkeypatch.setattr(sys, "argv", [str(binary)])
     monkeypatch.setenv("LOOM_JWT_SECRET", "never-in-the-unit")
     monkeypatch.setattr(sys, "platform", platform)
-    target = service._Config(home / '文 & "quotes" \\ $HOME %h %% s', 9123)
+    target = service._Config(home / '文\u2028A\u2029B\u0085C & "quotes" \\ $HOME %h %% s', 9123)
     argv = [
         str(binary),
         *([] if entry == "clickhouse-loom-lite" else ["lite"]),
@@ -100,14 +100,15 @@ def test_definition_keeps_arguments_and_no_secrets(
         assert agent["StandardOutPath"] == agent["StandardErrorPath"] == str(target.log)
     else:
         assert manager.path == home / ".config/systemd/user/loom-lite.service"
-        line = next(s for s in definition.splitlines() if s.startswith("ExecStart=:"))
+        lines = definition.split("\n")
+        line = next(s for s in lines if s.startswith("ExecStart=:"))
         assert r"\"quotes\" \\ $HOME %%h %%%% s" in line
         assert {
             "TimeoutStopSec=35",
             "Restart=on-failure",
             "WantedBy=default.target",
             "KillMode=mixed",
-        } <= set(definition.splitlines())
+        } <= set(lines)
     assert manager.arguments(definition) == argv
 
 

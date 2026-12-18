@@ -170,7 +170,8 @@ class _Systemd:
         )
 
     def arguments(self, text: str) -> list[str]:
-        command = next((s for s in text.splitlines() if s.startswith("ExecStart=:")), "")
+        # Unicode line separators can be part of a quoted path.
+        command = next((s for s in text.split("\n") if s.startswith("ExecStart=:")), "")
         return shlex.split(command.removeprefix("ExecStart=:").replace("%%", "%"))
 
     def state(self) -> _State:
