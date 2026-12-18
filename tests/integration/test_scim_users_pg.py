@@ -8,9 +8,10 @@ and no second live user takes it; a userName, email or subject longer than an in
 holds is copied, written and found; SCIM's create, patch, deactivation, reactivation and
 delete write Postgres alone; the person check of a SCIM-enforced cell admits a person
 provisioned after the copy and refuses one deactivated after it; `_held_by_another_inactive`
-answers as on ClickHouse with its halves in the two stores; the export carries a person
-deactivated after the upgrade; the cell token's deactivation still reaches every org; and
-the reads use their indexes (`server/auth/pg_scim.py`)."""
+reads its halves from the two stores; the export carries a person deactivated after the
+upgrade; the cell token's deactivation still reaches every org; and the reads use their
+indexes (`server/auth/pg_scim.py`). Every server statement here runs under the Postgres
+authority: the run's moved-table check counts any on a copied ClickHouse table."""
 
 from __future__ import annotations
 
@@ -27,7 +28,7 @@ import pytest
 
 from server.auth import account_lifecycle, authz, pg_scim, revocation, scim, service_accounts
 from server.cli import instance_export
-from server.core import cell, mode_steps, pg
+from server.core import cell, mode_steps, pg, pg_mirrors
 from server.core.ch import query_tag
 from server.settings import settings
 from tests.integration._pg_database import own_database
@@ -144,25 +145,22 @@ async def _logged(tag: str) -> list[str]:
 async def _account(ch: Any, org: str, owner: str, email: str) -> None:
     """An SSO account of `owner` in `org` whose contact is `email`, as JIT makes one."""
     now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
-    await ch.insert(
-        "loom.namespaces",
-        [
-            {
-                "org": org,
-                "namespace": f"ns-{uuid.uuid4().hex[:8]}",
-                "owner_email": owner,
-                "contact_email": email,
-                "password_hash": "",
-                "description": "",
-                "tags": [],
-                "active": True,
-                "visibility": "private",
-                "created_at": now,
-                "updated_at": now,
-            }
-        ],
-        settings={"async_insert": 0},
-    )
+    row = {
+        "org": org,
+        "namespace": f"ns-{uuid.uuid4().hex[:8]}",
+        "owner_email": owner,
+        "contact_email": email,
+        "password_hash": "",
+        "description": "",
+        "tags": [],
+        "active": True,
+        "visibility": "private",
+        "created_at": now,
+        "updated_at": now,
+    }
+    # Under the Postgres authority only the sender writes this mirror; this stands in for it.
+    with pg_mirrors.publishing():
+        await ch.insert("loom.namespaces", [row], settings={"async_insert": 0})
 
 
 async def _boot(ch: Any, step: str) -> int:
@@ -376,30 +374,19 @@ async def test_a_scim_enforced_cell_admits_a_person_provisioned_after_the_copy(
     assert await refused(home, frank)
 
 
-async def test_another_inactive_user_answers_as_on_clickhouse(
-    admin: Any, ch: Any, seeded: list[str], monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_another_inactive_user_is_read_from_the_two_stores(admin: Any, ch: Any) -> None:
+    # The answers ClickHouse-only gives on the same rows: test_scim_person_live_ch.py.
     u = uuid.uuid4().hex[:8]
-    org = unique_org("scim-held")
     subject = f"gina-{u}"
     email = f"gina-{u}@example.com"
     other = scim.user_id(f"someone-{u}@example.com")
-    await _account(ch, org, subject, email)
-    seeded.append(scim.user_id(email))
-
-    async def answers(active: int) -> tuple[bool, bool]:
-        row = {k: v for k, v in _row(email, active=active).items() if k != "version"}
-        monkeypatch.setattr(settings, "storage_authority", "clickhouse")
-        await scim._write(dict(row))
-        on_clickhouse = await scim._held_by_another_inactive(other, subject)
-        monkeypatch.setattr(settings, "storage_authority", "postgres")
-        await pg_scim.upsert(row)
-        return on_clickhouse, await scim._held_by_another_inactive(other, subject)
-
-    assert await answers(0) == (True, True)
-    assert await answers(1) == (False, False)
+    await _account(ch, unique_org("scim-held"), subject, email)
+    await pg_scim.upsert(_row(email, active=0))
+    assert await scim._held_by_another_inactive(other, subject)
+    await pg_scim.upsert(_row(email))
+    assert not await scim._held_by_another_inactive(other, subject)
     # The user itself is not another.
-    await pg_scim.upsert({**_row(email, active=0)})
+    await pg_scim.upsert(_row(email, active=0))
     assert not await scim._held_by_another_inactive(scim.user_id(email), subject)
     assert not await scim._held_by_another_inactive(other, f"nobody-{u}")
 
