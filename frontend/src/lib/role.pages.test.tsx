@@ -2,6 +2,7 @@ import { cleanup, render, screen, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WhoAmI } from "../api";
+import { namespaceReports } from "../test/namespaceHealth";
 import { operatorItems } from "../layout/Sidebar";
 import { Setup } from "../views/Setup";
 import { DeploymentSettings } from "../views/admin/DeploymentSettings";
@@ -91,14 +92,18 @@ beforeEach(() => {
   resetNamespaceRoleCache();
   vi.stubGlobal(
     "fetch",
-    vi.fn(
-      async () =>
-        new Response(
-          JSON.stringify({ rows: [], workers: {}, transfers: [], orgs: [], settings: [], changes: [], entries: [] }),
-          {
-            status: 200,
-          },
-        ),
+    vi.fn(async (url: string) =>
+      Response.json(
+        namespaceReports[url] ?? {
+          rows: [],
+          workers: {},
+          transfers: [],
+          orgs: [],
+          settings: [],
+          changes: [],
+          entries: [],
+        },
+      ),
     ),
   );
 });
