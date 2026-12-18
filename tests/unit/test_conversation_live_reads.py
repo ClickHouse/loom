@@ -244,7 +244,7 @@ DIGESTS = {
     "thread_turns.has_live_turn": "1cd81155dd25a132",
     "thread_turns.live_threads": "72480e83c6f9c36f",
     "thread_turns.opening_turns": "44ba0919fbf19cfb",
-    "titler_candidates": "6bae5d943e1bbfe7",
+    "titler_candidates": "fa03f554a941d8f7",
     "tombstone_embedding_if_message_gone": "8942e839b59640a1",
     "tombstone_embeddings": "1840344f1d1df98f",
 }
@@ -261,6 +261,12 @@ BARE_STAMP = {
 
 async def _sent(name: str, monkeypatch: pytest.MonkeyPatch, *, heads: bool) -> list[str]:
     monkeypatch.setattr(pg, "enabled", lambda: heads)
+
+    async def no_rows(*_: Any) -> list[Any]:
+        return []
+
+    # Postgres answers no row: no org owes a delivery and no moved kind holds a row.
+    monkeypatch.setattr(pg, "fetch", no_rows)
     call, rows = CALLS[name]
     ch = Recorder(rows)
     await call(ch)

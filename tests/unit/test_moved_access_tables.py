@@ -12,7 +12,7 @@ with what it is:
 - `ch_only`: run only under ClickHouse-only, the head's writer or reader standing in for it
   under Postgres (`BRANCHED_BY` names the caller that branches when the function does not);
 - `gauge`: the gauges' client, outside the guard; `builder`: a statement another listed
-  function runs; `mention`: a table list, no statement.
+  function runs; `mention`: a table list or a view's text, no read of the rows.
 
 A new site fails until it is listed, and `skip` is a closed list (`SKIP`)."""
 
@@ -101,6 +101,10 @@ SITES = {
     "server/core/pg_registry.py::source": "builder: patching sites",
     "server/core/pg_registry.py::term": "builder: skipping sites",
     "server/core/pg_registry.py::walk": "pg: the head's own statements",
+    "server/core/schema/migrate.py::_finish_views": "mention: the SQL view's Postgres-mode DDL",
+    "server/core/schema/mode_views.py::redefined": "mention: the SQL view's Postgres-mode DDL",
+    "server/core/schema/mode_views.py::stale": "mention: the SQL view's Postgres-mode DDL",
+    "server/core/schema/mode_views.py::statement": "mention: the SQL view's Postgres-mode DDL",
     "server/erasure/app/org_delete.py::_pg_batches": "pg: org deletion's Postgres batches",
     "server/erasure/app/storage_clear.py::_deleted_tables": "mention: the erasure census's step tables",
     "server/erasure/store/census.py::classified_tables": "mention: the erasure census's step tables",

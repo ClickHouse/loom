@@ -72,7 +72,8 @@ def writes(monkeypatch: pytest.MonkeyPatch) -> _Writes:
                 saved_at=None,
                 tombstoned_at=at,
                 summary_msg_id=summary_msg_id,
-                released_by="",
+                released=False,
+                released_by=None,
                 released_ts=None,
                 ts=ts,
                 version=7,
@@ -150,6 +151,7 @@ async def test_a_key_postgres_cannot_store_is_tombstoned_straight_into_the_proje
         "saved_at": None,
         "tombstoned_at": AT.replace(tzinfo=None),
         "summary_msg_id": "s",
+        "released": False,
         "ts": AT.replace(tzinfo=None),
         "version": 9,
     }

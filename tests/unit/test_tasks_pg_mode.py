@@ -780,7 +780,7 @@ class _ExportCH:
     def __init__(self) -> None:
         self.sent: list[str] = []
 
-    async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+    async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
         self.sent.append(sql)
         if "UNION ALL" not in sql:
             return []

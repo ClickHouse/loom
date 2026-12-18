@@ -342,7 +342,7 @@ async def test_an_export_counts_the_blocks_it_leaves_behind_in_postgres(
         def __init__(self) -> None:
             self.sql: list[str] = []
 
-        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+        async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
             self.sql.append(sql)
             if "UNION ALL" not in sql:
                 return []
