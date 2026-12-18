@@ -1326,9 +1326,9 @@ async def test_the_middleware_checks_a_raw_routes_token_org(
 #            runs the gate's order (check_authorized, admit_org, admits_found_row or
 #            acted_for_and_held) and calls no cell check of its own, or, on a route with
 #            no verified principal (`_NO_PRINCIPAL`), with the cell check alone
-#            (ensure_held with none, or a fail-closed is_held); and it refuses an org
-#            or a namespace name past the bound a call may send through `_BOUND_CHECKS`,
-#            unless it reads by no name its request sends (`_NAME_NOT_SENT`);
+#            (ensure_held with none, or a fail-closed is_held); and it refuses the org's
+#            name past the bound a call may send through `_BOUND_CHECKS`, unless it
+#            reads by no name its request sends (`_NAME_NOT_SENT`);
 #   "every org": it names no org and reads the rows of every org, keeping to the orgs
 #            in which `admitted_orgs` passes the subject the token acts for, as a
 #            "named" route `_ORG_OPTIONAL` lists as "every org" does when its body
@@ -1460,7 +1460,8 @@ _CELL_CHECKS = {"ensure_held", "is_held"}
 # What refuses an org or a namespace name past the bound a call may send
 # (`naming.sent_name_refusal`): the claims check, the admin routes' admission, or the
 # rule itself, called by a route that admits a name another way. `acted_for_and_held`
-# is not one: with no token it asks no bound.
+# is not one: with no token it asks no bound. `admit_org` measures the org alone: the
+# census does not ask the bound of a namespace such a route takes.
 _BOUND_CHECKS = {"check_authorized", "admit_org", "sent_name_refusal"}
 # The "named" routes that call none of `_BOUND_CHECKS`, and why none of their reads is
 # keyed by a name the request sends.
