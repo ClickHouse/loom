@@ -718,14 +718,15 @@ async def _conversation_states(
     """Under the Postgres authority, the conversation message heads and their projection
     brought together once the erasures ran again (`state_restore`): 0, or 1 with its
     failure on one line."""
-    from server.core import pg
+    from server.core import governance_journal, pg
     from server.knowledge.app import state_restore
 
     if not pg.enabled():
         return 0
     with _timed(steps, "conversation_states") as step:
         try:
-            done = await state_restore.reconcile(ch, store, since)
+            with governance_journal.not_journalled("conversation.state_reconcile"):
+                done = await state_restore.reconcile(ch, store, since)
         except Exception as e:  # noqa: BLE001 — a failure is reported on one line, not a traceback
             print(f"loom reconcile: conversation state reconcile failed: {e}", file=sys.stderr)
             return 1

@@ -3,6 +3,7 @@ removal's record before its writes (`server/core/governance_journal.py`)."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import uuid
@@ -137,10 +138,23 @@ async def test_record_ids(monkeypatch, outbox):
     assert "committed_at" not in row
 
 
-def test_erasure_record_id():
-    assert governance_journal.erasure_record_id("e1") == str(
-        uuid.uuid5(governance_journal.OUTBOX_NS, "erasure:e1")
-    )
+def test_erasure_record_id_is_pinned():
+    # Builds N-1 and N give one erasure the same record id: a change to the namespace
+    # writes a second record for every erasure a rolling upgrade runs on both.
+    assert governance_journal.OUTBOX_NS == uuid.UUID("5f0c2e3a-6d4b-5e7f-9a1b-2c3d4e5f6a7b")
+    assert governance_journal.erasure_record_id("e1") == "0661598a-1fe8-5a58-bfc4-befaeffacd97"
+
+
+def test_a_long_free_text_value_is_recorded_by_its_hash():
+    assert governance_journal.text_field("pattern", "secret") == {"pattern": "secret"}
+    # Four bytes a character, or six as JSON for a control character: over the bound.
+    for value in ("\U0001f600" * 4096, "\x01" * 700):
+        body = governance_journal.text_field("pattern", value)
+        assert body == {
+            "pattern_sha256": hashlib.sha256(value.encode()).hexdigest(),
+            "pattern_length": len(value),
+        }
+        governance_journal.canonical({"pattern_id": "p1", **body, "scope": "org"})
 
 
 async def test_a_refused_write_is_one_retryable_error(monkeypatch, outbox, caplog):

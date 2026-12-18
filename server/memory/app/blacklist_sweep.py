@@ -205,14 +205,14 @@ async def sweep_pattern(
         return SweepResult(pattern_id, len(rows) + unseen, len(landed), truncated, error)
 
     # The record names the pattern, which the journal seals: replayed, it tombstones what
-    # the pattern matches.
+    # the pattern matches. A long one is named by its SHA-256; its row keeps the text.
     removal = governance_journal.removal(
         "blacklist.sweep",
         org=org,
         namespace=namespace,
         body={
             "pattern_id": pattern_id,
-            "pattern": pattern,
+            **governance_journal.text_field("pattern", pattern),
             "pattern_type": pattern_type,
             "scope": scope,
         },

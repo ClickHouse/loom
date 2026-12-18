@@ -54,7 +54,10 @@ async def _expire_conversations(result: pg_sweep.SweepRun, until: float) -> bool
     with query_tag("worker.thread_retention"):
         threads = await thread_retention.walk(get_client(), batch=batch, until=until)
     result.deleted["expired_threads"] = threads.deleted
-    with query_tag("worker.state_retention"):
+    with (
+        query_tag("worker.state_retention"),
+        governance_journal.not_journalled("conversation.state_retention"),
+    ):
         states = await state_retention.walk(get_client(), batch=batch, until=until)
     result.deleted["expired_states"] = states.deleted
     return threads.part_way or states.part_way

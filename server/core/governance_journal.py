@@ -25,6 +25,7 @@ Core imports no plane: callers pass their actor, identity and the ids of a recor
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import time
@@ -33,10 +34,10 @@ from collections import Counter
 from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from typing import Any, Final, Literal
 
-from server.core import ch
+from server.core import ch, pg
 from server.core.error_summary import error_summary
 from server.core.errors import GovernanceOutboxUnavailable
 from server.core.logging_config import request_id_var
@@ -62,6 +63,10 @@ BODY_MAX_IDS: Final = 500
 # The ids one body of a paged list holds (`paged`): 200 SHA-256 hex digests with their
 # quotes and commas take 13.4 KB.
 BODY_PAGE_IDS: Final = 200
+# A free-text value up to this many bytes of JSON is recorded as given, a longer one by
+# its SHA-256 and length (`text_field`).
+# not a setting: as BODY_MAX_BYTES, which it keeps a body under
+TEXT_RECORD_MAX: Final = 4096
 # Keys that would carry memory or document text, refused at any depth of a body.
 CONTENT_KEYS: Final = frozenset({"content", "text", "title", "summary", "query", "prompt"})
 # The namespace of the deterministic record ids: a widening change's, and an erasure's.
@@ -131,7 +136,10 @@ _CONVERSATIONS = frozenset(
     }
 )
 
-_SOURCES = _DOCUMENTS | {"loom.knowledge_sources", "loom.knowledge_source_listings"}
+_DATASETS = frozenset({"loom.datasets", "loom.dataset_rows", "pg:loom.knowledge_datasets"})
+# A document's removal takes its published datasets with it.
+_DOCUMENT_REMOVAL = _DOCUMENTS | _DATASETS
+_SOURCES = _DOCUMENT_REMOVAL | {"loom.knowledge_sources", "loom.knowledge_source_listings"}
 _EVERY = frozenset({ALL})
 
 
@@ -152,12 +160,13 @@ _PATHS: dict[str, PathRule] = {
                 "loom.code_answers",
                 "pg:loom.memory_current",
                 "pg:loom.memory_redactions",
+                "pg:loom.memory_vector_stage",
             }
         )
     ),
-    "knowledge.delete": _removal(_DOCUMENTS),
-    "knowledge.bulk_delete": _removal(_DOCUMENTS),
-    "knowledge.move.source": _removal(_DOCUMENTS),
+    "knowledge.delete": _removal(_DOCUMENT_REMOVAL),
+    "knowledge.bulk_delete": _removal(_DOCUMENT_REMOVAL),
+    "knowledge.move.source": _removal(_DOCUMENT_REMOVAL),
     "knowledge.source.remove": _removal(_SOURCES),
     "knowledge.source_retire": _removal(_SOURCES, "worker"),
     "conversation.unsave": _removal(
@@ -184,6 +193,8 @@ _PATHS: dict[str, PathRule] = {
     "code.repo.remove_all": _removal(_EVERY),
     "namespace.delete": _removal(_EVERY),
     "erasure.request": _removal(_EVERY),
+    # recorded by the org_delete job once an org's stop wait ends, before its first erase
+    "org.delete": _removal(_EVERY, "worker"),
     # -- removals another removal records
     "conversation.delete": PathRule(
         "removal",
@@ -217,12 +228,12 @@ _PATHS: dict[str, PathRule] = {
     ),
     "knowledge.reingest": PathRule(
         "replace",
-        _DOCUMENTS
+        _DOCUMENT_REMOVAL
         | {
-            "loom.datasets",
-            "loom.dataset_rows",
             "loom.discussion_turns",
-            "pg:loom.knowledge_datasets",
+            "loom.document_blobs",
+            "pg:loom.document_catalog",
+            "pg:loom.knowledge_deliveries",
         },
         "op",
         reason=(
@@ -293,7 +304,7 @@ _PATHS: dict[str, PathRule] = {
     ),
     "knowledge.document_purge": PathRule(
         "housekeeping",
-        _DOCUMENTS
+        _DOCUMENT_REMOVAL
         | {
             "loom.document_blobs",
             "loom.blob_uploads",
@@ -314,7 +325,13 @@ _PATHS: dict[str, PathRule] = {
     ),
     "decision.purge": PathRule(
         "housekeeping",
-        _MEMORY | {"loom.memory_versions", "loom.decision_reviews", "loom.entity_triple_rows"},
+        _MEMORY
+        | {
+            "loom.memory_versions",
+            "loom.decision_reviews",
+            "loom.entity_edge_rows",
+            "loom.entity_triple_rows",
+        },
         "worker",
         reason=(
             "removes the decisions mined from a document a recorded removal or erasure took "
@@ -329,9 +346,6 @@ _PATHS: dict[str, PathRule] = {
     ),
     "namespace.gc": PathRule(
         "housekeeping", _EVERY, "worker", reason="finishes a namespace.delete that recorded it"
-    ),
-    "org.delete.worker": PathRule(
-        "housekeeping", _EVERY, "worker", reason="finishes an org deletion its op recorded"
     ),
     "pg.delivery": PathRule(
         "housekeeping",
@@ -381,11 +395,13 @@ _PATHS: dict[str, PathRule] = {
                 "loom.instance_transfer_parts",
                 "loom.agent_run_claims",
                 "loom.idempotency",
+                "loom.instance_transfers",
                 "pg:loom.idempotency",
                 "pg:loom.task_outbox",
                 "pg:loom.learning_candidates",
                 "pg:loom.knowledge_deliveries",
                 "pg:loom.memory_unconfirmed",
+                "pg:loom.memory_revisions",
                 "pg:loom.memory_vector_stage",
             }
         ),
@@ -442,7 +458,7 @@ def store() -> Literal["bucket", "postgres"] | None:
         return settings.governance_journal_store
     if settings.document_object_store == "s3":
         return "bucket"
-    return "postgres" if settings.storage_authority == "postgres" else None
+    return "postgres" if pg.enabled() else None
 
 
 def outbox_store() -> Literal["clickhouse", "postgres"] | None:
@@ -450,7 +466,7 @@ def outbox_store() -> Literal["clickhouse", "postgres"] | None:
     change touches, so the drainer reads one outbox; none without a journal store."""
     if store() is None:
         return None
-    return "postgres" if settings.storage_authority == "postgres" else "clickhouse"
+    return pg.authority()
 
 
 def canonical(body: Mapping[str, Any]) -> str:
@@ -485,6 +501,16 @@ def paged(key: str, ids: Sequence[Any], **rest: Any) -> list[dict[str, Any]]:
         {**rest, key: items[i : i + BODY_PAGE_IDS]}
         for i in range(0, max(len(items), 1), BODY_PAGE_IDS)
     ]
+
+
+def text_field(key: str, value: str) -> dict[str, Any]:
+    """A free-text value of a body (an erasure's scope, a blacklist pattern): `{key: value}`,
+    or for one over TEXT_RECORD_MAX bytes as JSON, its SHA-256 and length in characters
+    under `<key>_sha256` and `<key>_length`. JSON, since a control character takes six."""
+    if len(json.dumps(value, ensure_ascii=False).encode()) <= TEXT_RECORD_MAX:
+        return {key: value}
+    digest = hashlib.sha256(value.encode()).hexdigest()
+    return {f"{key}_sha256": digest, f"{key}_length": len(value)}
 
 
 def erasure_record_id(erasure_id: str) -> str:
@@ -542,7 +568,7 @@ async def record(changes: Change | Sequence[Change], *, pg_conn: Any = None) -> 
         else:
             with ch.quorum_writes():
                 await outbox.insert_ch(rows)
-    except Exception as e:
+    except Exception as e:  # any failed write refuses the change, retryable
         FAILED[rows[0]["effect"]] += 1
         kind = rows[0]["kind"]
         now = time.monotonic()
@@ -592,7 +618,7 @@ class _Pending:
     """The records of a Postgres-held removal, which its head's transaction writes."""
 
     changes: list[Change]
-    written: bool = field(default=False)
+    written: bool = False
 
 
 # The innermost removal's; None inside a removal that recorded before its block.
@@ -672,9 +698,10 @@ async def _flush(pending: _Pending, *, failed: bool) -> None:
     since replaying a restrictive record only restricts."""
     try:
         await record(pending.changes)
-    except Exception as e:
+    except Exception as e:  # after a failed removal its own error is raised
         if not failed:
             raise
+        # The block's error is the answer; this one would replace it.
         FAILED["removal_after_error"] += 1
         log.error(
             "governance removal record not written after a failed removal: %s", error_summary(e)

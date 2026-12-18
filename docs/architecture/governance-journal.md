@@ -31,10 +31,10 @@ A record body holds ids, offsets, filters and org-salted person hashes, never me
 document text: `canonical` refuses a `content`, `text`, `title`, `summary`, `query` or
 `prompt` key at any depth, a list of more than 500 items and a body over 16 KB. A removal
 over a long list writes one record per page of 200 ids (`paged`). A document is named by
-the SHA-256 of its address. An erasure's record has the id
-`uuid5(OUTBOX_NS, "erasure:" + erasure_id)`, the same for every run of its saga, and names
-a scope longer than 4 KB by its SHA-256; the erasure ledger keeps the whole scope under
-the same erasure id.
+the SHA-256 of its address. A free-text value, an erasure's scope or a blacklist pattern,
+is recorded as given up to 4 KB of JSON, else by its SHA-256 and length (`text_field`):
+the erasure ledger and the pattern's row keep the whole text. An erasure's record has the
+id `uuid5(OUTBOX_NS, "erasure:" + erasure_id)`, the same for every run of its saga.
 
 `committed_at` is the store's clock, never the server's: ClickHouse's `now64(6)` or
 Postgres's `clock_timestamp()`.
@@ -49,9 +49,12 @@ The outbox follows the memory authority, whatever table a removal touches:
 | Postgres         | Postgres `loom.governance_outbox`, keyed by `(org, record_id)`         |
 
 The ClickHouse table is partitioned by day and takes no TTL, mutation or lightweight
-delete, so rows leave only as whole day partitions. Nothing reads or drops outbox rows
-yet: with a journal store configured they accumulate, one row per removal, and an operator
-who sets one plans for that growth.
+delete, so rows leave only as whole day partitions; an org's deletion keeps its rows.
+Nothing reads or drops outbox rows yet. The default store (`''`) is on wherever originals
+go to the document bucket or Postgres holds live memory, so those deployments write rows
+from the upgrade on, with nothing set: one row per removal (one per page of 200 ids), of
+some 200 bytes plus a body of ids, usually under 1 KB. A deployment that serves ten
+removals a second adds under a million rows, a few hundred MB before compression, a day.
 
 `record_id`, `kind`, `effect` (`restrictive` for a removal), `filed_on` (`namespace`,
 `org` or `deployment`), `change_id` (the request id), `actor` and the identity columns

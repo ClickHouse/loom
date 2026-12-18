@@ -2,8 +2,9 @@
 
 Static: the path literals `server/` passes to the journal, the rules' reasons and tables,
 and each function whose statements delete from a content table, which `DELETE_SITES` maps
-to its path. A new delete function fails here until it is classified: a removal, which
-records before it writes, or a replace or housekeeping delete with its reason."""
+to its path, whose tables hold every table the function's statements delete from. A new
+delete function fails here until it is classified: a removal, which records before it
+writes, or a replace or housekeeping delete with its reason."""
 
 from __future__ import annotations
 
@@ -12,6 +13,7 @@ import functools
 import re
 from collections.abc import Iterable, Mapping
 from pathlib import Path
+from typing import NamedTuple
 
 from server.core import governance_journal
 from server.core.governance_journal import ALL, PathRule
@@ -29,6 +31,13 @@ DELETE = re.compile(
 )
 # A statement's words can sit in separate string literals of one call.
 MAY_DELETE = re.compile(r"\bDELETE\b|\bPARTITION\b|\bTRUNCATE\b", re.IGNORECASE)
+# The table a delete statement takes rows from: a name, or an f-string's `{name}`.
+TARGET = re.compile(
+    r"\b(?:DELETE\s+FROM|TRUNCATE(?:\s+TABLE)?)\s+([\w.]+|\{[\w.]+\})"
+    r"|\bALTER\s+TABLE\s+([\w.]+|\{[\w.]+\})(?:\s+ON\s+CLUSTER\s+\S+)?"
+    r"\s+(?:DELETE|DROP\s+PARTITION)\b",
+    re.IGNORECASE,
+)
 # Every step of an erasure saga runs under `journalled_by("erasure.request")`.
 ERASURE_STEPS = re.compile(r"^server\.erasure\.store\.steps_\w+:")
 
@@ -153,8 +162,9 @@ def path_literals(source: str) -> set[str]:
 
 
 def _own_strings(fn: ast.AST) -> tuple[list[str], set[str]]:
-    """A function's string literals (its docstring left out) and the names it reads,
-    nested functions and classes left to themselves."""
+    """A function's string literals (its docstring left out), an f-string as one text with
+    each `{name}` part as written, and the names it reads, nested functions and classes left
+    to themselves."""
     body = getattr(fn, "body", [])
     first = body[0] if body else None
     docstring = (
@@ -168,6 +178,10 @@ def _own_strings(fn: ast.AST) -> tuple[list[str], set[str]]:
         node = stack.pop()
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
             continue
+        if isinstance(node, ast.JoinedStr):
+            strings.append("".join(map(_f_part, node.values)))
+            stack.extend(v.value for v in node.values if isinstance(v, ast.FormattedValue))
+            continue
         if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) != docstring:
             strings.append(node.value)
         elif isinstance(node, ast.Name):
@@ -178,22 +192,46 @@ def _own_strings(fn: ast.AST) -> tuple[list[str], set[str]]:
     return strings, names
 
 
+def _f_part(value: ast.expr) -> str:
+    if isinstance(value, ast.Constant):
+        return str(value.value)
+    inner = value.value if isinstance(value, ast.FormattedValue) else value
+    return "{" + (inner.id if isinstance(inner, ast.Name) else "?") + "}"
+
+
+class Site(NamedTuple):
+    """A delete function: the content tables it names, and those its delete statements
+    take rows from, each by its census name."""
+
+    tables: list[str]
+    targets: frozenset[str]
+
+
+def _targets(text: str, constants: Mapping[str, str], candidates: set[str]) -> set[str]:
+    """The content tables the delete statements in `text` name, a `{name}` resolved through
+    the module's string constants; one through a name the module does not bind is left out."""
+    names = (m.group(1) or m.group(2) for m in TARGET.finditer(text))
+    resolved = (constants.get(n.strip("{}"), "") if n.startswith("{") else n for n in names)
+    return {n for n in resolved if n in candidates}
+
+
 def delete_sites(
     sources: Iterable[tuple[str, Path, str]], tables: frozenset[str]
-) -> dict[str, list[str]]:
-    """ "<module>:<function>" -> the content tables of each function whose statements
-    delete (`DELETE FROM`, `ALTER TABLE … DELETE`, `DROP PARTITION`, `TRUNCATE`) and name
-    a content table, in a statement or through a module string constant. A module with a
-    `pg` part in its name holds Postgres statements."""
+) -> dict[str, Site]:
+    """ "<module>:<function>" -> each function whose statements delete (`DELETE FROM`,
+    `ALTER TABLE … DELETE`, `DROP PARTITION`, `TRUNCATE`) and name a content table, in a
+    statement or through a module string constant. A module with a `pg` part in its name
+    holds Postgres statements."""
     ch_tables = {t for t in tables if not t.startswith("pg:")}
     pg_tables = {t.removeprefix("pg:") for t in tables if t.startswith("pg:")}
-    sites: dict[str, list[str]] = {}
+    sites: dict[str, Site] = {}
     for module, path, source in sources:
         if not MAY_DELETE.search(source):  # parsing every module is the slow part
             continue
         tree = ast.parse(source)
         constants = module_strings(tree)
-        candidates = pg_tables if is_postgres_module(path) else ch_tables
+        in_postgres = is_postgres_module(path)
+        candidates, prefix = (pg_tables, "pg:") if in_postgres else (ch_tables, "")
         for fn in ast.walk(tree):
             if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef):
                 continue
@@ -209,7 +247,8 @@ def delete_sites(
                 if re.search(re.escape(t) + r"(?!\w)", pool) or t.split(".")[-1] in named
             )
             if found:
-                sites[f"{module}:{fn.name}"] = found
+                targets = frozenset(prefix + t for t in _targets(text, constants, candidates))
+                sites[f"{module}:{fn.name}"] = Site(found, targets)
     return sites
 
 
@@ -258,12 +297,27 @@ def test_rules_are_complete():
 
 def test_rule_tables_are_content_tables():
     tables = census.content_tables()
-    covered: set[str] = set()
     for path, rule in governance_journal.REMOVAL_PATHS.items():
         assert rule.tables, path
         assert sorted(rule.tables - tables - {ALL}) == [], path
-        covered |= rule.tables
-    assert ALL in covered or covered >= tables
+
+
+def outside_rule(found: Site, rule: PathRule) -> list[str]:
+    """The tables a site's delete statements take rows from that `rule`'s tables do not
+    hold ({ALL}: every content table). A module with no `pg` part in its name may hold
+    Postgres statements too, so its table counts under either store's name."""
+    if ALL in rule.tables:
+        return []
+    return sorted(t for t in found.targets if not {t, f"pg:{t}"} & rule.tables)
+
+
+def test_each_delete_site_deletes_only_from_its_paths_tables():
+    outside = {}
+    for site, found in delete_sites(_sources(), census.content_tables()).items():
+        path = "erasure.request" if ERASURE_STEPS.match(site) else DELETE_SITES[site]
+        if tables := outside_rule(found, governance_journal.REMOVAL_PATHS[path]):
+            outside[site] = (path, tables)
+    assert outside == {}, "add each table to the tables of the site's path"
 
 
 def test_every_delete_site_is_classified():
@@ -288,8 +342,13 @@ def test_the_checks_catch_a_seeded_miss():
     found = delete_sites(
         [("server.memory.store.seeded", Path("seeded.py"), module)], census.content_tables()
     )
-    assert found == {"server.memory.store.seeded:drop_rows": ["loom.memory"]}
-    assert unclassified(found, DELETE_SITES) == ["server.memory.store.seeded:drop_rows"]
+    site = "server.memory.store.seeded:drop_rows"
+    assert found == {site: Site(["loom.memory"], frozenset({"loom.memory"}))}
+    assert unclassified(found, DELETE_SITES) == [site]
+    # A path whose tables leave out the table it deletes from names that table.
+    narrow = PathRule("replace", frozenset({"loom.chunks"}), "op", reason="x")
+    assert outside_rule(found[site], narrow) == ["loom.memory"]
+    assert outside_rule(found[site], PathRule("replace", frozenset({ALL}), "op", reason="x")) == []
 
     seeded = {
         **governance_journal.REMOVAL_PATHS,

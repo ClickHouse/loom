@@ -2145,7 +2145,7 @@ class CHClient:
         await self._guard_schema("execute", sql, cls)
         try:
             await self._with_retry("execute", _q, cls=cls)
-        except Exception as e:
+        except Exception as e:  # only a removal mutation's UNFINISHED returns
             if not _applied_by_active_replicas(sql, e):
                 raise
 
@@ -2410,7 +2410,7 @@ class CHClient:
             nonlocal settings
             try:
                 await self._with_retry("insert", _q, cls="write")
-            except Exception as e:
+            except Exception as e:  # only a quorum insert's quorum error retries
                 if not quorum or error_code(e) not in QUORUM_RETRY_CODES:
                     raise
                 # Once, with a quorum of the replicas active now: the same block and token,

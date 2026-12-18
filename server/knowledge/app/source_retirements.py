@@ -344,7 +344,7 @@ def _retirement(item: queue.Retirement) -> AbstractAsyncContextManager[list[str]
         org=item.org,
         namespace=item.namespace,
         body={"source_id": item.source_id, "reason": item.reason},
-        actor=SYNC_WORKER_ACTOR,
+        actor=writer_actor(SYNC_WORKER_ACTOR),
     )
 
 

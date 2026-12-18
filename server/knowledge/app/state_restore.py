@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
-from server.core import governance_journal, pg
+from server.core import pg
 from server.core.ch import sequential_reads
 from server.core.ch_params import chunks
 from server.core.datetimes import as_aware_utc, naive_utc_now, to_naive_utc
@@ -165,23 +165,22 @@ async def reconcile(
     ch: Any, restored: Literal["postgres", "clickhouse"], since: datetime
 ) -> Reconciled:
     """Bring the heads and the projection together after `restored` was restored."""
-    with governance_journal.not_journalled("conversation.state_reconcile"):
-        since = since if since.tzinfo else since.replace(tzinfo=UTC)
-        since_us = (since - _EPOCH) // timedelta(microseconds=1)
-        out = Reconciled()
-        if restored == "postgres":
-            for org in await _orgs(ch):
-                await _write_back(ch, org, since_us, out)
-            await _send(ch, out, missing_only=True)
-            return out
-        compacted: dict[str, list[states.Head]] = defaultdict(list)
-        for head in await states.compacted_since(since):
-            compacted[head.org].append(head)
-        for org in sorted({*await _orgs(ch), *compacted}):
-            await _undo_lost_compactions(ch, org, compacted[org], since, out)
-        await _tombstone_held_summaries(ch, since, out)
-        await _send(ch, out, missing_only=False, since=since_us)
+    since = since if since.tzinfo else since.replace(tzinfo=UTC)
+    since_us = (since - _EPOCH) // timedelta(microseconds=1)
+    out = Reconciled()
+    if restored == "postgres":
+        for org in await _orgs(ch):
+            await _write_back(ch, org, since_us, out)
+        await _send(ch, out, missing_only=True)
         return out
+    compacted: dict[str, list[states.Head]] = defaultdict(list)
+    for head in await states.compacted_since(since):
+        compacted[head.org].append(head)
+    for org in sorted({*await _orgs(ch), *compacted}):
+        await _undo_lost_compactions(ch, org, compacted[org], since, out)
+    await _tombstone_held_summaries(ch, since, out)
+    await _send(ch, out, missing_only=False, since=since_us)
+    return out
 
 
 async def _orgs(ch: Any) -> list[str]:

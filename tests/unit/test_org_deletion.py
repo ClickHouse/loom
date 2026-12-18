@@ -6,6 +6,7 @@ tests/integration/test_org_owner_claims_ch.py (no router)."""
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
@@ -602,6 +603,42 @@ async def test_nothing_is_erased_before_the_stop_wait_ends(job: tuple[_Store, _T
     await _passes(store, 4200)
     assert chs.deletes == [("loom.memory", ["acme"])]
     assert chs.rows["loom.memory"] == {"other": 2}  # another org is untouched
+
+
+async def test_the_stop_wait_ends_with_the_deletions_governance_record(
+    job: tuple[_Store, _Tables], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With a journal store the deletion records itself before its first erase step, and
+    an org whose record is refused waits for the next pass."""
+    from server.core.store import governance_outbox
+
+    store, chs = job
+    store.states = {"acme": "deleting"}
+    chs.rows["loom.memory"] = {"acme": 5}
+    written: list[dict[str, Any]] = []
+    refused = [True]
+
+    async def insert_ch(rows: list[dict[str, Any]], *, ch: Any = None) -> None:
+        if refused[0]:
+            raise ConnectionError("outbox down")
+        written.extend(rows)
+
+    monkeypatch.setattr(settings, "document_object_store", "s3")
+    monkeypatch.setattr(governance_outbox, "insert_ch", insert_ch)
+    await _passes(store, 0, 4200)
+    assert store.records["acme"].step == "wait" and not chs.deletes and not written
+    refused[0] = False
+    await _passes(store, 4300)
+    assert chs.deletes == [("loom.memory", ["acme"])]
+    (row,) = written
+    assert (row["kind"], row["effect"], row["org"], row["namespace"], row["filed_on"]) == (
+        "org.delete",
+        "restrictive",
+        "acme",
+        "",
+        "org",
+    )
+    assert json.loads(row["body"]) == {"org": "acme"}
 
 
 async def test_a_deadline_raised_during_the_wait_extends_it(job: tuple[_Store, _Tables]) -> None:

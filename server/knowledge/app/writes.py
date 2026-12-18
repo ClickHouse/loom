@@ -257,22 +257,19 @@ async def _retire_orphans(
     first write's still to commit, which keeps its chunks; one that fails retires its own.
     The age is LOOM_KNOWLEDGE_ORPHAN_CHUNK_MIN_AGE_SECONDS, never less than an ingest
     pass and a margin for clock skew, the longest a writer holds chunks before its row."""
-    with governance_journal.not_journalled("knowledge.reingest"):
-        if not source_uris:
-            return {}
-        age_s = max(
-            settings.knowledge_orphan_chunk_min_age_seconds,
-            settings.knowledge_ingest_max_pass_seconds + _CLOCK_SKEW_MARGIN_S,
-        )
-        cut = time.time_ns() - int(age_s * 1_000_000_000)
-        old = await knowledge_repo.count_active_by_uri(
-            org, namespace, source_uris, before_version=cut
-        )
-        if old:
-            await knowledge_repo.mark_docs_superseded(
-                org, namespace, dict.fromkeys(old, cut), when=now
-            )
-        return old
+    if not source_uris:
+        return {}
+    age_s = max(
+        settings.knowledge_orphan_chunk_min_age_seconds,
+        settings.knowledge_ingest_max_pass_seconds + _CLOCK_SKEW_MARGIN_S,
+    )
+    cut = time.time_ns() - int(age_s * 1_000_000_000)
+    old = await knowledge_repo.count_active_by_uri(org, namespace, source_uris, before_version=cut)
+    if old:
+        with governance_journal.not_journalled("knowledge.reingest"):
+            superseded = dict.fromkeys(old, cut)
+            await knowledge_repo.mark_docs_superseded(org, namespace, superseded, when=now)
+    return old
 
 
 async def _retire_leftovers(
@@ -2536,31 +2533,31 @@ async def _retire_overtaken(
     that delete's alone, which a restore brings back. A newer live row retires a
     replacing load's when it holds chunks of its own version; one that holds none is a
     metadata edit of the load's document, whose chunks stay."""
-    with governance_journal.not_journalled("knowledge.reingest"):
-        # not served: a write's prior row; the write serves no text
-        if pg.enabled():
-            return
-        try:
-            with own_write_reads():
-                live = await documents_repo.live_versions(org, namespace, list(own))
-                # The rest have no live row and are read whatever their state. That read
-                # takes each row's text, so it reads them alone: none, unless a delete raced.
-                rest = await documents_repo.get_many_by_uris(
-                    org, namespace, [u for u in own if u not in live], include_superseded=True
-                )
-                # The version whose live chunks decide: under a tombstone, this write's own.
-                decides = {
-                    d.source_uri: own[d.source_uri]
-                    for d in rest
-                    if d.superseded_at is not None and d.version > own[d.source_uri]
-                }
-                if replacing:
-                    # One written again between the two reads is live by now.
-                    live |= {d.source_uri: d.version for d in rest if d.superseded_at is None}
-                    decides |= {u: v for u, v in live.items() if v > own[u]}  # the newer row's
-                chunked = await knowledge_repo.live_versions_by_uri(
-                    org, namespace, list(decides), embedding_model=embedding_model
-                )
+    # not served: a write's prior row; the write serves no text
+    if pg.enabled():
+        return
+    try:
+        with own_write_reads():
+            live = await documents_repo.live_versions(org, namespace, list(own))
+            # The rest have no live row and are read whatever their state. That read
+            # takes each row's text, so it reads them alone: none, unless a delete raced.
+            rest = await documents_repo.get_many_by_uris(
+                org, namespace, [u for u in own if u not in live], include_superseded=True
+            )
+            # The version whose live chunks decide: under a tombstone, this write's own.
+            decides = {
+                d.source_uri: own[d.source_uri]
+                for d in rest
+                if d.superseded_at is not None and d.version > own[d.source_uri]
+            }
+            if replacing:
+                # One written again between the two reads is live by now.
+                live |= {d.source_uri: d.version for d in rest if d.superseded_at is None}
+                decides |= {u: v for u, v in live.items() if v > own[u]}  # the newer row's
+            chunked = await knowledge_repo.live_versions_by_uri(
+                org, namespace, list(decides), embedding_model=embedding_model
+            )
+        with governance_journal.not_journalled("knowledge.reingest"):
             await knowledge_repo.retire_versions(
                 org,
                 namespace,
@@ -2568,8 +2565,8 @@ async def _retire_overtaken(
                 embedding_models=[embedding_model],
                 when=now,
             )
-        except Exception as e:  # any failure: the rows are in, and the caller must know
-            raise documents_repo.OlderNotRetired(e) from e
+    except Exception as e:  # any failure: the rows are in, and the caller must know
+        raise documents_repo.OlderNotRetired(e) from e
 
 
 @dataclass

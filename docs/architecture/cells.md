@@ -2095,8 +2095,12 @@ the org active again, and its name is never given to another org.
   org, S is `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`, past which every process refuses the
   org, and D is the largest pass deadline of the enabled workers and of their last passes,
   which ends any pass that took an item of the org before. A larger D read when the wait
-  ends extends it (`tests/unit/test_org_stop_model.py`). A cell whose registry is not
-  required starts no deletion, and says so in a log line each pass.
+  ends extends it (`tests/unit/test_org_stop_model.py`). When the wait ends, the worker
+  writes the deletion's restrictive record to the governance outbox before the org's first
+  erase step, so a restore to a point after it erases the org again ([governance
+  journal](governance-journal.md)); a refused write leaves the org waiting for the next pass.
+  A cell whose registry is not required starts no deletion, and says so in a log line each
+  pass.
 - **The erasure.** On a cell, the source workers first delete the tokens of the org's worker
   accounts, as for a namespace erasure ([worker account
   stores](mcp-source-worker-boundary.md#worker-account-stores)): an account's row goes once
@@ -2109,8 +2113,9 @@ the org active again, and its name is never given to another org.
   it; a row parked after its attempts is left for the count to find. Then the steps no `org`
   column reaches (instance transfers, the document bucket, the external backends), the org's
   usage meter totals, kept in the record, and one delete a ClickHouse table naming every org
-  due, up to 1,000, never while the table's last one runs. The audit trail, the directory
-  row and the record are kept (`server/erasure/store/org_scope.py` classes every table).
+  due, up to 1,000, never while the table's last one runs. The audit trail, the governance
+  outbox, the directory row and the record are kept (`server/erasure/store/org_scope.py`
+  classes every table).
 - **The count.** Once the insert bound has passed after the delete, the worker counts the
   org's rows in every org-keyed table, the Postgres batch tables, the outbox and the bucket.
   Rows found send the org back to the erasure, and a step that failed for the org, or a

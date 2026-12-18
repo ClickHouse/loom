@@ -19,10 +19,8 @@ async def run_pass() -> dict[str, Any]:
     from server.workers.registry import pass_deadline_seconds
 
     budget_s = pass_deadline_seconds(org_delete.WORKER) * _BUDGET_SHARE
-    with (
-        record_pass(org_delete.WORKER) as rec,
-        governance_journal.not_journalled("org.delete.worker"),
-    ):
+    # Its erasures are covered by the record each org's deletion wrote first (`_wait`).
+    with record_pass(org_delete.WORKER) as rec, governance_journal.journalled_by("org.delete"):
         counts = await org_delete.run(budget_s)
         rec.outcome = dict(counts)
     return counts

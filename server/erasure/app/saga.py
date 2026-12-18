@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import asyncio
 import functools
-import hashlib
 import json
 import logging
 import time
@@ -293,21 +292,17 @@ async def _checkpoint_running(row: RequestRow, completed: set[str]) -> None:
         await erasure_pg_ledger.reopen(row["org"], str(row["id"]))
 
 
-# A longer scope_value (a long namespace list) is named in the record by its SHA-256; the
-# erasure ledger keeps the whole value under the same erasure id.
-# not a setting: it keeps a record under governance_journal.BODY_MAX_BYTES
-SCOPE_VALUE_RECORD_MAX = 4096
-
-
 def _erasure_change(
     input: ErasureRequestInput, erasure_id: str, actor: str
 ) -> governance_journal.Change:
-    """The erasure's restrictive record, the same for every run of its saga."""
-    body: dict[str, Any] = {"erasure_id": erasure_id, "scope_type": input.scope_type}
-    if len(input.scope_value.encode()) <= SCOPE_VALUE_RECORD_MAX:
-        body["scope_value"] = input.scope_value
-    else:
-        body["scope_sha256"] = hashlib.sha256(input.scope_value.encode()).hexdigest()
+    """The erasure's restrictive record, the same for every run of its saga. A long scope
+    (a long namespace list) is named by its SHA-256; the erasure ledger keeps the whole
+    value under the same erasure id."""
+    body = {
+        "erasure_id": erasure_id,
+        "scope_type": input.scope_type,
+        **governance_journal.text_field("scope_value", input.scope_value),
+    }
     namespace = audit_namespace(input.scope_type, input.scope_value)
     return governance_journal.removal_change(
         "erasure.request",
