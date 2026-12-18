@@ -958,6 +958,7 @@ class KnowledgeClient:
         cursor: str | None = None,
         match: Literal["any", "all"] = "any",
         contains: str | None = None,
+        contains_whole: bool = False,
         include_hidden: bool = False,
         include_turns: bool = False,
         **extra: Any,
@@ -977,7 +978,9 @@ class KnowledgeClient:
         the page after the one that answered it (`search_page` returns each
         page with its cursor). `match="all"` keeps the chunks that hold every
         word of the query, and `contains` those whose text holds that exact
-        string in any case (an error code, an id, a quoted line); with
+        string in any case (an error code, an id, a quoted line);
+        `contains_whole=True` matches it only as a whole identifier, and raises
+        `NotAppliedError` when the server that answered does not know it. With
         `order="recent"` and `contains` the query may be empty. `include_hidden`
         also searches the text the original file hid, each such hit naming why in
         `hidden` (a person's token over HTTP only; anyone else gets a 403). A hit of a
@@ -1002,6 +1005,7 @@ class KnowledgeClient:
             cursor=cursor,
             match=match,
             contains=contains,
+            contains_whole=contains_whole,
             include_hidden=include_hidden,
             include_turns=include_turns,
             **extra,
@@ -1023,6 +1027,7 @@ class KnowledgeClient:
         cursor: str | None = None,
         match: Literal["any", "all"] = "any",
         contains: str | None = None,
+        contains_whole: bool = False,
         include_hidden: bool = False,
         include_turns: bool = False,
         **extra: Any,
@@ -1036,7 +1041,8 @@ class KnowledgeClient:
 
         Raise `LoomError` when the server does not know `cursor`: it answered the
         first page again, so reading on would repeat it. Also when it does not know
-        `match` or `contains`: its answer is not filtered by them."""
+        `match` or `contains`: its answer is not filtered by them. Raise
+        `NotAppliedError` when it does not know `contains_whole`."""
         payload: dict[str, Any] = self._scope()
         payload.update({"query": query, "tags": tags or [], "top_k": top_k})
         if since_seconds is not None:
@@ -1054,6 +1060,8 @@ class KnowledgeClient:
             payload["match"] = match
         if contains is not None:
             payload["contains"] = contains
+        if contains_whole:
+            payload["contains_whole"] = True
         if include_hidden:
             payload["include_hidden"] = True
         if include_turns:

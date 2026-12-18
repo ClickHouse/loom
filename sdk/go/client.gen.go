@@ -5669,6 +5669,9 @@ type UserSummary = wire.UserSummary
 // ValidBasis is a model used by Loom operations.
 type ValidBasis = wire.ValidBasis
 
+// VectorClassDefault is a model used by Loom operations.
+type VectorClassDefault = wire.VectorClassDefault
+
 // VectorIndexSkip is a model used by Loom operations.
 type VectorIndexSkip = wire.VectorIndexSkip
 
@@ -14211,7 +14214,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"knowledge.list":             {{"cause", ""}, {"deleted_only", ""}, {"delimiter", ""}, {"exclude_replaced", ""}, {"has_open_draft", ""}, {"hidden_not_checked", ""}, {"holds_hidden_text", ""}, {"mine", ""}, {"my_drafts", ""}, {"property_equals", ""}, {"protected", ""}, {"repo", ""}, {"rests_on", ""}, {"stale", ""}},
 	"knowledge.ingest":           {{"recheck_hidden", ""}},
 	"knowledge.outline":          {{"include_hidden", ""}},
-	"knowledge.search":           {{"include_hidden", ""}, {"include_turns", ""}},
+	"knowledge.search":           {{"contains_whole", ""}, {"include_hidden", ""}, {"include_turns", ""}},
 	"knowledge.synthesize":       {{"include_hidden", ""}, {"include_turns", ""}},
 	"knowledge.update_metadata":  {{"auto_anchors", ""}, {"check", ""}, {"confirm", "confirm_results"}, {"expected_revision", "outcome"}, {"hidden_visible", "hidden_visible"}, {"replaces", ""}, {"protected", "protected"}},
 	"knowledge.upsert":           {{"change_note", ""}, {"decisions", ""}, {"derived_from", ""}, {"expected_draft_sha256", ""}, {"expected_revision", "outcome"}, {"replaces", ""}},

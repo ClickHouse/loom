@@ -2,8 +2,9 @@
 tokens, an embedder's under its own name, from the row's `cost_by_model`. A row written
 without one (no model call, or a build that does not write the column) keeps its whole
 booking under `model`. An op of two models counts in both rows' `ops` and once in
-`total_ops`. The statements run on clickhouse-local against the production table
-definitions."""
+`total_ops`. Scan rows sum the estimated `response_tokens`, an op's once, under its
+costliest model; roll-up rows carry none. The statements run on clickhouse-local
+against the production table definitions."""
 
 from __future__ import annotations
 
@@ -196,3 +197,53 @@ def test_cache_hits_count_once_per_op(monkeypatch: pytest.MonkeyPatch) -> None:
     assert (rows["gpt-4.1"].cache_hits, rows["gpt-4.1"].cache_saved_usd) == (2, 0.5)
     assert rows["gpt-4.1-mini"].cache_hits == rows["text-embedding-3-large"].cache_hits == 0
     assert (out.cache_hits, out.cache_saved_usd) == (2, 0.5)
+
+
+def test_scan_rows_sum_response_tokens(monkeypatch: pytest.MonkeyPatch) -> None:
+    ch = _client(
+        event_row(ts=NOW, operation="memory.search", response_tokens=300),
+        event_row(ts=NOW, operation="memory.search", response_tokens=200),
+        event_row(ts=NOW, operation="memory.get", response_tokens=0xFFFFFFFF),
+        event_row(ts=NOW, operation="memory.get", response_tokens=0xFFFFFFFF),
+    )
+    out = _summary(monkeypatch, ch, group_by=["operation", "build_commit"])
+    by_op = {row.operation: row for row in out.rows}
+    assert by_op["memory.search"].response_tokens == 500
+    # Summed as UInt64: two rows at the column's bound do not wrap.
+    assert by_op["memory.get"].response_tokens == 2 * 0xFFFFFFFF
+    assert {row.response_tokens_basis for row in out.rows} == {"estimated_bytes_by_class"}
+
+
+def test_by_model_an_op_of_two_models_counts_its_response_tokens_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    out = _summary(
+        monkeypatch, _client(_spent(_escalated(), response_tokens=640)), group_by=["model"]
+    )
+    rows = _by_model(out)
+    # Under its costliest model, where its cache hits count too.
+    assert rows["gpt-4.1"].response_tokens == 640
+    assert rows["gpt-4.1-mini"].response_tokens == rows["text-embedding-3-large"].response_tokens
+    assert rows["gpt-4.1-mini"].response_tokens == 0
+    assert sum(row.response_tokens or 0 for row in out.rows) == 640
+
+
+def test_roll_up_rows_carry_no_response_tokens(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def rolled_up(*_: Any, **__: Any) -> list[dict[str, Any]]:
+        return [
+            {
+                "operation": "memory.search",
+                "cost_usd": 0.0,
+                "tokens": 0,
+                "embed_tokens": 0,
+                "ops": 3,
+                "errors": 0,
+                "lat_q": [1.0, 2.0, 3.0],
+            }
+        ]
+
+    monkeypatch.setattr(cost_store, "_rollup_summary_rows", rolled_up)
+    out = _summary(monkeypatch, _client(), group_by=["operation"], include_cache=False)
+    assert [(row.response_tokens, row.response_tokens_basis) for row in out.rows] == [
+        (None, "estimated_bytes_by_class")
+    ]

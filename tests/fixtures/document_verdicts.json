@@ -445,6 +445,35 @@
       ]
     },
     {
+      "name": "rewritten, older messages removed for retention",
+      "rows": [
+        {
+          "ts": "2026-12-03T14:12:00Z",
+          "event_type": "knowledge.document.rewritten",
+          "actor": "worker:knowledge-source-sync",
+          "namespace": "legal",
+          "subject": {
+            "address_sha256": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
+            "cause": "retention",
+            "pass_id": "p_9f2c41d07a3e",
+            "turns": 4,
+            "participants": 0,
+            "retitled": false
+          }
+        }
+      ],
+      "sentence": "Older messages were removed from it by its source's retention on {when}, pass p_9f2c41d07a3e.",
+      "timeline": [
+        {
+          "label": "Older messages removed for retention",
+          "actor": "worker:knowledge-source-sync",
+          "cause": "",
+          "item_type": "",
+          "item_time": ""
+        }
+      ]
+    },
+    {
       "name": "a waiting erasure finished",
       "rows": [
         {

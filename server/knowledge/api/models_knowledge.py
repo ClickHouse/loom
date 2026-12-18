@@ -47,6 +47,7 @@ from server.knowledge.api.models_anchors import (
     RestsOnOut,
 )
 from server.knowledge.api.models_discussion import DiscussionDocument, DiscussionHit
+from server.knowledge.api.models_docset import LiteralText, WholeIdentifier
 from server.knowledge.api.models_legal_holds import omit_none
 from server.knowledge.api.models_live_search import KnowledgeLiveResults, LiveSourceRef
 from server.knowledge.api.models_query import (
@@ -578,7 +579,8 @@ class KnowledgeSearchInput(BaseModel):
     # characters): an error code, a UUID, a hyphenated name, a quoted line, which words
     # would split. Every mode filters by it; with `order: "recent"` the query needs no
     # word. Unset = no such filter.
-    contains: str | None = Field(default=None, min_length=1, max_length=200)
+    contains: LiteralText = None
+    contains_whole: WholeIdentifier = False
     # Weight of the lexical leg in reciprocal-rank fusion (hybrid mode).
     # 1.0 = equal weight; lower it for queries whose tokens are ubiquitous
     # in the corpus (paths, boilerplate) where the lexical leg cannot

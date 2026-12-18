@@ -1085,6 +1085,7 @@ def test_the_worker_marks_a_behind_pass_despite_failures(monkeypatch: pytest.Mon
     assert ctx.public_counts == {
         "removed": 3,
         "deferred": 0,
+        "shortened": 0,
         "candidates_cancelled": 0,
         "sources": 0,
         "blocked": 0,

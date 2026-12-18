@@ -67,9 +67,11 @@ curl -s 'http://localhost:7777/v1/health?include=workers' | jq '.workers_leader'
   to be empty, as the zero-downtime pair's swap does; `/v1/health/ready` already holds a
   starting replica until the migrations pass.
 - **`problems`** is a list of `{code, severity, message, fix, source}`, worst first. The
-  dashboard banner shows it. `loom doctor` prints the problems it can see from the host,
-  which leaves out `clickhouse_unreachable`: its `clickhouse_reachable` line checks its
-  own connection, not the server's pool, and passes while the pool is full.
+  dashboard banner shows it to a platform admin, and to the one user of a server with
+  auth off: the fixes name settings only they change. Anyone else sees only that Loom is
+  degraded, while `status` says so. `loom doctor` prints the problems it can see from
+  the host, which leaves out `clickhouse_unreachable`: its `clickhouse_reachable` line
+  checks its own connection, not the server's pool, and passes while the pool is full.
   `loom doctor --client` names `clickhouse_unreachable` in its `client:server` line.
   `loom doctor` names each entry it lists in `code_tier_failing`, up to five
   (`code.repos` names the rest); a platform admin's token names each listed entry that is
