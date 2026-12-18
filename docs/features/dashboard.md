@@ -3119,9 +3119,11 @@ A stale plan is one whose target or source moved under it. When the row an unpub
 item changes moved, or a document it cites changed, is gone or is too large to check, a
 warning above the button says that accepting checks every item again first, and that if a
 target or a source still differs, the plan is marked stale and none of its items that are
-not published yet is published. The button still works: where one differs the server
-stores the plan stale, the page reads it again and shows why for each item, and neither
-button is offered. The next open of the same inputs starts a new attempt.
+not published yet is published. A definition whose row an earlier, interrupted accept
+already wrote is promoted even when the plan ends stale. The button still works: where
+one differs the server stores the plan stale, the page reads it again and shows why for
+each item, and neither button is offered. The next open of the same inputs starts a new
+attempt.
 
 After an accept the page shows one line for each item ("Published and promoted to every
 reader" for a definition the shared layer serves, "Published as revision 4, under test"

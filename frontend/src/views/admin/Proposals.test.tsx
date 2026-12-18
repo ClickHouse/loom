@@ -1657,6 +1657,8 @@ describe("a batch of proposals", () => {
         "Back in the queue: 1 of 2. Not reopened: standup_time: Not rejected, so there is nothing to bring back.",
       ),
     ).toBeInTheDocument();
+    // The rejection's own result stays above its list of what it left undecided.
+    expect(within(dialog).getByText("Rejected 2 of 3")).toBeInTheDocument();
     expect(within(dialog).queryByRole("button", { name: "Undo" })).toBeNull();
     expect(document.activeElement?.textContent).toBe("Close");
     await waitFor(() => expect(vi.mocked(api.listProposals).mock.calls.length).toBeGreaterThan(reads));
@@ -1717,6 +1719,54 @@ describe("a batch of proposals", () => {
     expect(document.activeElement?.textContent).toBe("Close");
   });
 
+  // Fails if a failure that may have written takes its Undo away.
+  it.each([
+    ["a 502", new ApiError({ status: 502, code: "", message: "Bad Gateway" })],
+    ["a 504", new ApiError({ status: 504, code: "", message: "Gateway Timeout" })],
+    ["an unreadable answer", new ApiError({ status: 200, code: "ANSWER_UNREADABLE" })],
+  ])("a batch Undo after %s is offered again", async (_case, error) => {
+    vi.mocked(api.decideProposals)
+      .mockResolvedValueOnce({
+        decided: 1,
+        results: [{ memory_key: "deploy_window", decided: true, status: "rejected", reason: "" }],
+      })
+      .mockRejectedValueOnce(error);
+    await show([P, SECOND, THIRD]);
+    await pick("deploy_window");
+    const dialog = await plan("Reject");
+    await userEvent.click(within(dialog).getByRole("button", { name: /^Reject 1 proposal/ }));
+    await userEvent.click(await within(dialog).findByRole("button", { name: "Undo" }));
+    expect(await within(dialog).findByText(/^Undo failed: /)).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Undo" })).toHaveFocus();
+  });
+
+  // Fails if a retry after a failure that wrote nothing (a rate limit) counts as back a key
+  // that waits again under a proposal written since.
+  it("a batch Undo retried after a rate limit leaves a newer proposal of a key out", async () => {
+    vi.mocked(api.decideProposals)
+      .mockResolvedValueOnce({
+        decided: 1,
+        results: [{ memory_key: "deploy_window", decided: true, status: "rejected", reason: "" }],
+      })
+      .mockRejectedValueOnce(new ApiError({ status: 429, code: "RATE_LIMITED", message: "slow down" }))
+      .mockResolvedValueOnce({
+        decided: 0,
+        results: [
+          { memory_key: "deploy_window", decided: false, status: "proposed", reason: "", code: "not_rejected" },
+        ],
+      });
+    await show([P, SECOND, THIRD]);
+    await pick("deploy_window");
+    const dialog = await plan("Reject");
+    await userEvent.click(within(dialog).getByRole("button", { name: /^Reject 1 proposal/ }));
+    await userEvent.click(await within(dialog).findByRole("button", { name: "Undo" }));
+    await within(dialog).findByText(/^Undo failed: /);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Undo" }));
+    expect(
+      await within(dialog).findByText("Not reopened: deploy_window: Not rejected, so there is nothing to bring back."),
+    ).toBeInTheDocument();
+  });
+
   // Fails if, on a retry after a lost answer, a key that answer already brought back reads
   // as not reopened, or the count of the reasons not shown is not after the last one.
   it("a retried batch Undo counts a key already waiting as back, and names three reasons then the rest", async () => {
@@ -1753,7 +1803,7 @@ describe("a batch of proposals", () => {
     await userEvent.click(await within(dialog).findByRole("button", { name: "Undo" }));
     await within(dialog).findByText(/^Undo failed: /);
     await userEvent.click(within(dialog).getByRole("button", { name: "Undo" }));
-    const gone = "The rejected text has changed since; there is nothing to bring back";
+    const gone = "The rejected text has changed since, so there is nothing to bring back";
     expect(
       await within(dialog).findByText(
         `Back in the queue: 2 of 6. Not reopened: k3: ${gone}; k4: ${gone}; k5: ${gone}; and 1 more.`,
@@ -1795,7 +1845,7 @@ describe("a batch of proposals", () => {
     undo?.run();
     await waitFor(() =>
       expect(toast).toHaveBeenCalledWith(
-        "Not reopened: deploy_window: The rejected text has changed since; there is nothing to bring back.",
+        "Not reopened: deploy_window: The rejected text has changed since, so there is nothing to bring back.",
         "info",
       ),
     );

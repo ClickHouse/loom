@@ -34,7 +34,7 @@ import { actorName } from "../../lib/grantSubject";
 import { CITATIONS_NOT_FOUND, citationsMissed } from "../../lib/citationReasons";
 import { toast, toastError, toastErrorLine, toastWithId, type ToastAction } from "../../components/Toast";
 import { errorLine } from "../../lib/errorWords";
-import { isLostConnection } from "../../lib/errors";
+import { isLostConnection, writeWarning } from "../../lib/errors";
 import { refusedField } from "../../lib/notApplied";
 import { AgentBadge, NameBadge } from "../../components/AgentBadge";
 import { CopyButton } from "../../components/CopyButton";
@@ -86,23 +86,23 @@ const HASH_NOT_LISTED =
 // The server keeps at most this much of a rejection's reason.
 const REASON_MAX = 512;
 /** What a reopen of the rejected `keys` answered: how many came back, and why each other
- *  did not, in the words of its code; `rejected` is the panel's word for a rejection. On a
- *  `retry` after a failed Undo, a key already waiting (`not_rejected` on a proposed row) is
- *  one the lost answer brought back; on a first Undo it is a proposal written since, whose
- *  text the reviewer has not seen. */
+ *  did not, in the words of its code; `rejected` is the panel's word for a rejection. After
+ *  an Undo that failed in a way that may have written (`wrote`), a key already waiting
+ *  (`not_rejected` on a proposed row) is one that Undo brought back; otherwise it is a
+ *  proposal written since, whose text the reviewer has not seen. */
 function reopenedLine(
   keys: string[],
   r: { decided: number; results: ProposalDecision[] },
   rejected: string,
-  retry: boolean,
+  wrote: boolean,
 ) {
   const undecided = r.results.filter((one) => !one.decided);
-  const left = undecided.filter((one) => !(retry && one.code === "not_rejected" && one.status === "proposed"));
+  const left = undecided.filter((one) => !(wrote && one.code === "not_rejected" && one.status === "proposed"));
   const back = r.decided + undecided.length - left.length;
   const why = left.slice(0, 3).map((one) => {
     const said =
       one.code === "changed"
-        ? "The rejected text has changed since; there is nothing to bring back"
+        ? "The rejected text has changed since, so there is nothing to bring back"
         : (codeWords(one.code, rejected) ?? (one.reason || "not reopened"));
     return `${one.memory_key}: ${said.replace(/\.$/, "")}`;
   });
@@ -139,13 +139,14 @@ function reopenFailure(e: unknown): { line: string; kind: "unavailable" | "retry
 
 /** The toast's Undo of a rejection: each key waits again at the hash it was rejected with
  *  (`reopen`), and `after` follows the answer, so the list is read again. A failure that
- *  may pass comes back with its Undo, as a delete's does, marked as a `retry`. */
+ *  may pass comes back with its Undo, as a delete's does, saying whether an Undo so far
+ *  may have written (`wrote`). */
 function undoRejection(
   scope: Scope,
   hashes: Record<string, string>,
   rejected: string,
   after: () => void,
-  retry = false,
+  wrote = false,
 ): ToastAction {
   const keys = Object.keys(hashes);
   return {
@@ -153,7 +154,7 @@ function undoRejection(
     run: () => {
       decideProposals(scope, keys, "reopen", hashes)
         .then((r) => {
-          const said = reopenedLine(keys, r, rejected, retry);
+          const said = reopenedLine(keys, r, rejected, wrote);
           toast(said.line, said.all ? "ok" : "info");
         })
         .catch((e) => {
@@ -164,7 +165,9 @@ function undoRejection(
               failed.line,
               "info",
               e,
-              failed.kind === "retry" ? { action: undoRejection(scope, hashes, rejected, after, true) } : {},
+              failed.kind === "retry"
+                ? { action: undoRejection(scope, hashes, rejected, after, wrote || writeWarning(e) !== "") }
+                : {},
             );
         })
         .finally(after);
@@ -1624,23 +1627,28 @@ function BatchDialog({
   };
 
   // The rejection's Undo, in the result: what it answered, and whether it is offered again.
-  const [undo, setUndo] = useState<{ busy: boolean; line: string; again: boolean }>({
-    busy: false,
-    line: "",
-    again: true,
-  });
+  // `wrote`: an Undo so far failed in a way that may have written (`reopenedLine`).
+  const [undo, setUndo] = useState({ busy: false, line: "", again: true, wrote: false });
   const undoRejected = async () => {
     if (!result || undo.busy) return;
     const keys = Object.keys(result.rejected);
-    // Undo is offered after a line only when that line is a failure that may pass.
-    const retry = undo.line !== "";
     setUndo((last) => ({ ...last, busy: true }));
     try {
       const r = await decideProposals(scope, keys, "reopen", result.rejected);
-      setUndo({ busy: false, line: reopenedLine(keys, r, rejectedWord, retry).line, again: false });
+      setUndo((last) => ({
+        ...last,
+        busy: false,
+        line: reopenedLine(keys, r, rejectedWord, last.wrote).line,
+        again: false,
+      }));
     } catch (e) {
       const failed = reopenFailure(e);
-      setUndo({ busy: false, line: failed.line, again: failed.kind === "retry" });
+      setUndo((last) => ({
+        busy: false,
+        line: failed.line,
+        again: failed.kind === "retry",
+        wrote: last.wrote || writeWarning(e) !== "",
+      }));
     }
     // The list is read again.
     onAnswered([]);
@@ -1674,9 +1682,7 @@ function BatchDialog({
     >
       {/* Mounted with the plan, so the result is said when it lands. */}
       <p role="status" className={`m-0 text-sm ${result ? "mb-3" : ""}`}>
-        {/* After an Undo, what it answered takes the result's place. */}
-        {/* "Undoing…" while one runs, so a second answer like the first is said again. */}
-        {result && (undo.busy ? "Undoing…" : undo.line || `${done} ${result.decided} of ${result.sent}`)}
+        {result && `${done} ${result.decided} of ${result.sent}`}
       </p>
       {result ? (
         <>
@@ -1709,6 +1715,13 @@ function BatchDialog({
                 </li>
               ))}
             </ul>
+          )}
+          {/* What an Undo answered, under the rejection's own result and beside its button;
+              "Undoing…" while one runs, so a second answer like the first is said again. */}
+          {!accept && (
+            <p role="status" className={`m-0 text-sm ${undo.busy || undo.line ? "mt-3" : ""}`}>
+              {undo.busy ? "Undoing…" : undo.line}
+            </p>
           )}
         </>
       ) : (
