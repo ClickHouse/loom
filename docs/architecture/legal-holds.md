@@ -160,7 +160,10 @@ The repository document leg runs as the code ingest pass's actor, and its record
 that actor, so the release leg only cancels it and never deletes on the leg's behalf.
 `source_name` `repo:<id>` attributes the record to the repository in the hold's
 `deferred_deletions` and lets the leg find it again, so a later pass that compares writes
-no second one; it is never a coverage name. The leg's head row, which lets a pass at an
+no second one; it is never a coverage name. A comparison records the retirements a
+hold kept back once its retirements are done, a cut comparison's too: one read of the
+holds, one read of each repository's recorded addresses and one write per repository,
+however many documents it kept. The leg's head row, which lets a pass at an
 unchanged commit skip the comparison, records the newest version of the namespace's holds
 read before a comparison in which a hold kept a retirement back. A pass whose holds
 version differs compares again, so a document a released hold kept is retired within one
@@ -450,7 +453,7 @@ store's own copies) before an org is deleted.
   `server/knowledge/workers/source_governance.py`: the worker that runs it.
 - `server/knowledge/app/document_removals.py`: the deferred records and the catches in
   `privacy_remove` and `tombstone_again`.
-- `server/code/app/index/repo_documents.py`: `_retire` and `_defer`, the repository
+- `server/code/app/index/repo_documents.py`: `_retire` and `_Keeps`, the repository
   document leg's deferral.
 - `server/identity/app/namespace.py`: `_refuse_table_ttl_under_holds`.
 - `server/erasure/app/saga_steps.py`: `_step_release_erased`, `DOCUMENT_STEPS`,

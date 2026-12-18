@@ -22,7 +22,7 @@ from types import MappingProxyType
 from typing import Any, Final
 
 from server.code.domain.index.remote import repo_id_of
-from server.code.domain.index.repo_documents import ADDRESS_ROOT, rid_of
+from server.code.domain.index.repo_documents import ADDRESS_ROOT, address_prefix, rid_of
 from server.core.errors import ValidationError
 from server.core.naming import is_mirror_name
 from server.knowledge.domain.sources import normalize_name, source_tag
@@ -205,14 +205,6 @@ def would_run_sha256(
     return digest.hexdigest()
 
 
-def repo_of(source_uri: str) -> str:
-    """The repository id of a repository document's address (`repo-doc:<id>:<path>`), ''
-    for any other address. Coverage goes by the address: a source's document that only
-    links the repository carries its `repo:<id>` tag too, and no repository target holds
-    it."""
-    return rid_of(source_uri)
-
-
 def repository_record_name(rid: str) -> str:
     """The `source_name` of a deferral record the repository document leg writes: its
     `repo:<id>` tag, which names the repository in hold reads and never a source."""
@@ -232,10 +224,12 @@ class HeldSet:
     ) -> tuple[int, ...]:
         """The numbers of the holds that cover a document: by one source name (a caller
         that knows only the deleting source), every source name of its head, or none,
-        by its address, and by the repository its address names."""
+        by its address, and by the repository its address names (`repo-doc:<id>:<path>`).
+        A repository goes by the address alone: a source's document that only links it
+        carries its `repo:<id>` tag too, and no repository target holds it."""
         names = (source_names,) if isinstance(source_names, str) else (source_names or ())
         found = {n for name in names for n in self.sources.get(name, ())}
-        by_repo = self.repos.get(repo_of(source_uri), ()) if self.repos else ()
+        by_repo = self.repos.get(rid_of(source_uri), ()) if self.repos else ()
         return tuple(sorted({*found, *self.docs.get(source_uri, ()), *by_repo}))
 
     def has_sources(self) -> bool:
@@ -246,6 +240,10 @@ class HeldSet:
 
     def source_tags(self) -> list[str]:
         return sorted(source_tag(n) for n in self.sources)
+
+    def repo_prefixes(self) -> list[str]:
+        """The address prefix of each held repository's document set."""
+        return sorted(address_prefix(r) for r in self.repos)
 
 
 EMPTY = HeldSet({}, {})
@@ -312,7 +310,7 @@ def target_key(t: Target) -> str:
     return hashlib.sha256(t.key().encode()).hexdigest()
 
 
-# The repository id of a `repo-doc:<id>:<path>` address, as `repo_of` reads it.
+# The repository id of a `repo-doc:<id>:<path>` address, as `rid_of` reads it.
 REPO_ID_SQL = "splitByChar(':', source_uri)[2]"
 
 # SQL fragments (SELECTs only, never in a mutation). Every statement binds the parameters

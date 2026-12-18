@@ -25,7 +25,6 @@ from server.knowledge.domain.legal_holds import (
     HoldsUnreadable,
     Target,
     held_set_of,
-    repo_of,
     repository_record_name,
 )
 from server.knowledge.domain.removals import RETIREMENT_QUEUE
@@ -33,7 +32,7 @@ from tests.unit.test_hold_release_leg import NS as LEG_NS
 from tests.unit.test_hold_release_leg import ORG as LEG_ORG
 from tests.unit.test_hold_release_leg import Leg, record, run_ns
 from tests.unit.test_hold_release_leg import leg as leg  # the fixture
-from tests.unit.test_repo_documents import _TREE, NS, ORG, RID, World, _uri
+from tests.unit.test_repo_documents import _TREE, NS, ORG, RID, World, _Budget, _uri
 from tests.unit.test_repo_documents import world as world  # the fixture
 
 HOLD_NO = 4
@@ -103,7 +102,7 @@ def test_a_repository_target_covers_the_document_set_by_address() -> None:
     # a source's document that links the repository is not one of its documents
     assert held.covers(None, f"https://example.com/acme/{RID}") == ()
     assert held.covers(None, docs.address("0123456789", "docs/runbook.md")) == ()
-    assert repo_of(_uri("docs/design/storage.md")) == RID
+    assert docs.rid_of(_uri("docs/design/storage.md")) == RID
     assert NAME == f"repo:{RID}"
 
 
@@ -150,23 +149,47 @@ async def test_a_held_retirement_is_recorded_once_and_retired_after_the_release(
     assert not world.calls  # nothing kept: the head row's short cut again
 
 
-async def test_a_comparison_reads_the_holds_and_the_records_once_for_every_kept_document(
+async def test_a_comparison_records_every_kept_document_in_one_write(
     world: World, writes_counted: list[dict[str, Any]]
 ) -> None:
     """Fails when each kept document reads the namespace's held set or the repository's
-    recorded addresses again, or when one of them goes unrecorded."""
+    recorded addresses again, is written by a call of its own, or goes unrecorded."""
     world.commit(_TREE)
     world.option()
     await world.run()
     world.holds = _Covered(_repository_hold())
     world.holds_version = 3
-    world.commit(
-        {path: None for path in ("README.md", "docs/runbook.md", "docs/design/storage.md")}
-    )
+    gone = ("README.md", "docs/runbook.md", "docs/design/storage.md")
+    world.commit(dict.fromkeys(gone))
     result = await world.run()
     assert result.repo_documents_deferred == 3 and len(world.deferrals) == 3
     assert world.held_set_reads == 1 and world.deferral_reads == 1
-    assert len({c["pass_id"] for c in writes_counted}) == 1  # one pass names the records
+    assert [sorted(c["held"]) for c in writes_counted] == [sorted(_uri(p) for p in gone)]
+
+
+async def test_a_cut_comparison_records_what_it_kept(
+    world: World, writes_counted: list[dict[str, Any]]
+) -> None:
+    """Fails when a comparison its budget cut after a hold kept a retirement leaves the
+    retirement unrecorded or moves the head row, or when the next comparison records
+    it again."""
+    world.commit(_TREE)
+    world.option()
+    await world.run()
+    before = world.brought
+    world.holds = _Covered(_repository_hold())
+    world.holds_version = 5
+    world.commit({"docs/runbook.md": None, "docs/new.md": "# New\n"})
+    gone = _uri("docs/runbook.md")
+    # One check before the page read, one before the retirement, then the cut before the
+    # write.
+    result = await world.run(_Budget(units=2))
+    assert result.partial and not world.written and world.brought == before
+    assert world.deferrals == {gone: (NAME, (HOLD_NO,), RETIREMENT_QUEUE, documents_leg.ACTOR)}
+
+    await world.run()
+    assert world.written == [_uri("docs/new.md")] and gone in world.docs
+    assert len(writes_counted) == 1 and world.brought.holds_version == 5
 
 
 async def test_holds_unread_keep_the_document_record_nothing_and_compare_again(

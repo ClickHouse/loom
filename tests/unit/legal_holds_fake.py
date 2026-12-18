@@ -22,10 +22,11 @@ from typing import Any
 import pytest
 
 from server.auth import authz, machines
+from server.code.domain.index.repo_documents import rid_of
 from server.core import leases
 from server.knowledge.app import legal_holds
 from server.knowledge.app import sources as sources_app
-from server.knowledge.domain.legal_holds import Target, repo_of, source_names_of, target_key
+from server.knowledge.domain.legal_holds import Target, source_names_of, target_key
 from server.knowledge.store import legal_holds as store
 from server.knowledge.store import sources as sources_store
 from server.memory.app import decision_lineage
@@ -187,7 +188,7 @@ class HoldsWorld:
                 if (
                     (kind == "source" and value in source_names_of(d.tags))
                     or (kind == "document" and uri == value)
-                    or (kind == "repository" and repo_of(uri) == value)
+                    or (kind == "repository" and rid_of(uri) == value)
                 ):
                     out.add(uri)
         return out
@@ -202,7 +203,7 @@ class HoldsWorld:
                 continue
             if kind == "document" and value == w.uri:
                 return True
-            if kind == "repository" and repo_of(w.uri) == value:
+            if kind == "repository" and rid_of(w.uri) == value:
                 return True
             if kind == "source" and (value in names or value == w.source_name):
                 return True
@@ -463,7 +464,7 @@ class HoldsWorld:
     async def repository_counts(self, org: str, ns: str, rids: list[str]) -> dict[str, int]:
         out: dict[str, int] = {}
         for uri in self.docs.get((ORG, ns), {}):
-            if (rid := repo_of(uri)) in rids:
+            if (rid := rid_of(uri)) in rids:
                 out[rid] = out.get(rid, 0) + 1
         return out
 

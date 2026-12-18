@@ -129,7 +129,7 @@ async def write_item(
     result = suppress.apply(item, held=False)
     hold_ids: list[int] = []
     held = EMPTY_HOLDS
-    if result.entries:  # the holds of where the document lives, read once a turn drops
+    if result.entries:  # the home namespace's holds, read only when a turn is dropped
         held = gate.held if gate is not None else await _turn_held(src)
     if not held.empty():
         stored = await legal_holds.held_documents(src.org, home(src)[0], [address], held=held)

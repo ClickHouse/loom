@@ -1045,8 +1045,8 @@ def _pending(d: Any, *, revision: int = 2) -> PendingDoc:
 
 
 class _Suppression:
-    """One entry keeping Ana out of `sw.NS`, the stored documents a check reads, the holds,
-    and the reads made."""
+    """One entry keeping Ana out of `sw.NS`, the stored documents a check reads, the holds
+    by source name and by address, and the reads made."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from server.erasure.app import speaker_entries
@@ -1056,6 +1056,7 @@ class _Suppression:
 
         self.entry = sw.entry_of(sw.stored(sw.request()))
         self.docs: dict[str, Any] = {}
+        self.sources: dict[str, tuple[int, ...]] = {}
         self.holds: dict[str, tuple[int, ...]] = {}
         self.hold_reads: list[str] = []  # the namespaces whose held set was read
         self.doc_reads: list[list[str]] = []
@@ -1065,12 +1066,14 @@ class _Suppression:
 
         async def held_set(org: str, ns: str) -> HeldSet:
             self.hold_reads.append(ns)
-            return HeldSet({}, self.holds)
+            return HeldSet(self.sources, self.holds)
 
         async def held_documents(
-            org: str, ns: str, uris: list[str], *, held: Any = None
+            org: str, ns: str, uris: list[str], *, held: HeldSet | None = None
         ) -> dict[str, tuple[int, ...]]:
-            return {u: self.holds[u] for u in uris if u in self.holds}
+            held = held or HeldSet(self.sources, self.holds)
+            names = {u: d.source_names for u, d in self.docs.items()}
+            return {u: nos for u in uris if (nos := held.covers(names.get(u), u))}
 
         async def get_many_by_uris(org: str, ns: str, uris: list[str]) -> list[Any]:
             self.doc_reads.append(list(uris))
@@ -1149,13 +1152,14 @@ async def test_a_mirrored_sources_held_copy_keeps_its_map_and_its_turns_wait(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A mirrored source's copies are judged by the holds of its mirror, which reads its
-    namespace's source targets: a held copy keeps its map as built."""
+    namespace's source targets alone: a copy held through its source keeps its map as
+    built."""
     from tests.unit import speaker_world as sw
 
     s = _Suppression(monkeypatch)
-    spoke = s.add(sw.meeting("zoom://m/1", [("Ana Ruiz", sw.SHIP)], ns=MIRROR))
-    s.holds = {"zoom://m/1": (6,)}
     src = _speaker_src(access=MIRRORED_ACCESS, mirror=MIRROR)
+    spoke = s.add(sw.meeting("zoom://m/1", [("Ana Ruiz", sw.SHIP)], ns=MIRROR, source=src.name))
+    s.sources = {src.name: (6,)}
     out = await bf._suppressed_maps(src, MIRROR, [spoke])
     assert s.hold_reads == [MIRROR] and out.maps == [spoke]
     [(uri, _result, hold_ids)] = out.held

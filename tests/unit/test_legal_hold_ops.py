@@ -41,6 +41,7 @@ from server.knowledge.app import legal_holds
 from server.knowledge.domain.legal_holds import (
     HOLD_TARGETS_MIGRATION,
     LEGAL_HOLDS_MIGRATION,
+    Hold,
     Target,
     target_key,
     would_run_sha256,
@@ -530,6 +531,33 @@ def test_a_repository_with_no_documents_in_the_namespace_is_refused(
     assert held_elsewhere.statements.count("repository_counts") == 1  # one read for all
     with pytest.raises(ValidationError):
         place(_repo("repo:xyz"), dry_run=True)
+
+
+def test_a_repository_holds_waiting_erasures_are_the_rows_in_its_document_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an erasure waiting on documents of a held repository's set, whose rows
+    record no source, is listed under no hold, or under a hold that names neither the
+    repository nor the source."""
+    by = "human:ana@acme.com"
+
+    def hold(no: int, *targets: Target) -> Hold:
+        return Hold(ORG, NS, no, "active", "M", targets, by, PLACED, by, PLACED, "", None, None, 1)
+
+    by_repo, by_source = hold(3, Target("repository", RID)), hold(4, Target("source", "a"))
+
+    async def counts(org: str, namespaces: list[str], **_: Any) -> list[tuple[Any, ...]]:
+        return [
+            (NS, "e1", "R-1", "", "", RID, 2, 1),
+            (NS, "e1", "R-1", "", "", "", 5, 0),  # in no target's set
+            (NS, "e2", "R-2", "a", "", "", 1, 0),
+        ]
+
+    monkeypatch.setattr(legal_holds.store, "waiting_erasure_counts", counts)
+    out = asyncio.run(legal_holds.waiting_by_hold(ORG, [by_repo, by_source]))
+    assert out is not None
+    assert [(w.erasure_id, w.documents, w.turns) for w in out[(NS, 3)]] == [("e1", 2, 1)]
+    assert [(w.erasure_id, w.documents) for w in out[(NS, 4)]] == [("e2", 1)]
 
 
 def test_the_new_kinds_wait_for_every_server_while_a_served_source_does_not(

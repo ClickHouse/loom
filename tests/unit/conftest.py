@@ -341,7 +341,7 @@ def _no_legal_holds(request: pytest.FixtureRequest) -> Iterator[None]:
     before = {name: getattr(legal_holds, name) for name in names}
     waiting_before = document_removals.deferred_uris
     erasure_before = (
-        steps_held._scope_holders,
+        steps_held.scope_holders,
         hold_waits.hold_counts,
         hold_waits.waiting_versions,
     )
@@ -374,7 +374,7 @@ def _no_legal_holds(request: pytest.FixtureRequest) -> Iterator[None]:
         legal_holds.still_held_wait_addresses = _none  # type: ignore[assignment]
         legal_holds.holds_versions = _no_counts  # type: ignore[assignment]
         document_removals.deferred_uris = _empty_set  # type: ignore[assignment]
-        steps_held._scope_holders = _no_holders  # type: ignore[assignment]
+        steps_held.scope_holders = _no_holders  # type: ignore[assignment]
         hold_waits.hold_counts = _none  # type: ignore[assignment]
         hold_waits.waiting_versions = _no_counts  # type: ignore[assignment]
     yield
@@ -382,7 +382,7 @@ def _no_legal_holds(request: pytest.FixtureRequest) -> Iterator[None]:
         setattr(legal_holds, name, read)
     document_removals.deferred_uris = waiting_before
     (
-        steps_held._scope_holders,
+        steps_held.scope_holders,
         hold_waits.hold_counts,
         hold_waits.waiting_versions,
     ) = erasure_before

@@ -346,3 +346,46 @@ def test_an_erasure_reads_a_mirror_as_held_through_its_namespace(
         "docs://u2": (7,),
         "docs://a1": (11,),
     }
+
+
+# Waiting rows of one erasure in team: two of the held repository's document set and one
+# of another repository (none records a source), one at H-7's document target, and one
+# recorded under source a.
+ERASURE = "00000000-0000-0000-0000-0000000000e1"
+_WAITS = f"""
+INSERT INTO loom.erasure_hold_waits
+  (org, namespace, erasure_id, source_uri, source_name, scope_type, reference, hold_ids,
+   turns, state, version)
+VALUES
+  ('acme', 'team', '{ERASURE}', 'repo-doc:{RID}:docs/a.md', '', 'user_id', 'R-1', [13], 2,
+   'waiting', 1),
+  ('acme', 'team', '{ERASURE}', 'repo-doc:{RID}:README.md', '', 'user_id', 'R-1', [13], 0,
+   'waiting', 1),
+  ('acme', 'team', '{ERASURE}', 'repo-doc:{OTHER_RID}:docs/a.md', '', 'user_id', 'R-1', [5],
+   0, 'waiting', 1),
+  ('acme', 'team', '{ERASURE}', 'docs://u2', '', 'user_id', 'R-1', [7], 0, 'waiting', 1),
+  ('acme', 'team', '{ERASURE}', 'docs://ab', 'a', 'user_id', 'R-1', [7], 1, 'waiting', 1)
+"""
+
+
+@pytest.mark.legal_holds  # the store's own hold reads, not the suite's stand-ins
+def test_waiting_rows_in_a_held_repositorys_document_set_are_counted_by_the_repository(
+    tmp_path: Path,
+) -> None:
+    """Fails when a waiting row of a repository target's document set is grouped with the
+    rows no target names, which no hold's waiting erasures would then count, or when the
+    rows are grouped by address past the holds' targets."""
+    ch = clickhouse_local.KeptCH(
+        tmp_path, *(clickhouse_local.ddl(t) for t in ("legal_holds", "erasure_hold_waits"))
+    )
+    for rows in (_HOLDS, _ELSEWHERE[2], _WAITS):
+        asyncio.run(ch.execute(rows))
+    got = asyncio.run(store.waiting_erasure_counts(ORG, ["team"], ch=ch))  # type: ignore[arg-type]
+    assert sorted(got) == sorted(
+        [
+            ("team", ERASURE, "R-1", "", "", RID, 2, 2),
+            ("team", ERASURE, "R-1", "", "", "", 1, 0),
+            ("team", ERASURE, "R-1", "", "docs://u2", "", 1, 0),
+            ("team", ERASURE, "R-1", "a", "", "", 1, 1),
+        ]
+    )

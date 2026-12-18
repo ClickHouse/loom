@@ -776,12 +776,12 @@ async def beside_holds(
     under it; else once outside the held namespaces and once per page of their erasable
     documents. HoldsUnreadable when the holds cannot be read: the step fails, and the
     saga runs it again. `ch`: the client the step itself writes through."""
-    held_ns = await held_steps.held_namespaces(org, scope_type, scope, ch=ch)
-    if not held_ns:
+    holders = await held_steps.scope_holders(org, scope_type, scope, ch=ch)
+    if not holders[0]:
         return await run()
     spellings = await folded_spellings(org, user_id) if scope_type == "user_id" else []
     held = await held_steps.held_scope(
-        org, scope_type, scope, user_id=user_id, spellings=spellings, held_ns=held_ns, ch=ch
+        org, scope_type, scope, user_id=user_id, spellings=spellings, holders=holders, ch=ch
     )
     if held.empty():
         return await run()
@@ -814,12 +814,12 @@ async def record_held_waits(
 
     user = scope_type == "user_id"
     kind = "user_id" if user else "namespace"
-    held_ns = await held_steps.held_namespaces(org, kind, scope)
-    if not held_ns:
+    holders = await held_steps.scope_holders(org, kind, scope)
+    if not holders[0]:
         return 0
     spellings = await folded_spellings(org, user_id) if user else []
     held = await held_steps.held_scope(
-        org, kind, scope, user_id=user_id, spellings=spellings, held_ns=held_ns
+        org, kind, scope, user_id=user_id, spellings=spellings, holders=holders
     )
     written = 0
     for ns in held.namespaces:

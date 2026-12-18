@@ -26,6 +26,7 @@ from server.auth import authz, machines, sharing
 from server.auth import context as auth_context
 from server.auth.fail_closed import note_answered_unverified
 from server.auth.grant_claims import account_change
+from server.code.domain.index.repo_documents import rid_of
 from server.core import ch, leases
 from server.core.ch import sequential_reads
 from server.core.cursors import decode_bound_key, encode_bound_key, not_issued
@@ -87,7 +88,6 @@ from server.knowledge.domain.legal_holds import (
     normalized_targets,
     parse_hold_label,
     placer_name,
-    repo_of,
     repository_record_name,
     source_names_of,
     target_key,
@@ -585,7 +585,7 @@ def _coverage_of(
     per_target = {t.key(): _target_count(t, combos, presence, repos) for t in hold.targets}
     by_source = sum(n for combo, n in combos.items() if combo & names)
     by_address = sum(
-        1 for u in docs if u in presence and not presence[u][0] & names and repo_of(u) not in rids
+        1 for u in docs if u in presence and not presence[u][0] & names and rid_of(u) not in rids
     )
     return Coverage(
         per_target=per_target,
@@ -731,9 +731,10 @@ async def waiting_by_hold(
     org: str, holds: Sequence[Hold]
 ) -> dict[tuple[str, int], list[WaitingErasure]] | None:
     """Per (namespace, hold number), the erasures waiting on documents each hold keeps:
-    the rows naming one of its source targets or at one of its document targets, each
-    counted once. One statement for a page of holds. A released hold answers
-    []; None, noted in `degraded`, when the count is unread."""
+    the rows naming one of its source targets, at one of its document targets or in the
+    document set of one of its repository targets, each counted once. One statement for
+    a page of holds. A released hold answers []; None, noted in `degraded`, when the
+    count is unread."""
     active = [h for h in holds if h.state == "active" and h.hold_no]
     out: dict[tuple[str, int], list[WaitingErasure]] = {
         (h.namespace, h.hold_no): [] for h in holds if h.hold_no
@@ -749,11 +750,12 @@ async def waiting_by_hold(
     for h in active:
         names = {t.value for t in h.targets if t.kind == "source"}
         docs = {t.value for t in h.targets if t.kind == "document"}
+        rids = {t.value for t in h.targets if t.kind == "repository"}
         per: dict[str, list[Any]] = {}
-        for ns, eid, ref, name, uri, n, turns in rows:
+        for ns, eid, ref, name, uri, rid, n, turns in rows:
             if ns != h.namespace:
                 continue
-            if name in names or (uri and uri in docs):
+            if name in names or (uri and uri in docs) or (rid and rid in rids):
                 entry = per.setdefault(eid, [ref, 0, 0])
                 entry[0] = entry[0] or ref
                 entry[1] += n
@@ -1584,7 +1586,7 @@ def _target_of(hold: Hold, tags: Sequence[str], uri: str) -> str:
         if tag.startswith("source:") and tag.removeprefix("source:") in names:
             return tag
     named = {t.key() for t in hold.targets}
-    rid = repo_of(uri)
+    rid = rid_of(uri)
     if f"document:{uri}" not in named and f"repository:{rid}" in named:
         return f"repository:{rid}"
     return f"document:{uri}"

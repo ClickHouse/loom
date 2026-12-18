@@ -190,11 +190,12 @@ async def _owners_of(
     return (await _holders(org, held_ns, ch=ch))[1]
 
 
-async def _scope_holders(
+async def scope_holders(
     org: str, scope_type: str, scope: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> tuple[list[str], dict[str, str]]:
     """The scope's held namespaces (`held_namespaces`), and the namespace each held mirror
-    among them belongs to."""
+    among them belongs to: one read of the holds, and of the mirror registry when a
+    mirror may be among them."""
     if scope_type == "session":
         return [], {}
     names = None if _user(scope_type) else _scope_namespaces(scope)
@@ -219,7 +220,7 @@ async def held_namespaces(
     """The namespaces of the scope with an active hold (any of the org's for a user), and
     the mirrors of the scope (every mirror of a held namespace for a user) whose
     namespace has one."""
-    return (await _scope_holders(org, scope_type, scope, ch=ch))[0]
+    return (await scope_holders(org, scope_type, scope, ch=ch))[0]
 
 
 async def bind_held(
@@ -232,7 +233,7 @@ async def bind_held(
 ) -> None:
     """Binds the hold parameters of the scope's held namespaces, when it has any, for
     `held_exclusion`: the count of a scope no hold reaches keeps its statement."""
-    held, owners = await _scope_holders(org, scope_type, scope, ch=ch)
+    held, owners = await scope_holders(org, scope_type, scope, ch=ch)
     if held:
         params |= held_params(org, held, owners=owners)
 
@@ -281,7 +282,7 @@ async def scope_has_held_documents(
     """Whether the erasure of the scope would skip a held document: a namespace scope
     with an active hold, a user with a row of a held document. HoldsUnreadable when a
     hold of the scope cannot be read, which would hold every document of its namespace."""
-    held_ns, owners = await _scope_holders(org, scope_type, scope, ch=ch)
+    held_ns, owners = await scope_holders(org, scope_type, scope, ch=ch)
     if not held_ns:
         return False
     await held_sets(org, held_ns, owners=owners, ch=ch)
@@ -333,11 +334,12 @@ async def _unpublished(
     sets = await held_sets(org, held_ns, owners=owners, ch=ch)
     tags = sorted({t for s in sets.values() for t in s.source_tags()})
     uris = sorted({u for s in sets.values() for u in s.docs})
-    if not tags and not uris:
+    prefixes = sorted({p for s in sets.values() for p in s.repo_prefixes()})
+    if not (tags or uris or prefixes):
         return []
     try:
         rows = await steps_pg.held_unpublished_heads(
-            org, list(held_ns), tags, uris, spellings=[s.lower() for s in spellings]
+            org, list(held_ns), tags, uris, prefixes, spellings=[s.lower() for s in spellings]
         )
     except Exception as e:  # an unread head may be held
         raise HoldsUnreadable(type(e).__name__) from e
@@ -402,7 +404,7 @@ async def held_addresses(
 ) -> tuple[list[str], list[tuple[str, str]]]:
     """The held namespaces of the scope and every document their holds cover, those a
     Postgres head holds before its row is published too: what a census leaves out."""
-    held_ns, owners = await _scope_holders(org, scope_type, scope, ch=ch)
+    held_ns, owners = await scope_holders(org, scope_type, scope, ch=ch)
     if not held_ns:
         return [], []
     rows = await _read(
@@ -424,17 +426,16 @@ async def held_scope(
     *,
     user_id: str = "",
     spellings: Sequence[str] = (),
-    held_ns: Sequence[str] | None = None,
+    holders: tuple[Sequence[str], Mapping[str, str]] | None = None,
     ch: _CHClient | None = None,
 ) -> HeldScope:
     """The held documents of the scope with a row in it, their keys, chunk versions and
     originals, and the originals of the held namespaces only erasable documents name: a
-    tiny read when nothing is held, four bounded ones when something is. `held_ns`: the
-    scope's held namespaces, when the caller already read them."""
-    if held_ns is None:
-        held_ns, owners = await _scope_holders(org, scope_type, scope, ch=ch)
-    else:
-        owners = await _owners_of(org, held_ns, ch=ch)
+    tiny read when nothing is held, four bounded ones when something is. `holders`: the
+    scope's `scope_holders`, when the caller already read them."""
+    if holders is None:
+        holders = await scope_holders(org, scope_type, scope, ch=ch)
+    held_ns, owners = holders
     if not held_ns:
         return HeldScope(namespaces=())
     user = _user(scope_type)

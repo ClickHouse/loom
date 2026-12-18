@@ -611,24 +611,29 @@ async def still_held_wait_addresses(
 
 async def waiting_erasure_counts(
     org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
-) -> list[tuple[str, str, str, str, str, int, int]]:
-    """(namespace, erasure_id, reference, source_name, document_uri, documents, turns) of
-    the waiting rows of `namespaces`: grouped by the source a row names, and by address
-    only for a row on a `document` target, so the answer is bounded by the holds."""
+) -> list[tuple[str, str, str, str, str, str, int, int]]:
+    """(namespace, erasure_id, reference, source_name, document_uri, repo_id, documents,
+    turns) of the waiting rows of `namespaces`: grouped by the source a row names, by
+    address only for a row on a `document` target, and by repository only for a row in
+    the document set of a `repository` target, so the answer is bounded by the holds."""
     if not namespaces:
         return []
     with sequential_reads():
         rows = await _ch(ch).query_all(
-            # The address is picked in a subquery: grouping by an expression that holds
-            # an IN subquery fails on the column it reads.
+            # The address and the repository are picked in a subquery: grouping by an
+            # expression that holds an IN subquery fails on the column it reads.
             "SELECT namespace, toString(erasure_id) AS eid, any(reference) AS reference, "
-            "source_name, document_uri, count() AS documents, sum(turns) AS turns FROM "
-            "(SELECT namespace, erasure_id, reference, source_name, turns, "
+            "source_name, document_uri, repo_id, count() AS documents, sum(turns) AS turns "
+            "FROM (SELECT namespace, erasure_id, reference, source_name, turns, "
             "if((namespace, source_uri) IN (SELECT namespace, value FROM "
-            f"({HELD_TARGETS_SQL}) WHERE kind = 'document'), source_uri, '') AS document_uri "
+            f"({HELD_TARGETS_SQL}) WHERE kind = 'document'), source_uri, '') AS document_uri, "
+            f"if(startsWith(source_uri, '{ADDRESS_ROOT}') AND (namespace, {REPO_ID_SQL}) IN "
+            f"(SELECT namespace, value FROM ({HELD_TARGETS_SQL}) WHERE kind = 'repository'), "
+            f"{REPO_ID_SQL}, '') AS repo_id "
             "FROM loom.erasure_hold_waits FINAL "
             "WHERE org = {org:String} AND namespace IN {held_ns:Array(String)} "
-            "AND state = 'waiting') GROUP BY namespace, erasure_id, source_name, document_uri",
+            "AND state = 'waiting') "
+            "GROUP BY namespace, erasure_id, source_name, document_uri, repo_id",
             params=held_params(org, sorted(set(namespaces)), owners={}),
         )
     return [
@@ -638,6 +643,7 @@ async def waiting_erasure_counts(
             str(r["reference"]),
             str(r["source_name"]),
             str(r["document_uri"]),
+            str(r["repo_id"]),
             int(r["documents"]),
             int(r["turns"]),
         )

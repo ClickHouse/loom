@@ -61,9 +61,10 @@ former one alone, is repeated whatever id the entry holds next.
 
 A retirement names the revision it read: a document at another revision is kept, as
 one under legal hold is, and a later comparison retires it if it is still the leg's. A
-retirement a legal hold keeps back is recorded: a `store_retired` deferral under the
-repository's `repo:<id>` name with the hold numbers, which the retirement queue owns, so
-the release leg cancels it once no hold covers the address. The head row then names the
+retirement a legal hold keeps back is recorded once the comparison's retirements are
+done, a cut comparison's too: a `store_retired` deferral under the repository's
+`repo:<id>` name with the hold numbers, which the retirement queue owns, so the release
+leg cancels it once no hold covers the address. The head row then names the
 version of the namespace's holds read before the comparison, and the next pass after
 they change compares again, which retires a document no hold keeps any more. A
 retirement kept because the holds could not be read leaves the head row as it was, so
@@ -82,6 +83,7 @@ import json
 import logging
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from datetime import UTC, datetime
+from itertools import batched
 from typing import Any
 
 from server.auth.context import current_auth_var
@@ -96,12 +98,7 @@ from server.core.pg_lease import PublicationPending
 from server.knowledge.api.models_knowledge import KnowledgeDeleteInput, KnowledgeUpsertInput
 from server.knowledge.app import address_copies, document_removals, legal_holds, writes
 from server.knowledge.domain import convert
-from server.knowledge.domain.legal_holds import (
-    HeldSet,
-    HoldsUnreadable,
-    repo_of,
-    repository_record_name,
-)
+from server.knowledge.domain.legal_holds import HoldsUnreadable, repository_record_name
 from server.knowledge.domain.removals import RETIREMENT_QUEUE
 from server.knowledge.domain.source_controls import new_pass_id
 from server.knowledge.domain.sources import REPO_DOCUMENTS_ACTOR as ACTOR
@@ -130,57 +127,61 @@ def _as_pipeline() -> Iterator[None]:
 
 @dataclasses.dataclass(slots=True)
 class _Keeps:
-    """The retirements of one comparison a legal hold kept back, each counted on the
-    pass's result and recorded once: a `store_retired` deferral under its repository's
-    `repo:<id>` name with the numbers of the holds covering it, owned by the retirement
-    queue, so the release leg cancels it once no hold covers the address and a later
-    comparison retires the document. The record keeps the leg's actor. The namespace's
-    held set and each repository's recorded addresses are read at the first keep that
-    needs them, so a comparison reads each once however many documents it keeps; a hold
-    placed since that read is recorded by the next comparison, which its version
-    starts."""
+    """The retirements of one comparison a legal hold kept back, each counted once on the
+    pass's result as it is kept and recorded by `record` once the comparison's
+    retirements are done: a `store_retired` deferral under its repository's `repo:<id>`
+    name with the numbers of the holds covering it, owned by the retirement queue, so the
+    release leg cancels it once no hold covers the address and a later comparison
+    retires the document. The record keeps the leg's actor."""
 
     result: CodeIngestResult
-    held_back: int = 0
-    # A retirement kept with the holds unread, at the refusal or after it: nothing is
+    kept: set[str] = dataclasses.field(default_factory=set)  # the addresses a hold kept
+    # A retirement kept with the holds unread, at the refusal or at `record`: nothing is
     # recorded for it.
     unread: bool = False
-    pass_id: str = dataclasses.field(default_factory=new_pass_id)
-    held: HeldSet | None = None
-    recorded: dict[str, set[str]] = dataclasses.field(default_factory=dict)  # repo:<id> -> uris
 
-    async def hold(self, cfg: Any, uri: str) -> None:
-        """Count the retirement of `uri` a legal hold refused, and record it."""
-        self.held_back += 1
-        self.result.repo_documents_deferred += 1
+    def hold(self, uri: str) -> None:
+        """Count the retirement of `uri` a legal hold refused."""
+        if uri not in self.kept:
+            self.kept.add(uri)
+            self.result.repo_documents_deferred += 1
+
+    async def record(self, cfg: Any) -> None:
+        """Record each kept retirement no record names yet, with the holds covering it
+        now: one read of the namespace's held set, one read of each repository's
+        recorded addresses, and one write per repository and `MAX_ADDRESSES` addresses.
+        One no hold covers by now is left to the next comparison, which the holds'
+        version starts."""
+        if not self.kept:
+            return
+        page = document_removals.MAX_ADDRESSES
+        found: dict[str, tuple[int, ...]] = {}
         try:
-            if self.held is None:
-                self.held = await legal_holds.held_set(cfg.org, cfg.namespace)
-            held = await legal_holds.held_documents(cfg.org, cfg.namespace, [uri], held=self.held)
+            held = await legal_holds.held_set(cfg.org, cfg.namespace)
+            for part in batched(sorted(self.kept), page):
+                found |= await legal_holds.held_documents(cfg.org, cfg.namespace, part, held=held)
         except HoldsUnreadable:
             self.unread = True
             return
-        if uri not in held:
-            return
-        name = repository_record_name(repo_of(uri))
-        recorded = self.recorded.get(name)
-        if recorded is None:
-            recorded = self.recorded[name] = await document_removals.deferred_uris(
+        by_repo: dict[str, list[str]] = {}
+        for uri in found:
+            by_repo.setdefault(repository_record_name(docs.rid_of(uri)), []).append(uri)
+        pass_id = new_pass_id()
+        for name, uris in by_repo.items():
+            recorded = await document_removals.deferred_uris(
                 cfg.org, cfg.namespace, source_name=name
             )
-        if uri in recorded:
-            return
-        await document_removals.defer_restorable(
-            cfg.org,
-            cfg.namespace,
-            {uri: held[uri]},
-            cause="store_retired",
-            source_name=name,
-            pass_id=self.pass_id,
-            actor=ACTOR,
-            change_id=RETIREMENT_QUEUE,
-        )
-        recorded.add(uri)
+            for part in batched([uri for uri in uris if uri not in recorded], page):
+                await document_removals.defer_restorable(
+                    cfg.org,
+                    cfg.namespace,
+                    {uri: found[uri] for uri in part},
+                    cause="store_retired",
+                    source_name=name,
+                    pass_id=pass_id,
+                    actor=ACTOR,
+                    change_id=RETIREMENT_QUEUE,
+                )
 
 
 def _is_trunk(cfg: Any) -> bool:
@@ -264,7 +265,6 @@ async def run(cfg: Any, repo: Any, head: str, budget: PassBudget, result: CodeIn
     holds = await legal_holds.holds_version(cfg.org, cfg.namespace)
     if same and holds == was.holds_version:
         return  # a hold keeps what the last comparison could not retire
-    keeps = _Keeps(result)
     if was.repo_id is not None and was.repo_id != rid:
         # The documents are about to be under two ids: the row names none until a pass
         # ends, so neither a cut pass nor an id set back meets the short cut.
@@ -273,6 +273,57 @@ async def run(cfg: Any, repo: Any, head: str, budget: PassBudget, result: CodeIn
         await repo.set_state(
             cfg.org, cfg.namespace, docs.HEAD_KEY, unnamed.head, detail=unnamed.detail()
         )
+    keeps = _Keeps(result)
+    counts = await _bring_over(
+        cfg, rid, options, head, on, was.repo_id != rid, budget, result, keeps
+    )
+    # Recorded for a cut comparison too, and before the head row, which names the version
+    # of the holds that kept them.
+    await keeps.record(cfg)
+    if counts is None:
+        return
+    if await address_copies.owed(cfg.org, cfg.namespace, docs.ADDRESS_ROOT, ACTOR):
+        # A page read now would miss the commit that waits, under whichever id it was
+        # written: the head stays, and the next pass compares again.
+        return
+    if keeps.unread:
+        return  # a retirement kept with the holds unread: the head stays, as above
+    kept, written, left_out, retired = counts
+    now = docs.Brought(
+        head=target,
+        count=kept + written,
+        left_out=left_out,
+        digest=digest,
+        repo_id=rid,
+        holds_version=max(holds, 1) if keeps.kept else 0,
+    )
+    await repo.set_state(cfg.org, cfg.namespace, docs.HEAD_KEY, now.head, detail=now.detail())
+    logger.info(
+        "code_ingest: documents of %s at %s: %d written, %d retired, %d unchanged, %d left out",
+        cfg.label,
+        target[:12] or "off",
+        written,
+        retired,
+        kept,
+        left_out,
+    )
+
+
+async def _bring_over(
+    cfg: Any,
+    rid: str,
+    options: docs.Options,
+    head: str,
+    on: bool,
+    renamed: bool,
+    budget: PassBudget,
+    result: CodeIngestResult,
+    keeps: _Keeps,
+) -> tuple[int, int, int, int] | None:
+    """Compare the files the option selects at `head` (none when not `on`) with the
+    stored documents, write the changed ones and retire the rest: (documents current,
+    files written, paths left out, documents retired); None when the budget ended first,
+    with the cut recorded. `renamed`: the entry's id is not the one the head row names."""
     wanted: dict[str, str] = {}
     left_out = 0
     if on:
@@ -287,51 +338,28 @@ async def run(cfg: Any, repo: Any, head: str, budget: PassBudget, result: CodeIn
     compared = await _compare(cfg, rid, options, wanted, budget) if rid else (0, {}, [])
     if compared is None:
         result.cut(f"{cfg.namespace}:documents", cfg=cfg)
-        return
+        return None
     kept, changed, gone = compared
     retired = 0
     for done, uri in enumerate(gone):
         if budget.exhausted():
             result.cut(f"{cfg.namespace}:documents@retire {done}/{len(gone)}", cfg=cfg)
-            return
+            return None
         retired += await _retire(cfg, uri, keeps)
     # The row names the entry's id only once a pass ended: from then on a file has its
     # document under that id or is a new one, so nothing it writes replaces another.
-    moved = await _moved(cfg, rid, changed, budget) if changed and was.repo_id != rid else {}
+    moved = await _moved(cfg, rid, changed, budget) if changed and renamed else {}
     if moved is None:
         result.cut(f"{cfg.namespace}:documents", cfg=cfg)
-        return
+        return None
     brought = await _bring(cfg, rid, options, head, changed, moved, budget, result, keeps)
     if brought is None:
-        return
+        return None
     written, replaced = brought
     former = await _retire_former(cfg, rid, budget, result, keeps)
     if former is None:
-        return
-    if await address_copies.owed(cfg.org, cfg.namespace, docs.ADDRESS_ROOT, ACTOR):
-        # A page read now would miss the commit that waits, under whichever id it was
-        # written: the head stays, and the next pass compares again.
-        return
-    if keeps.unread:
-        return  # a retirement kept with the holds unread: the head stays, as above
-    now = docs.Brought(
-        head=target,
-        count=kept + written,
-        left_out=left_out,
-        digest=digest,
-        repo_id=rid,
-        holds_version=max(holds, 1) if keeps.held_back else 0,
-    )
-    await repo.set_state(cfg.org, cfg.namespace, docs.HEAD_KEY, now.head, detail=now.detail())
-    logger.info(
-        "code_ingest: documents of %s at %s: %d written, %d retired, %d unchanged, %d left out",
-        cfg.label,
-        target[:12] or "off",
-        written,
-        retired + replaced + former,
-        kept,
-        left_out,
-    )
+        return None
+    return kept, written, left_out, retired + replaced + former
 
 
 async def _moved(
@@ -507,7 +535,7 @@ async def _retire(cfg: Any, uri: str, keeps: _Keeps) -> bool:
     except PublicationPending:  # the delete is committed; the delivery worker publishes it
         deleted = True
     except LegalHoldError:  # kept and recorded; a later pass retires it once free
-        await keeps.hold(cfg, uri)
+        keeps.hold(uri)
         logger.info("repo document %s kept: legal hold", uri)
         return False
     except HoldsUnreadableError:  # kept, with no hold numbers to record

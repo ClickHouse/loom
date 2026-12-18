@@ -442,21 +442,16 @@ def test_a_repository_retirement_keeps_a_held_document_and_logs_why(
     async def refused(input: Any, *, review_route: str = "") -> Any:
         raise refusal
 
-    recorded: list[str] = []
-
-    async def hold(self: Any, cfg: Any, uri: str) -> None:
-        recorded.append(uri)
-
     monkeypatch.setattr(repo_documents.address_copies, "held", ours)
     monkeypatch.setattr(writes, "handle_knowledge_delete", refused)
-    monkeypatch.setattr(repo_documents._Keeps, "hold", hold)
     cfg = SimpleNamespace(org=ORG, namespace=NS)
     keeps = repo_documents._Keeps(CodeIngestResult())
     with caplog.at_level("INFO", logger=repo_documents.logger.name):
         assert asyncio.run(repo_documents._retire(cfg, "docs://a/1", keeps)) is False
     assert f"repo document docs://a/1 kept: {why}" in caplog.text
     # Only a hold's refusal has hold numbers to record; unread holds keep the head row.
-    assert len(recorded) == deferred and keeps.unread is not bool(deferred)
+    assert len(keeps.kept) == keeps.result.repo_documents_deferred == deferred
+    assert keeps.unread is not bool(deferred)
 
 
 def test_a_repository_pass_reads_which_former_documents_no_hold_covers(

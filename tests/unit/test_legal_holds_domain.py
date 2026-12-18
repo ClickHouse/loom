@@ -12,6 +12,7 @@ from server.code.domain.index.repo_documents import address, repo_id
 from server.core.errors import ValidationError
 from server.knowledge.domain import legal_holds as d
 from server.knowledge.domain.legal_holds import (
+    EMPTY,
     HeldSet,
     Hold,
     HoldsUnreadable,
@@ -23,7 +24,6 @@ from server.knowledge.domain.legal_holds import (
     normalized_targets,
     parse_hold_label,
     placer_name,
-    repo_of,
     repository_record_name,
     source_names_of,
     unreadable_message,
@@ -110,9 +110,10 @@ def test_a_repository_target_covers_its_document_set_by_address() -> None:
     # a source's document linking the repository carries its tag, never its address
     assert held.covers({"repo:" + RID}, f"https://git.example/acme/{RID}") == ()
     assert held.covers(None, address("0123456789", "docs/a.md")) == ()
+    assert held.covers(None, address(RID, "docs/a:b.md")) == (4,)
+    assert held.covers(None, "docs://x") == () and held.covers(None, "repo-doc") == ()
     assert not held.empty() and not HeldSet({}, {}, {RID: (4,)}).empty()
-    assert repo_of(address(RID, "docs/a:b.md")) == RID
-    assert repo_of("docs://x") == "" and repo_of("repo-doc") == ""
+    assert held.repo_prefixes() == [f"repo-doc:{RID}:"] and EMPTY.repo_prefixes() == []
     assert repository_record_name(RID) == f"repo:{RID}"
 
 

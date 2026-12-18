@@ -145,11 +145,14 @@ def test_a_hold_keeps_mirrored_copies_and_a_repositorys_documents(
     assert refused.extra["held"] == [copy.uri] and "hold_ids" not in refused.extra
     assert run(lambda: legal_holds.held_set(org, copy.mirror)).sources == {"mirrored": (1,)}
 
-    # The repository leg's retirement of a held document is kept and recorded, once.
+    # The repository leg's retirement of a held document is kept and recorded, once over
+    # two comparisons.
     cfg = SimpleNamespace(org=org, namespace=ns)
-    for result in (CodeIngestResult(), CodeIngestResult()):
-        assert run(partial(documents_leg._retire, cfg, doc_a, result)) is False
-        assert result.repo_documents_deferred == 1
+    for _ in range(2):
+        keeps = documents_leg._Keeps(CodeIngestResult())
+        assert run(partial(documents_leg._retire, cfg, doc_a, keeps)) is False
+        run(partial(keeps.record, cfg))
+        assert keeps.result.repo_documents_deferred == 1 and not keeps.unread
     (record,) = run(lambda: document_removals.removals_where(org, ns, state="deferred", limit=10))
     assert (record.source_uri, record.cause, record.source_name, record.hold_ids) == (
         doc_a,
