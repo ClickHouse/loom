@@ -9725,8 +9725,8 @@ those tables in ClickHouse as before.
      Postgres leg and does not check this rule.
 
 474. **Upstream budgets live in the deployment's store** (`loom.upstream_budgets`, Postgres
-     migration `103_upstream_budgets.sql`; `loom.upstream_budgets_km`, migration
-     `267_upstream_budgets_km.sql`; no gate): both tables are new, and only N reads or
+     migration `106_upstream_budgets.sql`; `loom.upstream_budgets_km`, migration
+     `269_upstream_budgets_km.sql`; no gate): both tables are new, and only N reads or
      writes them, the Postgres one under the Postgres authority and the KeeperMap one
      under the ClickHouse authority ([upstream budgets](upstream-budgets.md)). While both
      builds serve:

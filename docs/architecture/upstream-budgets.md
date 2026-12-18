@@ -185,8 +185,8 @@ Each is live: a draw reads it, so a change applies at the next draw
 - `server/core/gcra.py`: `decide`, `reserve`, `release`, `observe`, `parse_headers`.
 - `server/core/upstream_budget.py`: `acquire`, `reserve`, `release`, `report`,
   `states_for`, `_PgBudgets`, `_KeeperBudgets`.
-- `schemas/pg_migrations/103_upstream_budgets.sql`,
-  `schemas/migrations/267_upstream_budgets_km.sql`.
+- `schemas/pg_migrations/106_upstream_budgets.sql`,
+  `schemas/migrations/269_upstream_budgets_km.sql`.
 
 ## Invariants
 
