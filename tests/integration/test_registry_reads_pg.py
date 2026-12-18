@@ -144,6 +144,9 @@ async def test_each_read_answers_from_the_head(dsn: str) -> None:
     }
     assert await namespaces.is_active(ORG, "alice")
     assert not await namespaces.is_active(ORG, "gone")
+    assert await namespaces.holds_account(ORG, "Alice")
+    assert not await namespaces.holds_account(ORG, "alice")  # owner_email matched as stored
+    assert not await namespaces.holds_account(OTHER, "Alice")
     assert await namespaces.active_kind(ORG, "bob") == "code"
     assert await namespaces.active_kind(ORG, "gone") is None
     assert await namespaces.account_handle(ORG, "ALICE") == "Alice"
@@ -306,16 +309,22 @@ async def test_sign_in_reads_a_password_account_by_email_then_by_name(dsn: str) 
     assert await login._head_credentials("gone", ORG) == []
 
 
-async def test_the_namespace_list_pages_filters_and_hides_unread_collections(
+async def test_the_namespace_list_pages_filters_and_hides_what_its_caller_cannot_read(
     dsn: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # A caller who reads no collection.
+    # A caller who reads no collection, and whom the restricted gate refuses `hidden`.
     async def none_readable(auth: Any, org: str) -> list[str]:
         return []
+
+    hidden: list[str] = []
+
+    async def refused(org: str) -> list[str]:
+        return hidden
 
     caller = SimpleNamespace(has_role=lambda role: False)
     monkeypatch.setattr("server.auth.context.current_auth", lambda: caller)
     monkeypatch.setattr("server.auth.sharing.readable", none_readable)
+    monkeypatch.setattr("server.auth.context.restricted_namespaces_hidden_from", refused)
     first = await namespace.handle_namespace_list(NamespaceListInput(org=ORG, limit=2))
     assert [r.namespace for r in first.rows] == ["alice", "bob"]
     rest = await namespace.handle_namespace_list(
@@ -328,6 +337,11 @@ async def test_the_namespace_list_pages_filters_and_hides_unread_collections(
     assert [r.namespace for r in tagged.rows] == ["alice"]
     assert tagged.rows[0].visibility == "public" and tagged.rows[0].user_corrections is True
     assert tagged.rows[0].link_suggestions is False
+    # A namespace the gate refuses is left out; a name Postgres cannot store names no row.
+    hidden.extend(["bob", "a\x00b"])
+    page = await namespace.handle_namespace_list(NamespaceListInput(org=ORG, limit=2))
+    assert [r.namespace for r in page.rows] == ["alice", "personal-dan"]
+    assert page.next_cursor is None
 
 
 async def test_sso_links_name_only_the_accounts_the_head_holds(

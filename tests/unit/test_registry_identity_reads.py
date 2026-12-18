@@ -142,6 +142,7 @@ def _reads() -> dict[str, Callable[[], Awaitable[Any]]]:
         "namespaces.fetch_row": lambda: namespaces.fetch_row(ORG, "ns"),
         "namespaces.classifications": lambda: namespaces.classifications(ORG, ["ns"]),
         "namespaces.is_active": lambda: namespaces.is_active(ORG, "ns"),
+        "namespaces.holds_account": lambda: namespaces.holds_account(ORG, "ann"),
         "namespaces.active_kind": lambda: namespaces.active_kind(ORG, "ns"),
         "namespaces.account_handle": lambda: namespaces.account_handle(ORG, "Ann"),
         "namespaces.holds_login_email": lambda: namespaces.holds_login_email(ORG, "a@x.io"),
