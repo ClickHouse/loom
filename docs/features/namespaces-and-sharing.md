@@ -2214,11 +2214,13 @@ and [configuration: context](../reference/configuration.md#context).
   longer one in `namespace`, `from_namespace`, `to_namespace` or `target_namespace` is refused
   422 `VALIDATION_FAILED` on HTTP and MCP, with auth on and off, and so is a call whose
   `org` or `from_org` is longer than 2,048 UTF-8 bytes; `field` names the argument and
-  the message gives the size sent and the bound. No character is refused in a name
-  within the bound; the value is measured as sent, so padding counts. Rows stored under
-  a longer name are served by no call that names it. An org admin's or a platform
-  admin's `erasure.request` with the name in `scope_value` removes the rows of a longer
-  namespace; no call names a longer org, `erasure.request` included.
+  the message gives the size sent and the bound. The bound counts length only: a name
+  within it must still encode as UTF-8 and is still subject to the reserved names. The
+  value is measured as sent, so padding counts. No call can name a longer namespace in
+  `namespace`, `from_namespace`, `to_namespace` or `target_namespace`; an erasure names
+  it in `scope_value`, which is how its rows are removed
+  ([erasure operations](memory/retention-and-erasure.md#operations)), and with auth off
+  its export is served. No call names a longer org, `erasure.request` included.
 - `namespace.delete` is a soft delete. It never removes memory; an erasure does.
 - Changing `default_conflict_policy` or `retrieval_defaults` changes how later writes and
   searches behave; rows already stored are not re-judged.

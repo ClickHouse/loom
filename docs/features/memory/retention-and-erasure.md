@@ -1033,13 +1033,19 @@ reaches, so the extra cancellation stays.
 or namespaces, never one session. Field lists:
 [operations reference](../../reference/operations.md#erasure).
 
-A namespace whose name is longer than 128 characters is one no call can name
-([limits](../namespaces-and-sharing.md#limits)). `erasure.request` takes it in
-`scope_value` from an org admin, a platform admin and any caller of a deployment with
-auth off; an admin of that namespace alone is refused. `erasure.status` answers that
-erasure to the same callers and to nobody whose only reach is the namespace.
-`erasure.list` lists it, with its name, to those callers and to a token whose namespaces
-claim is `*`. `erasure.export` of such a namespace is refused to every token.
+No call can name a namespace whose name is longer than 128 characters in `namespace`,
+`from_namespace`, `to_namespace` or `target_namespace`
+([limits](../namespaces-and-sharing.md#limits)); an erasure names it in `scope_value`.
+`erasure.request` takes it from a platform admin, from any caller of a deployment with
+auth off, and from an org admin, unless an org-wide read hides the namespace from that
+admin (a restricted namespace it holds no grant and claim for, a repository its reach
+does not cover), which answers 404; an admin of that namespace alone is refused.
+`erasure.status` answers that erasure with auth off, to a platform admin, and to an org
+admin from whom an org-wide read does not hide the namespace; every other caller is
+answered as for an unknown id. `erasure.list` lists it, with its name, with auth off, and
+to an org admin, a platform admin or a token whose namespaces claim is `*` from whom an
+org-wide read does not hide the namespace. `erasure.export` of such a namespace is
+refused to every token and served with auth off.
 
 ### Example
 

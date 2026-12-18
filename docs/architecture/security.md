@@ -3138,19 +3138,29 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   or a row is read; and in any parameter before its statement is sent. Text that encodes
   is served, and content that reaches no parameter is not refused.
 - A namespace a call names is at most 128 characters and an org at most 2,048 UTF-8
-  bytes. Both transports refuse a longer one in `namespace`, `from_namespace`, `to_namespace` or `target_namespace`,
-  `org` or `from_org` with 422 `VALIDATION_FAILED` at the same place, so no limiter
-  bucket, cache entry, statement, log line or ledger row holds it. The claims check
+  bytes. Both transports refuse a longer one in `namespace`, `from_namespace`,
+  `to_namespace` or `target_namespace`, `org` or `from_org` with 422 `VALIDATION_FAILED`
+  at the same place, so no limiter bucket, cache entry, statement, log line or ledger row
+  holds it; MCP measures the same keys of a `loom_op` call itself. The claims check
   (`authz.check_authorized`) refuses the same bounds with auth on and off, before
   tenancy, a grant or the restricted set is read: a route outside the op registry that
-  authorizes the pair there answers its 403, and a read by id of a row stored under such
-  a name answers as for a missing row. The provisioning check refuses the org bound
-  before its first read, and the routes under `/v1/admin/` that take an org,
-  `audit.summary` and `events.tail` for their namespace filter, `GET /v1/task/watch` and
-  `POST /v1/me/set-default-namespace` answer 422. Of the routes no token reaches, the
-  source push hook answers its 403 and an owner claim answers as for a claim no org
-  has, each before a read is keyed by the name. The refusal gives the size sent and the
-  bound, never the name, and judges no alphabet.
+  authorizes the pair there (`/v1/knowledge.upload`, `/v1/knowledge.download`) answers
+  its 403, and a read by id of a row stored under such a name answers as for a missing
+  row. `POST /v1/assistant/chat/completions` answers 403 for a namespace in
+  `X-Loom-Namespace` past the bound before it is authorized, and the ledger row of that
+  refusal names no namespace. The provisioning check refuses the org bound before its
+  first read. The routes under `/v1/admin/` that take an org answer 422 for it, and so do
+  `audit.summary` and `events.tail` for their namespace filter, `namespace.adopt` and
+  `sso.link` for their namespace, `ratelimit.set` for the namespace of an override it
+  installs (a clear asks no bound, so an override stored under a longer name can be
+  removed), `GET /v1/task/watch` for its org and `POST /v1/me/set-default-namespace`.
+  `revoke_subject` answers an org that is padded or holds a `*` with a 422 of its own
+  first, which writes an org it cannot list as `(name not shown)`. Of the routes no token
+  reaches, the source push hook answers its 403 and an owner claim answers as for a claim
+  no org has, each before a read is keyed by the name. A 422 or a 403 for the length
+  that carries a message gives the size sent and the bound, never the name. The bound
+  counts length only: a name within it must still encode as UTF-8 and is still subject
+  to the reserved names.
 
 ## Source entry points
 

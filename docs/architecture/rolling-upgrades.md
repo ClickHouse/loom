@@ -9015,14 +9015,30 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 448. **A call names a namespace of at most 128 characters and an org of at most 2,048
      bytes** (no migration, no stored form): while both builds serve, an N-1 server
-     admits a call that names a longer one and stores rows under it; N refuses the call
-     (422 `VALIDATION_FAILED`), serves no call that names such a namespace or org, and
-     answers a read by id of a row stored under one as for a missing row. Nothing is
-     migrated or deleted. Rows under a longer namespace stay until an erasure names it,
-     which an org admin or a platform admin requests with the name in `scope_value` on
-     either build. No call on N names a longer org, `erasure.request` included (it names
-     its org in `org`): rows under one are erased on an N-1 server before the upgrade
-     ends. A rollback needs no step. `tests/unit/test_sent_names_bounded.py` and
+     admits a call that names a longer one and stores rows under it. N refuses a longer
+     namespace in `namespace`, `from_namespace`, `to_namespace` or `target_namespace` and
+     a longer org in `org` or `from_org` with 422 `VALIDATION_FAILED` on `POST /v1/{op}`
+     and on MCP. Of the routes outside the op registry that the
+     [security invariants](security.md#invariants) list, the admin routes,
+     `GET /v1/task/watch` and `POST /v1/me/set-default-namespace` answer that 422, the
+     upload, the download and the assistant chat route 403 `AUTH_INSUFFICIENT`, the source
+     push hook a 403 with no body, and an owner claim as a claim no org has. N answers a
+     read by id of a row stored under such a name as for a missing row.
+     `/v1/admin/ratelimit.set` on N installs no override for a longer namespace and
+     clears one an N-1 server stored. A token whose saved default namespace an N-1 server
+     stored past the bound is refused that name by N's gate, so N's default pick takes
+     the caller's next candidate where N-1 picks the saved name. `erasure.status` of an
+     erasure of a longer namespace answers on N with auth off, to a platform admin, and
+     to an org admin from whom an org-wide read does not hide the namespace, and
+     `erasure.export` of such a namespace answers on N only with auth off; N-1 answers
+     each as it answers any namespace's. Nothing is migrated or deleted. Rows under a
+     longer namespace stay until an erasure names it in `scope_value`: N takes that
+     request with auth off, from a platform admin, and from an org admin from whom an
+     org-wide read does not hide the namespace, and N-1 from an admin of the namespace as
+     well. No call on N names a longer org, `erasure.request` included (it names its org
+     in `org`): rows under one are erased on an N-1 server before the upgrade ends, and
+     rows left after it are removed in ClickHouse or by serving N-1 again. A rollback
+     needs no step. `tests/unit/test_sent_names_bounded.py` and
      `tests/integration/test_sent_names_bounded.py` check N's side; the mixed-version
      gate does not check this rule.
 
