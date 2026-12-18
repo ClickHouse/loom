@@ -44,7 +44,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from server.core import mode_steps, pg, readiness
-from server.core.principals import ID_PATTERN, USER, org_of_end_user_revocation
+from server.core.principals import ID_PATTERN, SERVICE_ACCOUNT, USER, org_of_end_user_revocation
 
 log = logging.getLogger(__name__)
 
@@ -689,8 +689,8 @@ _NAMED_BOT_PARAMS = {
 # `process:` or `human:` by an op (`trust.actor_for`). Such a row follows the org of the
 # revoker's registry row too, whatever its key names. `_revoker_bot` reads it in Python.
 _REVOKER_BOT = "extract(lower(revoked_by), {by_re:String})"
-_REVOKER_BOT_PARAMS = {"by_re": "^(?:admin:|process:|human:)?sa:([^:]+)"}
 _REVOKER_PREFIXES = ("admin:", "process:", "human:")
+_REVOKER_BOT_PARAMS = {"by_re": f"^(?:{'|'.join(_REVOKER_PREFIXES)})?sa:([^:]+)"}
 
 
 def _key_org(key: str) -> str | None:
@@ -701,15 +701,16 @@ def _key_org(key: str) -> str | None:
     return org_of_end_user_revocation(key.removeprefix(CUTOFF_PREFIX).removeprefix(SCIM_PREFIX))
 
 
-def _bot_of(subject: str) -> str:
-    """The bot of an `sa:` subject, read as the acted-for gate reads it, else ''."""
-    folded = subject.lower()
-    return folded.removeprefix("sa:").partition(":")[0] if folded.startswith("sa:") else ""
+def _bot_of(folded: str) -> str:
+    """The bot of a lower-case `sa:` subject, as the acted-for gate reads it, else ''."""
+    if not folded.startswith(SERVICE_ACCOUNT):
+        return ""
+    return folded.removeprefix(SERVICE_ACCOUNT).partition(":")[0]
 
 
 def _key_bot(key: str) -> str:
     """`_NAMED_BOT` of a stored key."""
-    return _bot_of(key.removeprefix(CUTOFF_PREFIX).removeprefix(SCIM_PREFIX))
+    return _bot_of(key.removeprefix(CUTOFF_PREFIX).removeprefix(SCIM_PREFIX).lower())
 
 
 def _revoker_bot(revoked_by: str) -> str:
