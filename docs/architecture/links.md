@@ -200,8 +200,8 @@ its input.
 native call that Python cannot interrupt: a thread left running past a timeout keeps
 spending CPU. A consumer that runs rules it does not ship over many items must bound
 each item's scan in one of two ways: run the scans in a separate process it kills at
-the bound, or cap the text a scan reads (a rule within every compile bound took 13 s
-per MiB, so a bound of 100 ms admits about 8 KiB of such text). It treats a scan
+the bound, or cap the text a scan reads (a rule within every compile bound took about
+14 s per MiB, so a bound of 100 ms admits about 7 KiB of such text). It treats a scan
 stopped at the bound, or the text past the cap, as `saturated`: the references past
 that point are unknown, not absent, so it removes no link the item held.
 
