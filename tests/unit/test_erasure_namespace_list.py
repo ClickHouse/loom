@@ -169,6 +169,13 @@ async def test_a_request_for_a_namespace_list_spelling_a_lone_surrogate_is_refus
     assert begun == []
     # The parser reads the scope as written, which a stored row needs.
     assert parse_namespace_list(scope_value)[-1] == f"{_NAME}\ud800"
+    # An export of the same list is refused before any read: no statement can bind it.
+    with pytest.raises(ValidationError) as export_refused:
+        ErasureExportInput(
+            org="o", scope_type="namespace_list", scope_value=scope_value, requester="r"
+        )
+    (error,) = export_refused.value.errors()
+    assert "lone surrogate" in error["msg"] and error["msg"].isascii()
 
 
 @pytest.mark.parametrize("model", [ErasureRequestInput, ErasureExportInput])

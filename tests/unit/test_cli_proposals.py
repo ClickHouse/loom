@@ -79,8 +79,9 @@ HINT = "dry run: nothing was sent; re-run with --apply to send it"
 # Who decides a proposal, which the server checks only when a decision is sent.
 DECIDERS = (
     "an administrator of the namespace decides a proposal, and accepting needs one who is a "
-    "signed-in person; in a namespace that is yours alone, a writer keeps, drops and reopens "
-    "the session memories it wrote"
+    "person, other than its proposer where the namespace requires independent review; in a "
+    "namespace that is yours alone, a writer keeps, drops and reopens the session memories it "
+    "wrote; on a single-user server its one user decides every proposal"
 )
 UNCHECKED = f"not checked with the server: {DECIDERS}"
 STATUS = {"accept": "active", "reject": "rejected", "reopen": "proposed"}
@@ -365,6 +366,30 @@ def test_a_refused_decision_names_who_decides_a_proposal(
     assert (code, out) == (1, "")
     assert "role WRITER required" in err
     assert err.rstrip("\n").endswith(f"loom proposals accept: {DECIDERS}")
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        # The handler's refusal says who decides already.
+        "An administrator of the namespace decides its proposals; in a namespace that is yours "
+        "alone, you decide the session memories you wrote.",
+        # A refusal of the namespace's reach is about the namespace, not who decides.
+        "token does not cover namespace 'dev/team'",
+    ],
+)
+def test_a_refusal_other_than_the_role_gates_is_not_followed_by_who_decides(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    message: str,
+) -> None:
+    refusal = {"code": "AUTH_INSUFFICIENT", "message": message}
+    _wired(monkeypatch, tmp_path, _Server(refusal={"detail": refusal}))
+    code, out, err = _run(capsys, "reject", "deploy_window", "--sha256", READ, "--apply")
+    assert (code, out) == (1, "")
+    assert message in err
+    assert "decides a proposal" not in err
 
 
 @pytest.mark.parametrize("flags", [(), ("--dry-run",)])

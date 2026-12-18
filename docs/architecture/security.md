@@ -530,9 +530,11 @@ rows of `erasure.export`, decide each `erasure.*` row there apart
 (`erasure_audit.erasure_rows_shown`). A saga's rows, tied by its erasure id, show only when
 its `erasure.started` row names no namespace left out, and a speaker `erasure.request`, an
 `erasure.speaker_preview` or a namespace-list `erasure.exported` row only when its own
-subject names none (an export's record keeps the one name the export read, or a list sent
-as an array or an object); a speaker saga's, request's or preview's row also needs every
-collection it names to be one the caller reads, as `erasure.list` decides a speaker saga.
+subject names none (an export's record keeps the names the export read, as a saga's
+`erasure.started` row does; a build N-1 replica's record keeps the list as sent, and a
+stored value that is no list is read as one name); a speaker saga's, request's or
+preview's row also needs every collection it names to be one the caller reads, as
+`erasure.list` decides a speaker saga.
 A saga that names only mirrors and code stores is one exception: `erasure.list` shows it
 to a platform admin alone, while its audit rows, which name none of them, show to an org
 admin too. A user's request, export and export record, and the record of an export of `-`,
@@ -1374,7 +1376,10 @@ and a handler's `gate_row` make for one call binds the `formerly`, `count_within
 `not_since` leaves, and files the decision row, under the agent, user and session the
 call's ledger row is filed under (`ledger_identity` in `server/transport/_common.py`):
 the ones the call sent, an empty one as it is, whether or not the op's input declares the
-field, `-` for one it did not send, and the user a token is pinned to. For a call addressed
+field, `-` for one it did not send, and the user a token is pinned to. Over MCP a call
+that names no agent, or names its connection's, is filed under the connection's agent,
+whatever the op (`request_work.connection_agent`, noted where the transport binds the
+caller). For a call addressed
 by a row's id, and for a copy into another namespace, the handler admits the caller on
 the namespace that holds the row, or on the one the copy writes to, and then asks the
 gate for that namespace (`policy_gate.gate_row`), before it writes or serves. The handler

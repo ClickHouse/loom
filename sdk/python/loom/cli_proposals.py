@@ -119,10 +119,10 @@ were not found in the cited revision, or that they were not checked and why. `--
 prints the operation's answer. The server refuses a decision from a caller who is not an
 administrator of the namespace, except in a namespace that is the caller's own
 (namespace.get `own`), where a writer keeps, drops or reopens the session memories it
-wrote; an acceptance by an administrator needs a signed-in person, other than the proposer
-where the namespace requires independent review. The operation admits a writer at its gate,
-so the server's refusal of a viewer names writer: the command follows a refusal with who
-decides.
+wrote; an acceptance by an administrator needs a person, other than the proposer where the
+namespace requires independent review. On a single-user server its one user decides every
+proposal. The operation admits a writer at its gate, so the server's refusal of a viewer
+names writer: the command follows that refusal with who decides.
 
 After its output, `list`, `show`, a decision and `review-policy` print on standard error
 the fields the server did not apply and the parts of an answer that could not be read.
@@ -199,14 +199,19 @@ REVIEW_COVERS = (
 # operation reads a rejected proposal, so a reopen sends the hash its rejection sent.
 _READ_HASH = "the content_sha256 of the text you read"
 _REJECTED_HASH = "the content_sha256 the proposal held when it was rejected"
-# Who decides a proposal (`proposals.decider_for`). The operation's gate admits a writer, so
-# its refusal of a viewer names writer; the server checks the rest only when a decision is
-# sent, so a dry run checks none of it.
+# Who decides a proposal (`proposals.decider_for`, `reviewers.reviewer_subjects`). The
+# operation's gate admits a writer, so its refusal of a viewer names writer; the server
+# checks the rest only when a decision is sent, so a dry run checks none of it.
 _DECIDERS = (
     "an administrator of the namespace decides a proposal, and accepting needs one who is a "
-    "signed-in person; in a namespace that is yours alone, a writer keeps, drops and reopens "
-    "the session memories it wrote"
+    "person, other than its proposer where the namespace requires independent review; in a "
+    "namespace that is yours alone, a writer keeps, drops and reopens the session memories it "
+    "wrote; on a single-user server its one user decides every proposal"
 )
+# The gate's refusal names the operation's least role, which reads as enough to decide. The
+# handler's own refusals already say who decides, and a refusal of the namespace's reach is
+# about the namespace, so only this one is followed by `_DECIDERS`.
+_ROLE_GATE_REFUSAL = "WRITER required"
 
 
 def add_parser(sub: Any) -> None:
@@ -995,7 +1000,8 @@ def _decide(args: argparse.Namespace, base_url: str | None) -> int:
         answer = asyncio.run(_send(args, base_url, body))
     except AuthInsufficient as e:
         cli_output.report("proposals", e)
-        print(f"loom proposals {args.action}: {_DECIDERS}", file=sys.stderr)
+        if _ROLE_GATE_REFUSAL in str(e):
+            print(f"loom proposals {args.action}: {_DECIDERS}", file=sys.stderr)
         return 1
     except ValidationError as e:
         if args.action != "reopen" or not _refuses_the_decision(e):

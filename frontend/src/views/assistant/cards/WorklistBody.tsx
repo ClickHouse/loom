@@ -11,6 +11,7 @@ import {
   type WorklistNotListed,
 } from "../../../api";
 import { reviewQuery as reviewDraftQuery } from "../../../api/documentDrafts";
+import { listTasks } from "../../../api/tasks";
 import { AgentBadge, NameBadge } from "../../../components/AgentBadge";
 import { SectionHeading, Unavailable } from "../../../components/ui";
 import { BusyButton } from "../../../components/ui/BusyButton";
@@ -20,12 +21,15 @@ import { ROLE_LOADING } from "../../../lib/callReason";
 import { outcomeWords, usd, waitingWords } from "../../../lib/corrections";
 import { fmtInt, sentenceCase } from "../../../lib/format";
 import { docsText } from "../../../lib/docsText";
+import { useAbortableEffect } from "../../../lib/hooks";
 import { learningSource } from "../../../lib/learningWords";
 import { kindLabel as reportKindLabel, stateLabel as reportStateLabel } from "../../../lib/reportWords";
 import { isNamespaceAdmin } from "../../../lib/role";
+import { invalidateShared, shared } from "../../../lib/sharedReads";
 import { useStore, type View } from "../../../lib/state";
 import { problemLabel, stateLabel, stewardName } from "../../../lib/stewardship";
 import { useLastPageFocus } from "../../../lib/useLastPageFocus";
+import { OPEN_STATUSES } from "../../../lib/tasks";
 import { stateWord } from "../../../lib/trust";
 import { type ShowMoreRows, useShowMore } from "../../../lib/useShowMore";
 import {
@@ -84,15 +88,17 @@ interface EntryLink {
 
 /** A kind the card knows: its section's heading, where a memory row's key opens, where
  *  an entry opens (null for an entry with no address), an entry's name when it is not
- *  its label, with the label then shown after the state, an entry's label in words when
- *  the label is a wire word, its state in words and a fact shown before the state. A
- *  kind added later shows by its words, with rows that open nothing, until it is named
- *  here. `namespace` is the one the worklist was read in. */
+ *  its label, an entry's label in words when the label is a wire word, its state in words
+ *  and a fact shown before the state. An entry named otherwise shows its label after the
+ *  state. A question is named by its text (`questionText`), which the section reads once
+ *  per inbox. A kind added later shows by its words, with rows that open nothing, until it
+ *  is named here. `namespace` is the one the worklist was read in. */
 interface KindSpec {
   label: string;
   opens?: "drawer" | "proposal" | "duplicate";
   link?: (entry: WorklistEntry, namespace: string) => EntryLink | null;
   name?: (entry: WorklistEntry) => string;
+  questionText?: boolean;
   labelWords?: (label: string) => string;
   stateWords?: (state: string) => string;
   fact?: (entry: WorklistEntry) => string | null;
@@ -199,6 +205,8 @@ const KINDS: Record<string, KindSpec> = {
   // answers it.
   question: {
     label: "Questions",
+    // Named by its text, which the entry does not carry, with its inbox after the state.
+    questionText: true,
     link: (e) =>
       e.ref
         ? { view: "tasks", query: { inbox: e.label, task: e.ref }, name: `Open the question in ${e.label} on Tasks` }
@@ -551,6 +559,71 @@ function countOf(k: WorklistKind): { count?: number; caption?: string } {
   return k.capped ? { caption: totalWords(k) } : { count: k.total };
 }
 
+/** The text of the questions `asked` names (an inbox and a task id each), by task id: one
+ *  `task.list` per inbox of its open questions for the caller, as the worklist lists them,
+ *  shared for 30 s by every section that asks. An inbox whose read misses a question, as
+ *  one asked since the shared read was made, is read once more past the cache. A read in
+ *  flight is not stopped when the section leaves, since another may have joined it: its
+ *  late answer is dropped. A question no read finds, or whose read fails, keeps its inbox
+ *  as its name. */
+function useQuestionTexts(
+  org: string,
+  namespace: string,
+  asked: readonly { inbox: string; ref: string }[],
+): ReadonlyMap<string, string> {
+  const [texts, setTexts] = useState<ReadonlyMap<string, string>>(new Map());
+  const key = asked.map((q) => `${q.inbox}\t${q.ref}`).join("\n");
+  useAbortableEffect(
+    async (_signal, live) => {
+      if (!key) return;
+      const refs = new Map<string, string[]>();
+      for (const line of key.split("\n")) {
+        const [inbox, ref] = line.split("\t");
+        refs.set(inbox, [...(refs.get(inbox) ?? []), ref]);
+      }
+      const read = (inbox: string, fresh: boolean) => {
+        // The slash ends the inbox, so the key is no prefix of another inbox's.
+        const cached = `question-text:${org}/${namespace}/${inbox}/`;
+        if (fresh) invalidateShared(cached);
+        return shared(cached, 30_000, () =>
+          listTasks(
+            { org, namespace },
+            {
+              inbox,
+              kinds: ["question"],
+              statuses: [...OPEN_STATUSES],
+              forMe: true,
+              // The most the worklist lists of a kind, in its order: a question's priority is
+              // fixed, so the queue order is the oldest first, as the worklist's.
+              limit: WORKLIST_MAX_LIMIT,
+              fields: ["task_id", "title"],
+            },
+          ),
+        );
+      };
+      const found = new Map<string, string>();
+      const readAll = async (inboxes: string[], fresh: boolean) => {
+        const reads = await Promise.allSettled(inboxes.map((inbox) => read(inbox, fresh)));
+        // The inboxes whose read answered without one of their questions.
+        return inboxes.filter((inbox, n) => {
+          const r = reads[n];
+          if (r.status === "rejected") return false;
+          for (const t of r.value.tasks) if (t.title) found.set(t.task_id, t.title);
+          return (refs.get(inbox) ?? []).some((ref) => !found.has(ref));
+        });
+      };
+      const missed = await readAll([...refs.keys()], false);
+      if (!live()) return;
+      setTexts(new Map(found));
+      if (missed.length === 0) return;
+      await readAll(missed, true);
+      if (live()) setTexts(new Map(found));
+    },
+    [org, namespace, key],
+  );
+  return texts;
+}
+
 /** One kind's section. A kind the card read whole shows its first rows and the rest on
  *  request. A kind that holds more than the card read (`truncated`) says how many of it
  *  show beside List all, which reads that kind alone in the scope the card's answer names:
@@ -583,6 +656,13 @@ export function KindSection({
   const k = all?.kinds.find((x) => x.kind === first.kind) ?? first;
   const rows = rowsOf(answer, k.kind);
   const spec = specOf(k.kind);
+  const texts = useQuestionTexts(
+    answer.org,
+    namespace,
+    spec?.questionText
+      ? rows.flatMap((r) => ("entry" in r && r.entry.ref ? [{ inbox: r.entry.label, ref: r.entry.ref }] : []))
+      : [],
+  );
   const label = worklistKindLabel(k.kind);
   const id = `${prefix}-worklist-${k.kind}`;
   // With no served read recorded, a count of 0 is not the row's own.
@@ -659,6 +739,7 @@ export function KindSection({
               spec={spec}
               namespace={namespace}
               answer={answer}
+              title={spec?.questionText ? texts.get(row.entry.ref) : undefined}
             />
           ),
         )}
@@ -852,12 +933,15 @@ function EntryRow({
   spec,
   namespace,
   answer,
+  title,
 }: {
   rowKey: string;
   entry: WorklistEntry;
   spec: KindSpec | null;
   namespace: string;
   answer: NamespaceWorklist;
+  /** The text of the task the entry names, once its section read it. */
+  title?: string;
 }) {
   const linked = useCardLinked();
   // Stewardship addresses a memory or a document: an entry of another target has no line.
@@ -865,7 +949,7 @@ function EntryRow({
     entry.target_kind === "memory" || entry.target_kind === "document" ? stewardLine(entry, answer) : null;
   const link = spec?.link?.(entry, namespace) ?? null;
   const fact = spec?.fact?.(entry) ?? null;
-  const named = spec?.name?.(entry);
+  const named = title ?? spec?.name?.(entry);
   const label = named ?? spec?.labelWords?.(entry.label) ?? entry.label;
   return (
     <li className="text-sm" data-row={rowKey} tabIndex={-1}>
@@ -877,17 +961,20 @@ function EntryRow({
             size="sm"
             className="min-h-9 max-w-full pointer-coarse:min-h-11"
             onClick={() => openLink(link)}
-            aria-label={link.name}
+            // The name holds the visible text, a title too.
+            aria-label={title ? `${link.name}: ${title}` : link.name}
           >
-            <span className="break-all text-left">{label}</span>
+            <span className={`${title ? "break-words" : "break-all"} text-left`}>{label}</span>
           </Link>
         ) : (
-          <span className="break-all text-text">{label}</span>
+          <span className={`${title ? "break-words" : "break-all"} text-text`}>{label}</span>
         )}
         {/* A label that holds the key, as a dispute's names hold the first, says it already.
-            A label that is a wire word, as a report's kind is, is never the key. */}
+            A label that is a wire word, as a report's kind is, is never the key. A task's id
+            tells a person nothing. */}
         {!!entry.target_key &&
           named === undefined &&
+          !spec?.questionText &&
           (!!spec?.labelWords || !entry.label.includes(entry.target_key)) && (
             <span className="font-mono text-xs break-all text-text-muted">{entry.target_key}</span>
           )}
