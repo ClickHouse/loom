@@ -25,7 +25,7 @@ import { useAbortableEffect } from "../../../lib/hooks";
 import { learningSource } from "../../../lib/learningWords";
 import { kindLabel as reportKindLabel, stateLabel as reportStateLabel } from "../../../lib/reportWords";
 import { isNamespaceAdmin } from "../../../lib/role";
-import { shared } from "../../../lib/sharedReads";
+import { invalidateShared, shared } from "../../../lib/sharedReads";
 import { useStore, type View } from "../../../lib/state";
 import { problemLabel, stateLabel, stewardName } from "../../../lib/stewardship";
 import { useLastPageFocus } from "../../../lib/useLastPageFocus";
@@ -88,17 +88,17 @@ interface EntryLink {
 
 /** A kind the card knows: its section's heading, where a memory row's key opens, where
  *  an entry opens (null for an entry with no address), an entry's name when it is not
- *  its label, with the label then shown after the state, or by the title of the task its
- *  ref names (`taskTitle`, read once per inbox for the section), an entry's label in words when
- *  the label is a wire word, its state in words and a fact shown before the state. A
- *  kind added later shows by its words, with rows that open nothing, until it is named
- *  here. `namespace` is the one the worklist was read in. */
+ *  its label, an entry's label in words when the label is a wire word, its state in words
+ *  and a fact shown before the state. An entry named otherwise shows its label after the
+ *  state. A question is named by its text (`questionText`), which the section reads once
+ *  per inbox. A kind added later shows by its words, with rows that open nothing, until it
+ *  is named here. `namespace` is the one the worklist was read in. */
 interface KindSpec {
   label: string;
   opens?: "drawer" | "proposal" | "duplicate";
   link?: (entry: WorklistEntry, namespace: string) => EntryLink | null;
   name?: (entry: WorklistEntry) => string;
-  taskTitle?: boolean;
+  questionText?: boolean;
   labelWords?: (label: string) => string;
   stateWords?: (state: string) => string;
   fact?: (entry: WorklistEntry) => string | null;
@@ -206,7 +206,7 @@ const KINDS: Record<string, KindSpec> = {
   question: {
     label: "Questions",
     // Named by its text, which the entry does not carry, with its inbox after the state.
-    taskTitle: true,
+    questionText: true,
     link: (e) =>
       e.ref
         ? { view: "tasks", query: { inbox: e.label, task: e.ref }, name: `Open the question in ${e.label} on Tasks` }
@@ -559,43 +559,69 @@ function countOf(k: WorklistKind): { count?: number; caption?: string } {
   return k.capped ? { caption: totalWords(k) } : { count: k.total };
 }
 
-/** The text of the open questions in `inboxes`, by task id: one `task.list` per inbox
- *  for the caller, as the worklist lists them, shared for 30 s by every section that asks.
- *  A read in flight is not stopped when the section leaves, since another may have joined
- *  it: its late answer is dropped. A question the read misses or a read that fails leaves
- *  its row named by its inbox. */
-function useQuestionTitles(org: string, namespace: string, inboxes: readonly string[]): ReadonlyMap<string, string> {
-  const [titles, setTitles] = useState<ReadonlyMap<string, string>>(new Map());
-  const key = inboxes.join("\n");
+/** The text of the questions `asked` names (an inbox and a task id each), by task id: one
+ *  `task.list` per inbox of its open questions for the caller, as the worklist lists them,
+ *  shared for 30 s by every section that asks. An inbox whose read misses a question, as
+ *  one asked since the shared read was made, is read once more past the cache. A read in
+ *  flight is not stopped when the section leaves, since another may have joined it: its
+ *  late answer is dropped. A question no read finds, or whose read fails, keeps its inbox
+ *  as its name. */
+function useQuestionTexts(
+  org: string,
+  namespace: string,
+  asked: readonly { inbox: string; ref: string }[],
+): ReadonlyMap<string, string> {
+  const [texts, setTexts] = useState<ReadonlyMap<string, string>>(new Map());
+  const key = asked.map((q) => `${q.inbox}\t${q.ref}`).join("\n");
   useAbortableEffect(
     async (_signal, live) => {
       if (!key) return;
-      const reads = await Promise.allSettled(
-        key.split("\n").map((inbox) =>
-          shared(`question-titles:${org}/${namespace}/${inbox}`, 30_000, () =>
-            listTasks(
-              { org, namespace },
-              {
-                inbox,
-                kinds: ["question"],
-                statuses: [...OPEN_STATUSES],
-                forMe: true,
-                limit: 500,
-                fields: ["task_id", "title"],
-              },
-            ),
+      const refs = new Map<string, string[]>();
+      for (const line of key.split("\n")) {
+        const [inbox, ref] = line.split("\t");
+        refs.set(inbox, [...(refs.get(inbox) ?? []), ref]);
+      }
+      const read = (inbox: string, fresh: boolean) => {
+        // The slash ends the inbox, so the key is no prefix of another inbox's.
+        const cached = `question-text:${org}/${namespace}/${inbox}/`;
+        if (fresh) invalidateShared(cached);
+        return shared(cached, 30_000, () =>
+          listTasks(
+            { org, namespace },
+            {
+              inbox,
+              kinds: ["question"],
+              statuses: [...OPEN_STATUSES],
+              forMe: true,
+              // The most the worklist lists of a kind, in its order: a question's priority is
+              // fixed, so the queue order is the oldest first, as the worklist's.
+              limit: WORKLIST_MAX_LIMIT,
+              fields: ["task_id", "title"],
+            },
           ),
-        ),
-      );
+        );
+      };
+      const found = new Map<string, string>();
+      const readAll = async (inboxes: string[], fresh: boolean) => {
+        const reads = await Promise.allSettled(inboxes.map((inbox) => read(inbox, fresh)));
+        // The inboxes whose read answered without one of their questions.
+        return inboxes.filter((inbox, n) => {
+          const r = reads[n];
+          if (r.status === "rejected") return false;
+          for (const t of r.value.tasks) if (t.title) found.set(t.task_id, t.title);
+          return (refs.get(inbox) ?? []).some((ref) => !found.has(ref));
+        });
+      };
+      const missed = await readAll([...refs.keys()], false);
       if (!live()) return;
-      const read = new Map<string, string>();
-      for (const r of reads)
-        if (r.status === "fulfilled") for (const t of r.value.tasks) if (t.title) read.set(t.task_id, t.title);
-      setTitles(read);
+      setTexts(new Map(found));
+      if (missed.length === 0) return;
+      await readAll(missed, true);
+      if (live()) setTexts(new Map(found));
     },
     [org, namespace, key],
   );
-  return titles;
+  return texts;
 }
 
 /** One kind's section. A kind the card read whole shows its first rows and the rest on
@@ -630,10 +656,12 @@ export function KindSection({
   const k = all?.kinds.find((x) => x.kind === first.kind) ?? first;
   const rows = rowsOf(answer, k.kind);
   const spec = specOf(k.kind);
-  const titles = useQuestionTitles(
+  const texts = useQuestionTexts(
     answer.org,
     namespace,
-    spec?.taskTitle ? [...new Set(rows.flatMap((r) => ("entry" in r && r.entry.label ? [r.entry.label] : [])))] : [],
+    spec?.questionText
+      ? rows.flatMap((r) => ("entry" in r && r.entry.ref ? [{ inbox: r.entry.label, ref: r.entry.ref }] : []))
+      : [],
   );
   const label = worklistKindLabel(k.kind);
   const id = `${prefix}-worklist-${k.kind}`;
@@ -711,7 +739,7 @@ export function KindSection({
               spec={spec}
               namespace={namespace}
               answer={answer}
-              title={spec?.taskTitle ? titles.get(row.entry.ref) : undefined}
+              title={spec?.questionText ? texts.get(row.entry.ref) : undefined}
             />
           ),
         )}
@@ -946,7 +974,7 @@ function EntryRow({
             tells a person nothing. */}
         {!!entry.target_key &&
           named === undefined &&
-          !spec?.taskTitle &&
+          !spec?.questionText &&
           (!!spec?.labelWords || !entry.label.includes(entry.target_key)) && (
             <span className="font-mono text-xs break-all text-text-muted">{entry.target_key}</span>
           )}

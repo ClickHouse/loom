@@ -903,8 +903,11 @@ describe("Tasks page", () => {
   // Fails when an inbox holding only an open question reads "empty", or when the rail
   // counts questions for another person, which the list the inbox opens with leaves out.
   it("counts triage and waiting tasks, so an inbox holding an open question never reads empty", async () => {
+    vi.mocked(listInboxes).mockResolvedValueOnce([INBOX, INBOX2]);
     vi.mocked(taskCounts).mockImplementation(async () =>
       counted([
+        // Only questions for another person, which the inbox's first list does not show.
+        { inbox: "public-bot", status: "blocked", blocked_on: "human", for_me: false, n: 3, oldest: null },
         // An open question waits blocked on a person.
         { inbox: "private-bot", status: "blocked", blocked_on: "human", for_me: true, n: 1, oldest: null },
         { inbox: "private-bot", status: "blocked", blocked_on: "human", for_me: false, n: 4, oldest: null },
@@ -919,6 +922,8 @@ describe("Tasks page", () => {
     expect(
       await within(rail).findByRole("button", { name: /private-bot.*2 in triage · 1 waiting$/ }),
     ).toBeInTheDocument();
+    expect(within(rail).getByRole("button", { name: /public-bot.*nothing for you$/ })).toBeInTheDocument();
+    expect(within(rail).getByRole("button", { name: /All inboxes.*2 in triage · 1 waiting$/ })).toBeInTheDocument();
     expect(within(rail).queryByText("empty")).toBeNull();
   });
 

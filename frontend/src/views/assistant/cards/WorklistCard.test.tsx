@@ -1454,47 +1454,54 @@ describe("Assistant: the worklist card", () => {
   });
 
   // Fails when a question's row shows its inbox and task id in place of its text, its
-  // link's name leaves out the text it shows, or the section reads the text per row.
+  // link's name leaves out the text it shows, the section reads the text per row, or a
+  // question asked since the shared read keeps its inbox as its name.
   it("names an open question by its text, with its inbox after its state", async () => {
     const navigate = vi.fn();
     useStore.setState({ navigate });
     const TASK = "b198b144-dfe6-4e0c-a793-8f989da0f547";
     const OTHER = "0c3d9e51-7a2b-4f61-9d0e-3b5a8c1f2e47";
+    const NEW = "5e1f0a77-2c4d-4b8e-9a6f-7d3c2b1a0e99";
     const QUESTION = "Should I bump the pool size to 40 for the new replica count?";
-    vi.mocked(listTasks).mockImplementation(async (_id, opts) => ({
-      tasks:
-        opts?.inbox === "questions-team"
-          ? ([
-              { task_id: TASK, title: QUESTION },
-              { task_id: OTHER, title: "Which region takes the failover?" },
-            ] as Awaited<ReturnType<typeof listTasks>>["tasks"])
-          : [],
-      truncated: false,
-      ignoredArgs: [],
-    }));
-    const card = await openWorklist(withQuestions(asked(TASK), asked(OTHER), asked("gone-task")));
-    const [named, , unread] = rowsOf(card, "Questions");
+    const LATER = "Can the nightly run move to 02:00?";
+    type Rows = Awaited<ReturnType<typeof listTasks>>["tasks"];
+    const open = [
+      { task_id: TASK, title: QUESTION },
+      { task_id: OTHER, title: "Which region takes the failover?" },
+    ] as Rows;
+    // The first read was made before NEW was asked; the read past the cache holds it.
+    vi.mocked(listTasks)
+      .mockResolvedValueOnce({ tasks: open, truncated: false, ignoredArgs: [] })
+      .mockResolvedValue({
+        tasks: [...open, { task_id: NEW, title: LATER }] as Rows,
+        truncated: false,
+        ignoredArgs: [],
+      });
+    const card = await openWorklist(withQuestions(asked(TASK), asked(OTHER), asked(NEW), asked("gone-task")));
+    const [named, , later, unread] = rowsOf(card, "Questions");
     await within(named).findByText(QUESTION);
-    // One read for the inbox's three rows: the open questions for the caller, as the
-    // worklist lists them.
-    expect(vi.mocked(listTasks)).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(listTasks)).toHaveBeenCalledWith(
-      { org: "dev", namespace: "team-alerts" },
-      expect.objectContaining({
+    await within(later).findByText(LATER);
+    // One read for the inbox's four rows, the open questions for the caller as the worklist
+    // lists them, and one more past the cache for the questions it missed.
+    expect(vi.mocked(listTasks)).toHaveBeenCalledTimes(2);
+    for (const [scope, opts] of vi.mocked(listTasks).mock.calls) {
+      expect(scope).toEqual({ org: "dev", namespace: "team-alerts" });
+      expect(opts).toEqual({
         inbox: "questions-team",
         kinds: ["question"],
         statuses: ["triage", "todo", "in_progress", "blocked", "deferred"],
         forMe: true,
+        limit: 100,
         fields: ["task_id", "title"],
-      }),
-    );
+      });
+    }
     expect(linesOf(named)[0]).toMatch(/^For anyone · questions-team · waiting since/);
     expect(named).not.toHaveTextContent(TASK);
     await userEvent.click(
       within(named).getByRole("button", { name: `Open the question in questions-team on Tasks: ${QUESTION}` }),
     );
     expect(navigate).toHaveBeenLastCalledWith("tasks", { query: { inbox: "questions-team", task: TASK } });
-    // A task the read does not find keeps the inbox as its name, never its id.
+    // A task no read finds keeps the inbox as its name, never its id.
     expect(
       within(unread).getByRole("button", { name: "Open the question in questions-team on Tasks" }),
     ).toHaveTextContent("questions-team");

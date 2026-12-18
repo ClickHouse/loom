@@ -124,6 +124,8 @@ const QUESTIONS_WAITING = {
   ],
   items: [],
   entries: [question("t-1"), question("t-2"), question("t-3")],
+  // The inbox's open questions, which hold the text of each.
+  tasks: ["t-1", "t-2", "t-3"].map((task_id) => ({ task_id, title: `Question ${task_id}` })),
 };
 
 function stubNetwork(body: object = GENERIC): () => Map<string, number> {

@@ -13,11 +13,13 @@ import { type Group, groupOf } from "../../lib/tasks";
 export const ALL_INBOXES = "*";
 
 /** An inbox's open tasks by the list's groups (`groupOf`): an open question waits blocked
- *  on a person. A question for another person is not counted, as the list a picked inbox
- *  opens with shows only the questions for you. */
-export type RailCounts = Record<Exclude<Group, "closed">, number>;
+ *  on a person. A question for another person is counted apart (`others`), as the list a
+ *  picked inbox opens with shows only the questions for you. */
+export interface RailCounts extends Record<Exclude<Group, "closed">, number> {
+  others: number;
+}
 
-const NONE: RailCounts = { triage: 0, todo: 0, in_progress: 0, waiting: 0 };
+const NONE: RailCounts = { triage: 0, todo: 0, in_progress: 0, waiting: 0, others: 0 };
 
 /** Each count's words, in the list's order. */
 const PARTS: [keyof RailCounts, string][] = [
@@ -31,9 +33,9 @@ export function railCounts(counts: readonly InboxCount[]): Map<string, RailCount
   const by = new Map<string, RailCounts>();
   for (const c of counts) {
     const group = groupOf(c.status);
-    if (group === "closed" || c.for_me === false) continue;
+    if (group === "closed") continue;
     const e = by.get(c.inbox) ?? { ...NONE };
-    e[group] += c.n;
+    e[c.for_me === false ? "others" : group] += c.n;
     by.set(c.inbox, e);
   }
   return by;
@@ -42,15 +44,21 @@ export function railCounts(counts: readonly InboxCount[]): Map<string, RailCount
 function totalsOf(counts: Map<string, RailCounts> | null): RailCounts | undefined {
   if (!counts) return undefined;
   const total = { ...NONE };
-  for (const c of counts.values()) for (const [k] of PARTS) total[k] += c[k];
+  for (const c of counts.values()) {
+    for (const [k] of PARTS) total[k] += c[k];
+    total.others += c.others;
+  }
   return total;
 }
+
+/** What an inbox with no open task for you holds: open questions for others, or none. */
+const nothingWords = (c: RailCounts) => (c.others > 0 ? "nothing for you" : "empty");
 
 /** "3 to do · 2 running · 1 waiting", "empty", or "" before the counts land. */
 export function countLine(c: RailCounts | undefined): string {
   if (!c) return "";
   const parts = PARTS.filter(([k]) => c[k] > 0).map(([k, words]) => `${c[k]} ${words}`);
-  return parts.length ? parts.join(" · ") : "empty";
+  return parts.length ? parts.join(" · ") : nothingWords(c);
 }
 
 /** What the rail's folder leaves out: the inbox's description and the agent that owns it. */
@@ -71,7 +79,7 @@ function CountText({ c }: { c: RailCounts | undefined }) {
       </span>
     );
   const shown = PARTS.filter(([k]) => c[k] > 0);
-  if (shown.length === 0) return <span className="cnt">empty</span>;
+  if (shown.length === 0) return <span className="cnt">{nothingWords(c)}</span>;
   return (
     <span className="cnt tabular">
       {shown.map(([k, words], i) => (
