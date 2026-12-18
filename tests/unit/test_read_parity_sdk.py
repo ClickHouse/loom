@@ -19,8 +19,7 @@ VECTORS = vectors()
 
 @pytest.fixture(params=list(VECTORS.values()), ids=list(VECTORS))
 def vector(request: pytest.FixtureRequest) -> dict[str, Any]:
-    vector: dict[str, Any] = request.param
-    return vector
+    return request.param
 
 
 @pytest.fixture

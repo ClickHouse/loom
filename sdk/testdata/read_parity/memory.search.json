@@ -26,9 +26,9 @@
         "source": "fact",
         "parent_memory_key": "",
         "status": "active",
-        "version": 1797626807117463906,
-        "version_text": "1797626807117463906",
-        "created_at": "2026-12-18 20:46:47",
+        "version": 1797635288039041547,
+        "version_text": "1797635288039041547",
+        "created_at": "2026-12-18 23:08:08",
         "namespace": "team",
         "code_state": "",
         "code_changed_since": "",
@@ -110,7 +110,7 @@
     "calibration_explanation": "top_similarity=0.56, margin=0.56, route_agreement=1.00, evidence_support=0",
     "fallback_rounds_used": 0,
     "fallback_budget_exhausted": false,
-    "fallback_elapsed_ms": 145,
+    "fallback_elapsed_ms": 156,
     "retrieval_plan": "mode=semantic, planes=fact,chunk, hyde=off, budget=standard, est=llm:0,emb:1,vec:1,cand:6, reason=caller",
     "retrieval_cost_estimate": {
       "budget_class": "standard",
@@ -148,24 +148,24 @@
       "stage_ms": {
         "plan": 0.4,
         "embed": 0.4,
-        "scope": 7.2,
+        "scope": 8.3,
         "graph": 0.0,
         "legs_launch": 0.3,
-        "vector_legs": 34.4,
+        "vector_legs": 58.0,
         "sub_queries": 0.0,
         "set_expansion": 0.0,
         "anchor_pool": 0.0,
-        "key_match": 38.9,
+        "key_match": 18.1,
         "shared_definitions": 0.0,
         "fusion": 0.1,
         "rerank": 0.0,
-        "assemble": 16.8,
-        "digest_descent": 0.2,
+        "assemble": 21.1,
+        "digest_descent": 0.3,
         "iterative_retry": 0.0,
-        "computed": 0.4,
-        "evidence_support": 5.9,
-        "bodies": 32.3,
-        "total": 137.4
+        "computed": 0.5,
+        "evidence_support": 8.2,
+        "bodies": 40.4,
+        "total": 156.3
       },
       "set_expansion_phrases": 0,
       "key_match_stems": 4,
@@ -188,10 +188,16 @@
       "fallback_vector_queries_used": 0,
       "fallback_llm_call_budget": 2,
       "fallback_vector_query_budget": 12,
-      "llm_calls_total": 0
+      "llm_calls_total": 0,
+      "read_your_writes_window": true
     },
     "pending_extraction": 0,
     "derived_aggregate": null
   },
-  "volatile": ["/fallback_elapsed_ms", "/retrieval_work/loop_lag_ms", "/retrieval_work/stage_ms"]
+  "volatile": [
+    "/fallback_elapsed_ms",
+    "/retrieval_work/loop_lag_ms",
+    "/retrieval_work/read_your_writes_window",
+    "/retrieval_work/stage_ms"
+  ]
 }

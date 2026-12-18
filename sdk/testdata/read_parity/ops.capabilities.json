@@ -4,7 +4,7 @@
     "org": "acme"
   },
   "answer": {
-    "build_commit": "47bc804d8f",
+    "build_commit": "d763b824a5",
     "schema_version": "1",
     "ops": [
       {
@@ -74,6 +74,7 @@
           "agent",
           "as_of",
           "bodies",
+          "coverage",
           "explain",
           "include_scoped",
           "include_turns",
@@ -88,27 +89,24 @@
           "query",
           "recipe",
           "reviewed_only",
+          "sections",
           "since",
           "tags",
           "top_k",
           "until"
         ],
-        "response_fields": [
-          "conversations",
-          "coverage",
-          "knowledge",
-          "live",
-          "memory",
-          "namespaces_skipped",
-          "profile",
-          "tracker",
-          "withheld"
-        ],
+        "response_fields": ["conversations", "coverage", "knowledge", "live", "memory", "profile", "tracker"],
         "toolsets": ["all", "atomic", "coding", "core", "tasks", "tracker"]
       }
     ],
     "consumer_field": "consumer",
-    "extractors": [],
+    "extractors": [
+      {
+        "setting": "LOOM_DOCUMENT_EXTRACTOR_URL",
+        "formats": ["docx", "html", "pdf"],
+        "hidden_text": true
+      }
+    ],
     "hidden_text_unchecked": [],
     "egress": "off"
   },

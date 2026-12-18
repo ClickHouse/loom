@@ -12,7 +12,7 @@
     "detail": "",
     "embedding_model": "fake-ngram-3072",
     "embedding_dim": 3072,
-    "chunks_live": 1,
+    "chunks_live": 2,
     "chunks_indexed": 0,
     "dead_share": 0.0,
     "parts": 0,
@@ -22,13 +22,13 @@
     "index_bytes": 0,
     "memory_bytes": 0,
     "estimate": {
-      "storage_bytes": 6728,
-      "memory_bytes": 659,
+      "storage_bytes": 13456,
+      "memory_bytes": 1318,
       "build_seconds": 0
     },
     "reference": null,
     "eligible": false,
-    "refusal": "This namespace has 1 chunks. The index is offered from 200,000.",
+    "refusal": "This namespace has 2 chunks. The index is offered from 200,000.",
     "class_defaults": [
       {
         "vector_class": "documents",

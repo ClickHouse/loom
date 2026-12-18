@@ -28,8 +28,17 @@
       "build_commit",
       "prompt_id",
       "run_id",
-      "session_id"
-    ]
+      "session_id",
+      "bot",
+      "source",
+      "idp_group"
+    ],
+    "total_storage_bytes": null,
+    "total_index_memory_bytes": null,
+    "total_compute_cpu_s": null,
+    "total_estimated_cost_usd": null,
+    "estimated": false,
+    "compute_from": null
   },
   "volatile": []
 }

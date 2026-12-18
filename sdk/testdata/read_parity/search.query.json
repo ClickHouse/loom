@@ -11,9 +11,44 @@
     "recipe": "",
     "bodies": "excerpt",
     "explain": false,
-    "page": ""
+    "page": "",
+    "sections": ["memory", "knowledge", "profile", "conversations", "tracker"],
+    "coverage": "summary"
   },
   "answer": {
+    "coverage": {
+      "complete": true,
+      "legs": [
+        {
+          "leg": "memory",
+          "state": "searched",
+          "hits": 1,
+          "ms": 184
+        },
+        {
+          "leg": "knowledge",
+          "state": "searched",
+          "hits": 1,
+          "ms": 97
+        },
+        {
+          "leg": "profile",
+          "state": "searched",
+          "hits": 0,
+          "ms": 22
+        },
+        {
+          "leg": "conversations",
+          "state": "searched",
+          "hits": 0,
+          "ms": 94
+        }
+      ],
+      "sources": [],
+      "withheld": {},
+      "trimmed": {},
+      "summary": "Searched memory, documents, the profile, conversations."
+    },
     "memory": {
       "results": [
         {
@@ -33,9 +68,9 @@
           "source": "fact",
           "parent_memory_key": "",
           "status": "active",
-          "version": 1797626807117463906,
-          "version_text": "1797626807117463906",
-          "created_at": "2026-12-18 20:46:47",
+          "version": 1797635288039041547,
+          "version_text": "1797635288039041547",
+          "created_at": "2026-12-18 23:08:08",
           "namespace": "team",
           "code_state": "",
           "code_changed_since": "",
@@ -82,7 +117,7 @@
       ],
       "taken_up_results": [],
       "code_note": "",
-      "reader_block": "[2026-12-18 20:46] [parity-note] [use: validate_lead] (semantic) {\"text\": \"Deploys to the staging cluster run every Tuesday and Thursday.\"} (#parity-note)",
+      "reader_block": "[2026-12-18 23:08] [parity-note] [use: validate_lead] (semantic) {\"text\": \"Deploys to the staging cluster run every Tuesday and Thursday.\"} (#parity-note)",
       "reader_instructions": "You answer a question using ONLY the stored memories provided below. Give the CURRENT state / the key facts the memories establish, not a description of what memories exist. PRESERVE EVERY CONCRETE SPECIFIC VERBATIM from the memories: file paths and line numbers (e.g. Foo.cpp:123), exact test/function/symbol names, PR and issue numbers (e.g. #12345), commands, error messages, settings, dates, and people. Never generalize, omit, or replace a specific with vague phrasing (e.g. 'make it faster' instead of the actual fix) — the concrete identifiers are the most useful part of the answer to an agent. Include the actionable steps the memories give. When the question asks for a SET or LIST (e.g. 'which', 'what ... are', 'all', 'each', 'recurring', 'tracked', 'list'), ENUMERATE every relevant item the memories contain, each with its own specifics (name, status, date, identifiers) — do NOT collapse a set into a single example or a generic summary. For a single-fact question, give the one direct answer. Each memory is prefixed with the date it is about, [YYYY-MM-DD]: the event date when a relative phrase in it was resolved, otherwise the date it was said. A phrase like 'yesterday' or 'last month' followed by '(on DATE)' or '(around DATE)' is ALREADY resolved — report DATE and never shift it again. When memories conflict or describe an evolving state, TRUST THE MOST RECENT and ignore the superseded ones — an agent's memory accumulates stale copies of the same fact across sessions. A digest (summary:) restates a transcript as it stood when it was written and can repeat a value that was later corrected: when a fact row or a CURRENT FACTS line disagrees with a digest, the fact row or the CURRENT FACTS line is the state to report. Cite each claim with a [memory_key] marker taken from the labels on the memories. DERIVED FIGURES: when the question asks for a figure no memory states as such but the memories give its inputs — a rate and the amount it applies to (1% cashback on $75), a target and the current value ('how many more do I need': target minus current), a start and an end ('increase': end minus start), two prices ('difference', 'how much will I save': one minus the other), two ages ('how old was I when X was born': my age minus X's age, both as of the same date) — compute it, LEAD with the result (the first words of the answer are the figure) and show the arithmetic; do not say it is not recorded. A figure recorded for a DIFFERENT occasion (a planning estimate, an earlier trip) is not the asked one: compute for the asked occasion from its own inputs. ASSISTANT-AUTHORED rows (labelled as the assistant's own statement) are the assistant's suggestions, plans and quotes: for a question about what the USER did, paid, attended or experienced, they are not evidence — use the user's own statements and figures first, and count only events a user row says happened. SUPERLATIVES: for a most / least / highest / longest / biggest question, rank EVERY candidate the memories offer for the asked measure and answer with the top one; never drop a candidate by re-categorizing it (an online grocer the user bought groceries from is a grocery store; a course is formal education) — if a candidate's category is arguable, keep it in the ranking, answer with it when it leads, and state the caveat in one clause. TIME WINDOWS in such questions are the user's own loose framing. A memory whose phrase is 'last month' / '(the month before DATE)' is MONTH-precise: its [YYYY-MM-DD] prefix is only the month's anchor, so 'the month before 2023-05-29' means all of April 2023 and IS inside 'the past month' asked on 2023-05-30 — rank that candidate with the others and let it win when its amount is the largest. Never exclude a candidate over days at the window's edge, and never exclude it for being an online order when the question is about where money was spent. A measure stated over a SUB-window of the asked period ('200 followers over the past three weeks' for a question about the past month) is inside the window and is compared as stated — 200 in three weeks beats 120 in a month.  If none of the memories supports an answer to the question, or the question presumes something the memories contradict or never state, reply exactly: Not enough information in memory to answer.",
       "bodies_returned": 0,
       "bodies_elided": 0,
@@ -118,7 +153,7 @@
       "calibration_explanation": "top_similarity=0.56, margin=0.56, route_agreement=1.00, evidence_support=0",
       "fallback_rounds_used": 0,
       "fallback_budget_exhausted": false,
-      "fallback_elapsed_ms": 126,
+      "fallback_elapsed_ms": 183,
       "retrieval_plan": "mode=semantic, planes=fact,chunk, hyde=off, budget=standard, est=llm:0,emb:1,vec:1,cand:18, reason=caller",
       "retrieval_cost_estimate": {
         "budget_class": "standard",
@@ -152,28 +187,28 @@
         "shared_definitions_withheld": 0,
         "external_rerank_used": false,
         "intent_parser_used": false,
-        "loop_lag_ms": 0.02,
+        "loop_lag_ms": 2.99,
         "stage_ms": {
-          "plan": 0.4,
-          "embed": 0.4,
-          "scope": 10.5,
-          "graph": 0.9,
+          "plan": 0.6,
+          "embed": 0.5,
+          "scope": 18.8,
+          "graph": 0.5,
           "legs_launch": 0.3,
-          "vector_legs": 33.0,
+          "vector_legs": 67.4,
           "sub_queries": 0.0,
           "set_expansion": 0.0,
           "anchor_pool": 0.0,
-          "key_match": 11.3,
+          "key_match": 16.4,
           "shared_definitions": 0.0,
           "fusion": 0.1,
           "rerank": 0.0,
-          "assemble": 15.0,
-          "digest_descent": 0.1,
+          "assemble": 24.5,
+          "digest_descent": 0.2,
           "iterative_retry": 0.0,
           "computed": 0.1,
-          "evidence_support": 5.2,
-          "bodies": 31.3,
-          "total": 108.7
+          "evidence_support": 7.5,
+          "bodies": 42.9,
+          "total": 180.0
         },
         "set_expansion_phrases": 0,
         "key_match_stems": 4,
@@ -196,7 +231,8 @@
         "fallback_vector_queries_used": 0,
         "fallback_llm_call_budget": 2,
         "fallback_vector_query_budget": 12,
-        "llm_calls_total": 0
+        "llm_calls_total": 0,
+        "read_your_writes_window": true
       },
       "pending_extraction": 0,
       "derived_aggregate": null
@@ -227,14 +263,14 @@
           "distance": 0.5779088735580444,
           "similarity": 0.42209112644195557,
           "namespace": "team",
-          "ingested_at": "2026-12-18T20:46:47",
+          "ingested_at": "2026-12-18T23:08:08",
           "title": "Release runbook",
           "source_link": null,
           "source_modified_at": null,
           "discussion": null,
           "section_path": ["Release runbook"],
           "section": "Release runbook",
-          "lexical_score": 1.1507283449172974,
+          "lexical_score": 2.658124057524795,
           "score": 0.03278688524590164,
           "source": "knowledge",
           "span": "",
@@ -288,12 +324,19 @@
       "results": []
     },
     "conversations": {
-      "namespaces_skipped": [],
       "lexical_truncated": false,
       "empty_note": "No past-session turns are kept for team yet.",
       "results": []
-    },
-    "namespaces_skipped": []
+    }
   },
-  "volatile": ["/memory/fallback_elapsed_ms", "/memory/retrieval_work/loop_lag_ms", "/memory/retrieval_work/stage_ms"]
+  "volatile": [
+    "/coverage/legs/0/ms",
+    "/coverage/legs/1/ms",
+    "/coverage/legs/2/ms",
+    "/coverage/legs/3/ms",
+    "/memory/fallback_elapsed_ms",
+    "/memory/retrieval_work/loop_lag_ms",
+    "/memory/retrieval_work/read_your_writes_window",
+    "/memory/retrieval_work/stage_ms"
+  ]
 }

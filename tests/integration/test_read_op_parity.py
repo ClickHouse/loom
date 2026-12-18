@@ -2,10 +2,11 @@
 HTTP, the Python SDK, `loom call` and MCP, or the same refusal (`tests/read_parity.py`).
 
 A module fixture writes the rows the requests name into a fresh org: the memory
-`parity-note` and the document `parity/runbook.md`. Every leg reads with a viewer token of
-that one namespace, and the vector's org is replaced by the fixture's. MCP answers in its
-own shape, so its leg is compared with the HTTP answer after the server's MCP shaping; an op
-MCP keeps off answers `OP_NOT_ON_MCP` there instead.
+`parity-note` and the document `parity/runbook.md`, and for `knowledge.query` the dataset
+`parity/orders.csv`. Every leg reads with a viewer token of that one namespace, and the
+vector's org is replaced by the fixture's. MCP answers in its own shape, so its leg is
+compared with the HTTP answer after the server's MCP shaping; an op MCP keeps off answers
+`OP_NOT_ON_MCP` there instead.
 
 Skips without LOOM_BASE_URL (tests/integration/conftest.py).
 """
@@ -13,6 +14,7 @@ Skips without LOOM_BASE_URL (tests/integration/conftest.py).
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import re
 from collections.abc import Callable
@@ -27,13 +29,15 @@ from loom.errors import LoomError
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.operations.toolsets import _MCP_HIDDEN_OPS
 from server.transport import lean_results
-from tests.integration._resources import past_rate_limit_sync, unique_org
+from tests.integration._resources import ch_target, past_rate_limit_sync, unique_org
 from tests.read_parity import IDENTITY, normalized, vectors
 
 VECTORS = vectors()
 NAMESPACE, AGENT = IDENTITY["namespace"], IDENTITY["agent"]
 NOTE = "Deploys to the staging cluster run every Tuesday and Thursday."
 RUNBOOK = f"# Release runbook\n\n{NOTE}\nRoll back with the previous image tag.\n"
+ORDERS_URI = "parity/orders.csv"
+ORDERS = b"team,amount\nplatform,120.50\nsearch,0.25\nplatform,4.75\n"
 _MCP_PROTOCOL = "2025-06-18"
 _CLI_CODE = re.compile(r"\[([A-Z_]+)\]")
 
@@ -63,6 +67,7 @@ _MCP_SHAPE: dict[str, Callable[[dict[str, Any], dict[str, Any]], Any]] = {
 class Parity:
     base: str
     org: str
+    writer: str = field(repr=False)
     viewer: str = field(repr=False)
     # The tools an MCP connection of the viewer lists under the `all` toolset.
     tools: frozenset[str] = field(repr=False)
@@ -122,7 +127,50 @@ def parity(control_plane_url: str) -> Parity:
     viewer = token("viewer")
     session = _session(control_plane_url, viewer)
     listed = _mcp(control_plane_url, viewer, "tools/list", {}, session).json()["result"]["tools"]
-    return Parity(control_plane_url, org, viewer, frozenset(t["name"] for t in listed))
+    return Parity(control_plane_url, org, writer, viewer, frozenset(t["name"] for t in listed))
+
+
+async def _run_ingest(org: str, ingestion_id: str) -> None:
+    """Run the ingest job in this process: the server under test runs no workers."""
+    from server.core.ch import get_client
+    from server.knowledge.app import ingest_run
+    from server.knowledge.store import ingestions
+
+    ch = get_client()
+    await ch.connect()
+    try:
+        row = await ingestions.get_ingestion(org, NAMESPACE, ingestion_id)
+        assert row is not None and await ingest_run.take_and_run(row) is not None
+    finally:
+        await ch.disconnect()
+
+
+@pytest.fixture(scope="module")
+def dataset(parity: Parity) -> None:
+    """`ORDERS` published as the dataset `knowledge.query` reads, as
+    test_knowledge_query_live publishes one: it needs an extractor that reads CSV and the
+    store the server writes to, where this process runs the job."""
+    from server.knowledge.app.extractors import available_formats
+
+    ch_target()
+    if "csv" not in asyncio.run(available_formats()):
+        pytest.skip("no configured document extractor declares csv")
+    scope = {"org": parity.org, "namespace": NAMESPACE}
+    upload = {**scope, "filename": "orders.csv", "sha256": hashlib.sha256(ORDERS).hexdigest()}
+    up = past_rate_limit_sync(
+        lambda: httpx.post(
+            f"{parity.base}/v1/knowledge.upload",
+            params=upload,
+            content=ORDERS,
+            headers={"Authorization": f"Bearer {parity.writer}"},
+            timeout=60,
+        )
+    )
+    assert up.status_code == 201, up.text
+    ingest = {**scope, "upload_id": up.json()["upload_id"], "source_uri": ORDERS_URI}
+    job = _post(parity.base, parity.writer, "knowledge.ingest", ingest)
+    assert job.status_code == 200, job.text
+    asyncio.run(_run_ingest(parity.org, job.json()["ingestion_id"]))
 
 
 def _http(p: Parity, op: str, body: dict[str, Any]) -> tuple[int, Any]:
@@ -177,11 +225,14 @@ def _mcp_call(p: Parity, op: str, body: dict[str, Any]) -> tuple[dict[str, Any],
 def test_every_leg_gives_the_same_answer(
     parity: Parity,
     vector: dict[str, Any],
+    request: pytest.FixtureRequest,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    op, request = vector["op"], vector["request"]
-    body = {**request, "org": parity.org} if "org" in request else dict(request)
+    op, asked = vector["op"], vector["request"]
+    if op == "knowledge.query":
+        request.getfixturevalue("dataset")
+    body = {**asked, "org": parity.org} if "org" in asked else dict(asked)
     volatile = vector.get("volatile", [])
     monkeypatch.setenv("LOOM_API_KEY", parity.viewer)
 
