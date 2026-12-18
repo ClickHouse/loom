@@ -970,8 +970,8 @@ async def _sync_turn(
             # runs on the pass's older copy, and nothing is written.
             src, state = await _turn_start(src, prompt=prompt, wait_s=lease_wait_s)
             # Every upstream call of the turn draws from the source's budget, waiting out
-            # a refusal until the pass stops starting work.
-            with source_draw.sync_scope(src, deadline=run.budget.stop_after) as draws:
+            # a refusal until the pass's end: a turn runs past the pass's start window.
+            with source_draw.sync_scope(src, deadline=_pass_end(run)) as draws:
                 try:
                     turn, gate = await _kind_turn(src, state, run)
                 except SourceGone:
@@ -2939,10 +2939,14 @@ def _not_now(
     return ""
 
 
+def _pass_end(run: Pass) -> float:
+    """The pass's deadline (time.monotonic()), where the supervisor cuts it."""
+    return run.budget.started + float(settings.knowledge_source_sync_max_pass_seconds)
+
+
 def _read_deadline(run: Pass) -> float:
     """When a document's model reads stop: shortly before the pass's deadline."""
-    deadline = run.budget.started + float(settings.knowledge_source_sync_max_pass_seconds)
-    return deadline - _MINE_MARGIN_S
+    return _pass_end(run) - _MINE_MARGIN_S
 
 
 def _full_read_s() -> float:

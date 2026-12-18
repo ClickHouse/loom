@@ -1332,14 +1332,11 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
         from server.knowledge.app.connected_sources import add
 
         return await add(input, name=name, kind=kind, config=config, items=items, sent=sent)
-    # The source's id, drawn first: its probes draw from the budget it will sync on.
-    source_id = str(uuid.uuid4())
-    with source_draw.live_scope(KnowledgeSource(input.org, input.namespace, name, kind, source_id)):
+    with source_draw.adding_scope(input.org, input.namespace, name, kind):
         return await _add_shared(
             input,
             name=name,
             kind=kind,
-            source_id=source_id,
             controls=controls,
             rules=rules,
             backfill=backfill,
@@ -1354,7 +1351,6 @@ async def _add_shared(
     *,
     name: str,
     kind: str,
-    source_id: str,
     controls: tuple[controls_domain.Controls, str] | None,
     rules: list[Rule],
     backfill: int,
@@ -1395,7 +1391,7 @@ async def _add_shared(
         namespace=input.namespace,
         name=name,
         kind=kind,
-        source_id=source_id,
+        source_id=str(uuid.uuid4()),
         config=config,
         items=items,
         mine_decisions=input.mine_decisions,

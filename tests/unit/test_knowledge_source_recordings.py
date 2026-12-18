@@ -27,6 +27,7 @@ from server.knowledge.domain import sources as domain
 from server.knowledge.domain.discussion import CitedSpan, ItemMeta, offset_text
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
 from server.knowledge.domain.transcripts import Entry, parse_vtt, transcript_markdown
+from server.knowledge.store import sources as source_store
 from server.settings import settings
 from tests.unit.test_knowledge_source_sync import (  # noqa: F401
     NS,
@@ -36,6 +37,7 @@ from tests.unit.test_knowledge_source_sync import (  # noqa: F401
     rules_in_force,
     world,
 )
+from tests.unit.upstream_budget_fake import FakeBudgets
 
 # A kind's calls outside a whole sync turn run in the draw scope its turn opens.
 pytestmark = pytest.mark.usefixtures("draw_scope")
@@ -897,6 +899,25 @@ def test_a_quiet_turn_sends_the_stated_number_of_requests(
     quiet = asyncio.run(source_sync.run_sync())
     assert (quiet.changed, quiet.removed, world.upserts) == (0, 0, [])
     assert len(stores.requests) == by_name("recording").requests
+
+
+def test_a_turn_whose_budget_store_is_down_sends_nothing(
+    world: _World,  # noqa: F811
+    stores: _Stores,
+    upstream_budgets: FakeBudgets,
+) -> None:
+    """The store-down case of each kind's turn lives beside its fixture, as its quiet turn
+    does: only the token exchange, which draws nothing, goes out."""
+    world.sources = [_source("zoom", [MEETING], ZOOM_KEY)]
+    stores.instances = [{"uuid": "rec1", "start_time": _ago(100)}]
+    stores.recordings = {"rec1": _zoom_recording()}
+    upstream_budgets.down = True
+    asyncio.run(source_sync.run_sync())
+    assert [r.url.path for r in stores.requests] == ["/oauth/token"]
+    assert world.upserts == []
+    detail = _detail(world, "calls")
+    assert (detail["status"], detail["paused_until"]) == (domain.BUDGET_UNAVAILABLE, "")
+    assert detail["status"] in source_store._PASSED_STATUSES  # the failing-sources read skips it
 
 
 # every transcript file, the topic, the participants and the share link

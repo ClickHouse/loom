@@ -50,6 +50,7 @@ from server.knowledge.domain.source_links import parse_links, slack_link_address
 from server.knowledge.domain.source_rules import RuleSet
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import sources as store
+from server.settings import settings
 from tests.unit.slack_fake import OTHER_TOKEN, SCOPES, TEAM, TOKEN, FakeSlack, refused
 from tests.unit.test_knowledge_sources import NS, ORG, _Store
 from tests.unit.test_knowledge_sources import fake as fake  # the fixture
@@ -408,6 +409,48 @@ def test_a_dry_run_probes_every_channel_and_answers_the_notice(world: _World) ->
     assert (out.probe.participants, out.probe.missing_scope) == ("unavailable", "users:read.email")
     assert out.probe.sample == [] and out.probe.documents == 0
     assert (out.notice, out.backfill_days) == (_notice(), 30)
+
+
+def _fifty_channels(world: _World) -> list[str]:
+    """Links to as many channels as a source holds, each one Slack shows the app."""
+    channels = [f"C{n:08d}" for n in range(domain.MAX_SLACK_CHANNELS)]
+    for cid in channels:
+        world.slack.channel(cid, f"team-{cid[-2:]}")
+    return [f"https://acme.slack.com/archives/{cid}" for cid in channels]
+
+
+def test_a_dry_run_of_fifty_channels_checks_them_all_within_the_probe_s_bound(
+    world: _World, budget_waits: list[float]
+) -> None:
+    links = _fifty_channels(world)
+
+    def dry_run() -> list[str]:
+        add = _add(links=links, members_notified=False, dry_run=True)
+        return [c.status for c in asyncio.run(app.handle_knowledge_source_add(add)).channels]
+
+    # The checks go out together, as one request's; at the documented one at a time they
+    # would take a minute, three times the probe's bound.
+    assert dry_run() == ["ok"] * len(links)
+    assert world.slack.methods().count("conversations.info") == len(links)
+    assert sum(budget_waits) < float(settings.knowledge_source_probe_timeout_s)
+    # Once the rate has paid them back, another attempt draws on the same budgets: an add's
+    # probes leave no budget row behind per attempt.
+    drawn = set(world.budgets.rows)
+    world.advance(60)
+    assert dry_run() == ["ok"] * len(links)
+    assert set(world.budgets.rows) == drawn
+    assert all(k.credential_id.startswith("adding:") for k in drawn)
+
+
+def test_a_check_of_fifty_channels_answers_within_the_probe_s_bound(
+    world: _World, budget_waits: list[float]
+) -> None:
+    _added(world, links=_fifty_channels(world))
+    check = KnowledgeSourceCheckInput(org=ORG, namespace=NS, name="eng-slack")
+    out = asyncio.run(app.handle_knowledge_source_check(check))
+    assert [c.status for c in out.channels] == ["ok"] * domain.MAX_SLACK_CHANNELS
+    assert world.slack.methods().count("conversations.info") == domain.MAX_SLACK_CHANNELS
+    assert sum(budget_waits) < float(settings.knowledge_source_probe_timeout_s)
 
 
 def test_an_unread_title_answers_no_notice(world: _World) -> None:
@@ -940,15 +983,13 @@ def test_list_and_inspect_answer_channels_backfill_and_notice(world: _World) -> 
 # ---- the sync turn ----------------------------------------------------------------------
 
 
-def _turn(
-    world: _World, src: KnowledgeSource, monkeypatch: pytest.MonkeyPatch, *, left: int = 40
-) -> Any:
-    monkeypatch.setattr(source_sync_slack.source_ops, "credential_of", lambda s: TOKEN)
-    state = world.store.states.get(src.name) or {}
-    world.slack.requests.clear()
+def _pass(left: int = 40) -> source_sync.Pass:
     start = time.monotonic()
-    run = source_sync.Pass(budget=PassBudget(start, start + 450.0), left=left)
-    # The gate `_sync_turn` opens for a served source: its controls, held set and rules.
+    return source_sync.Pass(budget=PassBudget(start, start + 450.0), left=left)
+
+
+def _gate(world: _World, src: KnowledgeSource) -> source_gate.Gate:
+    """The gate `_sync_turn` opens for a served source: its controls, held set and rules."""
     gate = source_gate.Gate(
         src=src,
         controls=world.controls_of(src),
@@ -962,8 +1003,22 @@ def _turn(
         else suppression.Suppressor.of(src.org, []),
     )
     world.gates.append(gate)
+    return gate
+
+
+def _turn(
+    world: _World, src: KnowledgeSource, monkeypatch: pytest.MonkeyPatch, *, left: int = 40
+) -> Any:
+    monkeypatch.setattr(source_sync_slack.source_ops, "credential_of", lambda s: TOKEN)
+    state = world.store.states.get(src.name) or {}
+    world.slack.requests.clear()
+    run = _pass(left)
+    gate = _gate(world, src)
     # The scope `_sync_turn` opens, and what it records of the draws.
-    with source_gate.bound(gate), source_draw.sync_scope(src, deadline=run.budget.stop_after) as d:
+    with (
+        source_gate.bound(gate),
+        source_draw.sync_scope(src, deadline=source_sync._pass_end(run)) as d,
+    ):
         result = asyncio.run(source_sync_slack.turn(src, state, run))
     source_sync._budget_ending(src, result, d)
     # The turn's state as `_record_turn` keeps it: its own keys and the file waits.
@@ -1007,6 +1062,28 @@ def test_a_quiet_turn_sends_the_stated_number_of_requests(
     quiet = _turn(world, src, monkeypatch)
     assert quiet.status == "ok" and quiet.changed == 0
     assert len(world.slack.requests) == by_name("slack").requests
+
+
+def test_a_turn_whose_budget_store_is_down_sends_nothing(
+    world: _World, monkeypatch: pytest.MonkeyPatch, upstream_budgets: FakeBudgets
+) -> None:
+    """The store-down case of each kind's turn lives beside its fixture, as its quiet turn
+    does: the token check's draw raises, and the turn ends with that reason."""
+    src = _added(world)
+    monkeypatch.setattr(source_sync_slack.source_ops, "credential_of", lambda s: TOKEN)
+
+    async def opened(src: KnowledgeSource, state: dict[str, str]) -> source_gate.Gate:
+        return _gate(world, src)
+
+    monkeypatch.setattr(source_gate, "open_gate", opened)
+    upstream_budgets.down = True
+    run = _pass()
+    with source_draw.sync_scope(src, deadline=source_sync._pass_end(run)) as draws:
+        turn, _ = asyncio.run(source_sync._kind_turn(src, {}, run))
+    source_sync._budget_ending(src, turn, draws)
+    assert world.slack.requests == []
+    assert (turn.status, turn.paused_until) == (domain.BUDGET_UNAVAILABLE, "")
+    assert turn.status in store._PASSED_STATUSES  # the failing-sources read skips it
 
 
 def test_a_scope_added_later_ends_the_turn_after_auth_test(

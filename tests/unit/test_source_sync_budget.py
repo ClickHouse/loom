@@ -1,7 +1,10 @@
 """A sync turn's draws from the upstream budget, end to end over the page store kind and
 the unit suite's in-memory budget store: a store that cannot answer sends nothing and
 ends the turn `upstream_budget_unavailable`, even when a kind's own handler swallows the
-error, and a `Retry-After` pauses the budget, so the next turn sends nothing before it."""
+error; a `Retry-After` pauses the budget, so the next turn sends nothing before it; and a
+turn waits for the budget until the pass's end, past its start window. Every other
+kind's store-down case lives beside its fixture, as its quiet turn does
+(`test_a_turn_whose_budget_store_is_down_sends_nothing`)."""
 
 from __future__ import annotations
 
@@ -12,9 +15,11 @@ from typing import Any
 import httpx
 import pytest
 
+from server.clients import upstream_draw
 from server.core.upstream_budget import BudgetKey
 from server.knowledge.app import source_sync
 from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.store import sources as source_store
 from tests.unit.source_claims_fake import claims as claims  # the fixture
 from tests.unit.test_notion_source_sync import DS, ORG, PAGE, _detail, _run, _Store
 from tests.unit.test_notion_source_sync import world as world  # the fixture
@@ -32,7 +37,8 @@ def test_a_store_that_cannot_answer_sends_nothing_and_ends_the_turn_with_that_re
     detail = _detail(world)
     assert (detail["status"], detail["error"]) == ("upstream_budget_unavailable",) * 2
     assert detail["paused_until"] == ""
-    assert result.failed == 1  # the pass counts it; the failing-sources read does not list it
+    # The pass counts it; the failing-sources read does not list it.
+    assert result.failed == 1 and detail["status"] in source_store._PASSED_STATUSES
     # The store answers again: the next pass syncs.
     upstream_budgets.down = False
     _run()
@@ -86,3 +92,27 @@ def test_a_retry_after_records_when_the_turn_continues_and_the_next_turn_sends_n
     _run()
     assert world.requests == []
     assert _detail(world)["status"] == "rate_limited"
+
+
+def test_a_refusal_after_the_pass_stops_starting_work_is_waited_out(
+    world: _Store,
+    upstream_budgets: FakeBudgets,
+    budget_waits: list[float],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The pass's start window ends while the turn reads its page: the turn runs on to the
+    # pass's end, and the budget's spacing before each later request is waited out, never
+    # a rate limit.
+    budget = source_sync._budget()
+    monkeypatch.setattr(source_sync, "_budget", lambda: budget)
+    page = world.pages[PAGE]
+
+    def window_ends(request: httpx.Request) -> httpx.Response:
+        monkeypatch.setattr(upstream_draw, "_monotonic", lambda: budget.stop_after + 1)
+        return httpx.Response(200, json=page)
+
+    world.answers[f"/pages/{PAGE}"] = window_ends
+    _run()
+    assert _detail(world)["status"] == "ok" and world.upserts == 3
+    # Each request after the first waited one documented spacing, the window's end or not.
+    assert budget_waits == pytest.approx([0.35] * (len(world.requests) - 1))

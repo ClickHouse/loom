@@ -254,7 +254,9 @@ async def test_a_retry_after_pauses_that_method_on_that_credential_for_every_cal
     fake.queue("conversations.replies", httpx.Response(200, json={"ok": True, "messages": []}))
     await slack.replies(TOKEN, CHANNEL, TS)
     # Another credential draws from its own budget.
-    with upstream_draw.scope("acme", "sync", credential_id="source:other", upstream="slack"):
+    with upstream_draw.scope(
+        "acme", "sync", credential_id="source:other", upstream="slack", principal="sync"
+    ):
         await slack.history(OTHER_TOKEN, CHANNEL, oldest=TS)
     upstream_budgets.advance(20)
     await slack.history(TOKEN, CHANNEL, oldest=TS)

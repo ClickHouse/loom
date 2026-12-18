@@ -12,10 +12,12 @@ token's scopes and each channel's state, which it answers rather than raising.
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from server.clients import upstream_draw
 from server.clients._checked_access import CheckedAccess, Credential
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.sources import (
@@ -399,8 +401,12 @@ async def _probe_slack(
                 detail={"reason": "other_workspace"},
             )
         ids = [str(i["id"]) for i in items]
-        async with asyncio.TaskGroup() as group:
-            checks = [group.create_task(status_of(i)) for i in ids]
+        # The channel checks go out together, as one request's, so a check of every
+        # channel answers within the probe's bound; the source's later calls of the
+        # method wait until the rate has paid them back.
+        with upstream_draw.step(batch=len(ids)):
+            async with asyncio.TaskGroup() as group:
+                checks = [group.create_task(status_of(i)) for i in ids]
     except ExceptionGroup as failed:
         raise _slack_refusal(failed.exceptions[0]) from None
     except slack.VendorError as e:
@@ -439,11 +445,12 @@ async def probe(
 ) -> Probe:
     """The kind's probe of `items`, with the options `config` holds (`include`, a
     recording's provider and ids), bounded by LOOM_KNOWLEDGE_SOURCE_PROBE_TIMEOUT_S as a
-    whole."""
+    whole, its waits for the upstream budget included."""
     limit = float(settings.knowledge_source_probe_timeout_s)
     try:
         async with asyncio.timeout(limit):
-            return await PROBES[kind](items, config, credential)
+            with upstream_draw.step(deadline=time.monotonic() + limit):
+                return await PROBES[kind](items, config, credential)
     except TimeoutError:
         raise SourceUnreachable(f"the source did not answer within {limit:g} s") from None
 
@@ -462,7 +469,8 @@ async def resolve(
     limit = float(settings.knowledge_source_probe_timeout_s)
     try:
         async with asyncio.timeout(limit):
-            found = await linear.project_ids(credential, slugs)
+            with upstream_draw.step(deadline=time.monotonic() + limit):
+                found = await linear.project_ids(credential, slugs)
     except TimeoutError:
         raise SourceUnreachable(f"the tracker did not answer within {limit:g} s") from None
     except linear.CredentialRefused:

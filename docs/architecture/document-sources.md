@@ -237,12 +237,13 @@ registered worker source, whose copies are asked for only when due, it is the tu
 which every stored copy is due and unchanged. Every source is listed on every pass, so
 the requests of a quiet turn decide how many sources one pass reaches.
 
-The sources one pass polls are derived from that count and the defaults. A pass starts
-no source after three quarters of `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`;
-mirrored sources have the first third of that time and the others the rest, 150 and 300
-seconds. Each request is allowed one second to answer plus the spacing of its
-upstream's documented rate, or the pause its client keeps between one walk's pages. The result is a floor for sources of one credential in one process,
-counted on scripted upstreams: it measures no store's latency.
+The sources one pass polls are derived from that count and the defaults. A pass starts no
+source after three quarters of `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`; mirrored
+sources have the first third of that time and the others the rest, 150 and 300 seconds.
+Each request is allowed one second to answer plus the spacing of its upstream's
+documented rate, or the pause its client keeps between one walk's pages. The result is a
+floor for sources of one credential in one process, counted on scripted upstreams: it
+measures no store's latency.
 
 | Source                                                         | Requests in a quiet turn | Sources one pass polls | Against a namespace's quota                                     |
 | -------------------------------------------------------------- | ------------------------ | ---------------------- | --------------------------------------------------------------- |
@@ -2713,17 +2714,18 @@ workspace's `team_id`. A thread is read when its first message is at most
 `backfill_days` before its channel's `read_from`.
 
 `server/clients/slack.py` sends every request to `https://slack.com/api` and refuses a
-redirect. `auth.test` is the first call of a probe and of every turn: a token is
-accepted only while Slack's `x-oauth-scopes` names both `channels:history` and
-`channels:read` and nothing outside those, `users:read`, `users:read.email` and
-`reactions:read`, so a stored token can never read a private channel or a direct message,
-or write. A token of an app installed for a whole Enterprise org, a rotating token
-(`xoxe.`) and anything but a bot token (`xoxb-`, bare or as `{"bot_token": …}`) are
-refused. Each request draws its method from the token's upstream budget at Slack's
-published tier for it, and a `Retry-After`, or `ratelimited` in a 200 answer, pauses that
-method on that credential for every process until it ends, with no request sent
-([upstream budgets](upstream-budgets.md)). Errors carry the method and Slack's code, never a
-body. Every channel id, message time and email is checked before it is sent.
+redirect. `auth.test` is the first call of a probe and of every turn: a token is accepted
+only while Slack's `x-oauth-scopes` names both `channels:history` and `channels:read` and
+nothing outside those, `users:read`, `users:read.email` and `reactions:read`, so a stored
+token can never read a private channel or a direct message, or write. A token of an app
+installed for a whole Enterprise org, a rotating token (`xoxe.`) and anything but a bot
+token (`xoxb-`, bare or as `{"bot_token": …}`) are refused. Each request draws its method
+from the token's upstream budget at Slack's published tier for it, and a rate limit, a
+429 or `ratelimited` in a 200 answer, pauses that method on that credential for every
+process for its `Retry-After`, or for the minute Slack advises when it names none, with
+no request sent ([upstream budgets](upstream-budgets.md)). Errors carry the method and
+Slack's code, never a body. Every channel id, message time and email is checked before it
+is sent.
 
 A probe reads no message: it answers each channel's name and status
 (`conversations.info`) and whether the token holds the scopes that name people
@@ -2754,16 +2756,15 @@ message. A channel's status moves as follows:
 | same                                                                         | `channel_not_found`, then any other answer         | unchanged; the turn fails                                  |
 | `channel_private`, `channel_external`, `not_in_channel`, `channel_not_found` | not asked                                          | unchanged                                                  |
 
-The app's channels come from `users.conversations` (at most five pages), so a channel
-the list holds costs no lookup. A `Retry-After` ends the turn `rate_limited` and pauses
-the budget until `paused_until`, before which the next turn sends nothing; the turn clears
-the `next_due_at` an older build recorded. The sync state keeps
-`slack_channels` (each channel's `read_from`, `name`, `status` and `stopped_at`; an entry
-made for another `read_from` starts over) and `slack_config`, a copy of the row's config
-that an older build's rewrite of the row leaves in place (`slack_sources.config_of`).
-With no `team_id` in either, a turn takes the workspace of the documents stored, and the
-token's only when none is stored, so another workspace's token is never recorded as the
-source's.
+The app's channels come from `users.conversations` (at most five pages), so a channel the
+list holds costs no lookup. A `Retry-After` ends the turn `rate_limited` and pauses the
+budget until `paused_until`, before which the next turn sends nothing; the turn clears
+the `next_due_at` an older build recorded. The sync state keeps `slack_channels` (each
+channel's `read_from`, `name`, `status` and `stopped_at`; an entry made for another
+`read_from` starts over) and `slack_config`, a copy of the row's config that an older
+build's rewrite of the row leaves in place (`slack_sources.config_of`). With no `team_id`
+in either, a turn takes the workspace of the documents stored, and the token's only when
+none is stored, so another workspace's token is never recorded as the source's.
 
 ### Reading and following a channel
 
@@ -2920,12 +2921,12 @@ it once the reaction was cleared, and keeps it waiting while the controls cannot
 
 A pass turns its sources in the rotation's order. Each run of consecutive Slack sources
 in that order turns in lanes, one per app token (`lane_of`, the token's digest): a lane
-turns its sources one after another, and up to
-`SLACK_TOKEN_LANES` (16) lanes run side by side. Every lane finishes before the next
-source of another kind starts. A lane waits up to `SLACK_LANE_LEASE_WAIT_S` (30 s) for the
-namespace's sources lease, since up to 16 lanes reach it at a block's start and at the
-window's end. Once a bound stops the pass, the cursor names the first source of the order
-that did not start, Slack or not, so every source turns once per sweep of the rotation.
+turns its sources one after another, and up to `SLACK_TOKEN_LANES` (16) lanes run side by
+side. Every lane finishes before the next source of another kind starts. A lane waits up
+to `SLACK_LANE_LEASE_WAIT_S` (30 s) for the namespace's sources lease, since up to 16
+lanes reach it at a block's start and at the window's end. Once a bound stops the pass,
+the cursor names the first source of the order that did not start, Slack or not, so every
+source turns once per sweep of the rotation.
 
 At the defaults this covers about 5 typical sources per token and 80 in all. Past that a
 source's turns come once per sweep of the rotation rather than once per pass, its follow

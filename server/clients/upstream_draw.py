@@ -9,7 +9,8 @@ fails closed. A refusal is waited out while its wait fits the scope's deadline a
 wait, else `draw` raises `BudgetDenied`, which each client raises as its own rate-limit
 error. A store that cannot answer raises `upstream_budget.Unavailable`, and every later
 draw of the scope raises it too, with no store call, so nothing is sent unmetered while
-the store flaps.
+the store flaps. A step of the entry point with a time bound of its own, or whose calls
+go out together, narrows the scope for its duration (`step`).
 """
 
 from __future__ import annotations
@@ -19,10 +20,9 @@ import time
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 
-from server.auth.context import current_auth
 from server.core import gcra, upstream_budget
 from server.core.ttl_cache import TtlCache
 from server.core.upstream_budget import BudgetKey, Declared
@@ -59,6 +59,7 @@ class DrawScope:
     declared: Mapping[str, Declared] = field(default_factory=dict)
     deadline: float | None = None  # time.monotonic(); None: no deadline
     max_wait_s: float | None = None  # the longest single wait; None: the deadline bounds it
+    batch: int = 1  # the draws of one method class that may go out together (`step`)
     paused_until: datetime | None = None
     unavailable: bool = False  # sticky: after one Unavailable every draw raises at once
 
@@ -68,7 +69,9 @@ class DrawScope:
 
 
 _SCOPE: ContextVar[DrawScope | None] = ContextVar("upstream_draw_scope", default=None)
-_sleep = asyncio.sleep  # the wait between two draws; a test replaces it
+# The wait between two draws and the clock a deadline is read on; a test replaces both.
+_sleep = asyncio.sleep
+_monotonic = time.monotonic
 # Budget key -> the header limit this process last reported for it.
 _reported: TtlCache[BudgetKey, float] = TtlCache(
     LIMIT_MEMO_S, name="upstream.reported_limits", maxsize=LIMIT_MEMO_MAX
@@ -82,17 +85,14 @@ def scope(
     *,
     credential_id: str,
     upstream: str,
-    principal: str | None = None,
+    principal: str,
     declared: Mapping[str, Declared] | None = None,
     deadline: float | None = None,
     max_wait_s: float | None = None,
 ) -> Iterator[DrawScope]:
-    """The scope every upstream call inside it draws in. `principal` defaults to `sync`
-    for a sync scope and to the token's subject for a live one, which must name one when
-    no token is bound. A nested scope replaces this one until it ends; tasks started
-    inside share it."""
-    if not principal:
-        principal = "sync" if cls == "sync" else _subject()
+    """The scope every upstream call inside it draws in, as `principal`'s share of the
+    `cls` class. A nested scope replaces this one until it ends; tasks started inside
+    share it."""
     s = DrawScope(
         org=org,
         cls=cls,
@@ -110,11 +110,27 @@ def scope(
         _SCOPE.reset(token)
 
 
-def _subject() -> str:
-    auth = current_auth()
-    if auth is None or not auth.subject:
-        raise ValueError("a live upstream scope names its principal when no token is bound")
-    return auth.subject
+@contextmanager
+def step(*, deadline: float | None = None, batch: int = 1) -> Iterator[None]:
+    """Shape the current scope's draws for one step of its entry point. They wait for the
+    budget until `deadline` (time.monotonic()) at the latest, so a step with a time bound
+    of its own, such as an op's probe, is refused a wait it cannot finish instead of
+    running out of time in it. Up to `batch` draws of one method class go out together,
+    as one request's checks: a class drawn at a stated burst of fewer calls (a documented
+    tier's one at a time) takes them at once, and the budget's later draws wait until the
+    rate has paid them back. Outside a scope it changes nothing: a draw there raises."""
+    s = _SCOPE.get()
+    if s is None:
+        yield
+        return
+    before = s.deadline, s.batch
+    if deadline is not None:
+        s.deadline = deadline if s.deadline is None else min(s.deadline, deadline)
+    s.batch = max(s.batch, batch)
+    try:
+        yield
+    finally:
+        s.deadline, s.batch = before
 
 
 def current() -> DrawScope | None:
@@ -135,10 +151,12 @@ async def draw(method_class: str = "default", *, documented: Declared | None = N
         )
     key = BudgetKey(s.org, s.credential_id, s.upstream, method_class)
     declared = s.declared.get(method_class) or documented
+    if declared is not None and declared.burst is not None and declared.burst < s.batch:
+        declared = replace(declared, burst=float(s.batch))
     while True:
         try:
             # The store's own wait bounds its answer; the deadline bounds only the waits
-            # for the budget, so a draw past a sync turn's soft stop still gets one.
+            # for the budget, so a draw at the deadline still gets the store's answer.
             out = await upstream_budget.acquire(
                 key, 1, s.cls, principal=s.principal, declared=declared
             )
@@ -148,7 +166,7 @@ async def draw(method_class: str = "default", *, documented: Declared | None = N
         if isinstance(out, upstream_budget.Grant):
             return
         s.paused(out.paused_until)
-        left = None if s.deadline is None else s.deadline - time.monotonic()
+        left = None if s.deadline is None else s.deadline - _monotonic()
         if (
             (left is not None and out.retry_after_s > left - SEND_MARGIN_S)
             or (s.max_wait_s is not None and out.retry_after_s > s.max_wait_s)
@@ -179,9 +197,7 @@ async def observed(
     key = BudgetKey(s.org, s.credential_id, s.upstream, method_class)
     if _memoized(key, obs):
         return
-    await upstream_budget.report(
-        key, status, headers, declared=s.declared.get(method_class) or documented
-    )
+    await upstream_budget.report(key, obs, declared=s.declared.get(method_class) or documented)
     if obs.throttled and obs.retry_after_s is not None:
         pause = min(obs.retry_after_s, gcra.MAX_PAUSE_S)
         s.paused(datetime.fromtimestamp(now, tz=UTC) + timedelta(seconds=pause))

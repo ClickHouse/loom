@@ -7,7 +7,8 @@ accepted only while Slack says it holds both `REQUIRED_SCOPES` and nothing outsi
 direct message, or write. Every request draws its method from the upstream budget of the
 scope its entry point opened (`server.clients.upstream_draw`), at Slack's published tier
 for the method (`_DOCUMENTED`) unless the source declares a rate, and reports its answer:
-a `Retry-After` pauses the method on that credential for every process.
+a rate limit pauses the method on that credential for every process, for its
+`Retry-After` or else Slack's advised minute.
 
 Errors are those of `server.clients._vendor`, carrying the method and Slack's error
 code, never a body: an answer can name channels, people and messages. Every channel id,
@@ -406,14 +407,17 @@ async def _call(
             status, headers = resp.status_code, resp.headers
     except httpx.RequestError as e:
         raise Unreachable(f"{method}: {type(e).__name__}") from None
+    documented = _DOCUMENTED.get(method)
     answer = json_object(body, method) if 200 <= status < 300 and body is not None else {}
-    # Slack answers a rate limit inside a 200 body too: the budget learns it as a 429.
-    limited = status == 429 or answer.get("error") == "ratelimited"
-    await upstream_draw.observed(
-        429 if limited else status, headers, method, documented=_DOCUMENTED.get(method)
-    )
-    if status == 429:
-        raise Throttled(f"{method}: rate_limited", retry_after_s=_retry_after(headers))
+    if status == 429 or answer.get("error") == "ratelimited":
+        # Slack answers a rate limit inside a 200 body too, and advises a minute when it
+        # names no wait: the budget learns either as a 429 that pauses the method as long.
+        wait = _retry_after(headers)
+        seen = httpx.Headers(headers)
+        seen["retry-after"] = str(wait)
+        await upstream_draw.observed(429, seen, method, documented=documented)
+        raise Throttled(f"{method}: rate_limited", retry_after_s=wait)
+    await upstream_draw.observed(status, headers, method, documented=documented)
     if 300 <= status < 400:
         raise VendorError(f"{method}: redirected", status=status)
     if status in (401, 403):
@@ -424,14 +428,12 @@ async def _call(
         raise TooLarge(f"{method}: over {_MAX_BODY} bytes")
     if answer.get("ok") is True:
         return answer, headers
-    raise _error(method, answer, headers)
+    raise _error(method, answer)
 
 
-def _error(method: str, body: dict[str, Any], headers: httpx.Headers) -> VendorError:
+def _error(method: str, body: dict[str, Any]) -> VendorError:
     """The error a refused answer (`ok: false`) stands for, named by Slack's code."""
     error = str(body.get("error") or "")
-    if error == "ratelimited":
-        return Throttled(f"{method}: rate_limited", retry_after_s=_retry_after(headers))
     if error in _REFUSED_TOKEN:
         return TokenRefused(f"{method}: {error}", reason="refused", status=200)
     if error == "missing_scope":

@@ -1693,14 +1693,21 @@ export function syncBadge(
         tip: "Add a Google Drive source for Meet transcripts and notes. Existing documents stay unless you ask to delete them.",
       };
     case "rate_limited": {
-      // A future end of the upstream budget's pause is the time the next request goes
-      // out; a past or empty one waits for the next pass.
-      const due = parseChTime(sync.paused_until);
-      const future = !!due && due.getTime() > now;
+      // A future end of the upstream budget's pause, or an assigned source's next turn, is
+      // the time the next request goes out; a past or empty one waits for the next pass.
+      const ahead = (at: string | undefined) => {
+        const due = parseChTime(at);
+        return !!due && due.getTime() > now ? at : "";
+      };
       return {
         text: "Rate limited",
         tone: "warn",
-        tip: cutLine({ ...sync, cut_reason: "rate_limited", paused_until: future ? sync.paused_until : "" }),
+        tip: cutLine({
+          ...sync,
+          cut_reason: "rate_limited",
+          paused_until: ahead(sync.paused_until),
+          next_due_at: ahead(sync.next_due_at),
+        }),
       };
     }
     case "upstream_budget_unavailable":

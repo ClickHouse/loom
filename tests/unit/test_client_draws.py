@@ -46,8 +46,8 @@ Events = list[tuple[Any, ...]]
 
 @pytest.fixture
 def events(monkeypatch: pytest.MonkeyPatch) -> Events:
-    """Each draw (its method class and declared rate), each report (its status and the
-    rate-limit headers) and each send, in order."""
+    """Each draw (its method class and declared rate), each report (whether the answer was
+    a throttle, and the wait it named) and each send, in order."""
     seen: Events = []
     acquire, report = upstream_budget.acquire, upstream_budget.report
 
@@ -55,10 +55,9 @@ def events(monkeypatch: pytest.MonkeyPatch) -> Events:
         seen.append(("draw", key.method_class, declared))
         return await acquire(key, n, cls, principal=principal, declared=declared)
 
-    async def reported(key, status, headers, *, declared=None):
-        limits = {k.lower(): v for k, v in headers.items() if "retry" in k.lower()}
-        seen.append(("report", status, limits))
-        return await report(key, status, headers, declared=declared)
+    async def reported(key, obs, *, declared=None):
+        seen.append(("report", obs.throttled, obs.retry_after_s))
+        await report(key, obs, declared=declared)
 
     monkeypatch.setattr(upstream_budget, "acquire", drawn)
     monkeypatch.setattr(upstream_budget, "report", reported)
@@ -133,7 +132,7 @@ async def test_the_tracker_draws_before_each_request_and_reports_a_graphql_rate_
     with pytest.raises(linear.RateLimited):
         await linear.graphql("lin_api_secretsecret", "{ x }", {}, "probe", max_bytes=4096)
     assert _kinds(events) == ["draw", "send", "draw", "send", "report"]
-    assert events[-1][1] == 429
+    assert events[-1][1] is True
 
 
 @pytest.mark.parametrize("call", ["bearer_get", "get_capped", "checked_json", "checked_get"])
@@ -152,7 +151,7 @@ async def test_a_vendor_request_draws_first_and_its_headers_reach_the_budget(
         else:
             await _vendor.get_capped(client, DRIVE, checked, "file", max_bytes=64)
     assert _kinds(events) == ["draw", "send", "report"]
-    assert events[-1][1:] == (429, {"retry-after": "7"})
+    assert events[-1][1:] == (True, 7.0)
     assert draw_scope.paused_until is not None
 
 
@@ -163,7 +162,7 @@ async def test_a_rate_limit_given_as_a_refusal_reports_as_a_429(
     client = _client(events, lambda _r: httpx.Response(403, json=body))
     with pytest.raises(_vendor.RateLimited):
         await _vendor.bearer_get(client, DRIVE, "secret-drive-token", "metadata")
-    assert events[-1][:2] == ("report", 429)
+    assert events[-1][:2] == ("report", True)
 
 
 async def test_a_drive_channel_stop_and_a_directory_read_draw(
@@ -286,8 +285,23 @@ async def test_a_rate_limit_in_a_chat_answer_reports_as_a_429(
     )
     with pytest.raises(slack.Throttled):
         await slack.auth_test(TOKEN)
-    assert [e[:2] for e in events if e[0] == "report"] == [("report", 429)]
+    assert [e for e in events if e[0] == "report"] == [("report", True, 20.0)]
     assert draw_scope.paused_until is not None
+
+
+async def test_a_chat_rate_limit_that_names_no_wait_pauses_the_method_for_a_minute(
+    monkeypatch: pytest.MonkeyPatch,
+    events: Events,
+    draw_scope: upstream_draw.DrawScope,
+    upstream_budgets: FakeBudgets,
+) -> None:
+    fake = FakeSlack().install(monkeypatch)
+    fake.queue("auth.test", httpx.Response(429))
+    with pytest.raises(slack.Throttled) as throttled:
+        await slack.auth_test(TOKEN)
+    assert throttled.value.retry_after_s == 60
+    assert [e for e in events if e[0] == "report"] == [("report", True, 60.0)]
+    assert upstream_budgets.paused(replace(KEY, method_class="auth.test")) == pytest.approx(60)
 
 
 def test_the_per_process_pacing_is_gone() -> None:

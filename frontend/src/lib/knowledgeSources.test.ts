@@ -199,6 +199,12 @@ describe("syncBadge", () => {
     expect(syncBadge(paused, "shared", 0, "", Date.parse("2026-03-01T13:00:00Z")).tip).toBe(
       "Stopped by the source's rate limit; continues at the next sync pass.",
     );
+    // An older server's answer for a chat source names its back-off in next_due_at alone: a
+    // past one is never shown as the time the source goes on.
+    const older = sync({ status: "rate_limited", error: "rate_limited", next_due_at: "2026-03-01T12:30:00+00:00" });
+    expect(syncBadge(older, "shared", 0, "", Date.parse("2026-03-01T13:00:00Z")).tip).toBe(
+      "Stopped by the source's rate limit; continues at the next sync pass.",
+    );
     const limited = sync({
       status: "failed",
       reason: "rate_limited",

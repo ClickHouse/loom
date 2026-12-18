@@ -1,8 +1,9 @@
 """`server.clients.upstream_draw`: a draw outside a scope fails closed, a refusal is waited
-out only while it fits the scope, a store that does not answer stops every later draw of
-the scope, the declared and documented rates, the principal each class draws as, what an
-answer reports, and the credential a budget names. The budgets live in the unit suite's
-in-memory store (`upstream_budgets`)."""
+out only while it fits the scope, a step's own deadline and batch, a store that does not
+answer stops every later draw of the scope, the declared and documented rates, the
+principal a scope draws as, what an answer reports, and the credential a budget names.
+The budgets live in the unit suite's in-memory store (`upstream_budgets`), whose waits
+move the clock a deadline is read on."""
 
 from __future__ import annotations
 
@@ -12,27 +13,26 @@ from datetime import UTC, datetime
 
 import pytest
 
-from server.auth.context import current_auth_var
-from server.auth.jwt import AuthInfo
 from server.clients import upstream_draw
 from server.clients.upstream_draw import BudgetDenied
 from server.core import gcra, upstream_budget
 from server.core.upstream_budget import BudgetKey, Declared
-from server.operations.base import Role
 from tests.unit.upstream_budget_fake import FakeBudgets
 
 ORG, CRED, UPSTREAM = "acme", "source:s-1", "notion"
 KEY = BudgetKey(ORG, CRED, UPSTREAM, "default")
+# (budget, whether the answer was a throttle, the declared rate) of each report sent.
+Reports = list[tuple[BudgetKey, bool, Declared | None]]
 
 
 @pytest.fixture
-def reports(monkeypatch: pytest.MonkeyPatch) -> list[tuple[BudgetKey, int, Declared | None]]:
-    sent: list[tuple[BudgetKey, int, Declared | None]] = []
+def reports(monkeypatch: pytest.MonkeyPatch) -> Reports:
+    sent: Reports = []
     report = upstream_budget.report
 
-    async def counted(key, status, headers, *, declared=None):
-        sent.append((key, status, declared))
-        return await report(key, status, headers, declared=declared)
+    async def counted(key, obs, *, declared=None):
+        sent.append((key, obs.throttled, declared))
+        await report(key, obs, declared=declared)
 
     monkeypatch.setattr(upstream_budget, "report", counted)
     return sent
@@ -45,6 +45,7 @@ def _pause(budgets: FakeBudgets, key: BudgetKey, seconds: float) -> None:
 def _scope(**kw):
     kw.setdefault("credential_id", CRED)
     kw.setdefault("upstream", UPSTREAM)
+    kw.setdefault("principal", "sync")
     return upstream_draw.scope(ORG, kw.pop("cls", "sync"), **kw)
 
 
@@ -89,6 +90,44 @@ async def test_a_refusal_longer_than_the_longest_wait_raises(
     assert budget_waits == [pytest.approx(8)]
 
 
+async def test_the_waits_of_a_scope_count_toward_its_deadline(
+    upstream_budgets: FakeBudgets, budget_waits: list[float]
+) -> None:
+    one_at_a_time = Declared(2.0, burst=1)
+    with _scope(deadline=upstream_draw._monotonic() + 1.0), pytest.raises(BudgetDenied):
+        for _ in range(3):
+            await upstream_draw.draw(documented=one_at_a_time)
+    # The second draw waited half a second; the third would not have been sent in time.
+    assert budget_waits == [pytest.approx(0.5)] and upstream_budgets.grants(KEY) == 2
+
+
+async def test_a_step_bounds_the_waits_by_its_own_deadline_until_it_ends(
+    upstream_budgets: FakeBudgets, budget_waits: list[float]
+) -> None:
+    with _scope() as s:
+        with upstream_draw.step(deadline=upstream_draw._monotonic() + 1.0):
+            _pause(upstream_budgets, KEY, 2)
+            with pytest.raises(BudgetDenied):
+                await upstream_draw.draw()
+        assert s.deadline is None
+        await upstream_draw.draw()
+    assert budget_waits == [pytest.approx(2)]
+
+
+async def test_a_batch_goes_out_together_and_the_next_draw_waits_it_out(
+    upstream_budgets: FakeBudgets, budget_waits: list[float]
+) -> None:
+    one_at_a_time = Declared(1.0, burst=1)
+    with _scope() as s:
+        with upstream_draw.step(batch=5):
+            for _ in range(5):
+                await upstream_draw.draw(documented=one_at_a_time)
+        assert budget_waits == [] and s.batch == 1
+        await upstream_draw.draw(documented=one_at_a_time)
+    # At one a second, the batch's five calls are paid back five seconds later.
+    assert budget_waits == [pytest.approx(5)] and upstream_budgets.grants(KEY) == 6
+
+
 async def test_after_the_store_fails_every_draw_of_the_scope_raises_without_asking(
     monkeypatch: pytest.MonkeyPatch, upstream_budgets: FakeBudgets
 ) -> None:
@@ -126,40 +165,24 @@ async def test_the_declared_rate_of_a_class_wins_over_the_documented_one(
     assert upstream_budgets.state(replace(KEY, method_class="info")).declared_rps == 1.0
 
 
-async def test_each_class_draws_as_its_principal(upstream_budgets: FakeBudgets) -> None:
-    with _scope() as s:
-        assert (s.cls, s.principal) == ("sync", "sync")
-    with _scope(cls="sync", principal="push") as s:
-        assert s.principal == "push"
-    bound = current_auth_var.set(
-        AuthInfo(
-            subject="alice",
-            org=ORG,
-            namespaces=("eng",),
-            roles=(Role.VIEWER,),
-            is_service_account=False,
-        )
-    )
-    try:
-        with _scope(cls="live") as s:
-            await upstream_draw.draw()
-        assert s.principal == "alice"
-        assert upstream_budgets.share(KEY, "alice").cls == "live"
-    finally:
-        current_auth_var.reset(bound)
-    with pytest.raises(ValueError), _scope(cls="live"):
-        pass
+async def test_a_scope_draws_as_its_principal_in_its_class(upstream_budgets: FakeBudgets) -> None:
+    with _scope(cls="live", principal="alice"):
+        await upstream_draw.draw()
+    with _scope(principal="push"):
+        await upstream_draw.draw()
+    assert upstream_budgets.share(KEY, "alice").cls == "live"
+    assert upstream_budgets.share(KEY, "push").cls == "sync"
 
 
 async def test_an_answer_without_a_limit_or_the_same_limit_again_reports_nothing(
-    reports: list[tuple[BudgetKey, int, Declared | None]], upstream_budgets: FakeBudgets
+    reports: Reports, upstream_budgets: FakeBudgets
 ) -> None:
     with _scope():
         await upstream_draw.observed(200, {"content-type": "application/json"})
         assert reports == []
         await upstream_draw.observed(200, {"RateLimit-Policy": "100;w=60"})
         await upstream_draw.observed(200, {"RateLimit-Policy": "100;w=60"})
-        assert [status for _, status, _ in reports] == [200]
+        assert [throttled for _, throttled, _ in reports] == [False]
         # A changed limit is reported at once.
         await upstream_draw.observed(200, {"RateLimit-Policy": "50;w=60"})
     assert len(reports) == 2
@@ -167,21 +190,19 @@ async def test_an_answer_without_a_limit_or_the_same_limit_again_reports_nothing
 
 
 async def test_a_throttled_answer_reports_and_pauses_the_scope(
-    reports: list[tuple[BudgetKey, int, Declared | None]], upstream_budgets: FakeBudgets
+    reports: Reports, upstream_budgets: FakeBudgets
 ) -> None:
     documented = Declared(3.0)
     before = datetime.now(UTC)
     with _scope() as s:
         await upstream_draw.observed(429, {"Retry-After": "30"}, documented=documented)
-    assert reports == [(KEY, 429, documented)]
+    assert reports == [(KEY, True, documented)]
     assert s.paused_until is not None
     assert 29 <= (s.paused_until - before).total_seconds() <= 31
     assert upstream_budgets.paused(KEY) == pytest.approx(30, abs=1)
 
 
-async def test_an_answer_outside_a_scope_reports_nothing(
-    reports: list[tuple[BudgetKey, int, Declared | None]],
-) -> None:
+async def test_an_answer_outside_a_scope_reports_nothing(reports: Reports) -> None:
     await upstream_draw.observed(429, {"Retry-After": "30"})
     assert reports == []
 

@@ -23,7 +23,13 @@ from server.core import gcra, leases
 from server.core.hashing import sha256_text
 from server.core.secrets_at_rest import seal
 from server.core.upstream_budget import BudgetKey
-from server.knowledge.app import source_probes, source_sync, source_sync_notion, writes
+from server.knowledge.app import (
+    source_draw,
+    source_probes,
+    source_sync,
+    source_sync_notion,
+    writes,
+)
 from server.knowledge.domain import convert
 from server.knowledge.domain.sources import (
     SYNC_WORKER_ACTOR,
@@ -283,15 +289,13 @@ def _uri(world: _Store, page_id: str) -> str:
 
 async def _drawn(call: Awaitable[Any]) -> Any:
     """A client call in a sync turn's scope."""
-    with upstream_draw.scope(ORG, "sync", credential_id="source:id-wiki", upstream="notion"):
+    with source_draw.sync_scope(_source(), deadline=upstream_draw._monotonic() + 600):
         return await call
 
 
 async def _probe(config: dict[str, Any], token: str) -> source_probes.Probe:
     """An op's probe, in the live scope the op opens."""
-    with upstream_draw.scope(
-        ORG, "live", credential_id="source:id-wiki", upstream="notion", principal="tester"
-    ):
+    with source_draw.live_scope(_source(config=config), principal="tester"):
         return await source_probes.probe(
             "notion", config, token, items=items_from_config("notion", config)
         )
@@ -921,9 +925,10 @@ def test_a_probe_of_twenty_databases_fits_its_time_bound_at_the_store_s_pace(
     found = asyncio.run(_probe({"page_ids": [], "database_ids": databases}, TOKEN))
     # Every database is read; only three first data sources are queried.
     assert len(seen) == 23 and found.more
-    # Each request after the first waits one documented spacing: 7.7 s in all, well inside
-    # the bound.
+    # Each request after the first waits one documented spacing: 7.7 s in all, longer than
+    # one live wait yet well inside the probe's own bound, which its draws are held to.
     assert budget_waits == pytest.approx([0.35] * 22)
+    assert source_draw.LIVE_WAIT_S < sum(budget_waits)
     assert sum(budget_waits) < float(settings.knowledge_source_probe_timeout_s) / 2
 
 

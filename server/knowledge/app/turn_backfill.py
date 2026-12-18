@@ -181,7 +181,9 @@ async def run_backfill(*, deadline_s: float) -> BackfillResult:
     stopped; no source starts past `_BUDGET_SHARE` of `deadline_s`. The pass's counts
     are declared on every pass, outside every private scope, zeros included."""
     result = BackfillResult()
-    stop_at = time.monotonic() + deadline_s * _BUDGET_SHARE
+    started = time.monotonic()
+    # No source starts past `stop_at`; one started waits for its upstream budget until `end`.
+    stop_at, end = started + deadline_s * _BUDGET_SHARE, started + deadline_s
     try:
         refused = await org_registry.work_refused()
         found = [
@@ -202,7 +204,7 @@ async def run_backfill(*, deadline_s: float) -> BackfillResult:
             pass_context.set_cursor(_cursor_of(order[(i + 1) % len(order)]))
             pass_context.check_stop()
             # A transcript read again draws from the source's budget, as its turns do.
-            with source_draw.sync_scope(src, deadline=stop_at, principal="backfill"):
+            with source_draw.sync_scope(src, deadline=end, principal="backfill"):
                 if mirror_synced(src):
                     result.private_work = True
                     with private_sync.scope():
