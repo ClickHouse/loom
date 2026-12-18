@@ -18,14 +18,16 @@ an ingest, a re-cut and `namespace.tune` give one stored document the same class
 | ------------ | -------------------------------------------------------------------------------------------------------------------- |
 | `chat`       | its metadata names a chat thread                                                                                     |
 | `transcript` | its metadata names a meeting transcript                                                                              |
-| `tables`     | its format is CSV, XLSX or Parquet, its text is JSON, or at least 60% of two or more lines are table rows            |
+| `tables`     | its format is CSV, XLSX or Parquet, or its text is JSON                                                              |
 | `code`       | its format is SQL or TOML, its file name has a code extension (`.py`, `.ts`, `.go`, `.yaml`, …) or a code media type |
+| `tables`     | at least 60% of two or more lines are table rows                                                                     |
 | `prose`      | none of the above                                                                                                    |
 | `cjk`        | at least 30% of the letters of its head are Chinese, Japanese or Korean                                              |
 
-A table row is a line that starts with `|`, holds two or more tabs, or holds two or more
-commas, as many as the first line. A discussion is classed from its kind alone, without
-reading its turns.
+Of the rows above `cjk`, the first that matches decides, so a file declared as code is
+code whatever its lines look like. A table row is a line that starts with `|`, holds two
+or more tabs after its indentation, or holds two or more commas, as many as the first
+line. A discussion is classed from its kind alone, without reading its turns.
 
 **Mixed script.** CJK text in a structural class (a table of CJK cells, a CJK chat)
 takes whichever of `cjk` and that class has the smaller window, the structural class on a
@@ -97,8 +99,10 @@ many of their sections ([document drafts](../features/namespaces-and-sharing.md#
 
 A value stored under one embedder can be past a later one's bound. Such a value is used
 at the bound, and the server logs one warning per setting at startup naming the setting,
-the embedder and the bound in force. Stored documents keep the windows they were cut
-with: `loom rechunk --org <org> --namespace <namespace> --apply` cuts a namespace's text
+the embedder and the bound in force. A default past a small embedder's bound (400 tokens
+against a 256-token local model) is used at the bound without a warning, since no one set
+it. Stored documents keep the windows they were cut with:
+`loom rechunk --org <org> --namespace <namespace> --apply` cuts a namespace's text
 documents again from their stored content, through the current settings and embedder. A
 search narrows a hit to a sentence window of a stored chunk, which a chunk cut under
 another embedder can pass; that window is cut to the limit, counted as

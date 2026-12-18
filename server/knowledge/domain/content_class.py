@@ -3,9 +3,10 @@ its head, its file name, its media type and its discussion kind.
 
 - `chat` and `transcript` come from the discussion kind its metadata carries, so a
   discussion is classed without reading its turn map;
-- `tables` is a table format (CSV, XLSX, Parquet), JSON, or text that is mostly table
-  rows;
-- `code` is a code format (SQL, TOML), a code file extension or a code media type;
+- `tables` is a table format (CSV, XLSX, Parquet) or JSON;
+- `code` is a code format (SQL, TOML), a code file extension or a code media type, so a
+  file declared as code stays code whatever its lines look like;
+- `tables` again for other text that is mostly table rows;
 - `prose` is everything else;
 - `cjk` is text whose letters are at least `CJK_SHARE` Chinese, Japanese or Korean. Such
   text in a structural class (a table of CJK cells) takes whichever of the two classes has
@@ -60,13 +61,17 @@ def _format(name: str, mime_type: str) -> str:
 
 
 def _json_shaped(sample: str, text: str) -> bool:
-    return sample.lstrip()[:1] in ("{", "[") and text.rstrip()[-1:] in ("}", "]")
+    if sample.lstrip()[:1] not in ("{", "["):
+        return False
+    # The last non-space character, read from the end: rstrip() would copy the whole text.
+    return next((c for c in reversed(text) if not c.isspace()), "") in ("}", "]")
 
 
 def _mostly_rows(sample: str) -> bool:
     """Of two or more non-blank lines, at least TABLE_ROW_SHARE are table rows: a line that
-    starts with `|`, holds two or more tabs, or holds two or more commas, as many as the
-    first line. One line is no table, however many commas its sentence holds."""
+    starts with `|`, holds two or more tabs after its indentation, or holds two or more
+    commas, as many as the first line. One line is no table, however many commas its
+    sentence holds, and indentation separates no cells."""
     lines = [line for line in sample.splitlines() if line.strip()]
     if len(lines) < 2:
         return False
@@ -75,7 +80,7 @@ def _mostly_rows(sample: str) -> bool:
         1
         for line in lines
         if line.lstrip().startswith("|")
-        or line.count("\t") >= 2
+        or line.lstrip().count("\t") >= 2
         or (commas >= 2 and line.count(",") == commas)
     )
     return rows >= TABLE_ROW_SHARE * len(lines)
@@ -85,13 +90,13 @@ def structural_class(
     text: str, *, mime_type: str = "", kind: str = "", name: str = ""
 ) -> ContentClass:
     """The class `text` takes by its structure alone, never `cjk`: `chat` or `transcript`
-    by its discussion kind (`chat`, `meeting`), `tables` by format, JSON or table rows,
-    `code` by format, file extension or media type, else `prose`."""
+    by its discussion kind (`chat`, `meeting`), `tables` by format or JSON, `code` by
+    format, file extension or media type, `tables` by table rows, else `prose`."""
     if kind in _KIND_CLASS:
         return _KIND_CLASS[kind]
     fmt = _format(name, mime_type)
     sample = text[:SAMPLE_CHARS]
-    if fmt in _TABLE_FORMATS or _json_shaped(sample, text) or _mostly_rows(sample):
+    if fmt in _TABLE_FORMATS or _json_shaped(sample, text):
         return "tables"
     if (
         fmt in _CODE_FORMATS
@@ -99,7 +104,7 @@ def structural_class(
         or _CODE_MEDIA.fullmatch(media_type_of(mime_type))
     ):
         return "code"
-    return "prose"
+    return "tables" if _mostly_rows(sample) else "prose"
 
 
 def cjk_share(sample: str) -> float:

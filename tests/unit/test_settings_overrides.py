@@ -84,6 +84,14 @@ async def test_a_setting_read_at_startup_takes_no_override(stored: dict) -> None
     assert stored == {}
 
 
+@pytest.mark.parametrize("name", ["knowledge_chunk_size", "knowledge_chunk_stride"])
+async def test_a_chunk_size_or_stride_is_no_setting(stored: dict, name: str) -> None:
+    # Chunks are sized by the knowledge_window_* settings alone.
+    with pytest.raises(ValidationError, match="no setting is named"):
+        await so.change(name, 1000)
+    assert stored == {}
+
+
 async def test_a_value_the_field_refuses_is_not_stored(stored: dict) -> None:
     with pytest.raises(ValidationError, match="greater than or equal to 1"):
         await so.change("memory_ask_synth_max_tokens_ceiling", 0)  # ge=1

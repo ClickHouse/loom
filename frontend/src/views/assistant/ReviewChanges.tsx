@@ -117,8 +117,9 @@ function ApplyBlock({ apply: a, testId }: { apply: TuneApply; testId: string }) 
   );
 }
 
-/** The document sample a chunking draft is judged on: the namespace's documents re-chunked
- *  in process at the current values, capped; no model runs and no text is returned. */
+/** The document sample a chunking draft is judged on: the namespace's documents classed in
+ *  process, capped, and the class with the most re-chunked at its current window; no model
+ *  runs and no text is returned. */
 function SampleNote({ sample: s }: { sample: ChunkingSample }) {
   const classes = Object.entries(s.classes ?? {})
     .map(([name, n]) => `${name} ${fmtInt(n)}`)
@@ -126,10 +127,11 @@ function SampleNote({ sample: s }: { sample: ChunkingSample }) {
   return (
     <p className="text-xs text-text-muted" data-testid="tune-sample">
       Document sample: {fmtInt(s.documents)} of{" "}
-      {s.population === null ? "an uncounted number of" : fmtInt(s.population)} live documents re-chunked at the current
-      values (cap {fmtInt(s.cap)}, at most {fmtInt(s.load_cap)} characters and bytes loaded
-      {s.unread ? `; ${fmtInt(s.unread)} picked and not read` : ""}){classes ? `, by content class: ${classes}` : ""} ·
-      embedder <span className="font-mono break-all">{s.embedder_model}</span>, input limit{" "}
+      {s.population === null ? "an uncounted number of" : fmtInt(s.population)} live documents classed (cap{" "}
+      {fmtInt(s.cap)}, at most {fmtInt(s.load_cap)} characters and bytes loaded
+      {s.unread ? `; ${fmtInt(s.unread)} picked and not read` : ""}){classes ? `, by content class: ${classes}` : ""},
+      the class with the most re-chunked at its current window · embedder{" "}
+      <span className="font-mono break-all">{s.embedder_model}</span>, input limit{" "}
       {s.input_token_limit == null ? "not known" : `${fmtInt(s.input_token_limit)} tokens`}. No model runs and nothing
       is written.
     </p>

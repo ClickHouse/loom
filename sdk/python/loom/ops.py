@@ -30871,7 +30871,7 @@ class ChunkStats(TypedDict, total=False):
 
 
 class ChunkingSample(TypedDict, total=False):
-    "The namespace's documents re-chunked in process at the current values: no model is"
+    "The namespace's documents read and classed in process, those of the class with the"
 
     cap: Required[int]
     population: NotRequired[Optional[int]]

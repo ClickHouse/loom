@@ -1982,9 +1982,9 @@ this namespace's, and its `apply` names how the setting is changed (`via`).
   their class's `knowledge_window_tokens_<class>` and `knowledge_window_stride_share`, in
   the serving embedder's tokens, each by the chunker its write path uses: a text
   document's text, an ingested document's stored artifact, until 1 MiB of text and
-  artifact is loaded; a document past that, or one over a quarter of it (a text over
-  262,144 characters or an artifact over 256 KiB), counts as `unread`, and `load_cap`
-  states the total. Nothing is written, no model is called and no text is returned.
+  artifact is loaded; a document past that, or one over a fifth of it (a text over
+  209,715 characters or an artifact over 209,715 bytes, so the five documents the rule
+  needs always fit), counts as `unread`, and `load_cap` states the total. Nothing is written, no model is called and no text is returned.
   `chunking` counts the sampled documents of each content class (`classes`) and reports
   the cut of the class with the most: its window, chunk count, characters per chunk, the
   sections the window cuts into more chunks than the largest window the embedder allows

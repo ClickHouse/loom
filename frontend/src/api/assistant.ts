@@ -239,9 +239,10 @@ export interface ChunkStats {
   max_input_tokens: number;
 }
 
-/** The namespace's documents re-chunked in process at the current values (server:
- *  ChunkingSample): no model, nothing written, no text returned. `current` measures the
- *  class with the most documents; `classes` counts the sampled documents of each. */
+/** The namespace's documents read and classed in process, those of the class with the
+ *  most re-chunked at its current window (server: ChunkingSample): no model, nothing
+ *  written, no text returned. `current` measures that class; `classes` counts the sampled
+ *  documents of each. */
 export interface ChunkingSample {
   cap: number;
   population: number | null;

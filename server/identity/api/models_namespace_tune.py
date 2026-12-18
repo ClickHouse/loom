@@ -143,16 +143,17 @@ class ChunkingPreview(BaseModel):
 
 
 class ChunkingSample(BaseModel):
-    """The namespace's documents re-chunked in process at the current values: no model is
-    called, nothing is written and no text is returned."""
+    """The namespace's documents read and classed in process, those of the class with the
+    most re-chunked at its current window: no model is called, nothing is written and no
+    text is returned."""
 
     # The most documents sampled (namespace_tune_document_sample).
     cap: int
     # Live documents in the namespace; null when the count could not be read.
     population: int | None = None
-    # Documents re-chunked, picked by a hash of their source_uri.
+    # Documents read and classed, picked by a hash of their source_uri.
     documents: int
-    # Picked and not re-chunked: text longer than the sample takes, an ingested document
+    # Picked and not read: text longer than the sample takes, an ingested document
     # whose stored artifact is too large or could not be read, or a document past
     # `load_cap`.
     unread: int
@@ -163,7 +164,7 @@ class ChunkingSample(BaseModel):
     # may hold (null when the deployment states none).
     embedder_model: str
     input_token_limit: int | None = None
-    # Documents re-chunked per content class.
+    # Documents sampled per content class.
     classes: dict[str, int] = Field(default_factory=dict)
     # The documents of the class with the most of them, cut at its current window.
     current: ChunkStats

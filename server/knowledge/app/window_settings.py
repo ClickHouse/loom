@@ -68,14 +68,9 @@ def _within(value: int, most: int | None) -> int:
     return value if most is None else max(MIN_WINDOW_TOKENS, min(value, most))
 
 
-def window_budget(cls: ContentClass, counter: TokenCounter) -> int:
-    """The tokens one window of class `cls` holds under `counter`: its setting, at most the
-    bound."""
-    return _within(window_setting(cls), bound(counter))
-
-
 def window_budgets(counter: TokenCounter) -> dict[ContentClass, int]:
-    """`window_budget` of every class, the settings and the bound read once."""
+    """The tokens one window of each class holds under `counter`: its setting, at most the
+    bound; the settings and the bound read once."""
     values, most = window_values(), bound(counter)
     return {cls: _within(values[setting_name(cls)], most) for cls in CONTENT_CLASSES}
 
@@ -139,18 +134,20 @@ def refuse_past_limit(name: str, value: Any) -> None:
 
 
 def warn_past_limit() -> list[str]:
-    """One warning per window setting above the serving embedder's bound, logged and
-    returned: windows of that class use the bound."""
+    """One warning per window setting set above the serving embedder's bound, logged and
+    returned: windows of that class use the bound. A default past a small embedder's
+    bound is used there without a warning, since no one set it."""
     embedder = get_embedder()
     most = bound(embedder)
     if most is None:
         return []
+    fields = type(settings).model_fields
     warnings = [
         f"knowledge window setting {name}={value} is past {embedder.model_name}'s limit of "
         f"{input_token_limit(embedder)} tokens less {WINDOW_MARGIN:.0%}; windows of that "
         f"class use {most}"
         for name, value in window_values().items()
-        if value > most
+        if value > most and value != fields[name].default
     ]
     for warning in warnings:
         log.warning("%s", warning)
@@ -164,7 +161,6 @@ __all__ = [
     "setting_name",
     "stored_shape",
     "warn_past_limit",
-    "window_budget",
     "window_budgets",
     "window_setting",
     "window_spec",

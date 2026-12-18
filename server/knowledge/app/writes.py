@@ -673,12 +673,6 @@ async def _embedded(embedder: Embedder, chunks: list[Chunk]) -> _Embedded:
     return _Embedded(chunks, vectors)
 
 
-def _count_windows(chunks: Sequence[Chunk]) -> None:
-    """loom.knowledge.windows for a version whose row is in: one document, one class."""
-    if chunks:
-        metrics.record_knowledge_windows(chunks[0].content_class, len(chunks))
-
-
 def _version_rows(
     org: str,
     namespace: str,
@@ -1169,10 +1163,10 @@ async def commit_text(
             raise
         return await _settled_after_head_moved(org, ns, uri)
     except (PublicationPending, documents_repo.OlderNotRetired):  # the row is in
-        _count_windows(p.text.chunks)
+        metrics.record_knowledge_windows(p.text.chunks[0].content_class, len(p.text.chunks))
         await discussion_writes.record_turn_map(doc_row, turn_map)
         raise
-    _count_windows(p.text.chunks)
+    metrics.record_knowledge_windows(p.text.chunks[0].content_class, len(p.text.chunks))
     await discussion_writes.record_turn_map(doc_row, turn_map)
     if p.hidden is not None:  # an extraction's or a bundle's, not the head's kept again
         hidden_reads.count_marked(p.hidden.spans, head.hidden_visible if head else ())
@@ -2998,7 +2992,7 @@ async def _insert_bulk(
     except BaseException as e:  # re-raised: the chunks of a write that did not land go first
         if isinstance(e, PublicationPending | documents_repo.OlderNotRetired):  # rows in
             for s in pending:
-                _count_windows(s.chunks)
+                metrics.record_knowledge_windows(s.chunks[0].content_class, len(s.chunks))
             await discussion_writes.record_turn_maps(_carried_pairs(pending, carried))
         if not published_anyway(e):
             own = [(s.entry.source_uri, int(s.doc_row["version"])) for s in pending]
@@ -3010,7 +3004,7 @@ async def _insert_bulk(
         raise
     # After the try: the rows are in, so nothing past here takes their chunks back.
     for s in pending:
-        _count_windows(s.chunks)
+        metrics.record_knowledge_windows(s.chunks[0].content_class, len(s.chunks))
     await discussion_writes.record_turn_maps(_carried_pairs(pending, carried))
     return pending
 

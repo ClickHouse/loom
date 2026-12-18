@@ -920,13 +920,6 @@ def _chunk_rows(
     )
 
 
-def _count_windows(content_class: str, windows: int) -> None:
-    """loom.knowledge.windows for a version whose row is in, of the windows this run
-    planned for it: one document, one class ('' when it planned none)."""
-    if content_class:
-        metrics.record_knowledge_windows(content_class, windows)
-
-
 async def _publish(
     job: dict[str, Any], parsed: Parsed, vectors: list[list[float]], lease: Any
 ) -> tuple[dict[str, Any], int]:
@@ -979,13 +972,13 @@ async def _publish(
                 landed = await _insert_document(row, prior, parsed.admission)
             except OlderNotRetired:  # the row is in: the publish stands, and its effects
                 in_flight, published = False, True
-                _count_windows(parsed.chunks[0].content_class, len(parsed.chunks))
+                metrics.record_knowledge_windows(parsed.chunks[0].content_class, len(parsed.chunks))
                 await discussion_writes.record_turn_map(row, parsed.turn_map)  # never raises
                 await _audit_suppressed(row, parsed)  # never raises
                 await document_effects.after_publish(effects)
                 raise  # `_AfterRow`: `_finish_published` writes a map that did not land
             in_flight, published = False, True
-            _count_windows(parsed.chunks[0].content_class, len(parsed.chunks))
+            metrics.record_knowledge_windows(parsed.chunks[0].content_class, len(parsed.chunks))
             await _row_effects(row, parsed, effects, landed=landed, visible=visible)
     except asyncio.CancelledError:
         if in_flight:  # stopped (a pass deadline, a shutdown) with the insert in flight
@@ -1542,11 +1535,11 @@ async def _publish_recheck(job: dict[str, Any], r: _Recheck, lease: Any) -> tupl
                 landed = await _insert_document(row, head, admission, rechunked=rechunked)
             except OlderNotRetired:  # the row is in: the publish stands, and its effects
                 in_flight, published = False, True
-                _count_windows(recut, chunks)
+                metrics.record_knowledge_windows(recut, chunks)
                 await document_effects.after_publish(effects)
                 raise
             in_flight, published = False, True
-            _count_windows(recut, chunks)
+            metrics.record_knowledge_windows(recut, chunks)
             if landed:
                 await document_effects.after_publish(effects)
     except asyncio.CancelledError:

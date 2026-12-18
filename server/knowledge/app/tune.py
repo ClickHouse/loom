@@ -75,21 +75,22 @@ Guarded = Callable[[str, Callable[[], Awaitable[Any]], Any], Awaitable[Any]]
 # The most the whole sample loads: characters of text plus bytes of artifact. It bounds
 # one call's memory and the CPU of its cuts: each window tried (the current one, the
 # largest allowed and up to four candidates) counts each loaded character about a dozen
-# times in the embedder's tokens. At this cap one call counts for about 10 s of one core
-# with the default local model's tokenizer at the default windows and 25 s at the
-# smallest, under a second with a hosted embedder's estimate. A document past it counts
-# as `unread`.
+# times in the embedder's tokens. At this cap one call takes, on one core with the
+# default local model's tokenizer, about 2 s (prose) to 13 s (code) at the default
+# windows and 20 s (prose) to 80 s (CJK) at the smallest, and under 2 s with a hosted
+# embedder's estimate. A document past it counts as `unread`.
 MAX_SAMPLE_CHARS = 1024 * 1024  # not a setting: bounds one viewer call's memory and CPU
-# A sampled text document longer than this is not read, nor an ingested document whose
-# stored artifact is larger; both count as `unread`. A quarter of the sample, so no one
-# document takes all of it, and a text too long to load never spends any of it.
-MAX_DOCUMENT_CHARS = MAX_SAMPLE_CHARS // 4  # not a setting: derived from the sample's
-MAX_ARTIFACT_BYTES = MAX_SAMPLE_CHARS // 4  # not a setting: derived from the sample's
 # The sections-cut rule: a window cutting more than this share of the sampled sections
 # drafts a larger one, which must cut at most this share. A change is a new rule version.
 CUT_SHARE = 0.25  # not a setting: the rule's threshold, versioned with it
 # Fewer sampled documents of the judged class than this judge no section rule.
 MIN_SAMPLE_DOCUMENTS = 5  # not a setting: the rule's threshold, versioned with it
+# A sampled text document longer than this is not read, nor an ingested document whose
+# stored artifact is larger; both count as `unread`. An even share of the sample per
+# document the rule needs, so any MIN_SAMPLE_DOCUMENTS that load one by one also load
+# together, and a text too long to load never spends any of it.
+MAX_DOCUMENT_CHARS = MAX_SAMPLE_CHARS // MIN_SAMPLE_DOCUMENTS  # not a setting: a share of it
+MAX_ARTIFACT_BYTES = MAX_SAMPLE_CHARS // MIN_SAMPLE_DOCUMENTS  # not a setting: a share of it
 # The candidates tried, as factors of the current window, nearest first, each rounded
 # down to a multiple of `_WINDOW_STEP` tokens.
 _LARGER = (3 / 2, 2, 3, 4)

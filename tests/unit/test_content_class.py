@@ -96,6 +96,22 @@ def test_text_mostly_of_rows_or_json_is_tables(text: str) -> None:
     assert structural_class(text) == "tables"
 
 
+# Tab-indented source: 6 of its 10 lines sit two or more tabs deep.
+GO = (
+    "func f(xs []int) {\n\tfor _, x := range xs {\n\t\tif x > 0 {\n\t\t\ta(x)\n"
+    "\t\t\tb(x)\n\t\t\tc(x)\n\t\t\td(x)\n\t\t}\n\t}\n}\n"
+)
+
+
+def test_a_file_declared_as_code_is_code_whatever_its_lines_look_like() -> None:
+    assert structural_class(GO, name="f.go") == "code"
+    assert structural_class("id,name,qty\n1,bolt,4\n2,nut,9\n", name="seed.sql") == "code"
+
+
+def test_indentation_tabs_make_no_table_row() -> None:
+    assert structural_class(GO) == "prose"
+
+
 def test_csv_sent_as_plain_text_is_tables() -> None:
     assert content_class(_text("rows.csv"), budgets=EVEN, mime_type="text/plain") == "tables"
 

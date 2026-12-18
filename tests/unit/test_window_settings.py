@@ -60,12 +60,11 @@ def test_the_bound_is_the_limit_less_the_margin() -> None:
 
 def test_a_setting_past_the_bound_is_used_at_the_bound(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "knowledge_window_tokens_prose", 900)
-    assert window_settings.window_budget("prose", TokenEmbedder(limit=512)) == 460
-    assert window_settings.window_budget("prose", TokenEmbedder(limit=0)) == 900
-    # A bound under the smallest window still leaves a window to cut.
-    assert window_settings.window_budget("prose", TokenEmbedder(limit=30)) == 32
     budgets = window_settings.window_budgets(TokenEmbedder(limit=512))
     assert budgets["prose"] == 460 and set(budgets) == set(CONTENT_CLASSES)
+    assert window_settings.window_budgets(TokenEmbedder(limit=0))["prose"] == 900
+    # A bound under the smallest window still leaves a window to cut.
+    assert window_settings.window_budgets(TokenEmbedder(limit=30))["prose"] == 32
 
 
 def test_a_window_spec_takes_the_class_budget_share_and_shape(
@@ -146,6 +145,14 @@ def test_startup_warns_once_per_setting_past_the_bound(
     assert warnings[0].startswith("knowledge window setting knowledge_window_tokens_prose=500")
     assert "knowledge_window_tokens_tables=461" in warnings[1]
     assert all(w.endswith("windows of that class use 460") for w in warnings)
+    # The defaults (400) pass a 256-token embedder's bound of 230 too, unwarned: only
+    # the two values someone set warn.
+    monkeypatch.setattr(window_settings, "get_embedder", lambda: TokenEmbedder(limit=256))
+    warnings = window_settings.warn_past_limit()
+    assert [w.split("=")[0] for w in warnings] == [
+        "knowledge window setting knowledge_window_tokens_prose",
+        "knowledge window setting knowledge_window_tokens_tables",
+    ]
     monkeypatch.setattr(window_settings, "get_embedder", lambda: TokenEmbedder(limit=0))
     assert window_settings.warn_past_limit() == []
 

@@ -2011,8 +2011,9 @@ def record_embed_input_cut(path: str) -> None:
 @public_only
 def record_knowledge_windows(content_class: str, n: int) -> None:
     """`n` document windows of one stored document version, by the content class they were
-    sized by (one of `content_class.CONTENT_CLASSES`)."""
-    if _knowledge_windows is None:
+    sized by (one of `content_class.CONTENT_CLASSES`); nothing for a version that planned
+    none (no class, or no window)."""
+    if _knowledge_windows is None or not (content_class and n):
         return
     try:
         _knowledge_windows.add(n, attributes={"content_class": content_class})

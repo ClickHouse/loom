@@ -340,6 +340,14 @@ async def test_a_text_too_long_to_sample_is_counted_unread(docs: Docs) -> None:
 
 
 @pytest.mark.asyncio
+async def test_as_many_documents_as_the_rule_needs_load_at_the_per_document_bound() -> None:
+    n = tune.MIN_SAMPLE_DOCUMENTS
+    rows = [_row(f"docs/{i}.md", "x" * tune.MAX_DOCUMENT_CHARS) for i in range(n)]
+    docs, unread = await tune._load("o", "ns", rows)
+    assert (len(docs), unread) == (n, 0)
+
+
+@pytest.mark.asyncio
 async def test_a_format_no_service_takes_drafts_a_route_to_one_that_declares_it(
     docs: Docs,
 ) -> None:

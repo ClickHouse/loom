@@ -2435,10 +2435,12 @@ describe("Assistant: document drafts", () => {
     await userEvent.click(screen.getByRole("button", { name: "What could be improved here?" }));
     const review = await screen.findByTestId("assistant-review");
     expect(within(review).getByTestId("tune-sample")).toHaveTextContent(
-      "Document sample: 30 of 30 live documents re-chunked at the current values (cap 50",
+      "Document sample: 30 of 30 live documents classed (cap 50",
+    );
+    expect(within(review).getByTestId("tune-sample")).toHaveTextContent(
+      "by content class: prose 30, the class with the most re-chunked at its current window",
     );
     expect(within(review).getByTestId("tune-sample")).toHaveTextContent("input limit 8,191 tokens");
-    expect(within(review).getByTestId("tune-sample")).toHaveTextContent("by content class: prose 30");
     const card = within(review).getByRole("listitem", { name: /Cut prose documents into windows of 800/ });
     expect(within(card).getByText("Document window (deployment setting)", { exact: false })).toBeInTheDocument();
     const preview = within(card).getByRole("table", { name: /Before and after/ });
