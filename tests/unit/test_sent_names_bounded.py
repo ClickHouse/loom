@@ -36,7 +36,7 @@ from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core import org_admins, ratelimit, tenant_slots
 from server.core.cell import ORG_MAX_BYTES
-from server.core.errors import register_exception_handler
+from server.core.errors import BACKEND_NOT_NOW, register_exception_handler
 from server.core.naming import NAMESPACE_MAX_LEN, sent_name_refusal, validate_namespace_name
 from server.erasure.app import handlers as erasure_handlers
 from server.identity.app import me_callers, me_routes, traffic_class_registry
@@ -946,6 +946,40 @@ def test_a_hidden_namespace_past_the_bound_keeps_its_erasure_status_from_an_org_
     assert (answered.scope_value, answered.requester) == (
         (scope_value, "someone") if reads else (None, None)
     )
+
+
+@pytest.mark.parametrize("error", BACKEND_NOT_NOW)
+@pytest.mark.parametrize("scope_type", ["namespace", "session"])
+def test_an_unread_hidden_set_answers_the_status_of_a_namespace_past_the_bound_as_an_unknown_id(
+    monkeypatch: pytest.MonkeyPatch, scope_type: str, error: type[Exception]
+) -> None:
+    """Fails when `erasure.status` of an erasure of a namespace no call may name raises for
+    an org admin while what an org-wide read hides from that admin cannot be read: a 503
+    or 504 would tell the caller the id exists. The read is refused as the server's."""
+    import server.auth.context as auth_context
+    from server.auth import fail_closed
+    from server.core import request_work
+
+    unread = AsyncMock(side_effect=error("grants could not be read"))
+    monkeypatch.setattr(auth_context, "org_wide_read_hidden", unread)
+    scope_value = _PAST
+    if scope_type == "session":
+        scope_value = json.dumps({"namespace": _PAST, "session_id": "s-1"})
+    row: Any = {
+        "org": ORG,
+        "scope_type": scope_type,
+        "scope_value": scope_value,
+        "requester": "someone",
+    }
+
+    async def _read() -> tuple[bool, bool]:
+        set_current_auth(_token(ORG, Role.ORG_ADMIN))
+        request_work.begin()
+        served = await erasure_handlers._authorize_status_read(row)
+        return served, fail_closed.answered_unverified()
+
+    assert asyncio.run(_read()) == (False, True)
+    unread.assert_awaited_once()
 
 
 _CREATOR = "human:carol"
