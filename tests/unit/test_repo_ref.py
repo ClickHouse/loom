@@ -11,7 +11,7 @@ from server.code.domain.index.remote import repo_tag
 from server.code.domain.index.repos import RegistryUnread
 from server.observability import degradations
 from server.tasks.app import repo_ref as repo_ref_app
-from server.tasks.domain.repo_ref import RepoRef, parse
+from server.tasks.domain.repo_ref import RepoRef, parse, run_repo_name
 
 ACME_ID = repo_tag("github.com/acme/api").removeprefix("repo:")
 
@@ -42,6 +42,67 @@ def test_a_url_with_user_info_names_the_id_and_owner_name_of_the_url_without_it(
     """Fails when a part of a URL's user info is read as its host, owner or name."""
     assert parse(ref) == RepoRef("f838eeb29e", "acme/api")
     assert parse(ref) == parse("https://git.example/acme/api.git")
+
+
+@pytest.mark.parametrize(
+    ("ref", "repo_id"),
+    [
+        ("https:///ci:made-up@git.example/acme/api", "8661f00ec7"),
+        ("https:/made-up@git.example/acme/api", "1ffd455c2a"),
+        ("ci:made/up@git.example/acme/api", "5d2a6d171d"),
+        ("ci:tok/en/more@git.example/acme/api", "77cb220951"),
+        ("https://proxy.example/https://ci:made-up@git.example/acme/api.git", "a4587eb6b9"),
+        (
+            "https://git.example/acme/api.git https://ci:made-up@git.example/acme/api.git",
+            "47b846fe51",
+        ),
+        ("https://git.example/acme/api@v2", "bfd493ed63"),
+        ("acme/api@v2", ""),
+    ],
+    ids=[
+        "empty-authority",
+        "one-slash",
+        "raw-slash-no-scheme",
+        "at-past-the-name",
+        "second-url",
+        "two-urls",
+        "at-in-the-name",
+        "owner-name-with-at",
+    ],
+)
+def test_a_reference_with_an_at_sign_in_or_after_its_name_names_its_id_and_no_name(
+    ref: str, repo_id: str
+) -> None:
+    """Fails when a name is derived from a reference whose name, or a reduced part after
+    it, holds an `@`: the text before an `@` the reader leaves can be a part of a user
+    info, so the run is named by its id."""
+    assert parse(ref) == RepoRef(repo_id, "")
+
+
+@pytest.mark.parametrize(
+    "ref",
+    ["made-up@git.example/acme/api", "first.last@corp.example@git.example:acme/api.git"],
+    ids=["login-no-scheme", "at-in-login"],
+)
+def test_an_at_sign_before_the_name_keeps_the_name(ref: str) -> None:
+    """Fails when the host before the name is judged with it: its `@` ends a login the
+    name is not cut from."""
+    assert parse(ref).name == "acme/api"
+
+
+@pytest.mark.parametrize(
+    ("stored", "shown"),
+    [
+        ("ci/made-up@git.example", ""),
+        ("made-up@git.example/acme", ""),
+        ("acme/api", "acme/api"),
+        ("", ""),
+        (None, ""),
+    ],
+)
+def test_a_stored_name_with_an_at_sign_is_answered_empty(stored: str | None, shown: str) -> None:
+    """Fails when a stored name that holds an `@` is answered or copied into a link."""
+    assert run_repo_name(stored) == shown
 
 
 def test_a_repo_tag_or_bare_id_names_the_id_and_no_name() -> None:

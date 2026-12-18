@@ -699,7 +699,13 @@ registry holds for it, in the form the value takes: its `repo:<id>` or id; its h
 port that is not the default, and path; its `owner/name`; or one of its code namespaces.
 A value that resolves and is none of these is stored with the repository's id and no
 name, and a stored text that is no such name is shown as an empty text: to store a name
-again, send the id, the `owner/name` or a code namespace of the repository. A refusal
+again, send the id, the `owner/name` or a code namespace of the repository. A run whose
+`repo` (`run.begin`, `run.progress`) the code index does not name for the caller takes
+its `owner/name` from the value only when neither that name nor a path part after it
+holds an `@`, since the text before an `@` can be a part of a user info. Any other
+value (`https://host/owner/name@v2` is one) files the run under the repository id it
+derives, with no name, and a run's stored name that holds an `@` is answered as an
+empty text. A refusal
 for a repository this server does not know, or the caller cannot read, names a value
 that holds neither `://` nor an `@` as written and any other as `host/owner/name`, or as
 much of that as the value holds. It names no reference when any part of the reduction

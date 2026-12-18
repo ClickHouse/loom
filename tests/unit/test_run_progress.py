@@ -290,6 +290,18 @@ async def test_the_repository_is_taken_only_while_the_run_has_none(
 
 
 @pytest.mark.asyncio
+async def test_a_report_stores_no_name_for_a_reference_with_an_at_sign_in_its_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a report whose reference holds an `@` in its name stores a name with
+    it: the run takes the id the reference derives, with no name."""
+    ch = _install(monkeypatch, ledger=_ledger(), state=_state())
+    await _report(repo="https:/made-up@git.example/acme/api")
+    (row,) = ch.inserted("run_state")
+    assert (row["repo_id"], row["repo_name"]) == ("1ffd455c2a", "")
+
+
+@pytest.mark.asyncio
 async def test_a_blacklisted_text_is_stored_empty_and_named(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -391,6 +403,29 @@ async def test_run_get_reads_the_idle_setting_for_an_open_turn(
     view = story["state"]
     assert view is not None and story["own"]
     assert (view.state, view.reason) == ((state, "idle") if state == "stuck" else (state, ""))
+
+
+@pytest.mark.parametrize(
+    ("stored", "shown"), [("ci/made-up@git.example", ""), ("acme/api", "acme/api")]
+)
+async def test_run_get_answers_a_stored_repository_name_with_an_at_sign_empty(
+    monkeypatch: pytest.MonkeyPatch, stored: str, shown: str
+) -> None:
+    """Fails when `run.get` answers a stored name that holds an `@` as the run's `repo`,
+    or names the repository by it to the run's person: both name it by its id."""
+    monkeypatch.setattr(run_progress, "naive_utc_now_ms", lambda: START + timedelta(minutes=5))
+    monkeypatch.setattr(run_progress, "decisions_for_runs", _no_decisions)
+    monkeypatch.setattr(settings, "run_presence_scope", "maintainers")
+    state = _state(repo_id="abc1234567", repo_name=stored)
+    ch = RecordingCH(strict=False).on("FROM loom.run_state FINAL", [state]).install(monkeypatch)
+    story = await run_progress.run_story(
+        ch, _ledger(), RunGetInput(org="o", namespace="n", run_id="r1")
+    )
+    view = story["state"]
+    assert view is not None and (view.repo, view.repo_id) == (shown, "abc1234567")
+    assert [v.name for v in story["visible_to"] if v.kind == "repo_maintainers"] == [
+        shown or "abc1234567"
+    ]
 
 
 def _asked_in(namespace: str, *, ago_min: int, run_ns: str = "n") -> dict[str, Any]:
@@ -884,6 +919,20 @@ async def test_a_reported_commit_copies_the_runs_person_whoever_reports_it(
         "s1",
     )
     assert second["branch"] == "feat/y"
+
+
+@pytest.mark.asyncio
+async def test_a_link_copies_no_stored_repository_name_with_an_at_sign(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a run's link copies a stored name that holds an `@`: the link keeps the
+    repository's id and no name."""
+    state = _state(repo_id="abc1234567", repo_name="ci/made-up@git.example")
+    ch = _links(_install(monkeypatch, ledger=_ledger(), state=state), monkeypatch)
+    out = await _report(commits=[{"sha": COMMIT_A}])
+    assert out.commits_recorded == 1 and out.skipped == []
+    (row,) = ch.inserted("code_run_links")
+    assert (row["repo_id"], row["repo_name"]) == ("abc1234567", "")
 
 
 @pytest.mark.asyncio

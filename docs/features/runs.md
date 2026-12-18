@@ -251,8 +251,10 @@ caller's own: its principal is one of the caller's spellings.
   and the repository's `owner/name` are cleaned the same way and never emptied.
 - **Repository.** An `owner/name` or a code namespace gets the repository's id, and an
   id gets the code index's `owner/name`, only when the caller may read the repository:
-  any other reference is stored as it reads, as one the code index does not hold. Once
-  the run has a repository id, a later `run.begin` or `run.progress` keeps it.
+  any other reference is stored as it reads, as one the code index does not hold, with
+  no name when its `owner/name`, or a path part after it, holds an `@`
+  ([how Loom reads a repository reference](code-index/repositories.md#how-loom-reads-a-repository-reference)).
+  Once the run has a repository id, a later `run.begin` or `run.progress` keeps it.
 - **Retries and closes.** A `run.begin` sent again keeps what the run reported (its turn,
   wait, `doing` and when it first reported) and opens a closed run again. One from a
   writer other than the run's person opens it again and changes none of its live state,

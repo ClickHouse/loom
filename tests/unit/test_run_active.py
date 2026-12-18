@@ -1257,6 +1257,20 @@ async def test_my_repos_asks_for_the_repositories_of_the_callers_active_runs(
 
 
 @pytest.mark.asyncio
+async def test_a_stored_repository_name_with_an_at_sign_is_answered_empty(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a run's stored name that holds an `@` is answered as its `repo`, or as
+    the name of a repository `my_repos` asks for: the repository is named by its id."""
+    unheld = "3333333333"  # the registry holds no repository of this id
+    rows = [_state("mine", repo_id=unheld, repo_name="ci/made-up@git.example")]
+    _install(monkeypatch, rows)
+    out = await _active(my_repos=True)
+    assert [(r.run_id, r.repo, r.repo_id) for r in out.runs] == [("mine", "", unheld)]
+    assert [(r.repo, r.repo_id) for r in out.repos_read] == [("", unheld)]
+
+
+@pytest.mark.asyncio
 @pytest.mark.usefixtures("acme")
 async def test_without_my_repos_the_presence_read_runs_beside_the_namespace_read(
     monkeypatch: pytest.MonkeyPatch, grants: _Grants
