@@ -193,7 +193,7 @@ knowledge_bulk_add = Operation(
 
 knowledge_get = Operation(
     name="knowledge.get",
-    # MCP serves it as the `loom_fetch` tool, the fetch beside `loom_search`.
+    # The fetch an agent looks for beside `loom_search`.
     mcp_tool="loom_fetch",
     input_model=KnowledgeGetInput,
     output_model=KnowledgeGetOutput,

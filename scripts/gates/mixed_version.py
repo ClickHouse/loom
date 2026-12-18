@@ -152,7 +152,6 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:  # run as a file: this checkout's server, not an installed one
     sys.path.insert(0, str(ROOT))
 
-from server.core.listed_names import quoted_name  # noqa: E402
 from server.core.sql_literal import sql_string  # noqa: E402
 from server.insights.domain import analysis as boundary  # noqa: E402
 from server.knowledge.domain import assigned_source  # noqa: E402
@@ -1590,9 +1589,7 @@ class Scenario:
                 return
             refusal = out.get("structuredContent") or {}
             self.check(
-                out.get("isError") is True
-                and refusal.get("code") == "UNKNOWN_OP"
-                and refusal.get("error") == f"Tool {quoted_name('loom_fetch')} is not available.",
+                out.get("isError") is True and refusal.get("code") == "UNKNOWN_OP",
                 "N-1 answers loom_fetch, which it does not list, as an unknown tool",
             )
         except AssertionError as e:

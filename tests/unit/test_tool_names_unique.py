@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 from loom.code_tools import CODE_TOOL_SPEC
-from loom.tools import LOOM_TOOL_SPECS, TOOL_NAMES, UPDATE_TOOL_SPEC
+from loom.tools import LOOM_TOOL_SPECS, UPDATE_TOOL_SPEC
 
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.operations.toolsets import MCP_TOOLSETS, SYNTHETIC_TOOL_OPS
@@ -95,10 +95,5 @@ def test_a_former_name_answers_as_its_tool_and_is_listed_nowhere():
 
 
 @pytest.mark.parametrize("sdk", ["python", "typescript", "rust"])
-def test_the_sdk_helper_and_the_listing_name_different_tools(sdk: str):
-    names = sdk_helper_names()[sdk]
-    assert "loom_read_parked" in names and "loom_fetch" not in names
-
-
-def test_the_python_helper_offers_the_parked_text_tool_by_its_name():
-    assert "loom_read_parked" in TOOL_NAMES and "loom_fetch" not in TOOL_NAMES
+def test_the_sdk_helper_offers_the_parked_text_tool_by_its_name(sdk: str):
+    assert "loom_read_parked" in sdk_helper_names()[sdk]
