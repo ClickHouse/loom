@@ -1562,6 +1562,21 @@ def test_an_add_whose_retention_was_not_applied_ends_with_1(
     assert _run(argv[:-2]) == 0
 
 
+def test_a_dry_run_whose_retention_was_not_applied_asks_for_the_add_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A dry run stores nothing: no source stands without the retention, so no remedy follows.
+    answer = {"name": "weekly", "kind": "recording", **UNAPPLIED}
+    _answers(monkeypatch, 200, answer)
+    argv = [*ADD_ZOOM, "--credential-file", _zoom_key(tmp_path), "--retention-days", "30"]
+    assert _run([*argv, "--dry-run"]) == 1
+    printed = capsys.readouterr()
+    assert json.loads(printed.out) == answer
+    assert printed.err.splitlines() == [
+        "not applied by this server: retention; try again after the upgrade"
+    ]
+
+
 def test_an_add_that_missed_two_fields_prints_one_line_and_each_remedy(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

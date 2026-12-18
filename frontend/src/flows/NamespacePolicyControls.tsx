@@ -3,6 +3,7 @@ import { Button } from "@clickhouse/click-ui/Button";
 import { NumberField } from "@clickhouse/click-ui/NumberField";
 import { Select } from "@clickhouse/click-ui/Select";
 import type { NamespaceInfo, NamespaceRegisterFields, ProposalPolicy } from "../api";
+import { NAMESPACE_FIELD_LABELS } from "../lib/namespaceFields";
 import { oneOf } from "../lib/oneOf";
 import { notAPerson } from "../lib/reviewPolicy";
 import { useStore } from "../lib/state";
@@ -214,7 +215,7 @@ export const NamespacePolicyControls = forwardRef<PolicyControlsHandle, Props>(f
   return (
     <>
       <fieldset className="min-w-0 space-y-3">
-        <legend className="mb-1 text-sm text-text">Proposals</legend>
+        <legend className="mb-1 text-sm text-text">{NAMESPACE_FIELD_LABELS.proposal_policy}</legend>
         <div>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             {countField("min_passes", "ns-proposal-min-passes", "Passed graded runs needed", "ns-proposal-ready-hint")}
@@ -267,7 +268,7 @@ export const NamespacePolicyControls = forwardRef<PolicyControlsHandle, Props>(f
 
       <div>
         <Select
-          label="Coverage sweep"
+          label={NAMESPACE_FIELD_LABELS.coverage_sweep}
           value={sweep[0]}
           disabled={locked}
           triggerProps={{ "aria-describedby": "ns-coverage-sweep-hint" }}
@@ -285,7 +286,7 @@ export const NamespacePolicyControls = forwardRef<PolicyControlsHandle, Props>(f
 
       <div>
         <Select
-          label="User corrections"
+          label={NAMESPACE_FIELD_LABELS.user_corrections}
           value={corrections[0]}
           disabled={locked}
           triggerProps={{ "aria-describedby": "ns-user-corrections-hint" }}

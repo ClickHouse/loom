@@ -657,8 +657,7 @@ async def _retention(args: argparse.Namespace, base_url: str | None) -> int:
                     body |= {"confirm": typed, "preview_sha256": would.get("preview_sha256")}
             answer = await agent.call(SET_RETENTION, body)
         except NotAppliedError as e:
-            print(_not_supported(", ".join(e.fields)), file=sys.stderr)
-            return EXIT_REFUSED
+            return _not_applied(e)
         except NotFound as e:
             if not e.detail.get("code"):  # a server a release behind: no route for the op
                 print(_not_supported(SET_RETENTION), file=sys.stderr)
@@ -690,6 +689,18 @@ async def _kind(agent: Any, name: str) -> str:
 
 def _not_supported(what: str) -> str:
     return CLI_TEXT["cli.not_supported"].format(field=what, what="changed")
+
+
+def _not_applied(e: NotAppliedError) -> int:
+    """A field of the change that the server answered without: the line both CLIs print
+    for it, and exit 1. The same change sent after the upgrade applies the field and leaves
+    what the server applied as it is, so the line asks for that, whatever the error counts
+    as stored."""
+    line = cli_output.NOT_APPLIED_LINE.format(
+        fields=", ".join(e.fields) or "a field", then=cli_output.THEN_RETRY
+    )
+    print(f"loom sources: {line}", file=sys.stderr)
+    return EXIT_REFUSED
 
 
 # ---------------------------------------------------------------- show
@@ -867,9 +878,8 @@ async def _links(args: argparse.Namespace, base_url: str | None) -> int:
                     ),
                     apply=links_command(args.name, args),
                 )
-        except NotAppliedError:
-            print(_LINKS_UNSUPPORTED, file=sys.stderr)
-            return EXIT_USAGE
+        except NotAppliedError as e:
+            return _not_applied(e)
         except LoomError as e:
             if e.code == "BAD_KIND":  # a replica a release behind refuses the update
                 print(_LINKS_UNSUPPORTED, file=sys.stderr)
@@ -919,12 +929,7 @@ async def _optout(args: argparse.Namespace, base_url: str | None) -> int:
                 await send("") if args.clear else await _optout_confirmed(send, args)
             )
         except NotAppliedError as e:
-            # The update carries the reaction alone, so it changed nothing: the next step is
-            # to ask again after the upgrade, whatever the error counts as stored.
-            fields = ", ".join(e.fields) or "optout_reaction"
-            line = cli_output.NOT_APPLIED_LINE.format(fields=fields, then=cli_output.THEN_RETRY)
-            print(f"loom sources: {line}", file=sys.stderr)
-            return EXIT_REFUSED
+            return _not_applied(e)
         except LoomError as e:
             message = e.detail.get("message") if isinstance(e.detail, Mapping) else None
             print(f"loom sources: {e.code}: {_line(message or e)}", file=sys.stderr)

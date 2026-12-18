@@ -749,11 +749,15 @@ function LinksSection({
     setBusy(true);
     setError(null);
     try {
-      const body = confirm ? { recording_links: next, confirm } : { recording_links: next };
-      const out = await updateKnowledgeSource({ org, namespace }, name, body);
+      const out = await updateKnowledgeSource(
+        { org, namespace },
+        name,
+        confirm ? { recording_links: next, confirm } : { recording_links: next },
+      );
       if (!mounted.current) return;
       // A replica a release behind names the field it did not apply: the typed name stays.
-      requireApplied("knowledge.source.update", out, Object.keys(body), {
+      // The line names the setting alone: `confirm` only guards it.
+      requireApplied("knowledge.source.update", out, ["recording_links"], {
         governance: true,
         labels: SOURCE_FIELD_LABELS,
       });
@@ -888,12 +892,15 @@ function OptoutField({
     setScopeMissing(false);
     setCleared(false);
     try {
-      const body = confirm ? { optout_reaction: next, confirm } : { optout_reaction: next };
-      const out = await updateKnowledgeSource({ org, namespace }, name, body);
+      const out = await updateKnowledgeSource(
+        { org, namespace },
+        name,
+        confirm ? { optout_reaction: next, confirm } : { optout_reaction: next },
+      );
       if (!mounted.current) return;
       // A replica a release behind names the field it did not apply: the field and the
-      // typed name stay.
-      requireApplied("knowledge.source.update", out, Object.keys(body), {
+      // typed name stay. The line names the setting alone: `confirm` only guards it.
+      requireApplied("knowledge.source.update", out, ["optout_reaction"], {
         governance: true,
         labels: SOURCE_FIELD_LABELS,
       });

@@ -2385,18 +2385,18 @@ export function slackErrorShown(
   return !channels.some((c) => c.status === "not_in_channel" && sync.error === `not_in_channel: #${c.name || c.id}`);
 }
 
-/** Read again answered by an older build, which does not read `read_again` and refuses an
- *  update that changes nothing else. */
-export const READ_AGAIN_NOT_APPLIED =
-  "The server that answered did not apply read_again: a Loom process runs an older build; retry once the rollout is done.";
-
-/** The words a source form shows for each field an older server may not apply. */
+/** The words a source form shows for each field it sends that an older server may not
+ *  apply. */
 export const SOURCE_FIELD_LABELS: Readonly<Record<string, string>> = {
   repo: "the repository",
   members_notified: "the statement that members were told",
   recording_links: "recording links",
   retention: "retention",
   optout_reaction: "the opt-out reaction",
+  read_again: "reading the channel again",
+  add_links: "the links to add",
+  remove_items: "the items to remove",
+  mine_decisions: MINE_DECISIONS_LABEL,
 };
 
 /** The next step after an add stored without the field: the source exists, so adding it

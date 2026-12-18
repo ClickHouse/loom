@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 from loom import cli, cli_source_rules, cli_sources
 from loom.cli_sources import _body
-from loom.ops import OPS
+from loom.ops import APPLIED_FIELDS, OPS
 
 from server.cli.login import SDK_COMMANDS
 from tests.unit.cli_commands import parsed
@@ -287,6 +287,21 @@ def test_a_server_without_the_op_changes_nothing(
     assert code == 1
     assert "does not support knowledge.source.set_retention" in err
     assert "nothing was changed" in err
+
+
+def test_a_retention_field_the_server_did_not_apply_ends_with_1(
+    wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The SDK checks the field, and the server that answered names it as ignored.
+    monkeypatch.setitem(APPLIED_FIELDS, SET, {"retention_scope": ""})
+    wired(
+        ScriptedServer(knowledge_source_set_retention=[_answer(ignored_args=["retention_scope"])])
+    )
+    code, out, err = _run(capsys, "retention", "--retention-scope", "all")
+    assert code == 1 and out == ""
+    assert err.strip() == (
+        "loom sources: not applied by this server: retention_scope; try again after the upgrade"
+    )
 
 
 # ---- show ----
@@ -610,13 +625,19 @@ def test_links_flags_that_do_not_go_together_exit_2(
 def test_a_server_without_recording_links_changes_nothing(
     wired: Wire, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    unsupported = (
-        "Not changed: the server that answered does not support recording links yet. Try again."
-    )
+    # An answer that names the fields it ignored: the line both CLIs print, and exit 1.
     ignored = _updated(ignored_args=["recording_links", "confirm"])
     wired(ScriptedServer(knowledge_source_update=[ignored]))
     code, out, err = _links(capsys, "--on", "--confirm", WEEKLY)
-    assert code == 2 and out == "" and err.strip() == unsupported
+    assert code == 1 and out == ""
+    assert err.strip() == (
+        "loom sources: not applied by this server: recording_links, confirm; "
+        "try again after the upgrade"
+    )
+    # A replica that refuses the update for the source's kind keeps its own words.
+    unsupported = (
+        "Not changed: the server that answered does not support recording links yet. Try again."
+    )
     wired(ScriptedServer(knowledge_source_update=[_refused(422, "BAD_KIND")]))
     code, _, err = _links(capsys, "--off")
     assert code == 2 and err.strip() == unsupported

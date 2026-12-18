@@ -35,7 +35,7 @@ import { humanizeError } from "../lib/errorWords";
 import { fmtInt } from "../lib/format";
 import { isOpAbsent } from "../lib/opAbsent";
 import { docsText } from "../lib/docsText";
-import { NotAppliedError, requireApplied } from "../lib/notApplied";
+import { notApplied, notAppliedLine } from "../lib/notApplied";
 
 const MARKDOWN_DOCUMENTS = "Markdown files as documents";
 const OFF_CONFIRM = "The documents made from this repository's files are removed from search.";
@@ -48,6 +48,12 @@ const ANCHOR_LABELS = {
   auto_anchor_exclude: docsText("ui.settings.excluded_paths"),
   body_marks: docsText("ui.settings.body_marks"),
 };
+// The key of the form that holds each anchor field.
+const ANCHOR_KEYS = {
+  auto_anchors: "auto_anchors",
+  auto_anchor_exclude: "exclude",
+  body_marks: "body_marks",
+} as const satisfies Record<keyof CodeRepoAnchorOptions, keyof Option>;
 
 /** The option as the form holds it: the globs one per line. The anchor options are null
  *  where the server serves none. */
@@ -148,7 +154,7 @@ export function RepoMarkdownDocuments({
   const [draft, setDraft] = useState<Option>(saved);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
-  // A save an older server answered without an anchor field: the form stays as edited.
+  // A save an older server answered without an anchor field: that field stays as edited.
   const [unapplied, setUnapplied] = useState("");
   const [absent, setAbsent] = useState(false);
   const id = useId();
@@ -214,7 +220,9 @@ export function RepoMarkdownDocuments({
 
   // Writes the option and takes the answer as stored; null from a turn-on the person
   // cancelled. An answer that names a field of `sent` (the anchor fields the write carried)
-  // as ignored is no success: the form keeps the draft and says what was not applied.
+  // as ignored is no success: the server stored the other fields, which the form and the
+  // card take, and kept the ignored ones as they were, which the form keeps as edited, so
+  // Save sends them again. The form says what was not applied, and no toast says saved.
   const store = async (
     write: () => Promise<(StoredOption & { ignored_args?: string[] }) | null>,
     sent: readonly string[] = [],
@@ -226,21 +234,25 @@ export function RepoMarkdownDocuments({
       const out = await write();
       if (!out) return;
       justStored.current = true;
-      requireApplied("code.repo.set_documents", out, sent, { labels: ANCHOR_LABELS });
-      const stored = storedOf(out);
+      const missed = notApplied(out, sent) as (keyof typeof ANCHOR_KEYS)[];
+      const stored: StoredOption = Object.assign(storedOf(out), Object.fromEntries(missed.map((f) => [f, entry[f]])));
       const next = optionOf(stored);
+      const edited = Object.fromEntries(missed.map((f) => [ANCHOR_KEYS[f], draft[ANCHOR_KEYS[f]]]));
       setSaved(next);
-      setDraft(next);
+      setDraft({ ...next, ...edited });
+      onSaved(stored);
+      if (missed.length) {
+        setUnapplied(notAppliedLine(missed, { labels: ANCHOR_LABELS }));
+        return;
+      }
       toast(
         next.enabled
           ? `The next ingest pass of ${repo} brings its Markdown files over as documents`
           : `The next ingest pass of ${repo} removes the documents made from its files`,
         "ok",
       );
-      onSaved(stored);
     } catch (e) {
-      if (e instanceof NotAppliedError) setUnapplied(e.message);
-      else if (isOpAbsent(e)) setAbsent(true);
+      if (isOpAbsent(e)) setAbsent(true);
       else setError(humanizeError(e));
     } finally {
       setSaving(false);

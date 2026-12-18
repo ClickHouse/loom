@@ -36,7 +36,7 @@ import { AgentDraftsControl, ProtectedPrefixesControl } from "./DocumentRulesCon
 import { NamespaceVectorSearchControl } from "./NamespaceVectorSearchControl";
 import { SqlAccessLine } from "./SqlAccessLine";
 import { NamespaceAnchorSettings } from "../components/docs/NamespaceAnchorSettings";
-import { docsText } from "../lib/docsText";
+import { NAMESPACE_FIELD_LABELS } from "../lib/namespaceFields";
 import { notApplied, notAppliedLine, requireApplied } from "../lib/notApplied";
 
 // What a turn-on of the review rule is told while a rollout is under way.
@@ -44,27 +44,6 @@ const ROLLOUT_UNFINISHED = "Not every replica enforces the policy yet. Try again
 // The server's words for a turn-on refused until every replica enforces the rule
 // (server/identity/app/namespace.py).
 const ROLLOUT_REFUSAL = "not every replica enforces the review policy";
-
-// The words each field's control shows, for the line of a save that an older server
-// answered without the field.
-const NAMESPACE_FIELD_LABELS: Readonly<Record<string, string>> = {
-  description: "Description",
-  captured_conflict_policy: "Captured-memory conflicts",
-  captured_conflict_confidence: "Minimum confidence",
-  visibility: "Visibility",
-  daily_cost_cap_usd: "Daily cost cap (USD)",
-  daily_user_cost_cap_usd: "Daily cap per user (USD)",
-  budget_alert_inbox: "Budget warning inbox",
-  join_policy: "How people join",
-  requires_approval: "Require approval for viewer (read-only) joins too",
-  capture_generation_io: "Record what I search and what I store, for debugging",
-  proposal_policy: "Proposals",
-  coverage_sweep: "Coverage sweep",
-  user_corrections: "User corrections",
-  curator_mode: "Curator",
-  document_review: docsText("ui.review.agent_drafts"),
-  protected_prefixes: docsText("ui.review.prefixes"),
-};
 
 const REPO_JOIN_RULES = [
   ["open", "Open", "Anyone in the org joins instantly as a reader."],
@@ -373,7 +352,7 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
               <div className="min-w-0 flex-1">
                 <TextField
                   id="ns-settings-description"
-                  label="Description"
+                  label={NAMESPACE_FIELD_LABELS.description}
                   value={descDraft}
                   disabled={locked}
                   onChange={(value) => {
@@ -402,7 +381,7 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
               <>
                 <div>
                   <Select
-                    label="Captured-memory conflicts"
+                    label={NAMESPACE_FIELD_LABELS.captured_conflict_policy}
                     value={ns.captured_conflict_policy ?? "manual_review"}
                     disabled={locked}
                     onSelect={(value) => {
@@ -430,7 +409,7 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
                     <div className="mt-2 max-w-48">
                       <NumberField
                         id="ns-captured-conflict-confidence"
-                        label="Minimum confidence"
+                        label={NAMESPACE_FIELD_LABELS.captured_conflict_confidence}
                         step="0.01"
                         min="0.5"
                         max="1"
@@ -448,7 +427,7 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
                 </div>
                 {/* A Select, not radios: each pick saves, and arrow keys in a radio group pick. */}
                 <Select
-                  label="Visibility"
+                  label={NAMESPACE_FIELD_LABELS.visibility}
                   value={visibility}
                   disabled={locked}
                   onSelect={(v) => {
@@ -475,7 +454,7 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
                     <div className="w-32">
                       <NumberField
                         id="ns-cost-cap"
-                        label="Daily cost cap (USD)"
+                        label={NAMESPACE_FIELD_LABELS.daily_cost_cap_usd}
                         step="0.01"
                         min="0"
                         value={capDraft ?? String(ns.daily_cost_cap_usd ?? 0)}
@@ -508,7 +487,7 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
 
             <div>
               <Select
-                label="How people join"
+                label={NAMESPACE_FIELD_LABELS.join_policy}
                 value={joinPolicy}
                 disabled={locked}
                 onSelect={(v) => {
@@ -545,7 +524,7 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
               <>
                 <div>
                   <Checkbox
-                    label="Require approval for viewer (read-only) joins too"
+                    label={NAMESPACE_FIELD_LABELS.requires_approval}
                     aria-describedby="ns-requires-approval-hint"
                     checked={!!ns.requires_approval}
                     disabled={locked}
@@ -565,7 +544,7 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
                 silently re-enable someone. */}
                 <div>
                   <Checkbox
-                    label="Record what I search and what I store, for debugging"
+                    label={NAMESPACE_FIELD_LABELS.capture_generation_io}
                     aria-describedby="ns-capture-hint"
                     checked={ns.capture_generation_io === true}
                     disabled={locked}

@@ -53,6 +53,7 @@ from typing import Any
 from urllib.parse import urljoin
 
 from server.cli._client import (
+    NOT_APPLIED_LINE,
     THEN_RETRY,
     UNDECLARED_HINT,
     add_client_options,
@@ -66,7 +67,6 @@ from server.cli._client import (
     post_op,
     print_notes,
     printed_command,
-    refuse_unapplied,
     refused_for_agent,
     sdk_words,
     server_shown,
@@ -1199,7 +1199,8 @@ def _cmd_add(args: argparse.Namespace) -> int:
     if args.kind.strip().lower() == "slack" and (args.dry_run or "members_notified" not in body):
         return _slack_dry_run(args, body)
     after = {"retention": f"  {_retention_command(args)}"} if retention else {}
-    check = _AppliedCheck(body, after, stored=True)
+    # A dry run stores nothing, so its line asks for the add again after the upgrade.
+    check = _AppliedCheck(body, after, stored=not args.dry_run)
     code = check.exit_code(_call(args, "knowledge.source.add", body, show=check, whole=True))
     if code or args.dry_run or not args.follow_store:
         return code
@@ -1306,9 +1307,9 @@ def _slack_dry_run(args: argparse.Namespace, body: dict[str, Any]) -> int:
 class _AppliedCheck:
     """An answer's `show`: the answer as JSON, then on stderr, for the fields of `_CHECKED`
     the request sent and the answer's `ignored_args` names (an older server answers without
-    applying them), one not-applied line for them all, then each one's `_REMEDY` and its
-    line of `after`. `stored`: the request was an add, whose source now stands without
-    them, so the line says so and never asks for the add again."""
+    applying them), one not-applied line for them all. `stored`: the request was an add
+    that made the source, which now stands without them, so the line says so, never asks
+    for the add again, and each field's `_REMEDY` and line of `after` follow it."""
 
     def __init__(
         self, body: dict[str, Any], after: Mapping[str, str] | None = None, *, stored: bool = False
@@ -1324,7 +1325,10 @@ class _AppliedCheck:
         if not self.missed:
             return
         then = stored_without(self.missed, "the source") if self.stored else THEN_RETRY
-        refuse_unapplied(out, self.missed, then=then)
+        sys.stdout.flush()  # the answer, whole, before the line
+        print(NOT_APPLIED_LINE.format(fields=", ".join(self.missed), then=then), file=sys.stderr)
+        if not self.stored:
+            return
         for field in self.missed:
             for line in (_REMEDY.get(field), self.after.get(field)):
                 if line:

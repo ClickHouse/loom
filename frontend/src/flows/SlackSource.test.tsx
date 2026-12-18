@@ -421,6 +421,20 @@ describe("editing a slack source's channels", () => {
     expect(screen.queryByText(/^The notice changed/)).toBeNull();
   });
 
+  // Fails when a switch an older server ignored reads as saved, or its line shows the wire name.
+  it("says a mining switch the server did not apply in the switch's own words", async () => {
+    vi.mocked(updateKnowledgeSource).mockResolvedValueOnce({ ...UPDATED, ignored_args: ["mine_decisions"] } as never);
+    const { onClose, onUpdated } = editSlack();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("switch", { name: "Mine decisions from these documents" }));
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "Not applied by this server: Mine decisions from these documents. Try again after the upgrade.",
+    );
+    expect(onUpdated).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
   it("checks added links with a changed switch, so the notice is the one the save makes true", async () => {
     const mined = `${NOTICE} A language model reads them to find decisions.`;
     vi.mocked(parseKnowledgeSourceLinks).mockResolvedValue({

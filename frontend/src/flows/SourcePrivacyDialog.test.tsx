@@ -629,12 +629,12 @@ describe("SourcePrivacyDialog: links", () => {
   });
 
   // Fails when a confirmed links change the server did not apply closes the step, flips
-  // the switch, toasts or tells the parent it changed.
+  // the switch, toasts or tells the parent it changed, or its line names the confirm.
   it("keeps the confirm step open when the confirmed change was not applied", async () => {
     vi.mocked(inspectKnowledgeSource).mockResolvedValue(detail());
     vi.mocked(updateKnowledgeSource)
       .mockRejectedValueOnce(refused(422, "CONFIRM_REQUIRED", { transcripts: 1030 }))
-      .mockResolvedValueOnce({ name: NAME, ignored_args: ["recording_links"] } as never);
+      .mockResolvedValueOnce({ name: NAME, ignored_args: ["recording_links", "confirm"] } as never);
     const { user, onChanged } = open();
     await user.click(await screen.findByRole("switch", { name: "Recording links" }));
     await user.type(await screen.findByRole("textbox", { name: `Type ${NAME} to confirm` }), NAME);
@@ -1136,11 +1136,11 @@ describe("SourcePrivacyDialog: a Slack source", () => {
   });
 
   // Fails when a confirmed reaction the server did not apply closes the step, toasts or
-  // tells the parent it changed.
+  // tells the parent it changed, or its line names the confirm.
   it("keeps the confirm step open when the confirmed reaction was not applied", async () => {
     vi.mocked(updateKnowledgeSource)
       .mockRejectedValueOnce(refused(422, "CONFIRM_REQUIRED", { documents: 1234 }))
-      .mockResolvedValueOnce({ name: NAME, ignored_args: ["optout_reaction"] } as never);
+      .mockResolvedValueOnce({ name: NAME, ignored_args: ["confirm", "optout_reaction"] } as never);
     const { user, onChanged } = await openSlack();
     await user.type(field(), "no_entry_sign");
     await user.click(screen.getByRole("button", { name: "Save reaction" }));
