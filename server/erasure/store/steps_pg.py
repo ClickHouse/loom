@@ -3379,10 +3379,10 @@ async def pg_holds_namespace(org: str, namespace: str) -> bool:
     definition, an original's catalog row or upload record, an active document source, a
     push setup, a live mirror, a pending source retirement, a record head, a job, a learning
     candidate or supporter, a task, a conversation thread head, a working-memory block, a
-    conflict allowlist pair, a live repository entry, a live grant, a live tree row, a shared
-    head or a context offload head of (org, namespace): one committed but not yet delivered
-    to ClickHouse is in no census table there, a block, a pair or an offload head, never
-    sent there, is in none, and a grant's or a tree row's ClickHouse row is frozen
+    conflict allowlist pair, a live repository entry, a live grant, a live tree row, a
+    shared head or a context offload head of (org, namespace): one committed but not yet
+    delivered to ClickHouse is in no census table there, a block, a pair or an offload head,
+    never sent there, is in none, and a grant's or a tree row's ClickHouse row is frozen
     (`PG_IN_USE_FROZEN`).
 
     Raises `mode_steps.StepOpen` until the step that fills each head of `PG_IN_USE_LIVE` has
