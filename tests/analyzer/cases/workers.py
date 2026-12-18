@@ -197,23 +197,25 @@ async def _usage_reconcile(ch: RecordingCH, c: dict[str, Any]) -> None:
     await usage.usage_slice_totals(ORG, after, upto, since=at, before=at, ch=ch)
 
 
-def _many(width: int) -> list[str]:
-    """1,100 names of `width` characters: at 64, more than one bound parameter carries
+def _many() -> list[str]:
+    """1,100 names of 64 characters: more than one bound parameter carries
     (`ch_params.FIELD_BYTES`), so a statement binds them in two."""
-    return [f"m{i:0{width - 1}d}" for i in range(1100)]
+    return [f"m{i:063d}" for i in range(1100)]
 
 
 async def _admin_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     """Every reader of the admin store, by its signature: as an operator and as any other
-    caller, with no hidden pair and with a pair list that needs two parameters, and
-    `fleet_cost` in each grouping. The combination holds a flag for the pair list, not
-    the pairs: a drive's error line prints the combination whole."""
+    caller, over one org and over an org list that needs two parameters, with no hidden
+    pair and with a pair list that needs two parameters, and `fleet_cost` in each
+    grouping. The combination holds a flag for each list, not its names: a drive's error
+    line prints the combination whole."""
     import inspect
 
     from server.insights.store import admin as admin_repo
 
     org = ORG if c["scoped"] else None
-    hidden = [(ORG, name) for name in _many(64)] if c["hidden"] == "two_parameters" else []
+    orgs = _many() if c["orgs"] == "two_parameters" else [ORG]
+    hidden = [(ORG, name) for name in _many()] if c["hidden"] == "two_parameters" else []
     for name, fn in inspect.getmembers(admin_repo, inspect.iscoroutinefunction):
         if name.startswith("_") or name == "list_loom_tables":
             continue
@@ -228,7 +230,7 @@ async def _admin_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
                 if pname in ("org", "namespace") and org is not None:
                     kwargs[pname] = org if pname == "org" else NS
                 elif pname == "orgs" and org is not None:
-                    kwargs[pname] = [org]
+                    kwargs[pname] = orgs
                 elif pname == "operator":
                     kwargs[pname] = c["operator"]
                 elif pname == "hidden":
@@ -273,7 +275,7 @@ async def _restricted_sets(ch: RecordingCH, c: dict[str, Any]) -> None:
     reads: of one org, and of an org list that needs two parameters."""
     from server.identity.app import namespace_classification
 
-    orgs = _many(64) if c["orgs"] == "two_parameters" else [ORG]
+    orgs = _many() if c["orgs"] == "two_parameters" else [ORG]
     await namespace_classification.restricted_sets(orgs)
 
 
@@ -1093,6 +1095,7 @@ def cases() -> list[Case]:
             {
                 "scoped": (False, True),
                 "operator": (False, True),
+                "orgs": ("one", "two_parameters"),
                 "hidden": ("none", "two_parameters"),
                 "group_by": ("namespace", "agent", "org"),
             },
