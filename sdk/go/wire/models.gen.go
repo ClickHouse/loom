@@ -5584,26 +5584,28 @@ type CostSummaryOutput struct {
 
 // CostSummaryRow is a model used by Loom operations.
 type CostSummaryRow struct {
-	Namespace     Optional[string] `json:"namespace,omitempty"`
-	Agent         Optional[string] `json:"agent,omitempty"`
-	Day           Optional[string] `json:"day,omitempty"`
-	Operation     Optional[string] `json:"operation,omitempty"`
-	MemoryKey     Optional[string] `json:"memory_key,omitempty"`
-	UserID        Optional[string] `json:"user_id,omitempty"`
-	Model         Optional[string] `json:"model,omitempty"`
-	TrafficClass  Optional[string] `json:"traffic_class,omitempty"`
-	InstanceLabel Optional[string] `json:"instance_label,omitempty"`
-	BuildCommit   Optional[string] `json:"build_commit,omitempty"`
-	Ops           int64            `json:"ops"`
-	Errors        int64            `json:"errors"`
-	Tokens        int64            `json:"tokens"`
-	EmbedTokens   int64            `json:"embed_tokens"`
-	CostUsd       float64          `json:"cost_usd"`
-	LatencyP50Ms  float64          `json:"latency_p50_ms"`
-	LatencyP95Ms  float64          `json:"latency_p95_ms"`
-	LatencyP99Ms  float64          `json:"latency_p99_ms"`
-	CacheHits     *int64           `json:"cache_hits,omitempty"`
-	CacheSavedUsd *float64         `json:"cache_saved_usd,omitempty"`
+	Namespace           Optional[string] `json:"namespace,omitempty"`
+	Agent               Optional[string] `json:"agent,omitempty"`
+	Day                 Optional[string] `json:"day,omitempty"`
+	Operation           Optional[string] `json:"operation,omitempty"`
+	MemoryKey           Optional[string] `json:"memory_key,omitempty"`
+	UserID              Optional[string] `json:"user_id,omitempty"`
+	Model               Optional[string] `json:"model,omitempty"`
+	TrafficClass        Optional[string] `json:"traffic_class,omitempty"`
+	InstanceLabel       Optional[string] `json:"instance_label,omitempty"`
+	BuildCommit         Optional[string] `json:"build_commit,omitempty"`
+	Ops                 int64            `json:"ops"`
+	Errors              int64            `json:"errors"`
+	Tokens              int64            `json:"tokens"`
+	EmbedTokens         int64            `json:"embed_tokens"`
+	CostUsd             float64          `json:"cost_usd"`
+	LatencyP50Ms        float64          `json:"latency_p50_ms"`
+	LatencyP95Ms        float64          `json:"latency_p95_ms"`
+	LatencyP99Ms        float64          `json:"latency_p99_ms"`
+	CacheHits           *int64           `json:"cache_hits,omitempty"`
+	CacheSavedUsd       *float64         `json:"cache_saved_usd,omitempty"`
+	ResponseTokens      Optional[int64]  `json:"response_tokens,omitempty"`
+	ResponseTokensBasis *string          `json:"response_tokens_basis,omitempty"`
 }
 
 // CountBlock is a model used by Loom operations.
@@ -17049,12 +17051,13 @@ type OrgListInput struct {
 
 // OrgListOutput is the response from org.list.
 type OrgListOutput struct {
-	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored    *bool              `json:"mirrored,omitempty"`
-	Degraded    *[]string          `json:"degraded,omitempty"`
-	Orgs        []Org              `json:"orgs"`
-	NextCursor  string             `json:"next_cursor"`
+	IgnoredArgs  *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean   *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored     *bool              `json:"mirrored,omitempty"`
+	Degraded     *[]string          `json:"degraded,omitempty"`
+	Orgs         []Org              `json:"orgs"`
+	NextCursor   string             `json:"next_cursor"`
+	Unregistered *[]string          `json:"unregistered,omitempty"`
 }
 
 // OrgModelCallsInput is the request to org.model_calls.
@@ -23716,6 +23719,8 @@ type WouldDelete struct {
 	DecisionsExact   *bool                `json:"decisions_exact,omitempty"`
 	DocumentsOnHold  Optional[int64]      `json:"documents_on_hold,omitempty"`
 	UnknownTime      int64                `json:"unknown_time"`
+	Shortened        *int64               `json:"shortened,omitempty"`
+	ShortenedOnHold  Optional[int64]      `json:"shortened_on_hold,omitempty"`
 	AsOf             string               `json:"as_of"`
 	ExpiresAt        string               `json:"expires_at"`
 	PreviewSHA256    *string              `json:"preview_sha256,omitempty"`

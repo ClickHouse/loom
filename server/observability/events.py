@@ -105,9 +105,8 @@ class AgentEvent:
     # request's own `consumer`, else the token's subject class. Its own
     # column; `args` carries the raw request value too.
     consumer: str = ""
-    # Size of what the call handed back to the agent, in tokens (len of the
-    # serialized response JSON / 4 — the chars/4 estimate the MCP listing
-    # budget uses). 0 = unknown (a failed call).
+    # Size of what the call handed back to the agent, in estimated tokens (UTF-8
+    # bytes / 4 by content class, `token_estimate`). 0 = unknown (a failed call).
     # The LLM columns above are what the server spent; this
     # is what the agent has to read.
     response_tokens: int = 0

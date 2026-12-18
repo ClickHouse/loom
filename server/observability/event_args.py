@@ -1073,23 +1073,6 @@ def marked_request_args(args: dict[str, str]) -> dict[str, str]:
     return kept
 
 
-def response_tokens_of(result: Any) -> int:
-    """Tokens the agent has to read for this response: len(JSON) / 4, the
-    same chars/4 estimate the MCP listing budget uses. A pydantic model is
-    dumped first; `None` (a failed
-    call, an op with no result) is 0. Bounded to the UInt32 column and never
-    raises — a response that will not serialize is 0, not a dropped event."""
-    if result is None:
-        return 0
-    try:
-        if hasattr(result, "model_dump"):
-            result = result.model_dump(mode="json")
-        text = json.dumps(result, default=str, separators=(",", ":"), ensure_ascii=False)
-        return min(len(text) // 4, 0xFFFFFFFF)
-    except Exception:  # noqa: BLE001 — the size is telemetry, never a failure
-        return 0
-
-
 __all__ = [
     "IDENTIFIER_KEYS",
     "IDENTITY_KEYS",
@@ -1102,5 +1085,4 @@ __all__ = [
     "project_result",
     "request_work_columns",
     "request_work_stage_columns",
-    "response_tokens_of",
 ]

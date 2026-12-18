@@ -43,8 +43,9 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "sdk" / "python"))
 sys.path.insert(0, str(ROOT))
 
+from server.core import pg  # noqa: E402
 from tests.integration._eventually import eventually  # noqa: E402
-from tests.integration._resources import unique_org  # noqa: E402
+from tests.integration._resources import in_postgres, unique_org  # noqa: E402
 
 ORG = unique_org("conflicts")
 
@@ -631,13 +632,49 @@ async def test_a_pair_without_hashes_allows_nothing(control_plane_url, mint_test
         assert len(await a.conflicts.allowlist_list()) == 1
 
 
+async def _eight_allows(a: Any) -> tuple[dict[str, Any], dict[str, Any], list[str]]:
+    """Eight concurrent allows of one pair, half naming the definitions in the other
+    order, each answered resolved: the pair's two sides and the reasons sent."""
+    await _define(a, PLAIN_KEY, THIRTY)
+    await _define(a, FINANCE_KEY, NINETY)
+    by_key = (await _dispute(a))["by_key"]
+    plain, finance = by_key[PLAIN_KEY], by_key[FINANCE_KEY]
+    reasons = [f"decision {i}" for i in range(8)]
+    outs = await asyncio.gather(
+        *(
+            _allow_both(a, *((plain, finance) if i % 2 else (finance, plain)), reason=reason)
+            for i, reason in enumerate(reasons)
+        )
+    )
+    assert [o["resolved"] for o in outs] == [True] * 8
+    return plain, finance, reasons
+
+
+async def _one_exception(a: Any) -> None:
+    """The pair holds one exception, and the dispute reads as allowed."""
+    assert len(await a.conflicts.allowlist_list()) == 1
+    dispute = await _dispute(a)
+    assert (dispute["state"], [e["current"] for e in dispute["exceptions"]]) == (
+        "allowed",
+        [True],
+    )
+
+
+def _own_keys(row: Any, plain: dict[str, Any], finance: dict[str, Any]) -> None:
+    assert (row["memory_key_a"], row["content_sha256_a"]) == (
+        FINANCE_KEY,
+        finance["content_sha256"],
+    )
+    assert (row["memory_key_b"], row["content_sha256_b"]) == (PLAIN_KEY, plain["content_sha256"])
+
+
 @pytest.mark.asyncio
+@pytest.mark.skipif(pg.enabled(), reason="the ClickHouse authority's rows; Postgres's below")
 async def test_two_allows_of_one_pair_at_once_leave_one_exception(
     control_plane_url, mint_test_token
 ) -> None:
-    """Eight concurrent allows of one pair, half naming the definitions in the other
-    order. Fails when two rows are live for the pair, or when a stored row holds a hash
-    under the key of the other definition."""
+    """Fails when two rows are live for the pair after `_eight_allows`, or when a stored row
+    holds a hash under the key of the other definition."""
     from loom import Agent
 
     from server.core.ch import get_client
@@ -647,19 +684,7 @@ async def test_two_allows_of_one_pair_at_once_leave_one_exception(
     async with Agent(
         org=ORG, namespace=ns, agent="t", base_url=control_plane_url, api_key=tok
     ) as a:
-        await _define(a, PLAIN_KEY, THIRTY)
-        await _define(a, FINANCE_KEY, NINETY)
-        by_key = (await _dispute(a))["by_key"]
-        plain, finance = by_key[PLAIN_KEY], by_key[FINANCE_KEY]
-        reasons = [f"decision {i}" for i in range(8)]
-        outs = await asyncio.gather(
-            *(
-                _allow_both(a, *((plain, finance) if i % 2 else (finance, plain)), reason=reason)
-                for i, reason in enumerate(reasons)
-            )
-        )
-        assert [o["resolved"] for o in outs] == [True] * 8
-
+        plain, finance, reasons = await _eight_allows(a)
         params = {"org": ORG, "ns": ns}
         where = "WHERE org = {org:String} AND namespace = {ns:String}"
         fields = "memory_key_a, memory_key_b, content_sha256_a, content_sha256_b, reason"
@@ -670,22 +695,39 @@ async def test_two_allows_of_one_pair_at_once_leave_one_exception(
         # Every row a call wrote, merged or not, holds each hash under its own key.
         assert stored and {r["reason"] for r in stored} <= set(reasons)
         for row in stored:
-            assert (row["memory_key_a"], row["content_sha256_a"]) == (
-                FINANCE_KEY,
-                finance["content_sha256"],
-            )
-            assert (row["memory_key_b"], row["content_sha256_b"]) == (
-                PLAIN_KEY,
-                plain["content_sha256"],
-            )
+            _own_keys(row, plain, finance)
         live = await ch.query_all(
             f"SELECT {fields} FROM loom.conflict_allowlist FINAL {where} AND tombstoned_at IS NULL",
             params=params,
         )
         assert len(live) == 1
-        assert len(await a.conflicts.allowlist_list()) == 1
-        dispute = await _dispute(a)
-        assert (dispute["state"], [e["current"] for e in dispute["exceptions"]]) == (
-            "allowed",
-            [True],
+        await _one_exception(a)
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(not pg.enabled(), reason="the Postgres authority's allowlist rows")
+async def test_under_postgres_two_allows_of_one_pair_at_once_leave_one_row(
+    control_plane_url, mint_test_token
+) -> None:
+    """Fails when Postgres holds other than one row for the pair after `_eight_allows`
+    (`server.memory.store.pg_conflict_allowlist` keeps one per pair), when that row holds
+    a hash under the key of the other definition, or when its reason is none sent."""
+    from loom import Agent
+
+    ns = f"allow8-{uuid.uuid4().hex[:6]}"
+    tok = mint_test_token(org=ORG, namespaces=[ns], roles=["admin"], subject="lead")
+    async with Agent(
+        org=ORG, namespace=ns, agent="t", base_url=control_plane_url, api_key=tok
+    ) as a:
+        plain, finance, reasons = await _eight_allows(a)
+        stored = in_postgres(
+            lambda conn: conn.fetch(
+                "SELECT memory_key_a, memory_key_b, content_sha256_a, content_sha256_b, reason "
+                "FROM loom.conflict_allowlist WHERE org = $1 AND namespace = $2",
+                ORG,
+                ns,
+            )
         )
+        assert len(stored) == 1 and stored[0]["reason"] in reasons, stored
+        _own_keys(stored[0], plain, finance)
+        await _one_exception(a)
