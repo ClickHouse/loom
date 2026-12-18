@@ -2077,7 +2077,7 @@ class _DocumentHeads:
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
-@pytest.mark.parametrize("column, set_at", sorted(PERSON_COLUMNS.items()))
+@pytest.mark.parametrize("column, set_at", PERSON_COLUMNS.items())
 def test_a_clickhouse_replay_keeps_a_name_set_after_the_second_the_erasure_completed_in(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, column: str, set_at: str
 ) -> None:
@@ -2113,12 +2113,13 @@ def test_a_clickhouse_replay_keeps_a_name_set_after_the_second_the_erasure_compl
             content="text",
             version=1,
             user_id="bo",
+            # `set_at` is `ingested_at` for `published_by`: the later key wins.
             **{"ingested_at": datetime(2026, 1, 1), column: ana, set_at: at},
         )
         return documents_repo.build_document_row(row)
 
     def head(uri: str, at: datetime) -> dict[str, Any]:
-        text = at.isoformat(sep=" ", timespec="milliseconds")  # as the row keeps it
+        text = at.replace(microsecond=0).isoformat()  # whole seconds, as `encode_row` keeps a head
         return {"namespace": "docs", "source_uri": uri, column: ana, set_at: text}
 
     ch = clickhouse_local.KeptCH(tmp_path, clickhouse_local.ddl("documents"))
@@ -2163,8 +2164,8 @@ def test_a_clickhouse_replay_keeps_a_name_set_after_the_second_the_erasure_compl
     versions = asyncio.run(ch.query_all(f"SELECT source_uri, {column} FROM loom.documents"))
     names = {"loom.documents": versions, **heads.rows}
     found = {t: {str(r["source_uri"]): str(r[column]) for r in names[t]} for t in names}
-    kept = dict.fromkeys(("kb://earlier.md", "kb://same-second.md"), "<erased>")
-    assert found == dict.fromkeys(names, kept | {"kb://later.md": ana})
+    erased = dict.fromkeys(("kb://earlier.md", "kb://same-second.md"), "<erased>")
+    assert found == dict.fromkeys(names, erased | {"kb://later.md": ana})
 
 
 def test_a_clickhouse_replay_whose_step_fails_stays_pending_and_names_the_step(
