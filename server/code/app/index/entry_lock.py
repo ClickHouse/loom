@@ -624,7 +624,8 @@ async def mark_unmoved_rows(
     row version written since the batch's `since` (`scip_paths_written_since`), a
     tombstone included, and each whose mark of the tier was ended since
     (`scip_marks_written_since`), as an apply that finds a file's rows unchanged ends its
-    mark and writes no row, `MARKS_PAGE` at a time: the files the batch may have written,
+    mark and writes at most one row, none for a late delta or a file already at its commit
+    (`scip_delta._apply_file`), `MARKS_PAGE` at a time: the files the batch may have written,
     whose list an expired one's parts took with them, and a file another build wrote from
     the clock margin before the batch's apply (`named_since`). Until then the stale read
     reads the files of the attempt the key names stale (`CodeRepo.scip_stale_paths`). A

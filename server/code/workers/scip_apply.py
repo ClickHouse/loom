@@ -276,12 +276,14 @@ def _decode(parts: Sequence[ScipPart], producer: str, commit: str) -> ScipDelta:
         raise ValidationError(f"the batch is not a SCIP delta (at {where})") from e
     if delta.delta_version not in UPLOAD_DELTA_VERSIONS:
         raise ValidationError(f"unsupported delta_version {delta.delta_version}")
-    if delta.commit.strip().lower() != commit:  # the record's, as `_git_sha` wrote it
+    named = delta.commit.strip().lower()  # the record's is as `_git_sha` wrote it
+    short, full = sorted((named, commit), key=len)
+    if not (short and full.startswith(short)):  # either may be an abbreviated id
         raise PartsOfAnotherCommit(
-            f"the batch's parts are a delta of {delta.commit[:12]}, not of its commit"
-            f" {commit[:12]}: parts sent again under its ID name another commit"
+            f"the batch's parts are a delta of {delta.commit[:12]}, not of the commit its"
+            f" record names, {commit[:12]}"
         )
-    delta.commit = commit  # its marks name the commit its watermark moves to
+    delta.commit = full  # lower-cased, and whole where either spelling is
     if watermark_key_for(producer) == "scip_commit_jvm" and not delta.indexed_at:
         # Dated at the apply, the JVM watermark would read a file the fast tier
         # rewrote while the build ran as current against the older commit's rows.
@@ -542,8 +544,8 @@ async def _apply_held(
     is recorded applied, a read of the mirror it needs fails (`OrderUnread`), or the move
     is held. A batch whose base is not the commit its tier's watermark holds marks the
     files of the window between that it does not list stale (`window_unbuilt`). A batch
-    of a commit its tier's watermark
-    follows, or the later commit a late batch's move kept in it, by the entry's mirror
+    of a commit its tier's watermark follows, or the later commit a late batch's move
+    kept in it, by the entry's mirror
     (`watermark_past`), is late: its apply leaves the files a later build wrote, marked
     stale (`apply_delta`'s `late`), and its move takes the watermark back to its commit,
     from which the tier's next build applies them again, keeping that later commit

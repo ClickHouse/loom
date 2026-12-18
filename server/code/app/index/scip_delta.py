@@ -440,8 +440,8 @@ async def _written_past(
     key holds no path, so a build that moved the symbol to another file wrote the row the
     document would replace. A row of a commit `later` does not contain, as a retirement
     at a commit a push rewrote away, is no build the watermark stood for. Raises where no
-    mirror here reads `commit`, which `watermark_past` read: the batch fails, its files
-    marked."""
+    mirror here holds `commit`, which `watermark_past` read: the batch fails, its files
+    marked; `OrderUnread` where a read of the mirror fails, and the batch waits."""
     from server.code.app.index import gitrepo
 
     if not files:
@@ -460,10 +460,17 @@ async def _written_past(
     others = {c for commits in at.values() for c in commits if c and c != commit}
     if not others:
         return set()
-    if not (git_dir := await _mirror_for(org, ns, commit)):
-        raise RuntimeError(f"no mirror here reads {commit[:12]}, which the watermark follows")
-    beyond = await gitrepo.not_contained(git_dir, others, commit)
-    beyond -= await gitrepo.not_contained(git_dir, beyond, later)
+    try:
+        git_dir = await _mirror_here(org, ns, commit)
+        if git_dir:
+            beyond = await gitrepo.not_contained(git_dir, others, commit)
+            beyond -= await gitrepo.not_contained(git_dir, beyond, later)
+    except Exception as e:
+        raise OrderUnread(
+            f"no read of the rows' commits past {commit[:12]}: {caller_text(e)}"
+        ) from e
+    if not git_dir:
+        raise RuntimeError(f"no mirror here holds {commit[:12]}, which the watermark follows")
     return {p for p, commits in at.items() if commits & beyond}
 
 
@@ -512,7 +519,7 @@ async def _apply_rounds(
             batch = await _with_rows_to_retire(repo, org, ns, batch, marked)
             if late and (newer := await _written_past(repo, org, ns, delta.commit, batch, late)):
                 written = [f for f in batch if f.path in newer]
-                newer -= await _agreeing(repo, org, ns, delta.commit, written, stats)
+                newer -= await _agreeing(repo, org, ns, delta.commit, written)
                 stats.files_skipped_later += len(newer)
                 left |= newer
                 batch = [f for f in batch if f.path not in newer]
@@ -704,9 +711,10 @@ async def window_unbuilt(
     applies before the batch of the window between, as a producer's jobs can finish out of
     order. Empty for a tier dated by indexed_at, a batch with no base or a full one, one
     built from the commit its rows stand for, while the watermark is unset, and, logged,
-    where no mirror here holds the batch's commit, the watermark's and the base, or the
-    base is no full commit id. `OrderUnread` when a read of the mirror fails: the batch
-    waits for one that works."""
+    where no mirror here holds the batch's commit, the watermark's and the base, or one of
+    them is no full commit id. A file the batch's own window changes is its build's, or
+    that of another batch of the same build, as each Go module's is, and is not marked.
+    `OrderUnread` when a read of the mirror fails: the batch waits for one that works."""
     from server.code.app.index import gitrepo
     from server.code.domain.index.compiler_tiers import moved_detail_of
 
@@ -719,15 +727,21 @@ async def window_unbuilt(
     kept = moved_detail_of(entry.get("detail"))[2]
     if not held or (held == base and not kept):
         return []
+    if not all(_FULL_SHA.fullmatch(c) for c in (base, held, kept or held)):
+        logger.info(
+            "compiler tier: %s: the batch of %s names a base, %s, or its watermark a commit,"
+            " %s, that is no full commit id; the window between is not marked",
+            ns,
+            delta.commit[:12],
+            base[:12],
+            held[:12],
+        )
+        return []
     try:
         git_dir = await _mirror_here(org, ns, delta.commit)
         if git_dir is None:
             return []
-        if (
-            not git_dir
-            or not _FULL_SHA.fullmatch(base)
-            or await gitrepo.missing_commits(git_dir, [held, base])
-        ):
+        if not git_dir or await gitrepo.missing_commits(git_dir, [held, base]):
             logger.info(
                 "compiler tier: %s: no mirror here holds %s, %s and %s; the window between"
                 " the watermark and the batch's base is not marked",
@@ -738,17 +752,20 @@ async def window_unbuilt(
             )
             return []
         if kept and await gitrepo.missing_commits(git_dir, [kept]):
-            kept = ""  # the files read against the watermark's commit alone, as before it
+            kept = ""  # unread, every file is read against the watermark's commit
         changed = set(await gitrepo.diff_name_only(git_dir, held, base, limit=sys.maxsize))
         since_kept: set[str] = set()
         if kept and kept != base:
             since_kept = set(await gitrepo.diff_name_only(git_dir, kept, base, limit=sys.maxsize))
+        # its own window's files are its build's, or a batch of the same build's (one Go
+        # module's), which a watermark that batch moved to this commit reads as the window
+        own = set(await gitrepo.diff_name_only(git_dir, base, delta.commit, limit=sys.maxsize))
     except Exception as e:
         raise OrderUnread(
             f"no read of the window {held[:12]}..{base[:12]}: {caller_text(e)}"
         ) from e
     listed = {f.path for f in delta.files} | set(delta.deleted_files) | set(delta.skipped_files)
-    asked = sorted(p for p in changed | since_kept if owns_path(tier, p) and p not in listed)
+    asked = sorted(p for p in (changed | since_kept) - own - listed if owns_path(tier, p))
     if not kept or not asked:
         return asked
     with own_write_reads():
@@ -1072,14 +1089,15 @@ async def _apply_files(
         stats.files += 1
 
 
-async def _agreeing(
-    repo: Any, org: str, ns: str, commit: str, files: list[ScipFile], stats: ScipApplyStats
-) -> set[str]:
+async def _agreeing(repo: Any, org: str, ns: str, commit: str, files: list[ScipFile]) -> set[str]:
     """Of `files`, a late delta's that a later build wrote (`_written_past`), the paths whose
     rows the delta would leave as they are: the two builds agree on them, so the delta
     applies them, writing nothing, as any delta applies a file, and leaves the rest. The
-    files are read in one round's reads where the store has them."""
-    await _settle_held_edges(repo, org, ns, files, stats)
+    files are read in one round's reads where the store has them. Copies of the files take
+    their held edges (`_settle_held_edges`), so the apply's count of the edges it drops is
+    of the files it applies."""
+    files = [f.model_copy(deep=True) for f in files]
+    await _settle_held_edges(repo, org, ns, files, ScipApplyStats())
     with own_write_reads():
         reads = await _round_reads(repo, org, ns, files) if _has_round_reads(repo) else {}
     same: set[str] = set()

@@ -677,7 +677,8 @@ class SymbolsMixin(CodeRepoBase):
         """The paths whose `tier` mark (`SCIP_STALE_PREFIX`) is ended, by a row written at
         `version` or later: the files an uploaded batch, or a native pass, whose move did not
         follow its apply may have ended the mark of without writing a compiler row, as an
-        apply that finds a file's rows unchanged does (`entry_lock.mark_unmoved_rows`). The
+        apply that finds a file's rows unchanged and writes none again may
+        (`scip_delta._apply_file`, `entry_lock.mark_unmoved_rows`). The
         newest row of each mark is read (`FINAL`): a mark set since, or ended and set again,
         stands as it was written, with its own end. At most `limit`, in path order from past
         `after`: the last path of a full page is the next page's `after`."""

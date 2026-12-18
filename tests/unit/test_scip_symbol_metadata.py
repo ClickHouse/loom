@@ -27,7 +27,9 @@ def _symbol(**changes: Any) -> sd.ScipSymbol:
     )
 
 
-def _live(symbol: sd.ScipSymbol) -> dict[str, Any]:
+def _live(symbol: sd.ScipSymbol, commit: str = "b" * 40) -> dict[str, Any]:
+    """The symbol's live row, written at `commit`: by default the commit `_reconcile`
+    applies, so a file whose rows are unchanged writes none again."""
     return build_row(
         "code_symbols",
         org="org",
@@ -44,15 +46,12 @@ def _live(symbol: sd.ScipSymbol) -> dict[str, Any]:
         doc_comment=symbol.doc[:2000],
         decl_paths=symbol.decl_paths,
         scip_symbol=symbol.scip_symbol,
-        indexed_commit="a" * 40,
+        indexed_commit=commit,
     )
 
 
-async def _reconcile(
-    live: dict[str, Any], symbol: sd.ScipSymbol, *, restamp: bool = False
-) -> sd._RoundSink:
-    """The rows the file's key diff writes at `b`, without the row a build that finds a file
-    unchanged writes again unless `restamp`."""
+async def _reconcile(live: dict[str, Any], symbol: sd.ScipSymbol) -> sd._RoundSink:
+    """The rows an apply at `b` writes for the file, as a build's apply writes them."""
     sink = sd._RoundSink()
     await sd._apply_file(
         CodeRepo(),
@@ -66,7 +65,6 @@ async def _reconcile(
         spans=[],
         fn_symbol_spans=[],
         sink=sink,
-        restamp=restamp,
     )
     return sink
 
@@ -116,12 +114,15 @@ async def test_unstored_documentation_suffix_does_not_rewrite_the_row() -> None:
 @pytest.mark.asyncio
 async def test_a_file_whose_rows_are_unchanged_writes_one_again_at_the_build_s_commit() -> None:
     """A build that lists a file and finds every row unchanged writes one of them again at
-    its commit, so a late delta of an older commit reads the file as that build's
-    (`scip_delta._written_past`); a file already at the build's commit writes none."""
-    live = _live(_symbol())
-    (row,) = (await _reconcile(live, _symbol(), restamp=True)).symbols
-    assert row["indexed_commit"] == "b" * 40
-    assert {k: row[k] for k in ("symbol_id", "path", "start_line", "doc_comment")} == {
-        k: live[k] for k in ("symbol_id", "path", "start_line", "doc_comment")
+    its commit, the row as it was but for its commit and its write's stamps, so a late delta of
+    an older commit reads the file as that build's (`scip_delta._written_past`); a file
+    already at the build's commit writes none."""
+    live = _live(_symbol(), commit="a" * 40)
+    (row,) = (await _reconcile(live, _symbol())).symbols
+    written = {
+        "indexed_commit": "b" * 40,
+        "version": row["version"],
+        "created_at": row["created_at"],
     }
-    assert not (await _reconcile(row, _symbol(), restamp=True)).symbols
+    assert row == live | written
+    assert not (await _reconcile(row, _symbol())).symbols

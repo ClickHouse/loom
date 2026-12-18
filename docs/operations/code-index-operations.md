@@ -2831,14 +2831,14 @@ A batch's build ran from its base, so its move would vouch for the files its win
 not hold. When the commit its tier's watermark holds is not that base, as when a batch of
 a later window applies before the batch of the window between, the batch marks stale at
 its commit each file of its tier with compiler rows that it does not list and whose bytes
-differ between the watermark's commit and its base, before it moves; the batch of the
-window between, late then, applies them and ends the marks. A batch with no base or a full
-one marks none, and so does one where no mirror here holds the three commits (logged at
-info); one whose read of that window fails waits as above. Where a late batch's move kept
-a later commit, a file that commit's build wrote is read against that commit's bytes. A
-batch writes, retires and marks
-only the files of the tier it applies for, the one its producer names, or the C++ tier for
-a producer that names none. On a host whose mirror holds the batch's commit, a deletion of
+differ between the watermark's commit and its base, outside its own window, before it
+moves; the batch of the window between, late then, applies them and ends the marks. A
+JVM batch, one with no base or a full one marks none, and so does one whose base or
+watermark is no full commit id or where no mirror here holds the three commits (both
+logged at info); one whose read of that window fails waits as above. Where a late
+batch's move kept a later commit, a file that commit's build wrote is read against that
+commit's bytes. A batch writes, retires and marks only the files of the tier it applies
+for, the one its producer names, or the C++ tier for a producer that names none. On a host whose mirror holds the batch's commit, a deletion of
 a file whose fast-tier row that commit did not compile, as when a later commit restored
 it, keeps the file's rows, marked stale at the batch's commit, until a build that compiled
 its bytes applies it. Parts sent again under a pending batch's ID make another batch to
