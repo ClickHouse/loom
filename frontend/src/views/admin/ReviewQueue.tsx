@@ -310,6 +310,8 @@ export function ReviewQueue() {
   // The namespace whose counts this visit read: the tab the page opens on is picked from
   // them, not from an answer held from an earlier visit.
   const [readFor, setReadFor] = useState<string | null>(null);
+  // What the live region last said: the open tab moved to the other group.
+  const [moved, setMoved] = useState("");
   useAbortableEffect(
     (_signal, live) => {
       if (!wholeNamespace) return;
@@ -388,15 +390,19 @@ export function ReviewQueue() {
     if (tabScope.current === scopeKey) return;
     tabScope.current = scopeKey;
     setChoose(true);
+    setReadFor(null);
+    setMoved("");
     setAutoOpened(false);
     for (const key of ["tab", "check_state", "upstream"]) setViewParam(key, null);
   }, [scopeKey]);
 
   // Whether a decision was marked wrong, which Meetings and chat lists: read once nothing
-  // waits in it, for a role that reads it.
+  // waits in it, for a role that reads it, and again after a review made on that tab, the
+  // one decision that marks or reopens one.
   const meetings = tabWork(work, ["discussion_decision"]);
   const meetingsIdle = roleKnown && reads.meetings_chat === true && typeof meetings === "object" && meetings?.n === 0;
   const [marked, setMarked] = useState<{ scope: string; any: boolean } | null>(null);
+  const [meetingsReviews, setMeetingsReviews] = useState(0);
   useAbortableEffect(
     (signal, live) => {
       if (!meetingsIdle) return;
@@ -404,7 +410,7 @@ export function ReviewQueue() {
         .then((p) => live() && setMarked({ scope: scopeKey, any: p.total > 0 }))
         .catch(() => live() && setMarked({ scope: scopeKey, any: false }));
     },
-    [identity.org, identity.namespace, meetingsIdle, decisions],
+    [identity.org, identity.namespace, meetingsIdle, meetingsReviews],
   );
   // A To decide tab shows while something of it waits, or while its count is not known to
   // a role not known to be refused it.
@@ -444,19 +450,20 @@ export function ReviewQueue() {
   }, [choose, work, counted, first, queueRole.loading]);
   const group =
     tab !== null && browse.some((b) => b.tab === tab) && !decide.some((d) => d.tab === tab) ? "browse" : "decide";
-  // The open tab moving to the other group, as a decision or a count moves it, is said.
-  const [moved, setMoved] = useState("");
-  const placed = useRef<{ tab: QueueTab | null; group: string } | null>(null);
+  // The open tab moving to the other group, as a decision or a later count moves it, is
+  // said; where this visit's first count places it is not a move.
+  const placed = useRef<{ tab: QueueTab | null; group: string; counted: boolean } | null>(null);
   useEffect(() => {
     const was = placed.current;
-    placed.current = { tab, group };
-    if (tab === null || was?.tab !== tab || was.group === group) return;
+    const settled = !choose && counted;
+    placed.current = { tab, group, counted: settled };
+    if (!settled || !was?.counted || tab === null || was.tab !== tab || was.group === group) return;
     setMoved(
       group === "browse"
         ? `Nothing waits in ${QUEUE_TABS[tab]}: it is under Browse.`
         : `${QUEUE_TABS[tab]} has something to decide: it is under To decide.`,
     );
-  }, [tab, group]);
+  }, [tab, group, choose, counted]);
   useEffect(() => {
     if (tab === "auto") setAutoOpened(true);
   }, [tab]);
@@ -571,7 +578,14 @@ export function ReviewQueue() {
           <Tabs.Content value="meetings_chat" aria-describedby={describedBy}>
             {/* Keyed by namespace: another namespace's decisions are a new panel. */}
             <Suspense fallback={<TableSkeleton label="Loading decisions" />}>
-              <DiscussionReviewTab key={scopeKey} marked={markedFirst} onReviewed={reviewDecided} />
+              <DiscussionReviewTab
+                key={scopeKey}
+                marked={markedFirst}
+                onReviewed={() => {
+                  reviewDecided();
+                  setMeetingsReviews((n) => n + 1);
+                }}
+              />
             </Suspense>
           </Tabs.Content>
           <Tabs.Content value="learnings" aria-describedby={describedBy}>

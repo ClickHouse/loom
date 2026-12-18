@@ -663,7 +663,7 @@ describe("the admin list on every width", () => {
     act(() => useStore.setState({ identity: { org: "other", namespace: "team-a", agent: "loom-ui" } }));
     expect(screen.getByRole("link", { name: /Review queue/ })).not.toHaveTextContent("3");
     await painted();
-    expect(readReviewWork).toHaveBeenLastCalledWith({ org: "other", namespace: "team-a" }, { fresh: false });
+    expect(readReviewWork).toHaveBeenLastCalledWith({ org: "other", namespace: "team-a" }, expect.anything());
     expect(screen.getByRole("link", { name: /Review queue/ })).not.toHaveTextContent("3");
   });
 

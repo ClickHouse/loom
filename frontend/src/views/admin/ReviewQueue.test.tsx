@@ -969,8 +969,9 @@ describe("ReviewQueue", () => {
   });
 
   // Fails if a queue that holds more than what waits shows under To decide while its count
-  // is read and then jumps, or moves between the groups unsaid.
-  it("keeps Reports under Browse while counting, and says when a count moves it", async () => {
+  // is read and then jumps, if the first count's placement is said as a move, or if a later
+  // move is not said.
+  it("keeps Reports under Browse while counting, and says when a later count moves it", async () => {
     let count: (w: ReviewWork) => void = () => {};
     vi.mocked(readReviewWork).mockReturnValueOnce(new Promise((r) => (count = r)));
     window.history.replaceState(null, "", `${QUEUE}?tab=reports`);
@@ -980,13 +981,55 @@ describe("ReviewQueue", () => {
     expect(screen.getByRole("button", { name: "Browse" })).toHaveAttribute("aria-pressed", "true");
     await act(async () => count(counted({ report: 1 })));
     await waitFor(() => expect(tabNames()).toEqual(["Reports1"]), WAIT);
-    expect(screen.getByText("Reports has something to decide: it is under To decide.")).toBeInTheDocument();
+    expect(screen.queryByText(/it is under/)).toBeNull();
     // The last report decided: Reports goes back under Browse, and that is said.
     vi.mocked(readReviewWork).mockResolvedValue(counted({}));
     act(() => reviewDecided());
     expect(await screen.findByText("Nothing waits in Reports: it is under Browse.", {}, WAIT)).toBeInTheDocument();
     selected(/Reports/);
     expect(screen.getByRole("button", { name: "Browse" })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  // Fails if a namespace switch says the open tab moved while the new namespace is counted.
+  it("says nothing of a move while a namespace switch is counted", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(readReviewWork).mockResolvedValueOnce(counted({ report: 1 }));
+    window.history.replaceState(null, "", `${QUEUE}?tab=reports`);
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await waitFor(() => expect(tabNames()).toEqual(["Reports1"]), WAIT);
+    let count: (w: ReviewWork) => void = () => {};
+    vi.mocked(readReviewWork).mockReturnValueOnce(new Promise((r) => (count = r)));
+    seed("ns-b", "admin");
+    await waitFor(
+      () => expect(screen.getByRole("button", { name: "Browse" })).toHaveAttribute("aria-pressed", "true"),
+      WAIT,
+    );
+    expect(screen.queryByText(/it is under/)).toBeNull();
+    await act(async () => count(counted({ conflict: 1 })));
+    await waitFor(() => selected(/Conflicts/), WAIT);
+    expect(screen.queryByText(/it is under/)).toBeNull();
+  });
+
+  // Fails if a decision on another tab reads again whether a decision was marked wrong: only
+  // a review on Meetings and chat marks or reopens one.
+  it("asks again for a decision marked wrong only after a Meetings and chat review", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [conflict("city")], next_before_version: null });
+    vi.mocked(resolveConflict).mockResolvedValueOnce({ resolved: true, affected_memory_ids: [], total: 0 });
+    onTestFinished(() => {
+      vi.mocked(resolveConflict).mockClear();
+    });
+    vi.mocked(readReviewWork)
+      .mockResolvedValueOnce(counted({ conflict: 1 }))
+      .mockResolvedValue(counted({}));
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    const markedReads = () => vi.mocked(listReviewQueue).mock.calls.filter(([, f]) => f.markedWrong).length;
+    await waitFor(() => expect(markedReads()).toBe(1), WAIT);
+    await userEvent.click(await screen.findByRole("button", { name: /Keep A/ }, WAIT));
+    await waitFor(() => expect(readReviewWork).toHaveBeenCalledTimes(2), WAIT);
+    await waitFor(() => expect(tabNames()).toEqual(["Conflicts"]), WAIT);
+    expect(markedReads()).toBe(1);
   });
 
   // Fails if Meetings and chat is under Browse with no decision marked wrong, or opens there

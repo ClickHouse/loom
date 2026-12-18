@@ -108,14 +108,16 @@ export function sharedBudgetStatus(id: Pick<Identity, "org" | "namespace">): Pro
   );
 }
 
-// A decision was made since the counts were last read: the next read asks `fresh`.
-let reviewWorkFresh = false;
+// The namespaces whose counts were read since the last decision; null before any. The next
+// read of any other namespace asks `fresh`, so one that fails, or one of another namespace,
+// leaves it asked.
+let readSinceDecision: Set<string> | null = null;
 
 /** Forgets the Review queue's counts after a decision (`reviewDecided`): the next asker
  *  counts again, with sequential consistency, and the others share that answer. */
 export function invalidateReviewWork(): void {
   invalidateShared("review_work:");
-  reviewWorkFresh = true;
+  readSinceDecision = new Set();
 }
 
 /** What waits in the namespace's Review queue, by kind (`readReviewWork`), once per 25 s
@@ -123,10 +125,16 @@ export function invalidateReviewWork(): void {
  *  A static import: an on-demand chunk that 404s after a redeploy would reload the page
  *  from the sidebar's timer (staleChunk.ts), with nobody clicking. */
 export function sharedReviewWork(id: Pick<Identity, "org" | "namespace">): Promise<ReviewWork> {
-  return shared(`review_work:${id.org}/${id.namespace}`, 25_000, () => {
-    const fresh = reviewWorkFresh;
-    reviewWorkFresh = false;
-    return readReviewWork({ org: id.org, namespace: id.namespace }, { fresh });
+  const scope = `${id.org}/${id.namespace}`;
+  return shared(`review_work:${scope}`, 25_000, async () => {
+    // A decision made while this read runs leaves the next read fresh.
+    const since = readSinceDecision;
+    const work = await readReviewWork(
+      { org: id.org, namespace: id.namespace },
+      { fresh: !!since && !since.has(scope) },
+    );
+    since?.add(scope);
+    return work;
   });
 }
 

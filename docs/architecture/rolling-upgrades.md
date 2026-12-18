@@ -9077,8 +9077,12 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      a new input, `fresh`, which reads the count with sequential consistency; the page
      sends it on the count it reads after a decision. While both builds serve:
      - N's dashboard, answered by N-1, shows the Duplicates, Meetings and chat and
-       Learnings queues with no count and leaves them out of the badge, and counts
-       conflicted rows where N counts open conflicts (`open_conflicts`).
+       Learnings queues with no count, leaves duplicates, meeting and chat decisions and
+       learnings out of the badge, and counts conflicted rows where N counts open
+       conflicts (`open_conflicts`). N-1 still counts the curator's drafted answers
+       (`curator_draft`), which the Learnings tab holds beside the learnings it has no
+       count of: an admin's badge counts them, so it can be higher than the sum of the
+       tab counts by those drafts.
      - N-1 counts another writer's captured session memory outside the caller's own
        namespace as a proposal (rule 443), so N's Proposals count and badge, answered by
        N-1, can be higher than the Proposals tab lists.

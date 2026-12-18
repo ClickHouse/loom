@@ -192,4 +192,38 @@ describe("sharedReviewWork", () => {
       vi.unstubAllGlobals();
     }
   });
+
+  // Fails if a failed fresh read, or a read of another namespace, takes the fresh read away
+  // from the namespace whose count a decision changed.
+  it("keeps the fresh read for each namespace until one of its reads answers", async () => {
+    const { invalidateReviewWork, sharedReviewWork } = await import("./sharedReads");
+    const sent: [string, boolean][] = [];
+    let fail = true;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body));
+        sent.push([body.namespace, body.fresh ?? false]);
+        if (fail && body.namespace === "team") return new Response("{}", { status: 503 });
+        return new Response(JSON.stringify({ kinds: [] }), { status: 200 });
+      }),
+    );
+    try {
+      invalidateReviewWork();
+      await sharedReviewWork({ org: "acme", namespace: "other" });
+      await expect(sharedReviewWork({ org: "acme", namespace: "team" })).rejects.toThrow();
+      fail = false;
+      await sharedReviewWork({ org: "acme", namespace: "team" });
+      invalidateShared("review_work:");
+      await sharedReviewWork({ org: "acme", namespace: "team" });
+      expect(sent).toEqual([
+        ["other", true],
+        ["team", true],
+        ["team", true],
+        ["team", false],
+      ]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
