@@ -510,7 +510,7 @@ async def test_the_watch_refuses_every_unset_process_it_saw(
 
     at = cell_participants.Since(datetime(2026, 1, 1, tzinfo=UTC), "2026-01-01 00:00:00.000")
 
-    async def read_beats(_ch: Any, *, since: Any = None) -> list[beats.Beat]:
+    async def read_beats(_ch: Any, *, since: Any = None, **_kw: Any) -> list[beats.Beat]:
         assert since == at
         return rounds.pop(0)
 
@@ -539,7 +539,7 @@ async def test_the_watch_refuses_a_process_seen_without_a_cell_row_once_it_is_go
         [_beat("b", cell_name=None), _beat("c")],
     ]
 
-    async def read_beats(_ch: Any, *, since: Any = None) -> list[beats.Beat]:
+    async def read_beats(_ch: Any, **_kw: Any) -> list[beats.Beat]:
         return rounds.pop(0)
 
     monkeypatch.setattr(beats, "read_beats", read_beats)
@@ -608,9 +608,8 @@ async def test_the_beats_add_the_participants_writing_clickhouse(
         (other, True),
     ]
     assert seen[0]["since"] == "t0" and seen[0]["window_s"] == beats.widened_window_s()
-    assert sent == [
-        (instances._RECENT_FINGERPRINTS, beats.widened_window_s() + cell_participants._SKEW_S, at)
-    ]
+    carried_s = cell_participants._carried_window(beats.widened_window_s())
+    assert sent == [(instances._RECENT_FINGERPRINTS, carried_s, at)]
 
 
 @pytest.mark.asyncio
@@ -643,24 +642,54 @@ def test_a_stopped_unaccounted_participant_refuses_or_is_waited_out() -> None:
 async def test_the_watch_refuses_a_participant_seen_unaccounted_once_it_is_gone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A participant command that ran during the rescan and retired is refused at the end;
-    one still writing is left to the final checks, and one a later read found carried by
-    a cell row was booting."""
+    """Through the real beats read on faked stores. `gone` ran during the rescan and is
+    gone; `retired` registered and retired between two reads, so it is read only as a row
+    retired after the start: both are refused at the end. `still` writes on, left to the
+    final checks. `booted` and `left` were seen before their first cell beat, and a later
+    read found a cell row carrying each: `booted` once retired, `left` once its row no
+    longer was read. Neither is refused (fails while the watch keeps a participant's cell
+    row only from a read that also returns its row)."""
+    gone, still, retired, booted, left = (
+        f"00000000-0000-0000-0000-00000000000{i}" for i in range(5)
+    )
+
+    def row(i: str, live: int = 1) -> dict[str, Any]:
+        return {"participant_id": i, "host_proof": "ops-box|b", "last_beat": "t", "live": live}
+
     rounds = [
-        [_participant("gone"), _participant("still"), _participant("booting")],
-        [_participant("still"), _participant("booting", accounted=True)],
+        ([row(gone), row(still), row(booted), row(left)], []),
+        ([row(still), row(retired, 0), row(booted, 0)], [booted, left]),
+        ([row(still)], []),
     ]
+    current: list[Any] = []
 
-    async def read_beats(_ch: Any, *, since: Any = None) -> list[beats.Beat]:
-        return rounds.pop(0)
+    async def recent(_ch: Any, **_kw: Any) -> list[dict[str, Any]]:
+        current[:] = [rounds.pop(0)]
+        return current[0][0]
 
-    monkeypatch.setattr(beats, "read_beats", read_beats)
-    watch = beats.Watch(None, None, "first", _Clock())
+    async def fetch(sql: str, *_args: Any) -> list[dict[str, Any]]:
+        if sql == instances._CELL_ROWS:
+            return []
+        return [{"fingerprint": json.dumps({"participant_id": i})} for i in current[0][1]]
+
+    async def read_recent(**_kw: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(instances, "read_recent", read_recent)
+    monkeypatch.setattr(instances.pg, "fetch", fetch)
+    monkeypatch.setattr(provider_participants, "recent", recent)
+    since = cell_participants.Since(datetime(2026, 1, 1, tzinfo=UTC), "t0")
+    watch = beats.Watch(object(), since, "first", _Clock())
     await watch.read_once()
     assert watch.refusals() == []
-    await watch.read_once()
-    assert [r.subject for r in watch.refusals()] == ["participant gone on ops-box"]
+    for _ in range(2):
+        await watch.read_once()
+        assert [r.subject for r in watch.refusals()] == [
+            f"participant {gone} on ops-box",
+            f"participant {retired} on ops-box",
+        ]
     assert "wrote this ClickHouse during the rescan" in str(watch.refusals()[0])
+    assert watch.carried == {booted, left}
 
 
 @pytest.mark.asyncio

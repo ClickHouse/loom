@@ -71,12 +71,17 @@ async def test_a_participant_with_no_proof_names_no_host(monkeypatch: pytest.Mon
     assert found.host == "an unknown host"
 
 
+@pytest.mark.parametrize("interval", [10.0, 30.0])
 async def test_a_participant_is_accounted_by_a_recent_cell_row_that_carries_it(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, interval: float
 ) -> None:
-    """Only the cell rows beating inside the window, plus the skew margin, from `since` on
-    Postgres's clock count: a restored Postgres's rows from before its recovery point carry
-    none (the statement's bound). A row naming no participant carries none."""
+    """Only the cell rows beating inside the window from `since` on Postgres's clock count:
+    a restored Postgres's rows from before its recovery point carry none (the statement's
+    bound). The window is widened by how far a process's last cell beat trails its last
+    participant beat: one interval after a crash, and the shutdown's drains (40 s) and
+    retirement (7 s) after a stop, whose beat writes no cell row. A row naming no
+    participant carries none."""
+    monkeypatch.setattr(settings, "instance_heartbeat_seconds", interval)
     at = datetime(2026, 1, 1, tzinfo=UTC)
     sent: list[tuple[Any, ...]] = []
     rows = [_row(A), _row(B)]
@@ -84,10 +89,10 @@ async def test_a_participant_is_accounted_by_a_recent_cell_row_that_carries_it(
     malformed = ["{}", "not json", "[1]", '{"participant_id": 7}', '{"participant_id": "x"}']
     conn = _conn([json.dumps({"participant_id": B}), *malformed], sent)
     found = await cell_participants.counted(
-        object(), conn, window_s=40.0, since=cell_participants.Since(at, "t0")
+        object(), conn, window_s=90.0, since=cell_participants.Since(at, "t0")
     )
     assert [(p.participant_id, p.accounted) for p in found] == [(A, False), (B, True)]
-    assert sent == [(instances._RECENT_FINGERPRINTS, 40.0 + cell_participants._SKEW_S, at)]
+    assert sent == [(instances._RECENT_FINGERPRINTS, 90.0 + interval + 47.0, at)]
     assert "heartbeat_at + make_interval(secs => $1) > coalesce($2::timestamptz" in sent[0][0]
     assert [
         p.participant_id for p in await cell_participants.unaccounted(object(), conn, window_s=40.0)
@@ -112,10 +117,22 @@ async def test_no_participant_reads_no_cell_row(monkeypatch: pytest.MonkeyPatch)
     assert sent == []
 
 
-def test_the_participants_read_leaves_out_retired_rows_and_old_beats() -> None:
-    sql = provider_participants._RECENT_SQL
-    assert "FINAL WHERE state != 'retired'" in sql
-    assert "heartbeat_at + toIntervalMillisecond({window:UInt32})" in sql
+async def test_the_watch_reads_the_cell_rows_with_no_participant_and_keeps_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Attach's watch passes the ids found so far: a read with no participant still reads
+    the cell rows, adds what they carry, and a participant any read found carried is
+    accounted."""
+    carried = {A}
+    monkeypatch.setattr(provider_participants, "recent", _recent([], []))
+    conn = _conn([json.dumps({"participant_id": B})], [])
+    assert await cell_participants.counted(object(), conn, window_s=30.0, carried=carried) == []
+    assert carried == {A, B}
+    monkeypatch.setattr(provider_participants, "recent", _recent([_row(A)], []))
+    (found,) = await cell_participants.counted(
+        object(), _conn([], []), window_s=30.0, carried=carried
+    )
+    assert found.accounted
 
 
 class _CH:

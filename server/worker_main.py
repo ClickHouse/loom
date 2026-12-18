@@ -165,8 +165,6 @@ async def _serve(fd: int, alive_fd: int) -> None:
             # The passes verify tokens and judge the gate as the parent does: the child
             # reads the cell's rows itself.
             services += await boot.start_cell_state()
-        elif pg.enabled():
-            await boot.set_cell_fingerprint()
         if pg.enabled():
             # Outside a cell a failed first write is only logged, as later ones are.
             heartbeat = await instances.start_cell_heartbeat(required=bool(settings.cell))

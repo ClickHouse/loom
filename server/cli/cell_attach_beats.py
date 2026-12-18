@@ -38,7 +38,6 @@ from typing import Any, Literal
 
 from server.cli import cell_participants
 from server.cli.cell_attach_pg import Wait
-from server.cli.cell_participants import Participant, Since
 from server.core import cell, instances
 from server.core.cell_ch import Refusal, Refused
 
@@ -71,14 +70,19 @@ class Beat:
     cell: str | None = None
     mode: str = ""
     value: dict[str, Any] | None = None
-    participant: Participant | None = None
+    participant: cell_participants.Participant | None = None
 
     @property
     def who(self) -> str:
         return str(self.participant) if self.participant else f"process {self.instance_id}"
 
 
-async def read_beats(ch: Any, *, since: Since | None = None) -> list[Beat]:
+async def read_beats(
+    ch: Any, *, since: cell_participants.Since | None = None, carried: set[str] | None = None
+) -> list[Beat]:
+    """The processes beating into this cell's Postgres and the participants writing this
+    ClickHouse, from `since` or now; `carried` collects the participant ids a cell row
+    carries across reads (`cell_participants.counted`)."""
     rows = await instances.read_recent(
         window_s=widened_window_s(), since=None if since is None else since.postgres
     )
@@ -100,7 +104,7 @@ async def read_beats(ch: Any, *, since: Since | None = None) -> list[Beat]:
         )
         out.append(beat)
     participants = await cell_participants.counted(
-        ch, None, window_s=widened_window_s(), since=since
+        ch, window_s=widened_window_s(), since=since, carried=carried
     )
     out += [
         Beat(
@@ -138,14 +142,11 @@ STOPPED_NO_ROW = (
 )
 # A participant writing this ClickHouse that no cell row of this Postgres carries.
 UNACCOUNTED = (
-    "writes this ClickHouse with no cell row in this cell's Postgres at the end of {until}: "
-    "still booting, its LOOM_PG_DSN is another Postgres, it runs under the ClickHouse "
-    "authority, or it is a `loom provider`, analytics export, maintenance or `loom "
-    "sql-access` command: stop it or let it finish"
+    "writes this ClickHouse with no cell row in this cell's Postgres at the end of {until} "
+    f"({cell_participants.CAUSES}): stop it or let it finish"
 )
 UNACCOUNTED_STOPPED = (
-    "stopped beating with no cell row in this cell's Postgres (another Postgres, the "
-    "ClickHouse authority, booting, or a participant command)"
+    f"stopped beating with no cell row in this cell's Postgres ({cell_participants.CAUSES})"
 )
 STALE_OPEN = (
     "still reports cell state 'open', a read from before prepare, at the end of {until}: "
@@ -412,17 +413,17 @@ def prune_window_refusals() -> list[Refusal]:
 
 class Watch:
     """The processes seen during step 4's rescan, read every `T' / 2` from the rescan's
-    start (`since`), so a process that ran during it with `LOOM_CELL` unset or another
-    cell, or with no cell row and not live at the last read (stopped, killed, or swept),
-    is refused at the end even once the leader swept its rows. A process seen with no cell
-    row and live at the last read is left to the final checks' judgment. A participant
-    seen with no cell row carrying it is judged the same way, unless a later read found
-    one that does."""
+    start (`since`), so a process that ran during it with `LOOM_CELL` unset or another cell,
+    or with no cell row and not live at the last read (stopped, killed, or swept), is
+    refused at the end even once the leader swept its rows. A process seen with no cell row
+    and live at the last read is left to the final checks' judgment. A participant seen with
+    no cell row carrying it, one retired after `since` included, is judged the same way,
+    unless any read found a cell row that carries it (`carried`)."""
 
     def __init__(
         self,
         ch: Any,
-        since: Since | None,
+        since: cell_participants.Since | None,
         name: str,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
@@ -432,7 +433,7 @@ class Watch:
         self.unset: dict[str, str] = {}
         self.no_cell: dict[str, str] = {}
         self.unaccounted: dict[str, Beat] = {}
-        self.accounted: set[str] = set()
+        self.carried: set[str] = set()
         self.live: set[str] = set()
         self.gap = False
         self._good = clock()
@@ -440,7 +441,7 @@ class Watch:
     async def read_once(self) -> list[Beat]:
         try:
             async with asyncio.timeout(_READ_TIMEOUT_S):
-                beats = await read_beats(self.ch, since=self.since)
+                beats = await read_beats(self.ch, since=self.since, carried=self.carried)
         except Exception:  # A failed read still checks whether the heartbeat watch has a gap.
             self._check_gap()
             raise
@@ -448,9 +449,7 @@ class Watch:
         self._good = self._clock()
         for b in beats:
             if b.participant is not None:
-                if b.participant.accounted:
-                    self.accounted.add(b.instance_id)
-                else:
+                if not b.participant.accounted:
                     self.unaccounted[b.instance_id] = b
             elif b.cell == self.name:
                 self.cell_ids.add(b.instance_id)
@@ -498,14 +497,11 @@ class Watch:
         out += [
             Refusal(
                 b.who,
-                f"wrote this ClickHouse during the rescan with no cell row in this cell's "
-                f"Postgres (last beat {b.last_beat}): it stopped while booting, its "
-                "LOOM_PG_DSN is another Postgres, it runs under the ClickHouse authority, or it "
-                "was a `loom provider`, analytics export, maintenance or `loom sql-access` "
-                "command",
+                "wrote this ClickHouse during the rescan with no cell row in this cell's "
+                f"Postgres (last beat {b.last_beat}; {cell_participants.CAUSES})",
             )
             for i, b in sorted(self.unaccounted.items())
-            if i not in self.accounted and i not in self.live
+            if i not in self.carried and i not in self.live
         ]
         if self.gap:
             out.append(

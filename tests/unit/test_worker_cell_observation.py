@@ -64,9 +64,6 @@ async def worker_boot(monkeypatch):
         events.append("services")
         return []
 
-    async def fingerprint():
-        events.append("fingerprint")
-
     async def drain():
         events.append("drain")
 
@@ -110,7 +107,6 @@ async def worker_boot(monkeypatch):
     monkeypatch.setattr(boot, "open_storage_authority", AsyncMock())
     monkeypatch.setattr(boot, "close_storage_authority", close)
     monkeypatch.setattr(boot, "start_cell_state", state)
-    monkeypatch.setattr(boot, "set_cell_fingerprint", fingerprint)
     monkeypatch.setattr(boot, "leave_deployment", leave)
     monkeypatch.setattr(provider_barrier, "register_process", enroll)
     monkeypatch.setattr(pg, "transaction", transaction)
@@ -194,7 +190,6 @@ async def test_worker_outside_a_cell_writes_its_cell_row_under_postgres(worker_b
         async with asyncio.timeout(1.0):
             await worker_main._serve(-1, -1)
         assert "cell state" not in value.events
-        assert value.events.index("fingerprint") < value.events.index("cell beat")
         assert value.events.index("cell beat") < value.events.index("services")
         assert "supervisor" in value.events
         _, cell_name, mode, fingerprint = value.cell_rows[0]
@@ -237,7 +232,7 @@ async def test_a_clickhouse_only_child_writes_no_cell_row(worker_boot, monkeypat
         async with asyncio.timeout(1.0):
             await worker_main._serve(-1, -1)
         assert value.sent == []
-        assert "fingerprint" not in value.events and "cell state" not in value.events
+        assert "cell state" not in value.events
         assert "supervisor" in value.events
     finally:
         for task in value.tasks + value.producers:
