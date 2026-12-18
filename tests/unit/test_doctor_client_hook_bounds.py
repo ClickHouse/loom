@@ -304,6 +304,31 @@ def test_without_one_in_its_source_the_later_settings_file_wins(
     assert "still abort at the 8000 ms bound" in line
 
 
+def test_a_grace_over_an_ignored_one_is_redundant_against_the_timeout(tmp_path: Path) -> None:
+    # The ignored shared value leaves the grace at the 5000 ms timeout, which the local
+    # value equals: redundant, but against the timeout, not the ignored entry.
+    project = tmp_path / "repo"
+    _settings(project, {"LOOM_HOOK_TIMEOUT_MS": "5000", "LOOM_HOOK_EXIT_MS": "abc"})
+    _settings(project, {"LOOM_HOOK_EXIT_MS": "5000"}, "settings.local.json")
+    line = next(
+        t
+        for t in _texts(dc.hook_override_check(tmp_path, {}, project))
+        if t.startswith("LOOM_HOOK_EXIT_MS=5000")
+    )
+    assert "equals the 5000 ms grace LOOM_HOOK_TIMEOUT_MS gives without it" in line
+    assert "redundant" in line and "repeats" not in line
+
+
+def test_in_a_session_a_shell_only_grace_can_still_be_redundant(tmp_path: Path) -> None:
+    # No settings file sets the grace, so the environment holds the shell's own value and
+    # removing it hides nothing.
+    _settings(tmp_path, {"LOOM_HOOK_TIMEOUT_MS": "8000"})
+    env = {"LOOM_HOOK_TIMEOUT_MS": "8000", "LOOM_HOOK_EXIT_MS": "8000", "CLAUDECODE": "1"}
+    line = _exit_line(tmp_path, env)
+    assert line.startswith("LOOM_HOOK_EXIT_MS=8000 in the environment")
+    assert "it is redundant — remove it." in line
+
+
 def test_an_ignored_value_in_the_managed_settings_names_who_changes_it(tmp_path: Path) -> None:
     (tmp_path / "managed").mkdir()
     (tmp_path / "managed" / "managed-settings.json").write_text(

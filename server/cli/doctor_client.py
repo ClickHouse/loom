@@ -1287,14 +1287,20 @@ def _removal(lower: str | None, default: str) -> str:
 
 
 def _exit_grace_message(
-    setting: str, grace: float, timeout: float | None, lower: str | None, redundant: bool
+    setting: str,
+    grace: float,
+    timeout: float | None,
+    lower: str | None,
+    lower_read: bool,
+    redundant: bool,
 ) -> str:
     """What a valid LOOM_HOOK_EXIT_MS does, judged against the grace the hooks use
     without it: the request bound `timeout` when it is known, else the measured one.
     The grace bounds how long a hook stays up after its last send; it leaves the
-    request bound alone."""
+    request bound alone. A lower entry the hooks ignore (not `lower_read`) leaves the
+    grace at the request bound, so the entry does not repeat it."""
     bound = "the measured 3–8 s bound" if timeout is None else f"the {_ms(timeout)} bound"
-    if redundant and lower is not None:
+    if redundant and lower_read:
         return f"{setting} repeats {lower}; it is redundant — remove it."
     if timeout is not None and grace == timeout:
         if redundant:
@@ -1311,10 +1317,10 @@ def _exit_grace_message(
         )
     if timeout is None and grace <= _HOOK_BOUND_MAX_MS:
         if lower is not None:
-            return f"{setting} sets the grace to {_ms(grace)}{_removal(lower, '')}"
+            return f"{setting} sets the grace to {_ms(grace)}. Removing it applies {lower}."
         return (
-            f"{setting} replaces the grace the measured round trip sets (3–8 s)"
-            f"{_removal(lower, ' — remove it and let the round trip set it.')}"
+            f"{setting} replaces the grace the measured round trip sets (3–8 s) — "
+            "remove it and let the round trip set it."
         )
     return (
         f"{setting}: a hook process can stay up to {_ms(grace)} after its last send "
@@ -1338,7 +1344,7 @@ def _timeout_message(setting: str, value: float, lower: str | None, redundant: b
             f"context, blast radius) may hold a tool call for {value / 1000:g} s"
         )
         if lower is not None:
-            return held + _removal(lower, "")
+            return f"{held}. Removing it applies {lower}."
         return (
             f"{held}. The bound derives from the round trip measured at session start "
             "(5× rtt, 3–8 s) — remove the override."
@@ -1379,7 +1385,9 @@ def _timer_message(
         if _positive_ms(rest[name]) is None:
             lower += ", which the hooks ignore"
     before, after = _hook_bounds(winners), _hook_bounds(rest)
-    redundant = before == after and not (in_session and name not in rest)
+    # A shell value hidden behind it may reappear when a settings entry is the last one.
+    hides_shell = in_session and name not in rest and source != "the environment"
+    redundant = before == after and not hides_shell
     value = _js_number(raw)
     if not (math.isfinite(value) and value > 0):
         return (
@@ -1387,7 +1395,8 @@ def _timer_message(
             f"{_removal(lower, ' — remove it.')}"
         )
     if name == "LOOM_HOOK_EXIT_MS":
-        return _exit_grace_message(setting, value, before[0], lower, redundant)
+        lower_read = name in rest and _positive_ms(rest[name]) is not None
+        return _exit_grace_message(setting, value, before[0], lower, lower_read, redundant)
     return _timeout_message(setting, value, lower, redundant)
 
 
