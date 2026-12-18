@@ -1986,26 +1986,29 @@ def test_the_held_orgs_are_the_rows_of_the_tenancy_table(
     cell_pg: _PG, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the orgs a cell holds are read from anything but its tenancy rows, when
-    a second call answers from the first and so misses an org recorded since, when a
-    read that fails answers a list, or when a deployment that is no cell sends the
-    statement."""
-    from server.core import pg
+    the row of a deleted org is left out, when a second call answers from the first and
+    so misses an org recorded since, when a read that fails answers a list, or when a
+    deployment that is no cell sends the statement."""
+    from server.core import org_registry, pg
 
     statements: list[tuple[str, tuple[Any, ...]]] = []
+    failing = False
 
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
         statements.append((sql, args))
-        if cell_pg.down:
-            raise ConnectionError("postgres is down")
+        if failing:
+            raise RuntimeError("the statement failed")
         return [{"org": org} for org in sorted(cell_pg.held)]
 
     monkeypatch.setattr(pg, "fetch", fetch)
+    # The registry reads `held` as deleted, and the cell keeps its row.
+    monkeypatch.setattr(org_registry, "retired", lambda org: org == "held")
     assert asyncio.run(tenancy.held_orgs()) == ["held"]
     cell_pg.held.add("recorded-since")
     assert asyncio.run(tenancy.held_orgs()) == ["held", "recorded-since"]
     assert statements == [("SELECT org FROM loom.tenancy", ())] * 2
-    cell_pg.down = True
-    with pytest.raises(ConnectionError):
+    failing = True
+    with pytest.raises(RuntimeError):
         asyncio.run(tenancy.held_orgs())
     monkeypatch.setattr(settings, "cell", "")
     assert asyncio.run(tenancy.held_orgs()) == []

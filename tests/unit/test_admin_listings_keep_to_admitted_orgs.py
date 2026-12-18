@@ -1334,13 +1334,19 @@ def _admin() -> AuthInfo:
 
 async def test_on_a_cell_every_org_it_holds_is_asked(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when an org the cell holds that has no row in the namespace directory is
-    left unasked, so a caller it refuses is admitted; when an org of both lists is asked
+    left unasked, so a caller it refuses is admitted; when a deleted org, whose tenancy
+    row the cell keeps, is left out of the orgs asked; when an org of both lists is asked
     twice; or when a caller every one of them admits is refused."""
+    from server.core import org_registry
+
     _directory(monkeypatch, "acme")
     _cell_holds(monkeypatch, "initech", "acme", "globex")
-    asked = _refusing(monkeypatch, "globex")
-    assert await admin_routes.every_org_admits(_admin()) is False
-    assert sorted(asked) == ["acme", "globex", "initech"]
+    # The registry reads `initech` as deleted, and the cell still holds its name.
+    monkeypatch.setattr(org_registry, "retired", lambda org: org == "initech")
+    for refusing in ("globex", "initech"):
+        asked = _refusing(monkeypatch, refusing)
+        assert await admin_routes.every_org_admits(_admin()) is False, refusing
+        assert sorted(asked) == ["acme", "globex", "initech"]
     asked = _refusing(monkeypatch)
     assert await admin_routes.every_org_admits(_admin()) is True
     assert sorted(asked) == ["acme", "globex", "initech"]
@@ -1394,7 +1400,7 @@ def test_an_unread_tenancy_answers_as_an_unread_directory(
 
     # A failure that reaches the check with no answer of its own.
     async def unread(**_: Any) -> list[str]:
-        raise OSError("the statement failed")
+        raise RuntimeError("the statement failed")
 
     answers = []
     for module, read in ((admin_routes.admin_repo, "directory_orgs"), (tenancy, "held_orgs")):
@@ -1408,7 +1414,7 @@ def test_an_unread_tenancy_answers_as_an_unread_directory(
             status = client.get("/v1/admin/workers.status", headers=_as_admin())
         assert answer.status_code == 503, (read, answer.text)
         assert "statement failed" not in answer.text
-        assert "the orgs to ask were not read (OSError)" in caplog.text
+        assert "the orgs to ask were not read (RuntimeError)" in caplog.text
         assert all(_is_cut(entry) for entry in _workers(status).values())
         answers.append(answer.json()["detail"])
     directory, held = answers
@@ -1443,12 +1449,12 @@ async def test_with_no_org_to_ask_the_caller_is_admitted(
 
 
 async def test_off_a_cell_the_directory_alone_is_asked(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Fails when a deployment that is no cell sends a Postgres statement for the orgs
-    to ask, or asks an org its directory does not hold."""
+    """Fails when a deployment that is no cell sends the tenancy statement, or asks an
+    org its directory does not hold."""
     from server.core import pg
 
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
-        raise AssertionError("no Postgres table is read off a cell")
+        raise AssertionError("the tenancy statement is not sent off a cell")
 
     monkeypatch.setattr(admin_routes.settings, "cell", "")
     monkeypatch.setattr(pg, "fetch", fetch)

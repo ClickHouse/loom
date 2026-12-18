@@ -310,8 +310,9 @@ extracting a deferred batch, indexing a commit.
   subject's revocation, an `sso.adopt` that cuts tokens off and the registration of a
   platform-admin bot, of which the last two take a person
   ([the tenancy check](../architecture/cells.md#the-tenancy-check-and-placement)). Any
-  other caller (a platform admin who is not provisioned in every org of such a cell),
-  and every token caller while the orgs or one org's decision cannot be
+  other caller (on such a cell, a person whose subject is a handle and who has
+  no account in one of the orgs the cell asks), and every token caller while
+  the orgs or one org's decision cannot be
   read, gets each row without `last_error` and `namespace`, its outcome and detail cut
   to their numbers and flags; the state, `last_error_kind` and the counts are served to
   everyone. The error's text is then in the server log: the supervisor logs the error of

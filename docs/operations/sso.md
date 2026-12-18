@@ -1083,8 +1083,8 @@ the retry.
 Because the revocation holds in every org, Loom writes it with auth off, or for
 a caller every org of the namespace directory, and on a cell every org the cell
 holds, admits. A platform admin that one
-of those orgs refuses (on a cell that requires SCIM provisioning, a person who is
-not provisioned in each of them:
+of those orgs refuses (on a cell that requires SCIM provisioning, a person whose
+subject is a handle and who has no account in one of them:
 [which orgs a cell asks](../architecture/cells.md#the-tenancy-check-and-placement))
 is answered 403 `AUTH_INSUFFICIENT`, the same
 for every subject, and nothing is revoked; while the orgs or one org's decision
