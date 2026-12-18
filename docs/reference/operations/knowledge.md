@@ -478,7 +478,7 @@ The questions people keep asking in a namespace that nothing answers.
 
 Fetch a single document by source_uri.
 
-`POST /v1/knowledge.get` · MCP `loom_knowledge_get` · role `viewer` · read
+`POST /v1/knowledge.get` · MCP `loom_fetch` · role `viewer` · read
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

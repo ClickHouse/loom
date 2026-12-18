@@ -325,7 +325,7 @@ namespace has conversation logging off, the session warns once, sets
 `transcriptStored = false` and keeps extracting.
 
 `bot.tools(scope)` gives a model six Loom verbs (`loom_remember`,
-`loom_recall`, `loom_ask`, `loom_offload`, `loom_fetch`, `loom_note`) as
+`loom_recall`, `loom_ask`, `loom_offload`, `loom_read_parked`, `loom_note`) as
 `definitions("openai" | "anthropic" | "generic")`, and
 one `execute(name, args)` dispatcher that returns the string the model reads,
 validates required arguments, and truncates past `maxResultChars` (`loom_recall` leaves

@@ -56,7 +56,7 @@ ops = {}
 for op in ALL_OPERATIONS:
     ops[op.name] = {
         "path": "/v1/" + op.name,
-        "mcp_tool": "loom_" + op.name.replace(".", "_"),
+        "mcp_tool": getattr(op, "mcp_tool_name", "") or "loom_" + op.name.replace(".", "_"),
         "mcp_tier": tier(op.name),
         "required_role": op.required_role.name,
         "budget_p99_ms": int(op.budget_p99_ms),

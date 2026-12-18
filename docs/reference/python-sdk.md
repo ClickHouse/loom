@@ -386,7 +386,7 @@ What an agent framework holds between turns:
 - `bot.tools(user_id=..., session_id=...)` hands a model six Loom verbs as tool
   definitions, `.definitions("openai" | "anthropic" | "generic")`, with one
   `await execute(name, arguments)` that returns the string the model reads:
-  `loom_remember`, `loom_recall`, `loom_ask`, `loom_offload`, `loom_fetch`,
+  `loom_remember`, `loom_recall`, `loom_ask`, `loom_offload`, `loom_read_parked`,
   `loom_note`. The schemas match the TypeScript SDK's.
   An explicit `code_namespace` offers `loom_code_lookup` first; `only=["loom_code_lookup"]`
   selects just that read-only tool. The application fixes the code scope separately
