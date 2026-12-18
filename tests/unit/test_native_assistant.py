@@ -14,7 +14,7 @@ from server.assistant.app import agent, evidence, runtime, service, tools
 from server.assistant.app.tools import Receipt
 from server.assistant.domain import context, history
 from server.code.api.models_symbol import CodeSymbolInput
-from server.core.errors import AssistantUpstreamError, AuthInsufficientError, classified
+from server.core.errors import AssistantUpstreamError, classified
 from server.llm import agent as model
 from server.llm.agent_bedrock import BedrockStream, converse_body
 from server.llm.agent_http import AnthropicStream, ChatCompletionsStream
@@ -580,10 +580,12 @@ def test_model_cannot_expand_the_tool_roster(
 def test_scope_and_duplicate_queries_refuse_before_dispatch(offline: list) -> None:
     async def scenario() -> None:
         tool = tools.Tools("org", "ns", "t", "r")
-        with pytest.raises(AuthInsufficientError):
+        with pytest.raises(AssistantUpstreamError, match="scope") as refused:
             await tool.call(
                 "loom_memory_search", {"query": "x", "org": "other"}, origin="model_tool"
             )
+        # The model asked for another scope: its own fault, never the caller's grant.
+        assert refused.value.extra["reason"] == "model_failed"
         await tool.call(
             "loom_memory_search", {"query": "  Policy  ", "top_k": 3}, origin="host_context"
         )
@@ -1550,7 +1552,7 @@ def test_tool_failure_records_no_receipt_and_withholds_done(offline, monkeypatch
     async def request(self, name, args):
         attempted.append(name)
         if origin == "host_context" or name == "loom_memory_get":
-            raise AssistantUpstreamError("injected tool failure")
+            raise AssistantUpstreamError("injected tool failure", reason="tool_failed")
         return {"results": []}
 
     class Followup:

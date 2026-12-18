@@ -94,6 +94,9 @@ class Store:
         self.reads.append("any_counted_edge")
         return any(counted(e) for e in self.edges)
 
+    async def holds_state_rows(self, *_: Any, **__: Any) -> bool:
+        return False
+
     async def changed_upstreams(
         self, org: str, namespace: str, since: dict[str, datetime], *, limit: int, **_: Any
     ):
@@ -125,7 +128,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Store:
     s = Store()
     for name in ("window_end", "counted_edge_window", "edges_into", "any_counted_edge"):
         monkeypatch.setattr(operator_edges, name, getattr(s, name))
-    for name in ("changed_upstreams", "ladder_versions", "pg_head_versions"):
+    for name in ("holds_state_rows", "changed_upstreams", "ladder_versions", "pg_head_versions"):
         monkeypatch.setattr(upstream_reads, name, getattr(s, name))
     monkeypatch.setattr(upstream, "version_rows", s.version_rows)
     monkeypatch.setattr(upstream_worklist, "request_time_left_s", lambda op: 1.0)
@@ -207,6 +210,16 @@ async def test_an_entry_names_the_row_that_rests_on_the_change(store: Store) -> 
     }
 
 
+async def test_an_entry_counts_a_row_revised_and_refuted_once(store: Store) -> None:
+    store.rests("decisions/db", "hyp/pg", 5)
+    store.versions.append(
+        ver("hyp/pg", "id-hyp/pg", 8, "u2", memory_type="hypothesis", state="refuted")
+    )
+    (entry,) = (await upstream_worklist.list_upstream_changed("o", "n", 10, CALLER))[2]
+    assert entry.state == "refuted"
+    assert (entry.upstream_changed_rows, entry.upstream_dependents_flagged) == (1, 1)
+
+
 async def test_an_upstream_key_reads_only_the_edges_into_it(store: Store) -> None:
     store.rests("a/0", "up/a", 1)
     store.rests("b/0", "up/b", 2)
@@ -215,6 +228,21 @@ async def test_an_upstream_key_reads_only_the_edges_into_it(store: Store) -> Non
     )
     assert (_listed(answer), answer.groups) == ([("up/a", "a/0")], 1)
     assert store.reads == ["edges_into"]
+
+
+async def test_a_window_without_a_counted_edge_does_not_wait_for_the_state_gate(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def never(*_: Any, **__: Any) -> bool:
+        await asyncio.Event().wait()
+        return True
+
+    monkeypatch.setattr(upstream_reads, "holds_state_rows", never)
+    store.rests("a/0", "up/a", 1)
+    answer = await upstream_worklist.list_upstream_changed(
+        "o", "n", 10, CALLER, upstream_key="up/none"
+    )
+    assert answer == (0, False, [])
 
 
 async def test_a_walk_that_stops_early_is_capped(

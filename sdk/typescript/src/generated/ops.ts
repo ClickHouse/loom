@@ -4903,7 +4903,7 @@ export interface NotLive {
 export interface SettledNote {
   upstream_key: string;
   relation: "depends_on" | "derived_from";
-  change: "revised" | "superseded" | "retired" | "expired";
+  change: "revised" | "superseded" | "retired" | "expired" | "refuted" | "set_aside";
   changed_at: string; // date-time
   rows: SettledRow[];
 }
@@ -5318,6 +5318,11 @@ export interface ErasureStepResult {
   notes?: string;
 }
 
+export interface MemoriesWrittenLeft {
+  namespace: string;
+  memories: number;
+}
+
 export interface ErasureRequestOutput {
   erasure_id: string;
   status: "in_progress" | "completed" | "failed";
@@ -5328,10 +5333,15 @@ export interface ErasureRequestOutput {
   residue?: Record<string, number>;
   verified_at?: string | null;
   census?: Record<string, number> | null;
+  held_skipped?: number | null;
+  waiting_on_holds?: WaitingOnHold[] | null;
+  holds_partial?: boolean | null;
   purge?: boolean;
   failure_reason?: string;
   steps_completed?: string[];
   ignored_args?: string[];
+  memories_written_left?: MemoriesWrittenLeft[] | null;
+  memories_written_left_truncated?: boolean;
 }
 
 export interface SpeakerIdentifiersInput {
@@ -5484,6 +5494,8 @@ export interface ErasureStatusOutput {
   purge?: boolean;
   sources_without_reader?: SourceWithoutReader[] | null;
   sources_without_reader_truncated?: boolean;
+  memories_written_left?: MemoriesWrittenLeft[] | null;
+  memories_written_left_truncated?: boolean;
   held_skipped?: number | null;
   waiting_on_holds?: WaitingOnHold[] | null;
   holds_partial?: boolean | null;
@@ -11822,7 +11834,7 @@ export interface MemorySearchHit {
 
 export interface UpstreamFlag {
   key: string;
-  change: "revised" | "superseded" | "retired" | "expired";
+  change: "revised" | "superseded" | "retired" | "expired" | "refuted" | "set_aside";
   changed_at: string; // date-time
   more?: number;
 }
@@ -12158,9 +12170,10 @@ export interface UpstreamChange {
   user_id: string;
   session_id: string;
   relation: "depends_on" | "derived_from";
-  change: "revised" | "superseded" | "retired" | "expired";
+  change: "revised" | "superseded" | "retired" | "expired" | "refuted" | "set_aside";
   changed_at: string; // date-time
   changed_by?: string | null;
+  cause?: UpstreamCause | null;
   successor?: SuccessorRef | null;
   since: string; // date-time
   version_then?: string | null;
@@ -12169,6 +12182,13 @@ export interface UpstreamChange {
   version_now?: string | null;
   also_settles_other_writers?: number;
   keep_call?: KeepCall | null;
+}
+
+export interface UpstreamCause {
+  kind: "experiment" | "writer" | "set_aside";
+  experiment_key?: string;
+  reason?: "priority" | "constraint" | "scope" | "premise" | "other" | null;
+  note?: string;
 }
 
 export interface SuccessorRef {
@@ -12610,7 +12630,7 @@ export interface MemoryCopyToInput {
   from_namespace: string;
   /** Source memory_key to copy. */
   memory_key: string;
-  /** Which agent's row to copy; '*' resolves to the most recently written row for the key under any agent, of from_user_id and from_session_id when named. */
+  /** Which agent's row to copy; '*' takes the row a read of the key under any agent serves, of from_user_id and from_session_id when named. */
   from_agent?: string;
   from_user_id?: string;
   from_session_id?: string;
@@ -16200,6 +16220,7 @@ export interface NamespaceEntry {
   review_policy?: string;
   user_corrections?: boolean | null;
   link_suggestions?: boolean | null;
+  classification?: "standard" | "restricted";
   created_at: string; // date-time
   updated_at: string; // date-time
 }
@@ -16319,7 +16340,7 @@ export interface NamespaceRegisterInput {
   owner_email: string;
   description?: string | null;
   kind?: "memory" | "code" | "bench" | null;
-  tags?: string[];
+  tags?: string[] | null;
   traffic_class?: "production" | "interactive" | "bench" | null;
   active?: boolean | null;
   conversation_logging_enabled?: boolean | null;
@@ -16873,6 +16894,8 @@ export interface WorklistEntry {
   upstream?: UpstreamChange | null;
   upstream_changed_rows?: number | null;
   upstream_dependents_flagged?: number | null;
+  dependent_kind?: "requirement" | "hypothesis" | "experiment" | "decision" | null;
+  dependent_state?: "refuted" | "set_aside" | null;
   open_drafts?: OpenDraftOut[] | null;
 }
 
@@ -22062,7 +22085,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.search_trace", group: "memory", method: "searchTrace", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true, everyAgent: true },
   { name: "memory.search_trace_log", group: "memory", method: "searchTraceLog", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true },
   { name: "memory.set", group: "memory", method: "set", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 250, audit: false, readOnly: false },
-  { name: "memory.set_aside", group: "memory", method: "setAside", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 900, audit: true, readOnly: false },
+  { name: "memory.set_aside", group: "memory", method: "setAside", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 1050, audit: true, readOnly: false },
   { name: "memory.set_from_messages", group: "memory", method: "setFromMessages", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 2700, audit: false, readOnly: false, appliedFields: {"source_class": ""} },
   { name: "memory.stack", group: "memory", method: "stack", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true },
   { name: "memory.statuses", group: "memory", method: "statuses", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true },

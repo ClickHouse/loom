@@ -1,5 +1,8 @@
 # frozen_string_literal: true
 
+require "logger"
+require "stringio"
+
 require_relative "test_helper"
 
 class ClientTest < LoomTest
@@ -69,6 +72,52 @@ class ClientTest < LoomTest
     assert_equal "PAST_TIME_NOT_ANSWERED", error.code
     assert error.retryable?
     assert_includes error.message, "coverage"
+  end
+
+  def test_a_person_filter_an_older_server_ignored_raises_not_applied
+    respond_json(200, { rows: [], ignored_args: %w[person_email] })
+
+    error = assert_raises(Loom::NotAppliedError) { client.erasure.list(person_email: "ada@example.com") }
+
+    assert_equal [%w[person_email], false, true, "NOT_APPLIED", "dependency", 200],
+                 [error.fields, error.stored, error.retryable, error.code, error.category, error.status]
+    assert_equal sent.headers["x-request-id"], error.request_id
+    assert_equal "erasure.list: this server does not support person_email; it answered without it", error.message
+  end
+
+  def test_a_guard_an_older_server_dropped_raises_not_applied_with_the_write_stored
+    respond_json(200, { deleted: true, chunks_tombstoned: 1, ignored_args: %w[expected_revision] })
+
+    error = assert_raises(Loom::NotAppliedError) do
+      client.knowledge.delete(source_uri: "https://example.com/a", expected_revision: 6)
+    end
+
+    assert_equal [%w[expected_revision], true, false], [error.fields, error.stored, error.retryable]
+    assert_equal "knowledge.delete: this server does not support expected_revision; it stored the write without it",
+                 error.message
+  end
+
+  def test_an_applied_answer_and_an_unsent_ignored_field_are_returned
+    respond_json(200, { rows: [] })
+    assert_equal({ "rows" => [] }, client.erasure.list(person_email: "ada@example.com"))
+
+    respond_json(200, { rows: [], ignored_args: %w[person_email] })
+    assert_equal %w[person_email], client.erasure.list(status: "done")["ignored_args"]
+
+    respond_json(200, { deleted: true, outcome: "deleted", revision: 7 })
+    assert_equal "deleted", client.knowledge.delete(source_uri: "https://example.com/a", expected_revision: 6)["outcome"]
+  end
+
+  def test_not_applied_is_logged_with_its_fields
+    io = StringIO.new
+    respond_json(200, { rows: [], ignored_args: %w[person_email] })
+
+    assert_raises(Loom::NotAppliedError) do
+      client(logger: Logger.new(io), log_level: :error).erasure.list(person_email: "ada@example.com")
+    end
+
+    assert_match(/erasure\.list not_applied fields=person_email rid=\S+/, io.string)
+    refute_includes io.string, "ada@example.com"
   end
 
   def test_an_answer_with_coverage_is_returned

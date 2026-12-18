@@ -18,6 +18,7 @@ from server.code.api import ops_diagram as code_diagram
 from server.code.api import ops_draft_doc as code_draft_doc
 from server.code.api import ops_rename as code_rename
 from server.code.api import ops_repo_groups as code_repo_groups
+from server.core.admission import Criticality
 from server.erasure.api import ops as erasure
 from server.help.api import ops as help_docs
 from server.identity.api import ops_admin_users as admin_users
@@ -217,4 +218,17 @@ def retains_no_payload(name: str) -> bool:
     return op is not None and op.retains_no_payload
 
 
-__all__ = ["ALL_OPERATIONS", "OPERATIONS_BY_NAME", "index_by_name", "retains_no_payload"]
+def criticality(name: str) -> Criticality:
+    """`Operation.criticality` for a caller holding only the op's name; interactive for
+    a name no op has."""
+    op = OPERATIONS_BY_NAME.get(name)
+    return op.criticality if op is not None else "interactive"
+
+
+__all__ = [
+    "ALL_OPERATIONS",
+    "OPERATIONS_BY_NAME",
+    "criticality",
+    "index_by_name",
+    "retains_no_payload",
+]

@@ -4,11 +4,14 @@ A server a release behind serves a call whose field it does not know: it answers
 without it and names a top-level field in `ignored_args`, and drops a field of each bulk
 entry without naming it. This table names, per op, the fields a client checks and, per
 field, the answer field only a server that applied it sends with a value ('':
-`ignored_args` alone tells). The Python and TypeScript SDKs raise `NotAppliedError`
-(`OlderReplicaError` for `expected_revision`) when an answer shows a sent field was not
-applied; the SDK generators copy the table into `loom.ops.APPLIED_FIELDS` and each
-TypeScript `OpSpec.appliedFields`. A field of each item of a list is written
-`entries[].<name>` and must name a proof."""
+`ignored_args` alone tells). The SDK generators copy the table into each generated SDK
+(`loom.ops.APPLIED_FIELDS`, each TypeScript `OpSpec.appliedFields`, and the Ruby, Rust
+and Go op tables), and each SDK raises its not-applied error when an answer shows a sent
+field was not applied (Python and TypeScript raise `OlderReplicaError` for
+`expected_revision`). A field of each item of a list is written `entries[].<name>` and
+must name a proof. A row of an op that echoes the audience it read for names
+`"audience": "audience"`: an SDK then counts an `X-Loom-Audience` request header as an
+audience sent, and an answer without the echo as not applied."""
 
 APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind answers every row of the namespace, unfiltered, as though

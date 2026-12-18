@@ -300,6 +300,15 @@ async def _census_and_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await erasure_mutations.find_pending_mutation("loom.memory", "tag", ch=ch)
 
 
+async def _writes_left(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.erasure.store import writes_left
+    from server.erasure.store.exports import Shown
+
+    await writes_left.memories_written_left(
+        ORG, "alice", ["alice"], shown=Shown(hidden=("h",), collections=("c",)), ch=ch
+    )
+
+
 async def _exports(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.erasure.store import exports as erasure_exports
 
@@ -663,6 +672,13 @@ def cases() -> list[Case]:
             CENSUS_MODULE,
             _census_and_reads,
             {"scope": ("namespace", "namespace_list", "user_id")},
+            rows=_ROWS,
+        ),
+        Case(
+            "erasure.writes_left",
+            "server.erasure.store.writes_left",
+            _writes_left,
+            {},
             rows=_ROWS,
         ),
         Case(

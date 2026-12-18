@@ -45,15 +45,17 @@ as basic auth) and asks for `max_tokens`, so an endpoint that needs a bearer key
 forwards to a model that refuses `max_tokens`, has no assistant route. A refused request
 logs the field the provider named (its `error.param`), except a status the identity
 gateway's refusal table claims, which the gateway handles first. For any other non-2xx
-status but a `local` server's 404, the person asking reads
+status but a `local` server's 404, the error's message is
 `the model provider answered HTTP <status>`. A 4xx other than 408 and 429 refuses the
 request itself (a field, a key, a model), which the same request meets again, so that
 error is not retryable (`category: configuration`); a 408, a 429 or a 5xx is retryable
-after 5 s. A hosted provider that cannot be reached reads
+after 5 s. A hosted provider that cannot be reached answers
 `the model provider could not be reached`, also retryable. A `local` server that does not
-answer reads `no model server answers at LOOM_LOCAL_LLM_BASE_URL: start it, or point the
+answer gives `no model server answers at LOOM_LOCAL_LLM_BASE_URL: start it, or point the
 setting at one`, also retryable; its 404 names the model it does not serve or the base URL's
-path, and is not retryable (`category: configuration`).
+path, and is not retryable (`category: configuration`). The person asking reads the
+error's next step, never its message
+([failures and next steps](../architecture/assistant.md#failures-and-next-steps)).
 With `LOOM_ASSISTANT_PROVIDER=vertex`, select a Gemini model such as
 `LOOM_ASSISTANT_MODEL=gemini-3.1-flash-lite`. The general LLM provider
 (`LOOM_LLM_PROVIDER`) is independent. Bedrock and Vertex answer only over their direct
@@ -72,8 +74,7 @@ An unknown price or missing credential refuses an answer. With auth off, so does
 revocation list or signing keyring this process has not read within
 `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`: each answer's tool calls present a token checked
 against both. The `assistant` readiness check reports it as `revocation_list_unready` or
-`signing_keyring_unready`, and the refusal is retryable (from the chat route; the
-`assistant.ask` op is not idempotent, so it answers `retryable: false`):
+`signing_keyring_unready`, and the refusal is retryable on every surface:
 `revocation_list_unready` clears once the process next reads `loom.revoked_tokens`, and
 `signing_keyring_unready` once it reads `loom.signing_keys` (each from Postgres under the
 Postgres authority). The required checks stay ready. A second check, `assistant_provider`,

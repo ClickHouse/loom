@@ -1,15 +1,16 @@
 import { describe, expect, it } from "vitest";
 import type { MyNamespaceEntry, WhoAmI } from "../api";
 import {
+  adminEverywhere,
   hasAdminClaim,
   hasOrgAdminClaim,
   hasPlatformAdminClaim,
-  hasWriterClaim,
-  holdsAdminGrant,
+  hasOwnReach,
   isNamespaceAdmin,
+  readsOrg,
   wieldedRoles,
 } from "./role";
-import { canUpdateNamespace, restrictedMisses } from "./namespaceUpdate";
+import { canUpdateNamespace, hasWriterClaim, holdsAdminGrant, restrictedMisses } from "./namespaceUpdate";
 
 // Who sees the Admin drawer, and which claim each admin surface and /v1/admin/* route takes.
 
@@ -115,6 +116,33 @@ describe("a platform_admin the token does not wield (whoami's wielded_roles)", (
   });
 });
 
+describe("readsOrg and hasOwnReach (whoami's reads_org: the reach past the claim and grants)", () => {
+  const orgAdmin: WhoAmI = { ...viewerJwt, roles: ["ORG_ADMIN"], reads_org: true };
+  const star: WhoAmI = { ...viewerJwt, roles: ["ADMIN"], namespaces: ["*"], reads_org: true };
+  it("takes the server's answer, whatever the roles say", () => {
+    expect(readsOrg(orgAdmin)).toBe(true);
+    expect(readsOrg(star)).toBe(true);
+    // An org admin token of org `*` holds the role and administers no org.
+    expect(readsOrg({ ...orgAdmin, org: "*", reads_org: false })).toBe(false);
+    expect(readsOrg({ ...platform, reads_org: false })).toBe(false);
+  });
+  it("falls back to the platform admin role when an older replica sends no field", () => {
+    expect(readsOrg(platform)).toBe(true);
+    expect(readsOrg({ ...viewerJwt, roles: ["ORG_ADMIN"] })).toBe(false);
+    expect(readsOrg(heldOnly)).toBe(false);
+  });
+  it("is never true with auth off", () => {
+    expect(readsOrg(authOff)).toBe(false);
+    expect(hasOwnReach(authOff)).toBe(false);
+  });
+  it("hasOwnReach: an org or platform admin's reach, not a `*` claim's", () => {
+    expect(hasOwnReach(orgAdmin)).toBe(true);
+    expect(hasOwnReach(platform)).toBe(true);
+    expect(hasOwnReach(star)).toBe(false);
+    expect(hasOwnReach({ ...orgAdmin, reads_org: false })).toBe(false);
+  });
+});
+
 describe("isNamespaceAdmin (the Admin drawer)", () => {
   it("is false for a viewer or writer grant", () => {
     expect(isNamespaceAdmin(viewerJwt, [row("team-a", "viewer")], "team-a")).toBe(false);
@@ -131,6 +159,36 @@ describe("isNamespaceAdmin (the Admin drawer)", () => {
   it("ignores a pending admin request and a JWT-claim-only namespace", () => {
     expect(isNamespaceAdmin(viewerJwt, [row("team-a", "admin", "pending")], "team-a")).toBe(false);
     expect(isNamespaceAdmin(viewerJwt, [row("team-a", "jwt")], "team-a")).toBe(false);
+  });
+
+  it("takes the role a scoped token holds there, as list_mine's token_role names it", () => {
+    // A token scoped per namespace (`ns_roles`) carries no flat role.
+    const scoped: WhoAmI = { ...viewerJwt, roles: [], ns_roles: { gated: "admin", "team-a": "viewer" } };
+    const mine = [
+      { ...row("gated", "jwt"), token_role: "admin" as const },
+      { ...row("team-a", "admin"), token_role: "viewer" as const },
+    ];
+    expect(isNamespaceAdmin(scoped, mine, "gated")).toBe(true);
+    // The person admins team-a; this token holds viewer there.
+    expect(isNamespaceAdmin(scoped, mine, "team-a")).toBe(false);
+    // An admin grant row without token_role is not the token's role there.
+    expect(isNamespaceAdmin(scoped, [row("team-a", "admin")], "team-a")).toBe(false);
+  });
+
+  it("reads a delegated token's admin claim per namespace, as its creator's grants cap it", () => {
+    const delegated: WhoAmI = { ...adminJwt, delegated: true };
+    expect(adminEverywhere(delegated)).toBe(false);
+    expect(adminEverywhere(adminJwt)).toBe(true);
+    expect(isNamespaceAdmin(delegated, [{ ...row("team-a", "admin"), token_role: "admin" as const }], "team-a")).toBe(
+      true,
+    );
+    expect(isNamespaceAdmin(delegated, [{ ...row("team-a", "admin"), token_role: "writer" as const }], "team-a")).toBe(
+      false,
+    );
+    expect(isNamespaceAdmin(delegated, [row("team-a", "admin")], "team-a")).toBe(false);
+    // The members dialog's rule reads a grant list: the claim alone does not open it.
+    expect(holdsAdminGrant(delegated, undefined)).toBe(false);
+    expect(holdsAdminGrant(delegated, { role: "admin", status: "active" })).toBe(true);
   });
 
   it("is true on an admin claim regardless of grants", () => {

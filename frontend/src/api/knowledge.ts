@@ -1205,6 +1205,9 @@ export interface KnowledgeSearchResult {
   coverage?: Coverage | null;
   /** On a search ordered by date: the cursor of the next page, null when none follows. */
   next_cursor?: string | null;
+  /** The caller's namespaces the search did not read past the server's cap: under
+   *  `all_mine`, or the collections inside a collection searched under `this`. */
+  namespaces_skipped?: string[];
   /** The request fields the server did not know (a build a release behind). */
   ignored_args?: string[];
   /** What the answer left out or fell back on, one note each; absent when nothing was
@@ -1259,7 +1262,8 @@ type SearchOpts = RequestOpts & {
   onRequestId?: (id: string) => void;
 };
 
-/** What a search posts: the namespace shown alone, or with exactly `namespaces`. */
+/** What a search posts: the namespace shown alone (a collection with the collections inside
+ *  it that the server reads), or with exactly `namespaces`. */
 function searchBody(id: Pick<Identity, "org" | "namespace">, query: string, topK: number, opts: SearchOpts) {
   return {
     org: id.org,

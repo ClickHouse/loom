@@ -14,7 +14,8 @@ its row in `loom.namespaces`. The identity model is in
 ## Registering a namespace
 
 `namespace.register` creates the registry row and makes the caller its admin. Any principal may call it (viewer);
-re-registering an existing namespace needs admin. A name with no row that already holds data or a live grant is
+re-registering an existing namespace needs admin, except for the owner a first write named, who completes the
+registration (below) and gains no role by it. A name with no row that already holds data or a live grant is
 refused unless the caller is already its admin ([what a new name may
 claim](../architecture/security.md#what-a-new-name-may-claim)). With `LOOM_NAMESPACE_AUTOREGISTER_ENABLED` on
 (default), a first write into a namespace with no row registers it with `retention_days = 0` and names a person as
@@ -30,11 +31,15 @@ owner, or nobody:
 | Any other minted token pinned to one end user's rows (`--read-user-id`), acting for nobody                                                                           | nobody                                                                                                  |
 
 A token of another org, as a platform administrator's is, names nobody, and so does a first write into a name already
-in use. The row's description names the token that wrote first. The owner may complete the registration while nobody
-else holds a live grant on the name; a token with a role map completes it only where it holds writer. An admin of the
-name completes a row with no owner.
+in use. The row's description names the token that wrote first. The owner may complete the registration, and change
+it again, while nobody else holds a live grant on the name; a token with a role map completes it only where it holds
+writer. Completing it grants the owner no role: members, join requests and an admin grant are the business of an admin
+of the namespace or an org admin. An admin of the name completes a row with no owner.
 
-Re-registering is a partial update: an omitted field keeps its stored value. `tags` is replaced whole. For
+Re-registering is a partial update: an omitted field keeps its stored value, `tags` included, and a `tags` list sent
+replaces the stored one whole (`[]` clears it). The `auto-registered` marker the owner's right rests on is the row's:
+it stays whatever list is sent, and goes when the call changes the owner, so a corrected owner does not inherit the
+right. For
 `conflict_threshold`, `capture_generation_io` and `coverage_sweep`, omitted keeps the stored choice and an explicit
 `null` returns to the server default. The namespace's **Settings** in the [dashboard](dashboard.md) set
 `proposal_policy`, `coverage_sweep`, `curator_mode` and `review_policy` too.
@@ -167,7 +172,7 @@ every standard namespace without either ([the gate](../architecture/security.md#
 | `namespace.browse`                                                   | viewer             | Public namespaces and repositories in the org, never a collection or a restricted namespace (by its directory row or its repository config), other than a repository (a `code` directory row) whose rule resolves to `approval` (`closed` ones only with `include_closed`, and then only where the caller, or a delegated token's creator, holds a grant or request, or to a flat admin). Each row carries the caller's standing; a delegated token's is its own grant or request, with the role its gate admits.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `namespace.join`                                                     | viewer             | Self-join a namespace, or ask its admins for a role. On an open one that is not restricted, `viewer` is granted at once; a join for more than the caller holds waits for an admin's approval, with no access meanwhile for a caller with no live grant (a member keeps their role; a platform admin, or a token whose `*` claim does not name the namespace, keeps what that gives; a [delegated token](../guides/tokens-and-grants.md#delegated-tokens) and a service account that inherits its creator's grants keep what the creator's grant gives; and every principal of its org but a service's end user reads an org-readable repository). A closed namespace, one that is restricted where the caller has no grant or request (except a repository, a `code` directory row, whose rule resolves to `approval`), a collection and a repository `writer` join are refused. When the server sends mail, a new request that lands pending emails the namespace's admins. On a namespace with no admin, a request waits on the org's admins; on a restricted one with no admin, it is refused (409, `reason: "no_admin"`). |
 | `namespace.leave`, `namespace.cancel_request`, `namespace.mark_seen` | viewer             | Drop one's own grant, withdraw a pending request, record a visit (clears the namespace's new mark and takes the namespace up).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `namespace.list_mine`                                                | viewer             | The namespaces the caller belongs to, each with its `kind` (`collection` for a collection), its `title` and [whether it is in the caller's sessions](#what-a-session-is-given-from-other-namespaces) (`in_sessions`). With `include_review_counts: true`, each row where the caller publishes (writer through any grant) carries `open_document_drafts` and `open_marks`; the others carry null, as every row does when the counts could not be read, and `degraded` then names `review_counts_unread`. A row for a namespace the token names with no grant has `role: "jwt"` and `token_role`, the highest role the token holds there; null when it holds none, or when the roles could not be read, and `degraded` then names `token_roles_unread`.                                                                                                                                                                                                                                                                                                                                                                         |
+| `namespace.list_mine`                                                | viewer             | The namespaces the caller belongs to, each with its `kind` (`collection` for a collection), its `title` and [whether it is in the caller's sessions](#what-a-session-is-given-from-other-namespaces) (`in_sessions`). With `include_review_counts: true`, each row where the caller publishes (writer through any grant) carries `open_document_drafts` and `open_marks`; the others carry null, as every row does when the counts could not be read, and `degraded` then names `review_counts_unread`. A row for a namespace the token names with no grant has `role: "jwt"` and `token_role`, the highest role the token holds there. A token scoped per namespace (`ns_roles`) or delegated gets `token_role` on every active row too, since its own role can be below the grant `role` names. `token_role` is null when the token holds none there, or when the roles could not be read, and `degraded` then names `token_roles_unread`.                                                                                                                                                                                  |
 | `namespace.list`                                                     | org admin          | Every namespace in the org but the collections and the restricted namespaces the caller cannot read.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `insights.sql_access`                                                | viewer             | The SQL users whose `loom sql-access` grant covers the namespace, each with the views it holds and how the grant covers the namespace; their names only for an admin of the namespace ([who can see a grant](../reference/sql-surface.md#who-can-see-a-grant)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 
@@ -287,8 +292,8 @@ async with Agent(org="acme", namespace="support", agent="triage-bot") as agent:
 ```
 
 The copy keeps the source key unless `target_key` names another, and it is namespace-owned in the target
-(`target_agent="-"`) unless you name an agent. `from_agent="*"` (the default) copies the most recently written row
-for the key. The rationale is not stored as text: the audit row keeps its SHA-256 and length.
+(`target_agent="-"`) unless you name an agent. `from_agent="*"` (the default) copies the row a read of the key under
+any agent serves: a live `active` or `conflicted` row before a retired one, the newest first. The rationale is not stored as text: the audit row keeps its SHA-256 and length.
 
 Copies are not atomic across namespaces: a copy that fails
 halfway leaves the source intact and the target without the row. The learnings queue
@@ -1299,18 +1304,26 @@ after they were written or last confirmed. A memory rests on another through a
 upstream; a run's reflection links do not count. The upstream changed when one of its
 rows was revised, superseded, retired or expired after the resting row last stood behind
 it: when the link was written, when the row's current text was first written, or when the
-row was verified, whichever is latest.
+row was verified, whichever is latest. A hypothesis upstream also changed when it was
+refuted, and a requirement, hypothesis, experiment or decision upstream when it was set
+aside, even before the link was first declared, unless the resting row's own writer
+declared it after that
+([upstream notes](../concepts/memory.md#when-what-a-fact-rests-on-changes)).
 
 Each note is an entry: one resting row on one link. Its `target_key` and `ref` are the
 row's key and id, `agent`, `user_id` and `session_id` its writer identity, `state` the
-newest change (`revised`, `superseded`, `retired` or `expired`), `waiting_since` when it
-happened, and `upstream` that change as `memory.get` lists it in `upstream_changes`: the
-upstream row, the link's relation, who changed it, the row that replaced it, and
+newest change (`revised`, `superseded`, `retired`, `expired`, `refuted` or `set_aside`),
+`waiting_since` when it happened, and `upstream` that change as `memory.get` lists it in
+`upstream_changes`: the upstream row, the link's relation, who changed it, the row that
+replaced it, what refuted it or why it was set aside (`cause`), and
 `also_settles_other_writers`, the live rows at the resting key that someone other than
 the caller wrote with an open note on the same link. `upstream_changed_rows` counts the
 upstream rows that changed on the link, and `upstream_dependents_flagged` the notes the
-upstream key raised in the read. A row resting on two changed upstreams, or on one by two
-relations, is two entries, and two users' copies at one key are an entry each.
+upstream key raised in the read. When the resting row is a requirement, hypothesis,
+experiment or decision, `dependent_kind` names its kind, and `dependent_state` says
+`refuted` or `set_aside` when it is; both are left out otherwise. A row resting on two
+changed upstreams, or on one by two relations, is two entries, and two users' copies at
+one key are an entry each.
 
 Entries come grouped by upstream key: the keys by their newest change, newest first, and
 a page takes one entry of every key before a second of any, so a page of 100 over 120

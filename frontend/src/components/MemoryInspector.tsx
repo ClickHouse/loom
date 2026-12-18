@@ -137,7 +137,7 @@ import {
   STILL_TRUE_TITLE,
   stillTrueMessage,
 } from "../lib/outOfDate";
-import { hasWriterClaim } from "../lib/role";
+import { hasWriterClaim } from "../lib/namespaceUpdate";
 import { prCitationUrl } from "../lib/prCitation";
 import { callerActor, useTrunkRepository } from "../lib/trunkRepository";
 import { historyChange, previousVersion } from "../lib/historyChange";

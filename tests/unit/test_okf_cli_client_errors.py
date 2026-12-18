@@ -6,6 +6,7 @@ quotes the concept back) and a body that is not JSON."""
 from __future__ import annotations
 
 import argparse
+import asyncio
 from pathlib import Path
 from typing import Any
 
@@ -61,6 +62,50 @@ async def test_a_json_object_comes_back() -> None:
         assert await c.post("memory.set", {}) == {"status": "ok"}
     finally:
         await c.close()
+
+
+def _refused(code: str, **detail: Any) -> httpx.Response:
+    return httpx.Response(
+        429, json={"detail": {"code": code, "message": "retry shortly", **detail}}
+    )
+
+
+async def test_a_call_the_request_pool_refused_is_sent_once_more_after_its_wait(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an evidence batch the server's request pool refused before it ran (a
+    429 `SERVER_BUSY` that names its `criticality`, which `memory.import_evidence` meets
+    once the pool holds the batch share) is counted failed without one resend after the
+    wait the refusal names, when a second refusal is sent a third time, or when a 429
+    that names no `criticality` (a rate limit) is sent again."""
+    shed = _refused("SERVER_BUSY", reason="requests", criticality="batch", retry_after_s=3)
+    answers = iter(
+        [
+            shed,
+            httpx.Response(200, json={"chunks_written": 1}),
+            shed,
+            shed,
+            _refused("RATE_LIMITED", retry_after_s=3),
+        ]
+    )
+    slept: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        slept.append(seconds)
+
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    c = _client(lambda req: next(answers))
+    try:
+        assert await c.post("memory.import_evidence", {}) == {"chunks_written": 1}
+        assert slept == [3.0]
+        with pytest.raises(RuntimeError, match="HTTP 429 SERVER_BUSY"):
+            await c.post("memory.import_evidence", {})
+        assert slept == [3.0, 3.0]
+        with pytest.raises(RuntimeError, match="HTTP 429 RATE_LIMITED"):
+            await c.post("memory.import_evidence", {})
+    finally:
+        await c.close()
+    assert slept == [3.0, 3.0] and next(answers, None) is None
 
 
 async def test_a_200_answer_is_counted_into_the_run_and_a_refusal_is_not(

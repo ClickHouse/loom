@@ -394,7 +394,7 @@ async def _register_setting(
     args: argparse.Namespace, base_url: str | None, field: str, value: str
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """The `namespace.register` row that sets one field on `--namespace`: the stored owner
-    and tags, which a register replaces, and the field; then the answer of sending it,
+    and tags, and the field; then the answer of sending it,
     None for a dry run, which sends nothing."""
     # Imported here: `cli_namespace` imports this module when it loads.
     from loom.cli_namespace import register_row, stored_row

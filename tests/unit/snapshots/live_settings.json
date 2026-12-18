@@ -1,4 +1,6 @@
 [
+ "admission_share_background",
+ "admission_share_batch",
  "answer_judge_max_input_tokens",
  "answer_judge_model",
  "assistant_model",
@@ -120,6 +122,7 @@
  "knowledge_chunk_stride",
  "knowledge_connected_sources_max_per_namespace",
  "knowledge_connected_sources_max_per_person",
+ "knowledge_derived_from_max",
  "knowledge_gaps_max_askers_per_group",
  "knowledge_gaps_max_groups",
  "knowledge_gaps_max_in_flight",
@@ -134,6 +137,7 @@
  "knowledge_query_history_min_users",
  "knowledge_query_history_read_timeout_s",
  "knowledge_query_history_window_days",
+ "knowledge_replaces_max",
  "knowledge_repo_docs_list_ttl_s",
  "knowledge_repo_docs_timeout_s",
  "knowledge_retired_version_purge_seconds",

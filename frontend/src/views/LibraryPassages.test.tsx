@@ -1406,6 +1406,43 @@ describe("LibraryPassages", () => {
     ]);
   });
 
+  // Fails when a collection's search, which the server widens to the collections inside it,
+  // names places in the request, says it reads one place, hides what the server left out,
+  // leaves a hit of a collection inside unnamed, or withholds the report: a collection and
+  // the collections inside it are one place.
+  it("a collection's search reads the collections inside it, says what it left out, and files a report", async () => {
+    signedIn("writer", ["col-eng"]);
+    const filed = reportsFiled();
+    const inside = { ...HIT, source_uri: "repo://db/runbook.md", namespace: "col-eng-db" };
+    answers({
+      results: [{ ...HIT, namespace: "col-eng" }, inside],
+      namespaces_skipped: ["col-eng-api", "col-eng-ops"],
+    });
+    const { user } = await openAndFind("events", vi.fn(), vi.fn(), {
+      identity: { org: "o", namespace: "col-eng" },
+      nested: true,
+      placeLabel: (n) => (n === "col-eng-db" ? "Database" : n),
+    });
+    const button = await screen.findByRole("button", { name: ENTRY });
+    expect(button).not.toHaveAttribute("aria-disabled");
+    expect(vi.mocked(searchKnowledge).mock.calls[0]?.[3]?.namespaces).toEqual([]);
+    expect(
+      screen.getByText(/^Searches every document in this collection and the collections inside it/),
+    ).toHaveTextContent(
+      "Searches every document in this collection and the collections inside it, whatever the tag filter; 2 collections inside are not searched.",
+    );
+    const found = screen.getByRole("list", { name: "Passages found" });
+    expect(within(found).getByText("in Database")).toBeInTheDocument();
+    // The hit's name says where it is, as the row shows.
+    expect(openButtons()[1]?.getAttribute("aria-label")).toContain("in Database");
+    // Filed in col-eng, where a hit's address alone names col-eng's document: the hit of a
+    // collection inside is left out.
+    await report(user, "the runbook");
+    expect((filed[0]?.search as { hits: unknown[] }).hits).toEqual([
+      { kind: "document", key: HIT.source_uri, version: "3" },
+    ]);
+  });
+
   // Fails when a search of several places files a report in the first of them, or hides the
   // control without saying why.
   it("a search of several places shows the button unavailable with why", async () => {

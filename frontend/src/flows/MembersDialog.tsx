@@ -7,7 +7,7 @@ import { TextField } from "@clickhouse/click-ui/TextField";
 import { createGrant, revokeGrant, approveGrant, type GrantEntry, type GrantRole, isAuthDisabled } from "../api";
 import { withdrawRequest } from "../lib/membership";
 import { useStore } from "../lib/state";
-import { holdsAdminGrant } from "../lib/role";
+import { holdsAdminGrant } from "../lib/namespaceUpdate";
 import { needsRole } from "../lib/namespaceRole";
 import { manageLine } from "../lib/callReason";
 import { invalidateShared } from "../lib/sharedReads";
@@ -315,7 +315,7 @@ export function MembersDialog({
     canManage || rows === null
       ? null
       : manage === false
-        ? needsRole("admin", name)
+        ? needsRole("admin", name, whoami)
         : manageLine(
             whoami,
             rows.some((r) => namesMe(r, me)),

@@ -316,6 +316,9 @@ export interface CallResult<T> {
   hint?: string;
   /** The hint's code (`X-Loom-Hint-Code`), for `mentor.brief`'s adoption table. */
   hintCode?: string;
+  /** The server answered from its replay of an earlier send of this `Idempotency-Key`
+   *  (`X-Idempotent-Replay: true`), not by running the op again. */
+  replayed?: boolean;
 }
 
 /** Sleep `ms`, or less when `signal` aborts (the caller's next send then throws). */
@@ -460,7 +463,7 @@ export class Transport {
   async postWithMeta<T = unknown>(op: string, body: unknown, opts: CallOptions = {}): Promise<CallResult<T>> {
     const result = await this.send<T>("POST", op, body, opts);
     requireCoverage(op, body, result);
-    checkApplied(op, body, result);
+    checkApplied(op, body, result, this.#headers);
     return result;
   }
 
@@ -993,6 +996,7 @@ export class Transport {
           attempts: ctx.sent,
           hint,
           hintCode,
+          replayed: res.headers.get("X-Idempotent-Replay") === "true",
         };
       }
       const body = parseBody(text);

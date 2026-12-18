@@ -157,7 +157,12 @@ verified for a token: the first thing to check when a call is refused. Its `role
 the claim as minted, and its `wielded_roles` the flat roles the checks count: a
 `platform_admin` the token does not
 [wield](../architecture/security.md#who-wields-platform_admin) counts as `writer` there,
-and a token with `ns_roles` acts by those.
+and a token with `ns_roles` acts by those, which it lists in `ns_roles` as minted, beside
+`saves_to`, the namespace a call that names none saves to. The gate caps a scoped token's
+role on a namespace at a grant its subject holds there, and a delegated token's at its
+creator's grant; `namespace.list_mine` answers such a token's role on each of its rows as
+`token_role`, the gate's own answer, which the dashboard acts on and `loom namespace list`
+prints beside a higher grant (`admin (token: writer)`).
 
 > **Warning: wildcards are wide.** `org="*"` or `namespaces=["*"]` reads everything below
 > it. Mint them only for operator tooling. They never count for a
@@ -248,8 +253,10 @@ adopt an orphaned namespace or push its SCIM groups. They keep the role for the 
 settings, and the org-wide views show them what their claim and grants reach. The org-wide
 reads of an org admin's own token leave out each restricted namespace and repository its
 claim or a grant does not reach; its erasure of a user still reaches every namespace that
-holds the user's rows. The account menu names the role a token carries, **Org admin** or
-**Platform admin** ([what an org admin reaches](../architecture/security.md#what-an-org-admin-reaches)).
+holds the user's rows. On the dashboard, the namespace picker and **Namespaces in your org**
+list the org's memory namespaces for an org admin, and a link to one opens. The account menu names
+the role a token carries, **Org admin** or **Platform admin**
+([what an org admin reaches](../architecture/security.md#what-an-org-admin-reaches)).
 
 ## Namespace access
 
