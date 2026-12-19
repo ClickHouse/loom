@@ -434,8 +434,13 @@ RISK_SNAPSHOT = ("component_risk_snapshot.total_bugs", "component_risk_snapshot.
 # The inputs that read the incident a context names: its table, and the repository
 # whose numbers name it
 INCIDENT_HEAD = (_INCIDENTS, SETTING_INPUT + "incident")
-# The incident's recorded root cause: the three columns that make it one
+# The incident's recorded root cause: the three columns that make it one, and those
+# shown beside them
 RCA_PART = _of(_INCIDENTS, "rca_confidence rca_caused_by_prs rca_fix_prs")
+RCA_SHOWN = _of(
+    _INCIDENTS,
+    "rca_backport_pending rca_affected_versions rca_same_root_cause rca_duplicates_of rca_notes",
+)
 _MENTIONS_SHOWN = _of(_MENTIONS, "spoken_name mention_count")
 # A customer's three parts; the template needs one of them whole
 _CUSTOMER_PARTS = (
@@ -481,11 +486,8 @@ TEMPLATES: dict[str, Template] = {
                 ("instances", (*INCIDENT_HEAD, _MENTIONS)),
             ),
             shows=(
-                *_of(
-                    _INCIDENTS,
-                    "url closed_at rca_backport_pending rca_affected_versions "
-                    "rca_same_root_cause rca_duplicates_of rca_notes",
-                ),
+                *_of(_INCIDENTS, "url closed_at"),
+                *RCA_SHOWN,
                 *_of(
                     _LIFECYCLE,
                     "channel_name title status lifecycle_state urgency created_at resolved_at "
@@ -1147,6 +1149,7 @@ __all__ = [
     "INCIDENT_HEAD",
     "PUBLIC",
     "RCA_PART",
+    "RCA_SHOWN",
     "RESTRICTED",
     "RISK_SNAPSHOT",
     "SETTING_INPUT",

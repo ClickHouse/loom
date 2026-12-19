@@ -25,7 +25,13 @@ from server.tracker.domain.catalogue import TEMPLATES, parts_lacking
 from server.tracker.domain.contract import ContractFailed, ContractReport, lacking_in
 from server.tracker.domain.errors import AudienceRequired, TrackerUnavailable
 from server.tracker.domain.relation_names import RelationNames
-from server.tracker.domain.scope import CONTAINER_TABLES, ScopeClause, bugs_scope, scope_sql
+from server.tracker.domain.scope import (
+    CONTAINER_TABLES,
+    ScopeClause,
+    bugs_scope,
+    scope_sql,
+    settings_held,
+)
 from server.tracker.store.source import contract_reports
 from server.tracker.store.source.sql import KIND_TABLES
 
@@ -158,9 +164,6 @@ class SourceBase:
     async def _inputs(self) -> tuple[ContractReport | None, frozenset[str]]:
         """What decides whether an input is held, after admission: the source's cached
         contract report, and the setting inputs Loom's own configuration holds."""
-        # restricted.py builds on this module, so its setting reader is imported here
-        from server.tracker.store.source.restricted import settings_held
-
         await self._admit()
         assert self.cfg is not None
         return contract_reports.cached(self.cfg.credential), settings_held()

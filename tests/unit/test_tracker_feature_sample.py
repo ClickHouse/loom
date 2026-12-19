@@ -133,6 +133,22 @@ async def test_a_feature_whose_columns_are_absent_is_not_sampled(
 
 
 @pytest.mark.asyncio
+async def test_a_report_that_fails_the_contract_is_not_sampled() -> None:
+    """A failing source answers every read unavailable: its checks read no sample, and it
+    advertises no feature."""
+    described = _full_schema()
+    del described["github_issues"]["title"]
+    report = rc.diff(h.SOURCE, h.DATABASE, described)
+    assert not report.ok and report.features["vector"]
+
+    async def _q(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        raise AssertionError(sql)
+
+    await ct.sample_features(report, _q, budget_s=1.0)
+    assert report.feature_samples == {} and not any(report.features.values())
+
+
+@pytest.mark.asyncio
 async def test_a_failed_sample_leaves_the_feature_off_and_the_report_kept_a_minute(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

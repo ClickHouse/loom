@@ -67,10 +67,10 @@ from server.tracker.domain.scope import (
     Reach,
     reach,
     restricted_repo,
+    settings_held,
 )
 from server.tracker.domain.sources import SOURCE_NAME_RE, DbSource, NamespaceEntry
 from server.tracker.store.source import contract_reports, source_health
-from server.tracker.store.source.restricted import settings_held
 
 if TYPE_CHECKING:
     from server.auth.jwt import AuthInfo
@@ -779,9 +779,7 @@ async def _probe_or_refuse(
         mapped = _mapped_report_or_refuse(name, database, user, mapping, probe, refuse_contract)
         feature_sample.advertise(mapped, probe.feature_samples)
         return probe, mapped
-    report = record_contract.diff(
-        name, database, probe.described, refused=probe.refused, undescribed=probe.undescribed
-    )
+    report = probe.report(name, database)
     feature_sample.advertise(report, probe.feature_samples)
     if not report.ok and refuse_contract:
         raise ValidationError(
@@ -816,7 +814,7 @@ def _mapped_report_or_refuse(
     """The mapping checked over the tables it names, and one
     row read through each mapped projection with the credential."""
 
-    report = record_contract.diff_mapped(name, database, mapping, probe.described)
+    report = probe.report(name, database, mapping)
     if not report.ok and refuse_contract:
         raise ValidationError(
             f"the mapping does not fit {database}: {report.summary()}", code="MAPPING_FAILED"

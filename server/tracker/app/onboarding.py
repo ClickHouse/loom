@@ -34,7 +34,7 @@ from typing import Any
 
 from server.core.hosts import vet_host
 from server.settings import settings
-from server.tracker.domain.contract import OPTIONAL, REQUIRED, diff, diff_mapped
+from server.tracker.domain.contract import OPTIONAL, REQUIRED, ContractReport, diff, diff_mapped
 from server.tracker.store.source import qa_intel
 
 log = logging.getLogger("loom.tracker.onboarding")
@@ -228,6 +228,15 @@ class ProbeResult:
     # read while connected; the caller's report advertises a feature from it
     feature_samples: dict[str, dict[str, str]] = field(default_factory=dict)
 
+    def report(self, name: str, database: str, mapping: Any | None = None) -> ContractReport:
+        """The contract report of what the probe described: through `mapping` when
+        given, else the contract's tables with those refused and left unknown."""
+        if mapping is not None:
+            return diff_mapped(name, database, mapping, self.described)
+        return diff(
+            name, database, self.described, refused=self.refused, undescribed=self.undescribed
+        )
+
 
 async def probe_credential(
     *,
@@ -316,31 +325,24 @@ async def probe_credential(
                 f"probe:{user}", database, budget_s=timeout_s, query=query
             )
             unreadable = await _read_one_row_each(query, database, described, timeout_s)
-        samples: dict[str, dict[str, str]] = {}
+        result = ProbeResult(
+            grants=grants,
+            described=described,
+            unreadable=unreadable,
+            tables=tables,
+            refused=refused,
+            undescribed=undescribed,
+        )
         if not inspect:
-            report = (
-                diff_mapped(f"probe:{user}", database, mapping, described)
-                if mapping is not None
-                else diff(
-                    f"probe:{user}", database, described, refused=refused, undescribed=undescribed
-                )
-            )
+            report = result.report(f"probe:{user}", database, mapping)
             await contract.sample_features(report, query, budget_s=contract.sample_budget_s())
-            samples = report.feature_samples
+            result.feature_samples = report.feature_samples
     finally:
         try:
             await client.close()
         except Exception:  # noqa: BLE001 — a failed close must not mask the probe's result
             pass
-    return ProbeResult(
-        grants=grants,
-        described=described,
-        unreadable=unreadable,
-        tables=tables,
-        refused=refused,
-        undescribed=undescribed,
-        feature_samples=samples,
-    )
+    return result
 
 
 _INSPECT_MAX_TABLES = 200

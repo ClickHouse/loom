@@ -154,7 +154,11 @@ async def sample_features(rep: ContractReport, query: Query, *, budget_s: float)
     """Sample each table of every feature whose columns are present, through `query`
     (`async (sql, params) -> rows`), with the report's aliases or mapping applied, and
     advertise a feature only where a sampled row holds real data. A read that fails
-    leaves its table `unsampled: <error kind>` and the feature unadvertised."""
+    leaves its table `unsampled: <error kind>` and the feature unadvertised. A report
+    that fails the contract serves no read: nothing is sampled or advertised."""
+    if not rep.ok:
+        feature_sample.advertise(rep, {})
+        return
 
     async def verdict(table: str, cols: dict[str, str]) -> str:
         sql = rep.rewrite(feature_sample.sample_sql(rep.database, table, cols), rep.database)

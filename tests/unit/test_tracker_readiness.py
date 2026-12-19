@@ -24,6 +24,7 @@ from server.tracker.app import sources as tracker_sources
 from server.tracker.domain import catalogue as cat
 from server.tracker.domain import contract as rc
 from server.tracker.domain.columns import COLUMNS_READ
+from server.tracker.domain.scope import settings_held
 from server.tracker.store.source import contract_reports
 from tests.unit import _tracker_statements as h
 from tests.unit.test_tracker_sources import _full_schema
@@ -314,7 +315,7 @@ async def test_the_cards_contract_view_keeps_every_key_and_counts_the_templates(
     contract_reports.mark_for_tests(h.SOURCE, report)
     view = await tracker_sources._contract_view(h.SOURCE, h.DATABASE, True)
     assert _VIEW_KEYS <= set(view)
-    rows = cat.readiness(report, settings_set=tracker_sources.settings_held())
+    rows = cat.readiness(report, settings_set=settings_held())
     lacking = [r for r in rows if r["status"] == "not_provided"]
     assert view["readiness"] == {
         "ready": len(rows) - len(lacking),

@@ -12,8 +12,9 @@ from typing import Any
 
 from server.tracker.domain.catalogue import (
     INCIDENT_HEAD,
+    RCA_PART,
+    RCA_SHOWN,
     TEMPLATES,
-    parts_alone_lacking,
     parts_lacking,
 )
 from server.tracker.domain.columns import INSTANCES
@@ -32,17 +33,8 @@ INCIDENT_NOISE_FRAMES: tuple[str, ...] = (
     "src/Common/StackTrace.cpp",
 )
 
-# The incident's recorded root cause (types verified live: arrays of refs, a
-# LowCardinality confidence high | medium | low, free-text notes): the three columns of
-# the template's `rca` part, then those shown beside them when the source has them
-_RCA_PART = ("rca_confidence", "rca_caused_by_prs", "rca_fix_prs")
-_RCA_SHOWN = (
-    "rca_backport_pending",
-    "rca_affected_versions",
-    "rca_same_root_cause",
-    "rca_duplicates_of",
-    "rca_notes",
-)
+# How the incident's recorded root cause (`catalogue.RCA_PART`, `RCA_SHOWN`) is read:
+# arrays of refs, a LowCardinality confidence high | medium | low, free-text notes
 _RCA_SELECT = {"rca_notes": "substring(rca_notes, 1, 600) AS rca_notes"}
 _RCA_TEXT = frozenset({"rca_confidence", "rca_notes"})
 
@@ -70,22 +62,14 @@ def _incident_row(r: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def settings_held() -> frozenset[str]:
-    """The template inputs Loom's own setting holds: each kind whose restricted
-    repository `tracker_restricted_repos_json` names, as `SETTING_INPUT + kind`."""
-    return frozenset(
-        SETTING_INPUT + kind for kind in ("incident", "escalation") if restricted_repo(kind)
-    )
-
-
 def _rca_columns(report: ContractReport | None, parts: Mapping[str, list[str]]) -> list[str]:
     """The root-cause columns an incident's head read selects: none when the `rca` part is
     lacking, else its three and each shown column the source has. A column the source
     lacks is left out of the row, never read as its default."""
     if "rca" in parts:
         return []
-    missing = set(lacking_in(report, [f"core_incidents.{c}" for c in _RCA_SHOWN]))
-    return [*_RCA_PART, *(c for c in _RCA_SHOWN if f"core_incidents.{c}" not in missing)]
+    missing = set(lacking_in(report, RCA_SHOWN))
+    return [need.partition(".")[2] for need in (*RCA_PART, *RCA_SHOWN) if need not in missing]
 
 
 class RestrictedReads(SourceBase):
@@ -473,9 +457,9 @@ class RestrictedReads(SourceBase):
         severe first), their cloud instances (count, versions, tiers,
         states) and the incidents that affected them. Each is a part of the
         answer, read only when the source holds its inputs and the audience reaches
-        its table, else left out and named under `not_provided`; with no part held
-        the source provides nothing for it (`NotProvided`), with none reached
-        `AudienceRequired`. Restricted."""
+        its table, else left out and named under `not_provided`. With none reached,
+        `AudienceRequired`; with no part left to read, `NotProvided` naming what each
+        lacks, its refusals included. Restricted."""
         self._require_restricted("customer state")
         toks = text_tokens(org_name)
         if not toks:
@@ -496,9 +480,13 @@ class RestrictedReads(SourceBase):
         org_match = all_tokens("org_name", toks, tp)
         org_any = all_tokens("o", toks, tp)
         window = {**tp, "days": self._window(days), "limit": lim}
-        lacking = await self._parts_lacking("customer_state")
-        if missing := parts_alone_lacking(TEMPLATES["customer_state"], lacking):
-            raise NotProvided(missing)
+        # an absent part is never an empty one: "no escalations" is not stated from a
+        # read the source lacks or the audience refused
+        left_out = {**refused, **await self._parts_lacking("customer_state")}
+        if len(left_out) == len(parts):
+            # every part lacking or refused, not all refused (above): the source provides
+            # nothing for the customer, never a name alone
+            raise NotProvided(list(dict.fromkeys(n for part in parts for n in left_out[part])))
         reads = {
             "escalations": lambda: self._rows(
                 "customer_cases",
@@ -536,9 +524,6 @@ class RestrictedReads(SourceBase):
                 cache_key=["cust_inc", toks, days, lim],
             ),
         }
-        # an absent part is never an empty one: "no escalations" is not stated from a
-        # read the source lacks or the audience refused
-        left_out = {**refused, **lacking}
         got = await self._read_parts(reads, left_out)
         out: dict[str, Any] = {"org_name": org_name}
         if "escalations" in got:

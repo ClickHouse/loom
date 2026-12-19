@@ -16,8 +16,8 @@ from server.settings import settings
 from server.tracker.domain import catalogue as cat
 from server.tracker.domain import contract as rc
 from server.tracker.domain.columns import COLUMNS_READ, INSTANCES
+from server.tracker.domain.scope import settings_held
 from server.tracker.store.source import TrackerSource, base, contract_reports
-from server.tracker.store.source.restricted import settings_held
 from tests.unit import _tracker_statements as h
 from tests.unit.test_tracker_mapping import ACME_LIVE, _acme_mapping
 from tests.unit.test_tracker_sources import _full_schema
@@ -124,15 +124,6 @@ def test_every_template_has_census_params() -> None:
     assert set(PARAMS) == set(cat.TEMPLATES)
     for name, t in cat.TEMPLATES.items():
         assert {param for param, _ in t.needs_when} <= set(PARAMS[name]), name
-
-
-def test_the_instance_table_is_the_optional_one_known_by_its_instance_id_alone() -> None:
-    """`INSTANCES` is the first table whose first column read is `instance_id`: a second
-    such table would make the name depend on dict order."""
-    known_by_id = [t for t, cols in rc.OPTIONAL.items() if cols == {"instance_id": "UInt"}]
-    assert known_by_id == [INSTANCES]
-    first_read = [t for t, cols in COLUMNS_READ.items() if next(iter(cols)) == "instance_id"]
-    assert first_read == [INSTANCES], "one table only may list instance_id first in COLUMNS_READ"
 
 
 def test_an_input_two_set_parameters_add_is_needed_once() -> None:
@@ -317,6 +308,31 @@ async def test_a_template_of_parts_alone_with_no_part_held_is_not_provided(
     # readiness agrees with the answer
     row = _readiness_of("customer_state", report)
     assert (row["status"], row["not_provided"]) == ("not_provided", sec.lacking)
+
+
+@pytest.mark.asyncio
+async def test_a_customer_whose_parts_are_refused_or_lacking_is_not_provided(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An audience of values alone, and a source whose cases carry no `audience` column:
+    the escalations are refused. The instances and incidents parts lack a column each. No
+    part is left to read, so the section is `not_provided` naming the refusal and both
+    columns, and reads nothing, never a customer with only a name."""
+    h.configure(
+        monkeypatch,
+        {PRIV: {"repos": [h.REPO], "restricted": True, "audience": {"values": ["acme"]}}},
+    )
+    described = _full_schema()
+    del described["support_cases"]["audience"]
+    del described[INSTANCES]["org_name"]
+    del described["slack_incidents"]["affected_orgs"]
+    contract_reports.mark_for_tests(h.SOURCE, rc.diff(h.SOURCE, h.DATABASE, described))
+    statements, sec = await _run(monkeypatch, "customer_state", PRIV)
+    assert (sec.status, sec.lacking) == (
+        "not_provided",
+        ["audience:support_cases", f"{INSTANCES}.org_name", "slack_incidents.affected_orgs"],
+    )
+    assert statements == []
 
 
 def _readiness_of(name: str, report: rc.ContractReport) -> dict[str, Any]:

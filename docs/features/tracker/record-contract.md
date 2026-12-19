@@ -361,8 +361,10 @@ with the incident and need what it needs too: without `core_incidents` or
 parts are named with what is lacking. A table the check left undescribed is read rather
 than answered `not_provided`, and a part on it is left out. A template that is only its
 parts, `customer_state`, answers `not_provided` naming every part's inputs when it holds
-none of them. `tracker.contract` lists each template's inputs, and with
-`source` its readiness on that source ([checking a source](#checking-a-source)).
+none of them; on a namespace whose audience refuses the parts the source holds, it names
+those refusals (`audience:<table>`) with the inputs of the rest. `tracker.contract` lists
+each template's inputs, and with `source` its readiness on that source
+([checking a source](#checking-a-source)).
 
 A `not_provided` section of `tracker.answer` lists what its read needs and does not have
 under `lacking`; a served section lists each part it left out under `parts_not_provided`.
@@ -466,7 +468,8 @@ present and at least one table's sample holds real data. The report's `feature_s
 gives each table's verdict: `real`, `zero` (held, never real), `empty`, `no_rows`, or
 `unsampled: <error kind>` when the sample could not be read, which also caches the report
 for 60 s instead of the full TTL. A sample reads whichever rows come first, so a table
-whose first rows are empty and later ones are not reads as empty.
+whose first rows are empty and later ones are not reads as empty. A source that fails the
+contract serves no read, so its check samples nothing and advertises no feature.
 
 | Feature      | Columns                                             | Unlocks                                                                   |
 | ------------ | --------------------------------------------------- | ------------------------------------------------------------------------- |
@@ -608,15 +611,6 @@ ready template leaves out.
 `LOOM_TRACKER_CONTRACT_CHECK_BUDGET_S`; any other caller gets the answer an unknown name
 gets, `NOT_A_SOURCE`. A source that does not answer reports every template `unchecked`.
 
-## Where to use it
-
-- `tracker.contract` ([reference](../../reference/operations/tracker.md#trackercontract)):
-  the contract, its view templates and each template's inputs; with `source`, each
-  template's readiness on that source and the inputs it lacks. In the dashboard, the
-  Trackers list on the Repositories page shows readiness under Check now, and a
-  repository card's Details count the templates ready and not provided; from a terminal,
-  `loom call tracker.contract source=<name>`.
-
 The check also reports each restricted namespace's audience: whether it declares one
 (`ok`), what admits each restricted table's rows (`containers`, `values`,
 `containers+values`, `configured container` or `not covered`), and the declared containers
@@ -633,6 +627,12 @@ Where a person or a program reaches each operation of this page that is not serv
 way everywhere: the dashboard, the command line and MCP. HTTP and the five SDKs serve every
 operation.
 
+- `tracker.contract` ([reference](../../reference/operations/tracker.md#trackercontract)):
+  the contract, its view templates and each template's inputs; with `source`, each
+  template's readiness on that source and the inputs it lacks. In the dashboard, the
+  Trackers list on the Repositories page shows readiness under Check now, and a
+  repository card's Details count the templates ready and not provided; from a terminal,
+  `loom call tracker.contract source=<name>`; over MCP, through `loom_op`.
 - `tracker.source.set_audience` ([reference](../../reference/operations/tracker.md#trackersourceset_audience)):
   a namespace admin declares a private namespace's repositories and audience values in the
   dashboard's Trackers list on the Repositories page (Edit audience, Check, Save);

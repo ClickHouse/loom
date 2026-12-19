@@ -32,8 +32,6 @@ CELL_LIMIT = 300
 _NEVER = datetime.min
 # the severity order every ranked read shares
 SEVERITY_NAMES = ("critical", "major", "medium", "minor", "low", "unrated")
-
-
 # A release's health row is its counts: one the source defaults reads as none
 _HEALTH = (
     "release_health_snapshot.open_blockers",
