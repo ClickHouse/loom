@@ -51,7 +51,6 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import os
-import subprocess
 import tempfile
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -113,18 +112,9 @@ def _preferred_owner(
 def _linked_spellings(checkout: Path) -> list[str]:
     """The source files a tracked symlink to a directory reaches: spellings a
     compiler emits that the commit does not list."""
-    listed = subprocess.run(
-        ["git", "-C", str(checkout), "ls-files", "-s", "-z"],
-        capture_output=True,
-        check=False,
-    )
     out: list[str] = []
-    for record in listed.stdout.split(b"\0"):
-        meta, _, name = record.partition(b"\t")
-        link = checkout / os.fsdecode(name)
-        if not meta.startswith(b"120000") or not link.is_dir():
-            continue
-        for root, dirs, files in os.walk(link):
+    for link in _ts_projects.directory_links(checkout):
+        for root, dirs, files in os.walk(checkout / link):
             dirs[:] = [d for d in dirs if d != "node_modules"]
             out += [
                 os.path.relpath(os.path.join(root, f), checkout)

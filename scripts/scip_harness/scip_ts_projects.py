@@ -1552,21 +1552,40 @@ def _window_has_symlink(checkout: Path, base_rev: str, head_rev: str) -> bool:
     return False
 
 
+def directory_links(checkout: Path) -> list[str]:
+    """The tracked symlinks of the checkout that lead to a directory."""
+    listed = subprocess.run(
+        ["git", "-C", str(checkout), "ls-files", "-s", "-z"],
+        capture_output=True,
+        check=False,
+    )
+    links = (
+        os.fsdecode(record.partition(b"\t")[2])
+        for record in listed.stdout.split(b"\0")
+        if record.startswith(b"120000")
+    )
+    return [link for link in links if (checkout / link).is_dir()]
+
+
 def _window_touches_alias(trees: tuple[_Tree, ...], checkout: Path, paths: list[str]) -> bool:
     """Whether a changed source is also reached under another spelling of the
-    same file (a symlinked directory a project compiles through)."""
-    base = os.path.realpath(str(checkout))
+    same file. Only a path through a tracked directory link is one, so a
+    repository without such links resolves nothing."""
     wanted = {path for path in paths if is_typescript_path(path)}
-    if not wanted:
+    links = tuple(f"{link}/" for link in directory_links(checkout)) if wanted else ()
+    if not links:
         return False
-    canons = {_canonical_in(base, path) or path for path in wanted}
-    return any(
-        name not in wanted and _canonical_in(base, name) in canons
+    spelled = {
+        name
         for tree in trees
         for entry in tree.configs.values()
         if entry["parsed"]
         for name in entry["fileNames"]
-    )
+        if name.startswith(links)
+    }
+    base = os.path.realpath(str(checkout))
+    canons = {_canonical_in(base, path) or path for path in wanted}
+    return any(_canonical_in(base, name) in canons for name in spelled - wanted)
 
 
 def reindex_everything(
