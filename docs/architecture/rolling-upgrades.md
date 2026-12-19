@@ -11083,9 +11083,10 @@ in ClickHouse as before.
      SCIM provisioning; no migration, no stored form): on N an org other than a token's
      own admits a name of the token only on a token issued after the newest link of the
      password accounts of the name's person in the token's org and that link's margin,
-     read from `loom.sso_links.linked_at`, which every build writes. The margin is one
-     second, the clock skew of a cutoff and the longer of `grant_cache_ttl_seconds` and
-     the decision's deadline, 36 seconds by default. On N a refresh of a session
+     read from `loom.sso_links.linked_at` in the store that holds the links (ClickHouse,
+     or Postgres under the Postgres authority), which every build writes. The margin is
+     one second, the clock skew of a cutoff and the longer of `grant_cache_ttl_seconds`
+     and the decision's deadline, 36 seconds by default. On N a refresh of a session
      whose account no longer names the address it signed in with is refused and its
      refresh token retired, so no build serves that token again. A call is answered by
      the build of the replica it reaches, so both hold for every call once every replica

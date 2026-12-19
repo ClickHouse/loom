@@ -705,8 +705,10 @@ of the owner in the org asked, and that owner itself where it is an address. An 
 of the org asked that only shares the name is another person's and admits no one. The
 org asked admits the name only on a token issued after every live link
 (`loom.sso_links`) of an active password account that the owner of that account holds
-in the token's org. The compare is in whole seconds, and a token issued inside a link's
-margin is refused (`scim_people.link_margin_seconds`). The margin is one second for
+in the token's org, read in the store that holds the links and the accounts
+(ClickHouse, or Postgres under the Postgres authority). The compare is in whole seconds,
+and a token issued inside a link's margin is refused
+(`scim_people.link_margin_seconds`). The margin is one second for
 the whole-second compare, the clock skew of a cutoff (`revocation.CLOCK_SKEW_S`), and
 the longer of `grant_cache_ttl_seconds` and the decision's deadline: a process that did
 not write the link answers that long from a decision it read before the link, kept or in
