@@ -8,11 +8,12 @@ and no second live user takes it; a userName, email or subject longer than an in
 holds is copied, written and found; SCIM's create, patch, deactivation, reactivation and
 delete write Postgres alone; the person check of a SCIM-enforced cell admits a person
 provisioned after the copy and refuses one deactivated after it; `_held_by_another_inactive`
-answers with its halves in the two stores; the export carries a person deactivated after the
-upgrade; the cell token's deactivation still reaches every org; and the reads use their
-indexes (`server/auth/pg_scim.py`). Every server statement here runs under the Postgres
-authority: the run's moved-table check counts any on a copied ClickHouse table but the copy
-step's own."""
+answers from the registry's, the links' and the users' heads, escaping the registry's emails
+in SQL as `pg.escape_text` does; the export carries a person deactivated after the upgrade;
+the cell token's deactivation still reaches every org; and the reads use their indexes
+(`server/auth/pg_scim.py`). Every server statement here runs under the Postgres authority:
+the run's moved-table check counts any on a copied ClickHouse table but the copy step's
+own."""
 
 from __future__ import annotations
 
@@ -27,7 +28,15 @@ from typing import Any
 
 import pytest
 
-from server.auth import account_lifecycle, authz, pg_scim, revocation, scim, service_accounts
+from server.auth import (
+    account_lifecycle,
+    authz,
+    pg_scim,
+    revocation,
+    scim,
+    service_accounts,
+    sso_links,
+)
 from server.cli import instance_export
 from server.core import cell, mode_steps, pg
 from server.core.ch import query_tag
@@ -176,6 +185,14 @@ async def _boot(ch: Any, step: str) -> int:
         return await mode_steps.run_once(step, boot.MODE_STEPS[step](ch, Unfinished()))
 
 
+async def _boot_scim(ch: Any) -> int:
+    """SCIM's copy, then the links': a deactivation revokes the subjects an SSO sign-in
+    reaches, which reads the links. The SCIM users copied."""
+    copied = await _boot(ch, scim.STEP)
+    await _boot(ch, sso_links.STEP)
+    return copied
+
+
 async def _create(email: str, **kw: Any) -> dict[str, Any]:
     entry = [{"value": email, "type": "work", "primary": True}]
     return await scim.create(email, email, active=kw.pop("active", True), emails=entry)
@@ -213,11 +230,11 @@ async def test_the_copy_moves_every_user_and_a_deactivated_one_keeps_its_email_o
     )
     assert tuple(stored) == ("", f"Bób\x010-{u}", f"bob-{u}\x010@example.com")
     # The deactivated row keeps its email out, deleted ones too; a userName in any case finds it.
-    assert await scim.deactivated(bob) and await scim.deactivated(carol)
-    assert not await scim.deactivated(alice)
+    assert await scim.deactivated(bob, org="") and await scim.deactivated(carol, org="")
+    assert not await scim.deactivated(alice, org="")
     assert (await scim.find(f"BÓB\x00-{u.upper()}") or {}).get("email") == bob
     assert await scim.find(carol) is None
-    assert await scim.deleted_subjects([f"carol-{u}\x00", f"bob-{u}"]) == {f"carol-{u}\x00"}
+    assert await scim.deleted_subjects([f"carol-{u}\x00", f"bob-{u}"], org="") == {f"carol-{u}\x00"}
     assert await _boot(ch, scim.STEP) == 0
 
 
@@ -257,14 +274,17 @@ async def test_a_text_longer_than_an_index_entry_is_copied_written_and_found(
     seeded.extend(r["id"] for r in rows)
     await ch.insert("loom.scim_users", rows, settings={"async_insert": 0})
 
-    assert await _boot(ch, scim.STEP) >= len(rows)
+    assert await _boot_scim(ch) >= len(rows)
     assert (await scim.find(name.upper()) or {}).get("email") == email
     assert await scim.page(1, 10, email=email) == (1, [await scim.get(rows[0]["id"])])
     assert await scim.page(1, 10, email=twin, work=True) == (1, [await scim.get(rows[1]["id"])])
-    assert await scim.deactivated(email) and not await scim.deactivated(twin)
-    assert await pg_scim.inactive_among("other", [email])
-    assert not await pg_scim.inactive_among("other", [twin])
-    assert await scim.deleted_subjects([subject, f"{subject}-twin"]) == {subject}
+    assert await scim.deactivated(email, org="") and not await scim.deactivated(twin, org="")
+    org = unique_org("scim-long")
+    await _account(ch, org, f"long-{long[:8]}", email)
+    await _account(ch, org, f"twin-{long[:8]}", twin)
+    assert await pg_scim.inactive_reaching("other", f"long-{long[:8]}")
+    assert not await pg_scim.inactive_reaching("other", f"twin-{long[:8]}")
+    assert await scim.deleted_subjects([subject, f"{subject}-twin"], org="") == {subject}
     # SCIM writes one as well.
     other = f"{secrets.token_hex(2000)}@example.com"
     made = await _create(other)
@@ -282,7 +302,7 @@ async def test_create_patch_deactivate_reactivate_and_delete_write_postgres_alon
     email = f"dana-{u}@example.com"
     uid = scim.user_id(email)
     tag = f"test.scim_pg.{u}"
-    await _boot(ch, scim.STEP)
+    await _boot_scim(ch)
 
     async def stored() -> dict[str, Any]:
         row = await admin.fetchrow("SELECT * FROM loom.scim_users WHERE id = $1", uid)
@@ -295,7 +315,7 @@ async def test_create_patch_deactivate_reactivate_and_delete_write_postgres_alon
         assert row["user_name"] == email and row["addresses"] == row["work_addresses"] == [email]
         assert (row["created_at"], row["updated_at"]) == (made["created_at"], made["updated_at"])
         assert row["folded"] == email
-        assert await scim.get(uid) == {k: v for k, v in row.items() if k not in ("org", "folded")}
+        assert await scim.get(uid) == {k: v for k, v in row.items() if k != "folded"}
 
         home = [{"value": f"Home-{u}@example.com", "type": "home"}]
         await scim.update(uid, user_name=f"Dana-{u}", emails=[*json.loads(row["emails"]), *home])
@@ -309,14 +329,14 @@ async def test_create_patch_deactivate_reactivate_and_delete_write_postgres_alon
         assert await scim.page(1, 10, email=f"home-{u}@example.com", work=True) == (0, [])
 
         await scim.update(uid, active=False)
-        assert not (await stored())["active"] and await scim.deactivated(email)
+        assert not (await stored())["active"] and await scim.deactivated(email, org="")
         await scim.update(uid, active=True)
-        assert (await stored())["active"] and not await scim.deactivated(email)
+        assert (await stored())["active"] and not await scim.deactivated(email, org="")
 
         assert await scim.delete(uid)
         row = await stored()
         assert row["deleted"] and not row["active"] and row["emails"] == "[]"
-        assert await scim.get(uid) is None and await scim.deactivated(email)
+        assert await scim.get(uid) is None and await scim.deactivated(email, org="")
         assert await scim.find(f"Dana-{u}") is None
     assert not [q for q in await _logged(tag) if "scim_users" in q]
 
@@ -324,7 +344,7 @@ async def test_create_patch_deactivate_reactivate_and_delete_write_postgres_alon
 async def test_a_username_with_a_capital_past_ascii_is_found_and_held_in_any_case(
     admin: Any, ch: Any
 ) -> None:
-    await _boot(ch, scim.STEP)
+    await _boot_scim(ch)
     u = uuid.uuid4().hex[:8]
     email = f"elodie-{u}@example.com"
     entry = [{"value": email, "type": "work", "primary": True}]
@@ -346,7 +366,7 @@ async def test_a_scim_enforced_cell_admits_a_person_provisioned_after_the_copy(
     monkeypatch.setattr(settings, "scim_token", "lsc_first_" + "a" * 64)
     monkeypatch.setattr(cell, "mode", lambda: "enforced")
     monkeypatch.setattr(cell, "deployment_id", lambda: "it-deployment")
-    await _boot(ch, scim.STEP)
+    await _boot_scim(ch)
     u = uuid.uuid4().hex[:8]
     erin = f"erin-{u}@example.com"
     frank = f"frank-{u}@example.com"
@@ -396,17 +416,25 @@ async def test_another_inactive_user_holds_the_subject_its_email_reaches(
     assert not await scim._held_by_another_inactive(other, f"nobody-{u}")
 
 
+async def test_the_sql_escape_of_a_registry_email_is_pg_escape_text(admin: Any) -> None:
+    """`inactive_reaching` escapes the registry's emails in SQL to match the users' escaped
+    ones: on text Postgres stores as it is, `escaped_sql` gives `pg.escape_text`."""
+    for text in ("a@x.io", "a\x01b@x.io", "\x01\x01a@x.io", "é\x01@x.io"):
+        escaped = await admin.fetchval(f"SELECT {pg_scim.escaped_sql('$1::text')}", text)
+        assert escaped == pg.escape_text(text), repr(text)
+
+
 async def test_the_export_carries_a_person_deactivated_after_the_upgrade(
     admin: Any, ch: Any
 ) -> None:
-    await _boot(ch, scim.STEP)
+    await _boot_scim(ch)
     u = uuid.uuid4().hex[:8]
     email = f"hana-{u}@example.com"
     made = await _create(email)
-    assert await instance_export.revocations(ch, [email]) == []
+    assert await instance_export.revocations(ch, [("acme", email)]) == []
     await scim.update(made["id"], active=False)
-    assert await instance_export.revocations(ch, [email]) == [
-        {"subject": email, "reason": "deactivated by SCIM"}
+    assert await instance_export.revocations(ch, [("acme", email)]) == [
+        {"org": "", "subject": email, "reason": "deactivated by SCIM"}
     ]
 
 
@@ -414,7 +442,7 @@ async def test_the_cell_tokens_deactivation_reaches_every_org(admin: Any, ch: An
     # The deactivation revokes the tokens the person's subjects made, a read of the
     # service accounts, which refuses until their copy is done too.
     await _boot(ch, service_accounts.STEP)
-    await _boot(ch, scim.STEP)
+    await _boot_scim(ch)
     u = uuid.uuid4().hex[:8]
     email = f"ivan-{u}@example.com"
     orgs = [unique_org("scim-a"), unique_org("scim-b")]
@@ -461,9 +489,9 @@ async def test_the_reads_use_their_indexes(admin: Any) -> None:
         "find": await _statements(lambda: scim.find("user77@X.io")),
         "page by address": await _statements(lambda: scim.page(1, 100, email="u77@x.io")),
         "first page": await _statements(lambda: scim.page(1, 100)),
-        "inactive": await _statements(lambda: pg_scim.inactive_among("id-1", ["u300@x.io"])),
-        "deleted subjects": await _statements(lambda: scim.deleted_subjects(["s3000"])),
-        "by id": await _statements(lambda: scim.any_deactivated(["u5@x.io"])),
+        "inactive": await _statements(lambda: pg_scim.inactive_reaching("id-1", "u300")),
+        "deleted subjects": await _statements(lambda: scim.deleted_subjects(["s3000"], org="")),
+        "by id": await _statements(lambda: scim.any_deactivated(["u5@x.io"], org="")),
     }
     wanted = {
         "find": ["scim_users_user_name_folded"],

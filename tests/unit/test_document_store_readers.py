@@ -82,6 +82,7 @@ READS: dict[str, frozenset[str]] = {
             "list_deleted",
             "list_rows_at",
             "list_with_chunk_counts",
+            "live_addresses",
             "live_versions",
             "ordinary_live_source_uris",
             "owner_rows_at",
@@ -92,7 +93,6 @@ READS: dict[str, frozenset[str]] = {
             "publications_owed",
             "reconcile_page",
             "reconcile_rows",
-            "retag_candidates",
             "revision_by_ingestion",
             "revision_heads",
             "section_slice",
@@ -138,6 +138,7 @@ READS: dict[str, frozenset[str]] = {
             "find_doc_duplicate_clusters",
             "first_written_s",
             "list_for_doc",
+            "live_inputs",
             "live_versions_by_uri",
             "revision_chunks",
             "vectors_by_input",
@@ -229,10 +230,13 @@ NOT_READS: dict[str, frozenset[str]] = {
         {
             "build_chunk_rows",
             "copy_revision",
+            "copy_revisions",
             "delete_versions",
             "insert_chunks",
             "mark_doc_superseded",
             "mark_docs_superseded",
+            "moves_params",  # the bindings of a statement, no statement
+            "moves_parts",  # the bindings of a statement, no statement
             "retire_versions",
         }
     ),
@@ -299,6 +303,7 @@ APPLIES = frozenset(
         "knowledge.app.report_counts._held",
         "knowledge.app.report_refs.revisions_now",
         "knowledge.app.resting_documents.resting_documents",
+        "knowledge.app.search._held_where",
         "knowledge.app.search._where",
         "knowledge.app.source_corpus.load",
         "knowledge.app.tune._chunking",
@@ -319,7 +324,8 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     ),
     "cli.instance_export.refuse_unpublished_documents": "offline",
     "cli.instance_import._held_uri": "offline",
-    "cli.ops.rechunk_namespace": "offline",
+    "cli.ops._Rechunk._page": "offline",
+    "cli.ops._Rechunk.pages": "offline",
     "health._backlog": "count",
     "health._postgres_block": "count",
     "knowledge.app.address_copies.held": "retirement and sync",
@@ -335,6 +341,8 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.anchor_reconcile._probe_if_due": "writer",
     "knowledge.app.anchor_reconcile._scope_page": "writer",
     "knowledge.app.anchor_reconcile._wave": "writer",
+    # a tag rewrite reads the heads it writes over, under their claims
+    "knowledge.app.catalog_tags._rewrite_held": "writer",
     # a code draft's index page is written from the purpose lines of its modules' own
     # documents, and its protection refusal reads its own document's head
     "knowledge.app.code_drafts.purpose_lines": "writer",
@@ -420,8 +428,6 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.restore_reconcile.hold_documents_behind": "offline",
     "knowledge.app.source_claims.heads_under_claim": "writer",
     "knowledge.app.source_governance._purge_owed": "retirement and sync",
-    "knowledge.app.source_retag._retag_one": "retirement and sync",
-    "knowledge.app.source_retag.retag_repository": "retirement and sync",
     "knowledge.app.source_retirements._owed": "retirement and sync",
     "knowledge.app.source_retirements.copies_at": "retirement and sync",
     "knowledge.app.source_retirements._settled": "retirement and sync",
@@ -481,9 +487,12 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
 # statements take their WHERE from that APPLIES function, or their keys from a statement
 # that did) and reasons of REASONS.
 TABLE_MODULES: dict[str, str] = {
+    "server/cli/authority_mover.py": "offline",
     "server/cli/instance_export.py": "offline",
     "server/cli/instance_import.py": "offline",
-    # The governance journal names the tables a removal path deletes from; it reads none.
+    # The governance journal names the tables a removal path deletes from, and its
+    # inventory the table whose stamped row is a removal; neither reads one.
+    "server/core/governance_fields.py": "text",
     "server/core/governance_journal.py": "text",
     "server/core/hashing.py": "text",
     "server/core/retention_stamps.py": "text",
@@ -545,7 +554,14 @@ TABLE_MODULES: dict[str, str] = {
     # given revision, and its text names the table for that row.
     "server/knowledge/domain/serving.py": "text",
     "server/knowledge/domain/vector_index.py": "text",
+    # `import_copies` pages the live copies one import job wrote, under the source's key
+    # range of the documents table.
+    "server/knowledge/store/archive_imports.py": "retirement and sync",
     "server/knowledge/store/blobs.py": "writer",
+    # A worker source's card check asks which of the hosts it names its copies' links
+    # name: a flag per asked host, never a document. The card tags' leg reads an owner's
+    # own copies, a withheld one too, to retag them.
+    "server/knowledge/store/catalog.py": "retirement and sync, count",
     # The lexical leg's key set and its tie group are read under a search's scope.
     "server/knowledge/store/chunk_terms.py": "retirement and sync, count, "
     "through: knowledge.app.search._where",

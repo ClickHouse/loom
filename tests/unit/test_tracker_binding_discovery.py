@@ -55,7 +55,8 @@ def stored_links(monkeypatch):
     monkeypatch.setattr("server.identity.app.namespace_kinds.kind_map", kinds)
     monkeypatch.setattr("server.code.domain.scope.current_code_scope", lambda: None)
     monkeypatch.setattr(
-        "server.tracker.domain.namespaces.configured_namespaces", lambda: dict(targets)
+        "server.tracker.domain.namespaces.org_namespaces",
+        lambda org: dict(targets) if org == ORG else {},
     )
     monkeypatch.setattr(
         "server.tracker.domain.namespaces.tracker_namespace",

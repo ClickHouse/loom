@@ -22,7 +22,16 @@ Parsing a file means running a parser over input an uploader controls. Keeping t
 parser defect, a pathological input or a parser's dependencies away from the process that holds ClickHouse credentials,
 signing keys and tenant data, and lets an operator swap in their own utility for a format.
 `tests/unit/test_package_contracts.py` checks that no server module imports the extractor, sqlglot or pypdf, and that
-the knowledge plane imports no parser library apart from one reader. A chat workspace export is not a document to
+the knowledge plane imports no parser library apart from two readers. A mail upload is one: an `.eml` or `.mbox` file
+is read into messages by `server/knowledge/domain/mail_upload.py` with the standard library's `email` parser, at most
+50,000 messages a file (`MAX_MBOX_MESSAGES`), and no attachment is decoded: its size is read from its encoded form, and
+an HTML-only body is kept as received for an extractor to read as text
+([email threads](discussion-contract.md#email-threads)). The parser checks each line against the boundary of every part
+around it, so a message's parse time is its lines times how deeply its parts nest, which a bound on an upload's bytes
+does not bound. A message whose Content-Type headers name more than 100 multipart or message parts
+(`MAX_MIME_CONTAINERS`) is refused before it is parsed. That count bounds the depth whatever the interpreter's recursion
+limit, which is process-wide and which other work in the server may raise. A MIME header the parser cannot read refuses
+its message too, since its parts are then unknown. A chat workspace export is the other. It is not a document to
 extract: it is a ZIP of JSON day files, uploaded in parts and often several gigabytes, read member by member.
 `server/knowledge/app/archive_parts.py` opens it in place with the standard library's `zipfile` and bounds each step
 before it runs. Before `zipfile` reads the central directory, the reader checks each part's size, the end records, and
@@ -122,11 +131,12 @@ one stays, as the profile denies the private directory last), `/System/Library`,
 `/private/etc`, the time zone database, `/dev/null`, `/dev/zero` and the random devices, and Homebrew's installed
 software under `/opt/homebrew` and `/usr/local` (its `Cellar`, `opt`, `lib` and `share`, where Tesseract is, not its
 `var` or `etc`), and none under `LOOM_EXTRACTOR_PRIVATE_DIR`, wherever it is: the user's home directory, temporary
-files, the shared user folder, the volumes under `/System/Volumes` and other volumes stay closed to it. The service
-applies the profile in a throwaway child at start and refuses to start where it does not apply. The CPU,
-file-size and core-dump limits hold as on Linux; the process limit stops a new process but not a thread, which macOS
-does not count there. The service reads each child's physical footprint every 10 ms and kills one past
-`LOOM_EXTRACTOR_MEMORY_MB`.
+files, the shared user folder, the volumes under `/System/Volumes` and other volumes stay closed to it. It reads only
+the metadata of a symbolic link on the way to a directory Python loads it from (uv names an interpreter through one),
+which Seatbelt needs to follow the link. The service applies the profile in a throwaway child at start, imports a
+module of the standard library under it, and refuses to start where either fails. The CPU, file-size and core-dump
+limits hold as on Linux; the process limit stops a new process but not a thread, which macOS does not count there.
+The service reads each child's physical footprint every 10 ms and kills one past `LOOM_EXTRACTOR_MEMORY_MB`.
 
 On Windows the service builds a temporary copy of Python and the parser packages for
 an AppContainer. The container has read and execute access to that copy and no network

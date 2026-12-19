@@ -106,8 +106,8 @@ _SCOPE = "every namespace of this deployment (a deployment setting)"
 _HISTORICAL_CHUNKS = (
     "Documents already stored keep their chunks. A text document is cut again by the "
     "rechunk command; an ingested one only by downloading its original, uploading it again "
-    "and ingesting it (the rechunk command would turn it into a text document). Each is a "
-    "separate action with its own approval."
+    "and ingesting it (the rechunk command skips it). Each is a separate action with its "
+    "own approval."
 )
 _CHUNKS_REFS = [
     "loom rechunk --org <org> --namespace <namespace> --apply",

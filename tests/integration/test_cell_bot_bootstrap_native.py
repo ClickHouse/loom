@@ -258,11 +258,14 @@ async def _bootstrap(cell_clickhouse_databases, monkeypatch, tmp_path, dsn):
         assert len(set(proofs)) == len(bots) == 2
         final_ch, final_pg = await _catalog(ch, conn)
         assert final_ch.keys() == baseline_ch.keys() and final_pg.keys() == baseline_pg.keys()
-        # Under the Postgres authority the bots are rows of Postgres.
+        # Under the Postgres authority the bots, and the governance record each one's
+        # creation writes, are rows of Postgres.
         _only_counts(final_ch, fixed_ch | {"loom.audit_log", "loom._provider_participants"})
-        _only_counts(final_pg, fixed_pg | {"loom.machine_identities"})
+        _only_counts(final_pg, fixed_pg | {"loom.machine_identities", "loom.governance_outbox"})
         assert await _fixed_records(ch, conn) == fixed
         assert final_pg["loom.machine_identities"] == final_ch["loom.audit_log"] == 2
+        records = await conn.fetch("SELECT kind, effect FROM loom.governance_outbox LIMIT 3")
+        assert [tuple(r) for r in records] == [("machine_identities", "widening")] * 2
         actor = "cli:" + getpass.getuser()
         stored_bots = await conn.fetch(
             "SELECT name, active, updated_by FROM loom.machine_identities LIMIT 3"

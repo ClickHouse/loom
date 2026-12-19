@@ -191,7 +191,7 @@ async def _dry_run(
             preview = _decision(job, "preview", actor, now)
             await archive_imports.insert_job(job)
             await archive_imports.insert_decision(preview)
-            starts_after = await sources.ask_turn(fresh, await sources._read_state(fresh))
+            starts_after = await sources.ask_turn(fresh)
     await audit.emit(
         "knowledge.source.archive_import.preview",
         org=fresh.org,
@@ -235,7 +235,7 @@ async def _cancel(
         # stops at its next member, in the turn asked for here.
         starts_after = ""
         if state in ("previewing", "running"):
-            starts_after = await sources.ask_turn(fresh, await sources._read_state(fresh))
+            starts_after = await sources.ask_turn(fresh)
     await audit.emit(
         "knowledge.source.archive_import.cancel",
         org=fresh.org,

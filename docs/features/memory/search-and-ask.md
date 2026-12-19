@@ -119,27 +119,41 @@ namespace reranker (a reranker is a model call, so only one the request names ru
 
 ### Filters and scope
 
-| Field                                                          | Effect                                                                                                                                            |
-| -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `memory_type`                                                  | One type. Unset: every searchable type except `reflection`, which only an explicit filter returns.                                                |
-| `tags` / `tags_soft`                                           | OR filter on tags; with `tags_soft`, a boost (`tag_boost`) instead.                                                                               |
-| `category` / `category_soft`                                   | The same for a registered category.                                                                                                               |
-| `demote_tags`                                                  | Sinks matching rows to the bottom without dropping them.                                                                                          |
-| `entity_filter`                                                | Rows naming these entities.                                                                                                                       |
-| `user_id`, `session_id`, `run_id`                              | Narrow to one end user, session or run; `-` means no filter.                                                                                      |
-| `read_scope`                                                   | `own_user` or `own_session`. A token's `read_scope` claim is a ceiling a request can only narrow.                                                 |
-| `namespace_scope`                                              | `this` (default), `all_mine` (the caller's own namespaces too, up to the fan-out cap; the rest in `namespaces_skipped`) or `taken_up` (below).    |
-| `exclude_keys`                                                 | Up to 200 keys the caller already holds, removed before the window is cut.                                                                        |
-| `kinds_first`                                                  | Up to 16 kinds (a row's `kind:<name>` tag) whose rows are served ahead of the rest on the first page, each group in rank order ([kinds](#kinds)). |
-| `include_duplicates`, `include_superseded`, `include_proposed` | Serve rows the default hides.                                                                                                                     |
-| `reviewed_only`                                                | Only memory rows a person other than their writer attested at their current content ([reviewed rows only](#reviewed-rows-only)).                  |
-| `since`, `until`                                               | Only rows dated inside the window: when what they state happened, else when they were written ([a date window](#a-date-window)).                  |
-| `known_as_of`, `as_of`, `as_of_basis`, `stated_dates_only`     | Search what was recorded at another time, in this namespace alone, with `coverage` ([past-time reads](./past-time-reads.md#search-and-ask)).      |
-| `observation_date`                                             | `YYYY-MM-DD` anchor for relative dates in the query ("last week").                                                                                |
-| `top_k`                                                        | Window size, default 5, at most 500.                                                                                                              |
-| `bodies`, `body_budget_tokens`                                 | How much of each value rides the hit (`full`, `excerpt`, `none`, `unit`, `source`).                                                               |
-| `short_summaries`                                              | A `kind:summary` row is served by its first 200 characters under `full` too ([kinds](#kinds)). Off by default.                                    |
-| `render="reader"`                                              | Also return the hits as `memory.ask` reads them (`reader_block`).                                                                                 |
+| Field                                                          | Effect                                                                                                                                                             |
+| -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `memory_type`                                                  | One type. Unset: every searchable type except `reflection`, which only an explicit filter returns.                                                                 |
+| `tags` / `tags_every` / `tags_soft`                            | Rows carrying any one of the tags, or every one with `tags_every`; with `tags_soft`, a boost (`tag_boost`) instead, which `tags_every` cannot take (422).          |
+| `exclude_tags`                                                 | Up to 64 tags: a row carrying any of them is not served, under `tags_soft` too, and the window fills from the other rows. A shared copy carries no tags and stays. |
+| `category` / `category_soft`                                   | The same for a registered category.                                                                                                                                |
+| `demote_tags`                                                  | Sinks matching rows to the bottom without dropping them.                                                                                                           |
+| `entity_filter`                                                | Rows naming these entities.                                                                                                                                        |
+| `user_id`, `session_id`, `run_id`                              | Narrow to one end user, session or run; `-` means no filter.                                                                                                       |
+| `read_scope`                                                   | `own_user` or `own_session`. A token's `read_scope` claim is a ceiling a request can only narrow.                                                                  |
+| `namespace_scope`                                              | `this` (default), `all_mine` (the caller's own namespaces too, up to the fan-out cap; the rest in `namespaces_skipped`) or `taken_up` (below).                     |
+| `exclude_keys`                                                 | Up to 200 keys the caller already holds, removed before the window is cut.                                                                                         |
+| `kinds_first`                                                  | Up to 16 kinds (a row's `kind:<name>` tag) whose rows are served ahead of the rest on the first page, each group in rank order ([kinds](#kinds)).                  |
+| `include_duplicates`, `include_superseded`, `include_proposed` | Serve rows the default hides.                                                                                                                                      |
+| `reviewed_only`                                                | Only memory rows a person other than their writer attested at their current content ([reviewed rows only](#reviewed-rows-only)).                                   |
+| `since`, `until`                                               | Only rows dated inside the window: when what they state happened, else when they were written ([a date window](#a-date-window)).                                   |
+| `known_as_of`, `as_of`, `as_of_basis`, `stated_dates_only`     | Search what was recorded at another time, in this namespace alone, with `coverage` ([past-time reads](./past-time-reads.md#search-and-ask)).                       |
+| `observation_date`                                             | `YYYY-MM-DD` anchor for relative dates in the query ("last week").                                                                                                 |
+| `top_k`                                                        | Window size, default 5, at most 500.                                                                                                                               |
+| `bodies`, `body_budget_tokens`                                 | How much of each value rides the hit (`full`, `excerpt`, `none`, `unit`, `source`).                                                                                |
+| `short_summaries`                                              | A `kind:summary` row is served by its first 200 characters under `full` too ([kinds](#kinds)). Off by default.                                                     |
+| `render="reader"`                                              | Also return the hits as `memory.ask` reads them (`reader_block`).                                                                                                  |
+
+A hard tag filter (`tags` without `tags_soft`, and `exclude_tags` always) holds on every
+result drawn from memory rows. Facts, the current-state observation and a computed date
+difference come only from the rows it keeps. A chunk of a row's value is tested by its
+key, among the rows the read reaches (its user, session and run bounds): it is served when
+some live row of that key passes the required tags and none carries an excluded tag, so
+another writer's row under the same key decides for it too. Records, entity summaries and
+`derived_aggregate` carry no tags to check, so a search with a hard tag filter serves none
+of them. A session digest is written from a session's turns, not from memory rows, and is
+served as without the filter. A `page` call reads the rows the first page's filter kept: one
+whose hard tag filter (`tags` without `tags_soft`, with or without `tags_every`, and
+`exclude_tags`) keeps other rows than the first page's answers 422, and one that sends none
+reads the page as parked.
 
 `entity_filter` accepts at most 64 names before deduplication. In each namespace searched,
 a name expands to its cluster in that namespace's identity ([a name's cluster](../entity-graph.md#a-names-cluster))

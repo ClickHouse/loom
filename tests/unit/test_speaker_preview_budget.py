@@ -10,9 +10,9 @@ from dataclasses import dataclass, replace
 import httpx
 import pytest
 
+from server.clients import upstream_draw
 from server.core import gcra, upstream_budget
 from server.core.upstream_budget import BudgetKey
-from server.knowledge.app import source_draw
 from server.knowledge.app import speaker_documents as docs
 from tests.unit.slack_fake import TOKEN, FakeSlack
 from tests.unit.upstream_budget_fake import FakeBudgets
@@ -80,7 +80,7 @@ async def test_a_refused_budget_leaves_the_workspace_unreachable_with_nothing_se
     fake: FakeSlack, upstream_budgets: FakeBudgets
 ) -> None:
     key = BudgetKey("acme", "source:s-a", "slack", "auth.test")
-    pause = source_draw.LIVE_WAIT_S + 60
+    pause = upstream_draw.LIVE_WAIT_S + 60
     upstream_budgets.rows[key] = replace(gcra.EMPTY, paused_until=upstream_budgets.now + pause)
     out = await docs.resolve_slack_org(_srcs(), EMAILS)
     assert fake.requests == []

@@ -614,7 +614,8 @@ async def extract_document(
             report.error = (
                 f"{source_uri!r} has no chunks for the current embedding model; run "
                 f"`loom rechunk --org {org} --namespace {namespace} --source-uri {source_uri} "
-                "--apply` first"
+                "--apply` first, or for a file uploaded through knowledge.ingest, which that "
+                "command skips, ingest its original again"
             )
             return report
         from server.settings import settings

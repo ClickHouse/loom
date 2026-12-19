@@ -16,6 +16,7 @@ from server.core.errors import ValidationError
 from server.operations.base import Role
 from server.settings import settings
 from server.tracker.api.models import (
+    DanglingEdges,
     TrackerContractInput,
     TrackerSourceCheckInput,
 )
@@ -187,8 +188,9 @@ async def test_a_caller_who_views_none_of_its_namespaces_is_answered_as_for_an_u
 async def test_a_caller_in_another_org_who_views_a_namespace_of_the_same_name_is_refused(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The source's namespaces are the tracker org's: another org's viewer of a namespace
-    spelled the same gets the unknown name's answer, and no check reads the source."""
+    """The source's namespaces belong to the org their entries name: another org's viewer
+    of a namespace spelled the same gets the unknown name's answer, and no check reads the
+    source."""
     other = "globex"
     asked: list[str] = []
 
@@ -234,7 +236,11 @@ async def test_the_source_check_reports_readiness(monkeypatch: pytest.MonkeyPatc
     async def _check(name: str, database: str) -> rc.ContractReport:
         return report
 
+    async def _no_sample(*args: Any, **kwargs: Any) -> DanglingEdges:
+        return DanglingEdges()  # the dangling-edge sample reads the source itself
+
     monkeypatch.setattr(ct, "check", _check)
+    monkeypatch.setattr(tracker_sources, "dangling_edges", _no_sample)
     out = await tracker_sources.handle_tracker_source_check(
         TrackerSourceCheckInput(org=h.ORG, name=h.SOURCE)
     )
@@ -275,7 +281,9 @@ async def test_cold_callers_share_one_check_and_one_that_stops_waiting_leaves_it
     answer = asyncio.ensure_future(
         tracker_sources.handle_tracker_contract(TrackerContractInput(org=h.ORG, source=h.SOURCE))
     )
-    view = asyncio.ensure_future(tracker_sources._contract_view(h.SOURCE, h.DATABASE, True))
+    view = asyncio.ensure_future(
+        tracker_sources._contract_view(h.SOURCE, h.SOURCE, h.DATABASE, True)
+    )
     # both are waiting before the check answers: a second check would have started
     await asyncio.sleep(0.05)
     assert calls == [h.SOURCE] and not answer.done() and not view.done()
@@ -309,11 +317,11 @@ _VIEW_KEYS = {"ok", "summary", "checked_at", "optional_present", "features"}
 
 @pytest.mark.asyncio
 async def test_the_cards_contract_view_keeps_every_key_and_counts_the_templates() -> None:
-    unchecked = await tracker_sources._contract_view(h.SOURCE, h.DATABASE, False)
+    unchecked = await tracker_sources._contract_view(h.SOURCE, h.SOURCE, h.DATABASE, False)
     assert _VIEW_KEYS <= set(unchecked) and unchecked["readiness"] is None
     report = rc.diff(h.SOURCE, h.DATABASE, _complete(support_cases=[]))
     contract_reports.mark_for_tests(h.SOURCE, report)
-    view = await tracker_sources._contract_view(h.SOURCE, h.DATABASE, True)
+    view = await tracker_sources._contract_view(h.SOURCE, h.SOURCE, h.DATABASE, True)
     assert _VIEW_KEYS <= set(view)
     rows = cat.readiness(report, settings_set=settings_held())
     lacking = [r for r in rows if r["status"] == "not_provided"]

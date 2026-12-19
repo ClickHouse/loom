@@ -153,7 +153,7 @@ async def _standing(org: str, subject: str, since: int, keys: tuple[str, ...] = 
         raise OwnerUnavailable()
     if await scim.refuses_subject(subject, org=org, also=tuple(sorted(identity.emails))):
         raise OwnerUnavailable()
-    for at in (await revocation.cutoffs([*spellings, *keys])).values():
+    for at in (await revocation.cutoffs([*spellings, *keys], org=org)).values():
         if revocation.kills(at, since):
             raise OwnerUnavailable()
 
@@ -556,7 +556,7 @@ async def stop_subjects(
                 if current is not None:
                     if respect_cutoff:
                         tied = await aliases.verified_spellings(current.org, current.subject)
-                        cutoffs = await revocation.cutoffs(tied)
+                        cutoffs = await revocation.cutoffs(tied, org=current.org)
                         since = int(current.connected_at.timestamp()) if current.connected_at else 0
                         if not any(revocation.kills(row, since) for row in cutoffs.values()):
                             continue
@@ -630,12 +630,12 @@ async def _alias_tied(
     return tied
 
 
-async def worker_erasure_cutoff(spellings: list[str]) -> tuple[bool, int | None]:
-    """Whether an owner under these spellings is revoked, and the `before` an erasure of
-    its source worker rows runs with: None when a revocation is outright, which ends
-    every row, else the latest cutoff (unix seconds), which ends the rows written
-    before it. An unrevoked owner keeps every row."""
-    cutoffs = list((await revocation.cutoffs(spellings)).values())
+async def worker_erasure_cutoff(spellings: list[str], *, org: str) -> tuple[bool, int | None]:
+    """Whether an owner of `org` under these spellings is revoked, and the `before` an
+    erasure of its source worker rows runs with: None when a revocation is outright, which
+    ends every row, else the latest cutoff (unix seconds), which ends the rows written
+    before it. An unrevoked owner keeps every row. The org's own SCIM revocations count."""
+    cutoffs = list((await revocation.cutoffs(spellings, org=org)).values())
     if not cutoffs:
         return False, None
     return True, None if None in cutoffs else max(c for c in cutoffs if c is not None)
@@ -666,7 +666,7 @@ async def _erase_worker_owners(
     for owner_org, owner in sorted(owners):
         if (owner_org, owner) not in spellings:
             spellings[owner_org, owner] = await aliases.verified_spellings(owner_org, owner)
-        revoked, before = await worker_erasure_cutoff(spellings[owner_org, owner])
+        revoked, before = await worker_erasure_cutoff(spellings[owner_org, owner], org=owner_org)
         if not revoked:
             continue
         if pg.enabled():

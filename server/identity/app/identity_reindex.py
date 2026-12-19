@@ -24,7 +24,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from server.auth import identity_index
-from server.core import org_admins, pg, pg_mirrors
+from server.core import org_admins, pg, pg_grants
 from server.core.ch import get_client
 from server.core.grant_sql import LIVE_GRANT, VERIFIED_EMAIL_SQL
 
@@ -45,6 +45,12 @@ _ACCOUNTS = f"""
     WHERE org = {{org:String}} AND active = 1 AND contact_email != ''
       AND namespace > {{after:String}}
     ORDER BY namespace LIMIT {{page:UInt32}}
+"""
+_PG_ACCOUNTS = f"""
+    SELECT n.namespace, n.owner_email, n.contact_email, {pg_grants.VERIFIED_EMAIL} AS verified
+    FROM loom.namespaces AS n
+    WHERE n.org = $1 AND n.active AND n.contact_email <> '' AND n.namespace > $2
+    ORDER BY n.namespace LIMIT $3
 """
 _INVITED = f"""
     SELECT DISTINCT lower(subject) AS email FROM loom.namespace_grants FINAL
@@ -70,8 +76,7 @@ PageRead = Callable[[str], Awaitable[list[dict[str, Any]]]]
 
 
 async def _clickhouse_page(sql: str, org: str, after: str) -> list[dict[str, Any]]:
-    with pg_mirrors.reading(pg_mirrors.orgs([org])):
-        return await get_client().query_all(sql, params={"org": org, "after": after, "page": PAGE})
+    return await get_client().query_all(sql, params={"org": org, "after": after, "page": PAGE})
 
 
 async def _postgres_page(sql: str, org: str, after: str) -> list[dict[str, Any]]:
@@ -110,7 +115,11 @@ async def reconcile_org(org: str, client: httpx.AsyncClient | None = None) -> in
     deleted."""
     t0 = await identity_index.reconcile_begin(org, client)
     admins = await org_admins.admins(org)
-    async for rows in _pages(partial(_clickhouse_page, _ACCOUNTS, org), "namespace"):
+    if pg.enabled():
+        accounts = partial(_postgres_page, _PG_ACCOUNTS, org)
+    else:
+        accounts = partial(_clickhouse_page, _ACCOUNTS, org)
+    async for rows in _pages(accounts, "namespace"):
         page = [
             {
                 "email": str(r["contact_email"]),

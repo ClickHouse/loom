@@ -680,7 +680,7 @@ async def test_search_op_labels_ended(world: World, monkeypatch: pytest.MonkeyPa
     # run. An entry of a list at another time keeps the state it had then.
     from server.memory.api.ops_crud import memory_list
 
-    assert memory_list.handler is query.handle_memory_list_op
+    assert memory_list.handler.__wrapped__ is query.handle_memory_list_op  # type: ignore[attr-defined]
     then = entry.model_copy(update={"verdict": "value"})
 
     async def listed_by(_input: MemoryListInput) -> MemoryListOutput:

@@ -175,9 +175,11 @@ def test_a_row_names_its_repository_from_its_url() -> None:
 
 @pytest.mark.asyncio
 async def test_one_statement_reads_every_shown_issues_fixes_and_maps_them_back(monkeypatch) -> None:
-    from server.tracker.domain.namespaces import doc_id, ref_of
+    from server.tracker.domain.item_ids import id_forms, legacy_id
+    from server.tracker.domain.namespaces import ref_of
 
-    iid = doc_id("github_issue", ref_of(REPO, 112376))
+    ref = ref_of(REPO, 112376)
+    iid = str(legacy_id("github_issue", ref))
     rows = [
         {
             "issue_id": iid,
@@ -204,7 +206,14 @@ async def test_one_statement_reads_every_shown_issues_fixes_and_maps_them_back(m
         },
     ]
     up = _Upstream(rows)
-    monkeypatch.setattr(qi, "query_rows", up)
+    row = {"id": iid, "source_id": ref, "upstream_id": "", "family": "issue"}
+
+    async def _q(sql, params=None, **kw):
+        # the shown issues' rows by key with their earlier ids (none moved) first, then
+        # their fixes in one statement
+        return [row] if "upstream_id" in sql else await up(sql, params, **kw)
+
+    monkeypatch.setattr(qi, "query_rows", _q)
     monkeypatch.setattr(reports, "cached", lambda cred: None)
     s = src.TrackerSource(ORG, PUB)
     out = await s.fix_prs_of_issues(ORG, PUB, [(REPO, 112376), ("Other/repo", 5), (REPO, 0)])
@@ -212,9 +221,11 @@ async def test_one_statement_reads_every_shown_issues_fixes_and_maps_them_back(m
         117999
     ]
     sql, params, _ = up.calls[-1]
-    assert "rel_type IN {fixes:Array(String)}" in sql and params["ids"] == [iid]
+    forms = id_forms("issue", row_id=legacy_id("github_issue", ref), upstream_key="", source_id=ref)
+    assert "rel_type IN {fixes:Array(String)}" in sql and params["fixes"] == ["fixes"]
+    assert params["ids"] == sorted(str(f) for f in forms)
     # one row per (issue, PR) edge, so the limit counts each change once
-    assert "SELECT DISTINCT from_id, to_id" in sql and params["fixes"] == ["fixes"]
+    assert "SELECT DISTINCT from_id, to_id" in sql
     assert (
         "closed_at AS merged_at" in sql
     )  # merged_at is an optional column of the tracker contract

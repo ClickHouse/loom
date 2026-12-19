@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from server.knowledge.app import coverage_tally
 from server.knowledge.app import source_search as app
 from server.knowledge.app.search import HybridSearchQuery
 from server.knowledge.app.source_access import Admitted
@@ -38,6 +39,7 @@ def world(monkeypatch):
         org="acme",
         sources={(MIRROR, SID): "docs"},
         discovery_sources={(MIRROR, SID): "docs"},
+        stale_sources={},
         reader=None,
         discovery_reader=None,
         failed=False,
@@ -290,3 +292,56 @@ async def test_later_discovery_still_opens_after_conditional_source_removal(worl
     assert await app.collect_leg(plan, q, "lexical", limit=2) == []
     assert opened == closed == ["semantic", "lexical"]
     assert plan.failed and plan.unread
+
+
+STALE_MIRROR = "acl-" + "3" * 24
+STALE_SID = "33333333-3333-4333-8333-333333333333"
+
+
+@pytest.mark.parametrize("fresh", [True, False])
+async def test_a_source_whose_listing_is_stale_is_counted_from_one_bounded_read(
+    world, monkeypatch, fresh
+):
+    """A source whose listing is past the bound is never searched for the answer: with a
+    tally open, one statement of its own over its copies ends at `limit` rows and is
+    counted (`count_stale`), so ten thousand copies cost `limit` rows, and the stream of
+    the served sources reads none of them. Without a tally nothing of it is read. Fails
+    when the stale copies are streamed with the served ones, when their statement does
+    not end at the leg's limit, or when a request that counts nothing reads them."""
+    plan, q, _sizes, _opened, _closed, _install = world
+    if not fresh:
+        plan.discovery_sources = {}
+    plan.stale_sources = {(STALE_MIRROR, STALE_SID): "docs"}
+    counted: list[int] = []
+
+    async def count_stale(batch, *, chunks):
+        assert chunks and all(r["namespace"] == STALE_MIRROR for r in batch)
+        counted.append(len(batch))
+
+    plan.count_stale = count_stale
+    read: dict[tuple[str, ...], int] = {}
+
+    @asynccontextmanager
+    async def candidates(sql, params):
+        tags = tuple(params["source_tags"])
+        namespace = STALE_MIRROR if tags == ("source-id:" + STALE_SID,) else MIRROR
+        # The statement's own LIMIT, as ClickHouse applies it.
+        assert ("LIMIT {stream_k:UInt32}" in sql) == ("stream_k" in params)
+
+        async def rows():
+            for i in range(params.get("stream_k", 10_000)):
+                read[tags] = read.get(tags, 0) + 1
+                yield {**row(i), "namespace": namespace}
+
+        yield rows()
+
+    monkeypatch.setattr(app.store, "candidates", candidates)
+    assert len(await app.collect_leg(plan, q, "semantic", limit=2)) == (2 if fresh else 0)
+    assert ("source-id:" + STALE_SID,) not in read and counted == []
+    with coverage_tally.collect():
+        out = await app.collect_leg(plan, q, "semantic", limit=2)
+    assert len(out) == (2 if fresh else 0)
+    assert read[("source-id:" + STALE_SID,)] == 2 and counted == [2]
+    assert [tags for tags in read] == ([("source-id:" + SID,)] if fresh else []) + [
+        ("source-id:" + STALE_SID,)
+    ]

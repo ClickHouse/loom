@@ -1016,7 +1016,9 @@ experiment's key, or `writer` for a status its writer stated. A row resting on a
 requirement, hypothesis, experiment or decision that was set aside lists a `set_aside`
 change with the reason and note. Setting the resting row aside settles its notes, unless it
 is already set aside or refuted, and its own dependents then hear of it, one link at a time.
-A resting hypothesis's own refutation settles its notes too
+A resting hypothesis's own refutation settles its notes too. A row set aside with reason
+`premise` and the upstream's key as its note lists a `reinstated` change once that upstream
+is no longer refuted or set aside
 ([upstream notes](../concepts/memory.md#when-what-a-fact-rests-on-changes)).
 [Development knowledge](../use-cases/development-knowledge.md) follows a refuted hypothesis from its record to the
 settled note on a decision that rested on it.
@@ -1086,7 +1088,8 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
   cases) is read with it. The default keeps a dense design document's reply, about as many tokens as the window, inside
   the read's output cap (`decision_extract` in `LOOM_LLM_MAX_TOKENS_OVERRIDES`); a reply cut at the cap loses its
   window, and the dropped line says to lower `--window-chars` (the sync reads the setting) or raise the cap. A document
-  chunked under another embedding model has no chunks: the command says to run `loom rechunk` first and writes nothing.
+  chunked under another embedding model has no chunks: the command says to run `loom rechunk` first, or to ingest an
+  uploaded file's original again, since `loom rechunk` skips it, and writes nothing.
   A `--source-uri` with no live document exits 1 and writes nothing. The prompt lists the category and scenario of up to
   `LOOM_MEMORY_DECISION_EXTRACT_KNOWN_MAX` (default 30) decisions the extractor already holds for the document and asks
   the model to reuse them for a decision the text still records, so a re-run reads the same keys; the old outcome is not

@@ -274,7 +274,9 @@ class _LexicalStores:
     async def postings_namespaces(self, ch: Any, **asked: Any) -> frozenset[str]:
         return self.posted & frozenset(asked["namespaces"])
 
-    async def text_ranked(self, ch: Any, where: Any, params: dict[str, Any], *, window: int) -> Any:
+    async def text_ranked(
+        self, ch: Any, where: Any, params: dict[str, Any], *, window: int, **kw: Any
+    ) -> Any:
         found = sorted(self._of(params["nss"]), key=lambda at: (-self.chunks[at][2], self._key(at)))
         return [self._row(at) | self._scored(at) for at in found[:window]]
 

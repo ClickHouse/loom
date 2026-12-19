@@ -381,7 +381,7 @@ async def set_paused(src: KnowledgeSource, paused: bool) -> KnowledgeSourceUpdat
     if not copies:
         return KnowledgeSourceUpdateOutput(name=held.name, copies="none")
     # The times of the source's list entry, which a pause does not move.
-    sync = source_ops._assigned_sync(held, state, utc_now())
+    sync = source_ops._assigned_sync(held, source_ops._state_detail(state), utc_now())
     return KnowledgeSourceUpdateOutput(
         name=held.name,
         copies="expiring",

@@ -440,6 +440,19 @@ def test_xlsx_cells_read_as_the_workbook_holds_them() -> None:
     assert rows[0].section_path == ("Sales",) and rows[0].locator.row_start == 2
 
 
+def test_each_worksheet_of_a_workbook_is_one_top_level_section_in_tab_order() -> None:
+    """A native spreadsheet's export is read this way, so every tab is its own section."""
+
+    def tab(name: str) -> tuple[str, str]:
+        rows = {1: [cell("A1", "Region", t="inlineStr")], 2: [cell("A2", name, t="inlineStr")]}
+        return name, sheet(rows)
+
+    a = extract(workbook([tab("Q1"), tab("Q2"), tab("Q3")]), "plan.xlsx")
+    headings = [(b.text, b.depth) for b in a.blocks if b.type == "heading"]
+    assert headings == [("Q1", 1), ("Q2", 1), ("Q3", 1)]
+    assert [b.section_path for b in a.blocks if b.type != "heading"] == [("Q1",), ("Q2",), ("Q3",)]
+
+
 def test_an_xlsx_of_the_1904_date_system_reads_its_dates_from_1904() -> None:
     book = workbook(
         [("S", sheet({1: [cell("A1", "d", t="str")], 2: [cell("A2", 0, s=1)]}))], date1904=True

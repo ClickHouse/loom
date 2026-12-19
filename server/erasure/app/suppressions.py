@@ -33,7 +33,7 @@ RETURNS = (
     "that Zoom, Google Drive or Slack still has, and new uploads, will include this "
     "person's turns again."
 )
-_NO_DROPS: tuple[int, int, None] = (0, 0, None)
+_NO_DROPS = store.Dropped(0, 0, 0, None)
 
 
 async def handle_erasure_suppressions_list(
@@ -76,20 +76,21 @@ async def _requesters(org: str, erasure_ids: Collection[str]) -> dict[str, str]:
 
 def _entry_out(
     row: Mapping[str, Any],
-    dropped: tuple[int, int, Any],
+    dropped: store.Dropped,
     requesters: Mapping[str, str],
 ) -> SuppressionEntryOut:
-    turns, documents, last = dropped
+    counts = SuppressionIdentifierCounts.model_validate_json(row["counts"])
     return SuppressionEntryOut(
         entry_id=row["entry_id"],
-        identifiers=SuppressionIdentifierCounts.model_validate_json(row["counts"]),
+        identifiers=counts.model_copy(update={"upstream_ids": int(row["upstream_ids"])}),
         erasure_id=row["erasure_id"],
         reference=row["reference"],
         created_at=row["created_at"],
         requester=requesters.get(row["erasure_id"], ""),
-        turns_dropped=turns,
-        documents_dropped=documents,
-        last_dropped_at=last,
+        turns_dropped=dropped.turns,
+        comments_dropped=dropped.comments,
+        documents_dropped=dropped.documents,
+        last_dropped_at=dropped.last,
         retitle_later=bool(row["retitle_later"]),
     )
 
