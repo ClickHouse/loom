@@ -21,8 +21,8 @@ configuration, team access, and error handling.
 
 Requests use up to three ordinary attempts by default, with separate
 15-second budgets for backoff and HTTP 429 waiting. Idempotent operations that
-are not read-only reuse their idempotency key across attempts. An append whose outcome is unknown
-is not automatically resent. See the guide for retry options and deadlines.
+are not read-only reuse their idempotency key across attempts. An append whose
+outcome is unknown is not automatically resent. See the guide for retry options and deadlines.
 
 ## Example
 

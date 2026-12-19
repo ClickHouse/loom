@@ -7,7 +7,7 @@ use crate::Error;
 #[non_exhaustive]
 pub enum RetryTimeouts {
     Never,
-    /// Only writes carrying a server-deduplicated idempotency key.
+    /// Idempotent operations that are not read-only, resent under the call's one idempotency key.
     Idempotent,
     /// All declared idempotent operations, including reads.
     Always,

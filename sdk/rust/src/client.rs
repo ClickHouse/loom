@@ -556,7 +556,7 @@ impl Client {
             .find(|(name, _, _, _, _)| *name == op);
         let idempotent = policy.is_some_and(|(_, idempotent, _, _, _)| *idempotent);
         let read_only = policy.is_some_and(|(_, _, read_only, _, _)| *read_only);
-        let resendable = policy.is_some_and(|(_, idem, read_only, _, _)| *idem && !*read_only);
+        let resendable = idempotent && !read_only;
         // The server keeps the answer of a keyed call: not for a read-only operation, nor
         // for one that declares `replays` false, whose resend runs it again.
         let server_replays = !read_only && !crate::wire_models::NO_REPLAY_OPS.contains(&op);

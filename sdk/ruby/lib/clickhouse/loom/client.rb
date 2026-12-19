@@ -295,8 +295,9 @@ module ClickHouse
         headers["Authorization"] = "Bearer #{@api_key}" if @api_key
         headers["X-Loom-Run-Id"] = @run_label if @run_label
         headers[SessionProtection::HEADER] = SessionProtection::DECLARATION if @declare_protection
-        # Only an idempotent op that is not read-only gets a key, one that declares replays
-        # false included, and the server ignores that key. A read-only op gets none.
+        # The client makes a key only for an idempotent op that is not read-only, one that
+        # declares replays false included (the server ignores that key); a caller's key is
+        # sent for any op.
         key = idempotency_key || (SecureRandom.uuid if spec&.resendable?)
         headers["Idempotency-Key"] = idempotency_key_text(op, key) if key
         headers
