@@ -323,7 +323,7 @@ async def test_a_build_the_last_release_failed_for_the_cache_is_held_then_built(
         outcomes.append(await ns.turn(await _pass(full)))
     assert outcomes[-1] == vi.HELD, outcomes
     held = await ns.state()
-    older = {k: v for k, v in held.detail.items() if k != vi.LIMIT}
+    older = {k: v for k, v in held.detail.items() if k not in (vi.LIMIT, vi.LOADED_BY)}
     older.update(reason=vi.CACHE_TOO_SMALL, cache_bytes=limit)
     await index_state.write_build(
         DOCUMENT_INDEX,
@@ -388,7 +388,6 @@ async def test_a_build_reports_the_cache_growth_its_first_load_observed(
     modelled = budget.graph_model_bytes(parts, await index_state.declared_width(DOCUMENT_INDEX))
     observed = vi.graph_bytes(ready.detail[vi.GRAPH_BYTES])
     assert abs(observed - modelled) <= 0.05 * modelled, (observed, modelled)
-    assert ready.detail["observed_bytes"] == observed, ready.detail
     admin = mint_test_token(org=ns.org, namespaces=[NS], roles=["admin"], subject="ada")
     status = await _status(http, admin, ns.org, NS)
     assert status.status_code == 200, status.text[:300]

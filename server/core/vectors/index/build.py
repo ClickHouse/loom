@@ -108,12 +108,9 @@ _RECALL = "recall"
 # The copied count a catch-up walk began with: the walk copied rows when the count has
 # moved on since, whichever passes walked it.
 _WALK_FROM = "walk_from"
-# The observed loaded bytes and the part sizes they are of. Merges that change the parts
-# send the count back to the model, and so does a figure that is no longer the observed
-# one: the release before this one writes serialized bytes over it and keeps these keys.
-_OBSERVED_BYTES = "observed_bytes"
+# The part sizes the observed loaded bytes are of: merges that change the parts send
+# the count back to the model.
 _OBSERVED_PARTS = "observed_parts"
-_OBSERVED_KEYS = (_OBSERVED_BYTES, _OBSERVED_PARTS)
 # What a held row must already say for a pass that holds the build again to write
 # nothing: the setting and the graphs' figure, with how it was counted.
 _HELD_KEYS = (vi.LIMIT, vi.GRAPH_BYTES, vi.LOADED_BY)
@@ -347,21 +344,16 @@ async def read_pass(plane: Plane, states: Sequence[IndexState], refused: list[st
 def _record_parts(d: dict[str, Any], parts: dict[str, Any], width: int) -> None:
     """The parts' counts into a `build` row's detail: the rows, the rescoring estimate,
     the rows of each partition where the store counts them, and the graphs' loaded
-    bytes. Those are the allocator's block model of the parts, unless the detail's
-    figure is still the one observed for the same part sizes: a measurement is kept
-    until merges change the parts or another writer replaces the figure."""
+    bytes. Those are the allocator's block model of the parts, unless the detail holds
+    an observed figure for the same part sizes: a measurement is kept until merges
+    change the parts."""
     d.update(rows=parts["n"], estimate=parts["estimate"])
     if "partition_rows" in parts:
         d["partition_rows"] = parts["partition_rows"]
     part_rows = sorted(parts["part_rows"])
-    if (
-        d.get(vi.LOADED_BY) == budget.OBSERVED
-        and d.get(_OBSERVED_PARTS) == part_rows
-        and d.get(_OBSERVED_BYTES) == d.get(vi.GRAPH_BYTES)
-    ):
+    if d.get(vi.LOADED_BY) == budget.OBSERVED and d.get(_OBSERVED_PARTS) == part_rows:
         return
-    for key in _OBSERVED_KEYS:
-        d.pop(key, None)
+    d.pop(_OBSERVED_PARTS, None)
     d.update(
         {
             vi.GRAPH_BYTES: budget.graph_model_bytes(part_rows, width),
@@ -532,9 +524,9 @@ async def advance(state: IndexState, env: Pass) -> str:
             # The index failed its own check: a reset builds it again.
             return vi.FAILED
         if state.failed_for_cache():
-            # Its graphs' figure sums every graph of the deployment, and it kept the
-            # keys of an observed figure: the checks count the parts' model again.
-            for key in ("reason", "cache_bytes", vi.GRAPH_BYTES, vi.LOADED_BY, *_OBSERVED_KEYS):
+            # Its graphs' figure sums every graph of the deployment: the checks count
+            # the parts' model again.
+            for key in ("reason", "cache_bytes", vi.GRAPH_BYTES):
                 turn.detail.pop(key, None)
     ready = state.build == vi.READY
     begun_ms = state.build_age_ms if ready else state.ages_ms.get(vi.STARTED_AT, 0)
@@ -748,7 +740,7 @@ async def _settle(turn: _Turn) -> str:
             lambda: _load_probe(turn), d[vi.GRAPH_BYTES], index=turn.plane.spec.index_name
         )
         if seen is not None:
-            d.update({vi.GRAPH_BYTES: seen, vi.LOADED_BY: budget.OBSERVED, _OBSERVED_BYTES: seen})
+            d.update({vi.GRAPH_BYTES: seen, vi.LOADED_BY: budget.OBSERVED})
             d[_OBSERVED_PARTS] = sorted(parts["part_rows"])
             if refused := room.refusal(org, turn.graph, seen):
                 return await _hold(turn, refused)

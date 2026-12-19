@@ -1529,9 +1529,7 @@ before and after by host) and keeps it, with the part sizes it was measured on, 
 it lies within 0.8 to 1.25 times the model; a growth outside that band is another
 load's or an eviction's, keeps the model and is counted
 (`loom.vector_index.loaded_bytes_disagreed_total`). A merge that changes the parts
-sends the count back to the model, and so does a `graph_bytes` that is no longer the
-measurement the row keeps in `observed_bytes`: a build of the release before this one
-writes serialized bytes over it. A held build's row records each new figure, so a
+sends the count back to the model. A held build's row records each new figure, so a
 growth refused once is not measured again as nothing after the graph is cached.
 
 The room (`budget.Room`) is the loaded bytes of every graph a search may load, in both
