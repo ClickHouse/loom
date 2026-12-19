@@ -1499,10 +1499,12 @@ def _pg_blob_filter(f: DocFilter | None, first: int) -> tuple[str, list[Any]]:
 def _not_held_originals(first: int) -> str:
     """Leaves out the rows of the originals a held head names, bound as their namespaces
     and hashes at `first` and `first + 1`: one condition for the user's step and its
-    census, so the census counts no row the step keeps."""
+    census, so the census counts no row the step keeps. `NOT EXISTS` plans as an
+    anti-join at any length of the list; `NOT IN` compares each row with the whole list
+    once the list outgrows the planner's hash memory."""
     return (
-        f" AND NOT ((namespace, sha256) IN (SELECT * FROM unnest(${first}::text[],"
-        f" ${first + 1}::text[])))"
+        f" AND NOT EXISTS (SELECT 1 FROM unnest(${first}::text[], ${first + 1}::text[])"
+        " AS h(ns, sha) WHERE h.ns = namespace AND h.sha = sha256)"
     )
 
 

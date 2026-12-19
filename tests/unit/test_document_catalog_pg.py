@@ -1012,7 +1012,8 @@ def test_the_hold_filter_keeps_a_held_namespace_s_originals_but_the_erasable_one
 
 # The condition that leaves out the upload records of the originals a held head names.
 NOT_HELD_ORIGINALS = (
-    " AND NOT ((namespace, sha256) IN (SELECT * FROM unnest($3::text[], $4::text[])))"
+    " AND NOT EXISTS (SELECT 1 FROM unnest($3::text[], $4::text[]) AS h(ns, sha)"
+    " WHERE h.ns = namespace AND h.sha = sha256)"
 )
 # A scope with one held namespace whose held head names one original, and no original an
 # erasable head names: what a step reads once the erasable documents' rows are deleted.
