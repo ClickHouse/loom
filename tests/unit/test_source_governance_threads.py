@@ -28,6 +28,7 @@ from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.app.speaker_documents import LoadedDoc
 from server.knowledge.domain import kinds, slack
 from server.knowledge.domain.legal_holds import HeldSet
+from server.knowledge.domain.removals import Decided
 from server.knowledge.domain.slack import Person
 from server.knowledge.domain.source_controls import Thread
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource, source_tag
@@ -45,6 +46,7 @@ CID = "C0123ABCD"
 URL = "https://acme.slack.com/"
 ANA, BEN = "U0123ABCD", "U0123ABCE"
 PEOPLE = {ANA: Person(ANA, "Ana Lima", "ana@example.com"), BEN: Person(BEN, "Ben Ode")}
+RETENTION = Decided("retention")  # the governance sources here pin no reader profile
 
 
 def _message(at: datetime, text: str, user: str, thread_ts: str) -> dict[str, Any]:
@@ -363,7 +365,7 @@ def test_a_head_that_keeps_no_message_is_removed_whole(w: GovWorld, chat: Chat) 
     _pass()
     assert chat.writes == []
     (call,) = w.removals
-    assert (call["uris"], call["cause"]) == ([uri], "retention")
+    assert (call["uris"], call["cause"], call["decided"]) == ([uri], "retention", RETENTION)
     assert w.live(src) == []
 
 

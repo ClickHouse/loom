@@ -822,7 +822,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ),
     (
         "knowledge.source.worker_assign_preview",
-        false,
+        true,
         false,
         &["namespace", "org"],
         &[],
@@ -978,7 +978,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ),
     (
         "knowledge.source.push_status",
-        false,
+        true,
         false,
         &["namespace", "org"],
         &[],
@@ -3078,6 +3078,42 @@ pub(crate) const SESSION_CONTENT_OPS: &[&str] = &[
     "ui.vitals",
     "working_memory.append",
     "working_memory.set",
+];
+
+/// The operations that declare `replays` false: the server keeps no answer of a
+/// keyed call, so a resend under the same key runs the operation again.
+pub(crate) const NO_REPLAY_OPS: &[&str] = &[
+    "admin.users",
+    "assistant.ask",
+    "erasure.speaker_preview",
+    "grants.invite",
+    "instance.bundle.get_part",
+    "instance.bundle.put_part",
+    "instance.export",
+    "instance.import",
+    "instance.transfer.delete",
+    "instance.transfer.get",
+    "instance.transfer.list",
+    "knowledge.reports.list",
+    "knowledge.source.push_configure",
+    "knowledge.source.push_confirm",
+    "knowledge.source.push_status",
+    "knowledge.source.worker.claim",
+    "knowledge.source.worker.put",
+    "knowledge.source.worker_assign_preview",
+    "knowledge.source.worker_enroll",
+    "knowledge.source.worker_link",
+    "knowledge.source.worker_preview",
+    "knowledge.source.worker_register",
+    "knowledge.source.worker_resources",
+    "memory.instructions_sync",
+    "namespace.list",
+    "org.create",
+    "org.delete",
+    "org.sso.set",
+    "org.update",
+    "question.ask",
+    "usage.month",
 ];
 
 pub(crate) const NAMESPACE_HINT_EXCLUSIONS: &[&str] = &[
@@ -5788,6 +5824,8 @@ pub struct LegCoverage {
     pub hits: Option<Integer>,
     #[serde(default = "default_leg_coverage_ms")]
     pub ms: Option<Integer>,
+    #[serde(default = "default_leg_coverage_retry_after_s")]
+    pub retry_after_s: Option<f64>,
     #[serde(default = "default_leg_coverage_namespaces")]
     pub namespaces: Option<Vec<String>>,
     #[serde(default = "default_leg_coverage_namespaces_more")]
@@ -49451,6 +49489,36 @@ pub struct KnowledgeSourceExclusion {
     pub title: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct RetirementCount {
+    pub mechanism: String,
+    pub cause: String,
+    pub count: Integer,
+    pub last_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ListingDecision {
+    pub at: String,
+    pub pass_id: String,
+    pub listing_count: Integer,
+    pub listing_digest: String,
+    pub profile_digest: String,
+    pub retired: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SourceRetirements {
+    pub days: Integer,
+    #[serde(default = "default_source_retirements_counts")]
+    pub counts: Vec<RetirementCount>,
+    #[serde(default = "default_source_retirements_last_listing")]
+    pub last_listing: Option<ListingDecision>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum EffectiveRetentionOwner {
@@ -49662,6 +49730,8 @@ pub struct KnowledgeSourceInspectOutput {
     pub documents_on_hold: Option<Integer>,
     #[serde(default = "default_knowledge_source_inspect_output_deferred_deletions")]
     pub deferred_deletions: Option<std::collections::HashMap<String, Integer>>,
+    #[serde(default = "default_knowledge_source_inspect_output_retirements")]
+    pub retirements: Option<SourceRetirements>,
     #[serde(default = "default_knowledge_source_inspect_output_retention_days")]
     pub retention_days: Integer,
     #[serde(default = "default_knowledge_source_inspect_output_retention_scope")]
@@ -101171,6 +101241,27 @@ pub struct TemplateReadiness {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct TierFilter {
+    pub column: String,
+    pub keep: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CurrentRuleView {
+    pub key: String,
+    pub snapshot_time: String,
+    #[serde(default = "default_current_rule_view_retired")]
+    pub retired: Option<String>,
+    #[serde(default = "default_current_rule_view_tier")]
+    pub tier: Option<TierFilter>,
+    pub window_days: Integer,
+    pub table: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct TrackerContractOutput {
     pub database: String,
     #[serde(default = "default_tracker_contract_output_tables")]
@@ -101179,6 +101270,10 @@ pub struct TrackerContractOutput {
     pub templates: std::collections::HashMap<String, String>,
     #[serde(default = "default_tracker_contract_output_readiness")]
     pub readiness: Vec<TemplateReadiness>,
+    #[serde(default = "default_tracker_contract_output_current")]
+    pub current: Vec<CurrentRuleView>,
+    #[serde(default = "default_tracker_contract_output_version_rule")]
+    pub version_rule: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -105070,6 +105165,9 @@ fn default_leg_coverage_hits() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_leg_coverage_ms() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_leg_coverage_retry_after_s() -> Option<f64> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_leg_coverage_namespaces() -> Option<Vec<String>> {
@@ -113343,6 +113441,15 @@ fn default_knowledge_source_inspect_output_deferred_deletions(
 ) -> Option<std::collections::HashMap<String, Integer>> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_source_retirements_counts() -> Vec<RetirementCount> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_source_retirements_last_listing() -> Option<ListingDecision> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_retirements() -> Option<SourceRetirements> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_inspect_output_retention_days() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -120974,6 +121081,18 @@ fn default_template_readiness_inputs() -> Vec<String> {
 }
 fn default_tracker_contract_output_readiness() -> Vec<TemplateReadiness> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_current_rule_view_retired() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_current_rule_view_tier() -> Option<TierFilter> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_tracker_contract_output_current() -> Vec<CurrentRuleView> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_tracker_contract_output_version_rule() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_tracker_duplicate_check_output_verdict() -> String {
     serde_json::from_str("\"none\"").expect("schema default")

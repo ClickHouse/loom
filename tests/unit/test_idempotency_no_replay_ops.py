@@ -4,7 +4,8 @@ A keyed call of any op that is not read-only stores its answer for a resend unde
 same key, so an op whose answer must not be stored declares `replays=False`: a resend
 runs it again. These are the writes whose answer carries an invite link, a pending
 challenge, a source worker's work, a read under the caller's access now, other orgs'
-rows, or a status that asks the caller to retry.
+rows, or a status that asks the caller to retry, and two admin reads that are idempotent
+but keep no replay for the same reasons.
 """
 
 from __future__ import annotations
@@ -37,13 +38,11 @@ def _literals(annotation: Any) -> Iterator[str]:
 # Each write that runs again on a resend, and what its answer holds.
 NO_REPLAY_WRITES = {
     "knowledge.source.push_configure": "a pending challenge",
-    "knowledge.source.push_status": "a pending challenge",
     "knowledge.source.push_confirm": "a pending challenge",
     "knowledge.source.worker.claim": "work a source worker holds, kept out of every store",
     "knowledge.source.worker.put": "work a source worker holds, kept out of every store",
     "grants.invite": "an invite link",
     "assistant.ask": "a read under the caller's access now",
-    "knowledge.source.worker_assign_preview": "a read under the caller's access now",
     "instance.export": "other orgs' rows",
     "instance.import": "other orgs' rows",
     "knowledge.source.worker_enroll": "a status that asks for a retry",
@@ -58,6 +57,25 @@ def test_a_write_whose_answer_must_not_be_stored_runs_again(name: str) -> None:
     op = OPERATIONS_BY_NAME[name]
     assert not op.idempotent and not op.read_only
     assert not op.replays, f"{name} answers {NO_REPLAY_WRITES[name]}"
+
+
+# Two admin reads that are idempotent and keep no replay, and what each answer holds.
+# Other idempotent ops keep none either (`knowledge.source.worker_resources`,
+# `usage.month`, ...); this set does not list them.
+NO_REPLAY_READS = {
+    "knowledge.source.push_status": "a pending challenge",
+    "knowledge.source.worker_assign_preview": "a read under the caller's access now",
+}
+
+
+@pytest.mark.parametrize("name", sorted(NO_REPLAY_READS))
+def test_a_read_whose_answer_must_not_be_stored_is_safe_to_resend(name: str) -> None:
+    """It only reads, so it is idempotent: its 5xx answers stay retryable and SDKs retry it.
+    A keyed call stores no answer. The admin role keeps it from being read-only: its MCP
+    `readOnlyHint` stays false and the `readonly` toolset leaves it out."""
+    op = OPERATIONS_BY_NAME[name]
+    assert op.idempotent and not op.read_only and not op.audit
+    assert not op.replays, f"{name} answers {NO_REPLAY_READS[name]}"
 
 
 def test_every_other_write_that_is_not_idempotent_replays() -> None:

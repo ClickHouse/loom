@@ -6151,6 +6151,17 @@ type CuratorWithheldOpinion struct {
 	Title     string `json:"title"`
 }
 
+// CurrentRuleView is a model used by Loom operations.
+type CurrentRuleView struct {
+	Key          string               `json:"key"`
+	SnapshotTime string               `json:"snapshot_time"`
+	Retired      Optional[string]     `json:"retired,omitempty"`
+	Tier         Optional[TierFilter] `json:"tier,omitempty"`
+	WindowDays   int64                `json:"window_days"`
+	Table        string               `json:"table"`
+	Text         string               `json:"text"`
+}
+
 // DanglingEdges is a model used by Loom operations.
 type DanglingEdges struct {
 	Sampled  *int64            `json:"sampled,omitempty"`
@@ -10730,6 +10741,7 @@ type KnowledgeSourceInspectOutput struct {
 	HoldIds              Optional[[]string]                   `json:"hold_ids,omitempty"`
 	DocumentsOnHold      Optional[int64]                      `json:"documents_on_hold,omitempty"`
 	DeferredDeletions    Optional[map[string]int64]           `json:"deferred_deletions,omitempty"`
+	Retirements          Optional[SourceRetirements]          `json:"retirements,omitempty"`
 	RetentionDays        *int64                               `json:"retention_days,omitempty"`
 	RetentionScope       *string                              `json:"retention_scope,omitempty"`
 	EffectiveRetention   Optional[EffectiveRetention]         `json:"effective_retention,omitempty"`
@@ -11831,6 +11843,7 @@ type LegCoverage struct {
 	Reason         Optional[string]      `json:"reason,omitempty"`
 	Hits           Optional[int64]       `json:"hits,omitempty"`
 	Ms             Optional[int64]       `json:"ms,omitempty"`
+	RetryAfterS    Optional[float64]     `json:"retry_after_s,omitempty"`
 	Namespaces     Optional[[]string]    `json:"namespaces,omitempty"`
 	NamespacesMore Optional[int64]       `json:"namespaces_more,omitempty"`
 	HeldBack       Optional[HeldBack]    `json:"held_back,omitempty"`
@@ -11911,6 +11924,16 @@ type LinkedRun struct {
 	Requirements Optional[[]LinkedRequirement] `json:"requirements,omitempty"`
 	Checks       Optional[[]CheckSummaryView]  `json:"checks,omitempty"`
 	Decisions    Optional[[]DecisionRow]       `json:"decisions,omitempty"`
+}
+
+// ListingDecision is a model used by Loom operations.
+type ListingDecision struct {
+	At            string `json:"at"`
+	PassID        string `json:"pass_id"`
+	ListingCount  int64  `json:"listing_count"`
+	ListingDigest string `json:"listing_digest"`
+	ProfileDigest string `json:"profile_digest"`
+	Retired       int64  `json:"retired"`
 }
 
 // LiveCheckItem is a model used by Loom operations.
@@ -19444,6 +19467,14 @@ type RetentionValues struct {
 	FollowStore    *bool  `json:"follow_store,omitempty"`
 }
 
+// RetirementCount is a model used by Loom operations.
+type RetirementCount struct {
+	Mechanism string `json:"mechanism"`
+	Cause     string `json:"cause"`
+	Count     int64  `json:"count"`
+	LastAt    string `json:"last_at"`
+}
+
 // ReviewEntry is a model used by Loom operations.
 type ReviewEntry struct {
 	ReviewID    string           `json:"review_id"`
@@ -21436,6 +21467,13 @@ type SourceRetentionInput struct {
 	FollowStore    Optional[bool]   `json:"follow_store,omitempty"`
 }
 
+// SourceRetirements is a model used by Loom operations.
+type SourceRetirements struct {
+	Days        int64                     `json:"days"`
+	Counts      *[]RetirementCount        `json:"counts,omitempty"`
+	LastListing Optional[ListingDecision] `json:"last_listing,omitempty"`
+}
+
 // SourceWithoutReader is a model used by Loom operations.
 type SourceWithoutReader struct {
 	Namespace string `json:"namespace"`
@@ -22415,6 +22453,12 @@ type TextOwner struct {
 	Redraft    *string `json:"redraft,omitempty"`
 }
 
+// TierFilter is a model used by Loom operations.
+type TierFilter struct {
+	Column string   `json:"column"`
+	Keep   []string `json:"keep"`
+}
+
 // TimelineStep is a model used by Loom operations.
 type TimelineStep struct {
 	Kind          string    `json:"kind"`
@@ -22543,6 +22587,8 @@ type TrackerContractOutput struct {
 	Tables      *[]map[string]json.RawMessage `json:"tables,omitempty"`
 	Templates   *map[string]string            `json:"templates,omitempty"`
 	Readiness   *[]TemplateReadiness          `json:"readiness,omitempty"`
+	Current     *[]CurrentRuleView            `json:"current,omitempty"`
+	VersionRule *string                       `json:"version_rule,omitempty"`
 }
 
 // TrackerDuplicateCheckInput is the request to tracker.duplicate_check.

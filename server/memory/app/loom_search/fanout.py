@@ -628,7 +628,8 @@ class _LiveSection:
     to search is skipped. The section's leg is searched when every source's leg was,
     partly searched when some were, and otherwise reads as its first source's leg; a
     source whose leg failed, missed its deadline or lost its hits in the publication
-    check cuts only its own hits."""
+    check cuts only its own hits. Each leg carries its wait for a rate limit or a
+    breaker, and the section's leg the longest of them."""
 
     name = "live"
 
@@ -666,10 +667,13 @@ class _LiveSection:
         legs = found.legs
         state, reason = _live_state(legs)
         value = LiveSearchResults(results=hits) if hits else None
+        waits = [r.retry_after_s for r in legs if r.retry_after_s is not None]
         return SectionResult(
             self.name,
             value,
-            LegCoverage(leg=self.name, state=state, reason=reason),
+            LegCoverage(
+                leg=self.name, state=state, reason=reason, retry_after_s=max(waits, default=None)
+            ),
             withheld={"unplaceable": sum(r.withheld.get("unplaceable", 0) for r in legs)},
             legs=[
                 LegCoverage(
@@ -678,6 +682,7 @@ class _LiveSection:
                     reason=r.reason,
                     hits=r.rows,
                     ms=r.stats.elapsed_ms if r.stats else None,
+                    retry_after_s=r.retry_after_s,
                 )
                 for name, r in zip(_live_leg_names(legs), legs, strict=True)
             ],

@@ -238,6 +238,7 @@ def _render_contract_report(rep: Any) -> list[str]:
     if d["undescribed"]:
         lines.append("  optional not described (unknown): " + ", ".join(d["undescribed"]))
     lines.extend(_render_readiness(template_readiness(rep)))
+    lines.extend(f"  current: {table} {text}" for table, text in d["current"].items())
     lines.append(_feature_line(d))
     return lines
 

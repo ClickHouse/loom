@@ -335,6 +335,25 @@ describe("contractRows", () => {
     ]);
   });
 
+  it("says how a present snapshot table's rows are counted", () => {
+    const report: TrackerContractReport = {
+      ok: true,
+      summary: "ok",
+      optional_present: ["component_risk_snapshot", "release_items"],
+      defaulted: { component_risk_snapshot: { bugs_without_test: "0" } },
+      current: { component_risk_snapshot: "latest per component in 7 days" },
+    };
+    expect(contractRows(report).filter((r) => !r.required)).toEqual([
+      {
+        table: "component_risk_snapshot",
+        required: false,
+        state: "aliased",
+        detail: "optional, present; not provided: bugs_without_test; counted: latest per component in 7 days",
+      },
+      { table: "release_items", required: false, state: "ok", detail: "optional, present" },
+    ]);
+  });
+
   it("tells a refused optional table and the undescribed ones from absent ones", () => {
     const report: TrackerContractReport = {
       ok: true,

@@ -268,8 +268,8 @@ _CONNECTION_ERRORS = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeou
 # The server answered but the response broke off: it may have acted.
 _CUT_OFF_ERRORS = (httpx.ReadError, httpx.RemoteProtocolError, httpx.DecodingError)
 # Sent, or partly sent, and maybe run (timed out, cut off, broken off): resent only when
-# the timeout policy says so (by default, only for an op whose Idempotency-Key the server
-# dedups on: idempotent and not read-only, so a timed-out `memory.ask` is not run twice).
+# the timeout policy says so (by default, only for an idempotent op that is not read-only,
+# so a timed-out `memory.ask` is not run twice).
 _MAY_HAVE_RUN = (httpx.ReadTimeout, httpx.WriteTimeout, httpx.WriteError, *_CUT_OFF_ERRORS)
 # A retried status may re-run the op, so an op that is not idempotent is retried only on
 # an answer that proves the handler never ran: a 408 (the request never fully arrived), a
@@ -1154,7 +1154,9 @@ class Transport:
         request_kwargs = self._timeout_kwargs(op_path, timeout_s)
         request_id = headers.get("X-Request-Id", "")
         idempotent = _op_is_idempotent(op_path)
-        deduplicated = idempotent and _replayed(op_path)
+        # Keyed and idempotent: the server answers a resend with its first answer, or runs an
+        # op of kind `idempotent, no replay` again.
+        resendable = idempotent and _replayed(op_path)
         slept_s = 0.0
         attempt = 0
         while True:
@@ -1203,7 +1205,7 @@ class Transport:
                     policy,
                     attempt,
                     slept_s,
-                    allowed=policy.retries_timeout(idempotent=deduplicated),
+                    allowed=policy.retries_timeout(idempotent=resendable),
                     why=f"no complete response ({type(e).__name__})",
                     request_id=request_id,
                     error=lost,

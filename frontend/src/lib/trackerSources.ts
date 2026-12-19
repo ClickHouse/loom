@@ -374,6 +374,8 @@ export interface TrackerContractReport {
   feature_samples?: Record<string, Record<string, string>>;
   aliased?: Record<string, Record<string, string>>;
   defaulted?: Record<string, Record<string, string>>;
+  /** Snapshot table → how the reads count it: each key once, from its latest row. */
+  current?: Record<string, string>;
 }
 
 export interface TrackerSourceForm {
@@ -566,7 +568,8 @@ const LOGICAL_TABLES = ["github_issues", "github_prs", "edges"] as const;
 /** The report, table by table: the required three always, then the optional
  *  tables the source holds (complete or not), refuses the credential, or the check
  *  could not describe. A present table's columns the source spells another way or
- *  lacks (read as a default) make it `aliased`. */
+ *  lacks (read as a default) make it `aliased`, and a present snapshot table says how
+ *  the reads count its rows. */
 export function contractRows(r: TrackerContractReport): ContractTableRow[] {
   const rows: ContractTableRow[] = [];
   const joined = (m?: Record<string, string>) => (m ? Object.keys(m).join(", ") : "");
@@ -597,13 +600,10 @@ export function contractRows(r: TrackerContractReport): ContractTableRow[] {
     }
   }
   for (const table of r.optional_present ?? []) {
-    const parts = readAs(table);
-    rows.push({
-      table,
-      required: false,
-      state: parts.length ? "aliased" : "ok",
-      detail: parts.length ? `optional, present; ${parts.join("; ")}` : "optional, present",
-    });
+    const read = readAs(table);
+    const counted = r.current?.[table];
+    const parts = ["optional, present", ...read, ...(counted ? [`counted: ${counted}`] : [])];
+    rows.push({ table, required: false, state: read.length ? "aliased" : "ok", detail: parts.join("; ") });
   }
   for (const [table, what] of Object.entries(r.optional_incomplete ?? {})) {
     rows.push({ table, required: false, state: "incomplete", detail: `optional, not read: ${what.join("; ")}` });

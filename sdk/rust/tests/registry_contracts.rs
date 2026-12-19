@@ -5897,6 +5897,11 @@ fn knowledge_source_inspect() {
         "knowledge.source.inspect:deferred_deletions"
     );
     assert_eq!(
+        encoded["retirements"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:retirements"
+    );
+    assert_eq!(
         encoded["retention_days"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "knowledge.source.inspect:retention_days"
@@ -18619,6 +18624,16 @@ fn tracker_contract() {
         encoded["readiness"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "tracker.contract:readiness"
+    );
+    assert_eq!(
+        encoded["current"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "tracker.contract:current"
+    );
+    assert_eq!(
+        encoded["version_rule"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "tracker.contract:version_rule"
     );
 }
 #[test]

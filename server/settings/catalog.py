@@ -3545,6 +3545,13 @@ class LiveSettings(BaseModel):
     # Comma-separated hostnames or IP literals, no port, that a live source may reach on a
     # loopback or private address (never a link-local or instance-metadata address).
     live_private_hosts: str = ""
+    # Seconds a live result may be served from a process's cache at most; an operation's
+    # cache time, the registration's permission lag and a request's max_age_s only
+    # shorten it. 0 caches nothing.
+    live_cache_ttl_max_s: Annotated[float, LIVE] = Field(default=300.0, ge=0)
+    # Live results one process keeps cached at most; the least recently used leaves
+    # first.
+    live_cache_max_entries: Annotated[int, LIVE] = Field(default=10_000, ge=1)
 
     def live_private_host_set(self) -> frozenset[str]:
         return ascii_host_set(self.live_private_hosts)

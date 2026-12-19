@@ -806,6 +806,8 @@
  "latency_budget_overrides_by_consumer": "",
  "live_breaker_cooldown_s": 60.0,
  "live_breaker_failures": 3,
+ "live_cache_max_entries": 10000,
+ "live_cache_ttl_max_s": 300.0,
  "live_leg_min_ms": 200,
  "live_legs_in_flight_per_org": 32,
  "live_private_hosts": "",

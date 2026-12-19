@@ -1,5 +1,7 @@
 """`loom restore-cleanup` runs the worker-source step, then the connected-account and
-crawl restore cleanup, names a refusal, and only the type of any other error."""
+crawl restore cleanup, names a refusal, an unreachable ClickHouse's address and the
+authority to set, leaves a shutdown that did not complete to the line `loom` prints for
+every command, and prints only the type of any other error."""
 
 from __future__ import annotations
 
@@ -8,6 +10,7 @@ from typing import Any
 import pytest
 
 from server.cli import app, restore
+from server.cli._ch import ClickHouseUnreachable
 from server.knowledge.domain.restore import RestoreRefused
 
 
@@ -80,3 +83,57 @@ def test_the_command_names_a_refusal_and_only_the_type_of_another_error(
     assert (str(error) in err) is shown
     # Any other error shows its type only: its message can quote a stored value.
     assert "secret-marker" not in err and (shown or "ValueError" in err)
+
+
+def test_a_clickhouse_it_cannot_reach_still_says_to_keep_the_deployment_stopped(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A refused connect is an exit, not an Exception: the command still names the
+    address it tried and that the restored authority is still there."""
+
+    def unreachable(run: Any, *, org_free: Any) -> int:
+        raise ClickHouseUnreachable("  ✗ could not connect to ClickHouse at ch:8123 (refused)")
+
+    monkeypatch.setattr(restore, "run_connected", unreachable)
+    assert app.main(["restore-cleanup", "--apply"]) == 1
+    err = capsys.readouterr().err
+    assert "restore cleanup failed: could not connect to ClickHouse at ch:8123" in err
+    assert "keep the deployment stopped" in err
+
+
+def test_a_store_for_another_authority_names_the_setting_and_keeps_the_deployment_stopped(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A shell set up for another memory authority reaches no store and cleans nothing:
+    the line says which setting to change, as every other command does, and that the
+    restored authority is still there."""
+    from server.core.pg import AuthorityMismatch
+
+    def mismatched(run: Any, *, org_free: Any) -> int:
+        raise AuthorityMismatch("set LOOM_STORAGE_AUTHORITY to match")
+
+    monkeypatch.setattr(restore, "run_connected", mismatched)
+    assert app.main(["restore-cleanup", "--dry-run"]) == 1
+    err = capsys.readouterr().err
+    assert "restore check failed: set LOOM_STORAGE_AUTHORITY to match" in err
+    assert "keep the deployment stopped" in err
+
+
+def test_a_cleanup_whose_shutdown_did_not_complete_says_so_and_not_that_it_failed(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The cleanup ran and said so: a shutdown that did not complete afterwards is the
+    one line `loom` prints for any command's, with its remedy, never a failed cleanup."""
+    from server.core.retirement import UNFINISHED
+
+    def unfinished(run: Any, *, org_free: Any) -> int:
+        error = RuntimeError("buffers not flushed")
+        error.add_note(UNFINISHED)
+        raise error
+
+    monkeypatch.setattr(restore, "run_connected", unfinished)
+    assert app.main(["restore-cleanup", "--apply"]) == 1
+    err = capsys.readouterr().err
+    assert "the command returned, but its shutdown did not complete" in err
+    assert "a provider change waits for participant" in err
+    assert "keep the deployment stopped" not in err

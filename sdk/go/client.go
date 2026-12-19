@@ -320,8 +320,10 @@ func (c *clientTransport) callWithRetry(
 	_, callerKey := ctx.Value(idempotencyKeyContextKey{}).(string)
 	mayHaveRun := false
 	defer func() {
-		// A new call generates a new key, so it cannot replay an uncertain write.
-		if e, ok := result.(*Error); ok && policy.replayable() && !callerKey && mayHaveRun {
+		// A new call generates a new key, so it cannot replay an uncertain write. An
+		// operation the server keeps no replay of runs again on any resend: the server's
+		// Retryable stands.
+		if e, ok := result.(*Error); ok && policy.deduplicated() && !callerKey && mayHaveRun {
 			e.Retryable = false
 		}
 	}()
