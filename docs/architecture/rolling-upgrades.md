@@ -10658,8 +10658,9 @@ in ClickHouse as before.
      it had a remote, and every other read finds it. One captured from a longer path
      carries the id N-1 derives and stays in that id's scope. A capture by a client with
      the rule carries the id of the repository's URL. An instruction ref keeps the id
-     its sync stored it under: the next sync of a checkout whose remote has a longer
-     path writes its refs under the id of the URL. A legal hold on
+     its sync stored it under: the next sync by a client with the rule, of a checkout
+     whose remote has a longer path, writes its refs under the id of the URL. A legal
+     hold on
      `repository:<remote>` stores the id its build derives: N-1 refuses a remote with a
      path of two parts and N places the hold, and a hold N-1 placed by a remote with a
      longer path keeps the id it stored, so an operator places it again on N by the
