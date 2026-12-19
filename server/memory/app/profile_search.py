@@ -34,6 +34,7 @@ import re
 from collections.abc import Callable
 from typing import Any
 
+from server.embedding.bound import fit_search_query
 from server.embedding.documents import fit_inputs
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.temporal_sql import served_status_sql
@@ -230,7 +231,7 @@ async def _similarities(
 
         embedder = get_embedder()
     try:
-        qv = await embedder.embed(query)
+        qv = await embedder.embed(await fit_search_query(embedder, query))
     except Exception as e:  # noqa: BLE001 — the leg degrades to lexical, never fails the search
         degradations.partial("embedder", "profile_vector_dropped", e)
         log.debug("profile leg: query embed failed: %s", e)
