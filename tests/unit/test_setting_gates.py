@@ -101,10 +101,11 @@ async def test_an_invalid_value_is_refused_by_its_own_check_first(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("name", "value", "migration"), GATED)
 async def test_a_refused_change_stores_and_audits_nothing(
-    monkeypatch: pytest.MonkeyPatch,
+    name: str, value: Any, migration: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _fleet(monkeypatch, at=False)
+    fleet = _fleet(monkeypatch, at=False)
     stored: list[str] = []
 
     async def change(name: str, *args: Any, **kwargs: Any) -> Any:
@@ -117,10 +118,8 @@ async def test_a_refused_change_stores_and_audits_nothing(
     monkeypatch.setattr(settings_overrides, "change", change)
     monkeypatch.setattr(settings_changes.audit, "emit", emit)
     with pytest.raises(PreconditionFailedError):
-        await settings_changes.change(
-            "outbound_hosts_mode", "enforce", actor="admin@example.com", ch=object()
-        )
-    assert stored == []
+        await settings_changes.change(name, value, actor="admin@example.com", ch=object())
+    assert stored == [] and fleet.reads == [migration]
 
 
 def test_every_gated_setting_is_a_live_setting_with_a_migration() -> None:

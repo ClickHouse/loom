@@ -1450,11 +1450,14 @@ class Scenario:
         base.stop()
         try:
             deadline = time.monotonic() + REOPEN_WAIT_S
-            status, _ = self.setting_saved(operator, name, bound)
+            status, reason = self.setting_saved(operator, name, bound)
             while status == 409 and time.monotonic() < deadline:
-                time.sleep(2)  # N reads the fleet on its next beat
-                status, _ = self.setting_saved(operator, name, bound)
-            self.check(status == 200 and stored(), f"N stores {name}={bound} once N-1 has stopped")
+                time.sleep(2)  # until N-1's stop row lands, or its last beat leaves the live window
+                status, reason = self.setting_saved(operator, name, bound)
+            self.check(
+                status == 200 and stored(),
+                f"N stores {name}={bound} once N-1 has stopped ({status} {reason})",
+            )
         finally:
             self.call("N", "admin/settings.set", {"name": name, "clear": True}, operator)
             base.start()

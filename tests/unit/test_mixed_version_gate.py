@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from scripts.gates import mixed_version
+from tests.unit.clock_fake import ManualClock
 
 
 def test_without_docker_the_gate_skips_with_exit_0(
@@ -932,7 +933,7 @@ def test_a_refusal_reads_the_status_and_the_retry_of_any_answer(
 @pytest.mark.parametrize(
     ("carried", "saves", "failures"),
     [
-        # Refused beside N-1, and once more before N reads the fleet without it.
+        # Refused beside N-1, and once more until N-1's stop row lands.
         pytest.param((), [409, 409, 200], 0, id="waits-for-the-fleet"),
         pytest.param((), [200], 2, id="stored-beside-n-1"),
         pytest.param((), [409], 1, id="refused-once-n-1-stops"),
@@ -950,8 +951,6 @@ def test_n_stores_a_document_bound_above_the_gate_once_n_1_stops(
     within REOPEN_WAIT_S of N-1's stop. The override is cleared before N-1 starts again,
     and nothing is asked beside a base build that carries the gate migration. The last
     answer of `saves` repeats."""
-    from tests.unit.clock_fake import ManualClock
-
     migrations = tmp_path / "schemas" / "migrations"
     migrations.mkdir(parents=True)
     for name in carried:

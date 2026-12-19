@@ -2922,14 +2922,14 @@ Every statement carries a `log_comment` setting naming its origin, so `system.qu
 groups by operation and joins Loom's ledger. It is a setting, not query text, so plans and
 query hashes are unaffected.
 
-| Origin                          | `log_comment`                                                                                                                                                                                  |
-| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| HTTP or MCP request             | `<op> <request_id>` (for example `memory.search 5f…`)                                                                                                                                          |
-| Caller-API request (`/v1/me/*`) | `me.<route> <request_id>` in the route, `me <request_id>` before it runs                                                                                                                       |
-| Worker pass                     | `worker.<name>`                                                                                                                                                                                |
-| Document source's turn          | `worker.<name>.turn st_<id>` for a sync turn, `worker.<name> st_<id>` for a mining leg, else `worker.<name>:<source id>` (or `worker.<name>` at a requested turn's start); empty when mirrored |
-| `loom` command                  | `cli.<command>[.<subcommand>]` (not `loom serve`)                                                                                                                                              |
-| Anything else                   | `untagged:<module>.<function>` of the caller                                                                                                                                                   |
+| Origin                          | `log_comment`                                                                                                                                                                                             |
+| ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| HTTP or MCP request             | `<op> <request_id>` (for example `memory.search 5f…`)                                                                                                                                                     |
+| Caller-API request (`/v1/me/*`) | `me.<route> <request_id>` in the route, `me <request_id>` before it runs                                                                                                                                  |
+| Worker pass                     | `worker.<name>`                                                                                                                                                                                           |
+| Document source's turn          | `worker.<name>.turn st_<id>` for a sync turn, `worker.<name> st_<id>` for a mining leg, else `worker.<name>:<source id>` (`worker.<name>` alone in a turn the request worker starts); empty when mirrored |
+| `loom` command                  | `cli.<command>[.<subcommand>]` (not `loom serve`)                                                                                                                                                         |
+| Anything else                   | `untagged:<module>.<function>` of the caller                                                                                                                                                              |
 
 Request statements also send
 `query_id = "<request_id>:<n>:<nonce>"`. `n` counts the request's statements and the
