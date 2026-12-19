@@ -532,6 +532,9 @@ def _no_source_controls(request: pytest.FixtureRequest) -> Iterator[None]:
     async def _nothing_counted(*_args: Any, **_kwargs: Any) -> Any:
         return governance.Counts(0, 0, 0)
 
+    async def _nothing_planned(*_args: Any, **_kwargs: Any) -> tuple[list[Any], int]:
+        return [], 0
+
     async def _no_namespace_retention(*_args: Any, **_kwargs: Any) -> tuple[int, str]:
         return 0, ""
 
@@ -557,7 +560,7 @@ def _no_source_controls(request: pytest.FixtureRequest) -> Iterator[None]:
             "read_states_across": _no_map,
             "update_state": _no_map,
             "update_states": _no_map,
-            "plan_items": _no_rows,
+            "plan_items": _nothing_planned,
             "plan_threads": _no_rows,
             "retention_page": _no_rows,
             "thread_page": _no_rows,

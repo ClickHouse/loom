@@ -1260,7 +1260,7 @@ Raised in `server/memory/app/extract/handler.py`.
 
 #### `SCOPE_TOO_LARGE`
 
-HTTP 422, raised as `server.core.errors.ScopeTooLargeError`. 422 — the scope is too large: a memory.search or memory.search_trace of a namespace past `search_scope_ceiling_rows` vector rows, or a `code.agent_use` or `code.agent_sessions` read past its budget. Category `input`, retryable: no.
+HTTP 422, raised as `server.core.errors.ScopeTooLargeError`. 422 — the scope is too large: a search, a coding-agent report or a source's retention preview would read past its bound. Category `input`, retryable: no.
 
 #### `SECTION_NOT_FOUND`
 

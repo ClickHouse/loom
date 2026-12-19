@@ -623,6 +623,7 @@ P_KEPT: tuple[Kept, ...] = (
                 "erasure.store.steps_principals.rewrite_live_rows",
                 "code_index_state",
                 "document_rules",
+                "knowledge_source_archive_imports",
             ),
             *_seq("erasure.store.steps_lineage._scrub", "decision_sources", "documents"),
             # the legal holds the steps work beside

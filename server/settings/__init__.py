@@ -74,6 +74,9 @@ DOCUMENT_UPLOAD_BUDGET_S = 300  # not a setting: a bound the min-age floor relie
 COPY_MAX_AGE_SETTING = "knowledge_source_worker_copy_max_age_seconds"
 COPY_WITHHOLD_SETTING = "knowledge_source_worker_copy_withhold_seconds"
 FULL_SYNC_INTERVAL_SETTING = "knowledge_source_sync_full_interval_seconds"
+# The name of a source's document bound, whose override above what an older build reads
+# waits for the fleet (`server.insights.app.setting_gates`).
+MAX_DOCUMENTS_SETTING = "knowledge_source_max_documents"
 
 # The setting whose `enforce` waits for every live process to run the outbound host check
 # (`server.insights.app.setting_gates`).
@@ -489,6 +492,7 @@ __all__ = [
     "ENDPOINT_SETTINGS",
     "EndUserIssuer",
     "FULL_SYNC_INTERVAL_SETTING",
+    "MAX_DOCUMENTS_SETTING",
     "OUTBOUND_HOSTS_MODE_SETTING",
     "Settings",
     "VECTOR_BUDGET_SETTING",

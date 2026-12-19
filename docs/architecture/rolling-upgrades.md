@@ -9184,8 +9184,9 @@ in ClickHouse as before.
      and `tests/integration/test_calibration_pg.py` checks them on a live Postgres;
      `tests/unit/test_moved_auth_tables.py` and the Postgres-mode integration runs
      (`tests/integration/_moved_tables.py`) check that under the Postgres authority no
-     server statement but the copy's and org deletion's names the ClickHouse tables. The
-     mixed-version gate does not check this rule.
+     server statement but the copy's, org deletion's and the erasure reclaim pass's
+     `APPLY DELETED MASK` names the ClickHouse tables. The mixed-version gate does not check
+     this rule.
 
 447. **A narrowed call is told a per-call hint only when its scope completes on every
      operation the hint points at, and a brief names a key only while a live row holds
@@ -10471,19 +10472,22 @@ in ClickHouse as before.
      `failed` with `cache_too_small` as `held`, and checks it again on its next pass;
      the cached state reads its value as `held` too, Postgres's state read selecting the
      detail's `reason` for it. The release after N drops that reading. N-1 writes the
-     sum of every graph of the deployment, every org's, into such a row's `graph_bytes`
-     and keeps the keys it found, N's `loaded_by` among them: N's checks drop that
-     figure and count the parts again, and N's status reports a row's figure only when
-     the row names how it was counted and is not such a row, and the block model of the
-     namespace's own parts otherwise; `cost.summary`'s index memory counts no figure
-     of such a row, nor of a ready row N has not verified yet. N-1 records a graph's
-     serialized bytes, which are smaller than its loaded ones: N's first pass verifies
-     every ready index before any build checks the room, and writes each one's loaded
-     bytes. N-1's cache
-     check reads N's larger figure, so it only holds back sooner. An override of a
-     removed setting is logged and ignored by N, and N-1 keeps reading it; N-1 refuses
-     a change of a setting it does not know, so the new settings are set on an N
-     replica. N-1 with a cap at 0 has that index off: its writers copy no vector into
+     sum of every graph of the deployment, every org's, into such a row's `graph_bytes`:
+     N's checks drop that figure and count the parts again, and N's status reports a
+     row's figure only when the row names how it was counted, and the block model of the
+     namespace's own parts otherwise; `cost.summary`'s index memory counts no figure of
+     such a row, nor of a ready row N has never verified. N-1 records a graph's
+     serialized bytes, which are smaller than its loaded ones. N is the first release
+     after 1.4, whose upgrade is a full stop, so no N-1 pass writes over a row N wrote,
+     and a rollback is the full stop's restore. N's pass takes the fresh ready indexes of
+     the orgs that take work before any other turn, so each one's loaded bytes are written
+     before a build checks the room. A ready index whose stamp is older than ten minutes
+     takes its turn beside the builds under way and writes its figure once its catch-up
+     walk ends, which a pass's budget can cut, and N verifies no index of an org that
+     takes no work: the room counts N-1's figure for both until N verifies them. An
+     override of a removed setting is logged and ignored by N, and N-1 keeps reading it;
+     N-1 refuses a change of a setting it does not know, so the new settings are set on
+     an N replica. N-1 with a cap at 0 has that index off: its writers copy no vector into
      the index, and its worker, while it holds the lease, takes each namespace whose
      method is `hnsw` back to `off` and drops the partitions N built.
      `memory_vector_index_max_namespaces_per_org` is 0 by default, so on most
@@ -10530,7 +10534,57 @@ in ClickHouse as before.
      the orgs they remove. `tests/unit/test_governance_journal_record.py` and
      `tests/unit/test_quorum_writes.py` check N's side; the mixed-version gate does not
      check this rule.
-510. **In `login@host:path` the digits after the `:` are a part of the path** (no
+
+510. **Archive import jobs, the hold on their parts and the absence guard** (migration
+     `280_knowledge_source_archive_imports.sql`): N creates
+     `loom.knowledge_source_archive_imports`, which N-1 never reads. N's originals sweep
+     keeps the upload parts of an open job in both storage modes, and N's Slack turns never
+     remove or rewrite a copy an archive import wrote (`source_import_job`) on an absence
+     answer; `every_copy` reads one more metadata key, with no schema change. The table,
+     the hold and the guard ship together, and nothing in N writes a job.
+     `archive_import.require_fleet`, the gate for writing one, refuses (503 `OVERLOADED`,
+     reason `rollout_incomplete`, `retry_after_s` 30) until every live replica of every
+     deployment runs migration 280 (`machines.fleet_at`; an unread fleet refuses), so no
+     job or archived copy can exist while an N-1 sweep or turn runs. A job state or
+     decision a later build writes counts as active, open and holding until it stalls, so
+     the caps and the hold fail closed. A rollback past N is supported only while no job
+     is open and no archived copy has been written: N-1's sweep holds no part, and its
+     turns guard no archived copy. An erasure an N-1 build runs skips
+     `archive_imports.delete`, and nothing repairs that afterwards; the table holds the
+     deciding principals' names, no memory content
+     ([document sources](document-sources.md#archive-import)). The mixed-version gate does
+     not check this rule.
+
+511. **A source's document bound above 200,000** (`281_source_max_documents_gate.sql`,
+     no statement). In N `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS` has no upper bound and
+     defaults to 500,000, and N decodes an assigned source of any `max_documents`, while
+     its `knowledge.source.worker_assign` still stores at most 200,000
+     (`MAX_ASSIGNED_DOCUMENTS`). N-1 ignores an override above 200,000 with a warning,
+     refuses to start with the variable above it, and refuses an assignment above it
+     when it decodes one. So N's `settings.set` of `knowledge_source_max_documents`
+     above 200,000 waits until `machines.fleet_at` says every live process runs the gate
+     migration (409 `PRECONDITION_FAILED`, `reason: "fleet_not_ready"`, through
+     `setting_gates.FLEET_GATED`, until then; nothing is stored); a value at or below
+     200,000 and a clear are never refused. The new default reaches no stored bound: a
+     native source stores none, and an N-1 process holds back new documents past its own
+     default, 50,000, as before. A repository's documents follow the bound, and each
+     build's pass retires what its own selection leaves out: so until the fleet runs the
+     gate migration, N reads a bound above 200,000 as N-1's default, 50,000, and selects
+     the files N-1 selects (`repo_documents._documents_bound`); from then on N makes up
+     to 200,000 of a repository's selected files documents
+     (`repo_documents.MAX_DOCUMENTS`), and a repository of more than 50,000 selected
+     files has the rest written and embedded once. A pass whose fleet cannot be read
+     (`machines.fleet_state` answers None) selects, writes and retires nothing and
+     records no head, so the next pass compares again. N's reads of the stored copies
+     change their statements only, on the same tables. Rolled back, N-1 reads a source N
+     filled past 50,000 at its own paged read's cost and writes no new document to it,
+     and its next pass after a new commit retires a repository's documents past the
+     first 50,000 paths; set the override back to 200,000 or less before the rollback,
+     since N-1 ignores it. `tests/unit/test_knowledge_source_copy_reads.py` and
+     `tests/unit/test_repo_documents.py` check N's side; the mixed-version gate does not
+     check this rule.
+
+512. **In `login@host:path` the digits after the `:` are a part of the path** (no
      migration, no stored form): N reduces a remote or a reference written
      `login@host:path`, with no scheme and no `:` in its login, without reading a port,
      so `git@host:1234/name.git` names `host/1234/name` and the id of that text, as
