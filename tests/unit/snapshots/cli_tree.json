@@ -67536,13 +67536,22 @@
         "help",
         "org",
         "namespace",
+        "source",
         "source_uri",
+        "json",
         "dry_run",
         "dry_run"
        ]
       }
      ],
      "mutually_exclusive": [
+      {
+       "required": false,
+       "dests": [
+        "source",
+        "source_uri"
+       ]
+      },
       {
        "required": false,
        "dests": [
@@ -67600,6 +67609,21 @@
       },
       {
        "option_strings": [
+        "--source"
+       ],
+       "dest": "source",
+       "action": "_StoreAction",
+       "default": "",
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "Only this source's documents (in the namespace's mirror for a mirrored source)",
+       "metavar": null
+      },
+      {
+       "option_strings": [
         "--source-uri"
        ],
        "dest": "source_uri",
@@ -67615,6 +67639,21 @@
       },
       {
        "option_strings": [
+        "--json"
+       ],
+       "dest": "json",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "Print the counts as one JSON object, and nothing else",
+       "metavar": null
+      },
+      {
+       "option_strings": [
         "--apply"
        ],
        "dest": "dry_run",
@@ -67625,7 +67664,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "re-chunk and re-embed the documents (default: dry run)",
+       "help": "re-chunk the changed documents (default: dry run)",
        "metavar": null
       },
       {
@@ -70193,7 +70232,7 @@
     },
     {
      "dest": "rechunk",
-     "help": "Re-chunk and re-embed a namespace's knowledge documents from stored content through the current chunker, so every document carries section metadata, chunk context and document frequency. Idempotent; one embedding per new chunk. Dry run by default (counts the documents and chunks); --apply re-chunks.",
+     "help": "Cut a namespace's knowledge documents, or one source's, again from their stored text under the current window settings and embedder. A document whose windows are unchanged is left as it is; a changed one keeps the stored vector of each unchanged window and embeds only the new ones. Prints the documents, windows re-embedded and reused by content class, the cost and the duration. Files knowledge.ingest stored are skipped and named, to ingest again. Holds at the daily spend cap of the namespace, or of the mirror a mirrored source's documents live in (exit 3). Dry run by default (an estimate); --apply re-chunks.",
      "metavar": "rechunk"
     },
     {

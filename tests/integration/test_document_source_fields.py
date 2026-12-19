@@ -12,12 +12,15 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
 import pytest
 
 from tests.integration._resources import unique_org
+
+if TYPE_CHECKING:
+    from server.cli.ops import RechunkCounts
 
 pytestmark = pytest.mark.usefixtures("ch_target_required")
 
@@ -319,15 +322,19 @@ async def _read(
     return served
 
 
-async def _rechunk(org: str, uri: str) -> dict[str, Any]:
-    """`loom rechunk` of one document, in this process as the command runs it."""
-    from server.cli.ops import rechunk_namespace
+async def _rechunk(org: str, uri: str) -> RechunkCounts:
+    """`loom rechunk --apply` of one document into smaller prose windows, in this process
+    as the command runs it."""
+    from server.cli.ops import rechunk_documents
     from server.core.ch import get_client
+    from server.settings import settings
 
     ch = get_client()
     await ch.connect()
     try:
-        return await rechunk_namespace(org, NS, source_uri=uri)
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(settings, "knowledge_window_tokens_prose", 64)
+            return await rechunk_documents(org, NS, source_uri=uri, dry_run=False)
     finally:
         await ch.disconnect()
 
@@ -365,7 +372,7 @@ async def test_get_and_list_return_both_after_rechunk_move_and_restore(
         assert await _read(c, org, "plan") == both
 
         rechunked = await _rechunk(org, "plan")
-        assert (rechunked["rechunked"], rechunked["failed"]) == (1, []), rechunked
+        assert (rechunked.rewritten, rechunked.failed) == (1, []), rechunked
         assert await _read(c, org, "plan") == both
 
         moved = await _op(c, "knowledge.move", org, to_namespace="archive", source_uris=["plan"])

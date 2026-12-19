@@ -19,7 +19,9 @@ OPERATIONS: list[Operation] = [
         input_model=CodeDraftDocInput,
         output_model=CodeDraftDocOutput,
         handler=handle_code_draft_doc,
-        # A retry after a timeout is answered by the inputs' digest, not the replay cache.
+        # Not idempotent. A resend under the same idempotency key gets the first call's
+        # answer once that call has answered; a retry with no key after a timeout is
+        # answered by the inputs' digest.
         idempotent=False,
         # The target namespace is the repository's trunk unless named, which only the
         # handler resolves: it checks VIEWER on the code namespace and WRITER on the
