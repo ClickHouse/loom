@@ -77,11 +77,10 @@ class _LocalGate:
 @pytest.fixture(autouse=True)
 def _source(monkeypatch: pytest.MonkeyPatch) -> None:
     src.reset_cache_for_tests()
-    monkeypatch.setattr(settings, "tracker_org", ORG)
     monkeypatch.setattr(
         settings,
         "tracker_sources_json",
-        tracker_sources_json({REPO: NS}, source="local", database=DB),
+        tracker_sources_json({REPO: NS}, source="local", database=DB, org=ORG),
     )
     monkeypatch.setattr(
         settings, "tracker_credentials_json", tracker_credentials_json(source="local")

@@ -38,7 +38,7 @@ def _cell_state(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(cell, "_deployment_id", "")
     monkeypatch.setattr(cell, "_memo", None)
     monkeypatch.setattr(cell, "_view", cell._View())
-    monkeypatch.setattr(cell, "_code_orgs", None)
+    monkeypatch.setattr(cell, "_operator_orgs", None)
 
 
 def _sources() -> list[Path]:
@@ -907,11 +907,11 @@ def test_a_cli_counts_the_code_orgs_as_its_server_does(monkeypatch: pytest.Monke
     monkeypatch.setattr(settings, "cell", "eu-1")
     monkeypatch.setattr(pg_profile, "deployment_id", AsyncMock(return_value="d1"))
     monkeypatch.setattr(repos, "operator_orgs", lambda: {"beta"})
-    monkeypatch.setattr(cell, "_code_orgs", repos.operator_orgs)
+    monkeypatch.setattr(cell, "_operator_orgs", repos.operator_orgs)
     mine = cell.fingerprint("d1")
     assert "beta" in mine["configured_orgs"]
     accepted = cell.as_value(mine)
-    monkeypatch.setattr(cell, "_code_orgs", None)
+    monkeypatch.setattr(cell, "_operator_orgs", None)
     first = {"is_first": True, "cell": "eu-1"}
     own = {"current_fp": accepted, "next_fp": None}
     monkeypatch.setattr(

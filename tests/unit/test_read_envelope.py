@@ -7,7 +7,7 @@ from __future__ import annotations
 import hashlib
 import json
 from datetime import UTC, datetime
-from typing import Any, get_args
+from typing import Any, Literal, get_args
 
 import pytest
 
@@ -22,25 +22,33 @@ from server.core.past_time import (
     settle_seconds,
 )
 from server.core.read_envelope import (
+    _FITTING,
     ABSENCE_SENTENCE,
     LEG_REASONS,
     LEG_WORDS,
     LIVE_LEG_WORDS,
     NARROWING_REASONS,
     REASON_WORDS,
+    SUMMARY_NAMES_MAX,
     SUMMARY_VIEW_MAX_CHARS,
     Coverage,
+    CoverageNotes,
     LegCoverage,
     LegState,
+    NoteReason,
     SourceCoverage,
+    SourceNote,
     SourceState,
     VectorLeg,
     coverage_add_leg,
+    coverage_note,
+    coverage_notes,
     coverage_trim,
     coverage_withhold,
     finish_coverage,
     present_coverage,
     principal_set_digest,
+    recheck_words,
     selected_legs,
     summary_sentence,
 )
@@ -524,3 +532,202 @@ def test_a_present_read_keeps_its_legs_in_order_and_drops_empty_counts() -> None
     assert [leg.leg for leg in cov.legs] == ["memory", "knowledge"]
     assert cov.withheld == {} and cov.trimmed == {} and cov.complete
     assert [leg.leg for leg in selected_legs(cov.legs)] == ["memory"]
+
+
+WIKI_LINK = "https://loom.example.com/settings/connected-accounts?kind=wiki"
+TRACKER_LINK = "https://loom.example.com/settings/connected-accounts?kind=tracker"
+CONNECT_LEAD = "Connect and present your account to read"
+WITHHELD_LEAD = "Withheld until an admin acknowledges what the source exposes"
+NOTE_KEYS = {
+    "connect_to_read",
+    "source_withheld",
+    "rechecked",
+    "recheck_unavailable",
+    "source_notes_more",
+}
+
+
+def _connect(name: str, link: str = WIKI_LINK, namespace: str = "team") -> SourceNote:
+    return SourceNote(name=name, namespace=namespace, link=link)
+
+
+def _withheld(name: str, namespace: str = "team") -> SourceNote:
+    return SourceNote(name=name, namespace=namespace)
+
+
+def _noted(notes: CoverageNotes, *, view: Literal["summary", "full"] = "full") -> Coverage:
+    """The finished block of a read whose every leg was searched over current sources,
+    with `notes`."""
+    return present_coverage(
+        [_leg("knowledge")], sources=[_source("wiki")], empty=False, view=view, notes=notes
+    )
+
+
+def test_a_source_to_connect_makes_the_read_incomplete_and_names_it() -> None:
+    cov = _noted(CoverageNotes(sources=[("connect_to_read", _connect("Team wiki"))]))
+    assert not cov.complete
+    assert f"{CONNECT_LEAD}: Team wiki ({WIKI_LINK})." in cov.summary
+    assert cov.summary.endswith(ABSENCE_SENTENCE)
+
+
+def test_a_withheld_source_makes_the_read_incomplete_and_names_it() -> None:
+    cov = _noted(CoverageNotes(sources=[("source_withheld", _withheld("Handbook"))]))
+    assert not cov.complete
+    assert f"{WITHHELD_LEAD}: Handbook." in cov.summary
+    assert cov.summary.endswith(ABSENCE_SENTENCE)
+
+
+def test_the_connect_clause_names_each_link_once_after_its_sources() -> None:
+    """Fails when sources of one kind repeat their shared link, or a second kind's
+    sources are not grouped under their own."""
+    notes = CoverageNotes(
+        sources=[
+            ("connect_to_read", _connect("Team wiki")),
+            ("connect_to_read", _connect("Tracker", TRACKER_LINK)),
+            ("connect_to_read", _connect("Design docs")),
+        ]
+    )
+    assert (
+        f"{CONNECT_LEAD}: Team wiki, Design docs ({WIKI_LINK}); Tracker ({TRACKER_LINK})."
+        in _noted(notes).summary
+    )
+
+
+def test_a_failed_recheck_is_named_and_leaves_the_read_complete() -> None:
+    """Fails when a hit served as last synced, which its stored access list admitted,
+    makes the answer incomplete, or the summary does not say it was not rechecked."""
+    cov = _noted(CoverageNotes(rechecked=3, recheck_unavailable=["ref-1"]))
+    assert cov.complete
+    assert (cov.rechecked, cov.recheck_unavailable) == (3, ["ref-1"])
+    assert recheck_words(1) in cov.summary
+    assert recheck_words(1) == (
+        "Access to 1 hit could not be rechecked live; it is served as last synced."
+    )
+    assert recheck_words(3) == (
+        "Access to 3 hits could not be rechecked live; they are served as last synced."
+    )
+    assert ABSENCE_SENTENCE not in cov.summary
+
+
+def test_the_note_clauses_follow_the_sources_and_precede_the_counts() -> None:
+    cov = _block(
+        [_leg("knowledge")],
+        sources=[_source("wiki", "behind")],
+        withheld={"unverified_copy": 2},
+        source_withheld=[_withheld("Handbook")],
+        connect_to_read=[_connect("Team wiki")],
+        recheck_unavailable=["ref-1"],
+    )
+    assert _finish(cov).summary == (
+        "Searched documents. Behind: wiki."
+        f" {WITHHELD_LEAD}: Handbook."
+        f" {CONNECT_LEAD}: Team wiki ({WIKI_LINK})."
+        f" {recheck_words(1)}"
+        " Withheld: 2 unverified copies."
+        f" {ABSENCE_SENTENCE}"
+    )
+
+
+def test_a_source_noted_twice_is_listed_once_and_sections_merge_in_order() -> None:
+    cov = Coverage(complete=True, summary="")
+    coverage_note(cov, "connect_to_read", _connect("Team wiki"))
+    coverage_note(cov, "connect_to_read", _connect("Team wiki", TRACKER_LINK))
+    coverage_note(cov, "connect_to_read", _connect("Team wiki", namespace="other"))
+    coverage_note(cov, "source_withheld", _withheld("Team wiki"))
+    assert [(n.namespace, n.link) for n in cov.connect_to_read] == [
+        ("team", WIKI_LINK),
+        ("other", WIKI_LINK),
+    ]
+    assert cov.source_withheld == [_withheld("Team wiki")]
+    merged = Coverage(complete=True, summary="")
+    coverage_notes(merged, CoverageNotes(sources=[("source_withheld", _withheld("Handbook"))]))
+    coverage_notes(merged, CoverageNotes(sources=[("source_withheld", _withheld("Archive"))]))
+    assert [n.name for n in merged.source_withheld] == ["Handbook", "Archive"]
+
+
+def test_every_producer_on_one_output_reaches_the_block() -> None:
+    """Fails when a producer's `add` drops the notes another producer added to the same
+    slot, keeps the smaller recheck count, or names a ref twice."""
+    slot = CoverageNotes(sources=[("source_withheld", _withheld("Handbook"))])
+    slot.add(CoverageNotes(rechecked=3, recheck_unavailable=["ref-1"]))
+    slot.add(CoverageNotes(sources=[("connect_to_read", _connect("Team wiki"))]))
+    slot.add(CoverageNotes(rechecked=2, recheck_unavailable=["ref-1", "ref-2"]))
+    assert (slot.rechecked, slot.recheck_unavailable) == (3, ["ref-1", "ref-2"])
+    cov = _noted(slot)
+    assert [n.name for n in cov.source_withheld] == ["Handbook"]
+    assert [n.name for n in cov.connect_to_read] == ["Team wiki"]
+    assert (cov.rechecked, cov.recheck_unavailable) == (3, ["ref-1", "ref-2"])
+    assert f"{WITHHELD_LEAD}: Handbook." in cov.summary
+    assert f"{CONNECT_LEAD}: Team wiki ({WIKI_LINK})." in cov.summary
+    assert recheck_words(2) in cov.summary
+    assert not cov.complete
+
+
+def test_a_block_without_notes_dumps_no_note_key() -> None:
+    """Fails when an answer no producer noted serializes otherwise than before the notes
+    existed."""
+    plain = present_coverage([_leg("knowledge")], empty=False, view="full")
+    noted = present_coverage([_leg("knowledge")], empty=False, view="full", notes=CoverageNotes())
+    assert not NOTE_KEYS & set(plain.model_dump(mode="json"))
+    assert noted.model_dump_json() == plain.model_dump_json()
+
+
+def _fifty_of_each(refs: int = 0) -> CoverageNotes:
+    """50 notes of each source reason, the sources to connect of one kind, and `refs`
+    failed rechecks."""
+    sources: list[tuple[NoteReason, SourceNote]] = [
+        ("connect_to_read", _connect(f"connected source {i:02d}")) for i in range(50)
+    ]
+    sources += [("source_withheld", _withheld(f"withheld source {i:02d}")) for i in range(50)]
+    return CoverageNotes(
+        sources=sources,
+        rechecked=refs or None,
+        recheck_unavailable=[f"ref-{i:024x}" for i in range(refs)],
+    )
+
+
+def test_the_summary_view_cuts_source_notes_to_fit_and_counts_them() -> None:
+    """Fails when the summary view leaves more than five notes per reason, does not
+    count what it cut, or overruns its bound, or when the full view cuts a note."""
+    short = _noted(_fifty_of_each(), view="summary")
+    assert len(json.dumps(short.model_dump(mode="json"))) <= SUMMARY_VIEW_MAX_CHARS
+    kept = len(short.connect_to_read) + len(short.source_withheld)
+    assert len(short.connect_to_read) <= SUMMARY_NAMES_MAX
+    assert len(short.source_withheld) <= SUMMARY_NAMES_MAX
+    assert kept + (short.source_notes_more or 0) == 100
+    assert "and 45 more" in short.summary
+    full = _noted(_fifty_of_each())
+    assert (len(full.connect_to_read), len(full.source_withheld)) == (50, 50)
+    assert full.source_notes_more is None and full.summary == short.summary
+    one = _noted(
+        CoverageNotes(sources=[("connect_to_read", _connect("Team wiki"))]), view="summary"
+    )
+    assert one.connect_to_read == [_connect("Team wiki")] and one.source_notes_more is None
+
+
+def test_no_cut_drops_a_ref_of_a_failed_recheck() -> None:
+    """Fails when the summary view, or any of its cuts run to the last, drops a ref of a
+    served hit that was not rechecked."""
+    notes = _fifty_of_each(refs=10)
+    refs = list(notes.recheck_unavailable)
+    short = _noted(notes, view="summary")
+    assert short.recheck_unavailable == refs
+    assert "Access to 10 hits could not be rechecked live" in short.summary
+    cut = _noted(notes)
+    for step in _FITTING:
+        step(cut)
+    assert cut.recheck_unavailable == refs
+    assert len(cut.connect_to_read) == len(cut.source_withheld) == 1
+
+
+def test_a_source_note_carries_a_name_and_a_link_and_nothing_else() -> None:
+    """Fails when a note can carry a count or an item, or a note without a link dumps
+    one."""
+    with pytest.raises(ValueError, match="count"):
+        SourceNote(name="Handbook", namespace="team", count=1)  # type: ignore[call-arg]
+    assert set(SourceNote.model_fields) == {"name", "namespace", "link"}
+    assert _withheld("Handbook").model_dump() == {"name": "Handbook", "namespace": "team"}
+    cov = _noted(CoverageNotes(sources=[("source_withheld", _withheld("Handbook"))]))
+    assert cov.model_dump(mode="json")["source_withheld"] == [
+        {"name": "Handbook", "namespace": "team"}
+    ]

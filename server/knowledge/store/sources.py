@@ -1733,8 +1733,11 @@ async def read_backfill_state(
 async def write_backfill_state(
     org: str, namespace: str, key: str, detail: dict[str, Any], *, ch: _CHClient | None = None
 ) -> None:
-    """A new full version of a source's turn backfill state; its one writer holds the
-    source's turn lease."""
+    """A new full version of a keyed state row: a source's turn backfill state, whose one
+    writer holds the source's turn lease, or a card owner's catalogue state
+    (`catalog_tags:<source id>` or `catalog_tags:repo:<repository>`, through
+    `catalog.write_owner_state`), whose one writer holds the owner's lease
+    (`catalog_tags.Owner.lease`)."""
     await (ch or _default_client()).insert(
         STATE_TABLE,
         [
@@ -1952,7 +1955,7 @@ _LISTED = "source_uri IN (SELECT source_uri FROM listed)"
 # A read in key order stops near its LIMIT only in blocks of one granule of
 # loom.documents (index_granularity 64) and without buffering: by default each part's
 # first block runs to max_block_size rows, and buffering reads further ahead.
-_IN_ORDER = {"max_block_size": 64, "read_in_order_use_buffering": 0}
+IN_ORDER = {"max_block_size": 64, "read_in_order_use_buffering": 0}
 
 
 def _revision_params(org: str, namespace: str, tag: str, pictures: bool) -> dict[str, Any]:
@@ -1976,7 +1979,7 @@ async def page_addresses(
         f"SELECT DISTINCT source_uri FROM loom.documents {_TAGGED_COPIES} "
         "AND source_uri > {after:String} ORDER BY source_uri LIMIT {page:UInt32}",
         params={**_revision_params(org, namespace, tag, False), "after": after, "page": page},
-        settings=_IN_ORDER,
+        settings=IN_ORDER,
     )
     return [str(r["source_uri"]) for r in rows]
 

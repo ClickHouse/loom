@@ -168,7 +168,7 @@ def test_a_turn_writes_every_project_s_documents_across_pages(
     assert actor == SYNC_WORKER_ACTOR and inp.source_class == "imported"
     assert inp.source_uri == "https://tracker.example.com/acme/document/design-1-1"
     assert inp.title == "Design 1" and inp.description == "We keep the hash join."
-    assert inp.tags == ["source-kind:design_doc", "repo:abc", "source:decks"]
+    assert inp.tags == ["source-kind:design_doc", "source:decks", "repo:abc"]
     assert inp.metadata == {
         "source_kind": "linear",
         "source_name": "decks",

@@ -337,11 +337,12 @@ removal through the document funnel.
 ## The governance pass
 
 The `knowledge_source_governance` worker (every 15 minutes, a pass of at most 10 minutes)
-runs the sources leg first, then the release leg (what released legal holds let go). A
-failed sources leg is noted on the pass and the release leg still runs. Five
-deployment-wide reads (the active sources, the governance rows, the controls that can
-delete, the sources with an active exclusion rule, the due changes) decide which sources
-a pass takes, and why:
+runs the sources leg first, then the release leg (what released legal holds let go), then
+the catalogue leg ([card tags](#card-tags)). A failed sources leg is noted on the pass and
+the release leg still runs; a failed catalogue leg is noted and the other legs' counts
+stand. Five deployment-wide reads (the active sources, the governance rows, the controls
+that can delete, the sources with an active exclusion rule, the due changes) decide which
+sources a pass takes, and why:
 
 - work, every pass: a source with no governance row or one written for another source id,
   a due pending change, `unsettled` ids, removals the last visit left, or `blocked`
@@ -429,7 +430,8 @@ For each source, under its turn lease:
 
 A source the pass cannot finish (its budget ran out) is first in the next pass. The
 pass's public counts are `removed`, `deferred`, `shortened`, `candidates_cancelled`,
-`sources` and `blocked`; the counters `loom.knowledge.governance.removed` and `.deferred`
+`sources` and `blocked`, with the catalogue leg's `tags_rewritten` and `tags_pending`;
+the counters `loom.knowledge.governance.removed` and `.deferred`
 carry the source kind, the cause and, for a removal a person asked for (a `document`
 rule's or a source's removal for good), its reason ([telemetry](../features/observability/telemetry.md)).
 
@@ -458,6 +460,83 @@ the rule deferrals whose rule is still active on their live source. A deferral w
 rule was removed is not counted, though the release removes it if another rule matches
 the copy then; that takes reading the copies, more than a count reads. The dashboard
 and the CLI warn with both before a hold is placed.
+
+### Card tags
+
+Every copy of a source, and every document of a repository's document set, carries its
+card's tags (`server/knowledge/domain/card_tags.py`): the admin's tags, the item tags of
+its item (a Slack copy's `channel:<id>`), and the facet tags Loom computes for a native
+kind: `channel:<name>` on a Slack copy, `created:<YYYY-MM>` from its item's creation time,
+`author:<name>` on the item types the source's `author_tags` covers, and a served source's
+`repo:<id>`. A write stamps them, and lists the admin and item tags it added in the
+copy's metadata (`source_catalog_tags`); a worker source's put keeps the worker's own tags
+beside them. A facet tag is never listed, since its prefix finds it, so the list holds no
+person's name: an erasure that takes an author and their `author:` tag off a copy, under
+any build, leaves their name in no metadata value. A tag the writer gave the copy itself
+is never listed either, even when the card holds it too.
+
+A card edit, a channel rename or a changed `repo` or `author_tags` reaches the copies
+already stored through the catalogue leg (`server/knowledge/app/catalog_leg.py`). It takes
+each card owner whose copies are in its namespace: an active source shown to every reader
+of the namespace, and a repository set with a card, of an org that takes work. The active
+sources and the inactive namespaces are read once per pass for the sources leg and this
+one. It reads the cards and the states of every owner across orgs, one statement each for
+as many keys as a parameter carries, and a chat source's channel names in one read of the
+sync states per org, eight reads at a time. An owner is due when the digest of its wanted
+tags or its card's version differs from the one it last applied, when its last scan did
+not finish, or when its last full check is older than
+`knowledge_source_sync_full_interval_seconds`; unfinished owners go first, then the
+oldest check, four at a time, each under its lease (a source's sync turn lease), and none
+starts past 95% of the pass's deadline. A visit reads its
+source's registration, its card, its channel names and its state again under the lease,
+with sequential consistency, since an edit, a sync turn or another replica's visit may
+have moved them after the pass's first read; a source removed or replaced since is left.
+
+A write path reads a card through a cache of `runtime_overrides_refresh_seconds`, so
+another process may stamp a copy from the card as it was for that long after an edit.
+The first scan after a card edit therefore waits until that long has passed since the
+card's write, leaving the owner pending for the next pass. An edit that changes no tag is
+scanned for as well: one undone within that window leaves the digest as it was, and a
+copy stamped from the version between would otherwise keep its tags until the full
+check. A source's writers hold its sync turn lease, which its visit takes, so a scan that
+starts later sees every copy a cached card stamped. The code index writes a repository
+set's documents under no lease the visit takes, and a write that stamped from a cached
+card may store its copy after the scan passed its address; a repository set's first full
+scan after a card edit therefore leaves the owner pending for one more.
+
+A scan pages the owner's copies by address, 2,000 at a time, and rewrites up to 200 that
+differ under one claim hold, one read of their heads, one suite admission, one copy of
+their chunks to the new versions with the new tags, and one insert of their rows. A copy's
+text never changes and nothing is embedded again, so the `tags` filter of a search follows
+the card at once. A copy keeps every other column of its head, its permission list
+among them. A rewrite takes off a tag the last stamp listed and any tag under the
+owner's facet prefixes, so a worker's own tags and a kind's own tags stay, those it shares
+with the card among them. When another write holds one copy of a batch, the batch is
+tried again in halves, down to single copies, and a copy that another write holds, or
+that a required suite holds, waits for the next pass. When a rewrite's publication falls
+to the delivery worker, the anchor reconcile it asks for brings the rewrite's anchors and
+marks, as for any write a request did not publish. The leg's state of each owner is one
+`loom.code_index_state` row (`catalog_tags:<source id>`, or
+`catalog_tags:repo:<repository>`) with the digest, the card's version, when the last scan
+ended, where an unfinished one stopped and whether one more scan is owed.
+
+A mirrored source's copies are brought to its card at the end of its sync turn, under the
+turn's lease and inside its private scope, since nothing of a mirror leaves it: the
+governance pass, whose counts are public, never reaches one. That retag has bounds of its
+own, set when the turn ends: it starts no page or batch 5 seconds later, nor within 5
+seconds of the sync pass's deadline, writes 5 batches of 200 copies at most, and reads at
+most as many pages of 2,000 as check the current copies of a mirror of
+`knowledge_source_max_documents` within `knowledge_source_sync_full_interval_seconds` when
+the source takes a turn each sync pass (passes at most the sync interval plus a pass's
+deadline apart: 5 pages at the defaults). The rest waits for the source's next turn, so a
+large mirror holds the other mirrored sources' turns back by about 5 seconds. Rewrites are
+bounded more tightly than the check: 1,000 copies a turn, about 57,000 a day at the
+defaults, so a card edit that changes every copy of a larger mirror reaches them all over
+more than one full listing interval, and a source that misses turns takes longer.
+`knowledge.source.list` and `.inspect` answer `card.tags_pending` for a source shown to
+every reader of its namespace, true while its copies may not all carry the card's tags;
+the gauge `loom.source.tags_pending` counts the owners the last pass left so
+([telemetry](../features/observability/telemetry.md)).
 
 ### Audit rows and pass ids
 

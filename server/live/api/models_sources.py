@@ -72,7 +72,7 @@ class LiveLimits(ClosedModel):
         default=4,
         ge=1,
         description="Legs of the source one server process runs at once, never divided among "
-        "processes; default 4.",
+        "processes, and objects one checklist run reads at once; default 4.",
     )
     permission_lag_s: float = Field(
         default=60.0,

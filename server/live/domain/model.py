@@ -68,7 +68,8 @@ class Limits:
     max_points_per_series: int = 11_000
     max_series: int = 500
     # The registration's legs one process runs at once, never divided among processes:
-    # the upstream budget and the target's own limits bound the deployment's load.
+    # the upstream budget and the target's own limits bound the deployment's load. One
+    # checklist run also reads at most this many objects at once.
     max_in_flight: int = 4
     # Seconds a change of who may read the upstream may take to show in Loom: no cached
     # result older than this is served.
@@ -371,6 +372,9 @@ class Leg:
     # the registration's own (`broker.budget_prefix`).
     credential_id: str = ""
     upstream: str = ""
+    # The address of the one item a re-read leg reads, whatever its outcome; '' for any
+    # other leg, whose hits name themselves (`LiveItem.locator`).
+    locator: str = ""
 
 
 @dataclass(frozen=True, slots=True)

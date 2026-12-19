@@ -112,7 +112,7 @@ def bots(monkeypatch, auth_attempts) -> dict[str, Any]:
     async def emit(event_type: str, **kw: Any) -> str:
         return ""
 
-    async def not_revoked(subjects: list[str], *, issued_at: int) -> bool:
+    async def not_revoked(subjects: list[str], *, issued_at: int, org: str) -> bool:
         return False
 
     active = {"triage", "docs", "deploys"}
@@ -434,7 +434,7 @@ def test_a_bot_disabled_while_its_token_is_made_gets_a_dead_one(bots, monkeypatc
         await asyncio.sleep(1.1)  # the request waits past the disable's cutoff
         return found
 
-    async def subjects_revoked(subjects: list[str], *, issued_at: int) -> bool:
+    async def subjects_revoked(subjects: list[str], *, issued_at: int, org: str) -> bool:
         return False  # the check ran before the disable
 
     monkeypatch.setattr(revocation, "_loaded", True)
@@ -521,7 +521,7 @@ def test_a_slow_revocation_lookup_does_not_stretch_a_token_past_its_proof(
 ) -> None:
     clock = [time.time()]
 
-    async def slow_lookup(subjects: list[str], *, issued_at: int) -> bool:
+    async def slow_lookup(subjects: list[str], *, issued_at: int, org: str) -> bool:
         clock[0] += 10
         return False
 
@@ -1414,7 +1414,7 @@ def test_a_revoked_platform_admin_bot_gets_nothing(bots, monkeypatch) -> None:
     """Disabling the bot cuts off `sa:cp`: its exchange is refused from then on."""
     _platform_admin_trust(bots)
 
-    async def revoked(subjects: list[str], *, issued_at: int) -> bool:
+    async def revoked(subjects: list[str], *, issued_at: int, org: str) -> bool:
         return "sa:cp" in subjects
 
     monkeypatch.setattr(revocation, "subjects_revoked", revoked)

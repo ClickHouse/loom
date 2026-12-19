@@ -45,12 +45,11 @@ T0 = datetime(2026, 9, 16, 12, 0, 0)
 def _cfg(monkeypatch):
     qi.reset_for_tests()
     src.reset_cache_for_tests()
-    monkeypatch.setattr(settings, "tracker_org", ORG, raising=False)
     monkeypatch.setattr(
         settings,
         "tracker_sources_json",
         tracker_sources_json(
-            {REPO: NS, PREPO: PRIV}, restricted=PRIV, audience={"containers": [PREPO]}
+            {REPO: NS, PREPO: PRIV}, restricted=PRIV, audience={"containers": [PREPO]}, org=ORG
         ),
         raising=False,
     )

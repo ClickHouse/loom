@@ -109,8 +109,8 @@ async def ensure_tracker_registered(
 
 
 async def ensure_configured_tracker_namespaces(*, ch: Any | None = None) -> list[str]:
-    """Directory rows for every namespace in the QA configuration.
-    Best effort per namespace; returns the ones registered this call."""
+    """Directory rows for every namespace in the tracker configuration, each in its own
+    org. Best effort per namespace; returns the ones registered this call."""
     from server.auth.grant_claims import account_change
     from server.tracker.domain.namespaces import configured_namespaces
     from server.tracker.store.source import qa_intel
@@ -118,7 +118,8 @@ async def ensure_configured_tracker_namespaces(*, ch: Any | None = None) -> list
     if not qa_intel.configured():
         return []
     done: list[str] = []
-    for ns, cfg in sorted(configured_namespaces().items()):
+    for cfg in configured_namespaces():
+        ns = cfg.namespace
         if (cfg.org, ns) in _DONE:
             continue
         classification = "restricted" if cfg.restricted else "standard"
@@ -141,7 +142,7 @@ def configured_pending() -> bool:
     from server.tracker.store.source import qa_intel
 
     return qa_intel.configured() and any(
-        (cfg.org, ns) not in _DONE for ns, cfg in configured_namespaces().items()
+        (cfg.org, cfg.namespace) not in _DONE for cfg in configured_namespaces()
     )
 
 

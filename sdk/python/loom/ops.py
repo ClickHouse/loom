@@ -493,6 +493,8 @@ OpName = Literal[
     "org.list",
     "org.model_calls",
     "org.retention",
+    "org.scim.issue",
+    "org.scim.revoke",
     "org.set_model_calls",
     "org.set_retention",
     "org.sso.delete",
@@ -1051,6 +1053,8 @@ OP_NAMES: tuple[str, ...] = (
     "org.list",
     "org.model_calls",
     "org.retention",
+    "org.scim.issue",
+    "org.scim.revoke",
     "org.set_model_calls",
     "org.set_retention",
     "org.sso.delete",
@@ -6508,6 +6512,31 @@ OPS: dict[str, OpSpec] = {
         False,
         False,
     ),
+    "org.scim.issue": OpSpec(
+        "org.scim.issue",
+        "OrgScimIssueInput",
+        "OrgScimIssueBody",
+        "OrgScimIssueOutput",
+        False,
+        "org_admin",
+        "experimental",
+        100,
+        True,
+        False,
+        replays=False,
+    ),
+    "org.scim.revoke": OpSpec(
+        "org.scim.revoke",
+        "OrgScimRevokeInput",
+        "OrgScimRevokeBody",
+        "OrgScimRevokeOutput",
+        True,
+        "org_admin",
+        "experimental",
+        100,
+        True,
+        False,
+    ),
     "org.set_model_calls": OpSpec(
         "org.set_model_calls",
         "OrgSetModelCallsInput",
@@ -11561,6 +11590,7 @@ class SourceCardSummary(TypedDict, total=False):
     item_tags: NotRequired[Optional[dict[str, list[str]]]]
     card_lint: NotRequired[Optional[list["CardLintFinding"]]]
     authority: NotRequired[Literal["primary", "authoritative", "corroborating", "unrated"]]
+    tags_pending: NotRequired[Optional[bool]]
 
 
 class CardLintFinding(TypedDict, total=False):
@@ -13544,6 +13574,11 @@ class Coverage(TypedDict, total=False):
     gaps: NotRequired[list["Gap"]]
     facet_counts_scope: NotRequired[Optional[str]]
     delegation: NotRequired[Optional[str]]
+    connect_to_read: NotRequired[list["SourceNote"]]
+    source_withheld: NotRequired[list["SourceNote"]]
+    rechecked: NotRequired[Optional[int]]
+    recheck_unavailable: NotRequired[list[str]]
+    source_notes_more: NotRequired[Optional[int]]
     summary: Required[str]
     clock: NotRequired[Optional[Literal["record", "world", "both"]]]
     known_as_of: NotRequired[Optional[str]]
@@ -13653,6 +13688,14 @@ class Gap(TypedDict, total=False):
         ]
     ]
     count: NotRequired[Optional[int]]
+
+
+class SourceNote(TypedDict, total=False):
+    "A source in scope that served the caller nothing, by its name alone."
+
+    name: Required[str]
+    namespace: Required[str]
+    link: NotRequired[Optional[str]]
 
 
 class KindCoverage(TypedDict, total=False):
@@ -15837,7 +15880,7 @@ class SpeakerPreviewDocument(TypedDict, total=False):
     revision: Required[int]
     matched_names: Required[list[str]]
     selected_names: Required[list[str]]
-    match_basis: Required[Literal["email", "slack_id", "name_only"]]
+    match_basis: Required[Literal["email", "uid", "slack_id", "name_only"]]
     turns: Required[int]
     turn_sha256s: Required[list[str]]
     participant_only: NotRequired[bool]
@@ -15993,6 +16036,7 @@ class SuppressionEntryOut(TypedDict, total=False):
     created_at: Required[str]  # date-time as ISO-8601 text
     requester: NotRequired[str]
     turns_dropped: Required[int]
+    comments_dropped: NotRequired[int]
     documents_dropped: Required[int]
     last_dropped_at: NotRequired[Optional[str]]
     retitle_later: Required[bool]
@@ -16002,6 +16046,7 @@ class SuppressionIdentifierCounts(TypedDict, total=False):
     emails: Required[int]
     slack_user_ids: Required[int]
     speaker_names: Required[int]
+    upstream_ids: NotRequired[int]
 
 
 class ErasureSuppressionsRemoveInput(TypedDict, total=False):
@@ -21231,6 +21276,10 @@ class KnowledgeSourceChannel(TypedDict, total=False):
     read_floor: NotRequired[str]
     oldest_seen: NotRequired[str]
     beyond_api_window: NotRequired[int]
+    follow: NotRequired[str]
+    followed_since: NotRequired[str]
+    pending_since: NotRequired[str]
+    confirmed_at: NotRequired[str]
 
 
 class KnowledgeSourceAccessRule(TypedDict, total=False):
@@ -21437,6 +21486,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     backfill_days: NotRequired[Optional[int]]
     read_floor_days: NotRequired[Optional[int]]
     notice: NotRequired[str]
+    follow: NotRequired[Optional["KnowledgeSourceFollow"]]
     on_hold: NotRequired[Optional[bool]]
     hold_ids: NotRequired[Optional[list[str]]]
     documents_on_hold: NotRequired[Optional[int]]
@@ -21560,6 +21610,20 @@ class KnowledgeSourceExclusion(TypedDict, total=False):
     source_uri: Required[str]
     document_id: NotRequired[str]
     title: NotRequired[str]
+
+
+class KnowledgeSourceFollow(TypedDict, total=False):
+    "A Slack source's follow item and how its last resolution went."
+
+    include: NotRequired[list[str]]
+    exclude: NotRequired[list[str]]
+    resolved_at: NotRequired[str]
+    read: NotRequired[str]
+    pending: NotRequired[int]
+    oldest_pending_since: NotRequired[str]
+    skipped_count: NotRequired[int]
+    skipped: NotRequired[list[str]]
+    overlap: NotRequired[list[str]]
 
 
 class SourceRetirements(TypedDict, total=False):
@@ -21706,6 +21770,7 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     backfill_days: NotRequired[Optional[int]]
     read_floor_days: NotRequired[Optional[int]]
     notice: NotRequired[str]
+    follow: NotRequired[Optional["KnowledgeSourceFollow"]]
     on_hold: NotRequired[Optional[bool]]
     hold_ids: NotRequired[Optional[list[str]]]
     documents_on_hold: NotRequired[Optional[int]]
@@ -22126,6 +22191,8 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
     members_notified: NotRequired[Optional[bool]]
     backfill_days: NotRequired[Optional[int]]
     read_again: NotRequired[list[str]]
+    confirm_channels: NotRequired[list[str]]
+    expected_notice_sha256: NotRequired[str]
     optout_reaction: NotRequired[Optional[str]]
     recording_links: NotRequired[Optional[bool]]
     confirm: NotRequired[str]
@@ -22157,6 +22224,8 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
     members_notified: NotRequired[Optional[bool]]
     backfill_days: NotRequired[Optional[int]]
     read_again: NotRequired[list[str]]
+    confirm_channels: NotRequired[list[str]]
+    expected_notice_sha256: NotRequired[str]
     optout_reaction: NotRequired[Optional[str]]
     recording_links: NotRequired[Optional[bool]]
     confirm: NotRequired[str]
@@ -22177,6 +22246,7 @@ class KnowledgeSourceUpdateOutput(TypedDict, total=False):
     config: NotRequired[dict[str, Any]]
     added: NotRequired[list[dict[str, Any]]]
     removed: NotRequired[list[dict[str, Any]]]
+    confirmed: NotRequired[list[str]]
     repo: NotRequired[str]
     kind_options: NotRequired[Optional["KnowledgeSourceKindOptions"]]
     author_tag_types: NotRequired[Optional[list[str]]]
@@ -32426,6 +32496,35 @@ class OrgRetentionOutput(TypedDict, total=False):
     updated_by: NotRequired[str]
     retention_changed_at: NotRequired[Optional[str]]
     retention_applies_by: NotRequired[Optional[str]]
+
+
+class OrgScimIssueInput(TypedDict, total=False):
+    org: Required[str]
+
+
+class OrgScimIssueBody(TypedDict, total=False):
+    org: NotRequired[str]
+
+
+class OrgScimIssueOutput(TypedDict, total=False):
+    org: Required[str]
+    token: Required[str]
+    token_id: Required[str]
+    scim_url: Required[str]
+
+
+class OrgScimRevokeInput(TypedDict, total=False):
+    org: Required[str]
+    token_id: NotRequired[str]
+
+
+class OrgScimRevokeBody(TypedDict, total=False):
+    org: NotRequired[str]
+    token_id: NotRequired[str]
+
+
+class OrgScimRevokeOutput(TypedDict, total=False):
+    revoked: Required[int]
 
 
 class OrgSetModelCallsInput(TypedDict, total=False):

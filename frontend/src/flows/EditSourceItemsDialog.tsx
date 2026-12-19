@@ -196,8 +196,10 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
   // The server decides the source's total, counting a link to an item it holds once; its
   // refusal of a total over the cap keeps the review.
   const problems = sourceLinkProblems(source.kind, links);
-  // The server refuses removing every item: a source with none is retired instead.
-  if (rows > 0 && removals === rows && links.length === 0)
+  // The server refuses removing every item: a source with none is retired instead. A slack
+  // source's follow item is no row, and it stays.
+  const follows = slack && items.some((item) => item.type === "follow");
+  if (rows > 0 && removals === rows && links.length === 0 && !follows)
     problems.push("A source keeps at least one item: retire the source to remove them all.");
   if (storedDays !== null && !daysValid) problems.push(BACKFILL_PROBLEM);
 
@@ -417,7 +419,7 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
         }}
         title={`Edit items · ${source.name}`}
       >
-        <NoticeChanged notice={changedNotice} names={okChannelNames(channels)} onDone={onClose} />
+        <NoticeChanged notice={changedNotice} names={okChannelNames(source.channels)} onDone={onClose} />
       </DialogFrame>
     );
   return (
