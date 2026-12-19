@@ -945,7 +945,7 @@ for one reason, with at least 20 of them. The alert's `reason` names the bound:
   registration's `max_execution_s` and the request's live time: `search.query`'s
   `live_deadline_ms`, else `knowledge_live_search_timeout_s`, and never more than
   `knowledge_live_search_timeout_max_s`.
-- `bytes`, `rows`, `hits` or `series`: the engine stopped the leg at its own bound on one
+- `bytes`, `hits` or `series`: the engine stopped the leg at its own bound on one
   leg's answer and served what it read up to there. No setting moves that bound: narrower
   calls stay under it.
 
@@ -953,8 +953,10 @@ A search's hit budget (the smaller of the request's `top_k` and
 `knowledge_live_search_max_hits`) is shared out once the legs have ended, so the hits it
 leaves out raise no `cut_off` here.
 
-First step: compare the `elapsed_ms` of the `live.leg` audit rows with the deadline in
-force. Raise a limit only after every replica runs a build that accepts the new value.
+First step: list the `live.leg` audit rows with that reason. For `deadline`, compare their
+`elapsed_ms` with the deadline in force; for an engine's bound, their registrations and
+requests name the callers asking too broadly. Raise a limit only after every replica runs
+a build that accepts the new value.
 
 ## LoomLiveBreakerOpen
 

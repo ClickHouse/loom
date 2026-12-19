@@ -37,7 +37,9 @@ RETENTION_KINDS = frozenset({"recording", "gdrive", "notion", "linear", "slack"}
 REACTION_KINDS = frozenset({"slack"})
 # What a change's `next` sets; any other key (a later build's) is not a control.
 APPLIED_FIELDS = ("retention_days", "retention_scope", "follow_store")
-CHANGE_CAUSES = ("retention", "rule", "store_check")
+# `source_removed`: a source removed with its documents, written applied; it deletes
+# nothing itself and records who asked (`reason`, `requester`).
+CHANGE_CAUSES = ("retention", "rule", "store_check", "source_removed")
 CHANGE_STATES = ("pending", "cancelled", "applied")
 RETENTION_CAUSES = frozenset({"retention", "store_check"})  # "the" retention entry of a source
 ACTING_STATES = ("pending", "applied")  # the change rows a sync turn or a pass acts on
@@ -224,6 +226,8 @@ class Change:
     confirmed_by: str
     created_at: datetime
     changed_at: datetime
+    reason: str = ""  # a source removal's: REASONS
+    requester: str = ""  # a source removal's: an email address or a principal
 
     def wire_cause(self, *, admin: bool) -> str:
         """retention, store_check, or rule:<id> (`rule` alone for a non-admin)."""
@@ -271,6 +275,7 @@ def decode_change(row: Mapping[str, Any]) -> Change:
         times = (_time(row["deletes_at"]), _time(row["created_at"]), _time(row["changed_at"]))
         change_id, source_id = str(row["change_id"]), str(row["source_id"])
         rule_id, confirmed_by = str(row.get("rule_id") or ""), str(row.get("confirmed_by") or "")
+        reason, requester = str(row.get("reason") or ""), str(row.get("requester") or "")
     except (KeyError, TypeError, ValueError):
         raise ControlsUnreadable("a column is missing or not its type") from None
     if cause not in CHANGE_CAUSES or state not in CHANGE_STATES:
@@ -296,6 +301,40 @@ def decode_change(row: Mapping[str, Any]) -> Change:
         confirmed_by=confirmed_by,
         created_at=times[1],
         changed_at=times[2],
+        reason=reason,
+        requester=requester,
+    )
+
+
+def removal_change(
+    source_id: str,
+    change_id: str,
+    *,
+    documents: int,
+    reason: str,
+    requester: str,
+    confirmed_by: str,
+    now: datetime,
+) -> Change:
+    """The applied change a removal with its documents records: how many copies it found,
+    why, for whom and who confirmed it. It deletes nothing itself: the retirement reads it
+    to remove every copy for good."""
+    return Change(
+        change_id=change_id,
+        source_id=source_id,
+        cause="source_removed",
+        rule_id="",
+        state="applied",
+        deletes_at=now,
+        documents=documents,
+        by_type={},
+        previous={},
+        next={},
+        confirmed_by=confirmed_by,
+        created_at=now,
+        changed_at=now,
+        reason=reason,
+        requester=requester,
     )
 
 
@@ -492,6 +531,11 @@ def _strings(raw: Any) -> list[str]:
 
 def unsettled_of(detail: Mapping[str, Any]) -> list[str]:
     return _strings(detail.get("unsettled"))
+
+
+def swept_of(detail: Mapping[str, Any]) -> list[str]:
+    """The rules whose stored matches a sweep removed (`swept_rules`)."""
+    return _strings(detail.get("swept_rules"))
 
 
 def purge_owed(detail: Mapping[str, Any]) -> dict[str, int]:

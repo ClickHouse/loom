@@ -378,8 +378,9 @@ async def _local_operation(operation: str):
             KnowledgeSourceSyncNowInput(**_SCOPE, full=True)
         )
     assert operation == "remove"
+    # A mirrored source's copies are queued whatever the call asks.
     return await sources.handle_knowledge_source_remove(
-        KnowledgeSourceRemoveInput(**_SCOPE, confirm="documents", delete_documents=True)
+        KnowledgeSourceRemoveInput(**_SCOPE, confirm="documents")
     )
 
 

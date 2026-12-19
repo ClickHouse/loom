@@ -662,7 +662,7 @@ def _restricted_spec(src: DbSource, name: str, ns: str) -> dict[str, Any]:
             code="NOT_A_NAMESPACE",
         )
     if not spec.get("restricted"):
-        raise ValidationError(_STANDARD_AUDIENCE.format(ns=ns), code="BAD_AUDIENCE")
+        raise ValidationError(_STANDARD_AUDIENCE.format(ns=quoted_name(ns)), code="BAD_AUDIENCE")
     return spec
 
 
@@ -683,7 +683,9 @@ def _namespace_specs(input: Any) -> list[dict[str, Any]]:
             raise ValidationError(f"{ns} is named twice", code="BAD_NAMESPACE")
         seen.add(ns)
         if spec.audience is not None and not spec.restricted:
-            raise ValidationError(_STANDARD_AUDIENCE.format(ns=ns), code="BAD_AUDIENCE")
+            raise ValidationError(
+                _STANDARD_AUDIENCE.format(ns=quoted_name(ns)), code="BAD_AUDIENCE"
+            )
         specs.append(
             {
                 "namespace": ns,

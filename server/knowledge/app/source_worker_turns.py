@@ -79,6 +79,7 @@ from server.core.ratelimit import Slot, admit_route, caller_slot, org_charged
 from server.core.shielded import finish_cleanup, shielded
 from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
 from server.knowledge.api.models_source_worker import (
+    READER_OPTIONS_MAX_BYTES,
     KnowledgeSourceWorkerAttention,
     KnowledgeSourceWorkerClaimInput,
     KnowledgeSourceWorkerClaimOutput,
@@ -578,6 +579,19 @@ def _next_due_s(after: dict[str, Any], version: int, interval: int, now: datetim
     return max(0, math.ceil(wait.total_seconds()))
 
 
+def _reader_report(input: KnowledgeSourceWorkerCommitInput) -> dict[str, Any]:
+    """What the reader reports of itself, stored with the turn's end; a field a worker
+    leaves out keeps what the last turn sent. Options over their bound refuse the commit
+    before anything is written."""
+    options = input.reader_options
+    if options is not None and len(json.dumps(options).encode("utf-8")) > READER_OPTIONS_MAX_BYTES:
+        raise ValidationError(f"reader_options: at most {READER_OPTIONS_MAX_BYTES:,} bytes")
+    if not input.done:
+        return {}
+    report = {"reader_options": options, "reader_stats": input.reader_stats}
+    return {key: value for key, value in report.items() if value is not None}
+
+
 async def handle_knowledge_source_worker_commit(
     input: KnowledgeSourceWorkerCommitInput,
 ) -> KnowledgeSourceWorkerCommitOutput:
@@ -585,6 +599,7 @@ async def handle_knowledge_source_worker_commit(
         raise ValidationError(f"error: '' or one of {', '.join(schedule.ERROR_CODES)}")
     if len(input.checkpoint.encode("utf-8")) > schedule.MAX_CHECKPOINT_BYTES:
         raise ValidationError(f"checkpoint: at most {schedule.MAX_CHECKPOINT_BYTES} bytes")
+    report = _reader_report(input)
     # The setting has no ceiling, and one bulk delete retires a commit's observations.
     most = min(
         int(settings.knowledge_source_retire_documents_per_pass), source_retirements.ASSIGNED_PAGE
@@ -620,8 +635,10 @@ async def handle_knowledge_source_worker_commit(
         full = schedule.claimed_full(
             state, version=src.version, full_interval=full_interval, claimed_at=turn.claimed_at
         )
-        whole = _whole_listing(turn, input, full=full)
         same_turn = state.turn == turn_id
+        whole = _whole_listing(
+            turn, input, full=full, absent_before=state.absent_seen if same_turn else 0
+        )
         absent = await _absent_share(
             turn,
             input,
@@ -660,7 +677,12 @@ async def handle_knowledge_source_worker_commit(
             counts=input.counts.model_dump(),
             # With revoked access every copy the source holds goes: the entry is queued.
             retired=retired + held,
+            # A listing whose absence check the turn's time cut is not whole, so it
+            # clears no held count. The turn still answers its request, an acceptance
+            # included, as any complete turn does: kept, the request would start the
+            # next turn at once, to be cut again.
             **_absent_state(absent, turn_id, listed_all=input.done and whole),
+            **report,
         )
         await store.write_state(
             src.org,
@@ -691,11 +713,15 @@ def _retirement(src: KnowledgeSource, reason: str) -> retirement_queue.Retiremen
     )
 
 
-def _whole_listing(turn: Turn, input: KnowledgeSourceWorkerCommitInput, *, full: bool) -> bool:
+def _whole_listing(
+    turn: Turn, input: KnowledgeSourceWorkerCommitInput, *, full: bool, absent_before: int
+) -> bool:
     """Whether the commit's listing is evidence about every copy of the source: a full,
     complete listing of a `listed` source, without an error, that names at least one
-    document. A commit that carries an `absent` observation without it is refused
-    whole."""
+    document, and whose absence check the turn's time did not cut (`absence_cut`). A
+    commit that carries an `absent` observation without it is refused whole, and so is
+    one whose `absence_cut` is refused (`_absence_cut_refusal`); `absent_before` counts
+    the `absent` observations of the turn's earlier commits."""
     refusal = observations.absent_refusal(
         [observations.ABSENT],
         full=full,
@@ -706,7 +732,25 @@ def _whole_listing(turn: Turn, input: KnowledgeSourceWorkerCommitInput, *, full:
     )
     if refusal and any(seen.kind == observations.ABSENT for seen in input.observations):
         raise ValidationError(refusal)
-    return not refusal
+    cut = _absence_cut_refusal(input, absent_before=absent_before)
+    if cut:
+        raise ValidationError(cut)
+    return not refusal and not input.absence_cut
+
+
+def _absence_cut_refusal(input: KnowledgeSourceWorkerCommitInput, *, absent_before: int) -> str:
+    """Why the commit's `absence_cut` is refused, '' when it is not. It says that the
+    turn's time ended inside the absence check of a listing that completed, before the
+    check reported any copy: so it comes only on a `done` commit with `listing: complete`
+    and no `error`, of a turn whose commits carried no `absent` observation
+    (`absent_before` counts those of its earlier commits)."""
+    if not input.absence_cut:
+        return ""
+    if not (input.done and input.listing == "complete" and not input.error):
+        return "absence_cut: only with `done`, `listing: complete` and no `error`"
+    if absent_before or any(seen.kind == observations.ABSENT for seen in input.observations):
+        return "absence_cut: not from a turn that reported a copy `absent`"
+    return ""
 
 
 class _Absent(NamedTuple):
