@@ -770,16 +770,17 @@ def render_journalled_removals() -> str:
 
 
 def render_journalled_fields() -> str:
-    """Every governed field, from `governance_fields.GOVERNED_FIELDS`, `OVERRIDE_LIMITS` and
-    `GOVERNED_SETTINGS`: the rule that gives a change its effect, where its record is filed,
-    the op or route that makes a widening change again (or why none does), and the
-    migration from which it is journalled."""
+    """Every governed field, from `governance_fields.GOVERNED_FIELDS`, `OVERRIDE_LIMITS`,
+    `QUOTA_UNIT_RULES` and `GOVERNED_SETTINGS`: the rule that gives a change its effect,
+    where its record is filed, the op or route that makes a widening change again (or why
+    none does), and the migration from which it is journalled."""
     from server.core.governance_fields import (
         GOVERNANCE_TABLES,
         GOVERNED_FIELDS,
         GOVERNED_SETTINGS,
         ORDINARY_FIELDS,
         OVERRIDE_LIMITS,
+        QUOTA_UNIT_RULES,
         FieldRule,
     )
 
@@ -790,6 +791,8 @@ def render_journalled_fields() -> str:
             notes.append(f"{named}; another value both")
         if rule.kind == "limit":
             notes.append("lower restricts" if rule.lower_restricts else "higher restricts")
+            if 0 in rule.unlimited:
+                notes.append("0 is no limit")
         if rule.kind == "presence":
             notes.append("set restricts" if rule.set_restricts else "set widens")
         if rule.kind == "set_diff":
@@ -828,6 +831,10 @@ def render_journalled_fields() -> str:
     for kind, (parts, rule) in sorted(OVERRIDE_LIMITS.items()):
         value = ", ".join(f"`value.{p}`" for p in parts) or "`value`"
         rows.append(row("`loom.runtime_overrides`", f"{value} of `{kind}`", rule))
+    rows += [
+        row("`loom.runtime_overrides`", f"`value.limit` of `tenant.quota` in `{unit}`", rule)
+        for unit, rule in sorted(QUOTA_UNIT_RULES.items())
+    ]
     rows += [row("setting", f"`{name}`", rule) for name, rule in sorted(GOVERNED_SETTINGS.items())]
     return "\n".join(
         [

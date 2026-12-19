@@ -70,6 +70,7 @@ from tests.integration._resources import (
     purge,
     purge_pg,
     remove_worker_sources,
+    unique_org,
 )
 from tests.integration._tracker_contract_db import tracker_contract_db  # noqa: F401 — a fixture
 
@@ -473,16 +474,17 @@ def _purge_minted_orgs() -> Iterator[None]:
 
 
 @pytest.fixture(scope="session", autouse=True)
-def governance_bypass_none() -> Iterator[None]:
+def governance_bypass_none(_purge_minted_orgs: None) -> Iterator[None]:
     """No write the server made in the run reached a governance table outside
     `governance_journal.governed_write`, nor wrote a field its inventory does not classify:
-    `ops.health`'s `governance_journal_bypass` check, which only a platform admin reads."""
+    `ops.health`'s `governance_journal_bypass` check, which only a platform admin reads.
+    It runs before the purge, which then takes what the check's request left."""
     yield
     if not _server_used:
         return
     from server.auth.jwt import mint_token
 
-    org = "it-governance-check"
+    org = unique_org("governance-check")
     token = mint_token(
         subject="test-suite", org=org, namespaces=["*"], roles=["platform_admin"], ttl_seconds=60
     )

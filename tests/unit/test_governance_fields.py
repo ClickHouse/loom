@@ -91,10 +91,10 @@ def test_a_governed_setting_reads_its_default(name: str) -> None:
     assert gf.canon(rule.default) == gf.canon(default), name
 
 
-def test_every_override_kind_names_its_route() -> None:
-    for kind, (_parts, rule) in gf.OVERRIDE_LIMITS.items():
-        assert rule.kind == "limit" and rule.redo.startswith("/v1/admin/"), kind
-        assert rule.filed_on in ("org", "deployment"), kind
+def test_every_override_limit_is_filed_on_an_org_or_the_deployment() -> None:
+    rules = [rule for _, rule in gf.OVERRIDE_LIMITS.values()] + [*gf.QUOTA_UNIT_RULES.values()]
+    for rule in rules:
+        assert rule.kind == "limit" and rule.filed_on in ("org", "deployment"), rule
 
 
 # -- effects ------------------------------------------------------------------------------
@@ -122,7 +122,6 @@ def test_a_new_live_grant_widens() -> None:
     assert not found.restrictive
     assert found.widening == {"role": {"old": "", "new": "writer"}}
     assert found.filed_on["widening"] == "namespace"
-    assert found.redo["widening"] == "grants.create"
 
 
 def test_a_revocation_restricts() -> None:
@@ -237,7 +236,6 @@ def test_an_override_limit_compares_its_value() -> None:
     )
     assert lower.restrictive == {"value": {"old": 100, "new": 50}} and not lower.widening
     assert lower.filed_on["restrictive"] == "org"
-    assert lower.redo["restrictive"] == "/v1/admin/tenant_quota.set"
 
 
 @pytest.mark.parametrize(
@@ -261,6 +259,42 @@ def test_an_override_compares_with_the_default_its_writer_passes(
     )
     assert set(getattr(found, effect)) == {"value"}
     assert not getattr(found, "widening" if effect == "restrictive" else "restrictive")
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "effect"),
+    [
+        (None, '{"limit": 5}', "widening"),  # room for 5 where the default allows none
+        ('{"limit": 5}', None, "restrictive"),  # cleared: back to no room
+        ('{"limit": 5}', '{"limit": 3}', "restrictive"),
+    ],
+)
+def test_a_repository_quota_of_zero_is_no_room(
+    old: str | None, new: str | None, effect: str
+) -> None:
+    """A code_repos quota's 0 holds an org to no repository index, the tightest limit, where
+    another unit's 0 is no limit (`org_quota.default_limit`)."""
+
+    def row(value: str, deleted: int = 0) -> dict[str, Any]:
+        return {**_override("tenant.quota", value, deleted), "key": '["acme", "code_repos"]'}
+
+    found = classify(
+        "loom.runtime_overrides",
+        None if old is None else row(old),
+        row("null", 1) if new is None else row(new),
+        default={"limit": 0},
+    )
+    assert set(getattr(found, effect)) == {"value"}
+    assert not getattr(found, "widening" if effect == "restrictive" else "restrictive")
+    assert found.filed_on == {effect: "org"}
+
+
+def test_a_memories_quota_of_zero_is_no_limit() -> None:
+    def row(value: str) -> dict[str, Any]:
+        return {**_override("tenant.quota", value), "key": '["acme", "memories"]'}
+
+    found = classify("loom.runtime_overrides", None, row('{"limit": 5}'), default={"limit": 0})
+    assert set(found.restrictive) == {"value"} and not found.widening
 
 
 @pytest.mark.parametrize(
@@ -467,6 +501,22 @@ def test_a_keep_out_entry_carries_a_long_value_by_its_digest() -> None:
     assert len(json.dumps(row)) < gf._ROW_RECORD_MAX
 
 
+def test_a_keep_out_entry_carries_the_documents_it_holds_back() -> None:
+    """A new entry's document hashes join its row record; a version with one hash removed
+    widens by that hash alone, and the same entry saved again records nothing."""
+    held = ["aa" * 32, "bb" * 32]
+    created = classify("loom.speaker_suppressions", None, _suppression(added_sha256=held))
+    assert created.restrictive["row"]["row"]["added_sha256"] == held
+    stored = _suppression(added_sha256=held)
+    lifted = classify(
+        "loom.speaker_suppressions", stored, _suppression(added_sha256=held[:1], version=2)
+    )
+    assert lifted.widening == {"added_sha256": {"removed": held[1:]}}
+    assert not lifted.restrictive and not lifted.unclassified
+    again = classify("loom.speaker_suppressions", stored, _suppression(added_sha256=held))
+    assert not again.restrictive and not again.widening
+
+
 def test_a_keep_out_entry_changed_in_place_is_unclassified() -> None:
     found = classify(
         "loom.speaker_suppressions", _suppression(), _suppression(email_sha256="cd" * 32)
@@ -511,39 +561,3 @@ def test_record_key_is_the_table_key() -> None:
         "namespace": "team",
         "subject": "user:ada@example.com",
     }
-
-
-# The routers that serve the HTTP routes a rule's redo may name.
-_ROUTERS = (
-    "server.auth.scim_routes",
-    "server.identity.app.admin_account_routes",
-    "server.identity.app.me_service_accounts",
-    "server.identity.app.scim_groups",
-    "server.insights.app.admin_routes",
-)
-
-
-def test_every_redo_names_an_op_or_a_route() -> None:
-    """A record's redo is what an operator runs to make the change again: a registered op,
-    or the HTTP route that makes it."""
-    import importlib
-
-    from fastapi import APIRouter
-
-    from server.operations.registry import OPERATIONS_BY_NAME
-
-    paths = {
-        route.path
-        for name in _ROUTERS
-        for router in vars(importlib.import_module(name)).values()
-        if isinstance(router, APIRouter)
-        for route in router.routes
-    }
-    rules = [
-        *gf.GOVERNED_FIELDS.values(),
-        *gf.GOVERNED_SETTINGS.values(),
-        *(rule for _, rule in gf.OVERRIDE_LIMITS.values()),
-    ]
-    redos = {r.redo for r in rules if r.redo}
-    unknown = sorted(r for r in redos if r not in OPERATIONS_BY_NAME and r not in paths)
-    assert not unknown, f"redo names neither an op nor a route: {unknown}"

@@ -5,8 +5,9 @@ and every record body within its bounds (`server/core/governance_journal.py`).""
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
@@ -101,15 +102,6 @@ def journal(monkeypatch: pytest.MonkeyPatch) -> Journal:
     return fake
 
 
-@pytest.fixture
-def strict_guard(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """A bypass raises GovernanceBypass, an unclassified field KeyError."""
-    monkeypatch.setattr(governance_journal, "STRICT", True)
-    governance_journal._BYPASS.clear()
-    yield
-    governance_journal._BYPASS.clear()
-
-
 async def test_a_restrictive_change_is_recorded_before_its_quorum_write(
     journal: Journal, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -184,15 +176,17 @@ async def test_a_refused_restrictive_record_leaves_the_write_undone(
     assert journal.effects() == []
 
 
+# A refused outbox write, and a body `canonical` refuses.
+@pytest.mark.parametrize("error", [GovernanceOutboxUnavailable(), ValueError("over the bound")])
 async def test_a_failed_widening_record_keeps_the_write(
-    journal: Journal, monkeypatch: pytest.MonkeyPatch
+    journal: Journal, monkeypatch: pytest.MonkeyPatch, error: Exception
 ) -> None:
     monkeypatch.setattr(governance_journal, "_stored", journal.stored([]))
     calls: list[str] = []
 
     async def record(changes: Any, *, pg_conn: Any = None) -> list[str]:
         calls.append("record")
-        raise GovernanceOutboxUnavailable()
+        raise error
 
     monkeypatch.setattr(governance_journal, "record", record)
     out = await governance_journal.governed_write(
@@ -242,6 +236,30 @@ async def test_a_refused_widening_record_leaves_the_callers_transaction_to_commi
     assert out == "kept" and journal.effects() == ["write"]
     assert not conn.aborted
     assert governance_journal.FAILED["widening_after_write"] == 1
+
+
+@pytest.mark.parametrize(
+    "owner",
+    [
+        "x" * (governance_journal.TEXT_RECORD_MAX + 1),
+        {"title": "Quarterly plan"},  # a content key
+    ],
+)
+async def test_a_value_a_body_cannot_hold_is_recorded_by_its_digest(
+    journal: Journal, monkeypatch: pytest.MonkeyPatch, owner: Any
+) -> None:
+    stored = {"org": "acme", "namespace": "team", "owner_email": "ada@example.com"}
+    monkeypatch.setattr(governance_journal, "_stored", journal.stored([stored]))
+    await governance_journal.governed_write(
+        "loom.namespaces", [{**stored, "owner_email": owner}], journal.write()
+    )
+    (change,) = journal.changes("restrictive")
+    text = json.dumps(owner, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    assert _entry(change)["fields"]["owner_email"] == {
+        "old": "ada@example.com",
+        "new_sha256": hashlib.sha256(text.encode()).hexdigest(),
+        "new_length": len(text),
+    }
 
 
 async def test_with_no_journal_store_nothing_is_read_or_recorded(

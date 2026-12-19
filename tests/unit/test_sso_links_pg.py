@@ -23,7 +23,7 @@ import pytest
 from server import boot
 from server.auth import identity_index, org_connections, pg_sso_links, revocation, scim, sso_links
 from server.cli import cell_scim
-from server.core import cell_ch, grant_cache, mode_steps, pg
+from server.core import cell_ch, governance_journal, grant_cache, mode_steps, pg
 from server.core.errors import ValidationError
 from server.erasure.domain.scopes import Unfinished
 from server.settings import settings
@@ -231,15 +231,32 @@ async def test_an_import_counts_and_lands_only_the_links_postgres_can_store(
     assert "not imported" in caplog.text
 
 
-async def test_a_release_unlinks_the_account_in_one_statement(postgres: _Postgres) -> None:
-    linked = "SELECT email FROM loom.sso_links"
-    postgres.answers[linked] = [{"email": "a@x.io"}, {"email": "b@x.io"}]
+async def test_a_release_unlinks_the_account_in_one_statement(
+    postgres: _Postgres, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    linked = pg_sso_links._LINKED_TO
+    postgres.answers[linked] = [
+        {"email": e, "org": "acme", "namespace": "alice", "linked": True}
+        for e in ("a@x.io", "b@x.io")
+    ]
+    recorded: list[governance_journal.Change] = []
+
+    async def record(changes: Any, *, pg_conn: Any = None) -> list[str]:
+        recorded.extend(changes)
+        return []
+
+    monkeypatch.setattr(governance_journal, "outbox_store", lambda: "postgres")
+    monkeypatch.setattr(governance_journal, "record", record)
     await sso_links.forget_account("acme", "alice", "op")
-    # The links it drops are read under their locks first: the journal keys its record.
+    # The links it drops are read under their locks first, and those rows are what its
+    # record compares: no second read.
     (locked, (sql, args)) = _sent(postgres, "loom.sso_links")
     assert locked == (pg_sso_links._LINKED_TO, ("acme", "alice"))
     assert sql == pg_sso_links._FORGET and args == ("acme", "alice", "op")
     assert postgres.changed == ["acme"]
+    (change,) = recorded
+    assert change.effect == "restrictive"
+    assert [row["key"]["email"] for row in change.body["rows"]] == ["a@x.io", "b@x.io"]
     # No link to drop: no update, and the org's generations stay.
     postgres.sent.clear()
     postgres.answers[linked] = []

@@ -333,6 +333,18 @@ def _no_governance_reads() -> Iterator[None]:
     governance_journal._held = before  # type: ignore[assignment]
 
 
+@pytest.fixture
+def strict_guard(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """The governance guard refuses (`governance_journal.STRICT`): a bypass raises
+    GovernanceBypass, an unclassified field KeyError; the counts start and end empty."""
+    from server.core import governance_journal
+
+    monkeypatch.setattr(governance_journal, "STRICT", True)
+    governance_journal._BYPASS.clear()
+    yield
+    governance_journal._BYPASS.clear()
+
+
 @pytest.fixture(autouse=True)
 def _retention_clauses_name_namespaces(request: pytest.FixtureRequest) -> Iterator[None]:
     """Until a table's retention backfill finishes, its TTL names each namespace

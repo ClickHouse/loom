@@ -161,9 +161,9 @@ by effect:
   with nothing changed;
 - a **widening** record is written after the write returns, or in the transaction of the
   Postgres connection the caller passes, under a savepoint so that a refused insert does not
-  abort that transaction. A widening record that fails leaves the change in place and is
-  counted (`FAILED["widening_after_write"]`): the record it lacks is the audit event of a
-  widening, which a restore never replays;
+  abort that transaction. A widening record that fails, refused by the outbox or by the body
+  bounds, leaves the change in place and is counted (`FAILED["widening_after_write"]`): the
+  record it lacks is the audit event of a widening, which a restore never replays;
 - a write that changes both writes both, and an ordinary change writes none.
 
 One record covers one effect of one write in one filing place. Its body is always
@@ -172,14 +172,22 @@ row's key and each changed field, with the old and new value (a `presence` rule 
 whether the field is set), and a set difference only the members whose change has the
 record's effect.
 A body stays within the outbox's bounds by construction: a change too large for one body
-is paged across records, each long member list in pages of its own, and a row record
-carries a long value (a person erasure's selection, say) as its SHA-256 and length. A rule files its record on the row's namespace, its org or the deployment,
-and names the op or route that makes the change again. The comparison of a new row is
+is paged across records, each long member list in pages of its own, a row record carries a
+long value (a person erasure's selection, say) as its SHA-256 and length, and so does a
+field for an old or new value over `TEXT_RECORD_MAX` bytes of JSON or one that holds a
+content key (`<part>_sha256`, `<part>_length`). A rule files its record on the row's
+namespace, its org or the deployment, and names the op or route that makes the change
+again. The comparison of a new row is
 against the columns' defaults, and records only what the row widens: a new private
 namespace records nothing. A removed row records only what it restricts. A table whose
 row itself grants or refuses (a legal hold, a revocation, an org admin, an invitation, a
 source rule, a speaker suppression) has a rule for the row, which a created or removed
-row records alone. A limit with no value is the unlimited end, and two values a rule
+row records alone. A person erasure's keep-out entry carries its write-once columns and
+the hashes of the documents it holds back (`added_sha256`) in its row record; a later
+version of the entry without one of those hashes lets that document back, a widening of
+that hash alone. A limit with no value is the unlimited end, and so is 0 where the limit
+reads it as none (a namespace's cost caps and retention, a memories or documents quota);
+a repository quota's 0 holds the org to no index, the tightest end. Two values a rule
 cannot compare (a value of the wrong type, an override with no value in force to compare
 with) record both effects, as does a value a `per_value` rule does not name (a namespace's
 `inherit` join policy, which its org's policy resolves). A limit of several parts, a rate

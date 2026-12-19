@@ -64,7 +64,7 @@ class FieldRule:
 
     kind: FieldKind
     filed_on: FiledOn
-    redo: str  # the op or route that makes a widening change again
+    redo: str = ""  # the op or route that makes a widening change again
     no_redo: str = ""  # a rule that can widen with no `redo`: why no op makes it again
     order: tuple[str, ...] = ()  # rank: least access first; another value, or none, below
     # per_value: the committed value's effect (None: no record); a value it does not name
@@ -78,7 +78,7 @@ class FieldRule:
     json_path: tuple[str, ...] = ()
     default: Any = None
     live_when: Mapping[str, Any] = field(default_factory=dict)
-    carries_row: bool = False  # "": the record holds the row's write-once columns
+    carries_row: bool = False  # "": the record holds the row's columns `_carried` names
     since: int = OUTBOX_MIGRATION
 
 
@@ -109,16 +109,6 @@ EXCLUSION_RULE_KINDS: Final = (
 _UNSET: Final = (None, 0)
 
 
-def _rule(kind: FieldKind, filed_on: FiledOn, redo: str = "", **kw: Any) -> FieldRule:
-    return FieldRule(kind, filed_on, redo, **kw)
-
-
-def _flag(
-    kind: FieldKind, filed_on: FiledOn, redo: str = "", *, default: bool = False
-) -> FieldRule:
-    return FieldRule(kind, filed_on, redo, default=default)
-
-
 _NS_REDO = "namespace.register"
 _SA_REDO = "/v1/me/service_accounts.create"
 _BOT_REDO = "/v1/admin/bots.create"
@@ -128,19 +118,19 @@ _EXCLUSION = {"kind": EXCLUSION_RULE_KINDS}
 
 GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
     # -- grants: a live grant is active with no revocation stamp
-    ("loom.namespace_grants", "status"): _rule(
+    ("loom.namespace_grants", "status"): FieldRule(
         "per_value",
         "namespace",
         "grants.create",
         values={"active": "widening", "revoked": "restrictive", "pending": None},
         default="active",
     ),
-    ("loom.namespace_grants", "revoked_at"): _rule("presence", "namespace", "grants.create"),
-    ("loom.namespace_grants", "role"): _rule(
+    ("loom.namespace_grants", "revoked_at"): FieldRule("presence", "namespace", "grants.create"),
+    ("loom.namespace_grants", "role"): FieldRule(
         "rank", "namespace", "grants.create", order=_GRANT_ROLES, default="", live_when=_LIVE_GRANT
     ),
     # -- namespaces
-    ("loom.namespaces", "visibility"): _rule(
+    ("loom.namespaces", "visibility"): FieldRule(
         "per_value",
         "namespace",
         _NS_REDO,
@@ -148,75 +138,79 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
         default="private",
     ),
     # `inherit` follows the org's policy, which may be either: a change to it records both.
-    ("loom.namespaces", "join_policy"): _rule(
+    ("loom.namespaces", "join_policy"): FieldRule(
         "per_value",
         "namespace",
         _NS_REDO,
         values={"closed": "restrictive", "approval": "restrictive", "open": "widening"},
         default="inherit",
     ),
-    ("loom.namespaces", "requires_approval"): _flag("flag_on_restrictive", "namespace", _NS_REDO),
-    ("loom.namespaces", "password_hash"): _rule("presence", "namespace", _NS_REDO, default=""),
-    ("loom.namespaces", "classification"): _rule(
+    ("loom.namespaces", "requires_approval"): FieldRule(
+        "flag_on_restrictive", "namespace", _NS_REDO, default=False
+    ),
+    ("loom.namespaces", "password_hash"): FieldRule("presence", "namespace", _NS_REDO, default=""),
+    ("loom.namespaces", "classification"): FieldRule(
         "per_value",
         "namespace",
         _NS_REDO,
         values={"restricted": "restrictive", "standard": "widening"},
         default="standard",
     ),
-    ("loom.namespaces", "daily_cost_cap_usd"): _rule(
+    ("loom.namespaces", "daily_cost_cap_usd"): FieldRule(
         "limit", "namespace", _NS_REDO, unlimited=_UNSET, default=0
     ),
-    ("loom.namespaces", "daily_user_cost_cap_usd"): _rule(
+    ("loom.namespaces", "daily_user_cost_cap_usd"): FieldRule(
         "limit", "namespace", _NS_REDO, unlimited=_UNSET, default=0
     ),
-    ("loom.namespaces", "retention_days"): _rule(
+    ("loom.namespaces", "retention_days"): FieldRule(
         "limit", "namespace", _NS_REDO, unlimited=_UNSET, default=0
     ),
-    ("loom.namespaces", "active"): _flag(
+    ("loom.namespaces", "active"): FieldRule(
         "flag_off_restrictive", "namespace", _NS_REDO, default=True
     ),
-    ("loom.namespaces", "owner_email"): _rule("any_restrictive", "namespace", default=""),
-    ("loom.namespaces", "conversation_logging_enabled"): _flag(
-        "flag_off_restrictive", "namespace", _NS_REDO
+    ("loom.namespaces", "owner_email"): FieldRule("any_restrictive", "namespace", default=""),
+    ("loom.namespaces", "conversation_logging_enabled"): FieldRule(
+        "flag_off_restrictive", "namespace", _NS_REDO, default=False
     ),
-    ("loom.namespaces", "capture_generation_io"): _flag(
-        "flag_off_restrictive", "namespace", _NS_REDO
+    ("loom.namespaces", "capture_generation_io"): FieldRule(
+        "flag_off_restrictive", "namespace", _NS_REDO, default=False
     ),
-    ("loom.namespaces", "released_aliases"): _rule("set_diff", "namespace", _NS_REDO),
+    ("loom.namespaces", "released_aliases"): FieldRule("set_diff", "namespace", _NS_REDO),
     # -- legal holds: a hold keeps rows from deletion
-    ("loom.legal_holds", ""): _rule(
+    ("loom.legal_holds", ""): FieldRule(
         "presence", "namespace", "knowledge.legal_hold.release", live_when={"state": "active"}
     ),
-    ("loom.legal_holds", "state"): _rule(
+    ("loom.legal_holds", "state"): FieldRule(
         "per_value",
         "namespace",
         "knowledge.legal_hold.place",
         values={"active": "restrictive", "released": "widening"},
     ),
-    ("loom.legal_holds", "targets"): _rule(
+    ("loom.legal_holds", "targets"): FieldRule(
         "set_diff", "namespace", "knowledge.legal_hold.update", added_restricts=True
     ),
     # -- revocations
-    ("loom.revoked_tokens", ""): _rule(
+    ("loom.revoked_tokens", ""): FieldRule(
         "presence",
         "deployment",
         no_redo="a revocation is deleted only past its token's expiry, which then refuses it",
     ),
-    ("loom.revoked_tokens", "issued_before"): _rule(
+    ("loom.revoked_tokens", "issued_before"): FieldRule(
         "limit", "deployment", "/v1/admin/revoke_subject", lower_restricts=False
     ),
     # -- collections
-    ("loom.collections", "deleted"): _flag("flag_on_restrictive", "namespace", "collection.create"),
-    ("loom.collections", "parent"): _rule(
+    ("loom.collections", "deleted"): FieldRule(
+        "flag_on_restrictive", "namespace", "collection.create", default=False
+    ),
+    ("loom.collections", "parent"): FieldRule(
         "parent_reach", "namespace", "collection.move", default=""
     ),
-    ("loom.collections", "owner"): _rule("any_restrictive", "namespace", default=""),
+    ("loom.collections", "owner"): FieldRule("any_restrictive", "namespace", default=""),
     # -- source exclusion rules
-    ("loom.knowledge_source_rules", ""): _rule(
+    ("loom.knowledge_source_rules", ""): FieldRule(
         "presence", "namespace", "knowledge.source.set_rules", live_when=_EXCLUSION
     ),
-    ("loom.knowledge_source_rules", "removed_at"): _rule(
+    ("loom.knowledge_source_rules", "removed_at"): FieldRule(
         "presence",
         "namespace",
         "knowledge.source.set_rules",
@@ -224,21 +218,21 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
         live_when=_EXCLUSION,
     ),
     # -- sources
-    ("loom.knowledge_sources", "access"): _rule(
+    ("loom.knowledge_sources", "access"): FieldRule(
         "per_value",
         "namespace",
         "knowledge.source.update",
         values={"mirrored": "restrictive", "namespace": "widening"},
         default="namespace",
     ),
-    ("loom.knowledge_sources", "active"): _flag(
+    ("loom.knowledge_sources", "active"): FieldRule(
         "flag_off_restrictive", "namespace", "knowledge.source.update", default=True
     ),
-    ("loom.knowledge_sources", "pending_delete"): _flag(
-        "flag_on_restrictive", "namespace", "knowledge.source.add"
+    ("loom.knowledge_sources", "pending_delete"): FieldRule(
+        "flag_on_restrictive", "namespace", "knowledge.source.add", default=False
     ),
     # The assignment's pause flag, as `sources.assigned_sources_page` reads it.
-    ("loom.knowledge_sources", "paused"): _rule(
+    ("loom.knowledge_sources", "paused"): FieldRule(
         "flag_on_restrictive",
         "namespace",
         "knowledge.source.update",
@@ -246,134 +240,147 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
         default=False,
     ),
     # -- directory groups and source groups
-    ("loom.principal_groups", "members"): _rule("set_diff", "org", "/scim/v2/Groups"),
-    ("loom.principal_groups", "deleted"): _flag("flag_on_restrictive", "org", "/scim/v2/Groups"),
-    ("loom.knowledge_group_members", "members"): _rule(
+    ("loom.principal_groups", "members"): FieldRule("set_diff", "org", "/scim/v2/Groups"),
+    ("loom.principal_groups", "deleted"): FieldRule(
+        "flag_on_restrictive", "org", "/scim/v2/Groups", default=False
+    ),
+    ("loom.knowledge_group_members", "members"): FieldRule(
         "set_diff", "namespace", "knowledge.source.sync_now"
     ),
-    ("loom.knowledge_group_members", "deleted"): _flag(
-        "flag_on_restrictive", "namespace", "knowledge.source.sync_now"
+    ("loom.knowledge_group_members", "deleted"): FieldRule(
+        "flag_on_restrictive", "namespace", "knowledge.source.sync_now", default=False
     ),
-    ("loom.scim_users", "active"): _flag(
+    ("loom.scim_users", "active"): FieldRule(
         "flag_off_restrictive", "org", "/scim/v2/Users", default=True
     ),
-    ("loom.scim_users", "deleted"): _flag("flag_on_restrictive", "org", "/scim/v2/Users"),
-    ("loom.scim_users", "subjects"): _rule("set_diff", "org", "/scim/v2/Users"),
+    ("loom.scim_users", "deleted"): FieldRule(
+        "flag_on_restrictive", "org", "/scim/v2/Users", default=False
+    ),
+    ("loom.scim_users", "subjects"): FieldRule("set_diff", "org", "/scim/v2/Users"),
     # -- service accounts and personal tokens
-    ("loom.service_accounts", "revoked_at"): _rule("presence", "org", _SA_REDO),
-    ("loom.service_accounts", "roles"): _rule("set_diff", "org", _SA_REDO),
-    ("loom.service_accounts", "namespaces"): _rule("set_diff", "org", _SA_REDO),
-    ("loom.service_accounts", "ns_roles"): _rule(
+    ("loom.service_accounts", "revoked_at"): FieldRule("presence", "org", _SA_REDO),
+    ("loom.service_accounts", "roles"): FieldRule("set_diff", "org", _SA_REDO),
+    ("loom.service_accounts", "namespaces"): FieldRule("set_diff", "org", _SA_REDO),
+    ("loom.service_accounts", "ns_roles"): FieldRule(
         "set_diff", "org", _SA_REDO, items="json_pairs", default="{}"
     ),
-    ("loom.service_accounts", "expires_at"): _rule("limit", "org", _SA_REDO),
-    ("loom.service_accounts", "inherit_creator_grants"): _flag(
+    ("loom.service_accounts", "expires_at"): FieldRule("limit", "org", _SA_REDO),
+    ("loom.service_accounts", "inherit_creator_grants"): FieldRule(
         "flag_off_restrictive", "org", _SA_REDO, default=True
     ),
     # -- sign-in links
-    ("loom.sso_links", "linked"): _flag("flag_off_restrictive", "org", "/v1/admin/sso.link"),
+    ("loom.sso_links", "linked"): FieldRule(
+        "flag_off_restrictive", "org", "/v1/admin/sso.link", default=False
+    ),
     # -- repositories
-    ("loom.code_repos", "classification"): _rule(
+    ("loom.code_repos", "classification"): FieldRule(
         "per_value",
         "namespace",
         "code.repo.set_access",
         values={"restricted": "restrictive", "standard": "widening"},
         default="standard",
     ),
-    ("loom.code_repos", "join_policy"): _rule(
+    ("loom.code_repos", "join_policy"): FieldRule(
         "per_value",
         "namespace",
         "code.repo.set_access",
         values={"closed": "restrictive", "approval": "restrictive", "open": "widening"},
         default="open",
     ),
-    ("loom.code_repos", "active"): _flag(
+    ("loom.code_repos", "active"): FieldRule(
         "flag_off_restrictive", "namespace", "code.repo.add", default=True
     ),
-    ("loom.code_repo_groups", "members"): _rule("set_diff", "org", "code.repo_group.set"),
-    ("loom.code_repo_groups", "is_deleted"): _flag(
-        "flag_on_restrictive", "org", "code.repo_group.set"
+    ("loom.code_repo_groups", "members"): FieldRule("set_diff", "org", "code.repo_group.set"),
+    ("loom.code_repo_groups", "is_deleted"): FieldRule(
+        "flag_on_restrictive", "org", "code.repo_group.set", default=False
     ),
     # -- org administrators and retention
-    ("loom.org_admins", ""): _rule("presence", "org", "org.admin.add", set_restricts=False),
-    ("loom.org_admins", "revoked_at"): _rule("presence", "org", "org.admin.add"),
-    ("loom.org_retention", "retention_days"): _rule(
+    ("loom.org_admins", ""): FieldRule("presence", "org", "org.admin.add", set_restricts=False),
+    ("loom.org_admins", "revoked_at"): FieldRule("presence", "org", "org.admin.add"),
+    ("loom.org_retention", "retention_days"): FieldRule(
         "limit", "org", "org.set_retention", unlimited=_UNSET, default=0
     ),
     # -- invitations
-    ("loom.namespace_invites", ""): _rule(
+    ("loom.namespace_invites", ""): FieldRule(
         "presence", "namespace", "grants.invite", set_restricts=False, live_when=_OPEN_INVITE
     ),
-    ("loom.namespace_invites", "state"): _rule(
+    ("loom.namespace_invites", "state"): FieldRule(
         "per_value",
         "namespace",
         "grants.invite",
         values={"open": "widening", "cancelled": "restrictive", "accepted": None},
         default="open",
     ),
-    ("loom.namespace_invites", "role"): _rule(
+    ("loom.namespace_invites", "role"): FieldRule(
         "rank", "namespace", "grants.invite", order=_GRANT_ROLES, live_when=_OPEN_INVITE
     ),
-    ("loom.namespace_invites", "expires_at"): _rule(
+    ("loom.namespace_invites", "expires_at"): FieldRule(
         "limit", "namespace", "grants.invite", live_when=_OPEN_INVITE
     ),
     # -- bots
-    ("loom.machine_identities", "active"): _flag(
+    ("loom.machine_identities", "active"): FieldRule(
         "flag_off_restrictive", "org", _BOT_REDO, default=True
     ),
-    ("loom.machine_identities", "ns_roles"): _rule("set_diff", "org", _BOT_REDO),
-    ("loom.machine_identities", "public_keys"): _rule(
+    ("loom.machine_identities", "ns_roles"): FieldRule("set_diff", "org", _BOT_REDO),
+    ("loom.machine_identities", "public_keys"): FieldRule(
         "set_diff", "org", _BOT_REDO, items="jwks", default=""
     ),
-    ("loom.machine_identities", "platform_admin"): _flag(
-        "flag_off_restrictive", "deployment", _BOT_REDO
+    ("loom.machine_identities", "platform_admin"): FieldRule(
+        "flag_off_restrictive", "deployment", _BOT_REDO, default=False
     ),
-    ("loom.machine_identities", "max_token_s"): _rule("limit", "org", _BOT_REDO, default=3600),
-    ("loom.machine_identities", "max_access_token_s"): _rule(
+    ("loom.machine_identities", "max_token_s"): FieldRule("limit", "org", _BOT_REDO, default=3600),
+    ("loom.machine_identities", "max_access_token_s"): FieldRule(
         "limit", "org", _BOT_REDO, default=3600
     ),
-    ("loom.machine_identities", "max_agents"): _rule("limit", "org", _BOT_REDO, default=1000),
+    ("loom.machine_identities", "max_agents"): FieldRule("limit", "org", _BOT_REDO, default=1000),
     # -- blacklist: a lifted pattern lets its matches be written again
-    ("loom.blacklist", "tombstoned_at"): _rule(
+    ("loom.blacklist", "tombstoned_at"): FieldRule(
         "presence", "namespace", "blacklist.add", set_restricts=False
     ),
     # -- a person erasure's keep-out entries
-    ("loom.speaker_suppressions", ""): _rule(
+    ("loom.speaker_suppressions", ""): FieldRule(
         "presence",
         "namespace",
         "erasure.suppressions_remove",
         live_when={"state": "active"},
         carries_row=True,
     ),
-    ("loom.speaker_suppressions", "state"): _rule(
+    ("loom.speaker_suppressions", "state"): FieldRule(
         "per_value",
         "namespace",
         "erasure.suppressions_remove",
         values={"removed": "widening", "active": None},
         default="active",
     ),
+    # The documents an entry keeps out by their hash: one removed lets that document back.
+    # A row without the column reads it as absent on both sides, so it records nothing.
+    ("loom.speaker_suppressions", "added_sha256"): FieldRule(
+        "set_diff", "namespace", "erasure.suppressions_remove", added_restricts=True
+    ),
     # -- runtime overrides: this entry only marks `value` governed; classification takes the
     # rule of the row's kind (`override_rule`: OVERRIDE_LIMITS, GOVERNED_SETTINGS), and a
     # cleared override reads as the value its writer says applies without one
-    ("loom.runtime_overrides", "value"): _rule("limit", "deployment", "/v1/admin/settings.set"),
+    ("loom.runtime_overrides", "value"): FieldRule("limit", "deployment", "/v1/admin/settings.set"),
 }
 
 # Runtime settings whose override widens or restricts, each with the setting's default, which
 # a cleared override falls back to; any other setting is ordinary.
 GOVERNED_SETTINGS: Final[Mapping[str, FieldRule]] = {
-    "self_signup_new_org": _flag("flag_off_restrictive", "deployment", "/v1/admin/settings.set"),
+    "self_signup_new_org": FieldRule(
+        "flag_off_restrictive", "deployment", "/v1/admin/settings.set", default=False
+    ),
     # 0 turns the sign-up limit off
-    "self_signup_orgs_per_identity": _rule(
+    "self_signup_orgs_per_identity": FieldRule(
         "limit", "deployment", "/v1/admin/settings.set", unlimited=_UNSET, default=5
     ),
-    "self_signup_orgs_per_domain": _rule(
+    "self_signup_orgs_per_domain": FieldRule(
         "limit", "deployment", "/v1/admin/settings.set", unlimited=_UNSET, default=20
     ),
-    "knowledge_source_self_service_enabled": _flag(
+    "knowledge_source_self_service_enabled": FieldRule(
         "flag_off_restrictive", "deployment", "/v1/admin/settings.set", default=True
     ),
     # A listed domain is one no org may verify and whose first sign-in joins no org.
-    "platform_public_email_domains": _rule(
+    "platform_public_email_domains": FieldRule(
         "set_diff",
         "deployment",
         "/v1/admin/settings.set",
@@ -390,20 +397,23 @@ GOVERNED_SETTINGS: Final[Mapping[str, FieldRule]] = {
 # deployment.
 _RATE_REDO = "/v1/admin/ratelimit.set"
 _BUDGET_REDO = "/v1/admin/budget.set"
+_QUOTA_REDO = "/v1/admin/tenant_quota.set"
 _RATE_PARTS = ("capacity", "rate")
 OVERRIDE_LIMITS: Final[Mapping[str, tuple[tuple[str, ...], FieldRule]]] = {
-    "ratelimit.namespace": (_RATE_PARTS, _rule("limit", "deployment", _RATE_REDO)),
-    "ratelimit.org": (_RATE_PARTS, _rule("limit", "org", _RATE_REDO)),
-    "budget.op": ((), _rule("limit", "deployment", _BUDGET_REDO)),
-    "budget.consumer": ((), _rule("limit", "deployment", _BUDGET_REDO)),
-    "tenant.quota": (
-        ("limit",),
-        _rule("limit", "org", "/v1/admin/tenant_quota.set", unlimited=_UNSET),
-    ),
+    "ratelimit.namespace": (_RATE_PARTS, FieldRule("limit", "deployment", _RATE_REDO)),
+    "ratelimit.org": (_RATE_PARTS, FieldRule("limit", "org", _RATE_REDO)),
+    "budget.op": ((), FieldRule("limit", "deployment", _BUDGET_REDO)),
+    "budget.consumer": ((), FieldRule("limit", "deployment", _BUDGET_REDO)),
+    "tenant.quota": (("limit",), FieldRule("limit", "org", _QUOTA_REDO, unlimited=_UNSET)),
     "tenant.inflight": (
         ("per_process",),
-        _rule("limit", "org", "/v1/admin/tenant_inflight.set", unlimited=_UNSET),
+        FieldRule("limit", "org", "/v1/admin/tenant_inflight.set", unlimited=_UNSET),
     ),
+}
+# Quota units whose 0 is no room rather than no limit (`org_quota.default_limit`): an org
+# held to 0 repository indexes may add none, so 0 is the tightest limit there.
+QUOTA_UNIT_RULES: Final[Mapping[str, FieldRule]] = {
+    "code_repos": FieldRule("limit", "org", _QUOTA_REDO),
 }
 
 WRITE_ONCE: Final = (
@@ -941,13 +951,12 @@ def _parent_reach(old: Any, new: Any) -> Effects:
 @dataclass(frozen=True)
 class Classified:
     """One write's governed fields by effect (field -> record fragment), where each
-    effect's record is filed and what redoes it, and the fields the inventory does not
-    classify: in no list, or write-once and changed in place."""
+    effect's record is filed, and the fields the inventory does not classify: in no list,
+    or write-once and changed in place."""
 
     restrictive: Mapping[str, Any]
     widening: Mapping[str, Any]
     filed_on: Mapping[Effect, FiledOn]
-    redo: Mapping[Effect, str]
     unclassified: tuple[str, ...] = ()
 
 
@@ -964,12 +973,14 @@ def _override_key(row: Mapping[str, Any]) -> list[Any]:
 
 
 def override_rule(row: Mapping[str, Any]) -> FieldRule | None:
-    """The rule of a runtime override's value: its kind's limit, the setting's own rule,
-    or None for an ordinary setting."""
+    """The rule of a runtime override's value: its kind's limit (a quota's by its unit),
+    the setting's own rule, or None for an ordinary setting."""
     kind = str(row.get("kind") or "")
     if kind == "setting":
         key = _override_key(row)
         return GOVERNED_SETTINGS.get(str(key[0])) if key else None
+    if kind == "tenant.quota" and (unit := _override_key(row)[1:2]):
+        return QUOTA_UNIT_RULES.get(str(unit[0]), OVERRIDE_LIMITS[kind][1])
     return OVERRIDE_LIMITS[kind][1] if kind in OVERRIDE_LIMITS else None
 
 
@@ -1099,7 +1110,6 @@ def classify(
     `default`: what a runtime override reads as with no row or a cleared one."""
     sides: dict[Effect, dict[str, Any]] = {"restrictive": {}, "widening": {}}
     filed: dict[Effect, FiledOn] = {}
-    redo: dict[Effect, str] = {}
     rules = _rules(table, new if new is not None else old or {})
     row_rule = dict(rules).get("")
     created, removed = old is None, new is None
@@ -1130,27 +1140,30 @@ def classify(
             filed[effect] = max(
                 filed.get(effect, "namespace"), rule.filed_on, key=_FILED_ORDER.index
             )
-            redo.setdefault(effect, rule.redo)
     return Classified(
         sides["restrictive"],
         sides["widening"],
         filed,
-        redo,
         tuple(unclassified_fields(table, old, new)),
     )
 
 
+def _carried(table: str, name: str) -> bool:
+    """Whether a row record carries the column: a write-once one, or a set whose added
+    members restrict (the documents a keep-out entry holds back)."""
+    rule = GOVERNED_FIELDS.get((table, name))
+    return ORDINARY_FIELDS.get((table, name)) == WRITE_ONCE or (
+        rule is not None and rule.kind == "set_diff" and rule.added_restricts
+    )
+
+
 def _row_record(table: str, row: Mapping[str, Any] | None) -> dict[str, Any]:
-    """The write-once columns a keep-out entry's row record carries. A value longer than
+    """The columns a keep-out entry's row record carries (`_carried`). A value longer than
     _CARRIED_MAX as JSON is carried by its SHA-256 and length, and then the longest ones
     the same way until the whole fits _ROW_RECORD_MAX."""
     if row is None:
         return {}
-    out = {
-        name: canon(value)
-        for name, value in row.items()
-        if ORDINARY_FIELDS.get((table, name)) == WRITE_ONCE
-    }
+    out = {name: canon(value) for name, value in row.items() if _carried(table, name)}
     sizes = {name: len(_text(value)) for name, value in out.items()}
     total = sum(sizes.values())
     for name in sorted(sizes, key=sizes.__getitem__, reverse=True):

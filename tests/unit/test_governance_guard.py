@@ -30,11 +30,6 @@ def counted(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     governance_journal._BYPASS.clear()
 
 
-@pytest.fixture
-def strict(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(governance_journal, "STRICT", True)
-
-
 def _tables() -> list[str]:
     return [entry["table"] for entry in governance_journal.bypasses()]
 
@@ -85,7 +80,7 @@ def test_with_no_server_frame_the_query_tag_names_the_site() -> None:
 
 
 async def test_the_clickhouse_client_reports_its_writes(
-    strict: None, monkeypatch: pytest.MonkeyPatch
+    strict_guard: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def unguarded(sql: str, table: str | None, extra: Any) -> Any:
         return extra
@@ -99,7 +94,7 @@ async def test_the_clickhouse_client_reports_its_writes(
 
 
 def test_the_postgres_statement_logger_reports_its_writes(
-    strict: None, monkeypatch: pytest.MonkeyPatch
+    strict_guard: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(pg.request_work, "note_pg_statement", lambda ms: None)
     with pytest.raises(GovernanceBypass):
@@ -109,7 +104,7 @@ def test_the_postgres_statement_logger_reports_its_writes(
 # -- what is counted ----------------------------------------------------------------------
 
 
-def test_a_governance_write_outside_its_path_raises_under_strict(strict: None) -> None:
+def test_a_governance_write_outside_its_path_raises_under_strict(strict_guard: None) -> None:
     with pytest.raises(GovernanceBypass):
         governance_journal.observe_insert("loom.namespaces", [{"org": "acme"}])
     with pytest.raises(GovernanceBypass):
@@ -118,13 +113,13 @@ def test_a_governance_write_outside_its_path_raises_under_strict(strict: None) -
         governance_journal.observe_pg("UPDATE loom.namespace_invites SET state = 'cancelled'")
 
 
-def test_a_document_tombstone_is_a_removal_and_a_plain_version_is_not(strict: None) -> None:
+def test_a_document_tombstone_is_a_removal_and_a_plain_version_is_not(strict_guard: None) -> None:
     governance_journal.observe_insert("loom.documents", [{"superseded_at": None}])
     with pytest.raises(GovernanceBypass):
         governance_journal.observe_insert("loom.documents", [{"superseded_at": NOW}])
 
 
-def test_hidden_chunks_and_supersessions_are_no_removal(strict: None) -> None:
+def test_hidden_chunks_and_supersessions_are_no_removal(strict_guard: None) -> None:
     governance_journal.observe_insert("loom.chunks", [{"hidden": 1, "chunk_id": "c-1"}])
     governance_journal.observe_insert("loom.chunk_supersessions", [{"chunk_id": "c-1"}])
     assert not governance_journal.bypasses()
@@ -138,7 +133,7 @@ def test_a_head_delete_outside_its_removal_path_is_counted() -> None:
     assert _tables() == ["pg:loom.memory_current"]
 
 
-def test_reads_and_other_tables_pass_the_guard(strict: None) -> None:
+def test_reads_and_other_tables_pass_the_guard(strict_guard: None) -> None:
     governance_journal.observe_statement("SELECT * FROM loom.namespace_grants FINAL")
     governance_journal.observe_statement("ALTER TABLE loom.namespaces ADD COLUMN x UInt8")
     governance_journal.observe_insert("loom.memory", [{"org": "acme"}])
@@ -150,7 +145,7 @@ def test_reads_and_other_tables_pass_the_guard(strict: None) -> None:
 
 
 async def test_a_governed_write_covers_its_own_table_alone(
-    strict: None, monkeypatch: pytest.MonkeyPatch
+    strict_guard: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(governance_journal, "outbox_store", lambda: None)
 

@@ -169,9 +169,7 @@ async def linked(email: str) -> list[tuple[str, str]]:
     return [(str(r["org"]), str(r["namespace"])) for r in rows]
 
 
-_LINKED_TO = (
-    "SELECT email FROM loom.sso_links WHERE org = $1 AND namespace = $2 AND linked FOR UPDATE"
-)
+_LINKED_TO = "SELECT * FROM loom.sso_links WHERE org = $1 AND namespace = $2 AND linked FOR UPDATE"
 _FORGET = (
     "UPDATE loom.sso_links SET linked = false, linked_by = $3, linked_at = clock_timestamp() "
     "WHERE org = $1 AND namespace = $2 AND linked"
@@ -187,13 +185,15 @@ async def forget(org: str, namespace: str, by: str) -> None:
     if pg.unstorable_key((org, namespace)):
         return  # no row holds such a key
     async with grant_cache.writing() as w:
-        emails = [str(r["email"]) for r in await w.conn.fetch(_LINKED_TO, org, namespace)]
-        if not emails:
+        # The rows the update changes, locked, are the stored rows its records compare.
+        held = [dict(r) for r in await w.conn.fetch(_LINKED_TO, org, namespace)]
+        if not held:
             return
         await governance_journal.governed_write(
             "loom.sso_links",
-            [{"email": e, "org": org, "namespace": namespace} for e in emails],
+            held,
             lambda: w.conn.execute(_FORGET, org, namespace, by),
+            stored=held,
             sets={"linked": False, "linked_by": by},
             pg_conn=w.conn,
         )

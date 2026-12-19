@@ -57,7 +57,7 @@ GOVERNANCE_SITES = {
     **{
         f"server/core/governance_fields.py::{name}": _INVENTORY
         for name in (
-            "_row_record",
+            "_carried",
             "_rules",
             "_settled",
             "record_key",

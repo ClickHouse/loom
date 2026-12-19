@@ -2,9 +2,10 @@
 the deployment's ClickHouse: a restrictive record before the write (its insert ends before
 the write's begins), a widening one after it, both for a write that does both, none for an
 ordinary change, and none with no journal store. A disabled bot, a SCIM deactivation and a
-first tenant quota cut each restrict, and a first quota raise widens. The store helpers and
-route handlers run in this process (`stores`), with the ClickHouse outbox as the journal's:
-the server under test may run with none."""
+first tenant quota cut each restrict, and a first quota raise widens, as a repository quota
+over a default of none does. The store helpers and route handlers run in this process
+(`stores`), with the ClickHouse outbox as the journal's: the server under test may run
+with none."""
 
 from __future__ import annotations
 
@@ -19,7 +20,7 @@ import pytest
 
 from server.auth import revocation
 from server.core import governance_journal, pg
-from server.core.ch import query_tag
+from server.core.ch import query_tag, sequential_reads
 from server.core.logging_config import request_id_var
 from server.identity.store import grants as grants_repo
 from tests.integration._in_process import stores
@@ -43,18 +44,12 @@ def _request() -> str:
 
 
 async def _records(ch: Any, change_id: str) -> list[dict[str, Any]]:
-    with ch_sequential():
+    with sequential_reads():
         return await ch.query_all(
             "SELECT kind, effect, org, namespace, filed_on, body, committed_at "
             "FROM loom.governance_outbox WHERE change_id = {rid:String} ORDER BY committed_at",
             params={"rid": change_id},
         )
-
-
-def ch_sequential() -> Any:
-    from server.core.ch import sequential_reads
-
-    return sequential_reads()
 
 
 def _grant(org: str, **kw: Any) -> dict[str, Any]:
@@ -269,6 +264,30 @@ async def test_a_first_tenant_quota_compares_with_the_default(
     )
     (entry,) = json.loads(record["body"])["rows"]
     assert entry["fields"] == {"value": {"old": 20, "new": limit}}
+
+
+async def test_a_repository_quota_over_no_room_widens_and_its_clear_restricts(
+    journal: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With a repository default of 0 an org may index none: a quota of 5 widens it, and
+    clearing the quota restricts it to none again."""
+    from server.insights.app.admin_models import TenantQuotaSetInput
+    from server.insights.app.admin_routes import admin_tenant_quota_set
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "code_self_service_max_repos", 0)
+    org = unique_org("gov-repos")
+    seen = []
+    for body in ({"limit": 5}, {"clear": True}):
+        rid = _request()
+        await admin_tenant_quota_set(TenantQuotaSetInput(org=org, unit="code_repos", **body))
+        (record,) = await _records(journal, rid)
+        (entry,) = json.loads(record["body"])["rows"]
+        seen.append((record["effect"], entry["fields"]))
+    assert seen == [
+        ("widening", {"value": {"old": 0, "new": 5}}),
+        ("restrictive", {"value": {"old": 5, "new": 0}}),
+    ]
 
 
 async def test_a_scim_deactivation_restricts(journal: Any, monkeypatch: pytest.MonkeyPatch) -> None:

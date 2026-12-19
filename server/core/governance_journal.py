@@ -1028,11 +1028,44 @@ async def _stored(
         )
 
 
+# The parts of a field's fragment bounded where they are built: a set difference's member
+# lists, which `_entries` pages, and a row record (`governance_fields._row_record`).
+_BOUNDED_PARTS: Final = frozenset({"added", "removed", "row"})
+
+
+def _fitted(fragment: Mapping[str, Any]) -> dict[str, Any]:
+    """A field's fragment as a body holds it: each value as given, or one whose JSON is
+    over TEXT_RECORD_MAX bytes or would fail `canonical` (a content key, a long list) by
+    that JSON's SHA-256 and length, under `<part>_sha256` and `<part>_length` as
+    `text_field` names them."""
+    out: dict[str, Any] = {}
+    for part, value in fragment.items():
+        if part in _BOUNDED_PARTS:
+            out[part] = value
+            continue
+        text = _dumps(value)
+        if len(text.encode()) <= TEXT_RECORD_MAX and _storable(value):
+            out[part] = value
+        else:
+            out[f"{part}_sha256"] = hashlib.sha256(text.encode()).hexdigest()
+            out[f"{part}_length"] = len(text)
+    return out
+
+
+def _storable(value: Any) -> bool:
+    try:
+        _check_body(value)
+    except ValueError:
+        return False
+    return True
+
+
 def _entries(key: Mapping[str, Any], fields: Mapping[str, Any]) -> list[dict[str, Any]]:
     """One row's change as the entries of its records: whole when it fits one body, else
     each set difference's member list (the only list a field's fragment holds) in pages
     of entries of their own, each naming the key, after an entry of its other fields."""
-    whole = {"key": key, "fields": dict(fields)}
+    fields = {name: _fitted(fragment) for name, fragment in fields.items()}
+    whole = {"key": key, "fields": fields}
     lists = [
         (name, side, members)
         for name, fragment in fields.items()
@@ -1190,9 +1223,10 @@ async def governed_write[T](
                 # transaction, and the change with it.
                 async with pg_conn.transaction():
                     await record(widening, pg_conn=pg_conn)
-        except GovernanceOutboxUnavailable:
+        # ValueError: a body `canonical` refuses, which the change must not answer for now
+        except (GovernanceOutboxUnavailable, ValueError) as e:
             FAILED["widening_after_write"] += 1
-            log.error("governance widening record not written for %s", table)
+            log.error("governance widening record not written for %s: %s", table, type(e).__name__)
     return result
 
 
@@ -1203,8 +1237,8 @@ async def governed_write[T](
 # production, where a refused revocation would leave access open: it logs, counts and
 # reports (`bypasses`, the `governance_journal_bypass` check of `ops.health`).
 
-# Set by the unit tests' `strict_guard` fixture: a bypass raises GovernanceBypass, an
-# unclassified field KeyError.
+# Set by the `strict_guard` fixture (tests/unit/conftest.py): a bypass raises
+# GovernanceBypass, an unclassified field KeyError.
 STRICT: bool = False
 # (kind, table, field, site) -> count, since this process started.
 _BYPASS: Counter[tuple[str, str, str, str]] = Counter()
