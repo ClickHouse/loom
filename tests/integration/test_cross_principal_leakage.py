@@ -1737,6 +1737,88 @@ def test_search_from_own_namespace_with_the_canary_text_finds_nothing(
             assert not seed.leaked(r.text), f"{who}/{scope}/{op}: {seed.leaked(r.text)}"
 
 
+@pytest.mark.parametrize("mode", ["lexical", "hybrid"])
+def test_a_lexical_search_pinned_to_one_user_finds_no_other_users_row(
+    control_plane_url, mint_test_token, mode: str
+) -> None:
+    """memory.search in a mode that runs the lexical pool, by a token pinned to user
+    u-a, for words only user u-b's row holds: the pool's ranking over the excerpt's text
+    indexes scopes by the token, so it ranks no row and u-a gets no hit. Only the ranking
+    runs under u-a's token here; that its two later reads carry the same scope is
+    `tests/unit/test_memory_lexical_pool.py`'s. Positive control: u-b's pinned token
+    finds the row by the same query."""
+    org, tag = unique_org("leak-lexical"), uuid.uuid4().hex[:6]
+    ns = f"lexical-{tag}"
+    ident = {"org": org, "namespace": ns, "agent": "a"}
+    nonce = _canary()
+    key = f"ledger-{tag}"
+
+    def pinned(user: str) -> str:
+        return mint_test_token(
+            org=org,
+            namespaces=[ns],
+            roles=["writer"],
+            subject=user,
+            read_scope="own_user",
+            read_user_id=user,
+        )
+
+    tokens = {user: pinned(user) for user in ("u-a", "u-b")}
+    value = f"The {nonce} ledger closes on the third weekday of each month"
+    row = {**ident, "user_id": "u-b", "memory_key": key, "memory_type": "semantic"}
+    written = _post(control_plane_url, tokens["u-b"], "memory.set", {**row, "value": value})
+    assert written.status_code == 200, written.text
+
+    def hits(user: str) -> list[dict[str, Any]]:
+        body = {**ident, "user_id": user, "query": f"{nonce} ledger closes", "top_k": 10}
+        r = _post(control_plane_url, tokens[user], "memory.search", {**body, "search_mode": mode})
+        assert r.status_code == 200, r.text[:300]
+        return list(r.json()["results"])
+
+    wait_until(
+        lambda: any(h.get("memory_key") == key for h in hits("u-b")),
+        max_wait=30,
+        interval=0.5,
+        description=f"u-b to find its own row in {mode} mode",
+    )
+    assert hits("u-a") == []
+
+
+# More namespaces than a fan-out reads, so every all_mine read below leaves some unread.
+_FANOUT_PAST_THE_CAP = 60
+
+
+def test_coverage_names_only_namespaces_the_caller_reads(
+    control_plane_url, seed, mint_test_token
+) -> None:
+    """Fails when a coverage leg of `search.query`, `conversation.search` or `skill.list`
+    names a namespace the caller cannot read. The names an all_mine read left unread past
+    the fan-out's cap come from the caller's own list; A's namespace, which the token
+    does not name and whose subject holds no grant, appears nowhere in the block."""
+    mine = [f"{seed.ns_b}-f{i:02}" for i in range(_FANOUT_PAST_THE_CAP)]
+    token = mint_test_token(
+        org=seed.org,
+        namespaces=[seed.ns_b, *mine],
+        roles=["viewer"],
+        subject=f"fanout-{uuid.uuid4().hex[:8]}",
+    )
+    readable = {seed.ns_b, *mine}
+    at = {"org": seed.org, "namespace": seed.ns_b, "namespace_scope": "all_mine"}
+    for op, body in (
+        ("search.query", {"query": seed.value_text, "coverage": "full"}),
+        ("conversation.search", {"query": seed.value_text, "agent": "a"}),
+        ("skill.list", {"kind": "team"}),
+    ):
+        r = _post(control_plane_url, token, op, {**at, **body})
+        assert r.status_code == 200, f"{op} {r.status_code}: {r.text[:200]}"
+        coverage = r.json()["coverage"]
+        named = {ns for leg in coverage["legs"] for ns in leg.get("namespaces") or []}
+        assert named, f"{op}: the read named no namespace past the cap"
+        assert named <= readable, f"{op} names {sorted(named - readable)}"
+        assert seed.ns_a not in json.dumps(coverage), op
+        assert not seed.leaked(r.text), f"{op}: {seed.leaked(r.text)}"
+
+
 def test_org_level_lookups_do_not_bypass_the_namespace(control_plane_url, seed, tokens) -> None:
     """Ops addressed by an org-wide id (memory_id) must still refuse or hide a
     row whose namespace the token cannot read. The gate admits a token scoped to
@@ -10627,9 +10709,16 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
     control_plane_url, mint_test_token
 ) -> None:
     """Fails when `knowledge.vector_search_status` or `knowledge.vector_search_set` tells
-    a caller with no role on a namespace anything of its method or its index, lets a
-    caller below `admin` or a caller of another org set it, or answers another org's
-    namespace of the same name with this one's state."""
+    a caller with no role on a namespace anything of its method or its index, a build the
+    memory budget holds and the setting that holds it among them, tells the namespace's
+    own admin the deployment's graph bytes that a build of the release before recorded
+    in a row it failed for the index cache, lets a caller below `admin` or a caller of
+    another org set it, or answers another org's namespace of the same name with this
+    one's state."""
+    from server.core.vectors.index import budget as vector_budget
+    from server.core.vectors.index import domain as vi
+    from server.core.vectors.index import state as index_state
+    from server.knowledge.domain.vector_index import DOCUMENT_INDEX
     from tests.integration import _vector_index
 
     org, other_org = unique_org("leak-vs"), unique_org("leak-vs-other")
@@ -10653,6 +10742,39 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
         return mine.json()["method"], mine.json()["chunks_live"]
 
     assert held() == ("hnsw", 1)
+    # The build is held by the org's share of the memory budget: the namespace's admin
+    # reads the setting and the graph's loaded bytes.
+    share, figure = "vector_index_memory_org_share_max", 987_654_321
+    by_share = {
+        "reset": 0,
+        "reason": vi.REASON_BUDGET,
+        vi.LIMIT: share,
+        vi.GRAPH_BYTES: figure,
+        vi.LOADED_BY: vector_budget.BLOCK_CAPACITY,
+    }
+
+    def written(value: str, detail: dict[str, Any]) -> httpx.Response:
+        """The namespace's admin's status once the build row says `value` and `detail`."""
+        _in_process.run(
+            lambda: index_state.write_build(
+                DOCUMENT_INDEX, org, ns, value, detail=json.dumps(detail), actor="test"
+            )
+        )
+        answer = _post(control_plane_url, owner, status, at)
+        assert answer.status_code == 200, answer.text[:300]
+        return answer
+
+    # The release before this one failed a build for the index cache with the sum of
+    # every org's graphs: the admin reads the model of the namespace's own parts.
+    deployment = 98_765_432_109
+    older = {"reset": 0, "reason": vi.CACHE_TOO_SMALL, vi.GRAPH_BYTES: deployment}
+    for kept in ({}, {vi.LOADED_BY: vector_budget.OBSERVED}):
+        before = written(vi.FAILED, {**older, **kept})
+        assert before.json()["memory_counted_by"] == vector_budget.BLOCK_CAPACITY
+        assert str(deployment) not in before.text, before.text[:300]
+    budget = written(vi.HELD, by_share)
+    assert (budget.json()["reason"], budget.json()["budget_limit"]) == ("held", share)
+    assert budget.json()["memory_bytes"] == figure, budget.text[:300]
 
     # A reader of the namespace reads the status and may not change the method.
     reader = mint_test_token(org=org, namespaces=[ns], roles=["viewer"], subject="carol")
@@ -10677,6 +10799,7 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
         assert refused.status_code == absent.status_code == 403, (op, refused.text[:300])
         assert refused.json()["detail"]["code"] == absent.json()["detail"]["code"]
         assert "hnsw" not in refused.text and "chunks_live" not in refused.text, op
+        assert share not in refused.text and str(figure) not in refused.text, op
 
     # Another org with a namespace of the same name: its own state, and no way across.
     there = {"org": other_org, "namespace": ns}
@@ -10684,10 +10807,13 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
     theirs = _post(control_plane_url, stranger, status, there)
     assert theirs.status_code == 200, theirs.text[:300]
     assert (theirs.json()["method"], theirs.json()["chunks_live"]) == ("brute_force", 0)
+    assert theirs.json()["budget_limit"] == "" and share not in theirs.text
+    assert str(figure) not in theirs.text, theirs.text[:300]
     for op, body in calls:
         crossed = _post(control_plane_url, stranger, op, {**at, **body})
         assert crossed.status_code == 403, (op, crossed.text[:300])
         assert "hnsw" not in crossed.text and "chunks_live" not in crossed.text, op
+        assert share not in crossed.text and str(figure) not in crossed.text, op
 
     assert held() == ("hnsw", 1)  # none of the refused calls wrote a method row
 

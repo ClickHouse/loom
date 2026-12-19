@@ -216,6 +216,7 @@ _DATA_TABLES = frozenset(
         "loom.query_nodes",
         "loom.query_history_sources",
         "loom.read_receipts",
+        "loom.read_receipts_private",
         "loom.retention_restamps",
         "loom.run_checks",
         "loom.run_intents",

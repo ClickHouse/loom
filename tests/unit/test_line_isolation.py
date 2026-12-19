@@ -521,8 +521,8 @@ def test_peers_for_drops_rows_without_scope_tags() -> None:
 
 
 class _PeerCH:
-    """Stage A (the vectors), stage B (the rows, each with the scope tags of its key),
-    the pinned statement and the joined fallback, apart as ClickHouse keeps them."""
+    """Stage A (the vectors), stage B (the rows, each with the scope tags of its key) and
+    the pinned statement, apart as ClickHouse keeps them."""
 
     def __init__(self, rows: list[dict[str, Any]], pinned: list[dict[str, Any]] = ()) -> None:
         self.rows = {r["memory_key"]: r for r in rows}
@@ -536,8 +536,6 @@ class _PeerCH:
             return []
         if "m.pinned = 1" in sql:
             return self.pinned
-        if "JOIN" in sql:
-            return []
         if "loom.memory_embeddings FINAL" in sql:
             near = sorted(self.rows.values(), key=lambda r: r["dist"])[: int(params["k"])]
             return [
@@ -639,7 +637,7 @@ async def test_peer_rows_filters_by_write_scope(monkeypatch: pytest.MonkeyPatch)
     assert [r["memory_id"] for r in everywhere] == ["e"]
 
 
-async def test_peers_widen_past_other_scopes(
+async def test_other_scopes_take_no_peer_place(
     monkeypatch: pytest.MonkeyPatch, write_config: None
 ) -> None:
     """Ten nearer rows of another session do not take the ten places: the everywhere row
@@ -650,18 +648,19 @@ async def test_peers_widen_past_other_scopes(
     monkeypatch.setattr(conflicts, "get_client", lambda: ch)
     res = await _check(text, EVERYWHERE_KEY)
     assert res.verdict == "merge" and res.existing_memory_id == "e"
-    # Stage A is unchanged; a full stage A of other-scope rows widens it (x4).
+    # Stage A is unchanged: a full stage A of other-scope rows weighs no peer, and the
+    # read stops there.
     wide = _PeerCH([_peer(f"o{i:02d}", "v", 0.001 * (i + 1), OTHER_SESSION) for i in range(200)])
     params = {"org": "o", "ns": "n", "mt": "semantic", "self_key": "k", "emb": [0.1, 0.2]}
     params |= {"max_dist": 0.3, "dim": 2}
-    await conflicts.nearest_peer_rows(wide, params, write_scope=EVERYWHERE_KEY)
+    assert await conflicts.nearest_peer_rows(wide, params, write_scope=EVERYWHERE_KEY) == []
     ks = [p["k"] for sql, p in wide.calls if "LIMIT {k:UInt32}" in sql]
-    assert ks[:2] == [32, 128]
+    assert ks == [settings.memory_conflict_candidates_max]
 
 
 async def test_limited_peer_statements_filter_in_sql() -> None:
     """A statement whose LIMIT counts the places filters the scope in SQL: the pinned
-    rows and the joined fallback."""
+    rows. The scoped read sends no join over the scope."""
     peer = fact_scope.peer_sql("m.")
     assert peer in conflict_candidates.pinned_peers_sql()
     ch = _PeerCH([_peer(f"d{i:04d}", "v", 0.01, OTHER_SESSION) for i in range(3000)])
@@ -672,8 +671,8 @@ async def test_limited_peer_statements_filter_in_sql() -> None:
     await conflicts._foreign_pinned_rows(ch, params, None, write_scope=write)
     joined = [(sql, p) for sql, p in ch.calls if "JOIN" in sql and "m.pinned = 1" not in sql]
     pinned = [(sql, p) for sql, p in ch.calls if "m.pinned = 1" in sql]
-    assert joined and pinned
-    for sql, p in [*joined, *pinned]:
+    assert not joined and pinned
+    for sql, p in pinned:
         assert peer in sql and p["fs_write_id"] == "session|abc"
 
 

@@ -11,17 +11,20 @@ declared:
 
 - The code that holds a row while the op runs notes its revision (`note_memory`,
   `note_document` and the helpers over them). A note is kept only while a receipted op
-  is running and never under private work, so a private connected source's reads leave
-  nothing.
+  is running and never under private work, so a private read's receipts hold only the
+  items its answer carries with their version.
 - When the handler returns, the wrapper asks the answer which items it carried
   (`items_of`) and writes a row for each. An item the op trimmed has no row. A revision
   comes from the answer or from a note made while the op ran, never from a later read.
 
-The write is gated: `read_receipts_enabled`, every live replica on the table's migration
-or later (an older one's erasure has no step for it), and a request that read no mirrored
-source. The rows join the process's read batch (`read_batch`), which sends them one insert
-an interval, so receipts hold a fixed insert rate whatever the read rate, and a slow store
-drops receipts instead of refusing reads. A missing receipt reads as "not recorded".
+The write is gated: `read_receipts_enabled`, and every live replica on the migration that
+added the private table and the reader columns or later (an older one's erasure knows
+neither). An answer that read a mirror, ran as private work or carried an item under a
+reserved name writes all its rows to `loom.read_receipts_private` instead
+(`is_private_answer`). The rows join the process's read batch (`read_batch`), which sends
+them one insert an interval, so receipts hold a fixed insert rate whatever the read rate,
+and a slow store drops receipts instead of refusing reads. A missing receipt reads as "not
+recorded".
 """
 
 from __future__ import annotations
@@ -67,8 +70,14 @@ log = logging.getLogger(__name__)
 # dict and never sets the variable, so every task the handler starts shares it.
 _notes: ContextVar[Notes | None] = ContextVar("loom_read_receipt_notes", default=None)
 
-# The table's rows in the process's read batch, which counts and logs those it loses.
+# Each table's rows in the process's read batch, which counts and logs those it loses.
 RECEIPTS = read_batch.register(store.TABLE, store.insert)
+PRIVATE = read_batch.register(
+    store.PRIVATE_TABLE, functools.partial(store.insert, table=store.PRIVATE_TABLE)
+)
+# The migration of the private store and the person and audience columns: every receipt
+# write waits for it on every live replica, and so does a person erasure's confirmation.
+MIGRATION_V2 = store.MIGRATION_V2
 # What the process did not record since it started, before the rows reached the batch.
 # Only its log lines report these, so each line carries its total and two lines subtract
 # to the loss between them. Each kind is logged at most once a minute, through the table.
@@ -229,10 +238,12 @@ def records_receipts(items_of: ItemsOf | None = None) -> _KeepsSignature:
 
 
 def _replicas_can_erase() -> bool:
-    """Whether every live replica can erase a receipt, so an answer's rows may be written.
-    Asked for an answer that has rows: one refused is counted, and logged with its cause."""
+    """Whether every live replica can erase a receipt, so an answer's rows may be written:
+    each is at the migration that added the private table and the person and audience
+    columns, which an older replica's erasure does not reach. Asked for an answer that has
+    rows: one refused is counted, and logged with its cause."""
     global _unrecorded
-    if instances.every_live_replica_at(store.MIGRATION):
+    if instances.every_live_replica_at(MIGRATION_V2):
         return True
     _unrecorded += 1
     if not RECEIPTS.log_due("gate"):
@@ -241,7 +252,7 @@ def _replicas_can_erase() -> bool:
         log.warning(
             "read receipts not written: a live replica is older than migration %d "
             "(answers not recorded since the process started: %d)",
-            store.MIGRATION,
+            MIGRATION_V2,
             _unrecorded,
         )
     else:
@@ -255,21 +266,29 @@ def _replicas_can_erase() -> bool:
     return False
 
 
+def is_private_answer(served: Sequence[tuple[Item, Noted]]) -> bool:
+    """Whether an answer's receipts go to the private store: its request read a mirror,
+    it ran as private work, or it carried an item under a reserved name (a mirror's or a
+    code store's), which the ordinary table refuses with every row of its insert. Such an
+    answer is routed whole, so one request's rows are never split between the two."""
+    return (
+        request_work.mirror_marked()
+        or not public_diagnostics()
+        or any(is_reserved_name(item.namespace) for item, _ in served)
+    )
+
+
 def _record(name: str, input: Any, out: Any, items_of: ItemsOf | None, notes: Notes) -> None:
     """Queue the receipts of one answer. Never raises: a receipt must not fail a read."""
     global _raised
     try:
-        # An item that carries its version needs no note, so private work is refused here
-        # as well as at each note.
-        if request_work.mirror_marked() or not public_diagnostics():
-            return
         served = every_noted(notes) if items_of is None else receipts(items_of(input, out), notes)
-        # The table refuses a row under a mirror's or a code store's name, and with it
-        # every row of its insert.
-        served = [(item, noted) for item, noted in served if not is_reserved_name(item.namespace)]
-        if served and _replicas_can_erase():
-            reader = dataclasses.replace(_request_reader(input), as_of_ns=as_of_ns(out))
-            RECEIPTS.enqueue(store.build_rows(reader, served))
+        if not served or not _replicas_can_erase():
+            return
+        private = is_private_answer(served)
+        reader = dataclasses.replace(_request_reader(input), as_of_ns=as_of_ns(out))
+        rows = store.build_rows(reader, served, private=private)
+        (PRIVATE if private else RECEIPTS).enqueue(rows)
     except Exception as e:  # noqa: BLE001 — a receipt must not fail the read
         _raised += 1
         # Every handler shares the minute: an incident is one line, not one for each op.
@@ -327,9 +346,10 @@ async def recorded(
 
 async def catch_up_watermark(org: str, namespace: str, item_key: str) -> int:
     """The caller's newest catch-up position for the scope `item_key` in the code
-    namespace, 0 for none, for one older than the table's TTL, and with read receipts
-    off. Read with sequential consistency: a "mark as caught up, then reload" lands on any
-    replica and must see the position it just kept. A failed read raises."""
+    namespace, 0 for none, for one older than the receipt retention
+    (`retention_read_receipts_days`), and with read receipts off. Read with sequential
+    consistency: a "mark as caught up, then reload" lands on any replica and must see the
+    position it just kept. A failed read raises."""
     if not settings.read_receipts_enabled:
         return 0
     with own_write_reads():
@@ -372,8 +392,9 @@ async def note_catch_up(
 
 def _request_reader(input: Any) -> store.Reader:
     """Who read, from the request: the token's subject and id, the agent the read counts
-    as, the user and session it read as (`_read_as`), the run, the op the caller invoked
-    and the consumer the request named."""
+    as, the user and session it read as (`_read_as`), the run, the op the caller invoked,
+    the consumer the request named and the unmapped person a trusted caller named."""
+    from server.auth import unmapped_person
     from server.auth.context import current_auth
     from server.core.logging_config import request_id_var
     from server.observability.genai import current_operation, request_identity
@@ -401,6 +422,7 @@ def _request_reader(input: Any) -> store.Reader:
         # The client's name, never the subject-class fallback, so "named none" is one
         # value. A token's claim binds it; otherwise it is the request's own word.
         consumer=as_valid_unicode(recall_credit.current_named_consumer()),
+        person=unmapped_person.person(),
     )
 
 

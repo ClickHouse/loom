@@ -16,7 +16,7 @@ from urllib.parse import quote, urlencode, urlsplit
 
 from server.auth import machines
 from server.clients import gdrive, gdrive_push, linear, notion
-from server.core import leases
+from server.core import leases, source_context
 from server.core.ch import get_client, sequential_reads
 from server.core.errors import (
     BadConfigError,
@@ -107,6 +107,8 @@ async def _source(input: PushSourceInput) -> KnowledgeSource:
     sources._require_native(src)
     sources._require_served(src)
     await sources._require_source_namespace(src.org, src.namespace)
+    # The call's ledger row books to the source it set up or read.
+    source_context.note(src.source_id)
     return src
 
 

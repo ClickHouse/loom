@@ -253,11 +253,24 @@ class LoomClientTest {
     assertFalse(seen.get(0).body().has("as_of"));
 
     answer(200, "{\"found\":false,\"verdict\":\"no_recorded_assertion\","
-        + "\"coverage\":{\"complete\":true}}");
+        + "\"coverage\":{\"clock\":\"record\",\"complete\":true}}");
     GetResult r = client(null).get("seat_pref", null, at);
     assertFalse(r.found());
     assertEquals("no_recorded_assertion", r.raw().get("verdict").asText());
     assertEquals("2030-01-01T00:00:00Z", seen.get(1).body().get("as_of").asText());
+  }
+
+  @Test
+  void aPresentTimeBlockDoesNotAnswerATimeField() {
+    // search.query answers a coverage block on every request; with no clock it is today's.
+    answer(200, "{\"results\":[],\"coverage\":{\"complete\":true,\"summary\":\"x\"}}");
+    LoomException e =
+        assertThrows(
+            LoomException.class,
+            () ->
+                client(null)
+                    .call("search.query", Map.of("query", "q", "as_of", "2030-01-01T00:00:00Z")));
+    assertEquals(LoomClient.PAST_TIME_NOT_ANSWERED, e.code());
   }
 
   @Test

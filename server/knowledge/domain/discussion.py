@@ -13,7 +13,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from bisect import bisect_right
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal, Protocol, get_args
@@ -250,14 +250,14 @@ def offset_text(ms: int, precision: str, *, file: int = 1, files: int = 1) -> st
     return f"{clock_text(ms)} into the recording"
 
 
-def speakers_of(turns: Sequence[Turn]) -> tuple[str, ...]:
-    """The turns' distinct non-empty speaker labels in the order they first speak,
-    compared by `normalize_name`, each in its first spelling."""
+def speakers_of(labels: Iterable[str]) -> tuple[str, ...]:
+    """The distinct non-empty speaker `labels` in the order they first speak, compared by
+    `normalize_name`, each in its first spelling."""
     seen: dict[str, str] = {}
-    for t in turns:
-        key = normalize_name(t.speaker)
+    for label in labels:
+        key = normalize_name(label)
         if key and key not in seen:
-            seen[key] = t.speaker
+            seen[key] = label
     return tuple(seen.values())
 
 

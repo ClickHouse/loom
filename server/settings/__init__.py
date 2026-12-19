@@ -115,6 +115,15 @@ ENDPOINT_SETTINGS = frozenset(
     }
 )
 
+# The names of the settings that hold or queue a vector index build or bound its parts,
+# as `server.core.vectors.index.budget` answers with them: a `build` row's `limit`, the
+# status's `budget_limit`.
+VECTOR_BUDGET_SETTING = "vector_index_memory_budget_bytes"
+VECTOR_ORG_SHARE_SETTING = "vector_index_memory_org_share_max"
+VECTOR_BUILDS_SETTING = "vector_index_builds_in_flight"
+VECTOR_ORG_BUILDS_SETTING = "vector_index_builds_in_flight_per_org"
+VECTOR_PART_BUDGET_SETTING = "vector_index_part_budget"
+
 # What `storage=chdb` (Loom Lite) changes from the server's defaults (`_lite_defaults`).
 LITE_DEFAULTS: dict[str, Any] = {
     "auth_required": False,
@@ -485,6 +494,11 @@ __all__ = [
     "FULL_SYNC_INTERVAL_SETTING",
     "OUTBOUND_HOSTS_MODE_SETTING",
     "Settings",
+    "VECTOR_BUDGET_SETTING",
+    "VECTOR_BUILDS_SETTING",
+    "VECTOR_ORG_BUILDS_SETTING",
+    "VECTOR_ORG_SHARE_SETTING",
+    "VECTOR_PART_BUDGET_SETTING",
     "WRITE_RECONNECTS_S",
     "is_builtin_cohere",
     "log_unknown_env_keys",

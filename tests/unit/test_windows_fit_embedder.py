@@ -62,7 +62,8 @@ def _assert_fits(chunks: list[Any], counter: TokenCounter, most: int) -> None:
 
 
 def test_the_fixtures_cover_every_class() -> None:
-    assert sorted(p.name for p in FIXTURES.iterdir()) == sorted(SHAPES)
+    texts = [p.name for p in FIXTURES.iterdir() if not p.name.endswith(".turns.json")]
+    assert sorted(texts) == sorted(SHAPES)
     assert {cls for _, cls in SHAPES.values()} == set(CONTENT_CLASSES)
 
 

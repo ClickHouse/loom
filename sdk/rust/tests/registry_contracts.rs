@@ -7742,9 +7742,9 @@ fn conversation_search() {
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
-        encoded["namespaces_skipped"],
-        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
-        "conversation.search:namespaces_skipped"
+        encoded["coverage"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "conversation.search:coverage"
     );
     assert_eq!(
         encoded["lexical_truncated"],
@@ -8956,6 +8956,36 @@ fn cost_summary() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "cost.summary:group_by_values"
     );
+    assert_eq!(
+        encoded["total_storage_bytes"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "cost.summary:total_storage_bytes"
+    );
+    assert_eq!(
+        encoded["total_index_memory_bytes"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "cost.summary:total_index_memory_bytes"
+    );
+    assert_eq!(
+        encoded["total_compute_cpu_s"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "cost.summary:total_compute_cpu_s"
+    );
+    assert_eq!(
+        encoded["total_estimated_cost_usd"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "cost.summary:total_estimated_cost_usd"
+    );
+    assert_eq!(
+        encoded["estimated"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "cost.summary:estimated"
+    );
+    assert_eq!(
+        encoded["compute_from"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "cost.summary:compute_from"
+    );
 }
 #[test]
 fn cost_budget_status() {
@@ -9023,6 +9053,11 @@ fn cost_record_turns() {
         encoded["turns_dated_ahead"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "cost.record_turns:turns_dated_ahead"
+    );
+    assert_eq!(
+        encoded["reasoning_dropped"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "cost.record_turns:reasoning_dropped"
     );
 }
 #[test]
@@ -11279,6 +11314,11 @@ fn admin_users() {
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "admin.users:total_active_last_7d"
     );
+    assert_eq!(
+        encoded["org_admin_count"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "admin.users:org_admin_count"
+    );
 }
 #[test]
 fn instance_export() {
@@ -12809,16 +12849,6 @@ fn search_query() {
         encoded["conversations"],
         serde_json::from_str::<serde_json::Value>("{}").unwrap(),
         "search.query:conversations"
-    );
-    assert_eq!(
-        encoded["withheld"],
-        serde_json::from_str::<serde_json::Value>("null").unwrap(),
-        "search.query:withheld"
-    );
-    assert_eq!(
-        encoded["namespaces_skipped"],
-        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
-        "search.query:namespaces_skipped"
     );
 }
 #[test]
@@ -19373,9 +19403,9 @@ fn skill_list() {
         "skill.list:next_cursor"
     );
     assert_eq!(
-        encoded["namespaces_skipped"],
-        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
-        "skill.list:namespaces_skipped"
+        encoded["coverage"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "skill.list:coverage"
     );
     assert_eq!(
         encoded["namespaces_not_listed"],
@@ -20187,6 +20217,16 @@ fn knowledge_vector_search_status() {
         "knowledge.vector_search_status:memory_bytes"
     );
     assert_eq!(
+        encoded["memory_counted_by"],
+        serde_json::from_str::<serde_json::Value>("\"block_capacity\"").unwrap(),
+        "knowledge.vector_search_status:memory_counted_by"
+    );
+    assert_eq!(
+        encoded["budget_limit"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.vector_search_status:budget_limit"
+    );
+    assert_eq!(
         encoded["reference"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.vector_search_status:reference"
@@ -20262,6 +20302,16 @@ fn knowledge_vector_search_set() {
         encoded["memory_bytes"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "knowledge.vector_search_set:memory_bytes"
+    );
+    assert_eq!(
+        encoded["memory_counted_by"],
+        serde_json::from_str::<serde_json::Value>("\"block_capacity\"").unwrap(),
+        "knowledge.vector_search_set:memory_counted_by"
+    );
+    assert_eq!(
+        encoded["budget_limit"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.vector_search_set:budget_limit"
     );
     assert_eq!(
         encoded["reference"],

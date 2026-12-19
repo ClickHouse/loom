@@ -7,6 +7,7 @@ from pydantic import ValidationError
 
 from server.memory.api.models_loom_search import LiveSearchResults, SearchInput, SearchOutput
 from server.transport.mcp_runs import caller_session
+from tests.unit._search_plan import SEARCHED
 
 
 def _hit() -> dict[str, str]:
@@ -27,6 +28,7 @@ def _output() -> SearchOutput:
             "profile": {"results": []},
             "conversations": {"results": []},
             "live": {"results": [_hit()]},
+            "coverage": SEARCHED,
         }
     )
 
@@ -39,7 +41,7 @@ def test_live_search_requires_an_explicit_boolean_and_is_absent_by_default() -> 
     for value in ("true", "false", 1, 0, None, [], {}):
         with pytest.raises(ValidationError):
             SearchInput.model_validate({**base, "live": value})
-    assert "live" not in SearchOutput().model_dump(mode="json")
+    assert "live" not in SearchOutput(coverage=SEARCHED).model_dump(mode="json")
 
 
 def test_live_results_bound_every_private_field_and_do_not_become_served_keys() -> None:
@@ -50,6 +52,7 @@ def test_live_results_bound_every_private_field_and_do_not_become_served_keys() 
         {
             "memory": {"results": [{"memory_key": "indexed-key", "namespace": "scope"}]},
             "live": {"results": [hit]},
+            "coverage": SEARCHED,
         }
     )
     expected = {**hit, "live": True}

@@ -346,7 +346,7 @@ def hit_discussion(
         else [],
         turns=[wire_turn(t, base=span.base, limit=span.limit) for t in listed],
         turn_count=len(cited),
-        speakers=list(discussion.speakers_of(cited)[: discussion.MAX_HIT_TURNS]),
+        speakers=list(discussion.speakers_of(t.speaker for t in cited)[: discussion.MAX_HIT_TURNS]),
         turns_truncated=all_turns and len(cited) > discussion.MAX_HIT_TURNS,
     )
 
