@@ -3227,6 +3227,7 @@ OPS: dict[str, OpSpec] = {
         200,
         True,
         False,
+        replays=False,
     ),
     "instance.bundle.get_part": OpSpec(
         "instance.bundle.get_part",
