@@ -7,12 +7,12 @@ repository entry whose `scip_producer` is "go" it compares `git_head` with
 the LOCAL bare clone code_ingest already advanced — never the network),
 works out which Go modules the window touched (the nearest `go.mod` above
 every changed `.go` / `go.mod` / `go.sum`, and each module in the directory of a
-changed `go.work` or `go.work.sum` or below it; the first run with no watermark
-is every module), runs `run_go_monorepo_delta.sh` in DELTA_OUT_DIR mode over
-those modules only (scip-go per module, repository-relative paths, generated
-documents dropped) and applies each module's
-JSON delta in-process through the same validated apply path the upload ops
-use.
+changed `go.work` or `go.work.sum` or below it, or of a `go.work` above a changed
+`go.mod` or `go.sum`, a workspace's; the first run with no watermark is every module),
+runs `run_go_monorepo_delta.sh` in DELTA_OUT_DIR mode over those modules only
+(scip-go per module, repository-relative paths, generated documents dropped) and
+applies each module's JSON delta in-process through the same validated apply path the
+upload ops use.
 
 scip-go indexes a module whole (a type-checked build), so a window that
 touched three of hundreds of modules costs three module builds, not the tree; the
@@ -123,7 +123,7 @@ from server.core.paths import SCIP_HARNESS_DIR
 from server.settings import settings
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Iterable
+    from collections.abc import AsyncIterator, Collection, Iterable
     from datetime import datetime
 
     from server.code.domain.index.repos import RepoConfig
@@ -206,14 +206,18 @@ def _which(name: str, extra_dir: str) -> bool:
     return any((Path(d) / name).exists() for d in dirs if d)
 
 
-def modules_for_window(changed: list[str], module_dirs: list[str]) -> list[str]:
+def modules_for_window(
+    changed: list[str], module_dirs: list[str], workspaces: Collection[str] = ()
+) -> list[str]:
     """The module directories a window's changed paths fall under: the
     nearest `go.mod` directory above each path (the module index rule, `_nearest`), and
     each module in the directory of a `go.work` or `go.work.sum` the window added, changed
-    or deleted, or below it (`_workspace_changed`), '.' for the root module; pure, sorted,
-    deduplicated. The go command reads that workspace for each such module, whether its
-    `use` directives name the module, which then builds against the workspace's modules
-    and `replace` directives, or not, and it refuses the module."""
+    or deleted, or below it (`_workspace_changed`), and in each of `workspaces`, the
+    workspaces a changed `go.mod` or `go.sum` is in (`_sibling_workspaces`), or below it,
+    '.' for the root module; pure, sorted, deduplicated. The go command reads that
+    workspace for each such module, whether its `use` directives name the module, which
+    then builds against the workspace's modules and `replace` directives, or not, and it
+    refuses the module."""
     dirs = {d.strip("/") for d in module_dirs}
     out: set[str] = set()
     for path in changed:
@@ -221,10 +225,33 @@ def modules_for_window(changed: list[str], module_dirs: list[str]) -> list[str]:
         if owns_path("go", path) or posixpath.basename(path) in _MODULE_FILES:
             if module := _nearest(path, dirs):
                 out.add(module)
-    if any(posixpath.basename(p) in _WORKSPACE_FILES for p in changed):
+    if workspaces or any(posixpath.basename(p) in _WORKSPACE_FILES for p in changed):
         reach = set(changed)
-        out |= {d or "." for d in dirs if _workspace_changed(d, reach)}
+        out |= {d or "." for d in dirs if _module_file_changed(d or ".", reach, workspaces)}
     return sorted(out)
+
+
+def _sibling_workspaces(checkout: Path, changed: Collection[str]) -> set[str]:
+    """The directories ('' for the root) of the workspaces a changed `go.mod` or `go.sum`
+    among `changed` is in: each one at or above it that holds a `go.work`, in the checkout
+    at the target or among `changed` (a `go.work` the window deleted, or added). In
+    workspace mode the go command runs MVS over the requirements of every module the
+    `go.work` uses and applies their `replace` directives workspace-wide, so the change can
+    move the edges of each module of it; every module in that directory or below it stands
+    for those the `go.work` uses, as one outside it reads no `go.work` there. Reads the
+    checkout: a caller calls it in a thread."""
+    names = set(changed)
+    out: set[str] = set()
+    for path in names:
+        directory, _, name = path.rpartition("/")
+        if name not in _MODULE_FILES:
+            continue
+        for d in _dirs_up(directory):
+            if d not in out and (
+                posixpath.join(d, "go.work") in names or (checkout / d / "go.work").is_file()
+            ):
+                out.add(d)
+    return out
 
 
 def module_files(paths: Iterable[str], module_dirs: list[str], modules: set[str]) -> list[str]:
@@ -266,17 +293,21 @@ def _nearest(path: str, dirs: set[str]) -> str | None:
     return None
 
 
-def _module_file_changed(module: str, changed: set[str]) -> bool:
+def _module_file_changed(
+    module: str, changed: Collection[str], workspaces: Collection[str] = ()
+) -> bool:
     """Whether `changed` holds the module's own `go.mod` or `go.sum`, or a `go.work` or
-    `go.work.sum` in its directory or one above it (`_workspace_changed`), which can move
-    any edge of it: `run_go_monorepo_delta.sh` then indexes every file of the module."""
+    `go.work.sum` in its directory or one above it (`_workspace_changed`), or the module is
+    in one of `workspaces` or below it, those a changed `go.mod` or `go.sum` is in
+    (`_sibling_workspaces`), any of which can move any edge of it: `run_go_monorepo_delta.sh`
+    then indexes every file of the module."""
     prefix = "" if module == "." else f"{module}/"
-    return any(prefix + name in changed for name in _MODULE_FILES) or _workspace_changed(
-        module, changed
-    )
+    if any(prefix + name in changed for name in _MODULE_FILES):
+        return True
+    return _workspace_changed(module, changed) or not set(workspaces).isdisjoint(_dirs_up(module))
 
 
-def _workspace_changed(module: str, changed: set[str]) -> bool:
+def _workspace_changed(module: str, changed: Collection[str]) -> bool:
     """Whether `changed` holds a `go.work` or `go.work.sum` in the module's directory or
     one above it: the go command reads the first `go.work` it finds from the directory it
     runs in, the module's in its build, up, and the workspace's modules and `replace`
@@ -892,7 +923,8 @@ async def _runs(
             handed = await _handed_on(checkout, changed, dirs)
             answers[scip_commit] = reached = {*changed, *handed}
             retry = await _rebuilt_whole(repo, cfg, checkout, dirs, window, retry, handed, answers)
-        touched = [m for m in modules_for_window(changed, dirs) if m not in retry]
+        siblings = await asyncio.to_thread(_sibling_workspaces, checkout, changed)
+        touched = [m for m in modules_for_window(changed, dirs, siblings) if m not in retry]
         unowned = (await asyncio.to_thread(_by_module, reached, dirs)).get(None, set())
     runs: dict[str, list[str]] = {}
     for module, base in retry.items():
@@ -1132,7 +1164,8 @@ async def _apply_run(
     answered = await asyncio.to_thread(_by_module, reached, dirs)  # a full run's every path
     # only a module this run selected answers for its files, whatever the output names
     asked = {m: answered.get(m, set()) for m in selected}
-    if base and (whole := {m for m in selected if _module_file_changed(m, reached)}):
+    siblings = await asyncio.to_thread(_sibling_workspaces, checkout, reached) if base else set()
+    if base and (whole := {m for m in selected if _module_file_changed(m, reached, siblings)}):
         # a window that changed the module's own go.mod or go.sum, or a go.work or
         # go.work.sum above it, built it whole
         tracked = await _tracked_files(checkout, whole)
@@ -1189,7 +1222,8 @@ async def _mark_unbuilt(
     await claim_tier_rows(repo, cfg.org, cfg.namespace)
     if base:
         paths = await asyncio.to_thread(module_files, reached, dirs, modules)
-        if whole := {m for m in modules if _module_file_changed(m, reached)}:
+        siblings = await asyncio.to_thread(_sibling_workspaces, checkout, reached)
+        if whole := {m for m in modules if _module_file_changed(m, reached, siblings)}:
             tracked = await _tracked_files(checkout, whole)
             paths += await asyncio.to_thread(module_files, tracked, dirs, whole)
         to_mark = set(await repo.scip_rowed_paths(cfg.org, cfg.namespace, sorted(set(paths))))

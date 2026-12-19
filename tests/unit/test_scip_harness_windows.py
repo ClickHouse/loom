@@ -821,6 +821,37 @@ def test_a_go_window_that_changes_a_workspace_file_builds_each_module_below_it_w
     assert (out / ".json").exists() == (where == ""), w.output
 
 
+@pytest.mark.parametrize("name", ["go.mod", "go.sum"])
+@pytest.mark.parametrize("workspace", ["", "sub", None], ids=["root", "nested", "none"])
+def test_a_go_window_that_changes_a_module_file_in_a_workspace_builds_each_module_of_it(
+    tmp_path: Path, name: str, workspace: str | None
+) -> None:
+    """In a workspace the go command runs MVS over the requirements of every module the
+    `go.work` uses, so a change to another module's `go.mod` or `go.sum` can move this
+    module's edges. The window changes only `sub/x/go.mod` or its `go.sum`: below a root
+    `go.work` the root module builds whole too, and its delta holds every document; below
+    `sub/go.work`, or with no `go.work`, the root module, above that workspace, has no
+    change of its own and writes no delta."""
+    w = _Window(tmp_path, "go")
+    (w.repo / "sub" / "x").mkdir(parents=True)
+    (w.repo / "sub" / "x" / "go.mod").write_text("module example.com/x\n")
+    (w.repo / "sub" / "x" / "x.go").write_text("package x\n")
+    if workspace is not None:
+        (w.repo / workspace / "go.work").write_text("go 1.22\n\nuse .\n")
+    w.base = _commit(w.repo, "add a module in a workspace")
+    (w.repo / "sub" / "x" / name).write_text(
+        "module example.com/x\n\nrequire example.com/dep v1.1.0\n"
+    )
+    head = _commit(w.repo, f"bump sub/x/{name}")
+    w.run(head, [w.path("a"), w.path("b")])
+    out = tmp_path / "out"
+    assert (out / "sub%2Fx.json").exists(), w.output
+    assert (out / ".json").exists() == (workspace == ""), w.output
+    if workspace == "":
+        delta = json.loads((out / ".json").read_text())
+        assert [f["path"] for f in delta["files"]] == [w.path("a"), w.path("b")]
+
+
 def test_a_go_window_that_cannot_be_diffed_fails_the_run(tmp_path: Path) -> None:
     """A git failure reading the module's window fails the run: read as no change, the
     module would be skipped and the worker would move its watermark past the window."""

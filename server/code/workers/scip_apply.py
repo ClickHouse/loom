@@ -24,8 +24,9 @@ import contextlib
 import hashlib
 import json
 import logging
+import posixpath
 import time
-from collections.abc import AsyncIterator, Callable, Iterable, Sequence
+from collections.abc import AsyncIterator, Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
@@ -968,27 +969,30 @@ async def _mark_unbuilt_modules(
 ) -> None:
     """Mark stale, at the batch's commit, each Go file with compiler rows that the batch
     does not list (`listed`), of a module whose `go.mod` changed, or in the directory of a
-    `go.work` that did or below it (`_GO_MANIFESTS`, `_reached_by`): the change can move a
-    callee every file of the module resolves in a dependency, their bytes kept, and this
-    batch, another module's, did not build them, as with a module the producer could not
-    build. The changed manifests are those the fast tier wrote again past the watermark's
-    stamp (`module_files_written_after`), read as `_mark_unlisted` reads its rows, and, in
-    the first of its two calls, those of the window from the watermark's commit to the
-    batch's, by the entry's mirror (`window_files_named`): a row the fast tier wrote before
-    the previous move is older than the stamp, and one an earlier batch's move did not read,
-    as its mirror lacked its commit and the fast tier had not written it, is in no later
-    window. A change both reads miss stays unmarked: one in a window no mirror here read
-    whose row is older than the previous move's stamp, and a deleted manifest outside a
-    window read, as the rows' age reads live rows only. A file's module is the nearest
-    `go.mod` above it (`_reached_by`): a nested module whose own `go.mod` stayed is not
-    marked, nor is a file below a changed `go.work` of a module above it, but where the read
-    of the module layout stopped at its cap (`go_module_dirs`). Nor is a file whose newest
-    build read each changed manifest that reaches it as the batch's commit holds it, as
-    another module's batch of that commit does (`_built_at`). A mark in force stands, but a
-    `REVISION_MARK`, which a later move ends once the file's row ties to its commit
-    (`end_tied_marks`), takes the mark at the batch's commit. The marks are written
-    `MARKS_PAGE` at a time."""
-    from server.code.app.index.scip_delta import go_module_dirs, window_files_named
+    `go.work` that did or below it, or in a workspace, the directory of a `go.work` of the
+    namespace or below it, where a `go.mod` there changed (`_GO_MANIFESTS`, `_reaching`):
+    the change can move a callee every file of the module resolves in a dependency, their
+    bytes kept, and this batch, another module's, did not build them, as with a module the
+    producer could not build. The changed manifests are those the fast tier wrote again past
+    the watermark's stamp (`module_files_written_after`), read as `_mark_unlisted` reads its
+    rows, and, in the first of its two calls, those of the window from the watermark's
+    commit to the batch's, by the entry's mirror (`window_files_named`): a row the fast tier
+    wrote before the previous move is older than the stamp, and one an earlier batch's move
+    did not read, as its mirror lacked its commit and the fast tier had not written it, is
+    in no later window. A change both reads miss stays unmarked: one in a window no mirror
+    here read whose row is older than the previous move's stamp, and a deleted manifest
+    outside a window read, as the rows' age reads live rows only. A file's module is the
+    nearest `go.mod` above it (`_reaching`): a nested module whose own `go.mod` stayed is
+    not marked, nor is a file below a changed `go.work` of a module above it, but where the
+    read of the module layout stopped at its cap (`go_named_dirs`), nor is a file whose
+    newest build read each changed manifest that reaches it as the batch's commit holds it,
+    as another module's batch of that commit does (`_built_at`). A mark in force stands, but
+    a `REVISION_MARK`, which a later move ends once the file's row ties to its commit
+    (`end_tied_marks`), takes the mark at the batch's commit. The namespace's `go.work`
+    files are read only where a `go.mod` changed, and one past their read's cap is taken at
+    the root. Each file costs its depth, in a thread. The marks are written `MARKS_PAGE` at
+    a time."""
+    from server.code.app.index.scip_delta import go_named_dirs, window_files_named
     from server.code.domain.index.state import REVISION_MARK, SCIP_STALE_PREFIX
     from server.core.ch import own_write_reads
     from server.core.ch_params import chunks
@@ -1019,14 +1023,19 @@ async def _mark_unbuilt_modules(
         return
     with own_write_reads():
         rowed = await repo.live_scip_rowed_paths(org, ns)
-    modules, cut = await go_module_dirs(repo, org, ns)
     every = [*changed, *window]
-    modules |= {p.rpartition("/")[0] for p in every if p.rpartition("/")[2] == "go.mod"}
-    reached = _reached_by(rowed - listed, every, modules, cut=cut)
-    reached -= await _built_at(
-        repo, org, ns, delta.commit, reached, written=changed, every=every, modules=modules, cut=cut
+    named = [p.rpartition("/") for p in every]
+    modules, cut = await go_named_dirs(repo, org, ns, "go.mod")
+    modules |= {d for d, _, name in named if name == "go.mod"}
+    workspaces: set[str] = set()
+    if any(name == "go.mod" for _, _, name in named):
+        found, works_cut = await go_named_dirs(repo, org, ns, "go.work")
+        workspaces = {""} if works_cut else found
+    # a file's directories, not the manifests times the files, off the loop
+    reach = await asyncio.to_thread(
+        _reaching, rowed - listed, every, modules, workspaces=workspaces, cut=cut
     )
-    asked = sorted(reached)
+    asked = sorted(set(reach) - await _built_at(repo, org, ns, delta.commit, reach, changed))
     prefix = f"{SCIP_STALE_PREFIX}go:"
     for start in range(0, len(asked), MARKS_PAGE):
         keys = [prefix + p for p in asked[start : start + MARKS_PAGE]]
@@ -1044,33 +1053,70 @@ async def _mark_unbuilt_modules(
 
 
 def _reached_by(
-    paths: Iterable[str], manifests: Iterable[str], modules: set[str], *, cut: bool = False
+    paths: Iterable[str],
+    manifests: Iterable[str],
+    modules: set[str],
+    *,
+    workspaces: Collection[str] = (),
+    cut: bool = False,
 ) -> set[str]:
-    """The Go files among `paths` that a change of one of `manifests` reaches, by their
-    module, the nearest of `modules` (every `go.mod` directory, '' for the root) above the
-    file (`scip_go_delta._nearest`): of a module whose `go.mod` is one of them, or of one in
-    the directory of a `go.work` that is one or below it, as the go command reads the first
-    `go.work` it finds from a module's directory up. Where `cut`, the read of `modules`
-    stopped at its cap (`go_module_dirs`), and for a file no module holds, which module
-    holds a file is not known, and a `go.work` reaches every file below its directory;
-    pure."""
+    """The Go files among `paths` that a change of one of `manifests` reaches
+    (`_reaching`); pure."""
+    return set(_reaching(paths, manifests, modules, workspaces=workspaces, cut=cut))
+
+
+def _reaching(
+    paths: Iterable[str],
+    manifests: Iterable[str],
+    modules: set[str],
+    *,
+    workspaces: Collection[str] = (),
+    cut: bool = False,
+) -> dict[str, set[str]]:
+    """Each Go file among `paths` that a change of one of `manifests` reaches, with those
+    that reach it, by its module, the nearest of `modules` (every `go.mod` directory, ''
+    for the root) above the file (`scip_go_delta._nearest`): the module's own `go.mod`; a
+    `go.work` in the module's directory or above it, as the go command reads the first
+    `go.work` it finds from a module's directory up; and, below a workspace, one of
+    `workspaces` (the directories of the namespace's `go.work` files) or of a changed
+    `go.work`, a `go.mod` in the workspace's directory or below it, as the go command
+    runs MVS over the requirements of every module the `go.work` uses and applies their
+    `replace` directives workspace-wide, and the modules in its directory or below stand
+    for those it uses. Where `cut`, the read of `modules` stopped at its cap
+    (`go_named_dirs`), and for a file no module holds, which module holds a file is not
+    known, and the file's own directories stand for its module's. A file costs its depth,
+    whatever the number of manifests: a caller with a namespace's files calls it in a
+    thread; pure."""
     from server.code.domain.index.compiler_tiers import owns_path
-    from server.code.workers.scip_go_delta import _nearest
+    from server.code.workers.scip_go_delta import _dirs_up, _nearest
 
-    named = [p.rpartition("/") for p in manifests]
-    moved = {d for d, _, name in named if name == "go.mod"}
-    workspaces = {d for d, _, name in named if name == "go.work"}
-
-    def reached(path: str) -> bool:
+    changed = set(manifests)
+    named = [p.rpartition("/") for p in changed]
+    works = {*workspaces, *(d for d, _, name in named if name == "go.work")}
+    # each workspace's directory -> the changed `go.mod` files in it or below it
+    below: dict[str, set[str]] = {}
+    for d, _, name in named:
+        if name == "go.mod":
+            for w in _dirs_up(d):
+                if w in works:
+                    below.setdefault(w, set()).add(posixpath.join(d, name))
+    out: dict[str, set[str]] = {}
+    for path in paths:
+        if not owns_path("go", path):
+            continue
         found = _nearest(path, modules)
         module = "" if found == "." else found
-        if module is not None and module in moved:
-            return True
-        if cut or module is None:
-            return any(not w or path.startswith(f"{w}/") for w in workspaces)
-        return any(not w or module == w or module.startswith(f"{w}/") for w in workspaces)
-
-    return {p for p in paths if owns_path("go", p) and reached(p)}
+        hits: set[str] = set()
+        if module is not None and (own := posixpath.join(module, "go.mod")) in changed:
+            hits.add(own)
+        ups = _dirs_up(posixpath.dirname(path)) if cut or module is None else _dirs_up(module)
+        for d in ups:
+            if (work := posixpath.join(d, "go.work")) in changed:
+                hits.add(work)
+            hits |= below.get(d, set())
+        if hits:
+            out[path] = hits
+    return out
 
 
 async def _built_at(
@@ -1078,37 +1124,29 @@ async def _built_at(
     org: str,
     ns: str,
     commit: str,
-    reached: set[str],
-    *,
+    reach: dict[str, set[str]],
     written: list[str],
-    every: list[str],
-    modules: set[str],
-    cut: bool = False,
 ) -> set[str]:
-    """Of the files a manifest change `reached` (`_reached_by`), those whose newest build
-    read each manifest of `every` that reaches the file as `commit` holds it, by the
-    entry's mirror (`built_against`): another module's batch of `commit` applied the file,
-    or a batch or pass of an earlier commit with the same bytes of those manifests did,
-    as when the fast tier wrote again past the stamp a `go.mod` that the window to `commit`
-    left as it was. A manifest the fast tier wrote past the watermark's stamp (`written`)
-    whose row holds bytes `commit` lacks (`uncovered_of`, a fast tier ahead of the batch)
-    is a change no such build read, and a file it reaches is not among them. None is
-    where no mirror here holds `commit` or a read of it fails."""
+    """Of the files a manifest change reaches, each with the manifests that reach it
+    (`reach`, `_reaching`), those whose newest build read each of those as `commit` holds
+    it, by the entry's mirror (`built_against`): another module's batch of `commit`
+    applied the file, or a batch or pass of an earlier commit with the same bytes of those
+    manifests did, as when the fast tier wrote again past the stamp a `go.mod` that the
+    window to `commit` left as it was. A manifest the fast tier wrote past the watermark's
+    stamp (`written`) whose row holds bytes `commit` lacks (`uncovered_of`, a fast tier
+    ahead of the batch) is a change no such build read, and a file it reaches is not among
+    them. None is where no mirror here holds `commit` or a read of it fails."""
     from server.code.app.index.scip_delta import built_against, uncovered_of
     from server.core.ch import own_write_reads
 
-    if not reached:
+    if not reach:
         return set()
     later = await uncovered_of(repo, org, ns, commit, sorted(set(written))) if written else set()
-    if not (asked := reached - _reached_by(reached, later, modules, cut=cut)):
+    if not (asked := {p: hits for p, hits in reach.items() if not hits & later}):
         return set()
     with own_write_reads():
         rows = await repo.scip_row_commits(org, ns, sorted(asked))
-    reach: dict[str, set[str]] = {p: set() for p in asked}
-    for manifest in set(every):
-        for p in _reached_by(asked, [manifest], modules, cut=cut):
-            reach[p].add(manifest)
-    return await built_against(org, ns, commit, rows, reach)
+    return await built_against(org, ns, commit, rows, asked)
 
 
 async def _stored_parts(

@@ -18,8 +18,8 @@
 #                  changed or deleted, and its own under a go.mod the window
 #                  deleted below it, or every document of a module whose own
 #                  go.mod or go.sum it changed, or a go.work or go.work.sum in
-#                  the module's directory or above it; a module with none is
-#                  skipped)
+#                  the module's directory or above it, or any go.mod or go.sum
+#                  below a go.work there; a module with none is skipped)
 #
 # Env: LOOM_API_KEY (writer; upload mode), SCIP_GO, PYTHON, GOFLAGS, MODULES_FILE
 # (a NUL-separated list of module dirs to run instead of every go.mod; e.g. the ones
@@ -269,12 +269,18 @@ run_module() {
     # or API) with no Go file changed, and so can a go.work or go.work.sum in its
     # directory or one above it: go reads the first go.work it finds from the module's
     # directory up, and the workspace's modules and replace directives can retarget any
-    # import. The worker runs the module for either: the module builds and its delta
-    # holds every document.
+    # import. In a workspace, MVS runs over the requirements of every module the go.work
+    # uses and applies their replace directives workspace-wide, so a go.mod or go.sum
+    # anywhere below a go.work the checkout holds there can move them too. The worker runs
+    # the module for each: the module builds and its delta holds every document.
     local manifests=("${prefix:+$spec/}go.mod" "${prefix:+$spec/}go.sum") up=$prefix up_spec
     while :; do
       literal_pathspec up_spec "$up"
       manifests+=("${up:+$up_spec/}go.work" "${up:+$up_spec/}go.work.sum")
+      if [[ -f "$CHECKOUT/${up:+$up/}go.work" ]]; then
+        manifests+=("${up:+$up_spec/}go.mod" "${up:+$up_spec/}go.sum"
+          "${up:+$up_spec/}*/go.mod" "${up:+$up_spec/}*/go.sum")
+      fi
       [[ -n "$up" ]] || break
       case $up in
         */*) up=${up%/*} ;;

@@ -11131,7 +11131,8 @@ in ClickHouse as before.
      `code_scip_apply` also marks, at the batch's commit, each changed Go file with
      compiler rows that an uploaded Go batch does not hold, before the batch moves
      `scip_commit_go`, and each file the batch does not hold, changed or not, of a module
-     whose `go.mod` changed, or in the directory of a `go.work` that did or below it (a
+     whose `go.mod` changed, or in the directory of a `go.work` that did or below it, or in
+     that of one of the namespace's `go.work` files with a changed `go.mod` below it (a
      manifest row the fast tier wrote past the watermark's time, or one the window from the
      watermark's commit to the batch's changes in the entry's mirror; with more `go.mod`
      files than the 4,000 the read of the layout takes, every file below the `go.work`),
@@ -11164,9 +11165,11 @@ in ClickHouse as before.
      run N-1 makes from the cleared watermark leaves them until N's next pass. N's
      harness builds a module whose own `go.mod` or `go.sum` a window changed and applies
      every file its index holds, and N runs and builds so each module in the directory of a
-     `go.work` or `go.work.sum` the window changed or below it; N-1's skips the module when
-     no Go file changed, and N-1 runs no module for a workspace file, so its files keep the
-     edges of the module's last build, as they do on N-1 alone. N's pass also marks a
+     `go.work` or `go.work.sum` the window changed or below it, and each one below a
+     `go.work` there whose window changed any `go.mod` or `go.sum` below it; N-1's skips the
+     module when no Go file changed, and N-1 runs no module for a workspace file or for
+     another module's `go.mod`, so its files keep the edges of the module's last build, as
+     they do on N-1 alone. N's pass also marks a
      changed Go file with compiler rows that its module's build leaves out of the index,
      any such file of a module whose own `go.mod` or `go.sum`, or a workspace file above
      it, the window changed, and in a full run each Go file with rows that a module it

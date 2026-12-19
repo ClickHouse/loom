@@ -143,6 +143,31 @@ def test_a_changed_workspace_file_selects_every_module_in_its_directory_or_below
     assert w.modules_for_window(["docs/go.work", "svc/notgo.work"], mods) == []
 
 
+def test_a_module_file_change_in_a_workspace_selects_every_module_below_the_workspace(
+    tmp_path: Path,
+) -> None:
+    """In workspace mode the go command runs MVS over the requirements of every module the
+    `go.work` uses and applies their `replace` directives workspace-wide, so a change to
+    `a/go.mod` or `a/go.sum` alone can move the edges of `b`. The workspaces such a change
+    is in are the directories of the `go.work` files at or above it that the checkout holds
+    at the target or the window changed (`_sibling_workspaces`), and it selects every
+    module in each or below it, over the modules the `go.work` uses: a module outside the
+    directory reads no `go.work` there. Without one it selects its own module alone."""
+    mods = ["a", "b", "lib", "tools/gen", "tools/x"]
+    assert w.modules_for_window(["a/go.mod"], mods) == ["a"]
+    assert w.modules_for_window(["a/go.mod"], mods, {""}) == mods
+    assert w.modules_for_window(["tools/gen/go.sum"], mods, {"tools"}) == ["tools/gen", "tools/x"]
+    assert w._module_file_changed("b", {"a/go.mod"}, {""})
+    assert not w._module_file_changed("b", {"a/go.mod"}, set())
+    assert not w._module_file_changed("lib", {"tools/gen/go.mod"}, {"tools"})
+    co = tmp_path / "co"
+    (co / "tools").mkdir(parents=True)
+    (co / "tools" / "go.work").write_text("go 1.22\n\nuse ./gen\n")
+    assert w._sibling_workspaces(co, {"tools/gen/go.mod", "a/x.go"}) == {"tools"}
+    assert w._sibling_workspaces(co, {"a/go.mod"}) == set()
+    assert w._sibling_workspaces(co, {"a/go.mod", "go.work"}) == {""}  # deleted at the target
+
+
 def test_module_files_names_the_go_files_of_the_modules_asked_for() -> None:
     mods = ["", "svc", "svc/internal/tool", "lib"]
     paths = [
@@ -721,7 +746,7 @@ async def test_a_window_with_no_go_change_keeps_the_note(monkeypatch, tmp_path: 
     note = tier_health.unavailable(None, "go", _PRIVATE.removeprefix("skip "), t0).to_json()
     state = {"git_head": "c" * 40, "scip_commit_go": "b" * 40, "tier_health:go": note}
     monkeypatch.setattr(w, "_changed_paths", AsyncMock(return_value=["README.md"]))
-    monkeypatch.setattr(w, "modules_for_window", lambda changed, dirs: [])
+    monkeypatch.setattr(w, "modules_for_window", lambda changed, dirs, workspaces=(): [])
     await _one_pass(monkeypatch, tmp_path, state, "")
     assert state["tier_health:go"] == note and state["scip_commit_go"] == "c" * 40
 
@@ -1276,6 +1301,7 @@ async def _retiring_pass(
     clone_holds_target: bool = True,
     edges_only: frozenset[str] = frozenset(),
     changed_from: dict[str, list[str]] | None = None,
+    at_target: tuple[str, ...] = (),
 ) -> tuple[
     AsyncMock, list[tuple[str, list[str], list[str], list[str]]], list[tuple[str, list[str]]]
 ]:
@@ -1285,7 +1311,7 @@ async def _retiring_pass(
     `gone_at_target` (in a bare clone that holds the target unless `clone_holds_target`
     is false) and the tier holding compiler rows for `rows`, of them edges alone for
     `edges_only` (which the symbols' own read, `live_scip_paths`, lacks), its marks in
-    `state`.
+    `state`, the checkout holding the files `at_target` names.
     The harness writes each module's output as `outputs` names it, under (base, module)
     for a run from that base ("--full" for a full run) or else under the module: a delta (`files`,
     `skipped`, `deleted`; an unnamed module's holds nothing), `"skip"` for nothing to
@@ -1368,7 +1394,14 @@ async def _retiring_pass(
         return clone_holds_target and sha == state["git_head"]
 
     _host(monkeypatch, tmp_path)
-    monkeypatch.setattr(w, "git", AsyncMock())
+
+    async def checked_out(cwd: Path, *args: str, **kw: Any) -> None:
+        if args[:1] == ("checkout",):  # the files of the checkout at the target a test reads
+            for path in at_target:
+                (cwd / path).parent.mkdir(parents=True, exist_ok=True)
+                (cwd / path).write_text("")
+
+    monkeypatch.setattr(w, "git", checked_out)
     monkeypatch.setattr(w, "_run_harness", fake_harness)
     monkeypatch.setattr(scip_delta, "apply_delta", apply)
     monkeypatch.setattr(scip_delta, "uncovered_of", AsyncMock(return_value=set()))
@@ -1529,6 +1562,47 @@ async def test_a_window_that_changes_only_a_go_work_builds_every_module_below_it
         f"scip_stale:go:{p}": f"unbuilt:{b}" for p in unbuilt
     }
     assert json.loads(state["scip_commit_go_retry"]) == dict.fromkeys(["b", "v1", "v2"], b)
+    assert state["scip_commit_go"] == c
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sibling", ["builds", "broken"])
+@pytest.mark.parametrize("workspace", [True, False], ids=["root-go-work", "no-go-work"])
+async def test_a_go_mod_change_in_a_workspace_builds_each_module_of_it_whole(
+    monkeypatch, tmp_path: Path, sibling: str, workspace: bool
+) -> None:
+    """A root `go.work` uses `./a` and `./b`, both of which require `example.com/dep`, and
+    `b/y.go` calls into it. The window bumps only `a/go.mod`: the workspace's MVS can move
+    `b`'s edges too, so `b` runs whole beside `a`, and its delta applies `b/y.go`, or, where
+    `b` fails, each of its files with rows stays marked with the run's base. Without the
+    `go.work`, `a` runs alone."""
+    b, c = "b" * 40, "c" * 40
+    state = {"git_head": c, "scip_commit_go": b}
+    tracked = ["a/go.mod", "a/x.go", "b/go.mod", "b/y.go", "b/z.go", "go.work"]
+    rows = {"a/x.go", "b/y.go", "b/z.go"}
+    outputs = {"a": {"files": ["a/x.go"]}, "b": {"files": ["b/y.go", "b/z.go"]}}
+    if sibling == "broken":
+        outputs["b"] = "broken"
+    _, applies, calls = await _retiring_pass(
+        monkeypatch,
+        tmp_path,
+        state,
+        dirs=["a", "b"],
+        changed=["a/go.mod"],
+        tracked=tracked,
+        rows=rows,
+        outputs=outputs,
+        at_target=("go.work",) if workspace else (),
+    )
+    assert calls == [(b, ["a", "b"] if workspace else ["a"])]
+    assert (c, ["a/x.go"], [], []) in applies
+    unbuilt = {k for k, v in _marks(state).items() if v.startswith("unbuilt:")}
+    if workspace and sibling == "builds":
+        assert (c, ["b/y.go", "b/z.go"], [], []) in applies
+    if workspace and sibling == "broken":
+        assert unbuilt == {"scip_stale:go:b/y.go", "scip_stale:go:b/z.go"}
+    else:
+        assert unbuilt == set()
     assert state["scip_commit_go"] == c
 
 

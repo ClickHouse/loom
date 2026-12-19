@@ -495,7 +495,9 @@ async def test_the_go_tier_applies_the_root_module_delta(monkeypatch, tmp_path: 
 async def test_a_go_window_refuses_more_deltas_than_its_modules(monkeypatch, tmp_path) -> None:
     _go_host(monkeypatch, tmp_path)
     monkeypatch.setattr(scip_go_delta, "_changed_paths", AsyncMock(return_value=["svc/a.go"]))
-    monkeypatch.setattr(scip_go_delta, "modules_for_window", lambda changed, dirs: ["svc"])
+    monkeypatch.setattr(
+        scip_go_delta, "modules_for_window", lambda changed, dirs, workspaces=(): ["svc"]
+    )
 
     async def harness(co, base, head, out_dir, modules, cfg):
         assert base == "a" * 40 and modules == ["svc"]  # a window, not a full run
@@ -516,7 +518,9 @@ async def test_a_go_window_refuses_more_deltas_than_its_modules(monkeypatch, tmp
 async def test_a_go_window_refuses_a_linked_delta(monkeypatch, tmp_path, target) -> None:
     _go_host(monkeypatch, tmp_path)
     monkeypatch.setattr(scip_go_delta, "_changed_paths", AsyncMock(return_value=["svc/a.go"]))
-    monkeypatch.setattr(scip_go_delta, "modules_for_window", lambda changed, dirs: ["svc"])
+    monkeypatch.setattr(
+        scip_go_delta, "modules_for_window", lambda changed, dirs, workspaces=(): ["svc"]
+    )
 
     async def harness(co, base, head, out_dir, modules, cfg):
         assert base == "a" * 40 and modules == ["svc"]  # a window, not a full run

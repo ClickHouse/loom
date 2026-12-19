@@ -996,9 +996,10 @@ async def _window_reached(
     since the kept one. `commits` is the watermark's, the kept and the base, and `moved`
     the files each of the two windows added or deleted."""
     held, kept, base = commits
-    modules = await _workspace_layout(repo, org, ns, tier, {*changed, *since_kept})
-    kept_reach = _reach(tier, since_kept, moved[1], modules=modules) if kept else set()
-    reach = _reach(tier, changed, moved[0], modules=modules)
+    modules, works = await _workspace_layout(repo, org, ns, tier, {*changed, *since_kept})
+    layout = {"modules": modules, "workspaces": works}
+    kept_reach = _reach(tier, since_kept, moved[1], **layout) if kept else set()
+    reach = _reach(tier, changed, moved[0], **layout)
     if not (kept_reach if covered else reach or kept_reach):
         return ()
     with own_write_reads():
@@ -1073,43 +1074,53 @@ async def _late_unbuilt(
         raise RuntimeError(f"no mirror here holds {commit[:12]}, which the watermark follows")
     with own_write_reads():
         rowed = await repo.scip_rowed_paths(org, ns, sorted(written))
-    modules = await _workspace_layout(repo, org, ns, tier, changed)
-    reach = _reach(tier, changed, moved, modules=modules)
+    modules, works = await _workspace_layout(repo, org, ns, tier, changed)
+    reach = _reach(tier, changed, moved, modules=modules, workspaces=works)
     window = f"{WINDOW_MARK}{commit}..{later}"
     reached = tuple((p, window) for p in sorted(rowed - changed) if _under(p, reach))
     return Unbuilt(tuple(sorted(rowed & changed)), commit, reached)
 
 
 _GO_WORKSPACE_FILES = ("go.work", "go.work.sum")
-# The `go.mod` files a read of a namespace's module layout returns at most
-# (`go_module_dirs`), the cap of `live_paths_named`.
+# The `go.mod` or `go.work` files a read of a namespace's Go layout returns at most
+# (`go_named_dirs`), the cap of `live_paths_named`.
 _GO_MODULES_READ = 4000
 
 
-async def go_module_dirs(repo: CodeRepo, org: str, ns: str) -> tuple[set[str], bool]:
-    """The directories of the namespace's live `go.mod` files ('' for the root), as the
-    fast tier holds them (`live_paths_named`), at most `_GO_MODULES_READ` of them, and
-    whether more were left past those: a module the read lacks can then hold a file that
-    the layout gives a module above it."""
+async def go_named_dirs(repo: CodeRepo, org: str, ns: str, name: str) -> tuple[set[str], bool]:
+    """The directories of the namespace's live files named `name` ('' for the root), its
+    `go.mod` or `go.work` files, as the fast tier holds them (`live_paths_named`), at most
+    `_GO_MODULES_READ` of them, and whether more were left past those: a module the read
+    lacks can then hold a file that the layout gives a module above it, and a workspace
+    the read lacks can hold a module whose sibling's `go.mod` changed."""
     with own_write_reads():
-        found = await repo.live_paths_named(org, ns, "go.mod", limit=_GO_MODULES_READ + 1)
+        found = await repo.live_paths_named(org, ns, name, limit=_GO_MODULES_READ + 1)
     dirs = {p.rpartition("/")[0] for p in found[:_GO_MODULES_READ]}
     return dirs, len(found) > _GO_MODULES_READ
 
 
 async def _workspace_layout(
     repo: CodeRepo, org: str, ns: str, tier: str, changed: set[str]
-) -> set[str] | None:
-    """The module layout `_reach` reads a Go workspace file of `changed` with: the
-    namespace's `go.mod` directories (`go_module_dirs`) and those of each `go.mod` the
-    window changed, which can be gone. None, read nowhere, where the tier is not Go or
-    no workspace file changed, and where the read stopped at its cap."""
-    if tier != "go" or not any(p.rpartition("/")[2] in _GO_WORKSPACE_FILES for p in changed):
-        return None
-    dirs, cut = await go_module_dirs(repo, org, ns)
-    if cut:
-        return None
-    return dirs | {d for d, _, name in (p.rpartition("/") for p in changed) if name == "go.mod"}
+) -> tuple[set[str] | None, set[str] | None]:
+    """The Go layout `_reach` reads the module files and workspace files of `changed` with:
+    the namespace's `go.mod` directories (`go_named_dirs`) and those of each `go.mod` the
+    window changed, which can be gone, and, where a `go.mod` or `go.sum` changed, its
+    `go.work` directories and those of each `go.work` the window changed. Either is None,
+    read nowhere, where the tier is not Go or no file it serves changed, the modules where
+    their read stopped at its cap; the workspaces' cut read is the root's, a workspace
+    every file is in."""
+    if tier != "go":
+        return None, None
+    named = [p.rpartition("/") for p in changed]
+    workspaces = None
+    if any(name in ("go.mod", "go.sum") for _, _, name in named):
+        found, cut = await go_named_dirs(repo, org, ns, "go.work")
+        workspaces = {""} if cut else found | {d for d, _, name in named if name == "go.work"}
+    if not (workspaces or any(name in _GO_WORKSPACE_FILES for _, _, name in named)):
+        return None, workspaces
+    dirs, cut = await go_named_dirs(repo, org, ns, "go.mod")
+    modules = None if cut else dirs | {d for d, _, name in named if name == "go.mod"}
+    return modules, workspaces
 
 
 def _reach(
@@ -1118,6 +1129,7 @@ def _reach(
     moved: Collection[str] = (),
     *,
     modules: Collection[str] | None = None,
+    workspaces: Collection[str] | None = None,
 ) -> set[str]:
     """The directories whose files a window's change of `tier`'s build inputs
     (`build_input`) can move the rows of, its bytes kept, as the tier's harness rebuilds
@@ -1126,7 +1138,12 @@ def _reach(
     the namespace's `modules` (every `go.mod` directory, '' for the root), as the go
     command reads the first `go.work` it finds from a module's directory up: a file below
     the workspace's directory of a module above it is not reached, and without `modules`,
-    as when their read stopped at its cap (`go_module_dirs`), the workspace's own, and ''
+    as when their read stopped at its cap (`go_named_dirs`), the workspace's own. A
+    `go.mod` or `go.sum` in one of `workspaces` (the directories of the namespace's
+    `go.work` files) or below it reaches the workspace as its `go.work` does: the go
+    command runs MVS over the requirements of every module the `go.work` uses and applies
+    their `replace` directives workspace-wide, and the modules in its directory or below
+    stand for those it uses. Without `workspaces` it reaches its own module alone. ''
     (every file) for any other, as a TypeScript manifest's `exports` or a tsconfig another
     project extends can retarget an import anywhere, and a cmake file can move any
     translation unit's flags. For the TypeScript tier an index file the window added or
@@ -1142,14 +1159,26 @@ def _reach(
         if not build_input(tier, path):
             continue
         directory, _, name = path.rpartition("/")
-        if tier == "go" and modules is not None and name in _GO_WORKSPACE_FILES:
-            out |= {m for m in modules if m == directory or _under(m, {directory})}
-            continue
-        scoped = tier == "go" and name in ("go.mod", "go.sum", *_GO_WORKSPACE_FILES)
-        out.add(directory if scoped and directory else "")
+        if tier == "go" and name in _GO_WORKSPACE_FILES:
+            out |= _in_workspace(directory, modules)
+        elif tier == "go" and name in ("go.mod", "go.sum"):
+            out.add(directory)
+            for w in workspaces or ():
+                if w == directory or _under(directory, {w}):
+                    out |= _in_workspace(w, modules)
+        else:
+            out.add("")
     if tier == "typescript" and any(_ts_index(p) for p in moved):
         out.add("")
     return out
+
+
+def _in_workspace(directory: str, modules: Collection[str] | None) -> set[str]:
+    """The directories a Go workspace at `directory` reaches: those of `modules` in it or
+    below it, or, without `modules`, `directory` itself."""
+    if modules is None:
+        return {directory}
+    return {m for m in modules if m == directory or _under(m, {directory})}
 
 
 def _ts_index(path: str) -> bool:
@@ -1300,8 +1329,10 @@ async def end_window_marks(repo: CodeRepo, org: str, ns: str, tier: str, delta: 
     (`window_unbuilt`), and this delta, built over the window, holds each file whose rows
     the window moved. A delta with no base ends none, nor does a Go one: the producer
     uploads a batch per module, which holds only its module's files: a module whose
-    `go.mod` or `go.sum` changed lists every file it builds, which ends their marks, and
-    the rest wait for a delta of each file or a full run."""
+    `go.mod` or `go.sum` changed, or a `go.work` or `go.work.sum` in its directory or above
+    it, or another module's `go.mod` or `go.sum` below a `go.work` there, lists every file
+    it builds, which ends their marks, and the rest wait for a delta of each file or a
+    full run."""
     if tier == "go" or not isinstance(delta, ScipDelta):
         return
     if not (base := delta.base.strip().lower()):

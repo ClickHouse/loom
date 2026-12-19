@@ -54,6 +54,8 @@ class _Uploads:
         self.written = written  # the fast tier's rows newer than the watermark
         self.manifests: list[str] = []  # its `go.mod` rows newer than the watermark
         self.modules: list[str] = []  # every live `go.mod`
+        self.workspaces: list[str] = []  # every live `go.work`
+        self.layout_reads: list[str] = []  # the name each read of the layout asked for
         self.written_before = written  # the same, against the watermark the pass found
         self.rows = rows  # the paths holding compiler rows
         self.replicated: dict[str, str] = {}  # marks every read sees
@@ -238,8 +240,9 @@ class _Uploads:
         return set(self.rows)
 
     async def live_paths_named(self, org: str, ns: str, name: str, limit: int = 4000) -> list[str]:
-        assert name == "go.mod"
-        return sorted(self.modules)[:limit]
+        assert name in ("go.mod", "go.work")
+        self.layout_reads.append(name)
+        return sorted(self.modules if name == "go.mod" else self.workspaces)[:limit]
 
     async def scip_stale_marks(
         self, org: str, ns: str, tier: str, *, paths: list[str] | None = None
@@ -505,6 +508,87 @@ def test_a_workspace_file_reaches_the_files_of_the_modules_in_its_directory_or_b
     assert scip_apply._reached_by(files, ["svc/go.work"], modules) == below
     assert scip_apply._reached_by(files, ["svc/go.work"], modules, cut=True) == below | {"svc/x.go"}
     assert scip_apply._reached_by(files, ["go.work"], modules) == files
+
+
+def test_a_module_file_change_in_a_workspace_reaches_every_module_below_the_workspace() -> None:
+    """In workspace mode the go command runs MVS over the requirements of every module the
+    `go.work` uses and applies their `replace` directives workspace-wide, so a change to
+    `ws/a/go.mod` alone can move the edges of `ws/b`. Below a `go.work` at `ws`, a known
+    workspace or one the change set holds, such a change reaches the files of every module
+    in `ws` or below it, and not `lib/l.go`, outside it; without a `go.work` above it, its
+    own module's files alone. Where the module layout's read was cut, the workspace
+    reaches every file below its directory, and where no workspace is known, the
+    `go.mod` reaches its own module alone, as before."""
+    modules = {"", "ws/a", "ws/b", "lib"}
+    files = {"x.go", "ws/x.go", "ws/a/a.go", "ws/b/y.go", "lib/l.go"}
+    own, workspace = {"ws/a/a.go"}, {"ws/a/a.go", "ws/b/y.go"}
+
+    def window(changed: list[str], layout: set[str] | None, works: set[str] | None) -> set[str]:
+        reach = scip_delta._reach("go", changed, modules=layout, workspaces=works)
+        return {p for p in files if scip_delta._under(p, reach)}
+
+    for manifest in ("ws/a/go.mod", "ws/a/go.sum"):
+        assert window([manifest], modules, {"ws"}) == workspace
+        assert window([manifest], modules, set()) == window([manifest], None, None) == own
+        assert window([manifest], None, {"ws"}) == workspace | {"ws/x.go"}
+    assert window(["ws/a/go.mod"], modules, {""}) == files
+    reached = scip_apply._reached_by
+    assert reached(files, ["ws/a/go.mod"], modules, workspaces={"ws"}) == workspace
+    assert reached(files, ["ws/a/go.mod", "ws/go.work"], modules) == workspace
+    assert reached(files, ["ws/a/go.mod"], modules) == own
+    assert reached(files, ["ws/a/go.mod"], modules, workspaces={"ws"}, cut=True) == (
+        workspace | {"ws/x.go"}
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_go_batch_marks_the_files_of_a_workspace_sibling_whose_go_mod_changed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The fast tier wrote `ws/a/go.mod` again, below an unchanged `ws/go.work` that uses
+    `./a` and `./b`: `ws/b/y.go` calls into a dependency whose version the workspace's MVS
+    takes from `ws/a/go.mod`, so `b`'s batch marks it, and `ws/a/x.go`, and leaves
+    `lib/l.go`, a module outside the workspace. The `go.work` files are read only for a
+    changed `go.mod`."""
+    rows = {"ws/a/x.go", "ws/b/y.go", "lib/l.go", "b/y.go"}
+    repo = _Uploads([_module_b()], rows=rows, written=["b/y.go"])
+    repo.manifests = ["ws/a/go.mod"]
+    repo.modules = ["b/go.mod", "lib/go.mod", "ws/a/go.mod", "ws/b/go.mod"]
+    repo.workspaces = ["ws/go.work"]
+    assert not (await _run(monkeypatch, repo)).errors
+    marks = {f"scip_stale:go:{p}": C for p in ("ws/a/x.go", "ws/b/y.go")}
+    assert repo.writes == [("marks", marks), ("scip_commit_go", C)]
+    assert sorted(set(repo.layout_reads)) == ["go.mod", "go.work"]
+
+
+@pytest.mark.asyncio
+async def test_a_go_batch_reads_each_file_s_module_once_however_many_go_mod_files_changed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A dependency bump changes the `go.mod` of 300 modules, and the namespace holds 3,000
+    Go files with compiler rows: each file's module is found once
+    (`scip_go_delta._nearest`), and the manifests that reach it are looked up through its
+    directories, so the work is the files' depth, not the files times the manifests."""
+    from server.code.workers import scip_go_delta
+
+    calls = 0
+    nearest = scip_go_delta._nearest
+
+    def counted(path: str, dirs: set[str]) -> str | None:
+        nonlocal calls
+        calls += 1
+        return nearest(path, dirs)
+
+    monkeypatch.setattr(scip_go_delta, "_nearest", counted)
+    modules = [f"m{i:03}" for i in range(300)]
+    rows = {f"{m}/f{j}.go" for m in modules for j in range(10)}
+    repo = _Uploads([_module_b()], rows={*rows, "b/y.go"}, written=["b/y.go"])
+    repo.manifests = [f"{m}/go.mod" for m in modules]
+    repo.modules = ["b/go.mod", *repo.manifests]
+    assert not (await _run(monkeypatch, repo)).errors
+    assert calls == len(rows)
+    marked = {k for key, page in repo.writes if key == "marks" for k in page}
+    assert marked == {f"scip_stale:go:{p}" for p in rows}
 
 
 @pytest.mark.asyncio
