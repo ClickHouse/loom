@@ -513,32 +513,48 @@ def _llm_chosen(settings: Any, env_file: str | None) -> bool:
     and this process does not."""
     from dotenv import dotenv_values
 
-    from server.core.llm_provider import KEY_ENV_BY_PROVIDER
+    from server.core.llm_provider import DEFAULT_MODEL_BY_PROVIDER, KEY_ENV_BY_PROVIDER
 
     if settings.llm_provider_source() != "nothing set":
         return True
-    if "llm_model" in settings.env_fields_set():
+    # With nothing else set, an empty LOOM_LLM_MODEL loads as the fake provider's model,
+    # so any other model is one the settings name.
+    if settings.llm_model != DEFAULT_MODEL_BY_PROVIDER["fake"]:
         return True
     read = dotenv_values(env_file) if env_file and Path(env_file).is_file() else {}
     return any(read.get(key) for key in KEY_ENV_BY_PROVIDER.values())
 
 
-def _offered_local_llm(data: Path) -> bool:
-    """Whether the person takes the local-LLM preset when asked, with no LLM chosen. Only
-    the first start of a new directory asks (a directory Lite served holds metadata/,
-    and may hold a setup saved in Models & keys), on a terminal, with Ollama answering.
-    Enter or an answer starting with y takes it, as install.sh reads it; end of input
-    declines."""
-    if (data / "metadata").is_dir() or not _on_terminal():
-        return False
-    if not local_llm_preset.ollama_answers():
+def _llm_kept(settings: Any, env_file: str | None, data: Path) -> str | None:
+    """Why LOOM_LOCAL_MODELS=ollama and the question leave Lite's LLM as it is, said with
+    the option that writes the preset anyway; None while they may write it. A directory
+    Lite has served (every start leaves metadata/) can hold an LLM saved in Models &
+    keys, which its store keeps and a start does not read."""
+    if _llm_chosen(settings, env_file):
+        return (
+            f"the environment or {SETTINGS_FILE} chooses an LLM (the `--local-llm ollama` "
+            "option writes the local-LLM preset over it)"
+        )
+    if (data / "metadata").is_dir():
+        return (
+            "Lite has served this directory, which can hold an LLM saved in Models & keys "
+            "(the `--local-llm ollama` option writes the local-LLM preset)"
+        )
+    return None
+
+
+def _offered_local_llm() -> bool:
+    """Whether the person takes the local-LLM preset, asked only on a terminal while
+    Ollama answers. Enter or an answer starting with y takes it, the blanks around it
+    dropped as install.sh's `read` drops them; end of input declines."""
+    if not _on_terminal() or not local_llm_preset.ollama_answers():
         return False
     try:
         answer = input(local_llm_preset.OFFER.format(model=local_llm_preset.model()))
     except EOFError:
         print()
         return False
-    return answer[:1] in ("", "y", "Y")
+    return answer.strip()[:1] in ("", "y", "Y")
 
 
 def _write_local_llm(data: Path, target: Path) -> bool | None:
@@ -586,9 +602,10 @@ def _write_local_llm(data: Path, target: Path) -> bool | None:
 def _local_llm(args: argparse.Namespace, settings: Any, data: Path) -> bool | None:
     """Write the local-LLM preset into the directory's settings file: on `--local-llm
     ollama`, over any LLM chosen; on LOOM_LOCAL_MODELS=ollama (which the SDK's
-    `local_llm` sets at each start it makes) or the person's yes, only while none is
-    chosen, so a repeated start keeps the file's edits and the model it names. `off`
-    never asks. Whether the file changed; None once a refusal is said."""
+    `local_llm` sets at each start it makes) or the person's yes, only on the first
+    start of a new directory with no LLM chosen, so a repeated start keeps the file's
+    edits and the model it names. `off` never asks. Whether the file changed; None once
+    a refusal is said."""
     choice = args.local_llm or os.environ.get("LOOM_LOCAL_MODELS") or ""
     if choice not in ("", *local_llm_preset.CHOICES):
         print(f"✗ LOOM_LOCAL_MODELS takes ollama or off: {choice}", file=sys.stderr)
@@ -597,13 +614,10 @@ def _local_llm(args: argparse.Namespace, settings: Any, data: Path) -> bool | No
         return False
     target = data / SETTINGS_FILE
     named = _env_file(data)
-    if not args.local_llm and _llm_chosen(settings, named):
+    if not args.local_llm and (kept := _llm_kept(settings, named, data)):
+        # Quiet once a local LLM is chosen, as after the preset's own write.
         if choice and settings.llm_provider != "local":
-            print(
-                "! LOOM_LOCAL_MODELS=ollama writes nothing: the environment or the settings "
-                "file chooses an LLM (the `--local-llm ollama` option writes the local-LLM "
-                "preset over it)"
-            )
+            print(f"! LOOM_LOCAL_MODELS=ollama writes nothing: {kept}")
         return False
     if named is None or Path(named).expanduser().resolve() != target.resolve():
         if not choice:
@@ -617,7 +631,7 @@ def _local_llm(args: argparse.Namespace, settings: Any, data: Path) -> bool | No
             file=sys.stderr,
         )
         return None
-    if not choice and not _offered_local_llm(data):
+    if not choice and not _offered_local_llm():
         return False
     return _write_local_llm(data, target)
 

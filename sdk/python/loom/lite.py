@@ -112,12 +112,14 @@ def start(
     `port` and waited
     for (a first start downloads the local embedding model and applies the schema).
     `local_llm` is `LOOM_LOCAL_MODELS` for the Lite this call starts: "ollama" writes
-    the local-LLM preset into that `loom.env` while neither it nor the environment
-    chooses an LLM, so Loom's model jobs run on the Ollama of this machine and a later
-    start keeps the file's edits, and "off" leaves it out; a Lite already serving keeps
-    its settings.
-    Raises RuntimeError when it exits instead, with its log named, and TimeoutError
-    past `timeout_s`, with the checks it still failed."""
+    the local-LLM preset into that `loom.env` on the first start of a new data
+    directory, while neither the file nor the environment chooses an LLM, so Loom's
+    model jobs run on the Ollama of this machine and a later start keeps the file's
+    edits; on a directory Lite has served it writes nothing and says so in `lite.log`.
+    "off" leaves the preset out; a Lite already serving keeps its settings.
+    Raises ValueError for any other `local_llm`, before anything starts; RuntimeError
+    when the started Lite exits instead, with its log named; and TimeoutError past
+    `timeout_s`, with the checks it still failed."""
     if local_llm not in (None, "ollama", "off"):
         raise ValueError(f"local_llm takes 'ollama' or 'off', not {local_llm!r}")
     # None passes the application's environment on as it is. A started Lite has no

@@ -1,6 +1,6 @@
 """The local-LLM preset (`server.cli.local_llm_preset`) and `loom lite` writing it into its
-data directory's loom.env: on `--local-llm ollama`; with no LLM chosen, on
-`LOOM_LOCAL_MODELS=ollama`, or when the first start of a new directory, on a terminal,
+data directory's loom.env: on `--local-llm ollama`; on the first start of a new directory
+with no LLM chosen, on `LOOM_LOCAL_MODELS=ollama`, or when that start, on a terminal,
 finds Ollama and the person says yes. install.sh is held to the same preset in
 tests/unit/test_install_script.py."""
 
@@ -283,6 +283,7 @@ def test_a_repeated_start_with_loom_local_models_keeps_the_files_edits(
     """The SDK's `local_llm="ollama"` sets the variable at every start it makes."""
     env = {"LOOM_LOCAL_MODELS": "ollama"}
     _lite(monkeypatch, data, health=[None, _UP], env=env)
+    (data / "metadata").mkdir()  # what the server leaves in a directory it served
     target = data / lite.SETTINGS_FILE
     edited = target.read_text().replace(f"LOOM_LLM_MODEL={MODEL}", "LOOM_LLM_MODEL=qwen3:8b")
     edited = edited.replace("LOOM_LLM_REQUEST_TIMEOUT_S=1800", "LOOM_LLM_REQUEST_TIMEOUT_S=900")
@@ -322,8 +323,49 @@ def test_loom_local_models_writes_nothing_over_another_llm_and_says_so(
     assert "`loom" not in out
 
 
+@pytest.mark.parametrize("served", [True, False])
+def test_loom_local_models_writes_only_on_the_first_start_of_a_new_directory(
+    monkeypatch: pytest.MonkeyPatch, data: Path, capsys: pytest.CaptureFixture[str], served: bool
+) -> None:
+    """A directory Lite has served can hold an LLM saved in Models & keys, which its store
+    keeps and neither the environment nor loom.env shows."""
+    data.mkdir()
+    if served:
+        (data / "metadata").mkdir()
+    started, _, code = _lite(
+        monkeypatch, data, health=[None, _UP], env={"LOOM_LOCAL_MODELS": "ollama"}
+    )
+    assert code == 0 and len(started) == 2
+    out = capsys.readouterr().out
+    if not served:
+        assert _settings_file(data) == LITE_PRESET
+        assert "writes nothing" not in out
+        return
+    assert not (data / lite.SETTINGS_FILE).exists()
+    assert "! LOOM_LOCAL_MODELS=ollama writes nothing: Lite has served this directory" in out
+    assert "(the `--local-llm ollama` option writes the local-LLM preset)" in out
+    assert "`loom" not in out
+
+
+@pytest.mark.parametrize("where", ["loom.env", "shell"])
+def test_an_empty_llm_model_chooses_no_llm(
+    monkeypatch: pytest.MonkeyPatch, data: Path, capsys: pytest.CaptureFixture[str], where: str
+) -> None:
+    """An empty LOOM_LLM_MODEL leaves the server on the fake LLM, so the variable fills it."""
+    data.mkdir()
+    (data / lite.SETTINGS_FILE).write_text("LOOM_LLM_MODEL=\n" if where == "loom.env" else "")
+    env = {"LOOM_LOCAL_MODELS": "ollama"}
+    if where == "shell":
+        env["LOOM_LLM_MODEL"] = ""
+    started, _, code = _lite(monkeypatch, data, health=[None, _UP], env=env)
+    assert code == 0 and len(started) == 2
+    assert _settings_file(data) == LITE_PRESET
+    assert "writes nothing" not in capsys.readouterr().out
+
+
 @pytest.mark.parametrize(
-    ("answer", "takes"), [("", True), ("y", True), ("Yes", True), ("n", False)]
+    ("answer", "takes"),
+    [("", True), ("y", True), ("Yes", True), (" y", True), ("n", False), (" n ", False)],
 )
 def test_a_new_directory_on_a_terminal_is_asked_when_ollama_answers(
     monkeypatch: pytest.MonkeyPatch, data: Path, answer: str, takes: bool

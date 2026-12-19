@@ -119,13 +119,15 @@ can stop both when it receives Ctrl-C.
   test holds install.sh to, with `LOOM_LOCAL_LLM_BASE_URL=http://localhost:11434/v1` and
   no endpoint allowance, since loopback needs none). `--local-llm ollama` writes it over
   whatever LLM the file chooses. `LOOM_LOCAL_MODELS=ollama`, which
-  `loom.lite.start(local_llm="ollama")` sets at each start it makes, writes it only while
-  no LLM is chosen: no LLM provider, model or provider key in the environment or in the
-  settings file. Once written, the preset chooses one, so a repeated start keeps the
-  file's edits and the model it names; with another LLM chosen, the start says the
-  variable wrote nothing. With neither, and not `off`, it asks only on the first start of
-  a new directory (no `metadata/`, which every start leaves), on a terminal, with no LLM
-  chosen, while Ollama answers `http://localhost:11434/api/version`. A decline, or the
+  `loom.lite.start(local_llm="ollama")` sets at each start it makes, writes it only on
+  the first start of a new directory (no `metadata/`, which every start leaves) with no
+  LLM chosen: no LLM provider, model or provider key in the environment or in
+  `loom.env`. A directory Lite has served can hold an LLM saved in Models & keys, which
+  its store keeps and a start does not read. Once written, the preset chooses one, so a
+  repeated start keeps the file's edits and the model it names. When the variable
+  writes nothing and the environment and `loom.env` choose no local LLM, the start says
+  so and names the option. With neither, and not `off`, the same first start asks, on a
+  terminal, while Ollama answers `http://localhost:11434/api/version`. A decline, or the
   end of input, writes nothing; the user service and `loom.lite.start` have no terminal
   and are never asked, and on Unix neither is a start outside the terminal's foreground
   process group, which a read would stop. The edit sets each preset key's first line in
@@ -186,7 +188,8 @@ can stop both when it receives Ctrl-C.
   (else `uvx --python ">=3.12,<3.14"` at the SDK's version, or `@latest` for a candidate
   SDK), so Lite's pinned dependencies never share the application's environment. Its
   `local_llm` (`"ollama"` or `"off"`) is the started Lite's `LOOM_LOCAL_MODELS`, so
-  `"ollama"` writes the preset only while no LLM is chosen.
+  `"ollama"` writes the preset only on the first start of a new directory with no LLM
+  chosen.
 
 The settings refuse what would open the directory from a second process:
 `LOOM_WEB_WORKERS` above 1, and workers in a child process
@@ -253,7 +256,7 @@ settings file each win over them, and the model settings saved in the dashboard 
 live settings changed under Admin → Settings win over all of those.
 
 The local-LLM preset is not one of these defaults: it is lines Lite writes into
-`loom.env` (above), so each value shows as the settings file's under Admin → Settings,
+`loom.env` (above), so each value shows as the dotenv file's under Admin → Settings,
 and the model it names stays the one the machine pulled when the default changes, until
 `--local-llm ollama` writes the preset again.
 
