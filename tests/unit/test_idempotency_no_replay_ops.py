@@ -59,7 +59,9 @@ def test_a_write_whose_answer_must_not_be_stored_runs_again(name: str) -> None:
     assert not op.replays, f"{name} answers {NO_REPLAY_WRITES[name]}"
 
 
-# Each read that is not read-only and keeps no replay, and what its answer holds.
+# Two admin reads that are idempotent and keep no replay, and what each answer holds.
+# Other idempotent ops keep none either (`knowledge.source.worker_resources`,
+# `usage.month`, ...); this set does not list them.
 NO_REPLAY_READS = {
     "knowledge.source.push_status": "a pending challenge",
     "knowledge.source.worker_assign_preview": "a read under the caller's access now",

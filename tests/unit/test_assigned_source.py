@@ -772,9 +772,11 @@ def test_assignment_waits_for_the_fleet(registry: _Registry) -> None:
 
 
 def test_a_preview_the_rollout_holds_back_is_answered_retryable(registry: _Registry) -> None:
-    """Fails when the preview is declared not idempotent: both transports then answer the
-    rollout gate's 503 `retryable: false`, as for a call that may have written, though the
-    preview writes nothing and the refusal asks for a retry."""
+    """Fails when the preview is declared not idempotent: the error detail then built from
+    the rollout gate's 503 is `retryable: false`, as for a call that may have written,
+    though the preview writes nothing and the refusal asks for a retry. It builds the
+    detail as both transports do (`handler_failure_detail`, then `classified`) and sends
+    nothing through either."""
     registry.fleet_ready = False
     op = OPERATIONS_BY_NAME["knowledge.source.worker_assign_preview"]
 

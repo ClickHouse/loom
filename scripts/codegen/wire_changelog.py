@@ -49,6 +49,13 @@ hidden = set(_mc._MCP_HIDDEN_OPS)
 # `loom_search` tool) is core.
 core = set(_mc._MCP_CORE_OPS) | set(getattr(_mc, "SYNTHETIC_TOOL_OPS", ()))
 code = set(_mc._MCP_CODE_CORE_OPS)
+# `replays` only where the revision's catalogue serves it: before that, `Operation.replays`
+# existed with another meaning (the gate kept no answer of an op that was not idempotent).
+try:
+    from server.operations.capabilities import OPERATION_ROW_FIELDS as _served
+except ImportError:  # a revision from before the catalogue's row projection
+    _served = ()
+serves_replays = "replays" in _served
 def tier(n):
     if n in hidden: return "hidden"
     if n in core: return "core"
@@ -67,9 +74,9 @@ for op in ALL_OPERATIONS:
         "request_fields": sorted(op.input_model.model_fields),
         "response_fields": sorted(op.output_model.model_fields),
     }
-    # As the capability catalogue serves it. A revision from before the mark records
-    # none, and the diff skips an attribute missing on either side.
-    if hasattr(op, "replays"):
+    # As the catalogue serves it; elsewhere left out, and the diff skips an attribute
+    # missing on either side.
+    if serves_replays:
         ops[op.name]["replays"] = not op.read_only and op.replays
 json.dump({"ops": dict(sorted(ops.items()))}, sys.stdout)
 """

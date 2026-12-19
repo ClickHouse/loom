@@ -10,10 +10,9 @@ import io
 import json
 from typing import Any
 
-import pydantic
+import pytest
 
 from scripts.codegen import wire_changelog
-from server.operations.base import Role
 
 
 def test_the_probe_reads_the_registry() -> None:
@@ -59,28 +58,36 @@ def test_the_probe_records_what_the_catalogue_serves() -> None:
     assert probed["knowledge.source.worker_assign_preview"]["replays"] is False
 
 
-def test_a_revision_without_the_replay_mark_records_none(monkeypatch: Any) -> None:
-    """A release from before `Operation.replays` is still probed for the next release's
-    notes: the probe records no `replays` there, and the diff then names no change."""
-    from server.operations import registry
-
-    class _Op:
-        name = "memory.get"
-        mcp_tool_name = "loom_memory_get"
-        required_role = Role.VIEWER
-        budget_p99_ms = 100
-        idempotent = True
-        audit = False
-        read_only = True
-        input_model = output_model = pydantic.BaseModel
-
-    monkeypatch.setattr(registry, "ALL_OPERATIONS", [_Op()])
+def _probe() -> dict[str, Any]:
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
         exec(wire_changelog._PROBE, {})
-    old = json.loads(out.getvalue())
-    assert "replays" not in old["ops"]["memory.get"]
-    new = {"ops": {"memory.get": {**old["ops"]["memory.get"], "replays": False}}}
+    snapshot: dict[str, Any] = json.loads(out.getvalue())
+    return snapshot
+
+
+@pytest.mark.parametrize("catalogue", ["fields_without_replays", "no_row_fields"])
+def test_a_revision_whose_catalogue_serves_no_replays_records_none(
+    monkeypatch: pytest.MonkeyPatch, catalogue: str
+) -> None:
+    """Fails when the probe records `replays` at a revision whose catalogue does not serve
+    it. There the ops carry `Operation.replays` with another meaning (the gate kept no
+    answer of an op that was not idempotent), so the notes to a later revision would list
+    replay changes for ops whose replay did not change, and none for the writes that began
+    to replay. Such a revision is probed as the previous release."""
+    from server.operations import capabilities, registry
+
+    assert all(hasattr(op, "replays") for op in registry.ALL_OPERATIONS)
+    if catalogue == "no_row_fields":
+        monkeypatch.delattr(capabilities, "OPERATION_ROW_FIELDS")
+    else:
+        fields = tuple(f for f in capabilities.OPERATION_ROW_FIELDS if f != "replays")
+        monkeypatch.setattr(capabilities, "OPERATION_ROW_FIELDS", fields)
+    old = _probe()
+    assert [name for name, spec in old["ops"].items() if "replays" in spec] == []
+    monkeypatch.undo()
+    new = _probe()
+    assert new["ops"]["memory.set"]["replays"] is True
     assert wire_changelog.diff_snapshots(old, new)["changed"] == {}
 
 

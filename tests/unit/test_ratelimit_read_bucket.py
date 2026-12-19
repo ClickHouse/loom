@@ -12,8 +12,8 @@ Knowledge reads get the same split: `knowledge.search`, `knowledge.query` and
 but `knowledge.inspect`, `knowledge.schema_checks.list` (each reads the whole
 namespace) and `knowledge.grep` (it scans the text of the documents of the namespaces
 it names) draw on `knowledge.read`, `knowledge.reports.list` among them, as do the reads
-that change nothing and are not `read_only` because they read above the viewer floor or
-are not idempotent: the suite and corrections reads, a worker account's listing and the
+that change nothing and are not `read_only` because they read above the viewer floor:
+the suite and corrections reads, a worker account's listing and the
 assignment preview, and the listings `knowledge.gaps.list`,
 `knowledge.query_history.list`, `knowledge.source.worker_profiles` and
 `knowledge.source.push_status`. A burst of the listings leaves `knowledge.add` full.
