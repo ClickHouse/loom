@@ -152,7 +152,7 @@ async def test_an_org_whose_name_is_no_dns_label_takes_no_token_and_no_orgs_key(
 async def test_an_org_whose_name_is_reserved_takes_no_token(
     tokens: _Tokens, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A name kept from before the rule, or reserved after the org took it, is a DNS label
+    """An org whose name is reserved, built-in or LOOM_ORG_RESERVED_NAMES, is a DNS label
     with no host: its host answers 421, so a token issued for it could never be used."""
     monkeypatch.setattr(settings, "org_reserved_names", "acme")
     for org in ("admin", "acme"):
