@@ -65,6 +65,7 @@ def _args(action: str, data: Path, port: int) -> argparse.Namespace:
         open=False,
         apply=False,
         restore_cleanup=False,
+        local_llm=None,
         follow=False,
     )
 
