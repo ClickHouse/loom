@@ -6,7 +6,9 @@ person's turns from a shared transcript. `erasure.speaker_preview` is the first 
 that erasure: an admin names one person by email, Slack member id or the name
 transcripts show, and Loom answers where that person's turns are, what it could not
 check, the names the person may appear under, the titles that name them, the documents
-on legal hold, and the decisions that quote or name them. It changes nothing.
+on legal hold, and the decisions that quote or name them. It changes nothing in the
+sources and writes its record, hashes only
+([what the preview writes](#what-the-preview-writes)).
 `erasure.request` with `scope_type` `speaker` then erases what the preview answered
 ([the erasure](#the-erasure)), and keeps the person's turns out of every later write
 of those namespaces ([suppression](#suppression)). The caller's side is in
@@ -108,6 +110,7 @@ others run per namespace that may hold the person:
 | Statement | Reads                                                                                                                               |
 | --------- | ----------------------------------------------------------------------------------------------------------------------------------- |
 | S0        | The org's namespaces with a turn map or a discussion document, by name, never a reserved name (both legs carry `not_reserved_sql`). |
+| S6        | The saga's: the heads of a namespace whose map names the person by email, Slack id or a name alone, by address after a given one.   |
 | S1m       | Which of the namespaces have a map naming one of the person's keys.                                                                 |
 | S3m       | Per namespace and source, the documents that cannot be checked, by reason.                                                          |
 | S5m       | Per namespace, the live discussion titles and topics holding a token sequence of a name given or an email's local part.             |
@@ -148,8 +151,17 @@ blocks: none starts after it, and a namespace left is answered in
 `unchecked_namespaces`, never dropped. A namespace lists at most 1,000 live and 1,000
 deleted documents, and counts the rest in `documents_more`: every head past the list
 whose map names one of the person's keys (S1c), not only the one S1 read past it. At most
-200 titles and 500 decisions of each kind. `["*"]` over more than 10,000 discussion namespaces is refused:
-the caller names the namespaces.
+200 titles and 500 decisions of each kind. `["*"]` runs S0 over the caller's org-wide view
+(`every_namespace_scope`: no restricted namespace it may not read, no collection it may
+not read, no mirror) with a limit one past `erasure_preview_org_max_namespaces` (100,000
+by default, 10,000 to 1,000,000), a live setting of the platform admin. More rows refuse
+the preview 422 `preview_org_too_large`, naming and counting none of them, since the
+count of a view's namespaces is itself something the caller may not be meant to learn;
+the message names the setting and `namespace.list`, and previews of named namespaces,
+500 a call, reach every one. The dashboard answers the refusal with its own line and
+opens the Chosen namespaces picker, and `loom erasure speaker preview --unchecked-from
+FILE` previews the next 500 namespaces a saved preview did not check, its saved file
+listing the rest.
 
 ## Legal holds
 
@@ -162,8 +174,10 @@ deleted head included. When the holds cannot be read the preview answers 503
 ## The preview's hash and its changes
 
 `turn_sha256` hashes a turn's speaker and its words, spacing and case ignored, so a
-re-sync that only reflows text keeps it. `preview_sha256` hashes, per namespace and
-document, the selected labels and the selected turns' hashes, whatever their order. A
+re-sync that only reflows text keeps it. `preview_sha256` hashes each answered
+namespace's part: per document, the selected labels' name hashes and the selected turns'
+hashes, whatever their order. The confirmation computes the same parts from the preview's
+record, one namespace at a time. A
 `selection` from an earlier answer narrows each document it names to the matched labels
 it names (`[]` leaves the document out); a document it does not name erases every label
 matched in it. The CLI and the dashboard send only the documents the admin narrowed, each
@@ -182,7 +196,26 @@ searched as if neither named it.
 
 ## What the preview writes
 
-Nothing but its audit row. The row keeps the namespaces, the count of each identifier
+Each page of a namespace block hands its rows of the preview record to one writer, which
+inserts them before the answer, in `loom.speaker_erasure_items` under the answer's
+`preview_id`, in ClickHouse only: a preview has no ledger row, which every Postgres row of
+the table references. The writer inserts once 1,000 rows or 8 MiB of values wait, and
+no insert carries more than either, so an org-wide preview of many small namespaces makes
+a few inserts. A block holds one page of document rows and one entry per decision found,
+which it hands the writer at its end. Every row carries one `requested_at`, so the
+table's 90-day TTL ends the record whole. One `preview_namespace` row marks each
+namespace answered, so a namespace answered with nothing listed is told from one the
+record does not hold, and its value holds that stamp. One `preview_doc` row per listed document holds its revision,
+whether it is deleted or held, the name hashes of every label matched and the selected
+turns' hashes. One `preview_runs` row per listed document with the person's words holds
+`runs`: keyed hashes (`quote_run_hashes`, salted by the org) of each run of the person's
+words a decision is matched on, never text. They are rows of their own because they
+outweigh the rest and no confirmation reads them. One `preview_derived` row per decision
+found holds its key, whether it `quotes` or only `names` the person, its state
+(`listed`, `past_cap` or `outside` the caller's reach) and the documents it was found
+from.
+
+The op also writes its audit row. The row keeps the namespaces, the count of each identifier
 kind, the documents listed, the preview's hash and `person_sha256`: each identifier as
 `sha256("loom-person:v1:" + org + ":" + speaker key)`, salted by the org and a version
 string and never by a deployment secret, so rotating a secret cannot change what a later
@@ -199,15 +232,26 @@ what no other scope needs: the suppression entries and the write-ahead lists.
 
 `erasure.request` takes the scope in its request form, the JSON the SDK's
 `speaker_request_from_preview` and the dashboard's `speakerRequestFromPreview` build from
-a preview answer (one shared fixture keeps the two equal): the namespaces checked, the
-identifiers, per listed document the names selected in it (`[]` leaves it out), the
-selected documents' turn hashes, a `keep` or `retitle` choice per title, and whether to
-also delete the decisions that only name the person and to retitle later meetings. Its
-`preview_sha256` must be the hash of that selection and those turns (`VALIDATION_FAILED`
-`preview_mismatch`), each selected document must still hold the turns the preview showed
-(`PRECONDITION_FAILED` `preview_stale`), and no namespace may already keep
+a preview answer (one shared fixture keeps the two equal): the preview's `preview_id`,
+the namespaces checked, the identifiers, the selection's edits only (each listed document
+left out, `[]`, or with names deselected; at most 5,000), a `keep` or `retitle` choice per
+title, and whether to also delete the decisions that only name the person and to retitle
+later meetings. Every other document the record lists is erased with every name matched
+in it, so the body stays the same size however many documents hold the person. A
+`preview_turns` key is accepted, never read, and named in `ignored_args`. A request with
+no `preview_id`, which only a client older than the server builds, answers
+`PRECONDITION_FAILED` `preview_stale` with a message that says to reload the dashboard or
+upgrade the CLI or SDK, then preview again. No namespace may already keep
 `erasure_keep_out_max_entries` people out (`suppressions_full`, with `namespace` and
-`setting`). The ledger stores the scope hashed (`speaker:v1`: each identifier as
+`setting`). Both are checked before anything is read. The server then reads each
+namespace's record once, with its selected documents. A record that holds none of the
+namespaces answers `PRECONDITION_FAILED` `preview_stale`, naming the documents the
+selection edits: one an earlier release took, or one more than 89 days old, whose marker
+stamp leaves the saga less than a day to copy it before the TTL. A record that holds
+only some, an edit of a document the record does not list, or a `preview_sha256` that is
+not the hash of the record with this selection answers `VALIDATION_FAILED`
+`preview_mismatch`. Each selected document must still hold the turns the preview showed
+(`PRECONDITION_FAILED` `preview_stale`). The ledger stores the scope hashed (`speaker:v1`: each identifier as
 `person_hash`, the narrowed labels as name hashes), and a requester who is the person as
 `person:<hash>`. The request answers `in_progress` at once: the saga runs detached, and
 `erasure.status` follows it.
@@ -237,14 +281,34 @@ participants leaves the text unchanged, and a guarded write of the same text sto
 nothing; `read_version` still refuses a write over a newer one. An answer that stored
 nothing is taken as a moved head: the head is read again and planned anew, once.
 
-Before a write, `speaker.decisions` and `speaker.rewrite` record what they are about to
-change in `loom.speaker_erasure_items` (the address and revision read, the removed turns'
-hashes, decision keys): ClickHouse and, under the Postgres authority, Postgres too, read
-as the union. A resume reads the items back and acts on exactly what was recorded, and a
-replay after a restore of either store finds the lists in the other.
-`speaker.purge_versions` purges below the recorded heads. `speaker.suppress` and
-`speaker.receipts` record nothing: an entry's id is fixed by the erasure and the
-namespace, and the receipts step finds its rows again on each run.
+`speaker.suppress` first copies the preview record under the erasure's id, so the ledger
+row covers it under either authority and every step reads it as the saga's own. It reads
+the record a page at a time, the run hashes 20 rows a read, and inserts through the same
+bounds as the writer, across namespaces. Merges remove a record past its TTL part by
+part, so a namespace's record is copied only while its marker stamp is more than an hour
+from the TTL, when no row of it is gone. Each namespace's marker is copied last, in the
+insert of its other rows or a later one, so a saga that holds the marker holds the
+namespace's whole record. A namespace that neither a record young enough nor the saga's
+copy holds fails the step `PRECONDITION_FAILED` `preview_stale` before any entry or
+write: the saga would otherwise erase only the edits there, or miss the documents whose
+rows a merge removed, and report success. A namespace's selection is the record's
+documents with every name matched, overlaid by the stored edits; a scope an earlier build stored, with no `preview_id`, holds every selected
+document in its selection and copies nothing. Before a write, `speaker.decisions` and
+`speaker.rewrite` record what they are about to change in `loom.speaker_erasure_items`
+(the address and revision read, the removed turns' hashes, decision keys): ClickHouse
+and, under the Postgres authority, Postgres too, read as the union. A resume reads the
+items back and acts on exactly what was recorded, and a replay after a restore of either
+store finds the lists in the other. `speaker.purge_versions` purges below the recorded
+heads. `speaker.receipts` records nothing: the receipts step finds its rows again on each
+run.
+
+No count of the person's items refuses a request or stops a saga. Every list is read a
+page at a time in (namespace, address) order: the recorded items 1,000 a read (both
+stores, merged, an item one store lacks written back to it), the documents a step loads
+20 at a time, the selected ones first, then the heads ClickHouse is still owed, then the
+strong matches past the selection, S6 by address 1,000 a read. Each page is recorded
+before its writes, so a resume continues over the record. Decision keys are purged 1,000
+recorded keys a batch, and the census reads them in the same batches.
 
 The renderer (`speaker_text.remove_turns`) replaces each removed turn with a placeholder
 paragraph, drops the person from the participants and the turn map, and gives a title
@@ -510,6 +574,22 @@ answers 503 `OVERLOADED` with its own message and a retry in 30 seconds. After a
 rollback, a build N-1 reads an unfinished speaker saga as an unknown scope: memory intake
 in the org waits until it abandons the saga, and N-1 applies no suppression entry
 ([rolling upgrades](rolling-upgrades.md), rule 386).
+
+The preview record needs no migration: it is rows of a table both builds hold, under a
+preview id no N-1 reader asks for. A confirmation on build N of a preview build N-1 took
+finds no record and answers 409 `preview_stale`: preview again. A request built on N sent
+to N-1 names a `preview_id` key N-1 does not know and answers 422; the client previews on
+N-1 again or waits for the rollout. A client older than N (a dashboard tab loaded before
+the deploy, an earlier CLI or SDK) builds a request with no `preview_id` from any preview:
+N answers 409 `preview_stale`, and the message says to reload the dashboard or upgrade
+the CLI or SDK before previewing again, since a preview from the same client would build
+the same request. A scope N-1 stored has no `preview_id` and lists every selected
+document, which N's saga reads as is. An N saga resumed by N-1 fails on the
+unknown key and N's `loom erasure-re-verify --resume` finishes it. N-1's `erasure.status`
+and `erasure.list` read the same key as an unreadable scope and show the erasure only to
+an org-wide admin, so a namespace admin sees an erasure N started only on N until the
+rollout ends: it fails closed and names nothing ([rolling upgrades](rolling-upgrades.md),
+rule 539).
 
 `erasure.suppressions_list` and `erasure.suppressions_remove` need no migration. A build
 N-1 answers both as an unknown operation; it reads only `state = 'active'` entries, so a

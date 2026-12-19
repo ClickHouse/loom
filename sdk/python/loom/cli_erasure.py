@@ -8,14 +8,19 @@ an entry.
   loom erasure speaker preview --namespace eng --email ana@acme.com [--speaker-name "Ana R."]... [--save ana.json]
   loom erasure speaker preview --all-namespaces --email ana@acme.com
   loom erasure speaker preview --from-preview ana.json --speaker-name "Ana R." --skip-document eng/ADDRESS --save ana.json
+  loom erasure speaker preview --unchecked-from ana.json --save ana-2.json
 
 Lists, per namespace, the documents and turns that match the person (by email, Slack
 member id or name), what could not be checked and why, names the person may appear under,
 titles that name them, documents on legal hold, and the decisions that quote or name
-them. Nothing is changed: the server writes one audit row with the identifiers hashed.
-Each document line ends with its NS/ADDRESS, the token --skip-document takes to leave that
-document out of a later preview. --save writes the request and answer to a file only you
-can read; --from-preview reads one back and previews again with what the flags add.
+them. Nothing is changed: the server keeps a record of what it listed (hashes, no text)
+for the erasure to read, and one audit row with the identifiers hashed. Each document
+line ends with its NS/ADDRESS, the token --skip-document takes to leave that document out
+of a later preview. --save writes the request and answer to a file only you can read;
+--from-preview reads one back and previews again with what the flags add.
+--unchecked-from reads one back and previews the next 500 namespaces it did not check,
+for the same person; the answer, and the file --save writes, list the rest as not
+checked, so further previews reach every namespace once.
 Needs admin on each namespace (an org admin for several, or for --all-namespaces).
 --json prints the server's answer and no lines. Exit 0 on an answer, 1 when the server
 refuses, 2 on a usage error.
@@ -39,6 +44,7 @@ from loom.errors import LoomError
 
 OP: Final = "erasure.speaker_preview"
 SAVE_VERSION: Final = 1
+MAX_NAMESPACES: Final = 500  # the namespaces one preview names
 DEFAULT_LIMIT: Final = 50
 MAX_LIMIT: Final = 5000
 _BASIS: Final[Mapping[str, str]] = {
@@ -81,6 +87,11 @@ def add_parser(sub: Any) -> None:
         "--all-namespaces",
         action="store_true",
         help="every namespace with meetings or chats, the first 500 by name (org admin)",
+    )
+    where.add_argument(
+        "--unchecked-from",
+        metavar="FILE",
+        help="a file --save wrote: preview the next 500 namespaces it did not check",
     )
     preview.add_argument(
         "--email", action="append", default=[], help="the person's email (repeatable)"
@@ -162,10 +173,28 @@ def _added(values: Sequence[str], more: Sequence[str]) -> list[str]:
     return out
 
 
+def _unchecked(saved: Mapping[str, Any]) -> list[str]:
+    """The namespaces a saved preview did not check."""
+    return [str(ns) for ns in (saved.get("answer") or {}).get("unchecked_namespaces") or []]
+
+
 def build_request(args: argparse.Namespace) -> dict[str, Any]:
     """The preview's body: a saved preview's, if any, with what the flags add. ValueError
-    for a usage error."""
+    for a usage error. `unchecked_rest`: the namespaces the saved preview did not check
+    and this one does not name, which its answer keeps as not checked, so later previews
+    reach each once; an org-wide preview finds its own."""
     body: dict[str, Any] = {"namespaces": [], "identifiers": {}, "selection": {}}
+    rest: list[str] = []
+    if args.unchecked_from:
+        if args.from_preview:
+            raise ValueError("give --from-preview or --unchecked-from, not both")
+        saved = _read_saved(args.unchecked_from)
+        if not (rest := _unchecked(saved)):
+            raise ValueError(
+                f"{args.unchecked_from}: the preview checked every namespace it was asked for"
+            )
+        body["identifiers"] = dict((saved.get("request") or {}).get("identifiers") or {})
+        body["namespaces"] = rest[:MAX_NAMESPACES]
     if args.from_preview:
         saved = _read_saved(args.from_preview)
         request = saved.get("request") or {}
@@ -173,12 +202,15 @@ def build_request(args: argparse.Namespace) -> dict[str, Any]:
         body["identifiers"] = dict(request.get("identifiers") or {})
         body["selection"] = {ns: dict(d) for ns, d in (request.get("selection") or {}).items()}
         body["earlier"], body["earlier_revisions"] = _earlier(saved.get("answer") or {})
+        rest = _unchecked(saved)
     if args.all_namespaces:
         body["namespaces"] = ["*"]
     elif args.namespace:
         body["namespaces"] = _added(body["namespaces"], args.namespace)
     if not body["namespaces"]:
         raise ValueError("name the namespaces: --namespace NS (repeatable) or --all-namespaces")
+    named = set(body["namespaces"])
+    body["unchecked_rest"] = [] if "*" in named else [ns for ns in rest if ns not in named]
     ids = body["identifiers"]
     for key, flag in (
         ("emails", args.email),
@@ -346,7 +378,8 @@ def _unchecked_lines(answer: Mapping[str, Any]) -> list[str]:
         shown = ", ".join(_line(n) for n in left[:5]) + (", ..." if len(left) > 5 else "")
         out.append(
             f"Not checked: {_plural(len(left), 'namespace', 'namespaces')} ({shown}). Preview "
-            "them with --namespace; a saved preview names only the namespaces checked here."
+            "them with --unchecked-from and the file --save wrote, 500 at a time; a saved "
+            "preview names only the namespaces checked here."
         )
     for block in answer.get("namespaces") or []:
         out += [f"Not checked: {_line(u.get('hint'))}" for u in block.get("unchecked") or []]
@@ -498,6 +531,10 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
         message = str(e.detail.get("message") or e)
         print(f"loom erasure: {e.code}: {_line(message)}", file=sys.stderr)
         return 1
+    if rest := body.get("unchecked_rest"):
+        # The namespaces this preview did not reach yet, after those it ran out of time for.
+        left = [str(ns) for ns in answer.get("unchecked_namespaces") or []]
+        answer = {**answer, "unchecked_namespaces": _added(left, rest)}
     if args.save:
         save(args.save, server=server, org=org, body={**body, "org": org}, answer=answer)
     if args.json:
