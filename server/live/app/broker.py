@@ -44,10 +44,9 @@ from typing import TYPE_CHECKING, Any, Final, Literal
 
 from server.auth.context import principal_of
 from server.core import instances, request_work, tenant_slots
-from server.core.background import TaskSet
+from server.core.background import TaskSet, retrieve_task
 from server.core.ch import get_client
 from server.core.logging_config import request_id_var
-from server.core.pg import retrieve_task
 from server.core.read_envelope import LegState
 from server.core.ttl_cache import TtlCache
 from server.live.app.reach import LiveReach
@@ -221,11 +220,25 @@ async def run_service_legs(legs: Sequence[Leg], deadline: float) -> list[LegResu
     return await _run(legs, deadline, _SERVICE_REACH, event="live.service_run")
 
 
-def not_run(leg: Leg, state: LegState, reason: str) -> LegResult:
-    """The result of a leg its caller does not start, such as a source past a fan-out
-    limit: it takes no slot, asks no breaker and leaves no audit row, since it reads
-    nothing."""
-    return _ended(leg, time.monotonic(), state, reason)
+def not_run(leg_id: str, reg: Registration, state: LegState, reason: str) -> LegResult:
+    """The result of a search leg its caller does not start, such as a source past a
+    fan-out limit: it takes no slot, asks no breaker and leaves no audit row, since it
+    reads nothing."""
+    return LegResult(
+        id=leg_id,
+        namespace=reg.namespace,
+        registration_id=reg.source_id,
+        source_name=reg.source_name,
+        engine=reg.engine,
+        operation_id="",
+        credential_mode=reg.credential_mode,
+        state=state,
+        reason=reason,
+        rows=0,
+        bytes=0,
+        locators=(),
+        stats=LegStats(elapsed_ms=0, upstream_calls=0),
+    )
 
 
 def request_legs() -> tuple[LegResult, ...]:
@@ -319,7 +332,11 @@ async def _one(
     reg = leg.registration
     min_s = settings.live_leg_min_ms / 1000
     cut = deadline - _RESERVE_S
-    if not await _CAPS.take(reg.org, until=cut - min_s):
+    # A wait for a slot is a wait on the org's other upstream calls, which the request's
+    # latency budget leaves out as it does the calls themselves.
+    with request_work.provider_wait():
+        taken = await _CAPS.take(reg.org, until=cut - min_s)
+    if not taken:
         return _ended(leg, started, "skipped", "budget")
     try:
         breaker = _breaker(reg)
@@ -469,8 +486,15 @@ def _cut(leg: Leg, task: asyncio.Task[LegResult], started: float) -> LegResult:
     return _ended(leg, started, "cut_off", "deadline")
 
 
-# The subject fields that name a leg's registration.
-_REGISTRATION_FIELDS: Final = ("source_id", "source_name", "engine", "credential_mode")
+# The subject fields that name a leg's registration, or an operation of its spec.
+_REGISTRATION_FIELDS: Final = (
+    "source_id",
+    "source_name",
+    "engine",
+    "credential_mode",
+    "operation_id",
+    "digest",
+)
 
 
 def _subject(r: LegResult) -> dict[str, Any]:

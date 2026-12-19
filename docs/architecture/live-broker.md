@@ -22,9 +22,10 @@ monotonic deadline and the caller's reach:
    starts differ by less than 50 ms.
 3. **Take a slot.** Each leg takes a slot of its org's share in this process (below). A
    leg over the share waits in arrival order and reads `skipped: budget` once less than
-   `live_leg_min_ms` (200 ms) would be left. Up to `ORG_FLOOR` (4) legs of one request
-   never wait for each other; past the process's share, its further legs wait for its own
-   slots.
+   `live_leg_min_ms` (200 ms) would be left. The wait is a wait on the org's other
+   upstream calls, so the request's latency budget leaves it out, as it does the calls
+   themselves. Up to `ORG_FLOOR` (4) legs of one request never wait for each other; past
+   the process's share, its further legs wait for its own slots.
 4. **Ask the breaker.** The registration's breaker in this process refuses a leg while
    open: `unavailable: breaker_open`, with the cooldown left as `retry_after_s`.
 5. **Run.** A leg with less than `live_leg_min_ms` left is not started
@@ -111,9 +112,10 @@ them, and awaited through a shield so a late cancel never drops one.
 
 A leg's row goes to the caller's org; Loom's own legs and a run without a token write to
 the registration's. The row of a leg on another org's registration, which read
-`not_found`, goes to the caller's org under no namespace, with the registration's fields
-empty: that org never learns of the call, the caller's log holds none of its names, and
-`leg_states` leaves the row out.
+`not_found`, goes to the caller's org under no namespace, with the fields that name the
+registration or an operation of its spec empty (`source_id`, `source_name`, `engine`,
+`credential_mode`, `operation_id`, `digest`): that org never learns of the call, the
+caller's log holds none of its names, and `leg_states` leaves the row out.
 
 `broker.leg_states(org, namespaces)` reads each registration's state across the
 deployment from these rows: its outcomes over the last day, and its breaker, open when

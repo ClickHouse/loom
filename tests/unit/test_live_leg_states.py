@@ -4,6 +4,7 @@ holding it open reads open."""
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from typing import Any
 
@@ -11,6 +12,7 @@ import pytest
 
 from server.live.app import broker
 from server.live.store import audit_reads
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 _OPENED = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
 _LATER = datetime(2026, 12, 1, 9, 5, tzinfo=UTC)
@@ -84,9 +86,41 @@ async def test_the_audit_reads_filter_on_the_org_and_bound_their_rows(
     await audit_reads.breaker_heads("acme", None)
     (leg_sql, leg_params), (head_sql, head_params) = client.calls
     assert "event_type = 'live.leg'" in leg_sql and "namespace IN" in leg_sql
-    # A row that names no registration, a leg on another org's, is no registration's.
-    assert "JSONExtractString(subject, 'source_id') != ''" in leg_sql
     assert leg_params == {"org": "acme", "limit": 100_000, "namespaces": ["team"]}
     assert "event_type = 'live.breaker'" in head_sql and "namespace IN" not in head_sql
     assert head_params == {"org": "acme", "limit": 100_000}
     assert all("LIMIT {limit:UInt32}" in sql for sql, _ in client.calls)
+
+
+def _leg_row(namespace: str, source_id: str, state: str, reason: str = "") -> str:
+    subject = {
+        "source_id": source_id,
+        "source_name": "docs" if source_id else "",
+        "engine": "native" if source_id else "",
+        "state": state,
+        "reason": reason,
+    }
+    return (
+        "INSERT INTO loom.audit_log (event_type, org, namespace, actor, subject, request_id) "
+        f"VALUES ('live.leg', 'acme', '{namespace}', 'system:live', '{json.dumps(subject)}', '')"
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_leg_row_that_names_no_registration_is_left_out_of_the_outcomes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the day's outcomes over every namespace count the row of a leg on
+    another org's registration, which goes to the caller's org with no source named."""
+    client = LocalCH(
+        ddl("audit_log"),
+        _leg_row("team", "s1", "searched"),
+        _leg_row("team", "s1", "cut_off", "deadline"),
+        _leg_row("", "", "not_found"),
+    )
+    monkeypatch.setattr(audit_reads, "get_client", lambda: client)
+    rows = await audit_reads.outcomes_24h("acme", None)
+    assert sorted((r["namespace"], r["source_id"], r["outcome"], int(r["n"])) for r in rows) == [
+        ("team", "s1", "cut_off:deadline", 1),
+        ("team", "s1", "searched", 1),
+    ]

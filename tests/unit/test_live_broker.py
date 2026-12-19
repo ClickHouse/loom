@@ -300,7 +300,10 @@ async def test_a_registration_of_another_org_reads_not_found(engine: ScriptedEng
 async def test_a_leg_on_another_orgs_registration_is_audited_in_the_callers_org_alone(
     engine: ScriptedEngine, rows: list[dict[str, Any]]
 ) -> None:
-    legs = [leg(registration("theirs", org="globex"), engine), leg(registration("ours"), engine)]
+    theirs = leg(registration("theirs", org="globex"), engine, op=operation())
+    legs = [theirs, leg(registration("ours"), engine)]
+    # Every field that names the registration or an operation of its spec.
+    named = ("source_id", "source_name", "engine", "credential_mode", "operation_id", "digest")
     for caller in (reach(), reach(unreadable=True)):
         rows.clear()
         await broker.run(legs, time.monotonic() + 2, caller)
@@ -308,9 +311,7 @@ async def test_a_leg_on_another_orgs_registration_is_audited_in_the_callers_org_
         assert {row["org"] for row in rows} == {"acme"}
         foreign, own = rows
         assert foreign["namespace"] == ""
-        assert {k: foreign["subject"][k] for k in broker._REGISTRATION_FIELDS} == dict.fromkeys(
-            broker._REGISTRATION_FIELDS, ""
-        )
+        assert {k: foreign["subject"][k] for k in named} == dict.fromkeys(named, "")
         assert (own["namespace"], own["subject"]["source_name"]) == ("team", "ours")
 
 

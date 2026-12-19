@@ -16,7 +16,7 @@ import pytest_asyncio
 from server.auth.session_protection import protected_for, request_declaration
 from server.core import request_tail, request_work
 from server.core.diagnostics import codes_only
-from server.core.read_envelope import Coverage
+from server.core.read_envelope import SUMMARY_VIEW_MAX_CHARS, Coverage
 from server.knowledge.app import live_search
 from server.knowledge.domain.sources import MIRRORED_ACCESS
 from server.memory.api.models_loom_search import SearchInput
@@ -604,7 +604,9 @@ async def test_live_search_splits_the_budget_and_cuts_only_the_late_source(
         monkeypatch.setattr(live_search.live_provider_search, "revalidate", delayed_revalidate)
 
     monkeypatch.setattr(live_search.live_provider_search, "search", two_source_search)
-    request = SearchInput(org="org", namespace="allowed", query="question", top_k=4, live=True)
+    request = SearchInput(
+        org="org", namespace="allowed", query="question", top_k=4, live=True, coverage="full"
+    )
     async with _request(native.auth):
         output = await indexed.handle_search(request)
 
@@ -1147,7 +1149,9 @@ async def test_sources_past_the_hit_budget_read_searched_and_leave_the_answer_co
     filled the budget: its quota only shares out `top_k`, so the answer stays complete."""
     for name in ("one", "two", "three"):
         named.add(name)
-    request = SearchInput(org="org", namespace="allowed", query="question", top_k=2, live=True)
+    request = SearchInput(
+        org="org", namespace="allowed", query="question", top_k=2, live=True, coverage="full"
+    )
     async with _request(named.auth):
         output = await indexed.handle_search(request)
     assert output.live is not None
@@ -1174,7 +1178,9 @@ async def test_rows_outside_a_sources_scope_are_withheld_and_leave_the_answer_in
         return live_search.live_provider_search.ProviderPage(found, unplaceable=2)
 
     monkeypatch.setattr(live_search.live_provider_search, "search", search)
-    request = SearchInput(org="org", namespace="allowed", query="question", top_k=2, live=True)
+    request = SearchInput(
+        org="org", namespace="allowed", query="question", top_k=2, live=True, coverage="full"
+    )
     async with _request(native.auth):
         output = await indexed.handle_search(request)
     assert output.live is not None and [hit.id for hit in output.live.results] == ["private-id"]
@@ -1284,7 +1290,13 @@ async def test_a_hung_renewal_past_the_search_budget_is_dropped_alone(named, ind
 
     monkeypatch.setattr(live_search.live_provider_search, "revalidate", revalidate)
     request = SearchInput(
-        org="org", namespace="allowed", query="question", top_k=4, live=True, live_deadline_ms=2_000
+        org="org",
+        namespace="allowed",
+        query="question",
+        top_k=4,
+        live=True,
+        live_deadline_ms=2_000,
+        coverage="full",
     )
     async with _request(named.auth):
         output = await indexed.handle_search(request)
@@ -1294,6 +1306,76 @@ async def test_a_hung_renewal_past_the_search_budget_is_dropped_alone(named, ind
     assert legs["live"] == ("partial", None, 1)
     assert legs["live:hung"] == ("cut_off", "deadline", 0)
     assert legs["live:fine"] == ("searched", None, 1)
+
+
+async def test_a_leg_waiting_for_a_slot_past_the_search_budget_reads_budget(
+    named, indexed, monkeypatch
+):
+    """Fails when a leg's wait for a slot of its org's share counts against the search's
+    latency budget: under a live deadline longer than that budget, a leg waiting on the
+    org's other live calls would run the section out of time, and the section would read
+    `cut_off` with no leg of the source, instead of the source `skipped: budget`."""
+    from server.live.app import broker
+    from server.observability import budgets
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from tests.fixtures.live.registrations import leg, reach, registration
+
+    # The budget reads the op from the registry, loaded here before the request's clock.
+    assert "search.query" in OPERATIONS_BY_NAME
+
+    # A 600 ms budget cuts the sections after 0.5 s of Loom time; the leg waits for a slot
+    # until shortly before 1 s, half the 2 s live deadline.
+    monkeypatch.setattr(budgets, "judged_budget_ms", lambda op, declared: 600)
+    monkeypatch.setattr(live_search.settings, "live_legs_in_flight_per_org", 1)
+    named.add("waiting")
+    # Another request's leg holds the org's one slot and never answers.
+    holding = asyncio.Event()
+
+    async def hang(*_args):
+        holding.set()
+        await asyncio.Event().wait()
+
+    held = leg(registration("held", org="org"), hang)
+    other = asyncio.create_task(broker.run([held], time.monotonic() + 10, reach(org="org")))
+    await asyncio.wait_for(holding.wait(), 1)
+    request = SearchInput(
+        org="org",
+        namespace="allowed",
+        query="question",
+        top_k=4,
+        live=True,
+        live_deadline_ms=2_000,
+        coverage="full",
+    )
+    try:
+        async with _request(named.auth):
+            output = await indexed.handle_search(request)
+    finally:
+        other.cancel()
+        await asyncio.gather(other, return_exceptions=True)
+    legs = {one.leg: (one.state, one.reason) for one in output.coverage.legs}
+    assert legs["live"] == ("skipped", "budget")
+    assert legs["live:waiting"] == ("skipped", "budget")
+    assert named.asked == []
+
+
+async def test_the_summary_view_of_sixteen_searched_sources_fits_its_bound(named, indexed):
+    """Fails when the default coverage view lists each searched source's leg, which at
+    `knowledge_live_search_max_sources` sources keeps the block above its bound; the full
+    view lists them all."""
+    names = [f"{f'team-{n:02d}-'.ljust(40, 'w')}" for n in range(16)]
+    for name in names:
+        named.add(name)
+    request = SearchInput(org="org", namespace="allowed", query="question", live=True)
+    async with _request(named.auth):
+        short = await indexed.handle_search(request)
+        full = await indexed.handle_search(request.model_copy(update={"coverage": "full"}))
+    assert len(json.dumps(short.coverage.model_dump(mode="json"))) <= SUMMARY_VIEW_MAX_CHARS
+    assert [one.leg for one in short.coverage.legs if one.leg.startswith("live")] == ["live"]
+    assert short.coverage.complete
+    assert [one.leg for one in full.coverage.legs if one.leg.startswith("live:")] == [
+        f"live:{name}" for name in names
+    ]
 
 
 async def test_one_sources_renewals_run_four_at_a_time(named, monkeypatch):

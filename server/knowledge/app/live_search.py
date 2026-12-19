@@ -24,11 +24,10 @@ from server.clients import upstream_draw
 from server.clients._checked_access import CheckedAccess
 from server.clients._vendor import RateLimited
 from server.core import request_tail, request_work
-from server.core.background import bounded_gather, gather_or_cancel
+from server.core.background import bounded_gather, gather_or_cancel, retrieve_task
 from server.core.ch import set_query_tag
 from server.core.diagnostics import private_work
 from server.core.errors import BackendUnavailableError, ValidationError
-from server.core.pg import retrieve_task
 from server.core.read_envelope import SERVED_STATES, LegState
 from server.knowledge.app import (
     connected_accounts,
@@ -288,6 +287,10 @@ def _registration(source: KnowledgeSource) -> Registration:
     )
 
 
+def _leg_id(source: KnowledgeSource) -> str:
+    return f"live:{source.namespace}/{source.name}"
+
+
 def _item(source: KnowledgeSource, hit: live_provider_search.LiveProviderHit) -> LiveItem:
     return LiveItem(
         id=hit.id,
@@ -309,7 +312,7 @@ class _Ask:
 
     @property
     def leg_id(self) -> str:
-        return f"live:{self.source.namespace}/{self.source.name}"
+        return _leg_id(self.source)
 
 
 def _connected_runner(
@@ -363,12 +366,6 @@ def _connected_runner(
         )
 
     return run
-
-
-async def _past_limit(leg: Leg, ctx: LegContext) -> EngineAnswer:
-    """The runner of a source past the source limit, whose leg `broker.not_run` answers
-    without running it."""
-    return EngineAnswer.skipped("source_limit")
 
 
 def _leg(ask: _Ask, query: str, runner: Runner) -> Leg:
@@ -496,7 +493,7 @@ async def search(
         results, parts = await _run_legs(org, auth, query, asked, deadline)
         contributions, legs = _fill(results, parts, budget, named=False)
         legs.extend(
-            broker.not_run(_leg(_Ask(source, quota), query, _past_limit), "skipped", "source_limit")
+            broker.not_run(_leg_id(source), _registration(source), "skipped", "source_limit")
             for source in unasked
         )
         return LiveResult(tuple(contributions), deadline, legs=tuple(legs))

@@ -44,8 +44,9 @@ registration at a time, for half the time left, which leaves the rest to the rep
 recheck and delivery. On `search.query` the live search is one of the search's sections,
 so it also ends at the search's deadline when that comes first
 ([unified search](../features/unified-search.md#sections-the-deadline-and-coverage)). That
-deadline leaves out the waits on the providers, the searches' and the renewals', so a slow
-registration loses only its own hits rather than cutting the section.
+deadline leaves out the waits on the providers, the searches', the renewals' and a leg's
+wait for a slot of its org's share, so a slow registration, or the org's other searches,
+cost only that registration's hits rather than cutting the section.
 
 The search reads at most `knowledge_live_search_max_sources` (16) eligible registrations
 in namespace/name order; a further one is not asked and its leg reads `skipped` with
@@ -93,19 +94,20 @@ hits and time:
   of the org ran at once.
 
 The `live` leg is `searched` when every registration's leg searched, `partial` when some
-did, and otherwise reads as the first registration's leg. A row the provider returned
-that the registration's scope does not hold is not served and is counted in
+did, and otherwise reads as the first registration's leg. The `summary` coverage view, the
+default, lists a registration's leg only when it did not search, so 16 registrations
+searched keep the block within its bound; `full` lists every one. A row the provider
+returned that the registration's scope does not hold is not served and is counted in
 `coverage.withheld.unplaceable`, which makes the answer incomplete: the row took a place
 in the provider's one page of results, so the registration may hold matches that were not
 returned. Notion's search covers the whole workspace, so a Notion registration whose
 workspace holds matching pages outside its scope reads incomplete. The `live` leg reads
 `skipped` with `not_configured` when the caller has no connected registration to search,
 and `unavailable` with `BACKEND_UNAVAILABLE` and no cause when the registrations cannot be
-listed. It runs beside the indexed sections: one of them that
-fails reports its own leg and leaves the live search running. The search's deadline
-cancels a live search still running, whose leg then reads `cut_off` with `deadline` while
-the finished sections are served, and the caller's cancellation cancels it with every
-other section.
+listed. It runs beside the indexed sections: one of them that fails reports its own leg
+and leaves the live search running. The search's deadline cancels a live search still
+running, whose leg then reads `cut_off` with `deadline` while the finished sections are
+served, and the caller's cancellation cancels it with every other section.
 
 ## Named sources on `knowledge.search`
 

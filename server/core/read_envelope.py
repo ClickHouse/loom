@@ -429,9 +429,10 @@ def finish_coverage(
     The answer is complete exactly when every selected leg was searched, every source
     is current, nothing was withheld and `past_complete` is not false; a trim never
     makes it incomplete. `empty` says the answer holds no item. The summary view lists
-    only the sources that are not current, counting the rest in `sources_current`,
-    drops the vector entries that used `vector_method` (the configured method) and were
-    not skipped, then cuts names into the `*_more` counts and sources and legs to their
+    only the sources that are not current, counting the rest in `sources_current`, and
+    only the live sources' legs that were not searched (`_folded_live_sources`), drops
+    the vector entries that used `vector_method` (the configured method) and were not
+    skipped, then cuts names into the `*_more` counts and sources and legs to their
     codes until the block fits (`_FITTING`). No cut drops a leg or the summary, so more
     legs, legs not searched or long source names can keep a block above the bound."""
     out = cov.model_copy(deep=True)
@@ -473,6 +474,7 @@ def fanout_coverage(
 
 
 def _summary_view(cov: Coverage, vector_method: str | None) -> None:
+    cov.legs = _folded_live_sources(cov.legs)
     if cov.sources:
         current = sum(s.state == "current" for s in cov.sources)
         cov.sources_current = (cov.sources_current or 0) + current
@@ -578,6 +580,14 @@ def _names(names: list[str]) -> str:
     return f"{shown} and {more} more" if more > 0 else shown
 
 
+def _folded_live_sources(legs: list[LegCoverage]) -> list[LegCoverage]:
+    """`legs` less each live source's leg (`live:<name>`) that was searched, when the
+    `live` leg is among them: its state and hits stand for those sources."""
+    if not any(leg.leg == "live" for leg in legs):
+        return legs
+    return [leg for leg in legs if leg.state != "searched" or not leg.leg.startswith("live:")]
+
+
 def _legs_clauses(legs: list[LegCoverage]) -> list[str]:
     selected = _selected(legs)
     searched = [leg_words(leg.leg) for leg in selected if leg.state == "searched"]
@@ -625,11 +635,12 @@ def summary_sentence(cov: Coverage, *, empty: bool) -> str:
     searched and skipped by the request, the sources that are not current, the
     withheld and trimmed counts, and `ABSENCE_SENTENCE` when the answer is empty or
     not complete. It names legs and reasons in words, never as codes, and names only
-    readable things. `empty` says the answer holds no item."""
+    readable things; a live source searched is named only through the `live` leg
+    (`_folded_live_sources`). `empty` says the answer holds no item."""
     withheld = {r: cov.withheld.get(r, 0) for r in get_args(WithheldReason)}
     trimmed = {r: cov.trimmed.get(r, 0) for r in get_args(TrimmedReason)}
     clauses = [
-        *_legs_clauses(cov.legs),
+        *_legs_clauses(_folded_live_sources(cov.legs)),
         _sources_clause(cov.sources),
         _counts_clause("Withheld", withheld, _WITHHELD_WORDS),
         _counts_clause("Trimmed by request options", trimmed, _TRIMMED_WORDS),

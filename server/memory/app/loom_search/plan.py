@@ -117,9 +117,9 @@ async def build_plan(input: SearchInput) -> SearchPlan:
 def _live_deadline(requested: int | None) -> tuple[float, Applied | None]:
     """The live section's seconds for `live_deadline_ms`: the default when unset, the
     ceiling when past it, which `applied` then names."""
-    max_s = settings.knowledge_live_search_timeout_max_s
     if requested is None:
-        return min(settings.knowledge_live_search_timeout_s, max_s), None
+        return settings.knowledge_live_search_timeout_s, None
+    max_s = settings.knowledge_live_search_timeout_max_s
     if requested / 1000 <= max_s:
         return requested / 1000, None
     applied = Applied(

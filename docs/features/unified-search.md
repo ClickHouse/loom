@@ -109,10 +109,12 @@ different one, clamped to `LOOM_KNOWLEDGE_LIVE_SEARCH_TIMEOUT_MAX_S` and reporte
 of the search it also ends at the search's deadline, whichever comes first. Queries over
 1,000 characters, tags, `since` or `until`, and later pages do not run it.
 `coverage` lists each source as a `live:<name>` leg after the `live` leg, with its
-state, reason, hits and time ([live broker](../architecture/live-broker.md)). A source
-that fails, misses the deadline or loses its hits in the check cuts only its own hits:
-the other sources' hits and the indexed sections are served unchanged. An attempted
-private read still marks the whole response for protected-client handling.
+state, reason, hits and time ([live broker](../architecture/live-broker.md)); the
+`summary` view lists only the sources that were not searched, and the `live` leg's state
+and hits stand for the rest. A source that fails, misses the deadline or loses its hits
+in the check cuts only its own hits: the other sources' hits and the indexed sections are
+served unchanged. An attempted private read still marks the whole response for
+protected-client handling.
 
 Coverage is bounded: Drive folders contribute direct children, and explicit file
 items do not widen to an account search. Notion checks each page's registered
