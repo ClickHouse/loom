@@ -50,12 +50,16 @@ export interface KnowledgeSourceUpdateChanges {
   include?: string[];
   /** A shared source only: turn decision mining on or off. */
   mine_decisions?: boolean;
-  /** A slack source adding channels: the person posted the notice in each. Without it the
-   *  server checks the channels and answers the notice, writing nothing. */
+  /** A slack source adding channels or widening its backfill window: the person posted the
+   *  notice in each channel. Without it the server checks the change and answers the notice
+   *  and the channels to post it in, writing nothing. */
   members_notified?: boolean;
   /** A slack source: channels to read again from now, once public again or with the app
    *  back in them; needs `members_notified` as an added channel does. */
   read_again?: string[];
+  /** A slack source: a new backfill window in days; a wider one needs `members_notified`,
+   *  as its notice changes. */
+  backfill_days?: number;
   /** A recording source: whether citations carry the Zoom share link. Turning them on
    *  needs `confirm`; without it the server answers CONFIRM_REQUIRED with the transcripts
    *  that would carry one. */
@@ -78,8 +82,11 @@ export interface KnowledgeSourceUpdateResult {
   added: Record<string, unknown>[];
   removed: Record<string, unknown>[];
   probe: KnowledgeSourceProbe;
-  /** A slack source: its channels and the notice to post. */
+  /** A slack source: its channels, its backfill window, its read floor and the notice to
+   *  post. */
   channels?: KnowledgeSourceChannel[];
+  backfill_days?: number | null;
+  read_floor_days?: number | null;
   notice?: string;
   /** A recording source: its recording links as now in force. */
   recording_links?: boolean;

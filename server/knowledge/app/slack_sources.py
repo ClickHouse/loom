@@ -1,11 +1,12 @@
 """knowledge.source.* for a `slack` source: its add options and attestation, the probe
 of its channels, the notice to their members, its config and channel answers, the
 scopes its exclusion rules need, and `update`, which adds, removes and reads again
-channels and sets the opt-out reaction.
+channels and sets the backfill window and the opt-out reaction.
 
 A slack source reads named public channels through an internal app's bot token. Each
 channel is read from when it was added (`read_from`, stamped here, never a caller's),
-and the threads started `backfill_days` before. The person adding a channel says its
+and the threads started `backfill_days` before, never before the source retention's
+cut-off (the read floor). The person adding a channel, or widening the window, says the
 members were told (`members_notified`) after posting the notice `notice_for` builds;
 without that, a call checks the channels and answers the notice, writing nothing.
 
@@ -55,6 +56,7 @@ from server.knowledge.domain.source_controls import (
     Controls,
     ControlsUnreadable,
     StoredControls,
+    retention_cutoff,
 )
 from server.knowledge.domain.sources import (
     DEFAULT_BACKFILL_DAYS,
@@ -316,11 +318,14 @@ async def add_answer(
         mining=input.mine_decisions,
         retention_days=retention_days,
     )
-    return {
-        "channels": probe.channels if input.dry_run else channels_answer(src, initial),
-        "backfill_days": backfill_days,
-        "notice": notice,
-    }
+    channels = (
+        probe.channels
+        if input.dry_run
+        else channels_answer(
+            src, initial, backfill_days=backfill_days, retention_days=retention_days
+        )
+    )
+    return {"channels": channels, "backfill_days": backfill_days, "notice": notice}
 
 
 def stamp(items: list[dict[str, Any]], now: datetime) -> list[dict[str, Any]]:
@@ -335,13 +340,13 @@ def initial_state(
 ) -> dict[str, Any]:
     """The sync-state keys an add writes for its stamped channels `items`: an entry per
     channel with the name the probe read, and the copy of the config."""
-    return {
-        "slack_channels": _entries(items, found),
-        "slack_config": {
-            "team_id": str(config.get("team_id") or ""),
-            "backfill_days": config["backfill_days"],
-        },
-    }
+    return {"slack_channels": _entries(items, found), "slack_config": config_copy(config)}
+
+
+def config_copy(config: dict[str, Any]) -> dict[str, Any]:
+    """The copy of a source's config its sync state keeps (`slack_config`), which an older
+    build's rewrite of the row does not touch."""
+    return {"team_id": str(config.get("team_id") or ""), "backfill_days": config["backfill_days"]}
 
 
 def _entries(items: list[dict[str, Any]], found: source_probes.Probe) -> dict[str, Any]:
@@ -404,26 +409,52 @@ def config_of(src: KnowledgeSource, detail: dict[str, Any]) -> dict[str, Any]:
     return config
 
 
-def channels_answer(src: KnowledgeSource, detail: dict[str, Any]) -> list[KnowledgeSourceChannel]:
-    """The source's channels in item order, each with the name and status of its sync
-    entry while that entry is the item's (the same `read_from`), else its name and `ok`."""
-    stored = detail.get("slack_channels")
-    entries = stored if isinstance(stored, dict) else {}
+def channels_answer(
+    src: KnowledgeSource, detail: dict[str, Any], *, backfill_days: int, retention_days: int
+) -> list[KnowledgeSourceChannel]:
+    """The source's channels in item order, each with its read floor, and the name, status
+    and last completed walk of its sync entry while that entry is the item's (the same
+    `read_from`), else its name and `ok`."""
+    entries = _stored_entries(detail)
+    cutoff = retention_cutoff(retention_days, utc_now())
     answer = []
     for item in src.items:
         channel, read_from = str(item.get("id") or ""), str(item.get("read_from") or "")
-        raw = entries.get(channel)
-        entry = slack_domain.channel_entry(raw if isinstance(raw, dict) else None)
-        current = entry["read_from"] == read_from
-        status = entry["status"] if current else "ok"
-        if status not in slack_domain.CHANNEL_STATUSES:
-            status = "ok"
+        entry, current = _entry_of(entries, item)
+        floor = slack_domain.channel_floor(read_from, backfill_days, cutoff)
+        seen = slack_domain.parse_ts(entry["oldest_seen"]) if current else None
+        beyond = entry["beyond_api_window"] if current else ""
         answer.append(
             KnowledgeSourceChannel(
-                id=channel, name=entry["name"], status=status, read_from=read_from
+                id=channel,
+                name=entry["name"],
+                status=_shown_status(entry, current),
+                read_from=read_from,
+                read_floor=floor.isoformat() if floor is not None else "",
+                oldest_seen=slack_domain.utc_day(seen).isoformat() if seen is not None else "",
+                beyond_api_window=int(beyond) if beyond.isdecimal() else 0,
             )
         )
     return answer
+
+
+def _stored_entries(detail: dict[str, Any]) -> dict[str, Any]:
+    stored = detail.get("slack_channels")
+    return stored if isinstance(stored, dict) else {}
+
+
+def _entry_of(entries: dict[str, Any], item: dict[str, Any]) -> tuple[dict[str, str], bool]:
+    """A channel item's sync entry, defaults filled, and whether it is the item's (made for
+    the same `read_from`): another one shows only its name."""
+    raw = entries.get(str(item.get("id") or ""))
+    entry = slack_domain.channel_entry(raw if isinstance(raw, dict) else None)
+    return entry, entry["read_from"] == str(item.get("read_from") or "")
+
+
+def _shown_status(entry: dict[str, str], current: bool) -> str:
+    """The status a channel shows: its entry's while that entry is the item's, else `ok`."""
+    status = entry["status"] if current else "ok"
+    return status if status in slack_domain.CHANNEL_STATUSES else "ok"
 
 
 def check_summary(found: source_probes.Probe) -> str:
@@ -447,29 +478,32 @@ async def listed(
     titles: dict[str, str | None],
     view: GovernanceView | None,
 ) -> dict[str, Any]:
-    """`channels`, `backfill_days` and `notice` of a slack source as list and inspect
-    answer them to a caller shown its items; {} for another kind. `titles` keeps the
-    namespace titles one answer read, so a page reads each once; `view` is the source's
-    governance as the answer read it (its retention and reaction): the notice is ''
-    without it or when its controls did not decode."""
+    """`channels`, `backfill_days`, `read_floor_days` and `notice` of a slack source as
+    list and inspect answer them to a caller shown its items; {} for another kind.
+    `titles` keeps the namespace titles one answer read, so a page reads each once;
+    `view` is the source's governance as the answer read it (its retention and
+    reaction): the notice is '' without it or when its controls did not decode, and the
+    read floor is the window alone."""
     if src.kind != "slack":
         return {}
     detail = domain.json_object((state or {}).get("detail", ""))
-    config = config_of(src, detail)
+    backfill = config_of(src, detail)["backfill_days"]
     if src.namespace not in titles:
         titles[src.namespace] = await _title(src.org, src.namespace)
-    notice = ""
+    notice, retention = "", 0
     if view is not None and not view.controls_unreadable:
+        retention = view.retention_days
         notice = _notice(
             titles[src.namespace],
-            backfill_days=config["backfill_days"],
+            backfill_days=backfill,
             mining=domain.mines(src),
-            retention_days=view.retention_days,
+            retention_days=retention,
             optout_reaction=view.optout_reaction,
         )
     return {
-        "channels": channels_answer(src, detail),
-        "backfill_days": config["backfill_days"],
+        "channels": channels_answer(src, detail, backfill_days=backfill, retention_days=retention),
+        "backfill_days": backfill,
+        "read_floor_days": slack_domain.read_floor_days(backfill, retention),
         "notice": notice,
     }
 
@@ -492,6 +526,33 @@ class _Change(NamedTuple):
     probe: KnowledgeSourceProbe
     # The kind options the update sets, parsed; the write lays them over the stored ones.
     options: dict[str, Any]
+    # The source's sync-state detail as the change read it.
+    detail: dict[str, Any]
+    # The source's controls, read once for the floors a wider window moves and the notice
+    # a check answers; None when unreadable, and left unread when the update neither
+    # widens the window nor may answer the notice.
+    controls: Controls | None
+    # The backfill window before the update, and whether the new one moves a channel's
+    # read floor down: the write then asks for a full pass.
+    held_backfill: int
+    deepens: bool
+
+    @property
+    def backfill(self) -> int:
+        """The backfill window after the update."""
+        days: int = self.config["backfill_days"]
+        return days
+
+    @property
+    def backfill_changed(self) -> bool:
+        return self.backfill != self.held_backfill
+
+    @property
+    def widens(self) -> bool:
+        """Whether it sets a wider window. The notice names the window, so without the
+        attestation the update is a check, even while a shorter retention bounds every
+        channel's reading."""
+        return self.backfill > self.held_backfill
 
 
 async def _change(
@@ -521,11 +582,17 @@ async def _change(
         raise BadConfigError(f"read_again: {both[0]} is also removed by this call")
     # A held channel sent again changes nothing.
     new = [i for i in added if i["id"] not in held]
-    switches = (input.mine_decisions, input.repo, input.optout_reaction, input.kind_options)
+    switches = (
+        input.mine_decisions,
+        input.repo,
+        input.optout_reaction,
+        input.kind_options,
+        input.backfill_days,
+    )
     if not (new or removed or again) and all(v is None for v in switches):
         raise BadConfigError(
             "name a channel to add, remove or read again, optout_reaction, mine_decisions, "
-            "repo or a kind option"
+            "repo, backfill_days or a kind option"
         )
     await source_ops._require_source_namespace(src.org, src.namespace)
     await source_ops._require_no_erasure(src.org, src.namespace)
@@ -535,42 +602,84 @@ async def _change(
         raise BadConfigError("that removes every channel; knowledge.source.remove ends a source")
     if len(kept) + len(new) > MAX_SLACK_CHANNELS:
         raise BadConfigError(f"at most {MAX_SLACK_CHANNELS} channels for a slack source")
-    read = await source_ops._read_state(src)
-    config = config_of(src, domain.json_object(read.get("detail", "")))
-    dropped = [held[i["id"]] for i in removed]
+    detail = domain.json_object((await source_ops._read_state(src)).get("detail", ""))
+    config = config_of(src, detail)
+    held_days: int = config["backfill_days"]
+    days = held_days if input.backfill_days is None else input.backfill_days
+    # Each channel keeps its read_from: a new window moves its floor by the difference.
+    config["backfill_days"] = days
+    checks = input.members_notified is not True and bool(added or again)
+    controls = await _controls(src) if days > held_days or checks else None
+    change = _Change(
+        new=new,
+        again=again,
+        adds=bool(added),
+        removed=[held[i["id"]] for i in removed],
+        kept=kept,
+        repo=repo,
+        config=config,
+        found=None,
+        probe=KnowledgeSourceProbe(),
+        options=options,
+        detail=detail,
+        controls=controls,
+        held_backfill=held_days,
+        deepens=_deepens(kept, held_days, days, controls),
+    )
     if not new and not again:
-        empty = KnowledgeSourceProbe()
-        return _Change(new, again, bool(added), dropped, kept, repo, config, None, empty, options)
+        return change
     probed = new + [{"type": "channel", "id": i} for i in again]
     credential = source_ops._stored_credential(src)
     with source_ops._store_refusals():
         found = await source_probes.probe("slack", config, credential, items=probed)
     require_channels_readable(found, [i["id"] for i in probed])
     probe = source_ops._probe_answer(found, len(probed), len(probed))
-    return _Change(new, again, True, dropped, kept, repo, config, found, probe, options)
+    return change._replace(adds=True, found=found, probe=probe)
+
+
+def _deepens(items: list[dict[str, Any]], held: int, days: int, controls: Controls | None) -> bool:
+    """Whether a window of `days` moves the read floor (`channel_floor`) of one of `items`
+    below where `held` put it: a wider one does, unless the retention's cut-off holds
+    each floor under both windows. Unreadable controls count as no retention."""
+    if days <= held:
+        return False
+    cutoff = controls.cutoff(utc_now()) if controls is not None else None
+    floor = slack_domain.channel_floor
+    starts = (str(i.get("read_from") or "") for i in items)
+    return any(floor(start, days, cutoff) != floor(start, held, cutoff) for start in starts)
 
 
 async def _require_attested_update(
     src: KnowledgeSource, input: KnowledgeSourceUpdateInput, change: _Change
 ) -> None:
-    """An update naming channels to add or read again needs `members_notified` true:
-    without it, BAD_CONFIG `members_not_notified` with the notice to post and each such
-    channel as probed. One whose channels are all held is refused alike, so the check never writes
-    the removals or switches sent with it."""
-    if not change.adds or input.members_notified is True:
+    """An update naming channels to add or read again, or widening the backfill window,
+    needs `members_notified` true: without it, BAD_CONFIG `members_not_notified` with the
+    notice to post (with the new window) and the channels to post it in: each such channel
+    as probed, and with a wider window every kept channel being read. One whose channels
+    are all held is refused alike, so the check never writes the removals or switches sent
+    with it."""
+    if not (change.adds or change.widens) or input.members_notified is True:
         return
     mining = domain.mines(src) if input.mine_decisions is None else input.mine_decisions
     notice = _source_notice(
         await _title(src.org, src.namespace),
-        await _controls(src),
-        backfill_days=change.config["backfill_days"],
+        change.controls,
+        backfill_days=change.backfill,
         mining=mining,
     )
+    channels = [{"id": c.id, "name": c.name, "status": c.status} for c in change.probe.channels]
+    if change.widens:
+        # A wider window reads further back in every kept channel: its members are told too.
+        named = {c["id"] for c in channels}
+        entries = _stored_entries(change.detail)
+        reading = []
+        for item in change.kept:
+            entry, current = _entry_of(entries, item)
+            if item["id"] not in named and _shown_status(entry, current) == "ok":
+                reading.append({"id": item["id"], "name": entry["name"], "status": "ok"})
+        channels = reading + channels
     raise BadConfigError(
-        MEMBERS_NOT_NOTIFIED,
-        reason="members_not_notified",
-        notice=notice,
-        channels=[{"id": c.id, "name": c.name, "status": c.status} for c in change.probe.channels],
+        MEMBERS_NOT_NOTIFIED, reason="members_not_notified", notice=notice, channels=channels
     )
 
 
@@ -654,7 +763,9 @@ async def _write(
     state's detail. Added channels start with their entries and a sync request; a
     channel read again keeps its entry, which its new `read_from` makes the next turn
     start over (keeping when it was last seen stopped). A new opt-out reaction (`optout`,
-    None when unchanged) asks for a turn too, so stored threads that carry it leave."""
+    None when unchanged) asks for a turn too, so stored threads that carry it leave. A new
+    backfill window writes its config copy, and asks for a full pass when it moves a
+    channel's read floor down."""
     async with source_ops.sources_lease(src.org, src.namespace):
         # The probe ran outside the lease: what it checked holds only for the source as
         # it was read, so a source another change moved meanwhile is retried.
@@ -700,10 +811,17 @@ async def _write(
                 **_read_again(again, change.found, prior),
             }
             detail["slack_channels"] = keys["slack_channels"]
-        if change.found is not None or optout:
-            await source_ops._update_state(
-                updated, state, {**keys, **source_ops._asked(full=False)}
-            )
+        if change.backfill_changed:
+            keys["slack_config"] = config_copy(updated.config)
+        asked = change.found is not None or bool(optout) or change.deepens
+        if asked:
+            # A full pass when a floor moved down: each channel's walk lists down to it. A
+            # full request that waits stays full.
+            full = change.deepens or source_ops._full_request_waiting(state)
+            keys |= source_ops._asked(full=full)
+        if keys:
+            await source_ops._update_state(updated, state, keys)
+        if asked:
             await source_ops.start_soon(updated, state)
     return updated, detail
 
@@ -711,17 +829,21 @@ async def _write(
 async def update(
     src: KnowledgeSource, input: KnowledgeSourceUpdateInput
 ) -> KnowledgeSourceUpdateOutput:
-    """Add, remove and read again a slack source's channels, set its switches and its
-    opt-out reaction. Every refusal runs and every added or read-again channel is found
-    readable before the attestation is asked: without `members_notified` true, an update
-    naming channels to add or read again answers the notice and writes nothing."""
+    """Add, remove and read again a slack source's channels, set its switches, its backfill
+    window and its opt-out reaction. Every refusal runs and every added or read-again
+    channel is found readable before the attestation is asked: without
+    `members_notified` true, an update naming channels to add or read again, or widening
+    the window, answers the notice and writes nothing."""
     name = optout_asked(input)
     sent = source_ops.sent_options(input.kind_options)
     # Refused before the gate; only the sent keys, which the write lays over the stored ones.
     options = kinds.parse_kind_options("slack", sent, prior={})
-    # The shapes the call writes: the channels it adds and the options it sends.
+    # The shapes the call writes: the channels it adds, the options it sends and the window.
     added = source_ops._items_of("slack", input.add_items, input.add_links, "add_")
-    gate = source_gates.gate_of("slack", [*src.items, *added], sent, src.config)
+    config = src.config
+    if input.backfill_days is not None:
+        config = {**config, "backfill_days": input.backfill_days}
+    gate = source_gates.gate_of("slack", [*src.items, *added], sent, config)
     controls = SOURCE_CONTROLS_MIGRATION if name is not None else 0
     await source_gates.require_fleet(max(gate, controls))
     change = await _change(src, input, added, options)
@@ -735,12 +857,10 @@ async def update(
     items += stamped
     updated, detail = await _write(src, input, change, items, stamped, optout)
     # The notice as it reads now, so a client can tell when the update changed it.
-    notice = _source_notice(
-        title,
-        await _controls(updated),
-        backfill_days=change.config["backfill_days"],
-        mining=domain.mines(updated),
-    )
+    in_force = await _controls(updated)
+    backfill = change.backfill
+    notice = _source_notice(title, in_force, backfill_days=backfill, mining=domain.mines(updated))
+    retention = in_force.retention_days if in_force is not None else 0
     return KnowledgeSourceUpdateOutput(
         name=updated.name,
         items=updated.items,
@@ -751,7 +871,9 @@ async def update(
         probe=change.probe,
         repo=updated.repo,
         **source_ops.options_shown(updated),
-        channels=channels_answer(updated, detail),
+        channels=channels_answer(updated, detail, backfill_days=backfill, retention_days=retention),
+        backfill_days=backfill,
+        read_floor_days=slack_domain.read_floor_days(backfill, retention),
         notice=notice,
         optout_reaction=optout,
     )
@@ -764,6 +886,7 @@ __all__ = [
     "add_answer",
     "channels_answer",
     "check_summary",
+    "config_copy",
     "config_of",
     "initial_state",
     "listed",

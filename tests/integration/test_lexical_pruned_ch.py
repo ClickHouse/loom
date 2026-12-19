@@ -285,22 +285,25 @@ async def test_a_search_returns_the_same_hits_pruned_and_exhaustive(
 ) -> None:
     """Twenty queries through `knowledge.search` in lexical and hybrid mode, with the
     pruning size at one chunk and above the namespace. Fails when an answer's hits
-    differ, or when the leg does not say it pruned at one size and scored every
-    posting at the other."""
+    differ, when the leg or the answer's coverage does not say it pruned at one size and
+    scored every posting at the other, or when an answer that read no sample is not
+    complete."""
     org = unique_org("pruned-search")
     set_query_tag("test.lexical_pruned.search")
     headings = await _served_corpus(ch, org)
     answers: dict[int, list[Any]] = {}
     for least in (1, 10**9):
         monkeypatch.setattr(settings, "knowledge_bm25_prune_min_chunks", least)
+        expected = "pruned" if least == 1 else "exhaustive"
         lexical_paths.clear()
         answers[least] = []
         for heading in headings[:20]:
             for mode in ("lexical", "hybrid"):
                 out = await _search(org, heading, mode=mode, top_k=10)
                 answers[least].append([hit.model_dump(mode="json") for hit in out.results])
-                assert out.coverage is None, heading
-        expected = "pruned" if least == 1 else "exhaustive"
+                assert out.coverage is not None and out.coverage.complete, heading
+                [leg] = out.coverage.legs
+                assert (leg.leg, leg.state, leg.lexical) == ("knowledge", "searched", expected)
         assert lexical_paths and set(lexical_paths) == {expected}, (least, lexical_paths)
     assert answers[1] == answers[10**9]
     assert sum(map(len, answers[1])) > 300

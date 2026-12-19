@@ -127,9 +127,9 @@ under the leg's serve bound, the lowest of:
 - the operation's `cache_ttl_s`;
 - the registration's `permission_lag_s` (60 s unless it declares another), so a cached
   answer outlives an access the upstream withdrew by no more than the registration
-  allows;
-- the request's `max_age_s`, whose 0 always reads the upstream;
-- `live_cache_ttl_max_s` (300 s; 0 caches nothing).
+  allows; 0 caches nothing, and each identical read calls the source itself;
+- `live_cache_ttl_max_s` (300 s; 0 caches nothing, and each identical read calls the
+  source itself).
 
 The cache holds at most `live_cache_max_entries` (10,000) results and a weight bound of an
 eighth of the process's memory share, at least 32 MiB and at most 256 MiB, each result
@@ -142,6 +142,11 @@ bound when it lands: a call slower than the bound keeps nothing. A leg answered 
 cache takes no slot, asks no breaker, draws nothing, reads `from_cache: true` in its audit
 row and counts no upstream call.
 
+A cached answer, and one [shared](#shared-calls) with an identical leg, leaves the same
+`live_op` and `live_item` [read receipts](read-receipts.md#live-legs) as the leg whose call
+read the upstream, though what they stand for may be up to the leg's serve bound old: the
+receipts name the call an answer served, not when the upstream answered it.
+
 ## Shared calls
 
 Legs of the same cache key that miss share one upstream call in this process. The first
@@ -149,10 +154,10 @@ makes it, under its own deadline, and stores its result; a later one waits for i
 its own cut at most, never cancels it, and answers with its result and no upstream call
 of its own. A leg joins only a call asked less than its serve bound ago, the bound a kept
 result answers it under, so a shared answer is never older than a cached one could be: a
-leg whose bound the running call is past, or whose request asks `max_age_s` 0, makes its
-own call, which the legs after it join instead. The call runs on to its own deadline when
-the first leg's run is cancelled. Each leg's request counts its wait for the call as a
-wait on the upstream, which its latency budget leaves out.
+leg whose bound the running call is past makes its own call, which the legs after it join
+instead. The call runs on to its own deadline when the first leg's run is cancelled. Each
+leg's request counts its wait for the call as a wait on the upstream, which its latency
+budget leaves out.
 
 When the first leg's own time, not the registration's `max_execution_s`, ended the call,
 a later leg with more time runs the call once more: after a `cut_off: deadline`, when its

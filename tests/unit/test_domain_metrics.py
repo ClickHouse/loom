@@ -20,6 +20,7 @@ from typing import Any
 
 import pytest
 
+from server.core.read_envelope import Coverage, LegCoverage, SourceCoverage, finish_coverage
 from server.observability import metrics as m
 from server.observability import metrics_gauges
 
@@ -910,3 +911,44 @@ def test_idempotency_outcomes_are_exported_by_op_and_result_only() -> None:
     assert {
         (p.attributes["loom.operation"], p.attributes["result"]): p.value for p in points
     } == idempotency.outcomes()
+
+
+def _coverage(**parts: Any) -> Coverage:
+    cov = Coverage(complete=True, summary="", **parts)
+    return finish_coverage(cov, empty=False, view="full")
+
+
+def test_an_incomplete_answer_counts_each_reason_once(monkeypatch) -> None:
+    rec = _Recorder()
+    monkeypatch.setattr(m, "_search_coverage_incomplete", rec)
+    cov = _coverage(
+        legs=[
+            LegCoverage(leg="memory", state="searched"),
+            LegCoverage(leg="knowledge", state="partial", reason="fanout_limit"),
+            LegCoverage(leg="live:wiki", state="partial", reason="deadline"),
+            LegCoverage(leg="decisions", state="skipped", reason="filtered_out"),
+        ],
+        sources=[
+            SourceCoverage(name="wiki", kind="web", state="behind"),
+            SourceCoverage(name="drive", kind="web", state="current"),
+        ],
+        withheld={"unverified_copy": 2, "acl_stale": 1},
+    )
+    m.record_coverage("search.query", cov)
+    assert [a["reason"] for _, a in rec.calls] == [
+        "leg_partial",
+        "source_behind",
+        "withheld_unverified_copy",
+        "withheld_acl_stale",
+    ]
+    assert {k for _, a in rec.calls for k in a} == {"loom.operation", "reason"}
+    assert {a["loom.operation"] for _, a in rec.calls} == {"search.query"}
+
+
+def test_a_complete_answer_counts_nothing(monkeypatch) -> None:
+    rec = _Recorder()
+    monkeypatch.setattr(m, "_search_coverage_incomplete", rec)
+    cov = _coverage(legs=[LegCoverage(leg="memory", state="searched")], trimmed={"below_floor": 3})
+    assert cov.complete
+    m.record_coverage("memory.search", cov)
+    assert rec.calls == []

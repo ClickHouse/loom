@@ -166,6 +166,6 @@ async def _prepare_knowledge(
     reports."""
     try:
         request = await repo_docs.resolve_repo_search(input, repo_namespace=repo_namespace)
-        return request, await prepare(input.org, request.namespaces)
+        return request, await prepare(input.org, request.namespaces, keeps_stale=True)
     except Exception as error:  # noqa: BLE001 — a failed knowledge scope leaves other sections available
         return error, ReadPlan(input.org)

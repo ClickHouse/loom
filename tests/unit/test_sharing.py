@@ -1601,6 +1601,7 @@ def test_a_tree_write_whose_reply_is_lost_still_moves_the_watermark(
     monkeypatch.setattr(collections.collections_repo, "fetch", _fetch)
     monkeypatch.setattr(collections.collections_repo, "children", _children)
     monkeypatch.setattr(collections.collections_repo, "write", _lost)
+    monkeypatch.setattr(collections.collections_repo, "write_rows", _lost)
     monkeypatch.setattr(collections.grant_cache, "changed", _changed)
     with pytest.raises(TimeoutError):
         if call == "move":

@@ -22,7 +22,7 @@ from typing import Any
 import pytest
 
 from server.core import ch_params
-from server.knowledge.app import copy_freshness
+from server.knowledge.app import copy_freshness, namespace_reads
 from server.knowledge.domain import assigned_source
 from server.knowledge.store import documents as documents_repo
 from server.observability import degradations
@@ -81,7 +81,7 @@ def _reads(ch: RecordingCH) -> tuple[int, int]:
 @pytest.fixture(autouse=True)
 def clock(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
     clock = ManualClock(t=1000.0)
-    monkeypatch.setattr(copy_freshness.time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(namespace_reads.time, "monotonic", clock.monotonic)
     monkeypatch.setattr(copy_freshness, "utc_now", lambda: NOW)
     held = copy_freshness.settings
     monkeypatch.setattr(held, "knowledge_source_worker_copy_withhold_seconds", WITHHOLD)
@@ -461,12 +461,16 @@ def _called(tree: ast.AST) -> set[str]:
 
 def test_every_chunk_statement_goes_through_the_checked_where() -> None:
     """Fails when a function of `search.py` that holds a statement over `loom.chunks`
-    does not take its WHERE from `_where`, or when the unchecked `_common_where` is named
-    anywhere but in `_where` and in the mirrored search, whose namespaces hold no
-    assigned source: a leg added later cannot read without the check."""
+    does not take its WHERE from `_where`, or from `_held_where` and `_leaving_out`
+    together, or when the unchecked `_common_where` is named anywhere but in `_held_where`
+    and in the mirrored search, whose namespaces hold no assigned source: a leg added
+    later cannot read without the check."""
+    # A function nested in another is read as part of it.
     functions = {
         node.name: node
-        for node in ast.walk(ast.parse((APP / "search.py").read_text()))
+        for scope in ast.walk(ast.parse((APP / "search.py").read_text()))
+        if isinstance(scope, ast.Module | ast.ClassDef)
+        for node in scope.body
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
     }
     reading = {
@@ -481,7 +485,8 @@ def test_every_chunk_statement_goes_through_the_checked_where() -> None:
     }
     assert reading == {"_scan"}
     for name in reading:
-        assert "_where" in _called(functions[name]), name
+        called = _called(functions[name])
+        assert "_where" in called or {"_held_where", "_leaving_out"} <= called, name
 
     unchecked: dict[str, set[str]] = {}
     for path in sorted(APP.parent.parent.rglob("*.py")):
@@ -497,8 +502,8 @@ def test_every_chunk_statement_goes_through_the_checked_where() -> None:
         }
         unchecked[path.relative_to(APP.parent.parent).as_posix()] = inside
     assert unchecked == {
-        "knowledge/app/search.py": {"_where"},
-        "knowledge/app/source_search.py": {"collect_leg"},
+        "knowledge/app/search.py": {"_held_where"},
+        "knowledge/app/source_search.py": {"_statement"},
     }
 
 

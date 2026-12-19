@@ -149,6 +149,15 @@ export interface KnowledgeSourceChannel {
   status: string;
   /** When reading started, ISO UTC; "" in a probe's answer. */
   read_from: string;
+  /** The UTC day ("YYYY-MM-DD") reading reaches back to: the backfill window before
+   *  `read_from`, or the source retention's cut-off when later; "" in a probe's answer and
+   *  absent from an older server. */
+  read_floor?: string;
+  /** The oldest UTC day Slack returned for the channel in its last completed walk; "" before
+   *  one. */
+  oldest_seen?: string;
+  /** Stored copies older than what Slack still returns, kept, as that walk counted them. */
+  beyond_api_window?: number;
 }
 
 /** Documents by item type, as a retention preview and a pending change count them. */
@@ -353,6 +362,10 @@ export interface KnowledgeSource {
    *  them; absent on any other source and from an older server. */
   channels?: KnowledgeSourceChannel[];
   backfill_days?: number | null;
+  /** The backfill window in days, or the source retention when shorter, which counts back
+   *  from today, not from a channel's `read_from`; each channel's `read_floor` is the day it
+   *  reads back to. */
+  read_floor_days?: number | null;
   notice?: string;
   /** A slack source's opt-out reaction, the emoji name without colons; "" when none and on
    *  any other kind, absent from an older server. */
@@ -2241,7 +2254,15 @@ const MESSAGE_LINK_RE = /\/p\d{16}|thread_ts=/;
 /** A slack source's channels: the server's MAX_SLACK_CHANNELS. */
 export const MAX_SLACK_CHANNELS = 50;
 /** The most days of earlier threads a slack source reads: the server's MAX_BACKFILL_DAYS. */
-export const MAX_BACKFILL_DAYS = 365;
+export const MAX_BACKFILL_DAYS = 3650;
+/** A slack form's backfill window refused: outside 0 to MAX_BACKFILL_DAYS. */
+export const BACKFILL_PROBLEM = `Read back 0 to ${MAX_BACKFILL_DAYS.toLocaleString("en-US")} days.`;
+
+/** Whether a typed backfill window is a whole number of days from 0 to MAX_BACKFILL_DAYS. */
+export function backfillDaysValid(days: string): boolean {
+  const d = days.trim();
+  return /^\d+$/.test(d) && Number(d) <= MAX_BACKFILL_DAYS;
+}
 
 /** The channel ids in what was typed, one per non-empty line: an id upper-cased, or the
  *  channel of an `…slack.com/archives/C…` or `app.slack.com/client/T…/C…` link. A message
@@ -2269,8 +2290,7 @@ function slackProblems(f: SourceForm): string[] {
         : `Not a public channel link or id: ${line}`,
     );
   }
-  const days = f.backfillDays.trim();
-  if (!/^\d+$/.test(days) || Number(days) > MAX_BACKFILL_DAYS) problems.push("Read back 0 to 365 days.");
+  if (!backfillDaysValid(f.backfillDays)) problems.push(BACKFILL_PROBLEM);
   return problems;
 }
 

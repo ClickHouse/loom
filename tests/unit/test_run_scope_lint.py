@@ -48,6 +48,7 @@ ALLOW: dict[str, str] = {
     "_apply_mention_boost": "re-reads keys already in the scoped pool to count mentions; serves no new row",
     "read_row_tags": "re-reads pooled / served keys for their `tags` — include_tags and the hard tag belt; serves no new row",
     "_chunk_parent_pred": "builds the chunk leg's parent semi-join predicate — narrows the leg that already carries `c.run_id`; serves no row itself",
+    "parents": "the tag filter's parent read inside _chunk_parent_pred: its WHERE joins the bounds `read_bounds` built there (run included)",
     "_unserved_parent_pred": "builds the chunk leg's unserved-parent exclusion for _chunk_parent_pred — narrows the leg that already carries `c.run_id`; serves no row itself",
     # Statement builders: the predicates arrive as `where_sql`
     # from `_anchor_pool_where` / `_digest_descent_where`, which carry the run.
@@ -77,8 +78,21 @@ def _all_reads() -> dict[str, tuple[Path, str]]:
 
 
 def test_build_where_carries_the_run_predicate() -> None:
-    src = (ROOT / "server" / "memory" / "domain" / "search_sql.py").read_text()
-    assert "e.run_id = {run_id:String}" in src
+    from server.memory.domain.search_sql import _build_where
+    from server.memory.domain.search_types import SearchQuery
+
+    q = SearchQuery(
+        org="o",
+        namespace="n",
+        scope="private",
+        agent="a",
+        embedding_model="m",
+        query_vec=[0.1],
+        top_k=5,
+        run_id="r",
+    )
+    where, params = _build_where(q)
+    assert "e.run_id = {run_id:String}" in where and params["run_id"] == "r"
 
 
 def test_every_memory_plane_reader_is_run_scoped_or_allow_listed() -> None:

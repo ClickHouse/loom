@@ -2745,7 +2745,11 @@ source needs a stale bound longer than the time to list it all. `inspect` and `l
 doctor` report each source's oldest listing start, a mirrored source's to a platform
 admin only (a connected source's owner, and the administrators of the namespace of a
 source no person owns, read the listing state as a code, exception 3). A
-stopped sync hides every mirrored document once the stale bound passes.
+stopped sync hides every mirrored document once the stale bound passes. A search that
+reports coverage counts the hidden copies whose list admits the reader (`acl_stale`)
+from one read beside each ranked read of mirrored copies, closed at that read's page
+size (`ReadPlan.stale_sources`): the source is never searched for the answer, so its
+copies neither crowd the sources served nor cost more than that read.
 
 A crawl lists each eligible person's files with that person's access and publishes only
 when every listing is complete: each copy keeps the file's own permission list, and a copy
@@ -2856,9 +2860,25 @@ A `slack` source reads named public channels through the bot token of an interna
 the operator creates for its own workspace ([Slack channels](../guides/slack-channels.md)).
 Its items are channels by id (`{type: channel, id: C…}`, 1 to 50), each stamped with the
 time reading started (`read_from`, set by the server, never taken from a caller), and its
-config holds `backfill_days` (0 to 365, fixed once the source is added) and the
-workspace's `team_id`. A thread is read when its first message is at most
-`backfill_days` before its channel's `read_from`.
+config holds `backfill_days` (0 to 3,650, 30 by default) and the workspace's `team_id`. A
+thread is read when its first message is at most `backfill_days` before its channel's
+`read_from`, and after the retention's cut-off when the source has one: that day is the
+channel's read floor (`slack_domain.channel_floor`), and `read_floor_days` is the window
+or the retention when shorter, which counts back from today. The notice names the window,
+not that floor: a retention change asks for no new notice, so a retention cleared later
+never reads further back than the members were told.
+
+An update changes `backfill_days` with no new `read_from`, so every channel's floor moves
+by the difference. A wider window changes the notice and needs `members_notified`, as an
+added channel does; without it the call answers the notice and every kept readable
+channel with the probed ones in `detail.channels`, and writes nothing. A changed window
+writes the row's config and the state's `slack_config` copy. One that moves a channel's
+floor down (`_deepens`: a wider window, unless a retention no longer than the held window
+keeps every floor at its cut-off) also writes a full sync request, so every channel's
+next walk lists down to the new floor; any other request the update writes keeps a full
+one that waits. A narrower window removes nothing. A window above 365 days is gated on
+`SLACK_BACKFILL_MIGRATION` (`source_gates.gate_of`), on add and on update, since a
+process a release behind bounds it at 365.
 
 `server/clients/slack.py` sends every request to `https://slack.com/api` and refuses a
 redirect. `auth.test` is the first call of a probe and of every turn: a token is accepted
@@ -2992,7 +3012,8 @@ it is written again.
 Both legs compare each completed day with the stored copies of that day: a stored thread
 or channel-day the listing no longer shows is looked up once more (`conversations.replies`
 for a thread, the day's history for a day), and removed as `store_deleted` through
-`privacy_remove` only when that second answer agrees. A rewrite that lost a message
+`privacy_remove` only when that second answer agrees and Slack still returns history
+older than the copy (below). A rewrite that lost a message
 queues `slack_purge_below` (the address and the revision written), and a later turn,
 once the entry is an hour old, purges the older versions with `purge_documents(...,
 below_revision=..., vectors="window")`, so no version or restorable copy keeps a message
@@ -3003,13 +3024,53 @@ and queued in `slack_purge_whole`, purged whole an hour later (`removed_doc_ids`
 retired head, `vectors="window"`). Each queue holds at most 500 entries and a turn purges
 at most 100.
 
+Slack can stop returning a channel's older history, under the workspace's plan or
+message retention settings, and then answers a thread below that limit as not found. So
+an absence is evidence only while older history exists: before a removal that rests on
+absence alone (`_missing_thread`, `_missing_day` and `_recheck_thread`), the turn asks
+for the newest message older than the copy (`conversations.history` with `latest` the
+copy's first message, which is exclusive, and `limit` 1). An answer holding one removes
+the copy; an empty answer keeps it (`_remove_absent`), counted in the turn's
+`slack_beyond_kept` and one log line; a failed probe decides nothing, and no other probe,
+`conversations.replies` call or day listing for the channel's absent copies is sent that
+turn, while a channel error on it ends the channel's legs as on any call. Each channel's
+answers are kept for the turn (`_Window`: the ts below which Slack returned nothing, the
+oldest ts it returned to a listing or a probe, and a failed probe), so one probe answers
+every older copy of the channel, and none is sent for a copy that starts after a message
+a listing returned. For a copy that ends below the oldest message the last completed
+walk saw, the probe goes before the `conversations.replies` call or the day's listing,
+which would learn nothing (`_settled_unasked`). A stored channel-day whose first message
+is older than every message the turn's listings returned is not written again on the
+messages listed, nor removed when its listing shows its parents, unless the probe finds
+older history (`_day_held`): on the day where Slack's history ends, its earlier messages
+are past that history, not deleted. It is written again (or removed, when only its
+parents are listed) when a stored message at or after the oldest message Slack returned
+is not shown, read from the stored turn map: Slack deleted it, or the opt-out reaction or
+a rule drops it, and the next day the whole day may be past Slack's history, where that
+change could never be seen. The rewrite holds only what Slack shows, so the earlier
+messages go with it, as they do when the turn map cannot be read. A removal on what
+Slack returned (a thread read empty, a channel-day whose first message Slack still
+returns) and a stopped channel's removals are not guarded. A completed walk records on the channel's entry the
+oldest message it listed (`oldest_seen`) and how many stored copies below it Slack no
+longer returns (`beyond_api_window`; below the highest top the walk listed from,
+`walk_top`, when it listed nothing, since leg 1 lists the days above); list and inspect
+serve both per channel, beside the `read_floor`, for the entry made for the item's
+`read_from`. The guard cannot tell a deletion from the history limit: under Slack
+message retention every copy past Slack's cut-off is kept, as is a deleted thread older
+than every message Slack returns, until an exclusion rule, Loom's retention, a privacy
+removal or a re-import removes it. The notice says so ("unless it is older than every
+message Slack still shows"), and the guide tells an admin to set the source's retention
+to Slack's.
+
 Reply edits do not change a channel's history, so two rounds read the stored threads with
 replies again (`_recheck`, at most 60 a turn): the recent round (a last message in the
 last 7 days) every 20 hours and the older round at least 5 a turn, every 7 days. Each
 turn's quota is the round's threads left over the turns left in its target, measured from
 the turns' own spacing (`_quota`). Each round keeps marks of its progress, from which it
 serves the time before which every reply edit of its threads is reflected
-(`slack_reply_edits_reflected_at`, `slack_old_reply_edits_reflected_at`).
+(`slack_reply_edits_reflected_at`, `slack_old_reply_edits_reflected_at`). A round skips a
+thread inside the walk floor that started below its channel's `oldest_seen`: Slack
+cannot answer for it.
 
 A stopped channel's documents (private, shared or deleted) are handed to `privacy_remove`
 500 a turn, unheld first, with cause `channel_change` (or `store_deleted` for a deleted

@@ -81,6 +81,7 @@ from server.transport.mcp_descriptions import (
     CODING_TOOL_DESCRIPTIONS as _CODING_TOOL_DESCRIPTIONS,
 )
 from server.transport.mcp_descriptions import (
+    EMPTY_RESULT_RULE,
     OP_POINTERS,
     UNCONFIRMED_LEADS,
     coding_search_description,
@@ -243,8 +244,8 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                 "it before answering any 'what do I / what did we decide / "
                 "why did we / have we discussed X' question.\n\n"
                 "**One call per question.** If the answer is in the response, "
-                "use it; if empty, say Loom had nothing and answer from "
-                "this conversation. Re-call on a NEW question, "
+                "use it; if empty, answer from this conversation. Coverage says what "
+                f"was searched. {EMPTY_RESULT_RULE} Re-call on a NEW question, "
                 "never the same one in a turn.\n\n"
                 "**Paging.** When `memory.next_page` is set AND the answer is "
                 "not in hand (a list, a count), call again with "
@@ -1219,7 +1220,9 @@ _SKIPPED_NAMED = 5
 
 def _held_back(payload: dict[str, Any]) -> str:
     """The clause naming the hits the answer's legs held back, "" when none was."""
-    return held_back_note(payload.get("coverage") or {}, payload["memory"])
+    return held_back_note(
+        payload.get("coverage") or {}, payload["memory"], payload.get("knowledge")
+    )
 
 
 def _not_read(payload: dict[str, Any]) -> str:

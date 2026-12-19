@@ -20,7 +20,7 @@ from typing import Any
 from fastapi import APIRouter, Request
 from fastapi.responses import Response
 
-from server.auth import oauth, sso_links
+from server.auth import namespace_rows, oauth, sso_links
 from server.auth.grant_claims import account_change
 from server.auth.oauth_store import token_id
 from server.auth.passwords import PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH
@@ -129,7 +129,6 @@ async def set_password_page(code: str = "") -> Response:
 
 @router.post("/oauth/set-password")
 async def set_password(request: Request) -> Response:
-    from server.auth.authz import identity_write
     from server.auth.passwords import hash_password_off_loop
 
     f = await oauth.form_body(request)
@@ -164,26 +163,17 @@ async def set_password(request: Request) -> Response:
         # last the spend, so a failed write leaves the link to retry.
         await sso_links.link(email, accounts, "password-link")
         now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
-        if pg.enabled():
-            await pg_registry.change_all(
-                org,
-                [ns for _, ns in accounts],
-                lambda held: held and {**held, "password_hash": password_hash},
-            )
-        else:
-            # Insert-as-replace carrying every other column forward.
-            with identity_write(org):
-                await get_client().insert(
-                    "loom.namespaces",
-                    [
-                        {
-                            **r,
-                            "password_hash": password_hash,
-                            "updated_at": max(now, r["updated_at"]),
-                        }
-                        for r in rows
-                    ],
-                )
+        # Insert-as-replace carrying every other column forward.
+        changed = [
+            {**r, "password_hash": password_hash, "updated_at": max(now, r["updated_at"])}
+            for r in rows
+        ]
+        await namespace_rows.write(
+            org,
+            changed,
+            edit=lambda held: held and {**held, "password_hash": password_hash},
+            ch=get_client(),
+        )
         await audit.emit(
             "auth.password_set",
             org=org,

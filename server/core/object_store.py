@@ -731,14 +731,14 @@ def covering_days(lifecycle: Mapping[str, Any], prefix: str) -> int | None:
             continue
         if "NewerNoncurrentVersions" in expiry:
             continue
-        scope = _rule_prefix(rule)
+        scope = _rule_scope(rule)
         if scope is None or not prefix.startswith(scope):
             continue
         found = days if found is None else min(found, days)
     return found
 
 
-def _rule_prefix(rule: Mapping[str, Any]) -> str | None:
+def _rule_scope(rule: Mapping[str, Any]) -> str | None:
     """The prefix under which a lifecycle rule covers every object; None for a filter that
     covers some objects only."""
     if "Filter" not in rule:

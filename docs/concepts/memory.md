@@ -352,13 +352,11 @@ A refuted or set-aside row's `use_guidance` is `inspect_only`, with reason
 relevance, moved as a memory whose code changed is
 (`LOOM_MEMORY_SEARCH_CODE_CHANGED_PLACES`, `score_components.not_current_places`).
 Session start, with a query or without, both sections of `memory.stack` (pinned rows
-included), profiles, the lessons a code read shows and the rows a review brief lists leave
-it out; `memory.for_file` prints a refuted or set-aside decision or constraint on one
-capped line, never whole, and never marks it `binding`. A drafted document
-(`code.draft_doc`) does not filter it: it lists a set-aside decided decision as one that
-governs its files and counts a set-aside proposed one as undecided. An open or supported
-hypothesis and a current requirement are served like any memory, with their kind and
-status.
+included), profiles, the lessons a code read shows, the rows a review brief lists and the
+decisions a drafted document (`code.draft_doc`) lists or counts as undecided leave it out;
+`memory.for_file` prints a refuted or set-aside decision or constraint on one capped line,
+never whole, and never marks it `binding`. An open or supported hypothesis and a current
+requirement are served like any memory, with their kind and status.
 
 ### Notes and the cascade
 

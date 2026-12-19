@@ -5,11 +5,11 @@ from __future__ import annotations
 from typing import Any
 
 from server.knowledge.domain.date_range import date_range
-from server.memory.api.models_search import MemorySearchInput
+from server.memory.api.models_search import MemorySearchFields
 from server.memory.app.served_superseded import served_flags
 
 
-def read_filters(input: MemorySearchInput) -> dict[str, Any]:
+def read_filters(input: MemorySearchFields) -> dict[str, Any]:
     """Keyword arguments for `SearchQuery`, from a search input whose read
     scope is already pinned to the caller."""
     dated = date_range(input.since, input.until)

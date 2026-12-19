@@ -49,11 +49,11 @@ def client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
     persisted.clear()
     write_tags.clear()
 
-    async def put(kind: str, key: tuple, value: object = None) -> None:
+    async def put(kind: str, key: tuple, value: object = None, *, default: object = None) -> None:
         persisted.append((kind, key, value))
         write_tags.append(current_query_tag())
 
-    async def clear(kind: str, key: tuple) -> None:
+    async def clear(kind: str, key: tuple, *, default: object = None) -> None:
         persisted.append((kind, key, None))
         write_tags.append(current_query_tag())
 

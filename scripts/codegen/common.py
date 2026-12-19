@@ -60,7 +60,7 @@ class OpFacts:
     # `Operation.replays`: false where the server keeps no answer of a keyed call and a
     # resend under the same key runs the op again. A read-only op keeps none whatever it
     # declares.
-    replays: bool = True
+    replays: bool
 
     @classmethod
     def of(cls, op: Operation) -> OpFacts:
