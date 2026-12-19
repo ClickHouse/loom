@@ -138,28 +138,31 @@ figure from `read.py` can differ from `issue_fix_long.txt` in its last printed d
 `bench/issue_fix_long/run.py` runs a session of either arm on any of the 23 tasks and adds a
 row in the format of the committed sessions file, so `by_task.py` reads its output. It needs
 Docker, Python 3.10 or later, a model key and this repository checked out; it imports
-nothing outside the standard library. A session spends model money: in the published runs a
-task's sessions cost between 0.10 and 0.57 dollars on average.
+nothing outside the standard library. A session spends model money: the dollars column of
+[the task-by-task tables](results.md#long-tasks-task-by-task) shows what the published
+sessions cost. The examples keep their files under `var/`, which git ignores: a key or a
+token under another path of the checkout can be committed by mistake.
 
 Without Loom:
 
 ```sh
 python3 bench/issue_fix_long/run.py image
-python3 bench/issue_fix_long/run.py session --task psf__black-4231 --arm none --out runs --dry-run
-python3 bench/issue_fix_long/run.py session --task psf__black-4231 --arm none --out runs \
-    --api-key-file key.txt
+python3 bench/issue_fix_long/run.py session --task psf__black-4231 --arm none --out var/runs --dry-run
+python3 bench/issue_fix_long/run.py session --task psf__black-4231 --arm none --out var/runs \
+    --api-key-file var/key.txt
 ```
 
 - `image` builds the sandbox every session runs in: Python 3.12, the agent CLI 2.1.332, git
   and a compiler.
-- `--dry-run` spends nothing. It makes the container, checks the repository out at the
-  task's base commit as one commit, installs it with what its tests import, and closes the
-  code hosts to the container.
+- `--dry-run` spends nothing and keeps nothing. It makes the container, checks the
+  repository out at the task's base commit as one commit, installs it with what its tests
+  import, and closes the code hosts to the container.
 - A session then gives the agent the bug report, as the code host serves it at that moment,
-  and one hour. Under `runs/<task>/<arm>-<repetition>/` it keeps the prompt, the install's
-  log, the agent's stream and the patch, and it adds one row to `runs/sessions.tsv`. A
-  session whose stream ends without the agent's bill (the hour ran out, or the key was
-  refused) gets no row.
+  and one hour. Under `var/runs/<task>/<arm>-<repetition>/` it keeps the prompt, the
+  install's log, the agent's stream and the patch against the base commit, and it adds one
+  row to `var/runs/sessions.tsv`. A session whose stream does not end in the agent's
+  successful result with its bill (the hour ran out, the key was refused, a provider failed)
+  gets no row, and its folder stays: the same task, arm and repetition is never run over.
 
 With Loom, the server holds each task's repository at its base commit:
 
@@ -167,23 +170,34 @@ With Loom, the server holds each task's repository at its base commit:
 make bootstrap
 python3 bench/issue_fix_long/run.py settings >> .env
 make dev
+curl --retry 30 --retry-all-errors --silent --output /dev/null localhost:7777/v1/health
 python3 bench/issue_fix_long/run.py index --task psf__black-4231
-python3 bench/issue_fix_long/run.py session --task psf__black-4231 --arm loom --out runs \
-    --network dev_default --loom-token-file tokens/psf__black-4231.txt --api-key-file key.txt
-python3 bench/issue_fix_long/by_task.py runs/sessions.tsv
+python3 bench/issue_fix_long/run.py session --task psf__black-4231 --arm loom --out var/runs \
+    --api-key-file var/key.txt
+python3 bench/issue_fix_long/by_task.py var/runs/sessions.tsv
 ```
 
-- `settings` prints the lines the stack's `.env` needs: one code namespace and one clone a
-  task, the workers that would move an index off its commit switched off, and the local
-  embedder.
+- `settings` prints the lines the stack's `.env` needs, and a later line of `.env` wins over
+  an earlier one: one org, one code namespace and one clone a task, auth on, the local
+  embedder, and
+  the server settings of `bench/issue_fix_long/preregistration.txt` that decide what a
+  session is served (the caches and the code trace log off, so no session is served what an
+  earlier one left, and the background work on an index off, so it stays at its commit).
+  Append them before the stack's first start: the embedder's width is fixed when the
+  tables are made. A task has its own org because the server takes the first index of a
+  repository in an org as the repository's trunk and any other as a branch of it, and
+  several tasks share a repository.
+- The `curl` line waits for the server, which builds and migrates on its first start.
 - `index` works in the server's container (`--server`, `loom-server` for `make dev`). It
   clones the task's repository, cuts the clone at the base commit so the server holds no
-  later commit, indexes it with embeddings, and writes a token under `tokens/` that reads
-  this task's code namespace and no other task's.
-- `--arm loom` loads this checkout's plugin (`--plugin-dir` names another) with
-  `LOOM_CAPTURE_CONVERSATIONS=false` and `LOOM_WORKING_MEMORY=off`, as the long-task
-  benchmark ran it. A session whose stream does not show the plugin loaded and its tools
-  connected gets no row.
+  later commit, indexes it with embeddings, and writes a token under
+  `var/issue-fix-long/tokens/` (`--tokens`) that names this task's code namespace and a
+  memory namespace of its own, and no other task's. An index that stops can be run again:
+  it goes on from the files it has.
+- `--arm loom` puts the container on the server container's Docker network and loads this
+  checkout's plugin (`--plugin-dir` names another) with `LOOM_CAPTURE_CONVERSATIONS=false`
+  and `LOOM_WORKING_MEMORY=off`, as the long-task benchmark ran it. A session whose stream
+  does not show the plugin loaded and its tools connected gets no row.
 
 ### What differs from the published runs
 
@@ -195,18 +209,25 @@ measurement of the same comparison on the same tasks.
 - **Prompt cache.** The published runs started every session on a cold prompt cache. The
   runner does not: a session's first request can read the agent's own system prompt from
   the cache of an earlier session, in either arm.
-- **Dollars.** A row holds the agent's model dollars as the agent CLI reports them. A
-  server with a model provider configured spends beside that; the published runs' servers
-  spent nothing.
+- **Dollars and the server's model.** A row holds the agent's model dollars as the agent
+  CLI reports them. The stack of `make dev` answers with its stand-in model and spends
+  nothing; the published server held the sessions' provider key and spent nothing. A
+  server with a model provider configured spends beside the row.
 - **Product version.** The stack and the plugin are this checkout's, not the commits the
   pre-registrations pin.
 - **Memory.** A task's token saves to one memory namespace of its own, which a second
   repetition finds as the first left it. The timeline run's namespaces, which gather along
   a repository's order, are not rebuilt.
-- **Environment.** One Python for every task, where the harness chose one per commit, and
-  the runner's own wording of the session manual (`bench/issue_fix_long/manual.yaml`).
-- **Fairness.** The code hosts are closed in the container's hosts file. No audit reads
-  the stream for a session that got around it.
+- **Bug report.** The report is fetched when the session runs, so an edit to it after the
+  published runs changes the prompt.
+- **Environment.** One Python for every task, where the harness chose one per commit; the
+  repositories' dependencies at the versions the package index serves on the day, with
+  a pin where a newer release breaks a repository's own tests; and the runner's own
+  wording of the session manual (`bench/issue_fix_long/manual.yaml`).
+- **Fairness.** The code hosts are closed in the container's hosts file, and the package
+  index stays open. The task's token can ask the server to index the repository again
+  (`code.refresh`), which would move the index past the base commit. No audit reads the
+  stream for a session that did either.
 - **Order.** One session at a time, with no warm-up session.
 
 ## Limits

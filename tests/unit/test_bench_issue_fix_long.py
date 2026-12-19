@@ -187,8 +187,15 @@ def test_the_runner_covers_every_long_task_and_reads_a_stream(tmp_path: Path) ->
     env = dict(line.split("=", 1) for line in run["settings"]().splitlines())
     entries = json.loads(env.pop("LOOM_CODE_REPOS_JSON"))
     assert len({e["namespace"] for e in entries}) == len({e["git_dir"] for e in entries}) == 23
-    assert env.pop("LOOM_EMBEDDING_MODEL") == "local" and env.pop("LOOM_EMBEDDING_DIM") == "384"
-    assert set(env.values()) == {"false"} and "LOOM_CODE_INGEST_ENABLED" in env
+    assert len({e["org"] for e in entries}) == 23  # an org a task: each index is its org's trunk
+    assert env["LOOM_AUTH_REQUIRED"] == "true" and env["LOOM_CODE_INGEST_ENABLED"] == "false"
+    assert env["LOOM_CODE_TRACE_LOG_ENABLED"] == env["LOOM_CODE_SEARCH_MEMO_ENABLED"] == "false"
+    reference = (ROOT / "docs/reference/configuration.md").read_text(encoding="utf-8")
+    assert [name for name in env if name not in reference] == []  # each is a setting of the server
+
+    rows_file = ROOT / "bench/results/issue_fix_long_sessions.tsv"
+    with rows_file.open(encoding="utf-8") as f:
+        assert f.readline().split() == run["COLUMNS"]  # a row of the runner is a committed row
 
     said = run["prompt"](tasks[0], "A title\n\nA body")
     assert said.startswith("Fix this bug") and tasks[0]["base_commit"] in said and "A body" in said
@@ -200,9 +207,13 @@ def test_the_runner_covers_every_long_task_and_reads_a_stream(tmp_path: Path) ->
         {"type": "assistant", "message": {"id": "a"}},
         {"type": "assistant", "message": {"id": "a"}},  # one request, two content rows
         {"type": "assistant", "message": {"id": "b"}},
-        {"type": "result", "total_cost_usd": 0.25},
+        {"type": "result", "subtype": "success", "total_cost_usd": 0.25},
     ]
     stream.write_text("\n".join(map(json.dumps, rows)) + '\n{"cut', encoding="utf-8")
     assert run["measures"](stream) == (0.25, 2, True)
     stream.write_text(json.dumps(rows[-1]), encoding="utf-8")
     assert run["measures"](stream) == (0.25, 0, False)
+    # A session the agent ended on an error has a bill and no row: its dollars read as 0.
+    for failed in ({"subtype": "error_during_execution"}, {"subtype": "success", "is_error": True}):
+        stream.write_text(json.dumps(rows[-1] | failed), encoding="utf-8")
+        assert run["measures"](stream) == (0.0, 0, False)

@@ -1,12 +1,11 @@
 # The sandbox of bench/issue_fix_long/run.py: one Python, the agent CLI, git and what the
 # repositories' installs compile against. Every session of both arms runs in this image.
-ARG PYTHON=3.12
 FROM node:22-bookworm-slim AS cli
 ARG AGENT_CLI=2.1.332
 RUN npm install -g --prefix /opt/agent-cli --no-audit --no-fund --loglevel=error \
       "@anthropic-ai/claude-code@${AGENT_CLI}"
 
-FROM python:${PYTHON}-bookworm
+FROM python:3.12-bookworm
 RUN apt-get update \
  && apt-get install -y --no-install-recommends gfortran libopenblas-dev pkg-config libfreetype6-dev \
  && rm -rf /var/lib/apt/lists/*
