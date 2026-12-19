@@ -345,6 +345,8 @@ class ItemReads(SourceBase):
             LIMIT {{limit:UInt32}}
         """
         lim = max(1, min(int(limit), 50))
+        # the edge graph and the issues it names are scans, so the read takes the scan
+        # budget, as `edges_from` does
         rows = await self._rows(
             "duplicates",
             sql,
@@ -356,6 +358,7 @@ class ItemReads(SourceBase):
                 "limit": lim,
             },
             cache_key=["dups", ids, lim, spellings, relations],
+            budget_ms=self._text_budget(),
         )
         return [
             {
