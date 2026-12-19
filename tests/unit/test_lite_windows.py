@@ -233,6 +233,9 @@ def test_start_without_a_pid_can_join_a_concurrent_sign_in(
     try:
         write_private(manager.pid, "123")
         assert manager.state().pid == 123
+        write_private(manager.pid, "456")
+        with pytest.raises(service.ServiceError, match="replaced"):
+            manager.state()
     finally:
         os.close(lock)
 

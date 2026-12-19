@@ -132,7 +132,12 @@ class WindowsService:
                     return _State(loaded)
                 except ValueError as exc:
                     raise ServiceError(f"Invalid supervisor PID in {self.pid}") from exc
-                if self._expected_pid is not None and pid != self._expected_pid:
+                if pid <= 0:
+                    raise ServiceError(f"Invalid supervisor PID in {self.pid}")
+                if self._expected_pid == 0:
+                    # The first readiness poll can join a concurrent sign-in.
+                    self._expected_pid = pid
+                elif self._expected_pid is not None and pid != self._expected_pid:
                     raise ServiceError("Another supervisor replaced Loom Lite during startup")
                 return _State(loaded, pid)
             try:
@@ -202,8 +207,8 @@ class WindowsService:
         if not state.pid or action == "restart":
             self._launch(python)
             state = self.state()
-        # Another command can replace the service between readiness polls.
-        self._expected_pid = state.pid or None
+        # Zero waits for the first PID. None means no start is being tracked.
+        self._expected_pid = state.pid
 
     def _launch(self, python: Path) -> None:
         # A venv launcher and its Python process can have different PIDs. The
