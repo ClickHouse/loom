@@ -737,13 +737,14 @@ async def held_by_address(
 ) -> DocFilter | None:
     """The filter that leaves a scope's held documents out of a Postgres statement, by
     address (`HeldScope.by_address`): a user's (`scope_type` "user_id") or a namespace
-    scope's ("namespace"). A caller hands it to every statement it runs for one step, so
-    each leaves out the same documents. None with no held namespace, and without the
-    Postgres authority, where no such statement runs and no hold is read. The held
-    documents are `held_scope`'s: those with a ClickHouse row of the scope, which after
-    a completed erasure are the ones it skipped, and the held heads a delivery still
-    owes. HoldsUnreadable when the holds cannot be read. `spellings`: the user's, when
-    the caller read them. `ch`: the client the hold reads go through."""
+    scope's ("namespace"). A caller reads it once and hands it to every statement it
+    runs for one step, so each leaves out the same documents. None with no held
+    namespace, and without the Postgres authority, where no such statement runs and no
+    hold is read. The held documents are `held_scope`'s: those with a ClickHouse row of
+    the scope (a document a completed erasure skipped keeps its rows), and the held
+    heads a delivery still owes. HoldsUnreadable when the holds cannot be read.
+    `spellings`: the user's, when the caller read them. `ch`: the client the hold reads
+    go through."""
     if not pg.enabled():
         return None
     holders = await held_steps.scope_holders(org, scope_type, scope, ch=ch)
