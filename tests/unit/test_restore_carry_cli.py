@@ -351,7 +351,7 @@ def test_the_export_refuses_an_erasure_that_has_not_completed(
     """Its refusals may be recorded and its deletes not, and a copy from before its
     request holds no ledger row to finish it from: an abandoned one too (`failed` past
     the recovery worker's attempts)."""
-    running = _authority(RecordingCH())
+    running = _instances(_authority(RecordingCH()))
     row = {"id": "e-9", "org": "o", "scope_type": "user_id", "status": status}
     running.on("FROM loom.erasure_requests", [row])
     out = tmp_path / "carry.jsonl"
