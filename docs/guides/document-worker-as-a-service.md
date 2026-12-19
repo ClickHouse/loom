@@ -256,9 +256,11 @@ full listing completed.
    ([a page that moved](#a-page-that-moved)): the turn then retires nothing, the count
    stays, `sync.cut_reason` reads `absence_check` and the `HELD` line says that the last
    turn ran out of time. Send the acceptance again: its turn runs the check again.
-   When that turn ends with `absence_check` too, the check does not fit in one turn:
-   list fewer documents a turn, or give a turn more time
-   (`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`), before you send it again.
+   When that turn ends with `absence_check` too, the check does not fit in one turn.
+   Narrow the profile's filter so the listing names fewer documents (`include_prefixes`
+   and `exclude_prefixes` for the `sitemap` reader), raise the source's `max_documents`
+   when the source is at its limit, or give a turn more time
+   (`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`), then send it again.
 
 `LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX` sets the share for the deployment, between 0
 and 1; at 1 no retirement is held

@@ -162,8 +162,13 @@ describe("syncBadge", () => {
     expect(line("reader_bound")).toBe(
       "Stopped at the reader's own limit before the end of the listing; continues at the next sync pass.",
     );
-    expect(cutLine(sync({ status: "ok", cut_reason: "absence_check" }), "worker")).toBe(
-      "Ran out of time before it checked which documents the listing no longer names; continues at its worker's next turn.",
+    // A cut absence check waits the source's interval, and the next turn lists it again.
+    const unchecked = sync({ status: "ok", cut_reason: "absence_check" });
+    expect(cutLine({ ...unchecked, next_due_at: "2026-03-01T12:30:00+00:00" }, "worker")).toBe(
+      "Ran out of time before it checked which documents the listing no longer names; lists the source again at Mar 1, 2026, 12:30 UTC.",
+    );
+    expect(cutLine(unchecked, "worker")).toBe(
+      "Ran out of time before it checked which documents the listing no longer names; lists the source again at its worker's next turn.",
     );
     // A word a later server sends is shown as it is.
     expect(line("quota")).toBe("Stopped early (quota); continues at the next sync pass.");

@@ -239,9 +239,9 @@ class KnowledgeSourceWorkerCommitInput(BaseModel):
     )
     absence_cut: bool = Field(
         False,
-        description="With `done`, `listing: complete` and no `error`, from a turn that "
-        "reported no copy `absent`: the turn's time cut its absence check, so a held "
-        "retirement stays held; any other commit is refused.",
+        description="With `done`, where an `absent` observation is accepted, from a turn "
+        "that reported none: the turn's time cut its absence check, so a held retirement "
+        "stays held; any other commit is refused.",
     )
     reader_options: Annotated[dict[_ReaderKey, _ReaderOptionValue], _ReaderKeys] | None = Field(
         default=None,

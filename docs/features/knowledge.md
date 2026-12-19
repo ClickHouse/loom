@@ -1319,7 +1319,8 @@ is `absence_check`, the `HELD` line below says that the last turn ran out of tim
 the next turn waits the source's interval. Send the acceptance again once
 `sync.cut_reason` reads `absence_check`: the turn it starts lists the source and runs
 the check again. When that turn ends with `absence_check` too, the check does not fit
-in one turn: list fewer documents a turn, or give a turn more time
+in one turn: narrow the profile's filter so the listing names fewer documents, raise the
+source's `max_documents` when the source is at its limit, or give a turn more time
 (`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`), before you send it again
 ([a page that moved](../guides/document-worker-as-a-service.md#a-page-that-moved)).
 Anyone else who sends it, a namespace administrator included, is answered

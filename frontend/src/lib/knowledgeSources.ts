@@ -1052,24 +1052,22 @@ const CUT_LINE: Record<string, string> = {
 };
 
 /** What stopped the last turn short and when it goes on; "" when nothing did. A later
- *  server may send a word this dashboard does not know, which is shown as it is. Only a
- *  rate limit has a time to wait for, the end of its back-off: the upstream budget's
- *  pause (`paused_until`), or an assigned source's next turn (`next_due_at`). A source cut
- *  any other way is due at once, and the server then answers the time of the list call as
- *  its `next_due_at`, except after a cut absence check, which waits the source's interval.
- *  So an assigned source goes on at its worker's next turn, and every other source at the
- *  next sync pass. */
+ *  server may send a word this dashboard does not know, which is shown as it is. A rate
+ *  limit waits the end of its back-off: the upstream budget's pause (`paused_until`), or
+ *  an assigned source's next turn (`next_due_at`). A cut absence check waits the source's
+ *  interval (`next_due_at`), and that turn lists the source again from its start. A
+ *  source cut any other way is due at once, and the server then answers the time of the
+ *  list call as its `next_due_at`. So an assigned source goes on at its worker's next
+ *  turn, and every other source at the next sync pass. */
 export function cutLine(sync: KnowledgeSourceSync, credentialMode?: string): string {
   const word = sync.cut_reason;
   if (!word) return "";
   const what = CUT_LINE[word] ?? `Stopped early (${word})`;
+  const nextRun = credentialMode === "worker" ? "its worker's next turn" : "the next sync pass";
+  if (word === "absence_check")
+    return `${what}; lists the source again at ${listTimeTitle(sync.next_due_at) || nextRun}.`;
   const next = word === "rate_limited" ? listTimeTitle(sync.paused_until || sync.next_due_at) : "";
-  const then = next
-    ? `continues at ${next}`
-    : credentialMode === "worker"
-      ? "continues at its worker's next turn"
-      : "continues at the next sync pass";
-  return `${what}; ${then}.`;
+  return `${what}; continues at ${next || nextRun}.`;
 }
 
 /** Why a source is `blocked`: for an assigned source the reason its worker subject

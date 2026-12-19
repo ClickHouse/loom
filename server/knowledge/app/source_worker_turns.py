@@ -636,7 +636,9 @@ async def handle_knowledge_source_worker_commit(
             state, version=src.version, full_interval=full_interval, claimed_at=turn.claimed_at
         )
         same_turn = state.turn == turn_id
-        _refuse_absence_cut(input, absent_before=state.absent_seen if same_turn else 0)
+        _refuse_absence_cut(
+            turn, input, full=full, absent_before=state.absent_seen if same_turn else 0
+        )
         whole = _whole_listing(turn, input, full=full)
         absent = await _absent_share(
             turn,
@@ -716,7 +718,16 @@ def _whole_listing(turn: Turn, input: KnowledgeSourceWorkerCommitInput, *, full:
     document, and whose absence check the turn's time did not cut (`absence_cut`). A
     commit that carries an `absent` observation without such a listing is refused
     whole."""
-    refusal = observations.absent_refusal(
+    refusal = _listing_refusal(turn, input, full=full)
+    if refusal and any(seen.kind == observations.ABSENT for seen in input.observations):
+        raise ValidationError(refusal)
+    return not refusal and not input.absence_cut
+
+
+def _listing_refusal(turn: Turn, input: KnowledgeSourceWorkerCommitInput, *, full: bool) -> str:
+    """Why the commit's listing can be no evidence that a copy is `absent`, '' when it
+    can be."""
+    return observations.absent_refusal(
         [observations.ABSENT],
         full=full,
         selection=turn.config.selection,
@@ -724,21 +735,22 @@ def _whole_listing(turn: Turn, input: KnowledgeSourceWorkerCommitInput, *, full:
         error=input.error,
         listed=input.counts.listed,
     )
-    if refusal and any(seen.kind == observations.ABSENT for seen in input.observations):
-        raise ValidationError(refusal)
-    return not refusal and not input.absence_cut
 
 
-def _refuse_absence_cut(input: KnowledgeSourceWorkerCommitInput, *, absent_before: int) -> None:
+def _refuse_absence_cut(
+    turn: Turn, input: KnowledgeSourceWorkerCommitInput, *, full: bool, absent_before: int
+) -> None:
     """Refuse a commit whose `absence_cut` cannot hold, before anything is written. The
-    flag says that the turn's time ended inside the absence check of a listing that
-    completed, before the check reported any copy: so it comes only on a `done` commit
-    with `listing: complete` and no `error`, of a turn whose commits carried no `absent`
-    observation (`absent_before` counts those of its earlier commits)."""
+    flag says that the turn's time cut the absence check of a listing that can be
+    evidence of absence (`_listing_refusal`), before the check reported any copy: so it
+    comes only on such a listing's `done` commit, of a turn whose commits carried no
+    `absent` observation (`absent_before` counts those of its earlier commits)."""
     if not input.absence_cut:
         return
-    if not (input.done and input.listing == "complete" and not input.error):
-        raise ValidationError("absence_cut: only with `done`, `listing: complete` and no `error`")
+    if not input.done or _listing_refusal(turn, input, full=full):
+        raise ValidationError(
+            "absence_cut: only with `done`, where an `absent` observation is accepted"
+        )
     if absent_before or any(seen.kind == observations.ABSENT for seen in input.observations):
         raise ValidationError("absence_cut: not from a turn that reported a copy `absent`")
 

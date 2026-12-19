@@ -10705,7 +10705,7 @@ export interface KnowledgeSourceWorkerCommitInput {
   error?: string;
   /** Documents the upstream no longer serves, at most the deployment's `LOOM_KNOWLEDGE_SOURCE_RETIRE_DOCUMENTS_PER_PASS` (40) a commit and never more than 500; one t */
   observations?: KnowledgeSourceWorkerObservation[];
-  /** With `done`, `listing: complete` and no `error`, from a turn that reported no copy `absent`: the turn's time cut its absence check, so a held retirement stays h */
+  /** With `done`, where an `absent` observation is accepted, from a turn that reported none: the turn's time cut its absence check, so a held retirement stays held;  */
   absence_cut?: boolean;
   /** With `done`: the reader profile's options as the worker reads them, shown on the source; at most 16 keys of `[a-z][a-z0-9_]`, up to 40 characters, one level of  */
   reader_options?: Record<string, boolean | number | string | Record<string, boolean | number | string> | null> | null;

@@ -542,8 +542,8 @@ copies it did not name: a retirement the share guard holds stays held, and the s
 `sync.cut_reason` is `absence_check`. The turn still answers its request, an acceptance
 included, and the source waits its interval: a request kept for the next turn would
 start it at once, to be cut at the same place. The commit op refuses `absence_cut` on a
-commit that is not `done` with `listing: complete` and no `error`, and on a turn that
-reported a copy `absent`.
+commit that is not `done`, on a listing that runs no absence check (one an `absent`
+observation is refused on), and on a turn that reported a copy `absent`.
 
 A listing is read whole when one call of `list_since` read it from its start to its
 end, its last page is `complete` and it named at least one document. A time-out, a

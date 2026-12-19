@@ -506,12 +506,8 @@ class _Turn:
                 if unnamed and self._now() >= self._deadline:
                     raise _Spent  # no time is left to report them
             except _Spent:
-                # The listing named every document, so a turn whose time ends before the
-                # check reported a copy ends `complete` and the source waits its
-                # interval: a turn due again at once would list the source from its
-                # start and run out of time at the same place. The server keeps a
-                # retirement it holds and answers the turn's request, an acceptance
-                # included.
+                # The listing named every document: end `complete` and wait the interval, as
+                # a turn due at once would be cut at the same place; a held retirement stays.
                 self._absence_cut = True
                 return "complete"
             absent = [(held, "absent") for held in sorted(unnamed)]

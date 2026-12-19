@@ -29,6 +29,9 @@ from tests.unit.test_source_worker_ops import world as world  # the fixture
 # What one commit carries at most: the engine's page of observations.
 PAGE = 40
 FULL_INTERVAL = 86_400
+# Why a commit's `absence_cut` is refused.
+UNCHECKED = "absence_cut: only with `done`, where an `absent` observation is accepted"
+REPORTED = "absence_cut: not from a turn that reported a copy `absent`"
 
 
 def _ids(count: int, start: int = 0) -> list[str]:
@@ -411,24 +414,25 @@ def test_a_cut_absence_check_keeps_the_held_count_and_answers_the_acceptance(
 def test_absence_cut_is_refused_where_no_absence_check_was_cut(
     world: ops._World, library: ops._Library
 ) -> None:
-    """Fails when `absence_cut` is taken on a commit that is not `done` with `listing:
-    complete` and no `error`, or from a turn that reported a copy `absent` in that commit
-    or an earlier one: such a commit would keep a held count it has no reason to keep."""
+    """Fails when `absence_cut` is taken on a commit that is not `done` with a listing an
+    `absent` observation is accepted on (`listing: complete`, no `error`, a document
+    listed), or from a turn that reported a copy `absent` in that commit or an earlier
+    one: such a commit would keep a held count it has no reason to keep."""
     src = _source(world, library, 40)
     _sync_now(_registrant(), accept_absent=True)
     claim = ops._claim().claim
     writes = world.state_writes
     absent = [{"document_id": "doc-0000", "kind": "absent"}]
-    unended = "absence_cut: only with `done`, `listing: complete` and no `error`"
-    reported = "absence_cut: not from a turn that reported a copy `absent`"
     for bad, message in (
-        ({"done": False, "listing": "complete"}, unended),
-        ({"done": True, "listing": "partial"}, unended),
-        ({"done": True, "listing": "complete", "error": "timeout"}, unended),
-        ({"done": True, "listing": "complete", "observations": absent}, reported),
+        ({"done": False}, UNCHECKED),
+        ({"listing": "partial"}, UNCHECKED),
+        ({"error": "timeout"}, UNCHECKED),
+        ({"counts": {"listed": 0}}, UNCHECKED),
+        ({"observations": absent}, REPORTED),
     ):
+        last = {"done": True, "listing": "complete", "counts": {"listed": 10, "absent": 1}}
         with pytest.raises(LoomServerError) as refused:
-            ops._commit(claim, 1, counts={"listed": 10, "absent": 1}, absence_cut=True, **bad)
+            ops._commit(claim, 1, absence_cut=True, **{**last, **bad})
         error = refused.value
         assert (error.status_code, error.to_detail()["message"]) == (422, message), bad
     assert world.state_writes == writes and len(library.copies(src.source_id)) == 40
@@ -439,11 +443,37 @@ def test_absence_cut_is_refused_where_no_absence_check_was_cut(
     with pytest.raises(LoomServerError) as refused:
         ops._done(claim, 2, counts={"listed": 10, "absent": 1}, absence_cut=True)
     error = refused.value
-    assert (error.status_code, error.to_detail()["message"]) == (422, reported)
+    assert (error.status_code, error.to_detail()["message"]) == (422, REPORTED)
     assert (world.state_writes, world.detail()) == (writes, before)
     # The sentinel: the same last commit without the flag ends the turn.
     assert ops._done(claim, 2, counts={"listed": 10, "absent": 1}).status == "ok"
     assert "requested_at" not in world.detail()
+
+
+@pytest.mark.parametrize("selection", ["selected", "listed"])
+def test_absence_cut_is_refused_where_the_listing_runs_no_absence_check(
+    world: ops._World, library: ops._Library, selection: str
+) -> None:
+    """Fails when `absence_cut` is taken from a turn whose listing is no evidence that a
+    copy is absent, any turn of a `selected` source or a `listed` source's turn that is
+    not full: its engine runs no absence check, so the source would show a cut check that
+    never ran."""
+    if selection == "listed":
+        _source(world, library, 40)
+        ops._done(ops._claim().claim, counts={"listed": 10})
+        world.tick(ops.INTERVAL)
+    else:
+        world.assign()
+    turn = ops._claim()
+    assert turn.source.full is (selection == "selected")
+    writes = world.state_writes
+    with pytest.raises(LoomServerError) as refused:
+        ops._done(turn.claim, counts={"listed": 2}, absence_cut=True)
+    error = refused.value
+    assert (error.status_code, error.to_detail()["message"]) == (422, UNCHECKED)
+    assert world.state_writes == writes
+    # The sentinel: the same last commit without the flag ends the turn.
+    assert ops._done(turn.claim, counts={"listed": 2}).status == "ok"
 
 
 def test_the_setting_at_one_turns_the_guard_off(
