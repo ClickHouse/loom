@@ -172,3 +172,24 @@ def _listing(names: list[str]) -> Any:
         return names
 
     return _fake
+
+
+def test_the_user_steps_revoke_says_it_is_an_erasures(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the step's revoke is sent as a writer's: a row an erasure rewrote would be
+    dated by the clock, and the check after a failover would count it as a later write."""
+    from server.identity.app import grants
+
+    seen: dict[str, Any] = {}
+
+    async def revoke(org: str, subject: str, *, actor: str, erasure: bool = False) -> int:
+        seen.update(revoked=subject, erasure=erasure)
+        return 2
+
+    async def forget(org: str, granter: str) -> int:
+        seen["forgotten"] = granter
+        return 1
+
+    monkeypatch.setattr(grants, "revoke_subject", revoke)
+    monkeypatch.setattr(grants, "forget_granter", forget)
+    assert asyncio.run(saga_steps._revoke_and_forget_granter(ORG, "user:bob")) == 2
+    assert seen == {"revoked": "user:bob", "erasure": True, "forgotten": "user:bob"}

@@ -393,6 +393,10 @@ async def test_a_member_removal_locks_the_group_first_and_moves_groups_only_when
     assert await pg_groups.remove_member(ORG, "g1", "user:u1") == 1
     sent = [sql for sql, _ in writing.sent]
     assert "FOR UPDATE" in sent[0] and sent[1].startswith("DELETE") and "UPDATE" in sent[2]
+    # One above the row it replaces, with no clock: the version keeps the date of the
+    # group's last writer, which an erasure is not.
+    assert " version = version + 1 WHERE" in sent[2] and "GREATEST" not in sent[2]
+    assert pg_groups._NOW_NS not in sent[2]
     assert len(writing.changes) == 1
     writing.sent.clear()
     writing.changes.clear()

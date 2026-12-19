@@ -3780,6 +3780,9 @@ _STEP_ONLY = {
 # or a tree row's version is its writer's clock in nanoseconds. A registry row's
 # `updated_at` is cut to whole seconds, so one written in the second `$3` names counts.
 _ACCESS_WRITES = {
+    # A user erasure's rewrite of a grant or a group takes one version above the row and
+    # never the clock, so a version dates the row's last write by a writer: a row that only
+    # an erasure rewrote since `$3` is not counted here or for the groups.
     "pg_grants.revoke": (
         "SELECT count(*) FROM loom.namespace_grants WHERE org = $1"
         " AND (subject = $2 OR granted_by = $2) AND to_timestamp(version / 1e9) > $3",

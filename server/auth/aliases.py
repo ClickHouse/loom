@@ -37,7 +37,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from server.auth.fail_closed import note_unreadable
-from server.core import pg_mirrors
+from server.core import pg, pg_mirrors, pg_registry
 from server.core.grant_sql import VERIFIED_EMAIL_SQL
 from server.core.logging_config import log_value
 from server.core.principals import account_address_refusal, has_aliases
@@ -115,10 +115,33 @@ async def _rows(
             """,
             params={"org": org, "sub": subject},
         )
-    # A stored address that spells another subject ties nothing: it is that principal's name.
+    return _tying(rows)
+
+
+def _tying(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """`rows` less each whose stored address spells another subject: it ties nothing, it
+    is that principal's name."""
     return [
         r for r in rows if not account_address_refusal(str(r.get("contact_email") or "").strip())
     ]
+
+
+# `_rows` with `verified=False`, on the registry head: Postgres folds the three as
+# ClickHouse's lower() does.
+_HEAD_TIES = (
+    "org = $1 AND active AND contact_email <> '' AND "
+    f"({pg_registry.folded('$2::text')} = {pg_registry.folded('owner_email')} "
+    f"OR {pg_registry.folded('$2::text')} = {pg_registry.folded('contact_email')})"
+)
+
+
+async def _head_rows(org: str, subject: str) -> list[dict[str, Any]]:
+    """The accounts tying `subject` to another spelling by an email, verified or not, read
+    from the registry head: one Postgres statement that waits on no mirror delivery."""
+    rows = await pg_registry.select(
+        ("owner_email", "contact_email"), _HEAD_TIES, org, subject, limit=8
+    )
+    return _tying(rows)
 
 
 async def read_aliases(org: str, subject: str, ch: object | None) -> list[str]:
@@ -161,9 +184,11 @@ async def spellings(org: str, subject: str, *, ch: object | None = None) -> list
     """Every spelling of `subject` a change keyed by exact spelling must reach
     (a revocation): itself, an email's lower case, and each spelling the
     directory ties to it, as stored, an unverified email too: a revocation
-    reaching further fails closed. Read uncached, as a decision statement (a short
-    read leaves a spelling unreached), and raising when the directory cannot be
-    read: never guess."""
+    reaching further fails closed. Read uncached and raising when the directory
+    cannot be read: never guess. Under the Postgres authority the accounts are read
+    from the registry head, so the read sends ClickHouse nothing and waits on no
+    mirror delivery; under ClickHouse-only, as a decision statement (a short read
+    leaves a spelling unreached)."""
     from server.core.ch import decision_reads, own_write_reads
 
     if not subject:
@@ -173,8 +198,11 @@ async def spellings(org: str, subject: str, *, ch: object | None = None) -> list
         out.append(subject.lower())  # how the directory keeps an address
     if not has_aliases(subject):
         return out
-    with own_write_reads(), decision_reads():
-        rows = await _rows(org, subject, ch, verified=False)
+    if pg.enabled():
+        rows = await _head_rows(org, subject)
+    else:
+        with own_write_reads(), decision_reads():
+            rows = await _rows(org, subject, ch, verified=False)
     for r in rows:
         for spelling in (str(r.get("owner_email") or ""), str(r.get("contact_email") or "")):
             if spelling and spelling not in out:

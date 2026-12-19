@@ -52,7 +52,7 @@ OWN_REASON = {
 SITES = {
     "server/auth/agents.py::_made": "ch_only: the head's writer or reader under Postgres",
     "server/auth/agents.py::ensure_namespace": "ch_only: the head's writer or reader under Postgres",
-    "server/auth/aliases.py::_rows": "orgs: 503; beside sso_links (the verified-email clause)",
+    "server/auth/aliases.py::_rows": "orgs: 503; beside sso_links (the verified-email clause; the unverified read, spellings, asks the head under Postgres)",
     "server/auth/aliases.py::held_by_loom_principal": "orgs: the erasure step fails and the recovery worker runs it again; beside sso_links (the verified-email clause) and agent_events",
     "server/auth/default_namespace.py::_warn_on_stranded_namespaces": "ch_only: the head's writer or reader under Postgres",
     "server/auth/default_namespace.py::ensure_default_namespace_cached": "ch_only: the head's writer or reader under Postgres",

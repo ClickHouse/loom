@@ -182,14 +182,14 @@ async def _writes_after_the_backup(o: _Org) -> None:
     )
 
 
-async def _copy_authority_rows(org: str) -> str:
+async def _copy_authority_rows(org: str, *, tables: tuple[str, ...] = _PG_TABLES) -> str:
     """The backup of a Postgres drill: a copy of the org's rows of every authority
-    table. Returns the tag `_put_back` finds the copy by."""
+    table, or of `tables`. Returns the tag `_put_back` finds the copy by."""
     from server.core import pg
 
     tag = uuid.uuid4().hex[:8]
     async with pg.dedicated() as conn:
-        for t in _PG_TABLES:
+        for t in tables:
             await conn.execute(
                 f"CREATE TABLE public.drill_{tag}_{t} AS SELECT * FROM loom.{t} WHERE org = $1",
                 org,
@@ -197,15 +197,16 @@ async def _copy_authority_rows(org: str) -> str:
     return tag
 
 
-async def _put_back(org: str, tag: str) -> None:
+async def _put_back(org: str, tag: str, *, tables: tuple[str, ...] = _PG_TABLES) -> None:
     """The point-in-time restore of a Postgres drill: the org's rows of every authority
-    table as the copy `tag` holds them, in one transaction; the copy is then dropped."""
+    table, or of the `tables` the copy `tag` took, as it holds them, in one transaction;
+    the copy is then dropped."""
     from server.core import pg
 
     async with pg.dedicated() as conn, conn.transaction():
-        for t in reversed(_PG_TABLES):
+        for t in reversed(tables):
             await conn.execute(f"DELETE FROM loom.{t} WHERE org = $1", org)
-        for t in _PG_TABLES:
+        for t in tables:
             cols = ", ".join(
                 r["column_name"]
                 for r in await conn.fetch(
@@ -218,7 +219,7 @@ async def _put_back(org: str, tag: str) -> None:
                 f"INSERT INTO loom.{t} ({cols}) SELECT {cols} FROM public.drill_{tag}_{t}"
             )
     async with pg.dedicated() as conn:
-        for t in _PG_TABLES:
+        for t in tables:
             await conn.execute(f"DROP TABLE public.drill_{tag}_{t}")
 
 
@@ -1263,3 +1264,289 @@ async def test_forget_deletes_only_an_open_ledger_row(stores: Any) -> None:
     }
     assert left == {ids[1]}
     await pg.execute("DELETE FROM loom.erasure_ledger WHERE org = $1", org)
+
+
+# What a user erasure's access steps rewrite, beside the tables a memory drill restores; a
+# group before its members (the put-back deletes in reverse order and inserts in order).
+_ACCESS_TABLES = (
+    *_PG_TABLES,
+    "namespaces",
+    "namespace_grants",
+    "principal_groups",
+    "principal_group_members",
+    "collections",
+)
+_USERS = ("u1", "u2")
+_PRINCIPALS = [f"user:{u}" for u in _USERS]
+# The rows of an org's access heads that name one of `$2`, or are the live personal
+# collection `$3` names.
+_NAMED = """
+SELECT (SELECT count(*) FROM loom.namespaces WHERE org = $1
+          AND (owner_email = ANY($2::text[]) OR (namespace = ANY($3::text[]) AND active)))
+     + (SELECT count(*) FROM loom.collections WHERE org = $1 AND owner = ANY($2::text[]))
+     + (SELECT count(*) FROM loom.principal_group_members
+          WHERE org = $1 AND member = ANY($2::text[]))
+     + (SELECT count(*) FROM loom.namespace_grants WHERE org = $1
+          AND (subject = ANY($2::text[]) OR granted_by = ANY($2::text[])))
+"""
+
+
+@dataclass
+class _Erased:
+    """Two users of one org erased after `point`, and Postgres put back to it; `ids` holds
+    each user's erasure and `completed` when it completed."""
+
+    o: _Org
+    point: datetime
+    ids: dict[str, str]
+    completed: dict[str, datetime]
+
+    async def named(self) -> int:
+        """The registry, tree, group and grant rows of the org that name either user."""
+        from server.core import pg
+        from server.core.principals import personal_name
+
+        personal = [personal_name(self.o.org, p) for p in _PRINCIPALS]
+        return int(await pg.fetchval(_NAMED, self.o.org, _PRINCIPALS, personal))
+
+
+async def _registry_landed(org: str) -> None:
+    """No mirror delivery of the org is owed: the server's sender landed each."""
+    from server.core import pg
+
+    async def none_owed() -> bool:
+        n = await pg.fetchval("SELECT count(*) FROM loom.mirror_deliveries WHERE org = $1", org)
+        return int(n) == 0
+
+    await eventually(none_owed, description="the org's mirror deliveries landed")
+
+
+async def _two_erased_users(url: str, mint: Any) -> _Erased:
+    """Two users of one org, each with a memory, a personal collection, a collection they
+    made and a grant, one group listing both and a grant the first gave the second; both
+    erased after the copy; then the org's rows put back as the copy holds them."""
+    from server.core import pg_grants, pg_groups, pg_registry
+    from server.core.principals import personal_name
+
+    o = _Org(url, mint)
+    for user, principal in zip(_USERS, _PRINCIPALS, strict=True):
+        await o.set(user, f"k-{user}", f"{user} keeps the tide tables")
+        made = f"col-{user}-{o.ns}"
+        registry = [
+            {"org": o.org, "namespace": name, "kind": "collection", "owner_email": principal}
+            for name in (personal_name(o.org, principal), made)
+        ]
+        await pg_registry.write(registry)
+        await pg_groups.write_collections([{"org": o.org, "namespace": made, "owner": principal}])
+    await pg_groups.write_group({"org": o.org, "group_id": "crew", "members": _PRINCIPALS})
+    grant = {"org": o.org, "namespace": o.ns, "role": "viewer"}
+    await pg_grants.write(
+        [
+            {**grant, "subject": "user:u1", "granted_by": "drill-admin"},
+            {**grant, "subject": "user:u2", "granted_by": "user:u1"},
+        ]
+    )
+    await _settled(o.org)
+    await _registry_landed(o.org)
+    tag = await _copy_authority_rows(o.org, tables=_ACCESS_TABLES)
+    point = datetime.now(UTC)
+    await asyncio.sleep(1)
+    ids, completed = {}, {}
+    for user in _USERS:
+        done = await o.call(
+            "erasure.request",
+            {"scope_type": "user_id", "scope_value": user, "purge": True, "requester": "drill"},
+        )
+        assert done["status"] == "completed", done
+        ids[user] = str(done["erasure_id"])
+        completed[user] = datetime.fromisoformat(done["completed_at"]).replace(tzinfo=UTC)
+    drill = _Erased(o, point, ids, completed)
+    assert await drill.named() == 0
+    await _settled(o.org)
+    await _registry_landed(o.org)
+    await _put_back(o.org, tag, tables=_ACCESS_TABLES)
+    assert await drill.named() == 10  # both users' names are back
+    return drill
+
+
+@pytest.fixture
+async def erased(
+    control_plane_url: str, mint_test_token: Any, stores: Any, monkeypatch: pytest.MonkeyPatch
+) -> Any:
+    """`_two_erased_users`, with no sender for the org's registry mirror. A reconcile runs
+    with every process stopped, and the server under test runs a sender: each registry
+    delivery this process owes for the org is parked in the transaction that owes it, which
+    a mirror read counts as owed and no sender claims. A parked delivery stays, so the
+    org's are deleted when the test ends."""
+    from server.core import pg, pg_mirrors, pg_registry
+
+    drill = await _two_erased_users(control_plane_url, mint_test_token)
+    owe = pg_mirrors.owe
+
+    async def parked(conn: Any, org: str, table: str, key: Any) -> int:
+        seq = await owe(conn, org, table, key)
+        if org == drill.o.org and table == pg_registry.TABLE:
+            await conn.execute(
+                "UPDATE loom.mirror_deliveries SET lease_until = 'infinity', fenced_until = now()"
+                " WHERE org = $1 AND seq = $2",
+                org,
+                seq,
+            )
+        return seq
+
+    monkeypatch.setattr(pg_mirrors, "owe", parked)
+    try:
+        yield drill
+    finally:
+        await pg.execute("DELETE FROM loom.mirror_deliveries WHERE org = $1", drill.o.org)
+
+
+async def _ran(point: datetime, ch: Any, *, apply: bool = True) -> tuple[int, str]:
+    """`reconciled_live` after a Postgres restore: its exit code and what it printed, which
+    a failed test still shows."""
+    said = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
+            rc = await reconciled_live("postgres", point, apply=apply, ch=ch)
+    finally:
+        sys.stdout.write(said.getvalue())
+    return rc, said.getvalue()
+
+
+def _completed(drill: _Erased, said: str) -> bool:
+    """Whether the run printed each of the drill's erasures as completed."""
+    return all(f"erasure {i} (user_id): completed" in said for i in drill.ids.values())
+
+
+def _stops_once(
+    monkeypatch: pytest.MonkeyPatch, module: Any, name: str, user: str, at: int
+) -> None:
+    """`module.name` raises the first time its argument `at` names `user`: a step cut off
+    before its mark."""
+    step = getattr(module, name)
+    stopped: list[bool] = []
+
+    async def cut(*args: Any, **kwargs: Any) -> Any:
+        if not stopped and args[at] == f"user:{user}":
+            stopped.append(True)
+            raise RuntimeError("the drill stops this step once")
+        return await step(*args, **kwargs)
+
+    monkeypatch.setattr(module, name, cut)
+
+
+async def test_a_postgres_restore_runs_two_user_erasures_of_one_org_again_in_one_run(
+    erased: _Erased, stores: Any, ch_client: Any
+) -> None:
+    """Each replayed user erasure rewrites registry rows, whose mirror rows only a sender
+    lands, and reads the user's spellings. One `--apply` run completes both, and ends with
+    no registry delivery of the org owed and no mirror row naming either user; a dry run
+    and a second `--apply` run after it complete too."""
+    from server.core import pg
+
+    o = erased.o
+    rc, said = await _ran(erased.point, stores)
+    assert rc == 0 and _completed(erased, said)
+    assert await erased.named() == 0
+    owed = await pg.fetchval(
+        "SELECT count(*) FROM loom.mirror_deliveries WHERE org = $1 AND tbl = 'loom.namespaces'",
+        o.org,
+    )
+    assert owed == 0
+    mirrored = ch_client.query(
+        "SELECT count() FROM loom.namespaces FINAL WHERE org = {o:String}"
+        " AND owner_email IN {p:Array(String)}",
+        settings=_SEQUENTIAL,
+        parameters={"o": o.org, "p": _PRINCIPALS},
+    ).result_rows[0][0]
+    assert mirrored == 0
+    for apply in (False, True):
+        rc, said = await _ran(erased.point, stores, apply=apply)
+        assert rc == 0
+    assert _completed(erased, said)
+
+
+async def test_a_reconcile_cut_off_at_a_group_removal_is_run_again(
+    erased: _Erased, stores: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first user's erasure takes them out of the group both users are in, and the
+    second user's removal is cut off. The group's version keeps the date of its last
+    writer, so the next runs count no write after the second erasure and complete it."""
+    from server.core import pg_groups
+
+    _stops_once(monkeypatch, pg_groups, "remove_member", "u2", at=2)
+    rc, said = await _ran(erased.point, stores)
+    assert rc == 1 and f"erasure {erased.ids['u1']} (user_id): completed" in said
+    assert f"erasure {erased.ids['u2']} (user_id): failed" in said
+    rc, said = await _ran(erased.point, stores, apply=False)
+    assert rc == 0, said
+    rc, said = await _ran(erased.point, stores)
+    assert rc == 0 and _completed(erased, said)
+    assert await erased.named() == 0
+
+
+async def test_a_reconcile_cut_off_between_a_users_revokes_and_their_given_grants_is_run_again(
+    erased: _Erased, stores: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first user's grant step revokes their grant and is cut off before it reaches the
+    grants they gave, so the revoked row still names them and its step has no mark. A
+    revoke by an erasure keeps the row's date, so the next runs count no write after that
+    erasure and complete it."""
+    from server.identity.app import grants
+
+    _stops_once(monkeypatch, grants, "forget_granter", "u1", at=1)
+    rc, said = await _ran(erased.point, stores)
+    assert rc == 1 and f"erasure {erased.ids['u1']} (user_id): failed" in said
+    assert f"erasure {erased.ids['u2']} (user_id): completed" in said
+    rc, said = await _ran(erased.point, stores, apply=False)
+    assert rc == 0, said
+    rc, said = await _ran(erased.point, stores)
+    assert rc == 0 and _completed(erased, said)
+    assert await erased.named() == 0
+
+
+@pytest.mark.parametrize("rewritten", [False, True])
+async def test_a_writers_group_and_grant_after_an_erasure_still_refuse_the_reconcile(
+    erased: _Erased, stores: Any, monkeypatch: pytest.MonkeyPatch, rewritten: bool
+) -> None:
+    """A writer adds the second user to a group and gives them a grant after their erasure
+    completed: running that erasure again would undo both, so the reconcile refuses and
+    names it, and not the first user's. With `rewritten`, a first run already took the
+    first user out of the group both were in and was cut off at the second user's
+    removal: the writer's group still counts."""
+    from datetime import timedelta
+
+    from server.core import pg, pg_grants, pg_groups
+
+    o = erased.o
+    if rewritten:
+        _stops_once(monkeypatch, pg_groups, "remove_member", "u2", at=2)
+        rc, _ = await _ran(erased.point, stores)
+        assert rc == 1
+    # The check counts a write from the second after the erasure's completion, as the
+    # ledger keeps whole seconds: the writer writes once Postgres's clock is past it.
+    bound = erased.completed["u2"] + timedelta(seconds=1)
+
+    async def past_the_bound() -> bool:
+        return bool(await pg.fetchval("SELECT clock_timestamp() > $1::timestamptz", bound))
+
+    await eventually(past_the_bound, description="the second after the erasure completed")
+    await pg_groups.write_group({"org": o.org, "group_id": "late", "members": ["user:u2"]})
+    await pg_grants.write(
+        [
+            {
+                "org": o.org,
+                "namespace": f"late-{o.ns}",
+                "subject": "user:u2",
+                "role": "viewer",
+                "granted_by": "drill-admin",
+            }
+        ]
+    )
+    rc, said = await _ran(erased.point, stores, apply=False)
+    assert rc == 2
+    assert f"{erased.ids['u2']} (user_id, " in said
+    assert f"{erased.ids['u1']} (user_id, " not in said
+    if not rewritten:
+        # The writer's group and grant; the rows the restore put back are dated before it.
+        assert f"{erased.ids['u2']} (user_id, 2 rows)" in said

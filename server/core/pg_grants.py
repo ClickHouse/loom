@@ -181,6 +181,11 @@ _UPSERT_VERSIONED = (
     f"{_INSERT}({_VALUES}, {_VERSION_ARG}) {_REPLACE}, version = EXCLUDED.version "
     "WHERE g.version < EXCLUDED.version RETURNING subject"
 )
+# An erasure's rewrite: over a stored row, one version above it and never the clock, so
+# the version still dates the row's last write by a writer. A row the head lacks is new.
+_UPSERT_KEPT_DATE = (
+    f"{_INSERT}({_VALUES}, {_NOW_NS}) {_REPLACE}, version = g.version + 1 RETURNING subject"
+)
 # The copy's: a row already in the head is left as it is.
 _COPY = (
     f"{_INSERT}({_VALUES}, {_VERSION_ARG}) "
@@ -189,12 +194,22 @@ _COPY = (
 
 
 async def put(
-    w: grant_cache.Writing, grants: Sequence[Mapping[str, Any]], *, versioned: bool = False
+    w: grant_cache.Writing,
+    grants: Sequence[Mapping[str, Any]],
+    *,
+    versioned: bool = False,
+    keep_date: bool = False,
 ) -> int:
     """Write `grants` whole in the `writing` transaction `w`, in key order (the lock order),
     each recording its change; how many it wrote. Postgres versions each above the row it
     replaces, so the last write of a row under its lock wins; with `versioned` each keeps
-    its own `version` and replaces only a row of a lower one."""
+    its own `version` and replaces only a row of a lower one. With `keep_date` (an
+    erasure's rewrite) each takes one version above the row it replaces whatever the clock
+    says, so the version still dates the row's last write by a writer, which the check
+    after a Postgres failover reads (`steps_pg._ACCESS_WRITES`)."""
+    if versioned and keep_date:
+        raise ValueError("a grant write is versioned by its writer or keep_date, not both")
+    upsert = _UPSERT_KEPT_DATE if keep_date else _UPSERT
     # Every row checked before the first is sent.
     heads = sorted(
         ((head_values(g), _version(g) if versioned else None) for g in grants),
@@ -203,7 +218,7 @@ async def put(
     written: dict[str, list[str]] = {}
     for head, version in heads:
         if version is None:
-            landed = await w.conn.fetchval(_UPSERT, *head.values())
+            landed = await w.conn.fetchval(upsert, *head.values())
         else:
             landed = await w.conn.fetchval(_UPSERT_VERSIONED, *head.values(), version)
         if landed is not None:
@@ -213,12 +228,13 @@ async def put(
     return sum(len(subjects) for subjects in written.values())
 
 
-async def write(grants: Sequence[Mapping[str, Any]]) -> None:
-    """Write grant rows whole, in one transaction that moves each org's grants generation."""
+async def write(grants: Sequence[Mapping[str, Any]], *, keep_date: bool = False) -> None:
+    """Write grant rows whole, in one transaction that moves each org's grants generation;
+    `keep_date` as `put` reads it."""
     if not grants:
         return
     async with grant_cache.writing() as w:
-        await put(w, grants)
+        await put(w, grants, keep_date=keep_date)
 
 
 async def write_versioned(grants: Sequence[Mapping[str, Any]]) -> int:

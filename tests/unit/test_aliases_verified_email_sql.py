@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 from server.auth import aliases, sso_links
-from server.core import grant_cache
+from server.core import grant_cache, pg, pg_registry
 from server.identity.store import grants
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl
 
@@ -222,6 +222,73 @@ async def test_a_stored_address_that_spells_a_subject_key_is_no_spelling(
     # An address that spells no key ties its owner in both reads.
     assert await aliases.verified_spellings(ORG, "u-carol") == ["u-carol", "carol@corp.example"]
     assert set((await grant_cache._read(ORG, "u-carol")).held) == {"u-carol", "carol@corp.example"}
+
+
+class _Unread:
+    """A ClickHouse client that keeps what it is sent."""
+
+    def __init__(self) -> None:
+        self.sent: list[str] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
+        self.sent.append(sql)
+        return []
+
+
+def _head(monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, str]] | Exception) -> _Unread:
+    """The Postgres authority, whose registry head answers `rows` or raises it. The read's
+    predicate and arguments are checked here; tests/integration/test_registry_reads_pg.py
+    runs the predicate."""
+    client = _Unread()
+
+    async def select(columns: Any, where: str, *args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        assert tuple(columns) == ("owner_email", "contact_email")
+        assert where.startswith("org = $1 AND active AND contact_email <> ''")
+        assert args[0] == ORG and kwargs == {"limit": 8}
+        if isinstance(rows, Exception):
+            raise rows
+        return [dict(r) for r in rows]
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_registry, "select", select)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: client)
+    return client
+
+
+_MALLORY = {"owner_email": "mallory", "contact_email": "bob@corp.example"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("subject", "rows", "spellings"),
+    [
+        # A handle with a tied address, an address in upper case, and a stored address
+        # that spells another principal: as the ClickHouse cases above answer.
+        ("mallory", [_MALLORY], ["mallory", "bob@corp.example"]),
+        ("Bob@Corp.example", [_MALLORY], ["Bob@Corp.example", "bob@corp.example", "mallory"]),
+        ("u-rae", [{"owner_email": "u-rae", "contact_email": _TOKEN}], ["u-rae"]),
+        ("u-rae", [{"owner_email": "u-rae", "contact_email": _USER_KEY}], ["u-rae"]),
+    ],
+)
+async def test_under_postgres_the_spellings_are_read_from_the_registry_head(
+    monkeypatch: pytest.MonkeyPatch, subject: str, rows: list[dict[str, str]], spellings: list[str]
+) -> None:
+    """Fails when the unverified read sends ClickHouse a statement under the Postgres
+    authority: a mirror read waits on the deliveries its org owes."""
+    client = _head(monkeypatch, rows)
+    assert await aliases.spellings(ORG, subject) == spellings
+    assert client.sent == []
+
+
+@pytest.mark.asyncio
+async def test_under_postgres_a_head_read_that_fails_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A revocation or an erasure reaches no spelling on a guess."""
+    client = _head(monkeypatch, ConnectionError("no head"))
+    with pytest.raises(ConnectionError):
+        await aliases.spellings(ORG, "mallory")
+    assert client.sent == []
 
 
 def test_the_sso_pages_statement_finds_the_addresses_the_rule_refuses() -> None:

@@ -87,6 +87,16 @@ def test_a_write_replaces_the_row_whole_and_postgres_sets_its_version() -> None:
     assert versioned.endswith(
         "version = EXCLUDED.version WHERE g.version < EXCLUDED.version RETURNING subject"
     )
+    # An erasure's rewrite: the row whole, one above the row it replaces, with no clock.
+    kept = pg_grants._UPSERT_KEPT_DATE
+    assert (
+        kept.replace(
+            "version = g.version + 1 RETURNING",
+            "version = GREATEST(g.version + 1, EXCLUDED.version) RETURNING",
+        )
+        == sql
+    )
+    assert kept.endswith(", version = g.version + 1 RETURNING subject")
 
 
 class _Writing:
@@ -124,6 +134,17 @@ async def test_a_write_lets_postgres_version_each_row() -> None:
     assert await pg_grants.put(w, [_row(subject="a@x.io", version=10)]) == 1  # type: ignore[arg-type]
     ((sql, args),) = w.sent
     assert sql == pg_grants._UPSERT and len(args) == len(pg_grants._WRITTEN)
+
+
+async def test_a_write_that_keeps_the_date_versions_one_above_the_stored_row() -> None:
+    """Fails when an erasure's rewrite is sent as a writer's, which versions by the clock."""
+    w = _Writing({"a@x.io": 50})
+    assert await pg_grants.put(w, [_row(subject="a@x.io", version=51)], keep_date=True) == 1  # type: ignore[arg-type]
+    ((sql, args),) = w.sent
+    assert sql == pg_grants._UPSERT_KEPT_DATE and len(args) == len(pg_grants._WRITTEN)
+    assert w.changes == [("acme", ["a@x.io"])]
+    with pytest.raises(ValueError, match="keep_date"):
+        await pg_grants.put(w, [_row()], versioned=True, keep_date=True)  # type: ignore[arg-type]
 
 
 async def test_a_versioned_write_refuses_a_version_postgres_cannot_hold_before_any_row() -> None:

@@ -32,14 +32,17 @@ async def insert_row(
     row: dict[str, Any],
     *,
     announce: bool = True,
+    keep_date: bool = False,
     ch: _CHClient | None = None,
 ) -> None:
     """Insert one grant row. Used by both create and revoke (revoke is a new row
     with `revoked_at` populated + bumped version). `announce=False` leaves the
     watermark to a caller that writes many rows and moves it once; under Postgres
-    every write moves it in its own transaction."""
+    every write moves it in its own transaction. `keep_date` marks an erasure's
+    rewrite: the Postgres head versions it one above the row it replaces, never by
+    the clock (`pg_grants.put`); ClickHouse stores the row's own version."""
     if pg.enabled():
-        await pg_grants.write([row])
+        await pg_grants.write([row], keep_date=keep_date)
         return
     ch = ch or _default_client()
     try:

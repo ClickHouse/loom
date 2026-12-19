@@ -115,6 +115,24 @@ async def test_a_later_write_replaces_the_row_whole_above_its_version(dsn: str) 
     assert await _generation(dsn) == 2
 
 
+async def test_a_write_that_keeps_the_date_versions_one_above_the_stored_row(dsn: str) -> None:
+    """An erasure's rewrite replaces the row whole one version above it, so the version
+    still dates the row's last writer; a writer's write is versioned by the clock."""
+    await pg_grants.write([_grant(version=0)])
+    first = (await _heads())[("team", "Ann@Example.com")]
+    await pg_grants.write([_grant(granted_by="", pending_role=None)], keep_date=True)
+    blanked = (await _heads())[("team", "Ann@Example.com")]
+    assert (blanked["granted_by"], blanked["pending_role"]) == ("", None)
+    assert blanked["version"] == first["version"] + 1
+    assert await _generation(dsn) == 2
+    # A row the head lacks is new: versioned by the clock, as any first write.
+    before = time.time_ns()
+    await pg_grants.write([_grant(subject="new@x.io")], keep_date=True)
+    assert (await _heads())[("team", "new@x.io")]["version"] >= before - 10**9
+    await pg_grants.write([_grant(revoked_at=AT)])
+    assert (await _heads())[("team", "Ann@Example.com")]["version"] >= before - 10**9
+
+
 async def test_a_versioned_write_keeps_its_version_and_yields_to_a_newer_row(
     dsn: str,
 ) -> None:

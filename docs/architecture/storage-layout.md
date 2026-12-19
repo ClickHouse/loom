@@ -2559,7 +2559,9 @@ committed after it:
   `agent_runs`, `namespaces`, `org_retention`, `code_repos`, `sql_access`, and
   `knowledge_ingestions` from `knowledge_jobs`) is rebuilt whole from its heads after a
   restore of either store (`loom reconcile --restored` rebuilds the `namespaces` mirror
-  into a twin, exchanges it in and deletes the table's deliveries), so a projection row of
+  into a twin, exchanges it in and deletes the table's deliveries, and after a Postgres
+  restore does so once more when the erasures it ran again left a delivery owed), so a
+  projection row of
   a head the restore lost is not served; every read that uses one as a delete or access
   filter (the SQL surface views, live conversation reads, graph joins) fails closed until
   that rebuild is done. The rebuild of `knowledge_ingestions` keeps only the jobs Postgres

@@ -169,14 +169,7 @@ P_ALLOWED: tuple[Allowed, ...] = (
         _SETTINGS,
         sent_by="some_request",
     ),
-    # What a user erasure reads of the user's identity and documents.
-    *_allowed(
-        (_USER_ERASURE,),
-        [
-            *_seq("auth.aliases.spellings", "namespaces"),
-        ],
-        _SETTINGS,
-    ),
+    # What a user erasure reads of the user's documents.
     *_allowed(
         (_USER_ERASURE,),
         [

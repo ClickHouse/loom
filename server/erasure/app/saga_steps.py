@@ -147,8 +147,9 @@ async def census_spellings(org: str, scope_type: str, scope_value: object) -> li
 async def folded_spellings(org: str, user_id: str) -> list[str]:
     """Every spelling the directory ties to the user (`aliases.spellings`, unverified
     ties included, as a revocation reaches), so a miss stored under any of them, folded
-    when the tie stood differently, is found. A failed directory read raises: the step
-    fails closed and the saga retries it."""
+    when the tie stood differently, is found. The directory is the registry head under
+    the Postgres authority and `loom.namespaces` in ClickHouse otherwise. A failed
+    directory read raises: the step fails closed and the saga retries it."""
     from server.auth.aliases import spellings
 
     # Lower-cased, as MISS_ASKER compares them; spellings includes the user id.
@@ -446,7 +447,7 @@ async def _revoke_and_forget_granter(org: str, principal: str) -> int:
     from server.identity.app.grants import forget_granter, revoke_subject
     from server.memory.app.provenance import writer_actor
 
-    revoked = await revoke_subject(org, principal, actor=writer_actor("-"))
+    revoked = await revoke_subject(org, principal, actor=writer_actor("-"), erasure=True)
     await forget_granter(org, principal)
     return revoked
 

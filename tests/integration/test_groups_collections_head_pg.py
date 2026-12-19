@@ -167,7 +167,8 @@ async def test_a_user_erasure_takes_the_user_out_of_groups_and_off_the_tree(dsn:
     assert await pg_groups.remove_member(ORG, "finance", "user:bob") == 0
     after = await pg_groups.group(ORG, "finance")
     assert after is not None and after["members"] == ["user:amy"]
-    assert after["version"] > before["version"]
+    # One above the row it replaces: the version keeps the date of the group's last writer.
+    assert after["version"] == before["version"] + 1
     assert await _generation(dsn, grant_cache.GROUPS) == generation + 1
 
     assert await steps_pg.pg_collections_created_by(ORG, "bob") == ["col-a"]

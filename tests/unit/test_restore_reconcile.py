@@ -142,8 +142,8 @@ def _republication(monkeypatch: pytest.MonkeyPatch) -> None:
 def _namespaces_mirror(monkeypatch: pytest.MonkeyPatch) -> None:
     """`reconcile` copies the namespace and repository registries, the grants, the groups and
     the tree to their heads if it must and rebuilds the registries' mirrors; no Postgres or
-    ClickHouse here."""
-    from server.core import mode_steps, pg_code_repos, pg_registry
+    ClickHouse here, and the namespace registry's mirror is owed no delivery."""
+    from server.core import mode_steps, pg_code_repos, pg_mirrors, pg_registry
 
     async def nothing(*args: Any) -> int:
         return 0
@@ -151,10 +151,14 @@ def _namespaces_mirror(monkeypatch: pytest.MonkeyPatch) -> None:
     async def passed(steps: list[str]) -> list[str]:
         return []
 
+    async def none_owed(table: str) -> pg_mirrors.Backlog:
+        return pg_mirrors.Backlog(0, 0, None)
+
     monkeypatch.setattr(mode_steps, "run_once", nothing)
     monkeypatch.setattr(mode_steps, "open_steps", passed)
     monkeypatch.setattr(pg_registry, "rebuild_mirror", nothing)
     monkeypatch.setattr(pg_code_repos, "rebuild_mirror", nothing)
+    monkeypatch.setattr(pg_mirrors, "backlog", none_owed)
 
 
 @pytest.fixture(autouse=True)
@@ -2727,6 +2731,67 @@ def test_the_repository_mirror_is_rebuilt_once_before_the_registry_read(
         assert order == ["rebuild", "read"]
     else:
         assert order == [pg_code_repos.STEP, "rebuild", "passed", "read"]
+
+
+@pytest.mark.parametrize(
+    ("restored", "apply", "owed", "parked", "replayed", "rebuilds"),
+    [
+        ("postgres", True, 1, 0, "completed", 2),
+        ("postgres", True, 0, 1, "completed", 2),  # a parked delivery is owed too
+        ("postgres", True, 1, 0, "failed", 2),  # whatever the replay did
+        ("postgres", True, 0, 0, "completed", 1),
+        ("postgres", False, 1, 0, "completed", 0),
+        ("clickhouse", True, 1, 0, "completed", 1),
+    ],
+)
+def test_a_postgres_restore_rebuilds_the_registry_mirror_again_once_the_erasures_ran(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    restored: str,
+    apply: bool,
+    owed: int,
+    parked: int,
+    replayed: str,
+    rebuilds: int,
+) -> None:
+    """A replayed user erasure rewrites registry rows, whose mirror rows only a sender
+    lands, and none runs. Fails when an applied Postgres reconcile that ran its erasures
+    leaves the mirror owed a delivery, parked or not, or rebuilds it when none is owed, on
+    a dry run or after a ClickHouse restore; the second rebuild comes after the erasures
+    and before the index reset, and adds its own step time."""
+    from server.core import pg_mirrors, pg_registry
+
+    order: list[str] = []
+    _erasure_order(monkeypatch, order)
+    asked: list[str] = []
+
+    async def rebuild(ch: Any) -> int:
+        order.append("rebuild")
+        return 4
+
+    async def backlog(table: str) -> pg_mirrors.Backlog:
+        asked.append(table)
+        return pg_mirrors.Backlog(owed, parked, None)
+
+    async def erase(*a: Any, **k: Any) -> str:
+        order.append("erase")
+        return replayed
+
+    monkeypatch.setattr(pg_registry, "rebuild_mirror", rebuild)
+    monkeypatch.setattr(pg_mirrors, "backlog", backlog)
+    monkeypatch.setattr(replay, "replay", erase)
+    steps: list[cli_restore.StepTime] = []
+    rc = asyncio.run(cli_restore.reconcile(restored, _now(), apply=apply, ch=_CH(), steps=steps))
+    assert rc == (0 if replayed == "completed" else 1)
+    ran = [name for name in order if name in ("rebuild", "erase", "requeue", "reset")]
+    after = (
+        ["erase", "requeue", "rebuild", "reset"] if rebuilds == 2 else ["erase", "requeue", "reset"]
+    )
+    assert ran == ["rebuild"] * min(rebuilds, 1) + (after if apply else [])
+    assert [s.step for s in steps].count("namespaces_mirror") == rebuilds
+    line = "namespaces mirror: rebuilt from the Postgres head (4 rows)"
+    assert capsys.readouterr().out.count(line) == rebuilds
+    assert asked == ([pg_registry.TABLE] if apply and restored == "postgres" else [])
 
 
 def test_erasures_are_read_from_the_point_and_revisions_from_before_it(

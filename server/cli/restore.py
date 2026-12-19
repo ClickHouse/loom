@@ -503,7 +503,7 @@ async def _reconcile(
     ):
         return 1
     failed = await _erasures(store, point, erasures, still_open, steps)
-    failed += await _index_reset(steps)
+    failed += await _land_then_reset(ch, store, steps)
     if store == "clickhouse":
         # After the erasures: a row republished before one ran would be deleted with it.
         with _timed(steps, "republish") as step:
@@ -555,7 +555,9 @@ async def _reopen_org_deletions(point: datetime, steps: list[StepTime]) -> None:
 
 async def _access_heads(ch: Any, steps: list[StepTime]) -> None:
     """The namespace registry's mirror rebuilt from its head, then the grants', groups' and
-    collection tree's heads copied again where the restore undid their copies."""
+    collection tree's heads copied again where the restore undid their copies. After a
+    Postgres restore the mirror is rebuilt once more when the erasures left it owed a
+    delivery (`_land_namespaces_mirror`)."""
     await _rebuild_namespaces_mirror(ch, steps)
     await _copy_access_heads(ch, steps)
 
@@ -571,6 +573,20 @@ async def _rebuild_namespaces_mirror(ch: Any, steps: list[StepTime]) -> None:
         await mode_steps.run_once(COPY_NAMESPACES, pg_registry.copy_step(ch))
         step.rows = await pg_registry.rebuild_mirror(ch)
     print(f"  namespaces mirror: rebuilt from the Postgres head ({step.rows} rows)")
+
+
+async def _land_namespaces_mirror(ch: Any, steps: list[StepTime]) -> None:
+    """After a Postgres restore, once the erasures ran: the registry's mirror rebuilt from
+    its head again when it is owed a delivery, parked or not. A replayed user erasure
+    rewrites registry rows (the user's personal collection, the collections they made),
+    only a sender lands their mirror rows, and none runs beside a reconcile, so the run
+    ends with the mirror equal to the head. It runs whatever an erasure did, and with
+    `--allow-live` too, as the first rebuild does."""
+    from server.core import pg_mirrors, pg_registry
+
+    backlog = await pg_mirrors.backlog(pg_registry.TABLE)
+    if backlog.owed or backlog.parked:
+        await _rebuild_namespaces_mirror(ch, steps)
 
 
 async def _code_repos_mirror(ch: Any, steps: list[StepTime]) -> None:
@@ -661,6 +677,15 @@ async def _erasures(
         for entry in still_open:
             failed += await _run_entry(erasure_replay.requeue(entry, store, point)) == "failed"
     return failed
+
+
+async def _land_then_reset(ch: Any, store: Restored, steps: list[StepTime]) -> int:
+    """What follows the erasures whatever they did: after a Postgres restore the registry's
+    mirror made equal to its head again (`_land_namespaces_mirror`), then every document
+    vector index asked to be built again (`_index_reset`): 1 when that did not complete."""
+    if store == "postgres":
+        await _land_namespaces_mirror(ch, steps)
+    return await _index_reset(steps)
 
 
 async def _index_reset(steps: list[StepTime]) -> int:

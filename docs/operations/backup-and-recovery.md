@@ -815,6 +815,9 @@ ledger's days by that much. It reads the code repository registry before it writ
 refuses when that read fails. Every step it runs is idempotent, so a reconcile cut off, or
 one that exits 1, is run again whole before the deployment starts; the knowledge deliveries
 it held are listed as parked by `GET /v1/health?include=postgres` until a run completes.
+After a Postgres restore it rebuilds the `namespaces` mirror from the registry head once
+more after the erasures when one of them rewrote a registry row (a user's personal
+collection, the collections they made), so a run ends with the mirror equal to the head.
 
 ### Republication
 
@@ -886,7 +889,10 @@ run again and was committed after that erasure completed: running the erasure ag
 delete the write, which no writer asked for. The refusal names each such erasure. Then
 restore Postgres to the restore point from a backup instead ([restoring one
 store](#restoring-one-store)) and run the reconcile on that copy: what was written after the
-point is lost, as after any restore. The count dates a memory revision by its oldest row in
+point is lost, as after any restore. A grant, a group and a collection tree row are dated by
+their `version`, and a registry row by `updated_at`. A user erasure's rewrite of a group or
+a grant takes one version above the row and keeps its date, so it is not such a write. The
+count dates a memory revision by its oldest row in
 `loom.memory_journal` or `loom.memory_revisions`. A revision committed before the erasure
 that the journal copied after it (a drop's carry-forward, a late delivery's among them)
 keeps only that copy, dated then, once the partition of its commit hour has dropped, so it
