@@ -11984,6 +11984,16 @@ type LiveSourceAddInput struct {
 // LiveSourceAddOutput is the response from live.source.add.
 type LiveSourceAddOutput = LiveSourceRowHTTPResponse
 
+// LiveSourceCheckInput is the request to live.source.check.
+type LiveSourceCheckInput struct {
+	Org       string `json:"org"`
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+}
+
+// LiveSourceCheckOutput is the response from live.source.check.
+type LiveSourceCheckOutput = LiveSourceRowHTTPResponse
+
 // LiveSourceListInput is the request to live.source.list.
 type LiveSourceListInput struct {
 	Fields    Optional[[]string] `json:"fields,omitempty"`
@@ -12057,8 +12067,10 @@ type LiveSourceRow struct {
 	CredentialMode  *string                     `json:"credential_mode,omitempty"`
 	Generation      *int64                      `json:"generation,omitempty"`
 	CheckState      *string                     `json:"check_state,omitempty"`
+	Serving         *string                     `json:"serving,omitempty"`
 	CheckedAt       Optional[string]            `json:"checked_at,omitempty"`
 	CheckOkAt       Optional[string]            `json:"check_ok_at,omitempty"`
+	CheckExpiresAt  Optional[string]            `json:"check_expires_at,omitempty"`
 	Objects         *[]string                   `json:"objects,omitempty"`
 	ClusterReads    *bool                       `json:"cluster_reads,omitempty"`
 	ActiveSpec      *string                     `json:"active_spec,omitempty"`
@@ -12088,8 +12100,10 @@ type LiveSourceRowHTTPResponse struct {
 	CredentialMode  *string                     `json:"credential_mode,omitempty"`
 	Generation      *int64                      `json:"generation,omitempty"`
 	CheckState      *string                     `json:"check_state,omitempty"`
+	Serving         *string                     `json:"serving,omitempty"`
 	CheckedAt       Optional[string]            `json:"checked_at,omitempty"`
 	CheckOkAt       Optional[string]            `json:"check_ok_at,omitempty"`
+	CheckExpiresAt  Optional[string]            `json:"check_expires_at,omitempty"`
 	Objects         *[]string                   `json:"objects,omitempty"`
 	ClusterReads    *bool                       `json:"cluster_reads,omitempty"`
 	ActiveSpec      *string                     `json:"active_spec,omitempty"`
@@ -21410,6 +21424,7 @@ type SourceCardSummary struct {
 	ItemTags         Optional[map[string][]string] `json:"item_tags,omitempty"`
 	CardLint         Optional[[]CardLintFinding]   `json:"card_lint,omitempty"`
 	Authority        *string                       `json:"authority,omitempty"`
+	TagsPending      Optional[bool]                `json:"tags_pending,omitempty"`
 }
 
 // SourceCoverage is a model used by Loom operations.
@@ -21924,6 +21939,7 @@ type SuppressionEntryOut struct {
 	CreatedAt        string                      `json:"created_at"`
 	Requester        *string                     `json:"requester,omitempty"`
 	TurnsDropped     int64                       `json:"turns_dropped"`
+	CommentsDropped  *int64                      `json:"comments_dropped,omitempty"`
 	DocumentsDropped int64                       `json:"documents_dropped"`
 	LastDroppedAt    Optional[string]            `json:"last_dropped_at,omitempty"`
 	RetitleLater     bool                        `json:"retitle_later"`
@@ -21931,9 +21947,10 @@ type SuppressionEntryOut struct {
 
 // SuppressionIdentifierCounts is a model used by Loom operations.
 type SuppressionIdentifierCounts struct {
-	Emails       int64 `json:"emails"`
-	SlackUserIds int64 `json:"slack_user_ids"`
-	SpeakerNames int64 `json:"speaker_names"`
+	Emails       int64  `json:"emails"`
+	SlackUserIds int64  `json:"slack_user_ids"`
+	SpeakerNames int64  `json:"speaker_names"`
+	UpstreamIds  *int64 `json:"upstream_ids,omitempty"`
 }
 
 // SyncedFrom is a model used by Loom operations.

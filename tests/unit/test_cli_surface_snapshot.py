@@ -62,8 +62,8 @@ class _Captured(Exception):
 
 def _build_parser(monkeypatch: pytest.MonkeyPatch, home: Path) -> argparse.ArgumentParser:
     # Defaults read from the environment (`serve --host`, `--base-url`,
-    # `--token`, ...) or from settings (`--org` = tracker_org) at build time
-    # are pinned at their declared fallbacks, whatever the shell or CI sets.
+    # `--token`, ...) or from settings at build time are pinned at their
+    # declared fallbacks, whatever the shell or CI sets.
     for var in [k for k in os.environ if k.startswith("LOOM_")]:
         monkeypatch.delenv(var, raising=False)
     # `--server-url` defaults read ~/.loom/config.json: an empty home.

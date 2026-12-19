@@ -329,6 +329,7 @@ OpName = Literal[
     "learnings.quality",
     "learnings.review",
     "live.source.add",
+    "live.source.check",
     "live.source.list",
     "live.source.remove",
     "live.source.rotate",
@@ -886,6 +887,7 @@ OP_NAMES: tuple[str, ...] = (
     "learnings.quality",
     "learnings.review",
     "live.source.add",
+    "live.source.check",
     "live.source.list",
     "live.source.remove",
     "live.source.rotate",
@@ -4517,6 +4519,19 @@ OPS: dict[str, OpSpec] = {
         "live.source.add",
         "LiveSourceAddInput",
         "LiveSourceAddBody",
+        "LiveSourceRow",
+        False,
+        "admin",
+        "experimental",
+        45000,
+        True,
+        False,
+        client_timeout_s=60,
+    ),
+    "live.source.check": OpSpec(
+        "live.source.check",
+        "LiveSourceCheckInput",
+        "LiveSourceCheckBody",
         "LiveSourceRow",
         False,
         "admin",
@@ -11546,6 +11561,7 @@ class SourceCardSummary(TypedDict, total=False):
     item_tags: NotRequired[Optional[dict[str, list[str]]]]
     card_lint: NotRequired[Optional[list["CardLintFinding"]]]
     authority: NotRequired[Literal["primary", "authoritative", "corroborating", "unrated"]]
+    tags_pending: NotRequired[Optional[bool]]
 
 
 class CardLintFinding(TypedDict, total=False):
@@ -15217,7 +15233,9 @@ class SettledNote(TypedDict, total=False):
 
     upstream_key: Required[str]
     relation: Required[Literal["depends_on", "derived_from"]]
-    change: Required[Literal["revised", "superseded", "retired", "expired", "refuted", "set_aside"]]
+    change: Required[
+        Literal["revised", "superseded", "retired", "expired", "refuted", "set_aside", "reinstated"]
+    ]
     changed_at: Required[str]  # date-time as ISO-8601 text
     rows: Required[list["SettledRow"]]
 
@@ -15820,7 +15838,7 @@ class SpeakerPreviewDocument(TypedDict, total=False):
     revision: Required[int]
     matched_names: Required[list[str]]
     selected_names: Required[list[str]]
-    match_basis: Required[Literal["email", "slack_id", "name_only"]]
+    match_basis: Required[Literal["email", "uid", "slack_id", "name_only"]]
     turns: Required[int]
     turn_sha256s: Required[list[str]]
     participant_only: NotRequired[bool]
@@ -15976,6 +15994,7 @@ class SuppressionEntryOut(TypedDict, total=False):
     created_at: Required[str]  # date-time as ISO-8601 text
     requester: NotRequired[str]
     turns_dropped: Required[int]
+    comments_dropped: NotRequired[int]
     documents_dropped: Required[int]
     last_dropped_at: NotRequired[Optional[str]]
     retitle_later: Required[bool]
@@ -15985,6 +16004,7 @@ class SuppressionIdentifierCounts(TypedDict, total=False):
     emails: Required[int]
     slack_user_ids: Required[int]
     speaker_names: Required[int]
+    upstream_ids: NotRequired[int]
 
 
 class ErasureSuppressionsRemoveInput(TypedDict, total=False):
@@ -23635,7 +23655,7 @@ class LearningsReviewOutput(TypedDict, total=False):
 
 
 class LiveSourceAddInput(TypedDict, total=False):
-    "Register a ClickHouse database for live reads, or re-add one to change it. Loom"
+    "Register a ClickHouse database for live reads, or re-add one to change it. Loom runs"
 
     org: Required[str]
     namespace: Required[str]
@@ -23671,7 +23691,7 @@ class LiveLimits(TypedDict, total=False):
 
 
 class LiveSourceAddBody(TypedDict, total=False):
-    "Register a ClickHouse database for live reads, or re-add one to change it. Loom"
+    "Register a ClickHouse database for live reads, or re-add one to change it. Loom runs"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -23700,8 +23720,10 @@ class LiveSourceRow(TypedDict, total=False):
     credential_mode: Required[str]
     generation: Required[int]
     check_state: Required[Literal["pending", "ready", "refused"]]
+    serving: Required[Literal["ready", "pending", "refused", "stale"]]
     checked_at: NotRequired[Optional[str]]
     check_ok_at: NotRequired[Optional[str]]
+    check_expires_at: NotRequired[Optional[str]]
     objects: NotRequired[list[str]]
     cluster_reads: NotRequired[bool]
     active_spec: NotRequired[str]
@@ -23729,6 +23751,22 @@ class LiveCheckItem(TypedDict, total=False):
     statement: NotRequired[str]
     operation: NotRequired[str]
     subject: NotRequired[str]
+
+
+class LiveSourceCheckInput(TypedDict, total=False):
+    "Run a live source's checklist again with its stored credential, and store what it"
+
+    org: Required[str]
+    namespace: Required[str]
+    name: Required[str]
+
+
+class LiveSourceCheckBody(TypedDict, total=False):
+    "Run a live source's checklist again with its stored credential, and store what it"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    name: Required[str]
 
 
 class LiveSourceListInput(TypedDict, total=False):
@@ -23780,7 +23818,7 @@ class LiveSourceRemoveOutput(TypedDict, total=False):
 
 
 class LiveSourceRotateInput(TypedDict, total=False):
-    "Replace a live source's credential. Loom checks the login with the new credential"
+    "Replace a live source's credential. Loom runs the checklist (the host, TLS, the login"
 
     org: Required[str]
     namespace: Required[str]
@@ -23790,7 +23828,7 @@ class LiveSourceRotateInput(TypedDict, total=False):
 
 
 class LiveSourceRotateBody(TypedDict, total=False):
-    "Replace a live source's credential. Loom checks the login with the new credential"
+    "Replace a live source's credential. Loom runs the checklist (the host, TLS, the login"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -24479,7 +24517,9 @@ class UpstreamFlag(TypedDict, total=False):
     "The newest upstream change of a search hit."
 
     key: Required[str]
-    change: Required[Literal["revised", "superseded", "retired", "expired", "refuted", "set_aside"]]
+    change: Required[
+        Literal["revised", "superseded", "retired", "expired", "refuted", "set_aside", "reinstated"]
+    ]
     changed_at: Required[str]  # date-time as ISO-8601 text
     more: NotRequired[int]
 
@@ -24839,7 +24879,9 @@ class UpstreamChange(TypedDict, total=False):
     user_id: Required[str]
     session_id: Required[str]
     relation: Required[Literal["depends_on", "derived_from"]]
-    change: Required[Literal["revised", "superseded", "retired", "expired", "refuted", "set_aside"]]
+    change: Required[
+        Literal["revised", "superseded", "retired", "expired", "refuted", "set_aside", "reinstated"]
+    ]
     changed_at: Required[str]  # date-time as ISO-8601 text
     changed_by: NotRequired[Optional[str]]
     cause: NotRequired[Optional["UpstreamCause"]]

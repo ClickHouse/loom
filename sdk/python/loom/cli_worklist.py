@@ -54,9 +54,11 @@ other writers at its key the same settle covers. Under it a `settle:` line is th
 `call memory.link` the server sent as the entry's `keep_call`, which keeps the memory
 resting on the upstream, moved to the key that replaced it when one did. Under a memory
 whose upstream was retired or expired, a `remove:` line is the `call memory.link` that
-removes the link, for when the memory no longer rests on that upstream. Both are
-printed as the kind's command is. `--upstream KEY` lists the memories resting on that
-one key.
+removes the link, for when the memory no longer rests on that upstream. Under a memory set
+aside for its premise whose upstream holds again (`reinstated`), the `settle:` line keeps
+it set aside and a `restore:` line is the `call memory.set_aside` that brings it back.
+Each is printed as the kind's command is. `--upstream KEY` lists the memories resting on
+that one key.
 
 `--window-days` sets the UTC days, today included, the served reads and the runs are
 counted over (1 to 90; default: the operation's).
@@ -103,6 +105,8 @@ OP = "namespace.worklist"
 UPSTREAM = "upstream_changed"
 # An upstream that left, or whose claim ended, may no longer hold what rests on it.
 _REMOVABLE = ("retired", "expired")
+# The change a memory set aside for its premise reads when that premise holds again.
+_RESTORABLE = "reinstated"
 
 # The command that reads one row of a kind: its words after the program, with `{ns}` for
 # the namespace, and what its header says about the placeholders besides REF, or, for a
@@ -419,14 +423,18 @@ def _listed_lines(answer: Mapping[str, Any], kind: str, total: object) -> list[s
     return lines
 
 
-def _link_command(
-    fields: Mapping[str, Any], program: Sequence[str], namespace: str, session: Sequence[str]
+def _call_command(
+    op: str,
+    fields: Mapping[str, Any],
+    program: Sequence[str],
+    namespace: str,
+    session: Sequence[str],
 ) -> str:
-    """A `call memory.link` in `namespace` that sends `fields`, printed as the kind's
-    command is; a field that is None is left out. The fields follow the session flags,
-    out of the reach of `{ns}`, so a key is sent as it is. `true` is sent as JSON, and so
-    is a text that starts with `@`, which `loom call` would read as a file to send, and
-    one that holds a control character, which a terminal line shows escaped (`_line`)."""
+    """A `call <op>` in `namespace` that sends `fields`, printed as the kind's command is;
+    a field that is None is left out. The fields follow the session flags, out of the reach
+    of `{ns}`, so a key is sent as it is. `true` is sent as JSON, and so is a text that
+    starts with `@`, which `loom call` would read as a file to send, and one that holds a
+    control character, which a terminal line shows escaped (`_line`)."""
     words = [
         f"{name}:={json.dumps(value)}"
         if value is True or str(value).startswith("@") or not str(value).isprintable()
@@ -434,8 +442,7 @@ def _link_command(
         for name, value in fields.items()
         if value is not None
     ]
-    link = ["call", "memory.link", "--namespace", "{ns}"]
-    return _command_line(program, namespace, session, link, words)
+    return _command_line(program, namespace, session, ["call", op, "--namespace", "{ns}"], words)
 
 
 def _member_lines(
@@ -443,19 +450,22 @@ def _member_lines(
 ) -> list[str]:
     """One memory under its upstream: its key, its link's relation and its writer, then
     the `settle:` command its entry's `keep_call` holds and, when its upstream left or
-    expired, a `remove:` command."""
+    expired, a `remove:` command or, when the memory is set aside for its upstream and that
+    holds again, a `restore:` command."""
     change = entry["upstream"]
     line = f"    {_line(entry.get('target_key'))}  {_line(change.get('relation'))}"
     # Two copies at one key are two entries, told apart by the user and the session.
     line += f"  by {_writer(entry)}"
     if others := change.get("also_settles_other_writers"):
         line += f"  (+{_line(others)} rows of other writers at this key)"
-    lines = [line]
-    if isinstance(call := change.get("keep_call"), Mapping):
-        keep = dict(call.get("arguments") or {})
-        # The call names the namespace the row lives in.
-        home = str(keep.pop("namespace", namespace))
-        lines.append(f"      settle: {_link_command(keep, program, home, session)}")
+    # Each command under the memory: its label, its op, its fields and its namespace.
+    commands: list[tuple[str, str, Mapping[str, Any], str]] = []
+    call = change.get("keep_call")
+    keep = dict(call.get("arguments") or {}) if isinstance(call, Mapping) else {}
+    # The call names the namespace the row lives in.
+    home = str(keep.pop("namespace", namespace))
+    if isinstance(call, Mapping):
+        commands.append(("settle", "memory.link", keep, home))
     if change.get("change") in _REMOVABLE:
         remove = {
             "from_key": entry.get("target_key"),
@@ -463,8 +473,20 @@ def _member_lines(
             "relation": change.get("relation"),
             "tombstone": True,
         }
-        lines.append(f"      remove: {_link_command(remove, program, namespace, session)}")
-    return lines
+        commands.append(("remove", "memory.link", remove, namespace))
+    if change.get("change") == _RESTORABLE:
+        # A user's row is restored by a call that acts as that user.
+        user = entry.get("user_id")
+        restore = {
+            "memory_key": entry.get("target_key"),
+            "user_id": None if user in (None, "-") else user,
+            "restore": True,
+        }
+        commands.append(("restore", "memory.set_aside", restore, home))
+    return [line] + [
+        f"      {label}: {_call_command(op, fields, program, ns, session)}"
+        for label, op, fields, ns in commands
+    ]
 
 
 def _change_words(value: object) -> str:

@@ -1328,15 +1328,19 @@ row was verified, whichever is latest. A hypothesis upstream also changed when i
 refuted, and a requirement, hypothesis, experiment or decision upstream when it was set
 aside, even before the link was first declared, unless the resting row's own writer
 declared it after that
-([upstream notes](../concepts/memory.md#when-what-a-fact-rests-on-changes)).
+([upstream notes](../concepts/memory.md#when-what-a-fact-rests-on-changes)). A resting
+row set aside with reason `premise` and the upstream's key as its note also waits once
+that upstream is no longer refuted or set aside (`reinstated`). A decision upstream
+restored from a set-aside is not found by the listing, so that note shows only on the
+resting row's reads (`memory.get` and search).
 
 Each note is an entry: one resting row on one link. Its `target_key` and `ref` are the
 row's key and id, `agent`, `user_id` and `session_id` its writer identity, `state` the
-newest change (`revised`, `superseded`, `retired`, `expired`, `refuted` or `set_aside`),
-`waiting_since` when it happened, and `upstream` that change as `memory.get` lists it in
-`upstream_changes`: the upstream row, the link's relation, who changed it, the row that
-replaced it, what refuted it or why it was set aside (`cause`), and
-`also_settles_other_writers`, the live rows at the resting key that someone other than
+newest change (`revised`, `superseded`, `retired`, `expired`, `refuted`, `set_aside` or
+`reinstated`), `waiting_since` when it happened, and `upstream` that change as
+`memory.get` lists it in `upstream_changes`: the upstream row, the link's relation, who
+changed it, the row that replaced it, what refuted it or why it was set aside (`cause`),
+and `also_settles_other_writers`, the live rows at the resting key that someone other than
 the caller wrote with an open note on the same link. `upstream_changed_rows` counts the
 upstream rows that changed on the link, and `upstream_dependents_flagged` the notes the
 upstream key raised in the read. When the resting row is a requirement, hypothesis,
@@ -1718,10 +1722,12 @@ prints its key, its link's relation and its writer, and the user and session whe
 row names them. Under each memory a `settle:` line is its entry's `keep_call` as a
 ready `loom call memory.link ... reaffirm:=true`, and under a memory whose upstream was
 retired or expired a `remove:` line is a ready `loom call memory.link ...
-tombstone:=true` that removes the link; both name the namespace and each `--org`,
-`--server` and `--profile` given. Without `--json`, a last line counts the join requests
-of the org that wait for you to decide them, with `loom namespace requests`, which lists
-them.
+tombstone:=true` that removes the link. Under a memory set aside for its premise whose
+upstream holds again (`reinstated`), the `settle:` line keeps it set aside and a
+`restore:` line is a ready `loom call memory.set_aside ... restore:=true` that brings it
+back. Each names the namespace and each `--org`, `--server` and `--profile` given.
+Without `--json`, a last line counts the join requests of the org that wait for you to
+decide them, with `loom namespace requests`, which lists them.
 
 The call writes nothing. A token whose read scope is narrower than the namespace is
 refused (403 `AUTH_INSUFFICIENT`): the served counts have no user or session to narrow
@@ -2215,8 +2221,8 @@ most `LOOM_MENTOR_TTL_SECONDS`, so a grant given or ended, or a repository added
 removed, shows within that time of `code.repos` showing it; when the mentor cannot tell what the
 token reads, or a read its answer rests on failed, `available` is `null` and no code hint is
 told, and when it could not count the `code.*` calls, `code_index_unused` is not told.
-`tracker` is available only in the org the tracker sources belong to (`LOOM_TRACKER_ORG`), and
-only there does a hint name a tracker source. A tracker source added to or removed from the
+`tracker` is available only in an org that has a tracker source, and a hint names only that
+org's own sources. A tracker source added to or removed from the
 configuration shows in a profile within `LOOM_MENTOR_TTL_SECONDS`.
 
 A response's hint never waits for a read. A call that finds no profile cached starts the

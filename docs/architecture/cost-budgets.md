@@ -222,8 +222,8 @@ must therefore preserve and restore policy rather than rely on it surviving roll
 
 - `server/observability/budget.py`: `budget_snapshot` answers the guards and status from the process's entry; `_read` reads it, in one statement (`spend_sql`) under ClickHouse-only and as the head's caps and the spend apart under the Postgres authority.
 - `schemas/migrations/170_agent_spend_hourly.sql`: the hourly spend rollup and its view.
-- `server/tasks/app/budget_notifications.py`: `deliver` owns warning claims and erasure fences.
-- `server/tasks/store/budget_notifications.py`: the event read and insert, and under the Postgres authority the claim row's statements.
+- `server/tasks/app/budget_notifications.py`: a warning as an inbox notice; `server/tasks/app/inbox_notices.py`: `deliver` owns notice claims and erasure fences.
+- `server/tasks/store/inbox_notices.py`: the event read and insert, and under the Postgres authority the claim row's statements.
 - `server/tasks/store/repo.py`: `events_since` applies warning scope before cursor pagination.
 - `server/tasks/app/reads.py` and `server/tasks/app/watch_routes.py`: polling and streaming readers bind that scope.
 - `server/erasure/store/steps_ledgers.py`: warning-writer leases protect task-event deletion.

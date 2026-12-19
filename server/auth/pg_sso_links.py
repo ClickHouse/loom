@@ -16,7 +16,7 @@ from typing import Any
 from server.core import governance_journal, grant_cache, mode_steps, pg, pg_grants
 from server.core.datetimes import as_aware_utc, to_naive_utc
 from server.core.errors import ValidationError
-from server.core.pg_registry import folded
+from server.core.pg_registry import equals, equals_any, folded
 
 log = logging.getLogger(__name__)
 
@@ -88,7 +88,7 @@ async def reaching(email: str, reach: Reach) -> list[dict[str, Any]]:
     rows, links, values = reach.where(2)
     return await pg.fetch_rows(
         f"SELECT {_ACCOUNT} FROM loom.namespaces AS n "
-        f"WHERE n.contact_email = $1 AND n.active{rows} "
+        f"WHERE {equals('n.contact_email', '$1')} AND n.active{rows} "
         f"AND (n.password_hash = '' OR {_linked(links)}) ORDER BY n.org, n.namespace",
         email,
         *values,
@@ -102,7 +102,7 @@ async def unlinked(email: str, reach: Reach) -> list[dict[str, Any]]:
     rows, links, values = reach.where(2)
     return await pg.fetch_rows(
         f"SELECT {_ACCOUNT}, n.created_at FROM loom.namespaces AS n "
-        f"WHERE n.contact_email = $1 AND n.active AND n.password_hash <> ''{rows} "
+        f"WHERE {equals('n.contact_email', '$1')} AND n.active AND n.password_hash <> ''{rows} "
         f"AND NOT {_linked(links)} ORDER BY n.org, n.namespace",
         email,
         *values,
@@ -134,7 +134,8 @@ async def reached(emails: Sequence[str], reach: Reach) -> set[tuple[str, str]]:
     rows, links, values = reach.where(2)
     found = await pg.fetch_rows(
         "SELECT n.contact_email AS email, n.org FROM loom.namespaces AS n "
-        f"WHERE n.active AND n.password_hash = '' AND n.contact_email = ANY($1::text[]){rows} "
+        "WHERE n.active AND n.password_hash = '' "
+        f"AND {equals_any('n.contact_email', '$1::text[]')}{rows} "
         "UNION SELECT l.email, l.org FROM loom.sso_links AS l "
         f"WHERE l.linked AND l.email = ANY($1::text[]){links}",
         pg.storable(emails),
@@ -154,8 +155,8 @@ async def reader_rows(org: str, subject: str, owner: str) -> list[dict[str, Any]
         "FROM loom.namespaces AS n LEFT JOIN loom.sso_links AS l ON l.org = n.org "
         "AND l.namespace = n.namespace AND l.email = n.contact_email AND l.linked "
         f"WHERE n.org = $1 AND n.active AND n.contact_email <> '' AND {pg_grants.VERIFIED_EMAIL} "
-        f"AND ({folded('n.owner_email')} = {folded('$3::text')} "
-        f"OR {folded('n.contact_email')} = {folded('$2::text')}) LIMIT 129",
+        f"AND ({equals(folded('n.owner_email'), folded('$3::text'))} "
+        f"OR {equals(folded('n.contact_email'), folded('$2::text'))}) LIMIT 129",
         org,
         subject,
         owner,

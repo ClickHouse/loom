@@ -225,7 +225,8 @@ async def _passwordless(
     `names` alone when given."""
     if pg.enabled():
         where = (
-            "org = $1 AND owner_email = $2 AND contact_email = $3 AND active AND password_hash = ''"
+            f"org = $1 AND {pg_registry.exactly('owner_email', '$2')} AND contact_email = $3"
+            " AND active AND password_hash = ''"
         )
         args: list[Any] = [org, owner, email]
         if names is not None:

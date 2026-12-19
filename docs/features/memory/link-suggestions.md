@@ -78,10 +78,14 @@ hypothesis gets a `refuted` note
 `supersedes` is suggested only when the new decision's text says the older one is
 replaced or no longer chosen. Its new end is a decided decision: not a proposal, and not
 one the assistant alone stated that no person attested. Its other end is a stored decision
-under a decision key, as `decision.record` writes one: the only decision an accept can
-retire. It is a team decision or the new decision's writer's own, since an accept retires
-it as that writer, and the only live decision at its key that the capture's writer can
-read, since an accept retires nothing at a key that holds another.
+under a decision key, as `decision.record` writes one: an accept retires as
+`decision.record` with `supersedes` does, which names decision keys only. A decision
+under any other key, such as one a capture wrote or a memory adopted as a decision
+through an accepted kind suggestion, may replace an older decision but is never
+suggested replaced. The older decision is a team
+decision or the new decision's writer's own, since an accept retires it as that writer,
+and the only live decision at its key that the capture's writer can read, since an
+accept retires nothing at a key that holds another.
 
 Each link quotes the new memory's own words, which the reviewer reads, and every
 suggestion carries a reason of at most 200 characters and who said the new memory: the

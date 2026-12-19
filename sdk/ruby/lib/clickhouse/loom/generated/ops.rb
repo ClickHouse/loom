@@ -291,6 +291,7 @@ module ClickHouse
         "learnings.quality" => OpSpec.new("learnings.quality", "learnings", "quality", true, true, "viewer", "experimental", %w[org namespace source_kind].freeze, %w[org].freeze),
         "learnings.review" => OpSpec.new("learnings.review", "learnings", "review", true, false, "admin", "experimental", %w[org namespace candidate_id decision reason value destination approver approved_sha256].freeze, %w[org namespace candidate_id decision].freeze),
         "live.source.add" => OpSpec.new("live.source.add", "live", "source_add", false, false, "admin", "experimental", %w[org namespace name engine credential_mode host port secure database login credential objects replica_hosts cluster_reads limits attested_objects value_columns required_filters].freeze, %w[org namespace name].freeze),
+        "live.source.check" => OpSpec.new("live.source.check", "live", "source_check", false, false, "admin", "experimental", %w[org namespace name].freeze, %w[org namespace name].freeze),
         "live.source.list" => OpSpec.new("live.source.list", "live", "source_list", true, true, "viewer", "experimental", %w[fields org namespace limit].freeze, %w[org namespace].freeze),
         "live.source.remove" => OpSpec.new("live.source.remove", "live", "source_remove", false, false, "admin", "experimental", %w[org namespace name apply].freeze, %w[org namespace name].freeze),
         "live.source.rotate" => OpSpec.new("live.source.rotate", "live", "source_rotate", false, false, "admin", "experimental", %w[org namespace name credential login].freeze, %w[org namespace name credential].freeze),
@@ -2606,10 +2607,17 @@ module ClickHouse
       # The `live.*` operations.
       class LiveOps < OpGroup
         # `live.source.add` (admin, experimental).
-        # Register a ClickHouse database for live reads, or re-add one to change it. Loom
+        # Register a ClickHouse database for live reads, or re-add one to change it. Loom runs
         # Required: org, namespace, name.
         def source_add(body = nil, request_options: nil, **fields)
           call_op("live.source.add", body, fields, request_options)
+        end
+
+        # `live.source.check` (admin, experimental).
+        # Run a live source's checklist again with its stored credential, and store what it
+        # Required: org, namespace, name.
+        def source_check(body = nil, request_options: nil, **fields)
+          call_op("live.source.check", body, fields, request_options)
         end
 
         # `live.source.list` (viewer, read-only, experimental).
@@ -2627,7 +2635,7 @@ module ClickHouse
         end
 
         # `live.source.rotate` (admin, experimental).
-        # Replace a live source's credential. Loom checks the login with the new credential
+        # Replace a live source's credential. Loom runs the checklist (the host, TLS, the login
         # Required: org, namespace, name, credential.
         def source_rotate(body = nil, request_options: nil, **fields)
           call_op("live.source.rotate", body, fields, request_options)

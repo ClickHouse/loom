@@ -37,11 +37,11 @@ def within_item_bound(lines: Iterable[str]) -> list[str]:
 
 
 class _TrackerIdentity(BaseModel):
-    """`org` defaults to the deployment's QA org the way a
-    code.* identity defaults to the code plane, so a caller never has to
-    spell it. `namespace` stays required: a tracker op has no single namespace
-    to fall back on — it is the tracker namespace itself (tracker-acme,
-    tracker-acme-private, …) or a code namespace bound to one."""
+    """`org` defaults to the org the call acts in, the caller's own, so a caller in one
+    org never has to spell it; a tracker namespace belongs to one org. `namespace` stays
+    required: a tracker op has no single namespace to fall back on — it is the tracker
+    namespace itself (tracker-acme, tracker-acme-private, …) or a code namespace bound
+    to one."""
 
     org: str = ""
     namespace: str

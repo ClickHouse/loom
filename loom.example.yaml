@@ -3134,6 +3134,11 @@ settings:
   # days, as long as ClickHouse's ledger keeps it: the erasure fences hold on it. [live]
   # erasure_ledger_days: 89
 
+  # People one namespace keeps out at most (erasures refused at it, writes stopped past
+  # it); each sync turn in flight holds the list: about 125 MiB at 10,000 and 620 MiB at
+  # 50,000. [live]
+  # erasure_keep_out_max_entries: 10000
+
   # --- org deletion ---
 
   # Days after an org's suspension before org.delete may delete it; `immediate` with a
@@ -4123,6 +4128,20 @@ settings:
   # Live results one process keeps cached at most; the least recently used leaves first.
   # [live]
   # live_cache_max_entries: 10000
+
+  # Run the live_registration_check worker, which runs each live source's checklist
+  # again. Off, no source is checked again, so each stops serving at its check's maximum
+  # age. [restart]
+  # live_registration_check_enabled: true
+
+  # Seconds between two checklist runs of one live source; the worker passes every 60 s
+  # and checks the sources this spacing makes due. [live]
+  # live_registration_recheck_s: 3600
+
+  # Seconds a live source serves after its last passing checklist run; past it, its
+  # calls read unavailable: registration_refused and live.source.list shows it stale. At
+  # least live_registration_recheck_s. [live]
+  # live_registration_check_max_age_s: 7200
 
   # ===== The MCP transport: tool listing, lean results, session runs =====
 
@@ -6569,6 +6588,11 @@ settings:
   # about 190 MiB at the default. [live]
   # cost_group_members_ceiling_rows: 2000000
 
+  # How many cost.summary reads by idp_group one process runs at once under the Postgres
+  # authority, each holding its org's member table; an org may hold half. Keep it below
+  # pg_pool_max_size. [live]
+  # cost_group_reads_max_concurrent: 4
+
   # Seconds a namespace's caps and spend, read in one statement, answer this process's
   # cost checks before they are read again; also the longest a failed read backs off
   # before the next. 0 reads on every check. [live]
@@ -7357,11 +7381,7 @@ settings:
   # Seconds an open breaker stays open before one probe read (at least 1 s). [restart]
   # tracker_circuit_cooldown_s: 120.0
 
-  # --- tracker org and code-namespace bindings ---
-
-  # The loom org the tracker namespaces belong to; empty (default) = none, so no tracker
-  # namespace serves and self-service sources are refused until it is set. [restart]
-  # tracker_org: ""
+  # --- tracker code-namespace bindings ---
 
   # Which tracker namespace a code namespace reads its facts from: glob keys over the
   # operator's repositories' namespaces → namespace, e.g. {"code-myrepo*":
@@ -7373,11 +7393,13 @@ settings:
 
   # Every tracker source and the namespaces that read them: {"sources": {"<name>":
   # {"host": "x.clickhouse.cloud", "port": 8443, "secure": true, "database":
-  # "loom_tracker"}}, "namespaces": {"qa-<team>": {"source": "<name>", "repos":
-  # ["Org/repo"], "restricted": false}}}. A restricted namespace adds "audience":
-  # {"containers": ["Org/repo"], "values": ["<value>"]}, the restricted rows it reads,
-  # and serves nothing without one. A namespace naming an unknown source does not serve
-  # (one error line, never a guess). [restart]
+  # "loom_tracker"}}, "namespaces": {"qa-<team>": {"org": "<org>", "source": "<name>",
+  # "repos": ["Org/repo"], "restricted": false}}}. Each namespace belongs to its "org",
+  # and a source serves the one org its namespaces name. A restricted namespace adds
+  # "audience": {"containers": ["Org/repo"], "values": ["<value>"]}, the restricted rows
+  # it reads, and serves nothing without one. A namespace naming no org or an unknown
+  # source, and a source named by namespaces of two orgs, do not serve (one error line,
+  # never a guess). [restart]
   # tracker_sources_json: ""
 
   # Seconds tracker.source_check waits for a source's contract check. [live]

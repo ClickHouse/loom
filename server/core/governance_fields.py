@@ -683,6 +683,10 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
         "include_naming_decisions",
         "retitle_later",
         "counts",
+        "uid_sha256",
+        "form_sha256",
+        "unit_sha256",
+        "limited",
     ),
     **_ordinary(
         "loom.speaker_suppressions", _BOOK, "created_at", "removed_by", "removed_at", "version"

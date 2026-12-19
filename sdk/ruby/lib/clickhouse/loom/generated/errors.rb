@@ -170,11 +170,6 @@ module ClickHouse
       CODE = "BAD_NAMESPACE"
     end
 
-    # `BAD_ORG`: Server code
-    class BadOrg < Error
-      CODE = "BAD_ORG"
-    end
-
     # `BAD_PATTERN`: Server code
     class BadPattern < Error
       CODE = "BAD_PATTERN"
@@ -1030,7 +1025,7 @@ module ClickHouse
       CODE = "QUOTA_EXCEEDED"
     end
 
-    # `RATE_LIMITED`: HTTP 429. 429 — the caller is over one of its admission limits (the org's in-flight requests, memory vector scans or knowledge.grep calls), or the assistant's share of the namespace's daily model cost cap is…
+    # `RATE_LIMITED`: HTTP 429. 429 — the caller is over one of its admission limits (the org's in-flight requests, memory vector scans, knowledge.grep calls or cost.summary reads by idp_group under the Postgres authority…
     class RateLimited < Error
       CODE = "RATE_LIMITED"
     end
@@ -1450,7 +1445,6 @@ module ClickHouse
       "BAD_MAPPING" => BadMapping,
       "BAD_NAME" => BadName,
       "BAD_NAMESPACE" => BadNamespace,
-      "BAD_ORG" => BadOrg,
       "BAD_PATTERN" => BadPattern,
       "BAD_REPO" => BadRepo,
       "BAD_REQUEST" => BadRequest,

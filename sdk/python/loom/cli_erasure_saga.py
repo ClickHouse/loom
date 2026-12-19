@@ -184,8 +184,14 @@ def scope_text(scope_type: str, scope_value: str) -> str:
 
 def person_text(identifiers: Mapping[str, Any]) -> str:
     """How many identifiers of each kind name a person: "a person (1 email, 1 name)"."""
-    counts = [int(identifiers.get(k) or 0) for k in ("emails", "slack_user_ids", "speaker_names")]
-    words = (("email", "emails"), ("Slack ID", "Slack IDs"), ("name", "names"))
+    kinds = ("emails", "slack_user_ids", "upstream_ids", "speaker_names")
+    counts = [int(identifiers.get(k) or 0) for k in kinds]
+    words = (
+        ("email", "emails"),
+        ("Slack ID", "Slack IDs"),
+        ("account", "accounts"),
+        ("name", "names"),
+    )
     parts = [_plural(n, *w) for n, w in zip(counts, words, strict=True) if n]
     return f"a person ({', '.join(parts)})" if parts else "a person"
 

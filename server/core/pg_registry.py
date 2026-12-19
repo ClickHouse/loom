@@ -385,6 +385,38 @@ def folded_or_wide(column: str, param: str) -> str:
     return f"({folded(column)} = {param} OR octet_length({column}) > length({column}))"
 
 
+def index_key(expr: str) -> str:
+    """`expr` as the head's indexes key an email: its first 128 characters
+    (`loom.email_key`), which fit an index entry beside the longest org a cell holds
+    (`cell.ORG_MAX_BYTES`; without a cell an org name has no such bound). An email may be
+    longer, so a read compares the whole value beside the key (`equals`)."""
+    return f"loom.email_key({expr})"
+
+
+def index_keys(expr: str) -> str:
+    """`index_key` of each email in `expr`, a text array (`loom.email_keys`)."""
+    return f"loom.email_keys({expr})"
+
+
+def equals(expr: str, value: str) -> str:
+    """`expr = value`, with their keys compared too, so the read can use an index on
+    `index_key(expr)`."""
+    return f"({index_key(expr)} = {index_key(value)} AND {expr} = {value})"
+
+
+def equals_any(expr: str, values: str) -> str:
+    """`expr = ANY(values)` (a text array), with their keys compared too, as `equals`."""
+    return f"({index_key(expr)} = ANY({index_keys(values)}) AND {expr} = ANY({values}))"
+
+
+def exactly(column: str, param: str) -> str:
+    """`column = param` for a read of one org. The folded key lets the read use the
+    `(org, index_key(folded(column)))` index; the exact match keeps the case-sensitive one
+    ClickHouse-only makes."""
+    folded_key = index_key(folded(param + "::text"))
+    return f"({index_key(folded(column))} = {folded_key} AND {column} = {param})"
+
+
 def _column(name: str) -> str:
     if name not in TYPES:
         raise ValueError(f"loom.namespaces has no column {name!r}")

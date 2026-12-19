@@ -60,18 +60,32 @@ describe("decideSuggestions", () => {
 });
 
 describe("countSuggestions", () => {
-  // Fails if the count reads a page, a count after a decision is not fresh, or a server a
-  // release behind, which has no such op, counts as a failure: it makes no suggestions.
-  it("asks for the count alone, and reads 0 from a server that does not serve it", async () => {
-    let fetchMock = answer({ total: 7, suggestions: [] });
+  // Fails if the count is not the worklist's count of the suggestions alone, reads a page,
+  // or a count after a decision is not fresh.
+  it("counts the suggestions alone through the worklist, fresh when asked", async () => {
+    let fetchMock = answer({ kinds: [{ kind: "link_suggestion", total: 7, settle_role: "writer" }] });
     expect(await countSuggestions(SCOPE)).toBe(7);
-    expect(sent(fetchMock).body).toMatchObject({ org: "acme", namespace: "team", count_only: true });
-    expect(sent(fetchMock).body).not.toHaveProperty("fresh");
-    fetchMock = answer({ total: 6 });
+    const first = sent(fetchMock);
+    expect(first.path).toBe("/v1/namespace.worklist");
+    expect(first.body).toMatchObject({
+      org: "acme",
+      namespace: "team",
+      kinds: ["link_suggestion"],
+      count_only: true,
+    });
+    expect(first.body).not.toHaveProperty("fresh");
+    fetchMock = answer({ kinds: [{ kind: "link_suggestion", total: 6, settle_role: "writer" }] });
     expect(await countSuggestions(SCOPE, true)).toBe(6);
-    expect(sent(fetchMock).body).toMatchObject({ count_only: true, fresh: true });
-    answer({ detail: { code: "UNKNOWN_OP", message: "unknown operation" } }, 404);
+    expect(sent(fetchMock).body).toMatchObject({ kinds: ["link_suggestion"], count_only: true, fresh: true });
+  });
+
+  // Fails if a server a release behind, which makes no suggestions, reads as a failed
+  // count, or a kind the worklist did not count reads as none waiting.
+  it("reads 0 from a server that does not know the kind, and null when it was not counted", async () => {
+    answer({ kinds: [], unknown_kinds: ["link_suggestion"] });
     expect(await countSuggestions(SCOPE)).toBe(0);
+    answer({ kinds: [], not_listed: [{ kind: "link_suggestion", cause: "unavailable" }] });
+    expect(await countSuggestions(SCOPE)).toBeNull();
     answer({ detail: { code: "INTERNAL", message: "boom" } }, 500);
     await expect(countSuggestions(SCOPE)).rejects.toThrow();
   });

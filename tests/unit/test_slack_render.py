@@ -66,6 +66,7 @@ def test_a_thread_over_two_days_has_a_heading_per_utc_day_and_a_paragraph_per_me
     reply_ts = slack.ts_of(later)
     assert tm.turns[1].permalink.endswith(f"p{reply_ts.replace('.', '')}?thread_ts={ts}&cid={CID}")
     assert [(p.name, p.store_id) for p in tm.participants] == [("Ana Lima", ANA), ("Ben Ode", BEN)]
+    assert {p.store_kind for p in tm.participants} == {"slack"}
     assert [t.speaker_ref for t in tm.turns] == [0, 1]
     assert slack.message_text(out.text, tm.turns[1]) == "yes"
 

@@ -77,7 +77,6 @@ async def prepare_duplicate_check(input: TrackerDuplicateCheckInput) -> Duplicat
     # A registry read may discover more bindings; resolve before remembering an answer.
     registry_read = not registry_unread()
     with degradations.unit():
-        input = common._with_default_org(input)
         requested = list(input.namespaces or [])
         explicit = tracker_namespace(input.org, input.namespace) is not None and not requested
         linked = [] if explicit else await common.linked_trackers(input.org, input.namespace)
@@ -698,13 +697,13 @@ async def _borrowed_fit(df: Any, org: str, ns: str) -> dict[str, Any] | None:
     serves the fit of the org's standard tracker namespace (the same features over the same
     record shape; coefficients carry no row of either record), marked
     `borrowed_from`. A standard namespace with no fit borrows nothing."""
-    from server.tracker.domain.namespaces import configured_namespaces, tracker_namespace
+    from server.tracker.domain.namespaces import org_namespaces, tracker_namespace
 
     own = tracker_namespace(org, ns)
     if own is None or not own.restricted:
         return None
-    for name, cfg in sorted(configured_namespaces().items()):
-        if cfg.org != org or cfg.restricted or name == ns:
+    for name, cfg in sorted(org_namespaces(org).items()):
+        if cfg.restricted or name == ns:
             continue
         fit = await df.stored_fit(df.state_repo(), org, name)
         if fit is not None:

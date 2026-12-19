@@ -98,8 +98,14 @@ from server.core.ch import get_client
 from server.core.errors import HoldsUnreadableError, LegalHoldError, ValidationError
 from server.core.pg_lease import PublicationPending
 from server.knowledge.api.models_knowledge import KnowledgeDeleteInput, KnowledgeUpsertInput
-from server.knowledge.app import address_copies, document_removals, legal_holds, writes
-from server.knowledge.domain import convert
+from server.knowledge.app import (
+    address_copies,
+    catalog_tags,
+    document_removals,
+    legal_holds,
+    writes,
+)
+from server.knowledge.domain import card_tags, convert
 from server.knowledge.domain.legal_holds import HoldsUnreadable, repository_record_name
 from server.knowledge.domain.removals import RETIREMENT_QUEUE
 from server.knowledge.domain.source_controls import new_pass_id
@@ -623,14 +629,11 @@ async def _write(
             await _retire(cfg, uri, keeps)
         return 0
     last = await gitrepo.last_commit(cfg.git_dir, head, path)
-    request = KnowledgeUpsertInput(
-        org=cfg.org,
-        namespace=cfg.namespace,
-        source_uri=uri,
-        content=text,
-        title=docs.title_of(path, text),
-        description=convert.description_of(text),
-        tags=[docs.KIND_TAG, f"repo:{rid}"],
+    # The set's card tags beside its own two.
+    tags, metadata = card_tags.stamp(
+        await catalog_tags.wanted_for_repository(cfg.org, cfg.namespace, rid),
+        [docs.KIND_TAG, f"repo:{rid}"],
+        uri=uri,
         metadata={
             "source_kind": "repo_file",
             "source_revision": blob,
@@ -642,6 +645,16 @@ async def _write(
             "repo_commit_author": last.author if last else "",
             "media_type": docs.MEDIA_TYPE,
         },
+    )
+    request = KnowledgeUpsertInput(
+        org=cfg.org,
+        namespace=cfg.namespace,
+        source_uri=uri,
+        content=text,
+        title=docs.title_of(path, text),
+        description=convert.description_of(text),
+        tags=tags,
+        metadata=metadata,
         source_link=docs.link(options.link_template, branch=cfg.git_branch, path=path, commit=head),
         source_modified_at=(
             datetime.fromtimestamp(last.time, UTC).isoformat() if last is not None else None

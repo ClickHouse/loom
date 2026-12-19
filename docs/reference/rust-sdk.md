@@ -28,7 +28,7 @@ server does not gate on the SDK's version, but an op it removed answers as unkno
 error against a server without it; upgrade to a crate that has `memory_chain` and call
 it instead. A crate whose upstream change-kind enum has no `Unknown` variant also
 returns `Error::Protocol` for an answer that carries an upstream change of kind
-`refuted` or `set_aside`: upgrade it together with the server.
+`refuted`, `set_aside` or `reinstated`: upgrade it together with the server.
 
 ## Save and read memory
 
