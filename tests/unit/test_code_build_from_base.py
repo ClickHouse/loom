@@ -4786,3 +4786,27 @@ async def test_a_finish_completion_that_fails_is_taken_by_the_next_refresh(
     assert _doc()["phase"] == seed_state.DONE and _doc()["chunk_id_seed"] == "code-main"
     assert id_seed.seed_for(_ORG, "code-feat") == "code-main"
     id_seed.reset()
+
+
+async def test_a_give_up_with_nothing_reserved_ends_cleanly_or_stops(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No document: the give-up returns and the full build starts. A `done` or unknown
+    document: it stops with SeedMoved. Neither reaches the reservation's ownership recheck."""
+    docs: dict[str, Any] = {"doc": None}
+
+    async def read(org: str, ns: str) -> Any:
+        return docs["doc"]
+
+    monkeypatch.setattr(seed.seed_state, "read", read)
+    await seed._give_up(_Repo(), _cfg(), "the base is no longer an index here")
+
+    class _Doc:
+        body: dict[str, str] = {}
+
+    for phase in ("done", "unknown"):
+        doc = _Doc()
+        doc.body = {"phase": phase, "epoch": "e1"}
+        docs["doc"] = doc
+        with pytest.raises(seed.seed_state.SeedMoved):
+            await seed._give_up(_Repo(), _cfg(), "the base is no longer an index here")

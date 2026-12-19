@@ -401,106 +401,110 @@ async def _give_up(
         discard = bool(recorded)
     else:
         discard = leftover or any(p != CHOOSE for p in reservable)
-    if leftover or reservable:
-        if not reservable:
-            logger.info("seed: %s: give-up stopped: the document is not a build to end", cfg.label)
-            raise seed_state.SeedMoved(f"{cfg.namespace}: the document is not a build to end")
+    if not reservable:
+        if doc is None and not leftover:
+            # No document: nothing was seeded, so nothing is reserved, discarded or
+            # settled; the full build starts from the branch's own name.
+            id_seed.remember(cfg.org, cfg.namespace, "")
+            return
+        logger.info("seed: %s: give-up stopped: the document is not a build to end", cfg.label)
+        raise seed_state.SeedMoved(f"{cfg.namespace}: the document is not a build to end")
+    try:
+        await seed_state.advance(
+            cfg.org,
+            cfg.namespace,
+            GIVING_UP,
+            expect=reservable,
+            expect_epoch=observed_epoch,
+            full=why,
+            discard=discard,
+        )
+    except seed_state.SeedMoved as e:
+        # Another pass advanced or published the document since this give-up
+        # read it: this pass must not start a full build over that state. The
+        # caller's partial-progress handler stops the pass; the next pass reads
+        # what is there.
+        logger.info("seed: %s: give-up stopped: %s", cfg.label, e)
+        raise
+    # Target ownership is held across the reservation, the discard and the
+    # settlement: a second pass that resumed this `giving_up` may have discarded
+    # and settled (even finished a full build) while this call was paused after
+    # reserving. Re-checking the reserved generation before the destructive part
+    # stops a resumed first pass from clearing the new head and tombstoning a
+    # completed build; a lease lost since the reservation fences the writes below.
+    from server.code.app.index import entry_lock
+
+    entry_lock.check_held()
+
+    async def _hold() -> tuple[str, int]:
+        """The give-up's ownership recheck, run at every await past the reservation:
+        the document must still be the `giving_up` this call reserved. A second pass
+        that resumed this reservation may have discarded, settled and finished a full
+        build while this call was paused at one of the discard's own writes; resuming
+        it must clear no new head and discard no new rows. The generation it read
+        pins the writes the caller makes next."""
         try:
-            await seed_state.advance(
-                cfg.org,
-                cfg.namespace,
-                GIVING_UP,
-                expect=reservable,
-                expect_epoch=observed_epoch,
-                full=why,
-                discard=discard,
-            )
+            now = await _still_reserved(cfg, observed_epoch)
         except seed_state.SeedMoved as e:
-            # Another pass advanced or published the document since this give-up
-            # read it: this pass must not start a full build over that state. The
-            # caller's partial-progress handler stops the pass; the next pass reads
-            # what is there.
             logger.info("seed: %s: give-up stopped: %s", cfg.label, e)
             raise
-        # Target ownership is held across the reservation, the discard and the
-        # settlement: a second pass that resumed this `giving_up` may have discarded
-        # and settled (even finished a full build) while this call was paused after
-        # reserving. Re-checking the reserved generation before the destructive part
-        # stops a resumed first pass from clearing the new head and tombstoning a
-        # completed build; a lease lost since the reservation fences the writes below.
-        from server.code.app.index import entry_lock
+        return seed_state.generation(now)
 
-        entry_lock.check_held()
-
-        async def _hold() -> tuple[str, int]:
-            """The give-up's ownership recheck, run at every await past the reservation:
-            the document must still be the `giving_up` this call reserved. A second pass
-            that resumed this reservation may have discarded, settled and finished a full
-            build while this call was paused at one of the discard's own writes; resuming
-            it must clear no new head and discard no new rows. The generation it read
-            pins the writes the caller makes next."""
-            try:
-                now = await _still_reserved(cfg, observed_epoch)
-            except seed_state.SeedMoved as e:
-                logger.info("seed: %s: give-up stopped: %s", cfg.label, e)
-                raise
-            return seed_state.generation(now)
-
+    await _hold()
+    # The build left the choice, so what it copied is live under the branch and the
+    # full build's manifest must not carry it. That holds when a slice cursor is
+    # already written too: it is either a writer that took the entry after the copy or
+    # this build's own resumed pass, and in both cases the rows about to go are the
+    # copy's. The full build resumes from the file cursor, so that goes back before
+    # the rows do: a discard that leaves it at its mark tombstones files the build
+    # would not index again.
+    if discard:
+        # The cursor blank is the first write past the reservation recheck, so it
+        # is owned too: the blank is a compare-and-set on the cursor this call
+        # read, and a cursor a resumed build wrote after that read is not its to
+        # blank. The recheck runs between the read and the write; the write's own
+        # filter closes what is left between them.
+        observed_cursor, cursor_version = await repo.get_state_row(
+            cfg.org, cfg.namespace, SLICE_KEY
+        )
         await _hold()
-        # The build left the choice, so what it copied is live under the branch and the
-        # full build's manifest must not carry it. That holds when a slice cursor is
-        # already written too: it is either a writer that took the entry after the copy or
-        # this build's own resumed pass, and in both cases the rows about to go are the
-        # copy's. The full build resumes from the file cursor, so that goes back before
-        # the rows do: a discard that leaves it at its mark tombstones files the build
-        # would not index again.
-        if discard:
-            # The cursor blank is the first write past the reservation recheck, so it
-            # is owned too: the blank is a compare-and-set on the cursor this call
-            # read, and a cursor a resumed build wrote after that read is not its to
-            # blank. The recheck runs between the read and the write; the write's own
-            # filter closes what is left between them.
-            observed_cursor, cursor_version = await repo.get_state_row(
-                cfg.org, cfg.namespace, SLICE_KEY
-            )
-            await _hold()
-            if not await repo.set_state_if(
-                cfg.org,
-                cfg.namespace,
-                SLICE_KEY,
-                observed_cursor,
-                "",
-                expect_version=cursor_version,
-            ):
-                raise seed_state.SeedMoved(f"{cfg.namespace}: the give-up lost the cursor it read")
-            await _clear_watermark(repo, cfg.org, cfg.namespace, hold_ownership=_hold)
-            # The watermark read and its clear were two awaits: a second pass that
-            # published a full build between them must not have its rows discarded
-            # either — the whole discard is serialized with publication.
-            # The discard is bounded, always: the copy's rows are the version the copy
-            # landed at, a constant of the document the ownership recheck confirms; a
-            # leftover give-up has no copy mark, so the ceiling is the newest row that
-            # existed when ownership was last checked, read BEFORE the recheck — rows a
-            # second pass published after that read land above the ceiling (and a
-            # published build moves the document, so the recheck itself stops the
-            # discard). Either way the ceiling is an integer: `0` selects nothing,
-            # `None` would select every live row of the next table, new build included.
-            # The ceiling is the newest row that existed BEFORE the ownership recheck,
-            # and the copy mark alone is not it: this build's own heal writes land above
-            # the mark and are this give-up's to discard — a row above the ceiling stays
-            # live under the full build, whose manifest visits only paths in the new
-            # tree, so an abandoned file would keep a ready index. Rows a second pass
-            # published after that read land above the ceiling (and a published build
-            # moves the document, so the recheck itself stops the discard). Either way
-            # the ceiling is an integer: `0` selects nothing, `None` would select every
-            # live row of the next table, new build included.
-            copy_mark = int(have.get("copy_mark") or 0)
-            mark = max(
-                copy_mark,
-                max([0, *await repo.seed_write_mark(cfg.org, cfg.namespace)]),
-            )
-            await _hold()
-            await repo.seed_discard(cfg.org, cfg.namespace, max_version=mark)
+        if not await repo.set_state_if(
+            cfg.org,
+            cfg.namespace,
+            SLICE_KEY,
+            observed_cursor,
+            "",
+            expect_version=cursor_version,
+        ):
+            raise seed_state.SeedMoved(f"{cfg.namespace}: the give-up lost the cursor it read")
+        await _clear_watermark(repo, cfg.org, cfg.namespace, hold_ownership=_hold)
+        # The watermark read and its clear were two awaits: a second pass that
+        # published a full build between them must not have its rows discarded
+        # either — the whole discard is serialized with publication.
+        # The discard is bounded, always: the copy's rows are the version the copy
+        # landed at, a constant of the document the ownership recheck confirms; a
+        # leftover give-up has no copy mark, so the ceiling is the newest row that
+        # existed when ownership was last checked, read BEFORE the recheck — rows a
+        # second pass published after that read land above the ceiling (and a
+        # published build moves the document, so the recheck itself stops the
+        # discard). Either way the ceiling is an integer: `0` selects nothing,
+        # `None` would select every live row of the next table, new build included.
+        # The ceiling is the newest row that existed BEFORE the ownership recheck,
+        # and the copy mark alone is not it: this build's own heal writes land above
+        # the mark and are this give-up's to discard — a row above the ceiling stays
+        # live under the full build, whose manifest visits only paths in the new
+        # tree, so an abandoned file would keep a ready index. Rows a second pass
+        # published after that read land above the ceiling (and a published build
+        # moves the document, so the recheck itself stops the discard). Either way
+        # the ceiling is an integer: `0` selects nothing, `None` would select every
+        # live row of the next table, new build included.
+        copy_mark = int(have.get("copy_mark") or 0)
+        mark = max(
+            copy_mark,
+            max([0, *await repo.seed_write_mark(cfg.org, cfg.namespace)]),
+        )
+        await _hold()
+        await repo.seed_discard(cfg.org, cfg.namespace, max_version=mark)
     await _drop_carried(repo, cfg, hold_ownership=_hold)
     # The document ends with the seed, the copy's mark and the carried marker gone: the
     # rows they named are, and the next copy writes its own mark before the edge pass reads
