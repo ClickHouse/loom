@@ -903,7 +903,14 @@ memory the workers process has. The full index of such a tree takes about an hou
   each other member's config; a `package.json` that is a link changes when the file it
   names does),
   since a `paths` alias or a package's `exports` can retarget an import in a file that did
-  not change. Such a rebuild lists as deleted each tracked file it no longer compiles (one
+  not change. Where the workspace `paths` rewrite runs, so does a window whose added or
+  deleted files move the source the rewrite maps an export to (of every member, under an
+  umbrella root): it takes the first file it finds of the forms the export's target can
+  have, `src/index.ts` before `src/index/index.ts` for `./dist/index.js`, and expands a
+  pattern export over the entries of its target's source root, so moving `src/index.ts`
+  to `src/index/index.ts` moves each other package's imports of that package; a window
+  that adds or deletes only files no export reaches, or reaches after the file it takes,
+  converts the files it changed. Such a rebuild lists as deleted each tracked file it no longer compiles (one
   a tsconfig's `files` or `include` stopped naming), so its compiler rows are retired
   before the watermark moves: with no member list any such file, and under an umbrella
   root one whose owning members (the most specific ones whose directory holds it) all ran

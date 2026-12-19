@@ -36,7 +36,7 @@ import re
 import sys
 from collections.abc import Iterable
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 _BUILD_DIRS = ("dist", "build", "lib", "out", "esm", "cjs")
 _SRC_EXTS = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
@@ -60,7 +60,37 @@ def _pick(target):
     return ""
 
 
-def _source_for(pkg_dir: Path, target: str) -> Path | None:
+class Files(Protocol):
+    """The files a package's sources are read from (`package_sources`): the checkout as it
+    is (`_Disk`), or another tree of the same packages, such as a delta window's base
+    (`scip_ts_projects.sources_moved`)."""
+
+    def is_file(self, path: Path) -> bool: ...
+
+    def is_dir(self, path: Path) -> bool: ...
+
+    def entries(self, directory: Path) -> list[tuple[str, bool]]:
+        """(name, whether it is a file) of each entry of `directory`, by name."""
+        ...
+
+
+class _Disk:
+    """The checkout as it is."""
+
+    def is_file(self, path: Path) -> bool:
+        return path.is_file()
+
+    def is_dir(self, path: Path) -> bool:
+        return path.is_dir()
+
+    def entries(self, directory: Path) -> list[tuple[str, bool]]:
+        return [(entry.name, entry.is_file()) for entry in sorted(directory.iterdir())]
+
+
+_ON_DISK: Files = _Disk()
+
+
+def _source_for(pkg_dir: Path, target: str, files: Files = _ON_DISK) -> Path | None:
     """The source file a build target was emitted from, if it exists."""
     rel = target[2:] if target.startswith("./") else target.lstrip("/")
     stem = re.sub(r"\.d\.ts$|\.(js|mjs|cjs|jsx|ts|tsx)$", "", rel)
@@ -72,11 +102,11 @@ def _source_for(pkg_dir: Path, target: str) -> Path | None:
     for form in forms:
         for ext in _SRC_EXTS:
             p = pkg_dir / (form + ext)
-            if p.is_file():
+            if files.is_file(p):
                 return p
         for ext in _SRC_EXTS:
             p = pkg_dir / form / ("index" + ext)
-            if p.is_file():
+            if files.is_file(p):
                 return p
     return None
 
@@ -100,7 +130,9 @@ def workspace_packages(root: Path) -> list[tuple[str, Path, dict]]:
     return out
 
 
-def _expand_pattern(pkg_dir: Path, key: str, target: str) -> list[tuple[str, str]]:
+def _expand_pattern(
+    pkg_dir: Path, key: str, target: str, files: Files = _ON_DISK
+) -> list[tuple[str, str]]:
     """Every concrete (subpath, target) a `*` export names: the star is the
     name of each entry that exists under the source form of the target's
     directory (`dist/src/features/*/index.js` → the dirs of `src/features/`)."""
@@ -116,14 +148,13 @@ def _expand_pattern(pkg_dir: Path, key: str, target: str) -> list[tuple[str, str
         base = pkg_dir / root if root else pkg_dir
         parent = base if root.endswith("/") or not root else base.parent
         prefix = "" if root.endswith("/") or not root else base.name
-        if not parent.is_dir():
+        if not files.is_dir(parent):
             continue
-        for entry in sorted(parent.iterdir()):
-            name = entry.name
+        for name, is_file in files.entries(parent):
             if prefix and not name.startswith(prefix):
                 continue
             star = name[len(prefix) :]
-            star = re.sub(r"\.(d\.ts|tsx?|jsx?|mjs|cjs)$", "", star) if entry.is_file() else star
+            star = re.sub(r"\.(d\.ts|tsx?|jsx?|mjs|cjs)$", "", star) if is_file else star
             if not star or star.startswith("."):
                 continue
             out.append((key.replace("*", star), target.replace("*", star)))
@@ -139,41 +170,55 @@ def _relative(path: Path, base: Path, dotted: bool) -> str:
     return "./" + rel if dotted and not rel.startswith("../") and rel != ".." else rel
 
 
+def package_sources(
+    name: str, pkg_dir: Path, data: dict[str, Any], files: Files = _ON_DISK
+) -> dict[str, Path]:
+    """{specifier: source file} for every exported subpath of the package `name` whose
+    `package.json`, in `pkg_dir`, holds `data`: the source each target of its `exports`,
+    or else its `types`, `module` or `main`, was emitted from (`_source_for`), the first
+    file `files` holds of the forms the target can have, `src/index.ts` before
+    `src/index/index.ts` for `./dist/index.js`. A target with no such file maps nothing,
+    and a pattern export maps a specifier for each entry `files` lists under its target's
+    source root (`_expand_pattern`)."""
+    exports = data.get("exports")
+    entries: list[tuple[str, str]] = []
+    if isinstance(exports, dict) and any(k.startswith(".") for k in exports):
+        for key, target in exports.items():
+            picked = _pick(target)
+            if not picked:
+                continue
+            if "*" in key:
+                # A pattern export (`./features/*` →
+                # `./dist/src/features/*/index.js`) is expanded over the
+                # directories that exist under the target's source root
+                entries.extend(_expand_pattern(pkg_dir, key, picked, files))
+                continue
+            entries.append((key, picked))
+    else:
+        picked = _pick(exports) if exports else ""
+        fallback = data.get("types") or data.get("module") or data.get("main") or ""
+        picked = picked or str(fallback)
+        if picked:
+            entries.append((".", picked))
+    sources: dict[str, Path] = {}
+    for key, target in entries:
+        src = _source_for(pkg_dir, target, files)
+        if src is not None:
+            sources[name if key == "." else name + key[1:]] = src
+    return sources
+
+
 def paths_for(
     consumer_dir: Path, packages: list[tuple[str, Path, dict]], base_url: Path | None = None
 ) -> dict[str, list[str]]:
     """{specifier: [relative source path]} for every exported subpath of
-    every OTHER workspace package, relative to the `baseUrl` in effect, or
-    to the consumer's tsconfig when there is none."""
+    every OTHER workspace package (`package_sources`), relative to the `baseUrl`
+    in effect, or to the consumer's tsconfig when there is none."""
     paths: dict[str, list[str]] = {}
     for name, pkg_dir, data in packages:
         if pkg_dir == consumer_dir:
             continue
-        exports = data.get("exports")
-        entries: list[tuple[str, str]] = []
-        if isinstance(exports, dict) and any(k.startswith(".") for k in exports):
-            for key, target in exports.items():
-                picked = _pick(target)
-                if not picked:
-                    continue
-                if "*" in key:
-                    # A pattern export (`./features/*` →
-                    # `./dist/src/features/*/index.js`) is expanded over the
-                    # directories that exist under the target's source root
-                    entries.extend(_expand_pattern(pkg_dir, key, picked))
-                    continue
-                entries.append((key, picked))
-        else:
-            picked = _pick(exports) if exports else ""
-            fallback = data.get("types") or data.get("module") or data.get("main") or ""
-            picked = picked or str(fallback)
-            if picked:
-                entries.append((".", picked))
-        for key, target in entries:
-            src = _source_for(pkg_dir, target)
-            if src is None:
-                continue
-            spec = name if key == "." else name + key[1:]
+        for spec, src in package_sources(name, pkg_dir, data).items():
             paths[spec] = [_relative(src, base_url or consumer_dir, base_url is None)]
     return paths
 

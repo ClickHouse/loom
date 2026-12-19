@@ -2967,6 +2967,87 @@ def test_exports_moved_reads_a_reordered_condition_and_not_a_version_bump(tmp_pa
     assert _MOD.exports_moved(tmp_path, base, changed) is True
 
 
+def test_sources_moved_reads_the_file_an_export_takes_at_each_end(tmp_path: Path) -> None:
+    """The rewrite maps `./dist/index.js` to the first of `src/index.ts`, `src/index.js`
+    and `src/index/index.ts` the package holds, so a window that moves `src/index.ts` to
+    `src/index/index.ts` moves the alias, and so does one that adds `src/index.js`
+    before it. One that adds or deletes a file the export reaches after the one it takes,
+    or not at all, moves none, nor does an edit of the file it takes, which counts as
+    added without a base. The config check counts a window that moves one where the
+    rewrite runs."""
+    lib = tmp_path / "packages/lib"
+    data = {"name": "@x/lib", "exports": {".": "./dist/index.js"}}
+    _write(lib, "package.json", json.dumps(data))
+    _write(lib, "src/index.ts", "export const b = 1;\n")
+    head = _commit(tmp_path, "base")
+    (lib / "src/index").mkdir()
+    (lib / "src/index.ts").rename(lib / "src/index/index.ts")
+    moved = ["packages/lib/src/index/index.ts"], ["packages/lib/src/index.ts"]
+    assert _MOD.sources_moved(tmp_path, head, *moved) is True
+    head = _commit(tmp_path, "move")
+    for name in ("index/index.tsx", "helper.ts"):
+        _write(lib, f"src/{name}", "export const c = 1;\n")
+        assert _MOD.sources_moved(tmp_path, head, [f"packages/lib/src/{name}"], []) is False
+        head = _commit(tmp_path, name)
+    (lib / "src/helper.ts").unlink()
+    assert _MOD.sources_moved(tmp_path, head, [], ["packages/lib/src/helper.ts"]) is False
+    head = _commit(tmp_path, "no helper")
+    _write(lib, "src/index/index.ts", "export const b = 2;\n")
+    edited = ["packages/lib/src/index/index.ts"]
+    assert _MOD.sources_moved(tmp_path, head, edited, []) is False
+    assert _MOD.sources_moved(tmp_path, None, edited, []) is True
+    head = _commit(tmp_path, "edit")
+    _write(lib, "src/index.js", "export const b = 3;\n")
+    added = "packages/lib/src/index.js"
+    assert _MOD.sources_moved(tmp_path, head, [added], []) is True
+    rewrite = ("--workspace-paths", "--base", head)
+    assert _run("has-config", tmp_path, added, *rewrite).returncode == 0
+    assert _run("has-config", tmp_path, added).returncode == 1
+    (lib / "src/index.js").unlink()
+    _write(lib, "src/helper.ts", "export const c = 1;\n")
+    assert _run("has-config", tmp_path, "packages/lib/src/helper.ts", *rewrite).returncode == 1
+
+
+def test_sources_moved_reads_the_entries_a_pattern_export_expands_over(tmp_path: Path) -> None:
+    """`./features/*` expands over the entries of `src/features`, the source root of its
+    `./dist/features/*/index.js` target: a window that adds the directory `b` there, or
+    deletes each file of `a`, moves an alias, and one that adds a file to `a`, which the
+    base holds, moves none."""
+    lib = tmp_path / "packages/lib"
+    exports = {"./features/*": "./dist/features/*/index.js"}
+    _write(lib, "package.json", json.dumps({"name": "@x/lib", "exports": exports}))
+    _write(lib, "src/features/a/index.ts", "export const a = 1;\n")
+    base = _commit(tmp_path, "base")
+    _write(lib, "src/features/a/helper.ts", "export const h = 1;\n")
+    helper = "packages/lib/src/features/a/helper.ts"
+    assert _MOD.sources_moved(tmp_path, base, [helper], []) is False
+    _write(lib, "src/features/b/index.ts", "export const b = 1;\n")
+    added = [helper, "packages/lib/src/features/b/index.ts"]
+    assert _MOD.sources_moved(tmp_path, base, added, []) is True
+    base = _commit(tmp_path, "b")
+    (lib / "src/features/a/helper.ts").unlink()
+    assert _MOD.sources_moved(tmp_path, base, [], [helper]) is False
+    (lib / "src/features/a/index.ts").unlink()
+    (lib / "src/features/a").rmdir()
+    deleted = [helper, "packages/lib/src/features/a/index.ts"]
+    assert _MOD.sources_moved(tmp_path, base, [], deleted) is True
+
+
+def test_sources_moved_reads_a_linked_source_as_the_file_it_leads_to(tmp_path: Path) -> None:
+    """`src/index.ts` may be a link to `shared/index.ts`: a window that deletes only
+    `shared/index.ts` leaves the link leading nowhere, so `./dist/index.js` takes
+    `src/index/index.ts` in its place, though the window lists no file of the package."""
+    lib = tmp_path / "packages/lib"
+    data = {"name": "@x/lib", "exports": {".": "./dist/index.js"}}
+    _write(lib, "package.json", json.dumps(data))
+    _write(tmp_path, "shared/index.ts", "export const b = 1;\n")
+    _write(lib, "src/index/index.ts", "export const b = 2;\n")
+    (lib / "src/index.ts").symlink_to("../../../shared/index.ts")
+    base = _commit(tmp_path, "base")
+    (tmp_path / "shared/index.ts").unlink()
+    assert _MOD.sources_moved(tmp_path, base, [], ["shared/index.ts"]) is True
+
+
 def _collapsed(root: Path, member_config: str, base: str, head: str, *others: str) -> str:
     """A root that names `member_config` and `others`, whose config holds `base` in the
     first commit and `head` in the second, which is checked out; the first commit."""

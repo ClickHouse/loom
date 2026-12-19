@@ -289,6 +289,36 @@ def test_umbrella_workspace_members_resolve_unbuilt_packages(tmp_path: Path) -> 
     assert json.loads((repo / "packages/app/tsconfig.json").read_text()) == {"include": ["src"]}
 
 
+def _lib_manifest(target: str, **extra: str) -> str:
+    return json.dumps({"name": "@x/lib", **extra, "exports": {".": target}})
+
+
+def _lib_workspace(tmp_path: Path, sources: dict[str, str], *, umbrella: bool = True) -> Path:
+    """An unbuilt pnpm workspace whose `app` imports `@x/lib`, which exports
+    `./dist/index.js`, with `sources` below `packages/lib/src`, committed once: under an
+    umbrella root tsconfig, or with no root tsconfig, which indexes it with no member
+    list."""
+    repo = tmp_path / "repo"
+    root = {"files": [], "references": [{"path": "packages/app"}, {"path": "packages/lib"}]}
+    files = {
+        "pnpm-workspace.yaml": 'packages:\n  - "packages/*"\n',
+        **({"tsconfig.json": json.dumps(root)} if umbrella else {}),
+        "packages/app/package.json": json.dumps({"name": "@x/app"}),
+        "packages/app/tsconfig.json": json.dumps({"include": ["src"]}),
+        "packages/app/src/a.ts": 'import { b } from "@x/lib";\nexport const a = b;\n',
+        "packages/lib/package.json": _lib_manifest("./dist/index.js"),
+        "packages/lib/tsconfig.json": json.dumps({"include": ["src"]}),
+        **{f"packages/lib/src/{name}": text for name, text in sources.items()},
+    }
+    for rel, text in files.items():
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    _git(tmp_path, "init", "-q", str(repo))
+    _commit(repo, "base")
+    return repo
+
+
 def test_a_window_that_retargets_a_package_export_rebuilds_every_member(tmp_path: Path) -> None:
     """The rewrite maps `@x/lib` to the source of the file its `exports` names in each
     other member's config, so retargeting `packages/lib/package.json` from
@@ -296,31 +326,10 @@ def test_a_window_that_retargets_a_package_export_rebuilds_every_member(tmp_path
     though no file of `app` changed. The window rebuilds every member, `app` through the
     new alias. A manifest edit that moves no alias, a version bump, rebuilds `lib`
     alone, and so does a retarget on a pass without the rewrite."""
-    repo = tmp_path / "repo"
-
-    def lib_manifest(target: str, **extra: str) -> str:
-        return json.dumps({"name": "@x/lib", **extra, "exports": {".": target}})
-
-    files = {
-        "pnpm-workspace.yaml": 'packages:\n  - "packages/*"\n',
-        "tsconfig.json": json.dumps(
-            {"files": [], "references": [{"path": "packages/app"}, {"path": "packages/lib"}]}
-        ),
-        "packages/app/package.json": json.dumps({"name": "@x/app"}),
-        "packages/app/tsconfig.json": json.dumps({"include": ["src"]}),
-        "packages/app/src/a.ts": 'import { b } from "@x/lib";\nexport const a = b;\n',
-        "packages/lib/package.json": lib_manifest("./dist/index.js"),
-        "packages/lib/tsconfig.json": json.dumps({"include": ["src"]}),
-        "packages/lib/src/index.ts": "export const b = 1;\n",
-        "packages/lib/src/two.ts": "export const b = 2;\n",
-    }
-    for rel, text in files.items():
-        path = repo / rel
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text)
-    _git(tmp_path, "init", "-q", str(repo))
-    base = _commit(repo, "base")
-    (repo / "packages/lib/package.json").write_text(lib_manifest("./dist/two.js"))
+    sources = {"index.ts": "export const b = 1;\n", "two.ts": "export const b = 2;\n"}
+    repo = _lib_workspace(tmp_path, sources)
+    base = _git(repo, "rev-parse", "HEAD")
+    (repo / "packages/lib/package.json").write_text(_lib_manifest("./dist/two.js"))
     head = _commit(repo, "retarget")
     log = _run(tmp_path, repo, base, head)
     assert _targets(_runs(log)) == ["packages/app", "packages/lib"]
@@ -328,10 +337,71 @@ def test_a_window_that_retargets_a_package_export_rebuilds_every_member(tmp_path
     assert app["compilerOptions"]["paths"] == {"@x/lib": ["../lib/src/two.ts"]}
     log = _run(tmp_path, repo, base, head, {"SCIP_TS_PATHS": "0"})
     assert _targets(_runs(log)) == ["packages/lib"]
-    (repo / "packages/lib/package.json").write_text(lib_manifest("./dist/two.js", version="1.0.1"))
+    (repo / "packages/lib/package.json").write_text(_lib_manifest("./dist/two.js", version="1.0.1"))
     bumped = _commit(repo, "bump")
     log = _run(tmp_path, repo, head, bumped)
     assert _targets(_runs(log)) == ["packages/lib"]
+
+
+def test_a_window_that_moves_the_source_of_a_package_export_rebuilds_every_member(
+    tmp_path: Path,
+) -> None:
+    """With `packages/lib/package.json` unchanged, the rewrite maps `@x/lib` to the first
+    source its `./dist/index.js` export can come from: `src/index.ts`, and once that is
+    gone `src/index/index.ts`. Moving the file there moves `app`'s import, though the
+    window changes no file of `app` and no manifest: it rebuilds and converts every
+    member, `app` through the new alias. An added file the export reaches after the one it
+    takes, an edit of the file it takes and a file it does not reach rebuild `lib` alone,
+    as does the move on a pass without the rewrite."""
+    repo = _lib_workspace(tmp_path, {"index.ts": "export const b = 1;\n"})
+    base = _git(repo, "rev-parse", "HEAD")
+    src = repo / "packages/lib/src"
+    (src / "index").mkdir()
+    (src / "index.ts").rename(src / "index/index.ts")
+    head = _commit(repo, "move")
+    log = _run(tmp_path, repo, base, head)
+    assert _targets(_runs(log)) == ["packages/app", "packages/lib"]
+    app = _indexed_tsconfigs(tmp_path)["packages/app"]
+    assert app["compilerOptions"]["paths"] == {"@x/lib": ["../lib/src/index/index.ts"]}
+    assert "--changed-files" not in _convert_args(log)
+    assert "--full" in _convert_args(log)
+    log = _run(tmp_path, repo, base, head, {"SCIP_TS_PATHS": "0"})
+    assert _targets(_runs(log)) == ["packages/lib"]
+    for name, text in (
+        ("index/index.tsx", "export const b = 2;\n"),
+        ("index/index.ts", "export const b = 3;\n"),
+        ("helper.ts", "export const h = 1;\n"),
+    ):
+        (src / name).write_text(text)
+        window = _commit(repo, name)
+        log = _run(tmp_path, repo, head, window)
+        assert _targets(_runs(log)) == ["packages/lib"], name
+        assert "--changed-files" in _convert_args(log), name
+        head = window
+
+
+def test_a_window_that_moves_the_source_of_a_package_export_converts_the_whole_workspace(
+    tmp_path: Path,
+) -> None:
+    """With no member list, the rewrite writes `@x/lib` into each package's tsconfig, so
+    moving `packages/lib/src/index.ts` to `src/index/index.ts` moves `app`'s import as it
+    does under an umbrella: the config check counts the window, and the whole index is
+    converted. Adding a file the export does not reach converts the files it changed."""
+    repo = _lib_workspace(tmp_path, {"index.ts": "export const b = 1;\n"}, umbrella=False)
+    base = _git(repo, "rev-parse", "HEAD")
+    src = repo / "packages/lib/src"
+    (src / "index").mkdir()
+    (src / "index.ts").rename(src / "index/index.ts")
+    head = _commit(repo, "move")
+    log = _run(tmp_path, repo, base, head)
+    assert [run[:2] for run in _runs(log)] == [["index", "--pnpm-workspaces"]]
+    assert "--changed-files" not in _convert_args(log)
+    assert "--full" in _convert_args(log)
+    (src / "helper.ts").write_text("export const h = 1;\n")
+    window = _commit(repo, "helper")
+    log = _run(tmp_path, repo, head, window)
+    assert "--changed-files" in _convert_args(log)
+    assert "--full" not in _convert_args(log)
 
 
 def test_umbrella_root_is_indexed_as_member_projects(tmp_path: Path) -> None:

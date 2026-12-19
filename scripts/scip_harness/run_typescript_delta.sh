@@ -17,11 +17,13 @@
 # indexed as a whole. A delta still bounds the converted output with
 # --changed-files, and only the projects that contain those files, or that lie below a
 # changed package.json nearest to them, are indexed unless a shared config or lockfile
-# changed, or, with the paths rewrite, a package's name or export targets did. A window
+# changed, or, with the paths rewrite, a package's name or export targets did, or an added
+# or deleted file moved the source an export resolves to. A window
 # that changes a manifest, lockfile, tsconfig or jsconfig of one project, or of a selected
 # member, or a config a reference or a named project reads a
 # project through, or one any of them
-# extends, or an umbrella tsconfig the member list is read from (every member, then),
+# extends, or an umbrella tsconfig the member list is read from (every member, then), or
+# that moves such a source (every member too),
 # converts the whole index instead, and lists as deleted each tracked file
 # only the rebuilt projects could give the index that it no longer holds (one a
 # tsconfig's `files` stopped naming), as a full run's apply retires one; another window
@@ -495,13 +497,15 @@ JSONEOF
 cd "$CHECKOUT"
 CONVERT_ARGS=(--index "$WORK/index.scip" --commit "$HEAD_SHA")
 # has_config: whether the window changes a config `scip_ts_projects.py has-config`
-# counts, the configs every member reads included; a check that fails, rather than
-# answering no, fails the run.
+# counts, the configs every member reads included, or, with the paths rewrite, adds or
+# deletes a file that moves an alias it writes; a check that fails, rather than answering
+# no, fails the run.
 has_config() {
-  local rc=0 projects=()
+  local rc=0 projects=() rewrite=()
   ((${#ALL_PROJECTS[@]} == 0)) || projects=(-- "${ALL_PROJECTS[@]}")
-  "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" has-config --checkout "$CHECKOUT" "${filter_args[@]}" \
-    "${projects[@]}" || rc=$?
+  [[ "$SCIP_TS_PATHS" != "1" ]] || rewrite=(--workspace-paths --base "$BASE")
+  "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" has-config --checkout "$CHECKOUT" "${rewrite[@]}" \
+    "${filter_args[@]}" "${projects[@]}" || rc=$?
   ((rc <= 1)) || exit "$rc"
   return "$rc"
 }
@@ -537,13 +541,15 @@ if [[ "$BASE" != "--full" ]]; then
     # alias, a manifest's `exports` or a lockfile can retarget an import of an unchanged
     # file, so a window that changes one, a config a reference or a named project reads,
     # or a config one of them extends, converts the whole index (deleting a config one
-    # still extends fails the indexer).
+    # still extends fails the indexer), and so does one that adds or deletes a file the
+    # paths rewrite resolves an export to.
     if has_config; then
       CONFIG_ONLY_REBUILD=1
     fi
   else
     # `--base`: a change to a config that was a hub at the base keeps every member too, as
-    # does one that moves an alias the paths rewrite writes into every member's config
+    # does a window that moves an alias the paths rewrite writes into every member's config,
+    # by a manifest or by a file it adds or deletes
     rewrite=()
     [[ "$SCIP_TS_PATHS" == "1" ]] && rewrite=(--workspace-paths)
     "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" filter --checkout "$CHECKOUT" "${UMBRELLA[@]}" \

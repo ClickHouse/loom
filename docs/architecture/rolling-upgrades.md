@@ -11177,10 +11177,12 @@ in ClickHouse as before.
      file. A window N-1 runs writes none of these: it leaves those rows unmarked, reading as
      current on both builds, as they do on N-1 alone, until N's next full run or a window N
      runs that changes the file again. N's TypeScript harness likewise lists as deleted, in
-     a window whose config change rebuilds projects, each tracked file that no project left
-     out of the rebuild owns and that the rebuilt index holds no document for, in any other
-     window that runs the indexer each such file it changed (under an umbrella root, one no
-     member owns only beside a changed file a member owns), and rebuilds every member for a
+     a window whose config change, or added or deleted file that moves the source the
+     workspace `paths` rewrite maps an export to, rebuilds projects, each tracked file
+     that no project left out of the rebuild owns and that the rebuilt index holds no
+     document for, in any other window that runs the indexer each such file it changed
+     (under an umbrella root, one no member owns only beside a changed file a member
+     owns), and rebuilds every member for a
      change to an umbrella tsconfig the member list is read from, a nested one included, or
      to a link to one or on the way to one, and for a change to a config that was an
      umbrella at the window's base or to a link the base held that a hub's path can pass
