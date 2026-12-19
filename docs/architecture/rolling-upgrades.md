@@ -10715,7 +10715,7 @@ in ClickHouse as before.
      migration's file name, and the mixed-version gate does not check this rule
      ([regression suites](regression-suites.md#rolling-upgrades)).
 
-514. **Blacklist cache generations** (`loom.cache_generations` kind `blacklist`, no
+521. **Blacklist cache generations** (`loom.cache_generations` kind `blacklist`, no
      migration): under the Postgres authority N records a blacklist change as a bump of its
      org's `blacklist` generation (`''` for a global pattern) in the transaction that moves
      its policy generation, and sends the new generation as a notice once the change
