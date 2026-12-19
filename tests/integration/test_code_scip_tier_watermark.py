@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import uuid
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -2815,14 +2816,18 @@ async def test_a_late_batch_applies_the_files_no_later_build_wrote(
     assert await repo.scip_stale_marks(org, ns, "typescript") == {skipped}
 
 
-def _commits(root: Path, steps: list[tuple[str, dict[str, str]]]) -> dict[str, str]:
+def _commits(root: Path, steps: list[tuple[str, Mapping[str, str | None]]]) -> dict[str, str]:
     """A mirror at `root` whose `main` runs `steps`, each a commit's name and the files it
-    writes, by path and text. Returns the commits by name."""
+    writes, by path and text, or deletes, where the text is None. Returns the commits by
+    name."""
     root.mkdir()
     _git(root, "init", "-q", "-b", "main")
     commits: dict[str, str] = {}
     for name, files in steps:
         for path, text in files.items():
+            if text is None:
+                (root / path).unlink()
+                continue
             (root / path).parent.mkdir(parents=True, exist_ok=True)
             (root / path).write_text(text)
         _git(root, "add", "-A")
@@ -3411,6 +3416,116 @@ async def test_a_batch_past_a_window_that_added_a_file_beside_one_of_its_name_ma
     assert await _names(repo, org, ns, tsx) == set()
     assert await _names(repo, org, ns, ts) == {"v.b"}  # `b`'s build wrote it after `a`'s
     assert await repo.scip_stale_marks(org, ns, "typescript") == {ts}
+
+
+_LIB_INDEX, _LIB_NESTED = "packages/lib/src/index.ts", "packages/lib/src/index/index.ts"
+_APP, _APP_OTHER = "packages/app/src/a.ts", "packages/app/src/z.ts"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("window", ["held", "kept", "edited"])
+async def test_a_batch_past_a_window_that_moved_an_index_file_marks_every_file(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, window: str
+) -> None:
+    """`x` moves `packages/lib/src/index.ts` to `src/index/index.ts`, where the package's
+    `exports` can resolve in place of the first, and `y` changes `packages/app/src/z.ts`.
+    The watermark is at `b`, and the batch of `y`, built from `x`, applies before `x`'s:
+    the window between added and deleted an index file, which can move the rows of an
+    importer in any member, so the batch marks `packages/app/src/a.ts`, which it does not
+    list, with that window. After a late move back to `a`, keeping `b`, the window from the
+    kept commit is read the same way for a file no late batch wrote. A window that only
+    edits the index file marks that file, whose bytes it changed, and not its importers."""
+    if window == "edited":
+        move: dict[str, str | None] = {_LIB_INDEX: "export const b = 2\n"}
+    else:
+        move = {_LIB_INDEX: None, _LIB_NESTED: "export const b = 1\n"}
+    root = tmp_path / "mirror"
+    c = _commits(
+        root,
+        [
+            (
+                "base",
+                {
+                    _LIB_INDEX: "export const b = 1\n",
+                    _APP: "import { b } from 'lib'\n",
+                    _APP_OTHER: "// base\n",
+                },
+            ),
+            ("a", {}),
+            ("b", {}),
+            ("x", move),
+            ("y", {_APP_OTHER: "// y\n"}),
+        ],
+    )
+    org, ns = unique_org("scip-ts-index-moved"), "code-ts-index-moved"
+    _entry(monkeypatch, org, ns, str(root / ".git"))
+    repo = await _repo()
+    blobs = {p: _git(root, "rev-parse", f"{c['y']}:{p}") for p in (_APP, _APP_OTHER)}
+    _fast_tier_writes(ch_client, org, ns, [_APP, _APP_OTHER], _ago(180), c["y"], blobs)
+    paths = [_APP, _APP_OTHER, _LIB_INDEX]
+    seeded = ScipDelta(commit=c["base"], files=[_symbol_file(p, p) for p in paths])
+    await _stage_and_apply(repo, org, ns, monkeypatch, seeded, 170)
+    await _stage_and_apply(
+        repo, org, ns, monkeypatch, ScipDelta(commit=c["b"], base=c["base"]), 160
+    )
+    if window == "kept":
+        late = ScipDelta(commit=c["a"], base=c["base"])
+        await _stage_and_apply(repo, org, ns, monkeypatch, late, 150)
+        assert await repo.get_state(org, ns, "scip_commit_ts") == c["a"]
+    past = ScipDelta(commit=c["y"], base=c["x"], files=[_symbol_file(_APP_OTHER, "z.y")])
+    await _stage_and_apply(repo, org, ns, monkeypatch, past, 120)
+    assert await repo.get_state(org, ns, "scip_commit_ts") == c["y"]
+    marked = await repo.scip_stale_marks(org, ns, "typescript", value=f"window:{c['b']}..{c['x']}")
+    assert marked == (set() if window == "edited" else {_APP})
+    stale = await repo.scip_stale_paths(org, ns, paths)
+    assert stale == ({_LIB_INDEX} if window == "edited" else {_APP, _LIB_INDEX})
+
+
+@pytest.mark.asyncio
+async def test_a_late_batch_marks_a_file_it_built_past_an_index_file_its_later_commit_moved(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`a` moves `packages/lib/src/index.ts` to `src/index/index.ts`, and `b` moves it back
+    and changes `packages/app/src/z.ts`. The batch of `b`, built from `base`, applies first
+    and omits `packages/app/src/a.ts`, whose rows its build found unchanged; the late
+    batch of `a` then writes the file's import of the moved index. The window from `a` to
+    `b` added and deleted an index file, which a package's `exports` can resolve to in
+    place of another, so the batch marks the file with that window, its bytes unchanged."""
+    root = tmp_path / "mirror"
+    c = _commits(
+        root,
+        [
+            (
+                "base",
+                {
+                    _LIB_INDEX: "export const b = 1\n",
+                    _APP: "import { b } from 'lib'\n",
+                    _APP_OTHER: "// base\n",
+                },
+            ),
+            ("a", {_LIB_INDEX: None, _LIB_NESTED: "export const b = 1\n"}),
+            ("b", {_LIB_NESTED: None, _LIB_INDEX: "export const b = 1\n", _APP_OTHER: "// b\n"}),
+        ],
+    )
+    org, ns = unique_org("scip-ts-late-index"), "code-ts-late-index"
+    _entry(monkeypatch, org, ns, str(root / ".git"))
+    repo = await _repo()
+    paths = [_APP, _APP_OTHER, _LIB_INDEX]
+    blobs = {p: _git(root, "rev-parse", f"{c['b']}:{p}") for p in paths}
+    _fast_tier_writes(ch_client, org, ns, paths, _ago(180), c["b"], blobs)
+    seeded = ScipDelta(commit=c["base"], files=[_symbol_file(p, p) for p in paths])
+    await _stage_and_apply(repo, org, ns, monkeypatch, seeded, 170)
+    later = ScipDelta(commit=c["b"], base=c["base"], files=[_symbol_file(_APP_OTHER, "z.b")])
+    await _stage_and_apply(repo, org, ns, monkeypatch, later, 150)
+    call = ScipEdge(from_qualified_name=_APP, to_qualified_name="packages.lib.src.index.index::b")
+    importer = ScipFile(path=_APP, symbols=_symbol_file(_APP, _APP).symbols, edges=[call])
+    built = ScipDelta(commit=c["a"], base=c["base"], files=[importer])
+    await _stage_and_apply(repo, org, ns, monkeypatch, built, 120)
+    assert await repo.get_state(org, ns, "scip_commit_ts") == c["a"]
+    assert len(await repo.live_edges_for_path(org, ns, _APP, "scip")) == 1
+    assert await repo.scip_stale_paths(org, ns, paths) == {_APP}
+    window = f"window:{c['a']}..{c['b']}"
+    assert await repo.scip_stale_marks(org, ns, "typescript", value=window) == {_APP}
 
 
 @pytest.mark.asyncio

@@ -2879,7 +2879,11 @@ C++ a `CMakeLists.txt`, a `.cmake` file or a `compile_commands.json`), the batch
 each file of its tier with compiler rows that it does not list and that the change can
 reach: the files of a Go module for its `go.mod` or `go.sum`, and every file of the tier for
 any other such change, as a manifest's `exports` or a tsconfig another project extends can
-retarget an import anywhere. After a late move back, a file the late batch wrote at the
+retarget an import anywhere. For TypeScript, a window that adds or deletes a file named
+`index` with a TypeScript or JavaScript ending reaches every file too, as a package's
+export resolves to the first file of the forms its target can have (`src/index.ts` before
+`src/index/index.ts`); an edit of one does not, and as the server reads no manifest, adding
+or deleting another file an export can resolve to is not counted. After a late move back, a file the late batch wrote at the
 watermark's commit counts every change since that commit, and any other file only a change
 since the kept commit; where the kept commit's build ran from the watermark's commit
 (`past_base`), every file counts only a change since the kept commit. These marks hold `window:` and the window no build covered, and the

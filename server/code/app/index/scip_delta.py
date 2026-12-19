@@ -866,16 +866,17 @@ async def window_unbuilt(repo: CodeRepo, org: str, ns: str, tier: str, delta: Sc
     base, or one of them is no full commit id. A file the batch's own window changes is its
     build's, or that of another batch of the same build, as each Go module's is, and is not
     marked. Where the window between changes a file the tier's build reads beside its
-    sources (`build_input`), each file of the tier holding compiler rows that the batch does
-    not list and that the change can reach (`_reach`) is one too, as the change can move its
-    rows and leave its bytes: after a late move back, for a file the late batch wrote at the
-    watermark's commit a change since that commit, and for any other a change since the
-    kept one, as for every file where the kept commit's build ran from the watermark's
-    commit (`moved_bases_of`). Their marks hold `WINDOW_MARK` and the window no build
-    covered for them, and the batch of exactly that window ends each one of a file it does
-    not name (`end_window_marks`); a window two batches built, or a Go one, ends none, and
-    a later unbuilt window that reaches the file replaces the mark (`mark_window_unbuilt`).
-    `OrderUnread` when a read of the mirror fails: the batch waits for one that works."""
+    sources (`build_input`), or for the TypeScript tier adds or deletes an index file, each
+    file of the tier holding compiler rows that the batch does not list and that the change
+    can reach (`_reach`) is one too, as the change can move its rows and leave its bytes:
+    after a late move back, for a file the late batch wrote at the watermark's commit a
+    change since that commit, and for any other a change since the kept one, as for every
+    file where the kept commit's build ran from the watermark's commit (`moved_bases_of`).
+    Their marks hold `WINDOW_MARK` and the window no build covered for them, and the batch
+    of exactly that window ends each one of a file it does not name (`end_window_marks`); a
+    window two batches built, or a Go one, ends none, and a later unbuilt window that
+    reaches the file replaces the mark (`mark_window_unbuilt`). `OrderUnread` when a read
+    of the mirror fails: the batch waits for one that works."""
     from server.code.app.index import gitrepo
     from server.code.domain.index.compiler_tiers import moved_bases_of, moved_detail_of
 
@@ -919,20 +920,24 @@ async def window_unbuilt(repo: CodeRepo, org: str, ns: str, tier: str, delta: Sc
         if kept and kept != base:
             since_kept = set(await gitrepo.diff_name_only(git_dir, kept, base, limit=sys.maxsize))
         # an `include` gives a project another file of a name only where one is added or
-        # deleted beside it, as the harness's `same-name` reads a window
-        moved = set()
+        # deleted beside it, as the harness's `same-name` reads a window, and a package's
+        # export another source where an index file is (`_reach`)
+        moved_held: set[str] = set()
+        moved_kept: set[str] = set()
         if tier == "typescript" and (changed or since_kept):
-            moved = set(
+            moved_held = set(
                 await gitrepo.diff_name_only(
-                    git_dir, kept or held, base, limit=sys.maxsize, added_or_deleted=True
+                    git_dir, held, base, limit=sys.maxsize, added_or_deleted=True
                 )
             )
+            moved_kept = moved_held
             if kept and kept != held:
-                moved |= set(
+                moved_kept = set(
                     await gitrepo.diff_name_only(
-                        git_dir, held, base, limit=sys.maxsize, added_or_deleted=True
+                        git_dir, kept, base, limit=sys.maxsize, added_or_deleted=True
                     )
                 )
+        moved = moved_held | moved_kept
         # its own window's files are its build's, or a batch of the same build's (one Go
         # module's), which a watermark that batch moved to this commit reads as the window
         own = set(await gitrepo.diff_name_only(git_dir, base, delta.commit, limit=sys.maxsize))
@@ -959,6 +964,7 @@ async def window_unbuilt(repo: CodeRepo, org: str, ns: str, tier: str, delta: Sc
         since_kept - own,
         listed | set(asked),
         covered=bool(kept) and moved_bases_of(entry.get("detail"))[1] == held,
+        moved=(moved_held - own, moved_kept - own),
     )
     return Unbuilt(tuple(asked), delta.commit, reached)
 
@@ -974,6 +980,7 @@ async def _window_reached(
     left_out: set[str],
     *,
     covered: bool = False,
+    moved: tuple[Collection[str], Collection[str]] = ((), ()),
 ) -> tuple[tuple[str, str], ...]:
     """The files of `tier` holding compiler rows, but `left_out`, that a build input the
     window between the watermark's commit and the batch's base changed can reach
@@ -983,10 +990,11 @@ async def _window_reached(
     commit: those count every change since that commit, and the rest only what changed
     since the kept one. Where that build ran from the watermark's commit (`covered`), it
     covered the window for those too, and every file counts only what changed since the
-    kept one. `commits` is the watermark's, the kept and the base."""
+    kept one. `commits` is the watermark's, the kept and the base, and `moved` the files
+    each of the two windows added or deleted."""
     held, kept, base = commits
-    kept_reach = _reach(tier, since_kept) if kept else set()
-    reach = _reach(tier, changed)
+    kept_reach = _reach(tier, since_kept, moved[1]) if kept else set()
+    reach = _reach(tier, changed, moved[0])
     if not (kept_reach if covered else reach or kept_reach):
         return ()
     with own_write_reads():
@@ -1024,22 +1032,24 @@ async def _late_unbuilt(
     have moved them. Of those holding compiler rows, the files whose bytes that window
     changed, and for the TypeScript tier each file of a name a file it added or deleted has
     beside it (`_with_same_names`), are marked at `commit`; each other one that a build
-    input the window changed can reach (`_reach`) is marked with `WINDOW_MARK` and that
-    window, the mark the next batch from `later` gives a file the late batch wrote at the
-    watermark's commit (`_window_reached`), so that batch keeps it, and the batch of exactly
-    that window ends it where it does not name the file, but for the Go tier
-    (`end_window_marks`). Empty for a tier dated by indexed_at, and where the build of
-    `later` ran from `commit` (`later_base`, `later_build_base`): built over exactly that
-    window, it listed each file whose rows the window moved, and each file the window
-    changed, as a batch's own window's files are its build's (`window_unbuilt`), so no file
-    the late batch wrote is one. `OrderUnread` when a read of the mirror fails, and the
-    batch waits; raises where no mirror here holds `commit`, which `watermark_past` read:
-    the batch fails, its files marked, as `_written_past` does."""
+    input the window changed, or for the TypeScript tier an index file it added or
+    deleted, can reach (`_reach`) is marked with `WINDOW_MARK` and that window, the mark
+    the next batch from `later` gives a file the late batch wrote at the watermark's commit
+    (`_window_reached`), so that batch keeps it, and the batch of exactly that window ends
+    it where it does not name the file, but for the Go tier (`end_window_marks`). Empty for
+    a tier dated by indexed_at, and where the build of `later` ran from `commit`
+    (`later_base`, `later_build_base`): built over exactly that window, it listed each file
+    whose rows the window moved, and each file the window changed, as a batch's own
+    window's files are its build's (`window_unbuilt`), so no file the late batch wrote is
+    one. `OrderUnread` when a read of the mirror fails, and the batch waits; raises where no
+    mirror here holds `commit`, which `watermark_past` read: the batch fails, its files
+    marked, as `_written_past` does."""
     from server.code.app.index import gitrepo
 
     if not written or tier in INDEXED_AT_TIERS or later_base == commit.strip().lower():
         return Unbuilt()
     changed: set[str] = set()
+    moved: list[str] = []
     try:
         git_dir = await _mirror_here(org, ns, commit)
         if git_dir:
@@ -1057,18 +1067,24 @@ async def _late_unbuilt(
         raise RuntimeError(f"no mirror here holds {commit[:12]}, which the watermark follows")
     with own_write_reads():
         rowed = await repo.scip_rowed_paths(org, ns, sorted(written))
-    reach = _reach(tier, changed)
+    reach = _reach(tier, changed, moved)
     window = f"{WINDOW_MARK}{commit}..{later}"
     reached = tuple((p, window) for p in sorted(rowed - changed) if _under(p, reach))
     return Unbuilt(tuple(sorted(rowed & changed)), commit, reached)
 
 
-def _reach(tier: str, changed: set[str]) -> set[str]:
+def _reach(tier: str, changed: Collection[str], moved: Collection[str] = ()) -> set[str]:
     """The directories whose files a window's change of `tier`'s build inputs
     (`build_input`) can move the rows of, its bytes kept, as the tier's harness rebuilds
     them: a Go module's directory for its `go.mod` or `go.sum`, and '' (every file) for any
     other, as a TypeScript manifest's `exports` or a tsconfig another project extends can
-    retarget an import anywhere, and a cmake file can move any translation unit's flags."""
+    retarget an import anywhere, and a cmake file can move any translation unit's flags.
+    For the TypeScript tier an index file the window added or deleted (`moved`,
+    `_ts_index`) reaches every file too: a package's export resolves to the first file of
+    the forms its target can have, `src/index.ts` before `src/index/index.ts`, so adding or
+    deleting one moves the import of each member that names the package, as the harness
+    rebuilds every member for it (`scip_ts_projects.sources_moved`); an edit of one moves
+    no export."""
     out: set[str] = set()
     for path in changed:
         if not build_input(tier, path):
@@ -1076,7 +1092,16 @@ def _reach(tier: str, changed: set[str]) -> set[str]:
         directory, _, name = path.rpartition("/")
         scoped = tier == "go" and name in ("go.mod", "go.sum")
         out.add(directory if scoped and directory else "")
+    if tier == "typescript" and any(_ts_index(p) for p in moved):
+        out.add("")
     return out
+
+
+def _ts_index(path: str) -> bool:
+    """Whether `path` is a TypeScript or JavaScript file named `index`, whatever its ending
+    (`_TS_NAME`)."""
+    name = path.rpartition("/")[2]
+    return name != "index" and _TS_NAME.sub("", name) == "index"
 
 
 def _under(path: str, directories: set[str]) -> bool:

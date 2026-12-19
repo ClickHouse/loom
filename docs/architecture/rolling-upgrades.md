@@ -11338,7 +11338,8 @@ in ClickHouse as before.
      late. Of the files such an N batch writes that no later build wrote, it marks stale at
      its commit each one whose bytes the window from its commit to the later one changed,
      and with `window:` and that window each other one a change of a `build_input` file in
-     it can reach, where N-1 marks none. N records in the move's detail the base the
+     it, or for TypeScript an `index` file it added or deleted, can reach, where N-1 marks
+     none. N records in the move's detail the base the
      batch's build ran from (`base`) and, on a late move, the base the replaced detail
      recorded for the later commit's build (`past_base`); N-1 reads neither key and
      writes neither, nor does an N native pass. Where the later build ran from the late
@@ -11354,8 +11355,9 @@ in ClickHouse as before.
      tier's watermark holds marks stale at its commit the files of its tier whose bytes
      differ between the two and that it does not list, and for TypeScript each file of a
      name an added or deleted one of them has beside it; where that window changes a file
-     the tier's build reads beside its sources (`build_input`), it marks each file of its
-     tier it does not list that the change can reach with `window:` and the window, and the
+     the tier's build reads beside its sources (`build_input`), or for TypeScript adds or
+     deletes an `index` file, it marks each file of its tier it does not list that the
+     change can reach with `window:` and the window, and the
      batch of exactly that window ends each such mark of a file it does not name (a window
      two batches built, and a Go window, whose batches are one per module, leave their marks
      to a delta of each file or a full run), and a later unbuilt window marks the file at
