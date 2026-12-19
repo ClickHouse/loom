@@ -37,10 +37,8 @@ async def acquire_slot(
     slots: asyncio.Semaphore, what: str, *, wait_s: float | None = None, **extra: Any
 ) -> None:
     """One of `slots`, or 503 OVERLOADED after `wait_s` seconds (`ch_pool_wait_ms` when
-    None). A free slot is taken even at a `wait_s` of 0. Each caller (ClickHouse streams,
-    the document bucket's streams and transfers, knowledge.grep, cost.summary by group)
-    passes slots of its own and names them in `what` for the error, which carries `extra` (a
-    `reason`)."""
+    None). A free slot is taken even at a `wait_s` of 0. Each caller passes slots of its own
+    and names them in `what` for the error, which carries `extra` (a `reason`)."""
     if wait_s is None:
         wait_ms = int(settings.ch_pool_wait_ms)
         if wait_ms <= 0:
