@@ -164,8 +164,11 @@ async def test_the_copy_carries_every_keepermap_row_once(dsn: str, client: CHCli
             )
         assert await mode_steps.open_steps([boot.COPY_INSTANCES]) == [boot.COPY_INSTANCES]
 
-        step = boot.MODE_STEPS[boot.COPY_INSTANCES](client, Unfinished())
-        assert await mode_steps.run_once(boot.COPY_INSTANCES, step) >= 2
+        # Tagged as the boot tags the step, the one sender the moved-table check lets read
+        # the KeeperMap once the step passed (tests/integration/_moved_tables.py).
+        with query_tag(f"boot.{boot.COPY_INSTANCES}"):
+            step = boot.MODE_STEPS[boot.COPY_INSTANCES](client, Unfinished())
+            assert await mode_steps.run_once(boot.COPY_INSTANCES, step) >= 2
         copied = {
             r["instance_id"]: r
             for r in await _fetch(
@@ -177,8 +180,9 @@ async def test_the_copy_carries_every_keepermap_row_once(dsn: str, client: CHCli
         assert copied[old]["heartbeat_at"] == (now - timedelta(hours=2)).replace(tzinfo=UTC)
         assert copied[current]["host"] == instances.row()["host"]
         # A second boot finds the step passed.
-        again = boot.MODE_STEPS[boot.COPY_INSTANCES](client, Unfinished())
-        assert await mode_steps.run_once(boot.COPY_INSTANCES, again) == 0
+        with query_tag(f"boot.{boot.COPY_INSTANCES}"):
+            again = boot.MODE_STEPS[boot.COPY_INSTANCES](client, Unfinished())
+            assert await mode_steps.run_once(boot.COPY_INSTANCES, again) == 0
 
         # The database is the test's own: leave the copied rows of this test alone, so no
         # other process's row is below version 2.
