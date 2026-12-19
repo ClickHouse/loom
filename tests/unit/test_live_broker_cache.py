@@ -15,6 +15,7 @@ from server.live.app import broker
 from server.live.domain.model import EngineAnswer, Leg, LegContext, Operation, Registration
 from server.memory.domain.read_receipts import LIVE_ITEM, LIVE_OP, live_receipt_items
 from server.settings import settings
+from tests.fixtures.live.audit import audit_rows
 from tests.fixtures.live.engine import Answer, Fail, ScriptedEngine
 from tests.fixtures.live.registrations import ScriptedReach, leg, operation, reach, registration
 from tests.unit.clock_fake import ManualClock
@@ -35,21 +36,6 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
     manual = ManualClock(t=1000.0)
     monkeypatch.setattr(broker, "_cache_clock", manual.monotonic)
     return manual
-
-
-@pytest.fixture
-def subjects(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
-    """The subject of every `live.leg` audit row the broker writes, in order."""
-    written: list[dict[str, Any]] = []
-
-    async def emit(
-        event: str, org: str, namespace: str, actor: str, rows: list[dict[str, Any]], *_: str
-    ) -> None:
-        if event == "live.leg":
-            written.extend(rows)
-
-    monkeypatch.setattr(broker, "_emit", emit)
-    return written
 
 
 async def _call(
@@ -83,12 +69,13 @@ async def test_permission_lag_bounds_cache(engine: ScriptedEngine, clock: Manual
 
 
 async def test_a_cached_or_shared_leg_is_audited_as_answered_and_leaves_the_calls_receipt(
-    engine: ScriptedEngine, clock: ManualClock, subjects: list[dict[str, Any]]
+    engine: ScriptedEngine, clock: ManualClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A leg that joined an identical leg's call, and one answered from the cache, leave
     the receipt rows of the leg whose call read the upstream: they name the call that
     answered, never when it was read. Only the cached leg's audit row reads
     `from_cache: true`."""
+    rows = audit_rows(monkeypatch)
     engine.script("first", Answer(delay_s=0.1, items=2))
     reg = registration("events")
     op = operation(cache_ttl_s=60)
@@ -107,6 +94,7 @@ async def test_a_cached_or_shared_leg_is_audited_as_answered_and_leaves_the_call
         ("shared", False),
         ("cached", True),
     ]
+    subjects = [r["subject"] for r in rows if r["event"] == "live.leg"]
     assert [(s["state"], s["rows"], s["from_cache"]) for s in subjects] == [
         ("searched", 2, False),
         ("searched", 2, False),

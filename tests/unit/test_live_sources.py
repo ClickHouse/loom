@@ -914,12 +914,12 @@ async def test_a_leg_takes_its_limits_from_the_stored_row(
     engine = ScriptedEngine()
     recent = leg(reg, engine, leg_id="recent", op=operation(cache_ttl_s=60))
     # Read at once, 4 s after the first read (within the stored lag), then 6 s after it.
-    froms: list[bool] = []
-    for wait_s in (0, 4, 2):
-        clock.advance(wait_s)
+    served_from_cache: list[bool] = []
+    for at in (0, 4, 6):
+        clock.t = 1000.0 + at
         [result] = await broker.run([recent], time.monotonic() + 2, reach())
-        froms.append(result.from_cache)
-    assert froms == [False, True, False]
+        served_from_cache.append(result.from_cache)
+    assert served_from_cache == [False, True, False]
     assert engine.calls["recent"] == 2
     hung = [leg(reg, engine, leg_id=f"search-{n}") for n in (1, 2)]
     for one in hung:

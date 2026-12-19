@@ -118,10 +118,9 @@ one. A locator past 1,024 characters is stored as `sha256:` and its digest.
 
 A leg the live broker answered from its cache, or from the call an identical leg made,
 leaves the same rows as the leg whose call read the upstream, so a `live` row can stand
-for an answer up to the leg's serve bound old, the lowest of the operation's cache time,
-the registration's `permission_lag_s` and `live_cache_ttl_max_s`
-([the broker's cache](live-broker.md#cache)). The leg's `live.leg` audit row reads
-`from_cache: true` for a cached answer.
+for an answer up to the leg's serve bound old ([the broker's cache](live-broker.md#cache)).
+Outside [private work](live-broker.md#private-work), the leg's `live.leg` audit row reads
+`from_cache: true` for a cached answer; a shared answer's row is not marked.
 
 No row holds a parameter or a returned value. The digest of a short parameter set can
 be matched by guessing the parameters; no op answers a row's `op_digest`. A connected

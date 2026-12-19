@@ -23,6 +23,7 @@ from server.live.app import broker
 from server.live.domain import outcomes
 from server.live.domain.model import CANCEL_WAIT_S, EngineAnswer, Leg, LegContext
 from server.settings import settings
+from tests.fixtures.live.audit import audit_rows
 from tests.fixtures.live.engine import Answer, Fail, Hang, RateLimit, ScriptedEngine
 from tests.fixtures.live.registrations import leg, operation, reach, registration
 from tests.unit.clock_fake import ManualClock
@@ -35,31 +36,7 @@ def engine() -> ScriptedEngine:
 
 @pytest.fixture
 def rows(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
-    """Every audit row the broker writes: its event, scope, actor and subject."""
-    written: list[dict[str, Any]] = []
-
-    async def emit(
-        event: str,
-        org: str,
-        namespace: str,
-        actor: str,
-        subjects: list[dict[str, Any]],
-        request_id: str = "",
-    ) -> None:
-        for subject in subjects:
-            written.append(
-                {
-                    "event": event,
-                    "org": org,
-                    "namespace": namespace,
-                    "actor": actor,
-                    "request_id": request_id,
-                    "subject": subject,
-                }
-            )
-
-    monkeypatch.setattr(broker, "_emit", emit)
-    return written
+    return audit_rows(monkeypatch)
 
 
 async def _drain() -> None:

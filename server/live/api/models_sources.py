@@ -77,7 +77,8 @@ class LiveLimits(ClosedModel):
         default=60.0,
         ge=0,
         description="How long a cached answer may outlive a change of who may read it, in "
-        "seconds (0 caches nothing and shares no call); default 60.",
+        "seconds (0 caches nothing, and each identical read calls the source itself); "
+        "default 60.",
     )
 
 

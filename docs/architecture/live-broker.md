@@ -127,8 +127,9 @@ under the leg's serve bound, the lowest of:
 - the operation's `cache_ttl_s`;
 - the registration's `permission_lag_s` (60 s unless it declares another), so a cached
   answer outlives an access the upstream withdrew by no more than the registration
-  allows; 0 caches nothing and shares no call;
-- `live_cache_ttl_max_s` (300 s; 0 caches nothing and shares no call).
+  allows; 0 caches nothing, and each identical read calls the source itself;
+- `live_cache_ttl_max_s` (300 s; 0 caches nothing, and each identical read calls the
+  source itself).
 
 The cache holds at most `live_cache_max_entries` (10,000) results and a weight bound of an
 eighth of the process's memory share, at least 32 MiB and at most 256 MiB, each result

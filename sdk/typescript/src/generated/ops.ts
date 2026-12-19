@@ -11813,7 +11813,7 @@ export interface LiveLimits {
   max_series?: number;
   /** Legs of the source one server process runs at once, never divided among processes; default 4. */
   max_in_flight?: number;
-  /** How long a cached answer may outlive a change of who may read it, in seconds (0 caches nothing and shares no call); default 60. */
+  /** How long a cached answer may outlive a change of who may read it, in seconds (0 caches nothing, and each identical read calls the source itself); default 60. */
   permission_lag_s?: number;
 }
 

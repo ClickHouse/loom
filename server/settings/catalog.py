@@ -3537,8 +3537,8 @@ class LiveSettings(BaseModel):
     # loopback or private address (never a link-local or instance-metadata address).
     live_private_hosts: str = ""
     # Seconds a live result may be served from a process's cache at most; an operation's
-    # cache time and the registration's permission lag only shorten it. 0 caches nothing
-    # and shares no call.
+    # cache time and the registration's permission lag only shorten it. 0 caches nothing,
+    # and each identical read calls the source itself.
     live_cache_ttl_max_s: Annotated[float, LIVE] = Field(default=300.0, ge=0)
     # Live results one process keeps cached at most; the least recently used leaves
     # first.
