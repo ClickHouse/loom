@@ -404,8 +404,8 @@ def test_the_origin_is_read_without_the_user_info_of_its_url(
 
 def test_an_origin_with_a_path_of_one_part_is_named_by_its_host_and_name(tmp_path: Path) -> None:
     """Fails when the origin read of a URL whose path has one part holds its login, or
-    when the owner/name the server reduces the value returned, or the URL as git prints
-    it, to is not the host and the name."""
+    when the server reduces the value returned, or the URL as git prints it, to anything
+    but the host and the name."""
     url = "ssh://git@git.example/api.git"
     returned = _checkout.origin_repo(str(_origin(tmp_path, url)))
     assert returned == "ssh://git.example/api.git"

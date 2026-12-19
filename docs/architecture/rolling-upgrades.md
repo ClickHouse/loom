@@ -8439,7 +8439,14 @@ in ClickHouse as before.
      so `code.repos`, the repository documents pass, the anchor pass and the run links
      name it alike on both and no pass sees an id change; a repository whose remote
      has no identity is named by its `repo:<id>`, its code namespace or its
-     `owner/name`. A repository the code registry holds, and the caller reads, is
+     `owner/name`. N keys an entry of the code registry and a candidate of
+     `code.repos` by the last two parts of the reduction of each, reading a value with
+     no `:` before its first `/` as a path that holds no login; a replica of N-1 keys
+     both by its own rule, so while both builds serve, the two can answer one
+     `code.repos` request differently for a repository whose `repo` is a URL with a
+     port or a login and a path of one part. N answers a stored `document_repo_ref`
+     whose key differs from the key of its repository, and that is no other name of
+     it, as `""`. A repository the code registry holds, and the caller reads, is
      stored under the registry's name on both builds, a name that holds an `@`
      included. N answers a stored `repo_name` that holds an `@`, a `?` or a `#` as
      `""` (`repo` of `run.get` and `run.active`, and in `repos_read` the name of a

@@ -50,10 +50,11 @@ export function standsFor(entry, timeoutMs) {
   return !entry.unresolved || entry.boundMs >= timeoutMs;
 }
 
-/** A repository's name as `code.repos` matches it on the server (`repo_slug`
- *  in server/code/app/repos.py): its last two segments, lower-cased. An index
- *  of a host other than GitHub is named `host/owner/name`, and the checkout's
- *  `owner/name` finds it. "" for a name of one segment. */
+/** The name a row of a `code.repos` answer and a candidate's slug are compared
+ *  by here: the last two segments of the value split at `:` and `/`,
+ *  lower-cased, without a trailing `/` or `.git`. An index of a host other
+ *  than GitHub is named `host/owner/name`, and the checkout's `owner/name`
+ *  finds it. "" for a name of one segment. */
 export function nameSlug(repo) {
   const parts = withoutTrailingSlashes(String(repo || "").trim())
     .replace(/\.git$/, "")

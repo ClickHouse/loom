@@ -817,8 +817,20 @@ nothing, and its `client:code-access` line holds no part of the origin.
 `code.repos` matches a candidate and a configured repository by the last two parts of
 the reduction of each, the repository's being that of its `repo`, so a repository whose
 `repo` is an HTTPS or SSH remote with a port or a login and a path of one part is found
-by its `host/name`.
-The coding-agent plugins send `host/owner/name`, `owner/name` or `repo:<id>`. Where a
+by its `host/name`. A value with no `:` before its first `/` is a path, as git reads
+it, and holds no login: an `@` in its first part is a character of the owner, so the
+`owner/name` a repository is listed under names it (`acme@corp/api` for
+`https://git.example/acme@corp/api`). A key that holds a `:` or ends in `.git` does not
+name its repository: read again, a `:` separates two parts and the `.git` is dropped,
+so the key `acme/api:v2` of `git@git.example:acme/api:v2` reads as `api/v2`. The key of
+a URL with a path of one part whose host is in brackets, or follows a remote-helper
+prefix and has a port, and the key of a value that ends in `.git` twice are such keys
+too. `code.repos` finds such a repository by the value its `repo` holds, and an
+operation that resolves a repository takes its `repo:<id>` or its code namespace.
+The coding-agent plugins send `host/owner/name`, `owner/name` or `repo:<id>`. For a
+checkout whose origin has a port and a path of one part they send that port and the
+name (`8443/api`), which is no key of its repository, so they read the checkout as one
+this server does not index. Where a
 `loom docs` command looks up the repository of the checkout's origin, a lookup the
 operation refuses is read as a checkout of a repository this server does not index. A
 stored value that would be refused is answered as an empty text: `session.brief_get`

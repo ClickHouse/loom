@@ -27,6 +27,7 @@ from server.code.domain.index.remote import (
     remote_parts,
     repo_key,
     stated_repo_key,
+    without_user_info,
 )
 from server.code.domain.index.state import STAGE_KEY, shown_detail
 from server.code.store.index import CodeRepo
@@ -53,12 +54,19 @@ CODE_REPOS_ALWAYS: frozenset[str] = frozenset(
 
 def repo_slug(value: str) -> str:
     """The key `code.repos` matches a candidate and a configured entry by: the last two
-    parts of `remote_parts` of a repository name or URL. For a reference with a
-    repository identity (`identity_parts`) the key holds no `@` and is the owner/name
-    the Python client names a checkout by (`owner_name` in loom/_checkout.py); a value
-    with no identity, which a registry entry can hold, is keyed by the same two parts.
-    '' when the value has fewer than two parts: a bare name, or a URL with a host alone."""
-    parts = remote_parts(value)
+    parts of `remote_parts` of a repository name or URL. A value with no `:` before its
+    first `/` is a path, as git reads it, and never a remote: nothing in it is a login,
+    so an `@` in the owner of an owner/name stays. For any other reference with a
+    repository identity (`identity_parts`), and for a path with no `@` in its first
+    part, the key holds no `@` and is the owner/name the Python client names a checkout
+    by (`owner_name` in loom/_checkout.py); a value with no identity, which a registry
+    entry can hold, is keyed by the same two parts. A key that holds no `:` and does
+    not end in `.git` is its own key, so it names the entry it is the key of. '' when
+    the value has fewer than two parts: a bare name, or a URL with a host alone."""
+    read = without_user_info(value or "")
+    # The reduction reads a login only where a value starts, and a path starts with `/`.
+    is_path = ":" not in read.partition("/")[0]
+    parts = remote_parts(f"/{read}" if is_path else value)
     return "/".join(parts[-2:]) if len(parts) >= 2 else ""
 
 
