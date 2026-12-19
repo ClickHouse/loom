@@ -120,6 +120,8 @@ _budget_backoff_served: Any = None
 _budget_unverified: Any = None
 _embed_inputs_cut: Any = None
 _embed_inputs_refused: Any = None
+_embed_reuse: Any = None
+_embed_calls_saved: Any = None
 _listing_tokens: Any = None
 _knowledge_windows: Any = None
 
@@ -187,6 +189,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_build_cost_instruments(meter)
         _init_cost_instruments(meter)
         _init_embed_input_instruments(meter)
+        _init_embed_reuse_instruments(meter)
         _init_knowledge_window_instruments(meter)
         _init_worker_instruments(meter)
         _init_auth_instruments(meter)
@@ -704,6 +707,24 @@ def _init_embed_input_instruments(meter: Any) -> None:
     _embed_inputs_refused = meter.create_counter(
         name="loom.embed.inputs_refused",
         description="Embedding inputs refused past the embedder's limit, by model",
+        unit="1",
+    )
+
+
+def _init_embed_reuse_instruments(meter: Any) -> None:
+    """How often a knowledge write's embedding inputs keep a stored vector
+    (`server/knowledge/app/vector_reuse.py`), and the provider calls that saved."""
+    global _embed_reuse, _embed_calls_saved
+    _embed_reuse = meter.create_counter(
+        name="loom.embed.reuse",
+        description="Embedding inputs of knowledge writes checked against stored vectors, "
+        "by write path, model and outcome",
+        unit="1",
+    )
+    _embed_calls_saved = meter.create_counter(
+        name="loom.embed.calls_saved",
+        description="Knowledge write embeddings answered wholly by stored vectors, so no "
+        "provider call was sent",
         unit="1",
     )
 
@@ -1303,7 +1324,7 @@ UNLISTED_MODEL = "unlisted"
 
 def model_label(model: str) -> str:
     """A model name as a metric label: a model the pricing table lists or the
-    deployment's own LLM / fallback model keeps its name, anything else is
+    deployment's own LLM / fallback / embedding model keeps its name, anything else is
     `unlisted`. A model name can arrive from a request (`memory.ask`'s
     `mid_model`) or a namespace's rerank endpoint, and as a raw label every
     distinct string would mint series."""
@@ -1313,6 +1334,7 @@ def model_label(model: str) -> str:
     if name in PRICE_PER_1K_TOKENS or name in (
         _settings.llm_model,
         _settings.llm_fallback_model.strip(),
+        _settings.embedding_model,
     ):
         return name
     return UNLISTED_MODEL
@@ -2083,6 +2105,29 @@ def record_knowledge_windows(content_class: str, n: int) -> None:
         return
     try:
         _knowledge_windows.add(n, attributes={"content_class": content_class})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_embed_reuse(
+    *, path: str, model: str, hits: int, misses: int, lookup_failed: bool
+) -> None:
+    """One knowledge write's embedding inputs checked against stored vectors: `hits` kept
+    a stored vector, and the `misses` go to the embedder, counted as `lookup_failed` when
+    a lookup could not answer. A write with no miss saved a provider call. Bounded labels:
+    `path` is one of `vector_reuse.ReusePath`'s names, the model goes through
+    `model_label`."""
+    if _embed_reuse is None or _embed_calls_saved is None:
+        return
+    try:
+        labels = {"path": path, "model": model_label(model)}
+        miss = "lookup_failed" if lookup_failed else "miss"
+        for outcome, n in (("hit", hits), (miss, misses)):
+            if n:
+                _embed_reuse.add(n, attributes={**labels, "outcome": outcome})
+        if hits and not misses:
+            _embed_calls_saved.add(1, attributes=labels)
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
