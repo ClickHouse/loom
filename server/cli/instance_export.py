@@ -344,10 +344,7 @@ async def _identity_sections(
         return keep
 
     if pg.enabled():
-        with w.section("namespace_types") as sink:
-            for r in await pg_namespace_types.in_orgs(orgs):
-                if with_content(r):
-                    sink.write(r)
+        _write(w, "namespace_types", filter(with_content, await pg_namespace_types.in_orgs(orgs)))
     else:
         await _table(
             w,
