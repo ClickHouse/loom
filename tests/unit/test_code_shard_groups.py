@@ -20,6 +20,7 @@ import pytest
 from server.code.app.index import mirrors, repo_registry, shard_groups, shards
 from server.code.domain.index import repos
 from server.core import leases
+from server.core.errors import ValidationError
 from server.observability.problems import HealthState, collect_problems
 from server.settings import Settings, settings
 from server.workers import leader
@@ -205,20 +206,6 @@ async def test_an_unnamed_operator_entry_is_not_owned_by_a_named_group_pod(
     pod = DEFAULT_PODS[0]
     _on(monkeypatch, pod)
     assert await shards.owned(got) == [c for c, p in zip(got, placed, strict=True) if p == pod]
-
-
-def test_the_entries_of_one_repository_name_one_group(monkeypatch: pytest.MonkeyPatch) -> None:
-    same = {"org": "o", "repo": "o/a", "git_dir": "/repos/a.git"}
-    listed = [
-        {**same, "namespace": "code-a", "shard_group": "heavy"},
-        {**same, "namespace": "code-a-26-8", "git_branch": "26.8", "shard_group": "heavy"},
-        {**same, "namespace": "code-a-26-7", "git_branch": "26.7"},
-        {"org": "o", "namespace": "code-b", "repo": "o/b"},
-    ]
-    got, errors = _operator_list(monkeypatch, listed, "")
-    assert [c.namespace for c in got] == ["code-a", "code-a-26-8", "code-b"]
-    assert "one group" in errors["shard_group:code-a-26-7"]
-    assert "shard group 'heavy'" in errors["shard_group:code-a-26-7"]
 
 
 def test_an_operator_entry_naming_a_bad_group_is_skipped_with_the_reason(
@@ -683,80 +670,59 @@ def test_the_health_problem_counts_the_empty_groups_and_names_none() -> None:
     assert "1 code shard group has no live workers pod" in single.message
 
 
-def test_two_entries_of_one_remote_in_other_clones_are_one_repository(
-    monkeypatch: pytest.MonkeyPatch,
+# ---------------------------------------------------------------------------
+# two definitions of one remote in two groups
+# ---------------------------------------------------------------------------
+
+
+def _two_definitions() -> tuple[Any, Any]:
+    """A trunk in the default group and a release branch of the same remote, one mirror, in
+    `heavy`: nothing ties them."""
+    kw = {"org": "o", "repo": "o/a", "git_dir": "/repos/o__a.git"}
+    return (
+        repo_config(namespace="code-a", git_branch="master", **kw),
+        repo_config(namespace="code-a-26-8", git_branch="26.8", shard_group="heavy", **kw),
+    )
+
+
+@pytest.mark.asyncio
+async def test_two_definitions_of_one_remote_run_each_on_its_own_groups_pod(
+    monkeypatch: pytest.MonkeyPatch, table: FakeLeaseRows
 ) -> None:
-    same = {"org": "o", "repo": "o/a"}
-    listed = [
-        {**same, "namespace": "code-a", "git_dir": "/repos/a1.git", "shard_group": "heavy"},
-        {**same, "namespace": "code-a-26-8", "git_dir": "/repos/a2.git", "git_branch": "26.8"},
-        {"org": "p", "namespace": "code-p", "repo": "o/a", "git_dir": "/repos/a3.git"},
-    ]
-    got, errors = _operator_list(monkeypatch, listed, "")
-    assert [c.namespace for c in got] == ["code-a", "code-p"], "another org's is its own"
-    assert "shard group 'heavy'" in errors["shard_group:code-a-26-8"]
+    trunk, release = _two_definitions()
+    both = [trunk, release]
+    for pod in DEFAULT_PODS:
+        _on(monkeypatch, pod)
+        assert await shards.owned(both) in ([trunk], [])
+    _on(monkeypatch, shards.owner(shards.mirror_key(trunk), DEFAULT_PODS) or "")
+    assert await shards.owned(both) == [trunk]
+    _on(monkeypatch, shards.owner(shards.mirror_key(release), HEAVY_PODS) or "", "heavy")
+    assert await shards.owned(both) == [release]
+    for pod in (*DEFAULT_PODS, *HEAVY_PODS):
+        table.rows.pop(_row(pod, "heavy" if pod in HEAVY_PODS else ""), None)
+    table.seed(_row("loom-workers-both"), "both:1")
+    table.seed(_row("loom-workers-both", "heavy"), "both:2")
+    _on(monkeypatch, "loom-workers-both", "default,heavy")
+    assert await shards.owned(both) == both, "a pod that serves both groups runs both"
 
 
-def _page(ns: str, group: str, second: int, repo: str = "o/a", **fields: Any) -> dict[str, Any]:
-    from datetime import datetime
-
-    return {
-        "org": "o",
-        "namespace": ns,
-        "repo": repo,
-        "row_kind": "page",
-        "active": True,
-        "shard_group": group,
-        "created_at": datetime(2026, 12, 1, 12, 0, second),
-        **fields,
-    }
-
-
-def _resolved(rows: list[dict[str, Any]]) -> dict[str, str]:
-    entries, _ = repo_registry._snapshot(rows)
-    return {c.namespace: c.shard_group for c in entries}
-
-
-def test_a_repository_runs_in_the_group_of_its_oldest_row_whatever_the_others_store() -> None:
-    """A trunk moved to heavy, a release added later under the old group (a delayed or a
-    concurrent add), a second one under a third, an N-1 writer's row that names none, and
-    another repository: every entry of the repository resolves to the trunk's group, in
-    whichever order the rows are read."""
-    rows = [
-        _page("code-a", "heavy", 1),
-        _page("code-a-26-8", "", 2),
-        _page("code-a-26-7", "light", 3),
-        {k: v for k, v in _page("code-a-26-6", "", 4).items() if k != "shard_group"},
-        _page("code-b", "", 0, repo="o/b"),
-        _page("code-b-r", "vllm", 5, repo="o/b"),
-    ]
-    want = {
-        "code-a": "heavy",
-        "code-a-26-8": "heavy",
-        "code-a-26-7": "heavy",
-        "code-a-26-6": "heavy",
-        "code-b": "",
-        "code-b-r": "",
-    }
-    assert _resolved(rows) == want
-    assert _resolved(rows[::-1]) == want
-
-
-def test_rows_of_one_instant_are_led_by_the_smaller_namespace_and_only_page_rows_lead() -> None:
-    rows = [
-        _page("code-a-b", "heavy", 1),
-        _page("code-a-a", "light", 1),
-        _page("code-a-access", "vllm", 0, row_kind="access"),
-    ]
-    got = _resolved(rows)
-    assert got["code-a-b"] == got["code-a-a"] == "light"
-    assert got["code-a-access"] == "vllm", "an access row places nothing and is placed by none"
-
-
-def test_removing_the_lead_row_makes_the_next_oldest_the_lead() -> None:
-    rows = [_page("code-a", "heavy", 1), _page("code-a-26-8", "light", 2)]
-    assert set(_resolved(rows).values()) == {"heavy"}
-    assert set(_resolved([dict(rows[0], active=False), rows[1]]).values()) == {"light"}
+@pytest.mark.asyncio
+async def test_the_sweep_of_neither_pod_removes_a_clone_a_kept_definition_uses(
+    monkeypatch: pytest.MonkeyPatch, table: FakeLeaseRows
+) -> None:
+    trunk, release = _two_definitions()
+    now = [1000.0]
+    monkeypatch.setattr(shards, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    keepers = (
+        (shards.owner(shards.mirror_key(trunk), DEFAULT_PODS) or "", ""),
+        (shards.owner(shards.mirror_key(release), HEAVY_PODS) or "", "heavy"),
+    )
+    for pod, groups in keepers:
+        _on(monkeypatch, pod, groups)
+        shards._reset_for_tests()
+        assert await shards.long_unkept([trunk, release]) == []
+        now[0] += GRACE_S
+        assert await shards.long_unkept([trunk, release]) == [], f"{pod} keeps the one clone"
 
 
 # ---------------------------------------------------------------------------
@@ -767,37 +733,27 @@ def test_removing_the_lead_row_makes_the_next_oldest_the_lead() -> None:
 class _Wired:
     """The handler's collaborators, each recorded."""
 
-    def __init__(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        cfg: Any,
-        *,
-        admin: bool,
-        siblings: Any = (),
-        lead: str = "",
-    ) -> None:
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, cfg: Any, *, admin: bool) -> None:
         import contextlib
 
         from server.code.app import repo_admin
 
         self.set: list[tuple[str, str]] = []
-        self.moved: list[str] = []
-        self.gone: set[str] = set()
         self.refreshed = 0
-        # The repository resolves to the group its lead row (the oldest) stores.
         self.group = cfg.shard_group if cfg is not None else ""
+        self.gone = False
 
         async def refresh(**_: Any) -> None:
             self.refreshed += 1
 
-        async def set_group(c: Any, group: str) -> bool:
-            if c.namespace in self.gone:
-                return False
+        async def live_row(c: Any) -> dict[str, Any]:
+            if self.gone:
+                raise ValidationError("was removed", code="NOT_A_REPO")
+            return {"org": c.org, "namespace": c.namespace}
+
+        async def set_group(c: Any, group: str, *, current: Any) -> None:
             self.set.append((group, c.namespace))
-            self.moved.append(c.namespace)
-            if c.namespace == (lead or cfg.namespace):
-                self.group = group
-            return True
+            self.group = group
 
         monkeypatch.setattr(repo_admin, "require_code_intel", lambda: None)
         monkeypatch.setattr(repo_admin, "_require_same_org", lambda org: None)
@@ -805,6 +761,7 @@ class _Wired:
         monkeypatch.setattr(repo_admin, "current_auth", lambda: None)
         monkeypatch.setattr(repo_admin, "account_change", lambda *a: contextlib.nullcontext())
         monkeypatch.setattr(repo_admin.reg, "refresh_db_repos", refresh)
+        monkeypatch.setattr(repo_admin.reg, "live_row", live_row)
         monkeypatch.setattr(repo_admin.reg, "set_shard_group", set_group)
         monkeypatch.setattr(
             repos,
@@ -812,9 +769,6 @@ class _Wired:
             lambda org, ns: (
                 None if cfg is None else dataclasses.replace(cfg, shard_group=self.group)
             ),
-        )
-        monkeypatch.setattr(
-            repos, "configured_repos", lambda: [cfg, *siblings] if cfg is not None else []
         )
 
 
@@ -870,35 +824,6 @@ async def test_the_first_named_group_with_no_pod_is_warned_of_though_no_group_wa
     assert shard_groups.no_pod_warning("heavy") == "", "nothing read yet: nothing known"
 
 
-def test_a_registry_branch_follows_the_group_of_the_operator_trunk_it_shares_a_mirror_with(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    def registry(ns: str, repo: str, git_dir: str, **fields: Any) -> Any:
-        return dataclasses.replace(
-            repo_config(org="o", namespace=ns, repo=repo, git_dir=git_dir, **fields),
-            source="registry",
-            row_kind="page",
-        )
-
-    trunk = repo_config(
-        org="o", namespace="code-a", repo="o/a", git_dir="/repos/o__a.git", shard_group="heavy"
-    )
-    release = registry("code-a-26-8", "o/a", "/repos/o__a.git", git_branch="26.8")
-    same_remote = registry("code-a-x", "o/a", "/repos/other.git")
-    other = registry("code-b", "o/b", "/repos/o__b.git")
-    monkeypatch.setattr(repos, "registry_repos", lambda: [release, same_remote, other])
-    monkeypatch.setattr(repos, "registry_unread", lambda: False)
-    monkeypatch.setattr(repos, "page_namespaces", lambda: frozenset())
-    merged = repos._with_registry([trunk])
-    assert {c.namespace: c.shard_group for c in merged} == {
-        "code-a": "heavy",
-        "code-a-26-8": "heavy",
-        "code-a-x": "heavy",
-        "code-b": "",
-    }
-    assert len({shards.entry_group(c) for c in merged if c.repo == "o/a"}) == 1
-
-
 def _registry_row(group: str = "") -> Any:
     return repo_registry.row_to_config(
         {"org": "o", "namespace": "code-a", "repo": "o/a", "row_kind": "page", "shard_group": group}
@@ -918,7 +843,7 @@ async def test_a_platform_admin_moves_a_registry_entry_and_is_told_when_no_pod_s
     out = await repo_admin.handle_code_repo_set_shard_group(
         CodeRepoSetShardGroupInput(org="o", namespace="code-a", shard_group="vllm")
     )
-    assert wired.set == [("vllm", "code-a")]
+    assert wired.set == [("vllm", "code-a")], "one namespace, one row"
     assert (out.shard_group, out.previous_shard_group) == ("vllm", "heavy")
     assert "vllm" in out.warning and wired.refreshed == 2
     out = await repo_admin.handle_code_repo_set_shard_group(
@@ -928,89 +853,17 @@ async def test_a_platform_admin_moves_a_registry_entry_and_is_told_when_no_pod_s
 
 
 @pytest.mark.asyncio
-async def test_set_shard_group_moves_every_entry_of_the_repository_together(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_a_move_of_a_removed_entry_writes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.code.api.models_repos import CodeRepoSetShardGroupInput
     from server.code.app import repo_admin
 
-    def row(ns: str, repo: str, branch: str) -> Any:
-        return repo_registry.row_to_config(
-            {"org": "o", "namespace": ns, "repo": repo, "git_branch": branch, "row_kind": "page"}
-        )
-
-    trunk, release = row("code-a", "o/a", "master"), row("code-a-26-8", "o/a", "26.8")
-    other = row("code-b", "o/b", "master")
-    wired = _Wired(monkeypatch, release, admin=True, siblings=[trunk, other], lead="code-a")
-    out = await repo_admin.handle_code_repo_set_shard_group(
-        CodeRepoSetShardGroupInput(org="o", namespace="code-a-26-8", shard_group="heavy")
-    )
-    assert sorted(wired.moved) == ["code-a", "code-a-26-8"], "another repository stays"
-    assert out.namespaces == ["code-a", "code-a-26-8"] and out.shard_group == "heavy"
-
-
-@pytest.mark.asyncio
-async def test_a_move_that_did_not_write_the_lead_row_is_refused(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The oldest row places the repository: with it gone or replaced the other rows are
-    written, the repository does not resolve to the group asked, and the call says so."""
-    from server.code.api.models_repos import CodeRepoSetShardGroupInput
-    from server.code.app import repo_admin
-    from server.core.errors import ValidationError
-
-    def row(ns: str, branch: str) -> Any:
-        return repo_registry.row_to_config(
-            {"org": "o", "namespace": ns, "repo": "o/a", "git_branch": branch, "row_kind": "page"}
-        )
-
-    a, b = row("code-a", "a"), row("code-b", "b")
-    wired = _Wired(monkeypatch, a, admin=True, siblings=[b])
-    wired.gone = {"code-a"}
+    wired = _Wired(monkeypatch, _registry_row(), admin=True)
+    wired.gone = True
     with pytest.raises(ValidationError) as refused:
         await repo_admin.handle_code_repo_set_shard_group(
             CodeRepoSetShardGroupInput(org="o", namespace="code-a", shard_group="heavy")
         )
-    assert refused.value.extra["code"] == "NOT_A_REPO"
-    assert wired.moved == ["code-b"] and wired.group == ""
-
-
-@pytest.mark.asyncio
-async def test_set_shard_group_refuses_a_repository_with_an_operator_branch(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from server.code.api.models_repos import CodeRepoSetShardGroupInput
-    from server.code.app import repo_admin
-    from server.core.errors import ValidationError
-
-    page = repo_registry.row_to_config(
-        {"org": "o", "namespace": "code-a", "repo": "o/a", "row_kind": "page"}
-    )
-    operator = repo_config(org="o", namespace="code-a-26-8", repo="o/a")
-    wired = _Wired(monkeypatch, page, admin=True, siblings=[operator])
-    with pytest.raises(ValidationError) as refused:
-        await repo_admin.handle_code_repo_set_shard_group(
-            CodeRepoSetShardGroupInput(org="o", namespace="code-a", shard_group="heavy")
-        )
-    assert refused.value.extra["code"] == "REPO_FROM_CONFIG" and wired.moved == []
-
-
-def test_a_branch_added_to_another_group_than_its_repository_is_refused(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from server.code.app import repo_admin
-    from server.core.errors import ValidationError
-
-    trunk = repo_config(org="o", namespace="code-a", repo="o/a", shard_group="heavy")
-    monkeypatch.setattr(repos, "configured_repos", lambda: [trunk])
-    repo_admin._require_one_group("o", "o/a", "", "heavy")
-    repo_admin._require_one_group("o", "o/other", "", "")
-    repo_admin._require_one_group("p", "o/a", "", "")  # another org's entry is its own
-    for group in ("", "vllm"):
-        with pytest.raises(ValidationError) as split:
-            repo_admin._require_one_group("o", "o/a", "", group)
-        assert split.value.extra["code"] == "SHARD_GROUP_SPLIT"
-        assert "'heavy'" in split.value.message
+    assert refused.value.extra["code"] == "NOT_A_REPO" and wired.set == []
 
 
 @pytest.mark.asyncio
@@ -1019,7 +872,7 @@ async def test_only_a_platform_admin_moves_an_entry_and_an_operator_entry_is_not
 ) -> None:
     from server.code.api.models_repos import CodeRepoSetShardGroupInput
     from server.code.app import repo_admin
-    from server.core.errors import AuthInsufficientError, ValidationError
+    from server.core.errors import AuthInsufficientError
 
     call = CodeRepoSetShardGroupInput(org="o", namespace="code-a", shard_group="vllm")
     wired = _Wired(monkeypatch, _registry_row(), admin=False)

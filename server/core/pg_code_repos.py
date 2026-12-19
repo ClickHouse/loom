@@ -165,7 +165,7 @@ SELECT org, namespace,
        CASE WHEN active THEN scip_ts_projects ELSE '{}' END AS scip_ts_projects,
        include_contrib,
        CASE WHEN active THEN include_contrib_paths ELSE '{}' END AS include_contrib_paths,
-       ignore_file, shard_group, row_kind, active, created_at
+       ignore_file, shard_group, row_kind, active
 FROM loom.code_repos
 WHERE (active OR row_kind = 'page')"""
 
@@ -397,25 +397,19 @@ async def change_access(
     return True
 
 
-async def change_shard_group(
-    org: str, namespace: str, group: str, *, repo: str, git_remote: str
-) -> bool:
-    """Set the active page row's shard group in place, every other column kept, when the
-    row still holds `repo` at `git_remote`; False when the key has no such row (removed, or
-    replaced by another repository's)."""
+async def change_shard_group(org: str, namespace: str, group: str) -> bool:
+    """Set the active row's shard group in place, every other column kept; False when the
+    namespace has no active row."""
     await _copied()
     pg.refuse_unstorable({"org": org, "namespace": namespace, "shard_group": group})
     async with pg.transaction() as conn:
         changed = await conn.fetchval(
             "UPDATE loom.code_repos AS c SET shard_group = $3, updated_at = now(), "
             f"version = {_NEXT_VERSION} "
-            "WHERE org = $1 AND namespace = $2 AND repo = $4 AND git_remote = $5 "
-            "AND active AND row_kind = 'page' RETURNING true",
+            "WHERE org = $1 AND namespace = $2 AND active RETURNING true",
             org,
             namespace,
             group,
-            repo,
-            git_remote,
         )
         if not changed:
             return False
@@ -434,7 +428,7 @@ async def deactivate(org: str, namespace: str) -> bool:
     async with pg.transaction() as conn:
         changed = await conn.fetchval(
             "UPDATE loom.code_repos AS c SET active = false, github_token_enc = '', "
-            f"updated_at = now(), version = {_NEXT_VERSION} "
+            f"shard_group = '', updated_at = now(), version = {_NEXT_VERSION} "
             "WHERE org = $1 AND namespace = $2 AND active RETURNING true",
             org,
             namespace,

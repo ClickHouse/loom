@@ -573,7 +573,6 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
     namespace = reg.namespace_for(repo, branch)
     # Another replica's entry counts too: the duplicate check reads a fresh registry.
     await reg.refresh_db_repos(force=True)
-    _require_one_group(input.org, repo, git_remote, group)
     if _indexed(input.org, repo, git_remote, branch):
         # The namespace that holds it may be restricted: it is not named.
         raise ValidationError(
@@ -1352,44 +1351,15 @@ async def handle_code_repo_set_access(input: Any) -> Any:
     )
 
 
-def _one_repository(org: str, cfg: Any) -> list[Any]:
-    """Every entry of `org` that indexes the repository of `cfg` (one mirror), `cfg`
-    among them."""
-    from server.code.domain.index.repos import configured_repos
-
-    want = repo_key(cfg.repo, cfg.git_remote)
-    return [
-        c for c in configured_repos() if c.org == org and repo_key(c.repo, c.git_remote) == want
-    ]
-
-
-def _require_one_group(org: str, repo: str, git_remote: str, group: str) -> None:
-    """The branches of one repository run in one shard group (they share one mirror): an
-    entry of `org` for the repository in another group than `group` refuses the add."""
-    want = repo_key(repo, git_remote)
-    for c in code_repos.configured_repos():
-        if c.org == org and repo_key(c.repo, c.git_remote) == want and c.shard_group != group:
-            raise ValidationError(
-                f"{quoted_name(repo)} is already indexed in shard group "
-                f"{shard_group.label(c.shard_group)!r}, and the branches of one repository run in "
-                "one group: add the branch to that group, or move the repository with "
-                "code.repo.set_shard_group",
-                code="SHARD_GROUP_SPLIT",
-            )
-
-
 @pg_registry.landing()
 async def handle_code_repo_set_shard_group(
     input: CodeRepoSetShardGroupInput,
 ) -> CodeRepoSetShardGroupOutput:
-    """A platform admin sets the shard group of a repository: every registry entry of its
-    repository (its trunk and its branches, which share one mirror) moves together, each
-    kept as one row with its other columns, a resealed token included. A repository's group
-    is the one its oldest registry row stores (`repo_registry._snapshot`), so the call refuses
-    when that row was not written (a repository that lost it meanwhile). The pods of the new
-    group take them on their next pass and the old group's pod sweeps its mirror after the
-    grace (`shards`). A repository with an operator entry is refused (REPO_FROM_CONFIG):
-    its group is its `shard_group` in the deployment configuration."""
+    """A platform admin sets the shard group of one registry entry, a namespace: its other
+    columns, a resealed token included, stay. The pods of the new group take it on their
+    next pass and the old group's pod sweeps its mirror after the grace (`shards`). An
+    operator entry is refused (REPO_FROM_CONFIG): its group is its `shard_group` in the
+    deployment configuration."""
     require_code_intel()
     from server.code.app.index import shard_groups
     from server.code.domain.index.repos import repo_for_namespace
@@ -1407,32 +1377,21 @@ async def handle_code_repo_set_shard_group(
         raise ValidationError(
             f"{quoted_name(input.namespace)} is not a repository index", code="NOT_A_REPO"
         )
-    entries = _one_repository(input.org, cfg)
-    for c in entries:
-        if c.source != "registry" or c.row_kind == "access":
-            raise ValidationError(
-                f"{quoted_name(c.namespace)} is listed in the deployment configuration: set the "
-                "shard_group of the repository's entries there",
-                code="REPO_FROM_CONFIG",
-            )
-    # Every row of the repository is written, each only while it still holds this
-    # repository; the group the repository then resolves to is the lead row's.
-    for c in entries:
-        await reg.set_shard_group(c, group)
-    await reg.refresh_db_repos(force=True)
-    now: Any = repo_for_namespace(input.org, input.namespace)
-    if now is None or now.shard_group != group:
+    if cfg.source != "registry":
         raise ValidationError(
-            f"{quoted_name(input.namespace)} changed while its shard group was being set: its "
-            f"group is now {shard_group.label(getattr(now, 'shard_group', ''))!r}; read it with "
-            "code.repos and repeat",
-            code="NOT_A_REPO",
+            f"{quoted_name(cfg.namespace)} is listed in the deployment configuration: set its "
+            "shard_group there",
+            code="REPO_FROM_CONFIG",
         )
+    # The account claim a removal and an add hold: a removed entry is not written back.
+    async with account_change(input.org, input.namespace):
+        current = await reg.live_row(cfg)
+        await reg.set_shard_group(cfg, group, current=current or {})
+    await reg.refresh_db_repos(force=True)
     return CodeRepoSetShardGroupOutput(
         org=input.org,
         namespace=input.namespace,
-        namespaces=sorted(c.namespace for c in entries),
-        shard_group=now.shard_group,
+        shard_group=group,
         previous_shard_group=str(cfg.shard_group),
         effective_within_s=int(settings.code_repos_refresh_seconds),
         warning=shard_groups.no_pod_warning(group),

@@ -98,6 +98,9 @@ async def refresh(ch: Any | None = None) -> None:
         live = _counts(await leases.rows_renewed_within("code_shard", grace))
         recent = _counts(await leases.rows_renewed_within("code_shard", grace + _RECENT_S))
         needed = {c.shard_group for c in local_repos()}
+        if not recent:  # no workers pod has served: the web leader's child runs every entry
+            _GAPS, _LIVE, _IN_USE = (), live, False
+            return
     except Exception as e:  # noqa: BLE001 — the health signal keeps its last reading
         logger.warning("shard groups: not re-read: %s", e.__cause__ or e)
         return

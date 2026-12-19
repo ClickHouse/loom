@@ -314,8 +314,21 @@ def check_groups() -> None:
         ({"name": "a", "replicaCount": 0}, "must be at least 1"),
         ({"name": "a", "env": {"LOOM_CODE_SHARD_GROUPS": "x"}}, "is set by the chart"),
         ({"name": "a", "env": {"LOOM_JWT_SECRET": "x"}}, "is set by the chart"),
+        ({"name": "a", "env": {"LOOM_OTEL_SERVICE_NAME": "x"}}, "is set by the chart"),
+        ({"name": "a", "env": {"LOOM_TLS_CERT_FILE": "/x"}}, "is set by the chart"),
     ):
         refused(message, *CLOUD, *groups(bad))
+    # A group that names only a repository keeps the release's digest.
+    digest = "sha256:" + "a" * 64
+    pinned = objects(
+        render(
+            *CLOUD,
+            *sets(f"image.digest={digest}"),
+            *groups({"name": "o", "image": {"repository": "mirror.example/loom"}}),
+        )
+    )
+    image = loom_container(pinned["StatefulSet/loom-workers-o"]["spec"]["template"])["image"]
+    assert image == f"mirror.example/loom@{digest}", image
     refused("is used twice", *CLOUD, *groups({"name": "a"}, {"name": "a"}))
     refused("needs workers.enabled", *groups({"name": "a"}))
     refused("existingClaim", *CLOUD, *sets("workers.claim.existingClaim=c"), *groups({"name": "a"}))

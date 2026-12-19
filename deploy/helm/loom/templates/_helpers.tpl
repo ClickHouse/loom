@@ -447,7 +447,7 @@ StatefulSet, Service and budget, then each group's; two of them equal is one obj
 {{- $replicas := ternary (int $g.replicaCount) 1 (hasKey $g "replicaCount") -}}
 {{- if lt $replicas 1 }}{{ fail (printf "%s.replicaCount must be at least 1: remove the group to stop it" $at) }}{{ end -}}
 {{- $guarded := include "loom.guardedNames" $ | fromJsonArray -}}
-{{- $own := list "LOOM_SERVES_TRAFFIC" "LOOM_WORKERS_PROCESS" "LOOM_BACKGROUND_WORKERS" "LOOM_WEB_WORKERS" "LOOM_CODE_SHARD_GROUPS" -}}
+{{- $own := list "LOOM_SERVES_TRAFFIC" "LOOM_WORKERS_PROCESS" "LOOM_BACKGROUND_WORKERS" "LOOM_WEB_WORKERS" "LOOM_CODE_SHARD_GROUPS" "LOOM_OTEL_SERVICE_NAME" "LOOM_TLS_CERT_FILE" "LOOM_TLS_KEY_FILE" "LOOM_TLS_MIN_VERSION" -}}
 {{- $pgOwn := list -}}
 {{- if dig "host" "" ($.Values.postgres | default dict) }}{{ $pgOwn = concat (list "LOOM_STORAGE_AUTHORITY" "LOOM_PG_DSN" "LOOM_PG_DURABILITY" "PGPASSWORD") (include "loom.pgSizeNames" $ | fromJsonArray) }}{{ end -}}
 {{- if and $g.repos (hasKey ($g.env | default dict) "LOOM_CODE_REPOS_JSON") }}{{ fail (printf "%s sets repos and env.LOOM_CODE_REPOS_JSON: the env value would replace the repos list; use one" $at) }}{{ end -}}
@@ -492,15 +492,15 @@ group, \"\". */}}
 
 {{/* A workers group's image: `image` of the release, each of repository, tag and digest
 replaced by the group's own when it names one. A group that names a tag but no digest
-takes no digest of the release's, which would win over the tag. */}}
+takes no digest of the release's, which would win over the tag; one that names neither
+keeps the release's digest. */}}
 {{- define "loom.groupImage" -}}
 {{- $g := .group.image | default dict -}}
 {{- $base := .root.Values.image -}}
 {{- $repository := $g.repository | default $base.repository -}}
-{{- if $g.digest }}{{ printf "%s@%s" $repository $g.digest }}
-{{- else if $g.tag }}{{ printf "%s:%s" $repository $g.tag }}
-{{- else if $g.repository }}{{ printf "%s:%s" $repository (default .root.Chart.AppVersion $base.tag) }}
-{{- else }}{{ include "loom.image" .root }}
+{{- $digest := $g.digest | default (ternary "" $base.digest (not (empty $g.tag))) -}}
+{{- if $digest }}{{ printf "%s@%s" $repository $digest }}
+{{- else }}{{ printf "%s:%s" $repository ($g.tag | default (default .root.Chart.AppVersion $base.tag)) }}
 {{- end }}
 {{- end }}
 
@@ -660,7 +660,10 @@ no longer name still holds its live pods' connections. */ -}}
 {{- $pod := . }}
 {{- range $n, $e := $groups }}
 {{- $o := trimPrefix (printf "%s-" $n) $pod.metadata.name }}
-{{- if and (ne $o $pod.metadata.name) (regexMatch "^[0-9]+$" $o) (ge (atoi $o) (int $e.keep)) }}{{ $leftover = add $leftover (int $e.pod) }}{{ end }}
+{{- if and (ne $o $pod.metadata.name) (regexMatch "^[0-9]+$" $o) }}
+{{- if $figure }}{{ $_ := set $e "pod" (max (int $e.pod) (int $figure)) }}{{ else }}{{ $bare = printf "Pod %s" $pod.metadata.name }}{{ end }}
+{{- if ge (atoi $o) (int $e.keep) }}{{ $leftover = add $leftover (int $figure) }}{{ end }}
+{{- end }}
 {{- end }}
 {{- else if and $hash (or (dig "metadata" "deletionTimestamp" "" .) (ne $hash (get $current $component | default "-"))) }}
 {{- if $figure }}{{ $extra = add $extra (int $figure) }}{{ else }}{{ $bare = printf "Pod %s" .metadata.name }}{{ end }}

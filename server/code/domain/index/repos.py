@@ -34,8 +34,7 @@ indexes: this deployment starts no git for it (`externally_indexed`). Every work
 iterates ``configured_repos()`` per pass; a failure on one repo never blocks the others
 (each is wrapped by the caller). `shard_group` names the group of workers pods that run
 the entry (`server.code.app.index.shards`); an entry that names none is in the default
-group on every pod, whatever `LOOM_CODE_SHARD_GROUPS` says. The entries of one repository
-(one mirror) name one group: one that names another is skipped with the reason.
+group on every pod, whatever `LOOM_CODE_SHARD_GROUPS` says.
 """
 
 from __future__ import annotations
@@ -158,7 +157,7 @@ class RepoConfig:
     indexer: str = "local"
     # The shard group whose workers pods run this entry (`shards`): "" is the default group.
     # An operator entry that names none is the default group's on every pod; a registry
-    # entry's comes from its row. Every entry of one repository carries the same group.
+    # entry's comes from its row.
     shard_group: str = ""
 
     @property
@@ -537,40 +536,7 @@ def _with_registry(env_repos: list[RepoConfig]) -> list[RepoConfig]:
         )
     seen = {(c.org, c.namespace) for c in out}
     extra = [c for c in entries if (c.org, c.namespace) not in seen and c.row_kind != "access"]
-    return out + _follow_operator_group(out, extra)
-
-
-def _mirror_ids(org: str, repo: str, git_remote: str, git_dir: str) -> set[Any]:
-    """What ties two entries to one repository: its clone, and its org with its remote."""
-    from server.code.domain.index.remote import repo_key
-
-    ids: set[Any] = {("remote", org, repo_key(repo, git_remote))}
-    if git_dir:
-        ids.add(("clone", os.path.realpath(git_dir)))
-    return ids
-
-
-def _follow_operator_group(
-    operator: list[RepoConfig], registry: list[RepoConfig]
-) -> list[RepoConfig]:
-    """The registry entries of a repository an operator entry also lists take the operator
-    entry's shard group: the operator's configuration places the repository (its entries
-    are not the registry's to move, `code.repo.set_shard_group` refuses them), and the
-    entries of one repository share a mirror that one group's pods clone. Without this a
-    registry release branch left in the default group beside an operator trunk moved to
-    another group would be placed on a pod of the other group."""
-    import dataclasses
-
-    placed: dict[Any, str] = {}
-    for c in operator:
-        for i in _mirror_ids(c.org, c.repo, c.git_remote, c.git_dir):
-            placed.setdefault(i, c.shard_group)
-    out: list[RepoConfig] = []
-    for c in registry:
-        ids = _mirror_ids(c.org, c.repo, c.git_remote, c.git_dir)
-        group = next((placed[i] for i in ids if i in placed), c.shard_group)
-        out.append(c if group == c.shard_group else dataclasses.replace(c, shard_group=group))
-    return out
+    return out + extra
 
 
 def _scalar_entries(config: Settings, errors: dict[str, str]) -> list[RepoConfig]:
@@ -694,7 +660,6 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
     # A fork and its upstream derive the same clone dir; in one clone each fetch would
     # move the other's branch refs.
     clone_holders: dict[str | tuple[int, int], tuple[str, str]] = {}
-    group_holders: dict[Any, tuple[str, str]] = {}
     for i, e in enumerate(entries):
         if not isinstance(e, dict) or not e.get("namespace"):
             errors[f"entry:{i}"] = f"code repo entry missing 'namespace', skipped: {e!r}"
@@ -729,9 +694,6 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
         # read as branches of one repository (`trunk_entry`, the blame siblings): its
         # directory is checked as any entry's.
         if _clone_taken(clone_holders, git_dir, git_remote, ns, errors):
-            continue
-        ids = _mirror_ids(org, repo_name, git_remote, git_dir)
-        if _group_split(group_holders, ids, group, ns, errors):
             continue
         repos.append(
             RepoConfig(
@@ -786,25 +748,6 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
     if not repos:
         repos = _scalar_entries(config, errors)
     return repos
-
-
-def _group_split(
-    holders: dict[Any, tuple[str, str]], ids: set[Any], group: str, ns: str, errors: dict[str, str]
-) -> bool:
-    """Whether an earlier entry of the same repository (`_mirror_ids`) names another shard
-    group; records the entry's config error when one does. One repository has one mirror,
-    and a mirror is cloned by the pods of one group only."""
-    held_group, held_ns = next((holders[i] for i in ids if i in holders), (group, ns))
-    for i in ids:
-        holders.setdefault(i, (group, ns))
-    if held_group == group:
-        return False
-    errors[f"shard_group:{ns}"] = (
-        f"code repo {ns} skipped: it shares its repository with {held_ns}, which is in "
-        f"shard group {shard_group.label(held_group)!r}; the entries of one repository name "
-        "one group"
-    )
-    return True
 
 
 def _clone_keys(git_dir: str) -> list[str | tuple[int, int]]:

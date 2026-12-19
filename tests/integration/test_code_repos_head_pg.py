@@ -168,9 +168,6 @@ async def test_an_access_change_keeps_every_other_column(copied: str) -> None:
     )
 
 
-_SAME_REPO = {"repo": "acme/app", "git_remote": "github.com/acme/app"}
-
-
 async def test_a_shard_group_change_keeps_every_other_column_and_owes_its_delivery(
     copied: str,
 ) -> None:
@@ -178,7 +175,7 @@ async def test_a_shard_group_change_keeps_every_other_column_and_owes_its_delive
     written = _entry(org, "code-app", row_kind="page")
     await pg_code_repos.put(written)
     before = await pg_code_repos.row(org, "code-app")
-    assert await pg_code_repos.change_shard_group(org, "code-app", "vllm", **_SAME_REPO)
+    assert await pg_code_repos.change_shard_group(org, "code-app", "vllm")
     after = await pg_code_repos.row(org, "code-app")
     assert before is not None and after is not None
     _same(after, written, but={"shard_group", "version", "updated_at"})
@@ -186,43 +183,35 @@ async def test_a_shard_group_change_keeps_every_other_column_and_owes_its_delive
     assert await _owed(copied, org) == [["code-app"], ["code-app"]]
     rows = await pg_code_repos.registry_rows([org])
     assert [r["shard_group"] for r in rows] == ["vllm"]
-    # An operator entry's access row, a namespace with no row and a row another repository
-    # replaced it with are not the page's.
-    await pg_code_repos.put(_entry(org, "code-access", row_kind="access"))
-    assert not await pg_code_repos.change_shard_group(org, "code-access", "vllm", **_SAME_REPO)
-    assert not await pg_code_repos.change_shard_group(org, "code-none", "vllm", **_SAME_REPO)
-    other = {"repo": "other/app", "git_remote": "github.com/other/app"}
-    assert not await pg_code_repos.change_shard_group(org, "code-app", "light", **other)
+    assert not await pg_code_repos.change_shard_group(org, "code-none", "vllm")
+
+
+async def test_a_governed_shard_group_change_records_no_bypass(copied: str) -> None:
+    from server.code.app.index import repo_registry
+    from server.core import governance_journal
+
+    org = unique_org("repos-governed")
+    await pg_code_repos.put(_entry(org, "code-app", row_kind="page"))
+    cfg = repo_registry.row_to_config(await pg_code_repos.row(org, "code-app") or {})
+    before = set(governance_journal.bypasses())
+    await repo_registry.set_shard_group(
+        cfg, "vllm", current=await pg_code_repos.row(org, "code-app") or {}
+    )
+    assert set(governance_journal.bypasses()) == before
     assert (await pg_code_repos.row(org, "code-app") or {})["shard_group"] == "vllm"
 
 
-async def test_a_row_added_later_or_by_an_older_writer_joins_the_oldest_rows_group(
-    copied: str,
-) -> None:
-    """The reviewers' interleavings: an add whose group was read before a move lands after
-    it, and an older writer's add omits the column. The repository's entries all read the
-    group the oldest row stores."""
-    from server.code.app.index import repo_registry
-
-    org = unique_org("repos-lead")
-    at = datetime(2030, 5, 6, 7, 8, 9, tzinfo=UTC)
-    trunk = _entry(org, "code-app", row_kind="page", shard_group="heavy", created_at=at)
-    delayed = _entry(
-        org, "code-app-26-8", git_branch="26.8", row_kind="page", shard_group="", created_at=at
-    )
-    omitted = _entry(org, "code-app-26-7", git_branch="26.7", row_kind="page", created_at=at)
-    del omitted["shard_group"]
-    other = _entry(org, "code-lib", repo="acme/lib", row_kind="page", shard_group="", created_at=at)
-    delayed["created_at"] = omitted["created_at"] = at.replace(second=10)
-    for row in (delayed, omitted, other, trunk):
-        await pg_code_repos.put(row)
-    entries, _ = repo_registry._snapshot(await pg_code_repos.registry_rows([org]))
-    assert {c.namespace: c.shard_group for c in entries} == {
-        "code-app": "heavy",
-        "code-app-26-8": "heavy",
-        "code-app-26-7": "heavy",
-        "code-lib": "",
-    }
+async def test_a_namespace_added_again_starts_in_the_default_group(copied: str) -> None:
+    """A retired entry keeps no placement: a repository added under its namespace, even by a
+    build whose upsert names only the columns it knows, does not inherit it."""
+    org = unique_org("repos-readd")
+    await pg_code_repos.put(_entry(org, "code-app", row_kind="page", shard_group="heavy"))
+    assert await pg_code_repos.deactivate(org, "code-app")
+    assert (await pg_code_repos.row(org, "code-app") or {})["shard_group"] == ""
+    previous = _entry(org, "code-app", repo="other/app", row_kind="page")
+    del previous["shard_group"]
+    await pg_code_repos.put(previous)
+    assert (await pg_code_repos.row(org, "code-app") or {})["shard_group"] == ""
 
 
 async def test_a_removal_keeps_every_column_but_active_and_the_token(copied: str) -> None:
@@ -231,8 +220,8 @@ async def test_a_removal_keeps_every_column_but_active_and_the_token(copied: str
     await pg_code_repos.put(written)
     assert await pg_code_repos.deactivate(org, "code-app")
     stored = await pg_code_repos.row(org, "code-app")
-    _same(stored, written, but={"active", pg_code_repos.TOKEN})
-    assert stored is not None and stored["active"] is False
+    _same(stored, written, but={"active", "shard_group", pg_code_repos.TOKEN})
+    assert stored is not None and stored["active"] is False and stored["shard_group"] == ""
     assert stored[pg_code_repos.TOKEN] == ""  # a sealed copy would outlive the repository
     assert not await pg_code_repos.deactivate(org, "code-app")
     assert not await pg_code_repos.is_registered(org, "code-app")
@@ -446,13 +435,12 @@ def _comparable(row: dict[str, Any], columns: tuple[str, ...]) -> dict[str, Any]
     return out
 
 
-async def test_set_shard_group_moves_every_row_of_the_repository_and_lands_it(
+async def test_set_shard_group_moves_one_row_and_lands_it(
     dsn: str, client: CHClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The platform-admin handler moves the trunk and its release branch together under
-    the Postgres head, keeps each row's other columns, replays idempotently, and the
-    mirror sender lands the new shard group in ClickHouse with every mirrored column
-    equal to the Postgres head."""
+    """The platform-admin handler moves one namespace under the Postgres head, keeps its
+    other columns and every other row, replays idempotently, and the mirror sender lands the
+    new shard group in ClickHouse with every mirrored column equal to the Postgres head."""
     import contextlib
 
     from server.code.api.models_repos import CodeRepoSetShardGroupInput
@@ -486,26 +474,16 @@ async def test_set_shard_group_moves_every_row_of_the_repository_and_lands_it(
 
     call = CodeRepoSetShardGroupInput(org=org, namespace="code-app-26-8", shard_group="heavy")
     first = await repo_admin.handle_code_repo_set_shard_group(call)
-    assert first.namespaces == ["code-app", "code-app-26-8"]
     assert (first.shard_group, first.previous_shard_group) == ("heavy", "")
-    for namespace in ("code-app", "code-app-26-8"):
-        head = await pg_code_repos.row(org, namespace)
-        assert head is not None and head["shard_group"] == "heavy"
-    # Each row kept every other column.
-    _same(
-        await pg_code_repos.row(org, "code-app"),
-        trunk,
-        but={"shard_group", "version", "updated_at"},
-    )
-    _same(
-        await pg_code_repos.row(org, "code-app-26-8"),
-        branch,
-        but={"shard_group", "version", "updated_at"},
-    )
+    moved = await pg_code_repos.row(org, "code-app-26-8")
+    assert moved is not None and moved["shard_group"] == "heavy"
+    _same(moved, branch, but={"shard_group", "version", "updated_at"})
+    still = await pg_code_repos.row(org, "code-app")
+    assert still is not None and still["shard_group"] == "", "its trunk stays where it was"
     await _settle(dsn, org)
     mirror = {r["namespace"]: r for r in await _mirror(client, org)}
     assert sorted(mirror) == ["code-app", "code-app-26-8"]
-    assert [mirror[ns]["shard_group"] for ns in sorted(mirror)] == ["heavy", "heavy"]
+    assert [mirror[ns]["shard_group"] for ns in sorted(mirror)] == ["", "heavy"]
     for namespace in mirror:
         head = await pg_code_repos.row(org, namespace)
         assert head is not None
@@ -516,68 +494,10 @@ async def test_set_shard_group_moves_every_row_of_the_repository_and_lands_it(
     # The same call again (an idempotent replay) leaves one active row per namespace and
     # still lands in the mirror.
     again = await repo_admin.handle_code_repo_set_shard_group(call)
-    assert again.namespaces == ["code-app", "code-app-26-8"]
     assert (again.shard_group, again.previous_shard_group) == ("heavy", "heavy")
     await _settle(dsn, org)
     seen = {r["namespace"]: r for r in await _mirror(client, org)}
-    assert sorted(seen) == ["code-app", "code-app-26-8"]
-    assert all(r["shard_group"] == "heavy" for r in seen.values())
-
-
-async def test_a_row_replaced_while_the_move_runs_keeps_its_group(
-    dsn: str, client: CHClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The reviewer's interleaving: acme/app and its release branch are read, the release
-    row is removed and other/app registered in its namespace, then the move reaches it. The
-    other repository keeps its group and the move of acme/app still lands."""
-    import contextlib
-
-    from server.code.api.models_repos import CodeRepoSetShardGroupInput
-    from server.code.app import repo_admin
-    from server.code.app.index import repo_registry, shard_groups
-
-    org = unique_org("repos-replaced")
-    pg_code_repos.register_mirror()
-    await mode_steps.run_once(pg_code_repos.STEP, _step(client))
-    await mode_steps.require_passed(pg_code_repos.STEP)
-    for ns, branch in (("code-app", "main"), ("code-app-release", "release")):
-        await pg_code_repos.put(_entry(org, ns, git_branch=branch, row_kind="page", shard_group=""))
-    repo_registry.reset_for_tests()
-    shard_groups.reset_for_tests()
-    monkeypatch.setattr(repo_admin, "require_code_intel", lambda: None)
-    monkeypatch.setattr(repo_admin, "_require_same_org", lambda org: None)
-    monkeypatch.setattr(repo_admin, "_is_platform_admin", lambda auth: True)
-    monkeypatch.setattr(repo_admin, "current_auth", lambda: None)
-    monkeypatch.setattr(repo_admin, "account_change", lambda *a: contextlib.nullcontext())
-
-    real = repo_admin.reg.set_shard_group
-    replaced = False
-
-    async def after_the_release_is_replaced(cfg: Any, group: str, **kwargs: Any) -> bool:
-        nonlocal replaced
-        if not replaced:
-            replaced = True
-            assert await pg_code_repos.deactivate(org, "code-app-release")
-            await pg_code_repos.put(
-                _entry(
-                    org,
-                    "code-app-release",
-                    repo="other/app",
-                    git_remote="github.com/other/app",
-                    row_kind="page",
-                    shard_group="",
-                )
-            )
-        return await real(cfg, group, **kwargs)
-
-    monkeypatch.setattr(repo_admin.reg, "set_shard_group", after_the_release_is_replaced)
-    call = CodeRepoSetShardGroupInput(org=org, namespace="code-app", shard_group="heavy")
-    done = await repo_admin.handle_code_repo_set_shard_group(call)
-    assert done.shard_group == "heavy"
-    trunk = await pg_code_repos.row(org, "code-app")
-    foreign = await pg_code_repos.row(org, "code-app-release")
-    assert trunk is not None and trunk["shard_group"] == "heavy"
-    assert foreign is not None and foreign["repo"] == "other/app" and foreign["shard_group"] == ""
+    assert [seen[ns]["shard_group"] for ns in sorted(seen)] == ["", "heavy"]
 
 
 async def test_reconcile_records_the_step_only_over_a_mirror_without_the_token(
