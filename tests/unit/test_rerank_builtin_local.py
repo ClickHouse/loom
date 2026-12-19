@@ -539,8 +539,9 @@ async def test_one_search_runs_one_waits_and_the_rest_keep_their_order_at_once(
 async def test_a_stored_alias_the_setting_no_longer_lists_keeps_the_order_and_never_loads(
     stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch, installed: None
 ) -> None:
-    """A namespace row stored before its alias left LOOM_LOCAL_RERANKERS: the order is kept
-    and named in `degraded`, with no provider failure and no model loaded."""
+    """The rerank itself keeps the order for an alias LOOM_LOCAL_RERANKERS does not list,
+    named in `degraded`, with no provider failure and no model loaded. A search drops a
+    stored one earlier, in its config read (`test_a_stored_alias_this_install_cannot_*`)."""
     failures: list[str] = []
     monkeypatch.setattr(
         R.provider_health, "record_failure", lambda provider, err: failures.append(provider)
@@ -1222,9 +1223,9 @@ async def test_a_score_count_that_does_not_match_keeps_the_input_order(
 async def test_without_fastembed_each_search_names_the_missing_package(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """A stored builtin:local on an install without fastembed: each search, the first
-    included, keeps its order and names the package, with no load started, no provider
-    failure and one log line."""
+    """On an install without fastembed the rerank itself keeps the order on each call,
+    the first included, and names the package, with no load started, no provider failure
+    and one log line."""
     for name in ("fastembed", "fastembed.rerank", "fastembed.rerank.cross_encoder"):
         monkeypatch.setitem(sys.modules, name, None)  # find_spec and an import both miss it
     monkeypatch.setattr(local_rerank, "_RERANKERS", {})
@@ -1546,20 +1547,41 @@ async def test_an_identifier_pin_keeps_its_slot_and_is_not_scored(
 
 
 @pytest.mark.parametrize(
-    ("endpoint", "fetched"),
-    [("builtin:local", 30), ("builtin:local:minilm-l12", 30), ("ops-reranker", 100)],
+    ("endpoint", "why"),
+    [
+        (
+            "builtin:local:minilm-l12",
+            "builtin:local:minilm-l12 is not served here: LOOM_LOCAL_RERANKERS lists minilm-l6",
+        ),
+        (
+            "builtin:local",
+            "builtin:local needs the fastembed package, which this install lacks: install the"
+            " server with the local-embedder extra",
+        ),
+    ],
+    ids=["unlisted", "no-fastembed"],
 )
 @pytest.mark.asyncio
-async def test_builtin_local_fetches_no_more_unmatched_rows_than_it_scores(
-    endpoint: str, fetched: int
+async def test_a_stored_alias_this_install_cannot_serve_plans_as_no_reranker(
+    monkeypatch: pytest.MonkeyPatch, endpoint: str, why: str
 ) -> None:
-    """The planner asks for up to 100 unmatched rows, there for a reranker to promote.
-    builtin:local scores only the pool's first 30, so a search on it fetches at most
-    that many; an HTTP reranker reads the whole pool and gets them all."""
+    """A namespace row naming an alias this install does not serve: the search plans as
+    with no reranker, its unmatched rows pruned and no reranker's pool taken, and says why
+    in `degraded`."""
+    from server.core import ch
     from server.memory.app.search import plan
     from server.memory.app.search.scope import _SearchRun
     from server.memory.domain.query_planner import MemorySearchPlan
 
+    class _CH:
+        async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, str]:
+            return {"rerank_endpoint": endpoint, "rerank_prompt_template": ""}
+
+    monkeypatch.setattr(ch, "get_client", lambda: _CH())
+    monkeypatch.setattr(settings, "local_rerankers", "minilm-l6")
+    monkeypatch.setattr(catalog, "fastembed_installed", lambda: endpoint != "builtin:local")
+    monkeypatch.setattr(R, "_LOCAL_UNSERVED_LOGGED", R.LogOnce())
+    degradations.begin()
     planned = MemorySearchPlan(
         search_mode="bm25_hybrid",
         hyde=False,
@@ -1569,13 +1591,14 @@ async def test_builtin_local_fetches_no_more_unmatched_rows_than_it_scores(
         reason="aggregational",
     )
     run = _SearchRun(
-        rerank_override=endpoint,
-        rerank_cfg_task=None,
+        rerank_override="",
+        rerank_cfg_task=asyncio.ensure_future(R.get_namespace_rerank_config("o", "n")),
         calibration_task=cast(Any, None),  # not read here
         fanout_task=None,
     )
-    asked = MemorySearchInput(**_MEMORY_IDENT, include_top_n_unmatched=100)
+    asked = MemorySearchInput(**_MEMORY_IDENT)
     sent, replanned, used, _ = await plan._resolve_rerank_endpoint(asked, planned, run, {})
-    assert used == endpoint
-    assert replanned.include_top_n_unmatched == sent.include_top_n_unmatched == fetched
-    assert "unmatched" in replanned.planes
+    assert used == ""
+    assert replanned.include_top_n_unmatched == sent.include_top_n_unmatched == 0
+    assert "unmatched" not in replanned.planes
+    assert degradations.current() == [f"rerank:local: input_order_kept ({why})"]

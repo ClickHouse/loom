@@ -985,8 +985,9 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
   request naming `builtin:local` gets a 422, a server refuses to start with either
   default naming it, and a live change of the knowledge default to it is logged once as
   not used; a script that only reads the settings, run from a clone with no extras, still
-  loads them. A namespace row stored before its alias left the list keeps each
-  search's fused order and says so in `degraded`, with no model loaded. The image
+  loads them. A namespace row stored before its alias left the list, or naming
+  `builtin:local` without fastembed, searches as with no reranker (no wider pool, no
+  unmatched rows) and says so in `degraded`, with no model loaded. The image
   carries `minilm-l6` (92 MB of files), beside `bge-small`: it reranks with no network,
   under the chart's read-only root filesystem and behind a gateway with no egress.
   `minilm-l12` (134 MB) is fetched at its pinned revision into

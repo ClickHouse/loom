@@ -349,6 +349,14 @@ _LOCAL_LOAD_FAILED_LOGGED = LogOnce()
 _LOCAL_UNSERVED_LOGGED = LogOnce()
 
 
+def _note_local_unserved(alias: str, unserved: str) -> None:
+    """A builtin:local alias this install does not serve: logged once per alias, and
+    named in `degraded` on each search."""
+    if _LOCAL_UNSERVED_LOGGED.first(alias):
+        log.warning("%s; searches naming it keep their input order", unserved)
+    _degradations.partial("rerank:local", "input_order_kept", unserved)
+
+
 async def _rerank_with_builtin_local(
     alias: str,
     query: str,
@@ -363,17 +371,15 @@ async def _rerank_with_builtin_local(
     then the rest in input order. Each reads the first `excerpt_chars` of its excerpt, as
     builtin:openai does. `timeout_s` None takes LOOM_MEMORY_SEARCH_RERANK_TIMEOUT_S, as an
     HTTP reranker's read does; with `own_deadline` it is the caller's, and an inference it
-    cuts counts no provider failure. Fail-open: an alias this install does not serve (a
-    namespace row naming one `local_rerankers` does not list, or any alias without
-    fastembed), a model still loading or that failed to load, a busy slot, a timeout or an
-    inference error keeps the input order."""
+    cuts counts no provider failure. Fail-open: an alias this install does not serve
+    (`local_rerankers` does not list it, or fastembed is missing), a model still loading
+    or that failed to load, a busy slot, a timeout or an inference error keeps the input
+    order."""
     from server.embedding import local_rerank
     from server.observability.otel import traced
 
     if unserved := local_rerank_unserved(alias, settings.local_reranker_aliases()):
-        if _LOCAL_UNSERVED_LOGGED.first(alias):
-            log.warning("%s; searches naming it keep their input order", unserved)
-        _degradations.partial("rerank:local", "input_order_kept", unserved)
+        _note_local_unserved(alias, unserved)
         return candidates
     # Checked as a provider is, though nothing is sent: a switched-off org gets no rerank
     # here either. Outside the fail-open: a refusal is an error, not a kept order.
@@ -589,5 +595,13 @@ async def get_namespace_rerank_config(
                 namespace,
                 settings.gateway_required_by(),
             )
+        return "", ""
+    if (alias := local_rerank_alias(endpoint)) is not None and (
+        unserved := local_rerank_unserved(alias, settings.local_reranker_aliases())
+    ):
+        # Stored before its alias left `local_rerankers`, or on an install without
+        # fastembed: the search plans as with no reranker, so it takes no reranker's wider
+        # pool or unmatched rows that nothing would order, and says why in `degraded`.
+        _note_local_unserved(alias, unserved)
         return "", ""
     return (endpoint, row.get("rerank_prompt_template") or "")

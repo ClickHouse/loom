@@ -26,17 +26,8 @@ BUILTIN_OPENAI = "builtin:openai"
 # lines of the first ranked units, the definitions an issue's fix changes, and says how
 # sure it is (server/code/app/search/rerank.py).
 BUILTIN_PICK = "builtin:pick"
-# not a setting: the candidates builtin:local scores; the rest keep their order after
-# them. A process runs one inference at a time and lets one search wait (`_Turns`), as
-# search.query's second section does when both rerank, so two inferences must fit in one
-# 8 s rerank timeout. On one ONNX thread (two web workers on two CPUs) minilm-l6 takes
-# 3.6 s for 30 excerpts of 300 characters dense in tokens (1.0 s of prose), which leaves a
-# waiter 4.4 s for its own; 50 take 1.7 times as long, which leaves it about 2 s, and
-# `_Turns.admit`'s estimate turns it away as busy. A larger pool keeps its order past the
-# 30th, search.query's quality-filtered memory pool included (top_k times the rerank and
-# quality pool multipliers, 90 at the defaults). code.search's plan cuts its request pool
-# of 50 and its default top to it too (`scored_top`), so its stage names only the units
-# scored.
+# not a setting: the candidates builtin:local scores. Two inferences of 30 dense excerpts
+# fit one 8 s rerank timeout on one ONNX thread, so the one waiter (`_Turns`) still runs.
 LOCAL_RERANK_TOP = 30
 
 

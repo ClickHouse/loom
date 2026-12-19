@@ -15,7 +15,7 @@ from server.memory.app.search.query_plan import (
 )
 from server.memory.app.search.scope import _SearchRun
 from server.memory.domain import set_expansion as _set_expansion
-from server.memory.domain.rerank_names import BUILTIN_OPENAI, scored_top
+from server.memory.domain.rerank_names import BUILTIN_OPENAI
 
 if TYPE_CHECKING:
     from server.memory.domain.query_intent import QueryIntent
@@ -139,8 +139,7 @@ async def _resolve_rerank_endpoint(
 ) -> tuple[MemorySearchInput, MemorySearchPlan, str, str]:
     """Phase 12: the relevance authority. Awaits the namespace rerank config
     (or takes the request override); without an external reranker the
-    planner's unmatched plane is pruned, and under builtin:local it fetches no
-    more rows than the reranker scores. Returns the (possibly re-planned)
+    planner's unmatched plane is pruned. Returns the (possibly re-planned)
     input and plan, the endpoint ("" for none) and its prompt template."""
 
     if run.rerank_cfg_task is None:
@@ -157,16 +156,6 @@ async def _resolve_rerank_endpoint(
             include_top_n_unmatched=0,
             planes=[p for p in search_plan.planes if p != "unmatched"],
             reason=f"{search_plan.reason}:unmatched_pruned_no_rerank",
-        )
-        input = input.model_copy(update=search_plan.input_updates)
-    elif (wanted := search_plan.include_top_n_unmatched) > (scored := scored_top(endpoint, wanted)):
-        # builtin:local scores only the pool's first LOCAL_RERANK_TOP rows, so wherever the
-        # unmatched rows sort, at most that many of them can reach it; the rest, like the
-        # rows a search with no reranker prunes, no reranker could promote.
-        search_plan = replace(
-            search_plan,
-            include_top_n_unmatched=scored,
-            reason=f"{search_plan.reason}:unmatched_capped_to_local_rerank",
         )
         input = input.model_copy(update=search_plan.input_updates)
     return input, search_plan, endpoint, prompt_template
