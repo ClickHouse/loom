@@ -513,14 +513,14 @@ async def test_a_write_that_read_before_a_users_erasure_stores_no_name_after_it(
         control_plane_url, mint_test_token, monkeypatch, "erasewrite"
     )
     embedding, go = asyncio.Event(), asyncio.Event()
-    embed = writes._embed_inline_batch
+    embed = writes.vector_reuse.embed_reusing
 
     async def held_embedding(*args: Any, **kw: Any) -> Any:
         embedding.set()  # the write has read its document; its claim comes after this
         await go.wait()
         return await embed(*args, **kw)
 
-    monkeypatch.setattr(writes, "_embed_inline_batch", held_embedding)
+    monkeypatch.setattr(writes.vector_reuse, "embed_reusing", held_embedding)
     async with stores():
         write = asyncio.create_task(_upsert_as(api, "bo@acme.com", uri)())
         await asyncio.wait_for(embedding.wait(), 120)
