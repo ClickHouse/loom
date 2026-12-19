@@ -461,7 +461,8 @@ async def change_shard_groups(
             namespaces,
             group,
         )
-        await pg_mirrors.owe(conn, org, TABLE, namespaces)
+        for namespace in namespaces:
+            await pg_mirrors.owe(conn, org, TABLE, [namespace])
         await mark(conn, org)
     return True
 
