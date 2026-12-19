@@ -695,11 +695,11 @@ async def test_a_revocation_command_refuses_until_both_steps_passed(
     assert asked == [revs, revs, states, revs, states]
 
 
-@pytest.mark.parametrize("command", ["export", "import"])
-def test_the_instance_export_and_import_refuse_until_the_revocations_step_passed(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, command: str
+def test_the_instance_import_refuses_until_the_revocations_step_passed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
-    from server.cli import instance, instance_export, instance_import
+    """The export checks every one-time step at its entry instead (`test_mode_steps`)."""
+    from server.cli import instance, instance_import
 
     async def pending() -> None:
         raise mode_steps.StepOpen(revocation.STEP)
@@ -711,16 +711,12 @@ def test_the_instance_export_and_import_refuse_until_the_revocations_step_passed
         return await fn(object())
 
     monkeypatch.setattr(revocation, "require_copied", pending)
-    monkeypatch.setattr(instance_export, "export", never)
     monkeypatch.setattr(instance_import, "plan_import", never)
     monkeypatch.setattr("server.cli._ch.run_connected", lambda fn, **_: asyncio.run(run(fn)))
     monkeypatch.setattr("server.cli.instance_bundle.Bundle.open", lambda _path: object())
-    args = SimpleNamespace(
-        orgs=["acme"], namespaces=[], out=tmp_path / "b", bundle=tmp_path / "b", map=None
-    )
-    cmd = instance._cmd_export if command == "export" else instance._cmd_import
+    args = SimpleNamespace(bundle=tmp_path / "b", map=None)
     with pytest.raises(mode_steps.StepOpen, match=revocation.STEP):
-        cmd(args)  # type: ignore[arg-type]
+        instance._cmd_import(args)  # type: ignore[arg-type]
 
 
 # -- the readers beside ClickHouse --------------------------------------------------------

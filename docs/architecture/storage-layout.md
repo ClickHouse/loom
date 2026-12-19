@@ -2473,10 +2473,12 @@ a stopped rebuild left.
 No erasure reaches the record, and a saga that ran between a page's read and its insert
 would find its scope's rows written back, so no saga runs while a step is open: no
 process serves before every step passed, and the CLI refuses a command that runs a saga
-until then (`check_mode_steps` in `server/cli/_ch.py`). A write that runs no saga is not
-held back: where one reaches a table a step copies, that step's paragraph says why the copy
-keeps it, and the chart's upgrade hooks write before any process of the new build boots.
-Under the ClickHouse authority the boot runs no step and the tables stay.
+until then (`check_mode_steps` in `server/cli/_ch.py`). So does `loom instance export`,
+which reads many of the tables the steps copy and would leave the rows not yet copied out of
+its bundle. A write that runs no saga is not held back: where one reaches a table a step
+copies, that step's paragraph says why the copy keeps it, and the chart's upgrade hooks
+write before any process of the new build boots. Under the ClickHouse authority the boot
+runs no step and the tables stay.
 
 The step that carries the checks `delete_version_checks` still owes
 (`server/memory/app/delete_checks_boot.py`) records no cursor, leaves out no erasure's scope

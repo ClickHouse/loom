@@ -1,9 +1,9 @@
 """The one-time steps of the first boot under the Postgres authority: a step copies once,
 resumes from its last committed page, submits its clear before its pass is recorded and
 leaves an unfinished saga's scope out; the boot runs the steps under the Postgres
-authority only; the CLI refuses a saga, and only a saga, until every step has passed
-(server/core/mode_steps.py, server/boot.py `carry_moved_queues`, server/cli/_ch.py
-`check_mode_steps`)."""
+authority only; the CLI refuses a saga or an instance export, and no other write, until
+every step has passed (server/core/mode_steps.py, server/boot.py `carry_moved_queues`,
+server/cli/_ch.py `check_mode_steps`)."""
 
 from __future__ import annotations
 
@@ -581,6 +581,45 @@ def test_erasure_re_verify_resume_and_erase_are_refused_while_a_step_is_open(
     assert _re_verify(monkeypatch, resume=False, erase=False) == ["re-verify"]
     _steps_open(monkeypatch, [])
     assert _re_verify(monkeypatch, resume=True, erase=True) == ["re-verify"]
+
+
+def test_an_instance_export_refuses_at_its_entry_while_a_step_is_open(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The export reads tables the first boot's steps copy, the single sign-on links among
+    them: with that step open it refuses before it reads or writes, rather than stop part
+    way through the bundle."""
+    from server.auth import pg_sso_links
+    from server.cli import instance, instance_export
+    from server.knowledge.store import pg_conversation_states, pg_threads
+
+    still_open = [pg_sso_links.STEP]
+    exported: list[Path] = []
+
+    async def fetch(sql: str, steps: list[str]) -> list[dict[str, str]]:
+        assert "FROM loom.mode_step_passes" in sql
+        return [{"step": s} for s in steps if s not in still_open]
+
+    async def ended() -> bool:
+        return True
+
+    async def export(_ch: Any, *, out: Path, **_: Any) -> dict[str, Any]:
+        exported.append(out)
+        return {"namespaces": {}, "sections": {}, "originals": 0}
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(pg_threads, "copy_ended", ended)
+    monkeypatch.setattr(pg_conversation_states, "copy_ended", ended)
+    monkeypatch.setattr(_ch, "run_connected", lambda run, **_: asyncio.run(run(object())))
+    monkeypatch.setattr(instance_export, "export", export)
+    args = argparse.Namespace(orgs=["acme"], namespaces=None, out=tmp_path / "bundle")
+    with pytest.raises(_ch.ModeStepsOpen, match=pg_sso_links.STEP):
+        instance._cmd_export(args)
+    assert exported == [] and not args.out.exists()
+    still_open.clear()
+    assert instance._cmd_export(args) == 0
+    assert exported == [args.out]
 
 
 # The functions that run an erasure saga, by module.

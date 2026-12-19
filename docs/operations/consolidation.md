@@ -56,7 +56,8 @@ vector search once the worker's walk over every memory reaches them, one slice o
 
 1. Finish the source's erasures: the export refuses while one has not completed. Under
    the Postgres memory authority it also refuses while a selected namespace has
-   documents waiting for publication.
+   documents waiting for publication, and until the upgrade's one-time steps have passed
+   (`loom migrate` runs them).
 2. Stop writes to the source. The bundle holds the rows at the moment each section is
    read. An erasure requested while the export reads refuses the export at its end,
    which removes what it wrote. One the source runs after the export does not reach the

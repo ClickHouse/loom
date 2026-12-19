@@ -424,10 +424,11 @@ async def _copied() -> None:
     return None
 
 
-@pytest.mark.parametrize("command", ["export", "import"])
-def test_the_instance_export_and_import_refuse_before_reading_while_the_copy_is_pending(
-    postgres: _Postgres, monkeypatch: pytest.MonkeyPatch, tmp_path: Any, command: str
+def test_the_instance_import_refuses_before_reading_while_the_copy_is_pending(
+    postgres: _Postgres, monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
+    """The export checks every one-time step at its entry instead (`test_mode_steps`)."""
+
     async def never(*_a: Any, **_k: Any) -> Any:
         raise AssertionError("read past the refusal")
 
@@ -436,16 +437,13 @@ def test_the_instance_export_and_import_refuse_before_reading_while_the_copy_is_
 
     postgres.answers["FROM loom.mode_step_passes"] = []
     monkeypatch.setattr(revocation, "require_copied", _copied)
-    monkeypatch.setattr(instance_export, "export", never)
     monkeypatch.setattr(instance_import, "plan_import", never)
     monkeypatch.setattr("server.cli._ch.run_connected", lambda fn, **_: asyncio.run(run(fn)))
     monkeypatch.setattr("server.cli.instance_bundle.Bundle.open", lambda _path: object())
-    args = SimpleNamespace(
-        orgs=["acme"], namespaces=[], out=tmp_path / "b", bundle=tmp_path / "b", map=None
-    )
-    cmd = instance._cmd_export if command == "export" else instance._cmd_import
+    args = SimpleNamespace(bundle=tmp_path / "b", map=None)
     with pytest.raises(mode_steps.StepOpen, match=scim.STEP):
-        cmd(args)  # type: ignore[arg-type]
+        instance._cmd_import(args)  # type: ignore[arg-type]
+    assert [args for sql, args in postgres.sent if "mode_step_passes" in sql] == [([scim.STEP],)]
     assert [args for sql, args in postgres.sent if "mode_step_passes" in sql] == [([scim.STEP],)]
 
 

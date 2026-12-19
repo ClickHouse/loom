@@ -11,8 +11,8 @@ it is `attaching`, refused once it is `enforced` (or the directory does not say
 `attaching`), never placed. With `LOOM_CELL` unset, under the Postgres authority, a command
 that declares an org is refused once its deployment is a cell past `recording`
 (`check_unset_cell`): its rows would land unchecked in a cell. A command that runs an
-erasure saga waits, under the Postgres authority, for the first boot's one-time steps
-(`check_mode_steps`).
+erasure saga, and `loom instance export`, wait, under the Postgres authority, for the first
+boot's one-time steps (`check_mode_steps`).
 `tests/unit/test_cell_cli_orgs.py` fails on a connect that declares neither, on an
 org-free one that does not say which kind it is, and on a connect under `server/cli/`
 outside this module.
@@ -368,8 +368,8 @@ class ClickHouseUnreachable(SystemExit):
 
 
 class ModeStepsOpen(SystemExit):
-    """A command would run an erasure saga before the first boot under the Postgres
-    authority passed its one-time steps: it exits with the message."""
+    """A command would run an erasure saga, or an export, before the first boot under the
+    Postgres authority passed its one-time steps: it exits with the message."""
 
 
 async def check_mode_steps() -> None:
@@ -377,7 +377,8 @@ async def check_mode_steps() -> None:
     first boot (`boot.MODE_STEPS`) or its copy of the conversation threads (`threads_boot`)
     or of the saved messages (`saved_boot`) has not passed, or its record cannot be read; a
     command calls this before its first saga (docs/architecture/storage-layout.md, "How a
-    table moves")."""
+    table moves"). `loom instance export` calls it before its first read: it reads many of
+    the tables the steps copy, and would leave out the rows not yet copied."""
     from server.core import pg
 
     if not pg.enabled():
