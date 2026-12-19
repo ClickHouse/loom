@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -33,10 +34,25 @@ REMOTE = "https://github.com/acme/widgets.git"
 ELSEWHERE = "https://github.com/acme/elsewhere.git"
 
 
+@pytest.fixture(autouse=True, scope="module")
+def _registry_kept() -> Iterator[None]:
+    """The entries each test configures are the registry for the whole file: a timed read
+    of loom.code_repos, which holds none of them, would replace them, even one a mentor
+    warm-up an MCP call started reaches between two tests (its listing gate reads it)."""
+    from server.code.app.index import repo_registry
+    from server.code.domain.index.repos import registry_repos
+
+    async def _kept(**_: Any) -> list[Any]:
+        return registry_repos()
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(repo_registry, "refresh_db_repos", _kept)
+        yield
+
+
 @pytest.fixture
 async def env(ch_client, tmp_path, monkeypatch):
     """A trunk of `acme/widgets` in the registry, and the queue's newest write."""
-    import server.code.app.memory_links as code_side
     from server.code.domain.index.repos import RepoConfig, set_registry_repos
     from server.core.ch import get_client
     from server.memory.store import code_links as link_store
@@ -60,11 +76,6 @@ async def env(ch_client, tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "code_pr_history_enabled", True)
     monkeypatch.setattr(settings, "memory_code_links_settle_seconds", 0)
     set_registry_repos([entry], frozenset())
-
-    async def _no_refresh() -> None:
-        return None
-
-    monkeypatch.setattr(code_side, "refresh_repos", _no_refresh)
     yield {"start": start, "trunk": trunk, "mem": mem}
     set_registry_repos([], frozenset())
 

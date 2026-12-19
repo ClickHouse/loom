@@ -19,6 +19,7 @@ import functools
 import json
 import os
 import uuid
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -62,11 +63,26 @@ _FUTURE = """class Planner:
 _index = functools.partial(index_commit, ORG)
 
 
+@pytest.fixture(autouse=True, scope="module")
+def _registry_kept() -> Iterator[None]:
+    """The entries each test configures are the registry for the whole file: a timed read
+    of loom.code_repos, which holds none of them, would replace them, even one a mentor
+    warm-up an MCP call started reaches between two tests (its listing gate reads it)."""
+    from server.code.app.index import repo_registry
+    from server.code.domain.index.repos import registry_repos
+
+    async def _kept(**_: Any) -> list[Any]:
+        return registry_repos()
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(repo_registry, "refresh_db_repos", _kept)
+        yield
+
+
 @pytest.fixture
 async def env(ch_client, tmp_path, monkeypatch):
     global TRUNK, BRANCH, MEM, FLAGGED, QUEUE_START
-    from server.code.app.index import repo_registry
-    from server.code.domain.index.repos import RepoConfig, registry_repos, set_registry_repos
+    from server.code.domain.index.repos import RepoConfig, set_registry_repos
     from server.core.ch import get_client
     from server.settings import settings
 
@@ -100,13 +116,6 @@ async def env(ch_client, tmp_path, monkeypatch):
     # lessons are served, and tests/unit/test_code_result_lessons.py covers the bound
     monkeypatch.setattr(settings, "code_enrich_timeout_s", 30.0)
     set_registry_repos(entries, frozenset())
-
-    # These entries are the registry: a timed read of loom.code_repos, which holds none
-    # of them, would replace them mid-test (a mentor warm-up's listing gate reads it).
-    async def _kept(**_: Any) -> list[RepoConfig]:
-        return registry_repos()
-
-    monkeypatch.setattr(repo_registry, "refresh_db_repos", _kept)
     yield repo
     set_registry_repos([], frozenset())
 

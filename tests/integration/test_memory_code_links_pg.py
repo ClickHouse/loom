@@ -61,7 +61,7 @@ async def world(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator
     os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
     import asyncpg
 
-    from server.code.app import memory_links
+    from server.code.app.index import repo_registry
     from server.code.domain.index.repos import RepoConfig, set_registry_repos
     from server.core.ch import get_client
     from server.memory.store import code_links as link_store
@@ -105,7 +105,7 @@ async def world(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator
             set_registry_repos(entries, frozenset())
             for cfg in entries:
                 await index_commit(cfg.org, cfg.namespace, repo, sha, [PATH])
-            monkeypatch.setattr(memory_links, "refresh_repos", _nothing)
+            monkeypatch.setattr(repo_registry, "refresh_db_repos", _kept)
             yield World(pool, ch, orgs, await link_store.queue_tail())
         finally:
             set_registry_repos([], frozenset())
@@ -113,8 +113,12 @@ async def world(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator
             await pool.close()
 
 
-async def _nothing() -> None:
-    return None
+async def _kept(**_: Any) -> list[Any]:
+    """The registry as the fixture configured it: a timed read of loom.code_repos, which
+    holds none of its entries, would replace them."""
+    from server.code.domain.index.repos import registry_repos
+
+    return registry_repos()
 
 
 async def _commit(
