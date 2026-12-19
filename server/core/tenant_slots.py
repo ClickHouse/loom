@@ -130,6 +130,13 @@ def inflight_cap(org: str) -> int:
     if own is not None:
         most = admission.unreserved(admission.REQUESTS)
         return min(own, most) if most else own
+    return default_inflight_cap()
+
+
+def default_inflight_cap() -> int:
+    """The request cap of an org with none of its own: this process's share of
+    LOOM_TENANT_MAX_CONCURRENT_REQUESTS, at least LOOM_TENANT_MIN_IN_FLIGHT_PER_PROCESS;
+    0 = no cap."""
     share = process_share(int(settings.tenant_max_concurrent_requests))
     return max(int(settings.tenant_min_in_flight_per_process), share) if share else 0
 

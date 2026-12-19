@@ -118,23 +118,36 @@ def _no_search_scope_state() -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _no_live_broker_state() -> Iterator[None]:
-    """The live broker keeps a breaker per registration and each org's legs in flight per
-    process, and writes audit rows. Each test starts with none, and the rows go nowhere
-    unless the test captures `broker._emit` itself. Set by hand, not through
+    """The live broker keeps a breaker per registration, each org's and registration's
+    legs in flight, a result cache, whose weight bound follows the process's memory
+    share, and the upstream calls identical legs share per process, and writes audit
+    rows. Each test starts with none, and the rows go nowhere unless the test captures
+    `broker._emit` itself. A shared call runs on after the legs that waited for it end,
+    and the tests share one event loop: one left running is cancelled, so a later test
+    neither joins it nor finds its result in the cache. Set by hand, not through
     `monkeypatch`, which would then undo the test's settings after their check."""
     from server.live.app import broker
 
     async def no_rows(*args: Any, **kwargs: Any) -> None:
         return None
 
+    def reset() -> None:
+        broker._BREAKERS.clear()
+        broker._CAPS = broker._Caps()
+        broker._CACHE.clear()
+        broker._CACHE.maxweight = 0
+        broker.memory_share.cache_clear()
+        for call in broker._FLIGHTS._running.values():
+            call.cancel()
+        broker._FLIGHTS._running.clear()
+        broker._FLIGHTS._began.clear()
+
     emit = broker._emit
-    broker._BREAKERS.clear()
-    broker._CAPS = broker._Caps()
+    reset()
     broker._emit = no_rows  # type: ignore[assignment]
     yield
     broker._emit = emit  # type: ignore[method-assign]
-    broker._BREAKERS.clear()
-    broker._CAPS = broker._Caps()
+    reset()
 
 
 @pytest.fixture(autouse=True)
@@ -317,6 +330,35 @@ def _no_governance_outbox() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_governance_reads() -> Iterator[None]:
+    """A governance table's write reads the stored rows of the keys it writes
+    (`governance_journal._held`) when the deployment has a journal store. The unit fakes
+    answer no such read, so here each key reads as the rows its caller passed, else as new;
+    a test of the comparison puts the read back (`tests/unit/test_governed_write.py`)."""
+    from server.core import governance_journal
+
+    async def _passed(_table: str, _keyed: Any, _conn: Any, stored: Any) -> Any:
+        return stored if stored is not None and not callable(stored) else []
+
+    before = governance_journal._held
+    governance_journal._held = _passed  # type: ignore[assignment]
+    yield
+    governance_journal._held = before  # type: ignore[assignment]
+
+
+@pytest.fixture
+def strict_guard(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """The governance guard refuses (`governance_journal.STRICT`): a bypass raises
+    GovernanceBypass, an unclassified field KeyError; the counts start and end empty."""
+    from server.core import governance_journal
+
+    monkeypatch.setattr(governance_journal, "STRICT", True)
+    governance_journal._BYPASS.clear()
+    yield
+    governance_journal._BYPASS.clear()
+
+
+@pytest.fixture(autouse=True)
 def _retention_clauses_name_namespaces(request: pytest.FixtureRequest) -> Iterator[None]:
     """Until a table's retention backfill finishes, its TTL names each namespace
     (`server/storage/retention_overrides.py`). The unit fakes hold no backfill markers
@@ -469,6 +511,30 @@ def _no_removals_for_good() -> Iterator[None]:
     source_retirements.removal_change_of = _none  # type: ignore[assignment]
     yield
     source_retirements.removal_change_of = before  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
+def _no_retirement_records(request: pytest.FixtureRequest) -> Iterator[None]:
+    """A source's retirement records each page it retires before the deletes and settles
+    the records after (`document_removals.record_retiring`, `settle_retiring`). The unit
+    fakes keep no records: the page is every distinct address and nothing is written,
+    unless the test is marked `retirement_records` or replaces them. No `monkeypatch`,
+    as above."""
+    from server.knowledge.app import document_removals
+
+    before = (document_removals.record_retiring, document_removals.settle_retiring)
+    if not request.node.get_closest_marker("retirement_records"):
+
+        async def _page(_org: str, _ns: str, uris: Any, **_kwargs: Any) -> list[dict[str, Any]]:
+            return [{"source_uri": uri} for uri in dict.fromkeys(uris)]
+
+        async def _settled(*_args: Any, **_kwargs: Any) -> None:
+            return None
+
+        document_removals.record_retiring = _page  # type: ignore[assignment]
+        document_removals.settle_retiring = _settled  # type: ignore[assignment]
+    yield
+    document_removals.record_retiring, document_removals.settle_retiring = before
 
 
 @pytest.fixture(autouse=True)
@@ -2367,6 +2433,27 @@ def _vector_read_state_not_probed() -> Iterator[None]:
     ch_mod._turn_off_unsafe_condition_cache = guard  # type: ignore[assignment]
     vector_codes_state.reset()
     patch_parts.reset()
+
+
+@pytest.fixture(autouse=True)
+def _coverage_sources_not_read() -> Iterator[None]:
+    """A search's coverage reads its namespaces' sources and their sync states beside
+    the search (`coverage_sources`). Unit clients are fakes, so that read answers that
+    no namespace holds a source; a test of the read itself puts back the `_read` the
+    module held when the test file was imported. Set by hand, as
+    `_vector_read_state_not_probed` is: a `monkeypatch` taken here would be undone after
+    `_settings_left_as_found` looks. A read still in flight belongs to the test's loop,
+    so the next test starts with none."""
+    from server.knowledge.app import coverage_sources
+
+    async def no_sources(_org: str, namespaces: list[str]) -> dict[str, tuple[()]]:
+        return {namespace: () for namespace in namespaces}
+
+    before = coverage_sources._read
+    coverage_sources._read = no_sources  # type: ignore[assignment]
+    yield
+    coverage_sources._read = before  # type: ignore[assignment]
+    coverage_sources.reset()
 
 
 @pytest.fixture

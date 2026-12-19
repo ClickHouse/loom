@@ -19,7 +19,7 @@ from server.knowledge.app import source_governance as gov
 from server.knowledge.app import source_rules
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain.legal_holds import HeldSet
-from server.knowledge.domain.removals import Removal
+from server.knowledge.domain.removals import Decided, Removal
 from server.knowledge.domain.source_controls import (
     HOLDS_UNREADABLE,
     StateDelta,
@@ -68,6 +68,7 @@ def test_a_due_change_is_applied_once_and_its_documents_removed_in_batches(w: Go
     assert {(call["cause"], call["pass_id"]) for call in w.removals} == {
         ("retention", w.removals[0]["pass_id"])
     }
+    assert {call["decided"] for call in w.removals} == {Decided("retention")}
     assert w.live(src) == ["zoom://young"]
     assert (tally.removed, tally.sources, tally.behind) == (600, 1, False)
     row = w.detail(src)
@@ -615,8 +616,30 @@ def test_an_applied_rule_change_sweeps_the_rules_matches(w: GovWorld) -> None:
     assert w.change_state("pc_1") == "applied"
     assert w.live(src) == ["https://drive/2"]
     assert {(c["cause"], c["rule_id"]) for c in w.removals} == {("rule", rule_id)}
+    assert {c["decided"] for c in w.removals} == {Decided("rule")}
     detail = w.detail(src)
     assert detail["swept_rules"] == [rule_id] and detail["rule_removed"] == {rule_id: 2}
+
+
+@pytest.mark.parametrize(
+    ("kind", "value", "stored", "counted"),
+    [
+        ("document", {"address": "https://drive/0"}, "legal", "legal"),
+        # Stored before reasons were recorded: privacy, the default a document rule takes.
+        ("document", {"address": "https://drive/0"}, "", "privacy"),
+        ("title_contains", {"text": "salary"}, "", ""),  # no person's reason
+    ],
+)
+def test_a_rule_s_sweep_is_counted_with_the_rule_s_reason(
+    w: GovWorld, kind: str, value: dict[str, str], stored: str, counted: str
+) -> None:
+    """Fails when the pass counts a `document` rule's removal, one a person asked for,
+    without its reason: the pass sweeps such a rule after a confirm that wrote it failed."""
+    src = _drive_docs(w, "Salary review", "Roadmap")
+    rule_id = w.rule(src, kind, value, reason=stored)
+    _pass(w)
+    assert w.live(src) == ["https://drive/1"] and w.detail(src)["swept_rules"] == [rule_id]
+    assert [(r["cause"], r["reason"], r["removed"]) for r in w.recorded] == [("rule", counted, 1)]
 
 
 def test_an_applied_rule_change_settles_on_the_pass_after_its_rule_is_swept(
@@ -936,6 +959,8 @@ def test_an_applied_store_check_change_removes_its_checks_candidates(w: GovWorld
     tally, _ = _pass(w)
     assert w.removed() == ["zoom://a", "zoom://b"] and tally.removed == 2
     assert {c["cause"] for c in w.removals} == {"store_deleted"}
+    # The store answered each missing when asked: its lookup decided the removal.
+    assert {c["decided"] for c in w.removals} == {Decided("lookup")}
     assert {c["change_id"] for c in w.removals} == {"sc_1"}
     assert ("removals where", "sc_1|board-calls") in w.sent
     assert w.store_states("sc_1") == {"zoom://a": "removed", "zoom://b": "removed"}

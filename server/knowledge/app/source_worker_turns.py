@@ -95,6 +95,7 @@ from server.knowledge.api.models_source_worker import (
 )
 from server.knowledge.app import (
     copy_freshness,
+    coverage_sources,
     document_effects,
     document_gate,
     source_claims,
@@ -592,6 +593,14 @@ def _reader_report(input: KnowledgeSourceWorkerCommitInput) -> dict[str, Any]:
     return {key: value for key, value in report.items() if value is not None}
 
 
+def _verified(src: KnowledgeSource) -> None:
+    """A turn that ended without an error verified the source: this process reads the
+    new stamp and state on its next request, serves the copies again and lists the
+    source by its new state."""
+    copy_freshness.forget(src.org, src.namespace)
+    coverage_sources.forget(src.org, src.namespace)
+
+
 async def handle_knowledge_source_worker_commit(
     input: KnowledgeSourceWorkerCommitInput,
 ) -> KnowledgeSourceWorkerCommitOutput:
@@ -636,9 +645,10 @@ async def handle_knowledge_source_worker_commit(
             state, version=src.version, full_interval=full_interval, claimed_at=turn.claimed_at
         )
         same_turn = state.turn == turn_id
-        whole = _whole_listing(
+        _refuse_absence_cut(
             turn, input, full=full, absent_before=state.absent_seen if same_turn else 0
         )
+        whole = _whole_listing(turn, input, full=full)
         absent = await _absent_share(
             turn,
             input,
@@ -664,6 +674,7 @@ async def handle_knowledge_source_worker_commit(
                 full_interval=full_interval,
                 claimed_at=turn.claimed_at,
                 now=now,
+                absence_cut=input.absence_cut,
             )
         # A document reported gone, denied or absent is no longer one a suite holds.
         after = holds.observed(
@@ -677,10 +688,7 @@ async def handle_knowledge_source_worker_commit(
             counts=input.counts.model_dump(),
             # With revoked access every copy the source holds goes: the entry is queued.
             retired=retired + held,
-            # A listing whose absence check the turn's time cut is not whole, so it
-            # clears no held count. The turn still answers its request, an acceptance
-            # included, as any complete turn does: kept, the request would start the
-            # next turn at once, to be cut again.
+            # A listing whose absence check was cut is not whole: it clears no held count.
             **_absent_state(absent, turn_id, listed_all=input.done and whole),
             **report,
         )
@@ -693,9 +701,7 @@ async def handle_knowledge_source_worker_commit(
             detail=after,
         )
         if input.done:
-            # A turn that ended without an error verified the source: this process
-            # reads the new stamp on its next request and serves the copies again.
-            copy_freshness.forget(src.org, src.namespace)
+            _verified(src)
             answer.next_due_s = _next_due_s(after, src.version, interval, now)
             if not revoked:
                 await _release(lease_name, turn.holder)
@@ -713,16 +719,22 @@ def _retirement(src: KnowledgeSource, reason: str) -> retirement_queue.Retiremen
     )
 
 
-def _whole_listing(
-    turn: Turn, input: KnowledgeSourceWorkerCommitInput, *, full: bool, absent_before: int
-) -> bool:
+def _whole_listing(turn: Turn, input: KnowledgeSourceWorkerCommitInput, *, full: bool) -> bool:
     """Whether the commit's listing is evidence about every copy of the source: a full,
     complete listing of a `listed` source, without an error, that names at least one
     document, and whose absence check the turn's time did not cut (`absence_cut`). A
-    commit that carries an `absent` observation without it is refused whole, and so is
-    one whose `absence_cut` is refused (`_absence_cut_refusal`); `absent_before` counts
-    the `absent` observations of the turn's earlier commits."""
-    refusal = observations.absent_refusal(
+    commit that carries an `absent` observation without such a listing is refused
+    whole."""
+    refusal = _listing_refusal(turn, input, full=full)
+    if refusal and any(seen.kind == observations.ABSENT for seen in input.observations):
+        raise ValidationError(refusal)
+    return not refusal and not input.absence_cut
+
+
+def _listing_refusal(turn: Turn, input: KnowledgeSourceWorkerCommitInput, *, full: bool) -> str:
+    """Why the commit's listing can be no evidence that a copy is `absent`, '' when it
+    can be."""
+    return observations.absent_refusal(
         [observations.ABSENT],
         full=full,
         selection=turn.config.selection,
@@ -730,27 +742,24 @@ def _whole_listing(
         error=input.error,
         listed=input.counts.listed,
     )
-    if refusal and any(seen.kind == observations.ABSENT for seen in input.observations):
-        raise ValidationError(refusal)
-    cut = _absence_cut_refusal(input, absent_before=absent_before)
-    if cut:
-        raise ValidationError(cut)
-    return not refusal and not input.absence_cut
 
 
-def _absence_cut_refusal(input: KnowledgeSourceWorkerCommitInput, *, absent_before: int) -> str:
-    """Why the commit's `absence_cut` is refused, '' when it is not. It says that the
-    turn's time ended inside the absence check of a listing that completed, before the
-    check reported any copy: so it comes only on a `done` commit with `listing: complete`
-    and no `error`, of a turn whose commits carried no `absent` observation
-    (`absent_before` counts those of its earlier commits)."""
+def _refuse_absence_cut(
+    turn: Turn, input: KnowledgeSourceWorkerCommitInput, *, full: bool, absent_before: int
+) -> None:
+    """Refuse a commit whose `absence_cut` cannot hold, before anything is written. The
+    flag says that the turn's time cut the absence check of a listing that can be
+    evidence of absence (`_listing_refusal`), before the check reported any copy: so it
+    comes only on such a listing's `done` commit, of a turn whose commits carried no
+    `absent` observation (`absent_before` counts those of its earlier commits)."""
     if not input.absence_cut:
-        return ""
-    if not (input.done and input.listing == "complete" and not input.error):
-        return "absence_cut: only with `done`, `listing: complete` and no `error`"
+        return
+    if not input.done or _listing_refusal(turn, input, full=full):
+        raise ValidationError(
+            "absence_cut: only with `done`, where an `absent` observation is accepted"
+        )
     if absent_before or any(seen.kind == observations.ABSENT for seen in input.observations):
-        return "absence_cut: not from a turn that reported a copy `absent`"
-    return ""
+        raise ValidationError("absence_cut: not from a turn that reported a copy `absent`")
 
 
 class _Absent(NamedTuple):
@@ -837,8 +846,9 @@ async def _retire_observed(
     if not held:
         return 0
     await _still_current(turn)
+    decided = source_retirements.decided_of(item, src)
     await source_retirements.retire_listed(
-        item, held, records=source_retirements.Deferrals.of(item)
+        item, held, decided=decided, records=source_retirements.Deferrals.of(item, decided)
     )
     return len(held)
 
@@ -868,7 +878,11 @@ async def _retire_revoked(turn: Turn, before: int) -> int:
     deadline = time.monotonic() + REVOKED_RETIRE_SECONDS
     try:
         try:
-            await source_retirements.retire_copies(item, lambda: time.monotonic() >= deadline)
+            await source_retirements.retire_copies(
+                item,
+                lambda: time.monotonic() >= deadline,
+                source_retirements.decided_of(item, src),
+            )
         finally:
             left = await source_retirements.copies_left(item)
     except Exception as e:  # noqa: BLE001 — the entry is queued; the worker retires the rest

@@ -4,10 +4,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from server.auth import sharing
-from server.auth.authz import identity_write
+from server.auth import namespace_rows, sharing
 from server.auth.grant_claims import account_change
-from server.core import pg, pg_registry
+from server.core import pg_registry
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import ValidationError
@@ -57,16 +56,12 @@ async def handle_collection_budget_set(
             )
         changed = any(row.get(key) != value for key, value in patch.items())
         if changed:
-            if pg.enabled():
-                written = await pg_registry.change(
-                    org, namespace, lambda held: held and {**held, **patch}
-                )
-                row = written or row
-            else:
-                stamp = max(naive_utc_now_seconds(), row["updated_at"])
-                row = {**row, **patch, "updated_at": stamp}
-                with identity_write(org):
-                    await ch.insert("loom.namespaces", [row])
+            stamp = max(naive_utc_now_seconds(), row["updated_at"])
+            new = {**row, **patch, "updated_at": stamp}
+            written = await namespace_rows.write(
+                org, [new], edit=lambda held: held and {**held, **patch}, ch=ch
+            )
+            row = written[0] if written else row
             budget.forget(org, namespace)
     return CollectionBudgetSetOutput(
         namespace=namespace, changed=changed, **{key: row[key] for key in _FIELDS}

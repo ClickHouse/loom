@@ -37,6 +37,7 @@ def _args(**kw: Any) -> SimpleNamespace:
     base = {"name": "decks", "kind": "gdrive", "credential_file": "", "dry_run": False}
     base |= {"item_json": [], "link": [], "include": [], "remove_item_json": [], "remove_link": []}
     base |= {"no_mining": False, "mining": None, "paused": None, "read_again": []}
+    base |= {"backfill_days": None}
     base |= {"meeting_id": [], "recording_links": False}
     base |= {"retention_days": None, "retention_scope": None, "follow_store": False}
     base |= {"description": None, "tag": None, "add_tag": [], "remove_tag": []}
@@ -449,7 +450,8 @@ def test_list_names_each_held_retirement_on_stderr(
 ) -> None:
     """Fails when a source whose sync pass held a retirement is not named with its two
     counts and the command that accepts it, when a source that holds none or an answer
-    without the fields is named, or when stdout is no longer the op's answer."""
+    without the fields is named, when stdout is no longer the op's answer, or when the
+    line does not say that the last turn's time cut its absence check."""
     held = {"name": "wiki notes", "sync": {"status": "ok", "absent_held": 500, "copies": 1000}}
     fine = {"name": "decks", "sync": {"status": "ok", "absent_held": 0, "copies": 0}}
     answer = {"sources": [held, fine, {"name": "older", "sync": {"status": "ok"}}]}
@@ -471,6 +473,16 @@ def test_list_names_each_held_retirement_on_stderr(
     printed = capsys.readouterr()
     assert json.loads(printed.out) == answer | {"mirrored": True}
     assert printed.err.splitlines() == [line]
+    # A turn whose time cut its absence check used any acceptance it started with.
+    held["sync"] |= {"cut_reason": "absence_check"}
+    _answers(monkeypatch, 200, answer)
+    assert _run(["list", "--namespace", "team docs", "--org", "acme"]) == 0
+    cut = line.replace(
+        "retired. ",
+        "retired. The last turn ran out of time before it checked them, so an acceptance it "
+        "started with retired nothing. ",
+    )
+    assert capsys.readouterr().err.splitlines() == [cut]
 
 
 def test_sync_now_against_a_server_without_the_field_prints_the_next_pass(
@@ -1243,6 +1255,57 @@ def test_a_read_again_an_older_server_did_not_apply_ends_with_1(
     )
 
 
+def test_a_backfill_window_past_the_bound_is_an_argument_error(
+    tmp_path: Path, calls: list[Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    for argv in (
+        ["add", "--namespace", "eng", "--name", "eng", "--kind", "slack", "--link", SLACK_LINK],
+        ["update", "--namespace", "eng", "--name", "eng"],
+    ):
+        for days in ("3651", "-1", "ten"):
+            with pytest.raises(SystemExit) as refused:
+                _run([*argv, "--backfill-days", days])
+            assert refused.value.code == 2
+            assert "backfill days are 0 to 3,650" in capsys.readouterr().err
+    assert calls == []
+    args = _slack_args(tmp_path, extra=["--members-notified", "--backfill-days", "3650"])
+    assert cli._cmd_add(args) == 0
+    assert calls[0][1]["backfill_days"] == 3650
+
+
+def test_an_update_sends_the_backfill_window(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sent = _slack_server(monkeypatch, 200, {"name": "eng", "backfill_days": 3650})
+    assert cli._cmd_update(_command([*UPDATE_ENG, "--backfill-days", "3650"])) == 0
+    assert sent[0]["backfill_days"] == 3650 and "members_notified" not in sent[0]
+    # A new window is a change of its own: --pause refuses it before any call.
+    assert cli._cmd_update(_command([*UPDATE_ENG, "--backfill-days", "60", "--pause"])) == 2
+    assert len(sent) == 1
+
+
+def test_a_wider_window_without_the_attestation_prints_the_notice_and_the_command(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    refusal = {"code": "BAD_CONFIG", "reason": "members_not_notified", "notice": NOTICE}
+    _slack_server(monkeypatch, 422, {"detail": refusal | {"message": "members_notified: …"}})
+    assert cli._cmd_update(_command([*UPDATE_ENG, "--backfill-days", "400"])) == 1
+    lines = capsys.readouterr().err.strip().split("\n")
+    assert lines[0].startswith("Tell each channel's members") and NOTICE in lines
+    again = _command(shlex.split(lines[-1])[1:])
+    assert (again.backfill_days, again.members_notified) == (400, True)
+
+
+def test_a_backfill_window_an_older_server_did_not_apply_ends_with_1(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _slack_server(monkeypatch, 200, {"name": "eng", "ignored_args": ["backfill_days"]})
+    assert cli._cmd_update(_command([*UPDATE_ENG, "--backfill-days", "10"])) == 1
+    assert capsys.readouterr().err.strip() == (
+        "not applied by this server: backfill_days; try again after the upgrade"
+    )
+
+
 def _slack_source(sync: dict[str, Any], channels: list[dict[str, Any]]) -> dict[str, Any]:
     return {"name": "eng", "kind": "slack", "sync": sync, "channels": channels}
 
@@ -1469,6 +1532,18 @@ def test_the_kind_help_names_every_kind() -> None:
     add = parser._subparsers._group_actions[0].choices["source"]  # type: ignore[union-attr]
     text = add._subparsers._group_actions[0].choices["add"].format_help()  # type: ignore[union-attr]
     assert "gdrive, linear, notion, recording or slack" in " ".join(text.split())
+
+
+@pytest.mark.parametrize(
+    ("command", "then"),
+    [("add", "default docs, slides, pdf, pptx"), ("update", "replacing the stored file kinds")],
+)
+def test_the_include_help_names_every_drive_file_kind(command: str, then: str) -> None:
+    parser = argparse.ArgumentParser()
+    cli.register_knowledge_source_cli(parser.add_subparsers())
+    source = parser._subparsers._group_actions[0].choices["source"]  # type: ignore[union-attr]
+    text = " ".join(source._subparsers._group_actions[0].choices[command].format_help().split())  # type: ignore[union-attr]
+    assert f"(docs, slides, pdf, pptx, docx, sheets, xlsx, md, txt, csv, html), {then};" in text
 
 
 def _pending(confirmed_by: str | None = "human:ana@acme.com", **over: Any) -> dict[str, Any]:
@@ -2021,6 +2096,8 @@ def test_a_kind_option_is_typed_as_loom_call_types_the_field(
     assert cli._kind_options(["author_tags=true"]) == {"author_tags": True}
     assert cli._kind_options(["author_tags=false"]) == {"author_tags": False}
     assert cli._kind_options(["author_tags:=true"]) == {"author_tags": True}
+    both = cli._kind_options(["author_tags=false", "include_comments=true"])
+    assert both == {"author_tags": False, "include_comments": True}
     assert cli._kind_options([]) == {}
     capsys.readouterr()
 
@@ -2032,7 +2109,11 @@ def test_a_kind_option_is_typed_as_loom_call_types_the_field(
         ("author_tags:=tru", "author_tags: not JSON: 'tru'"),
         ("author_tags", "expected KEY=text or KEY:=json, got 'author_tags'"),
         ("=true", "expected KEY=text or KEY:=json, got '=true'"),
-        ("later_option=1", "later_option: not a kind option; known: author_tags"),
+        ("include_comments=on", "include_comments: expected true or false, got 'on'"),
+        (
+            "later_option=1",
+            "later_option: not a kind option; known: author_tags, include_comments",
+        ),
     ],
 )
 def test_a_kind_option_that_cannot_be_typed_is_refused_before_any_call(

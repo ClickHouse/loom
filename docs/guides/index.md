@@ -23,6 +23,8 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
   member's coding agent reads them with the token it already holds.
 - [Choose retrieval scope from the audience](audience-scoped-retrieval.md), so a reply
   in a shared conversation draws only on what its readers may see.
+- [Register another ClickHouse for live reads](live-clickhouse-registration.md) with a
+  read-only user, a sealed password and a vetted host.
 
 ## Put Loom to work
 

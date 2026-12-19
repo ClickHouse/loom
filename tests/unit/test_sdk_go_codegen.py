@@ -175,13 +175,15 @@ def test_a_write_addressed_by_key_does_not_take_the_clients_agent(op: str) -> No
 def test_retry_metadata_matches_every_registered_operation() -> None:
     _, client = build_sources()
     policies = {
-        name: (idempotent == "true", read_only == "true")
-        for name, idempotent, read_only in re.findall(
-            r'"([^"]+)":\s*\{idempotent: (true|false), readOnly: (true|false)\}', client
+        name: (idempotent == "true", read_only == "true", replays == "true")
+        for name, idempotent, read_only, replays in re.findall(
+            r'"([^"]+)":\s*\{idempotent: (true|false), readOnly: (true|false), '
+            r"replays: (true|false)\}",
+            client,
         )
     }
     assert policies == {
-        name: (op.idempotent, op.read_only) for name, op in OPERATIONS_BY_NAME.items()
+        name: (op.idempotent, op.read_only, op.replays) for name, op in OPERATIONS_BY_NAME.items()
     }
 
 

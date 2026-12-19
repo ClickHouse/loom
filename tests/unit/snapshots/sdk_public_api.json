@@ -228,7 +228,13 @@
         "list": [
           "project",
           "mine_only",
-          "limit"
+          "from_session",
+          "limit",
+          "key_prefixes",
+          "state",
+          "repo",
+          "branch",
+          "saved_within_days"
         ],
         "save": [
           "brief_key",
@@ -1498,6 +1504,27 @@
               "options"
             ],
             "review": [
+              "body",
+              "options"
+            ]
+          }
+        },
+        "live": {
+          "class": "LiveOps",
+          "methods": {
+            "source_add": [
+              "body",
+              "options"
+            ],
+            "source_list": [
+              "body",
+              "options"
+            ],
+            "source_remove": [
+              "body",
+              "options"
+            ],
+            "source_rotate": [
               "body",
               "options"
             ]
@@ -3742,6 +3769,7 @@
           "contains_whole",
           "include_hidden",
           "include_turns",
+          "coverage",
           "extra"
         ],
         "search_page": [
@@ -3760,6 +3788,7 @@
           "contains_whole",
           "include_hidden",
           "include_turns",
+          "coverage",
           "extra"
         ],
         "synthesize": [
@@ -4187,6 +4216,7 @@
           "include_duplicates",
           "exclude_keys",
           "explain",
+          "coverage",
           "extra"
         ],
         "search_trace": [

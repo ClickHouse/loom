@@ -634,4 +634,4 @@ def test_a_turn_whose_budget_store_is_down_sends_nothing(
     assert tracker.requests == [] and world.upserts == []
     detail = _detail(world)
     assert (detail["status"], detail["paused_until"]) == (BUDGET_UNAVAILABLE, "")
-    assert detail["status"] in source_store._PASSED_STATUSES  # the failing-sources read skips it
+    assert detail["status"] in source_store.PASSED_STATUSES  # the failing-sources read skips it

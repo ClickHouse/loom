@@ -224,6 +224,9 @@ _CENSUS: tuple[Substrate, ...] = (
     # Sealed provider setup is namespace configuration; retirement fences writers
     # before the settled deletion, including historical credential versions.
     Substrate("loom.knowledge_source_push", None, "knowledge_source_push.delete", None),
+    # A live source's specs: an admin's operation definitions, card text and golden
+    # parameters, deleted with the namespace beside the registrations.
+    Substrate("loom.live_specs", None, "live_sources.delete", None),
     # In the user scope `memory.tombstone` only stamps these rows, which the later steps
     # read the user's keys from; `memory.retire` owns them and deletes them.
     # A live summary built from the user's memories counts too: `memory.retire` retires
@@ -1032,6 +1035,9 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # Connection metadata and sealed credentials, no query text; removed so the source
     # cannot draft again into the erased namespace.
     "query_history_sources.delete": ("loom.query_history_sources",),
+    # Connection settings, a sealed credential and the target's schema description; no
+    # memory content. Removed so an erased namespace cannot be read again.
+    "live_sources.delete": ("loom.live_sources",),
     # A namespace's copy rules: namespace names, typed predicates and the owner's
     # subject; and each rule's last run: times, counts and codes. No memory
     # value in either; deleted for the destination and for the source alike, not counted.
@@ -1118,8 +1124,9 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.document_removals": (
         "Addresses, address hashes, causes, item times and hold numbers of removed "
-        "documents; no title or text. The record a privacy removal leaves so the purge and "
-        "knowledge.restore know why the document went."
+        "documents, with how each removal was decided: mechanisms, listing sizes and "
+        "digests, profile digests; no title or text. The record a removal or retirement "
+        "leaves so the purge and knowledge.restore know why the document went."
     ),
     # -- telemetry derived from the ledger -----------------------------------
     "loom_telemetry.sli_minute": (

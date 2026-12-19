@@ -162,6 +162,24 @@ async def test_a_section_past_the_deadline_is_cut_off_and_its_peers_are_served(
     assert all(r.leg.ms is not None for r in (results[0], results[2]))
 
 
+async def test_a_section_reads_what_is_left_of_its_deadline(
+    registry: Callable[..., None],
+) -> None:
+    """A section that bounds a wait of its own reads the deadline `run_sections` runs it
+    under (`time_left`), and nothing outside a section does: fails when a section reads
+    no deadline, another's, or the deadline leaks past the sections."""
+
+    async def left() -> float:
+        return sections.time_left()
+
+    registry(_Stub("memory", left))
+    results = await run_sections(_plan("memory"), _At(5.0))
+    assert 4.0 < results[0].value <= 5.0
+    assert sections.time_left() == math.inf
+    results = await run_sections(_plan("memory"), NO_DEADLINE)
+    assert results[0].value == NO_DEADLINE.left()
+
+
 async def test_a_failed_section_is_unavailable_with_its_code(
     registry: Callable[..., None],
 ) -> None:
@@ -354,8 +372,8 @@ def reads(monkeypatch: pytest.MonkeyPatch) -> _Reads:
         got.asked.append("knowledge")
         return "knowledge"
 
-    async def published(*_args: Any) -> dict[str, Any]:
-        return {"results": [], "namespaces_skipped": got.knowledge_skipped}
+    async def published(*_args: Any) -> Any:
+        return fanout._Knowledge({"results": [], "namespaces_skipped": got.knowledge_skipped}, None)
 
     async def profile(*_args: Any, **_kwargs: Any) -> list[Any]:
         got.asked.append("profile")
@@ -478,9 +496,9 @@ async def test_a_finished_mirrored_knowledge_search_outlasts_a_section_cut_at_th
     async def scope(*_args: Any) -> tuple[str, ReadPlan]:
         return "knowledge", ReadPlan(ORG, marked=True)
 
-    async def published(*_args: Any) -> dict[str, Any]:
+    async def published(*_args: Any) -> Any:
         await asyncio.sleep(0.05)  # the check reads the items' keys again
-        return {"results": []}
+        return fanout._Knowledge({"results": []}, None)
 
     cancelled: list[str] = []
     reads.memory = _blocking(cancelled, "memory")
@@ -656,6 +674,54 @@ async def test_the_fanout_names_unread_namespaces_on_each_leg(reads: _Reads) -> 
         "conversations": ("partial", "fanout_limit", ["team-y"]),
     }
     assert not finish_coverage(cov, empty=True, view="summary").complete
+
+
+async def test_the_documents_leg_carries_its_sources_withheld_copies_and_floor_trim(
+    reads: _Reads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the answer drops the source states read beside the knowledge search,
+    the copies its reads withheld, or the hits its similarity floor dropped."""
+    from server.core.read_envelope import SourceCoverage
+    from server.knowledge.app import coverage_sources, coverage_tally
+
+    behind = SourceCoverage(name="wiki", kind="web", state="behind")
+
+    async def sources(*_args: Any, **_kwargs: Any) -> list[SourceCoverage]:
+        return [behind]
+
+    async def knowledge(*_args: Any) -> str:
+        coverage_tally.add_withheld("unverified_copy", [("docs", "copy-a"), ("docs", "copy-a")])
+        return "knowledge"
+
+    async def published(*_args: Any) -> Any:
+        section = {"results": [], "namespaces_skipped": [], fanout.BELOW_FLOOR_DROPPED: 2}
+        return fanout._Knowledge(section, None)
+
+    monkeypatch.setattr(coverage_sources, "coverage_sources", sources)
+    monkeypatch.setattr(fanout, "_run_knowledge", knowledge)
+    monkeypatch.setattr(fanout, "_published_knowledge", published)
+    plan = await search_plan(org=ORG, namespace=HOME, query="deploy day", namespace_scope="this")
+    _, cov = await fanout.search_sections(plan, NO_DEADLINE)
+    finished = finish_coverage(cov, empty=True, view="full")
+    assert finished.sources == [behind]
+    assert finished.withheld == {"unverified_copy": 1}
+    assert finished.trimmed == {"below_floor": 2}
+    assert not finished.complete
+
+
+async def test_unread_source_states_leave_the_documents_leg_partial(
+    reads: _Reads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.knowledge.app import coverage_sources
+
+    async def unread(*_args: Any, **_kwargs: Any) -> coverage_sources.SourcesUnread:
+        return coverage_sources.SourcesUnread(ConnectionError("store down"))
+
+    monkeypatch.setattr(coverage_sources, "coverage_sources", unread)
+    plan = await search_plan(org=ORG, namespace=HOME, query="deploy day", namespace_scope="this")
+    _, cov = await fanout.search_sections(plan, NO_DEADLINE)
+    assert _legs(cov)["knowledge"] == ("partial", "sources_unread")
+    assert cov.sources == []
 
 
 async def test_a_leading_home_fact_holds_back_hits_on_their_legs(

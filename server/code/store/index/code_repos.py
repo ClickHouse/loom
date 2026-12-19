@@ -13,7 +13,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from server.code.store.index.base import CodeRepoBase
-from server.core import pg, pg_code_repos
+from server.core import governance_journal, pg, pg_code_repos
 
 
 class CodeReposMixin(CodeRepoBase):
@@ -118,10 +118,13 @@ class CodeReposMixin(CodeRepoBase):
         return frozenset(str(r["namespace"]) for r in rows)
 
     async def insert_code_repo_row(self, row: dict[str, Any]) -> None:
-        if pg.enabled():
-            await pg_code_repos.put(row)
-            return
-        await self._ch.insert("loom.code_repos", [row])
+        async def write() -> None:
+            if pg.enabled():
+                await pg_code_repos.put(row)
+                return
+            await self._ch.insert("loom.code_repos", [row])
+
+        await governance_journal.governed_write("loom.code_repos", [row], write)
 
     async def deactivate_code_repo(self, org: str, ns: str) -> bool:
         """The active row → a new version with `active = false`, every column but the
@@ -129,6 +132,14 @@ class CodeReposMixin(CodeRepoBase):
         row is filtered in a subquery: a REPLACE alias is visible to the WHERE of its own
         SELECT, so `... REPLACE (false AS active) ... WHERE active` would test `false` and
         write nothing."""
+        return await governance_journal.governed_write(
+            "loom.code_repos",
+            [{"org": org, "namespace": ns}],
+            lambda: self._deactivate(org, ns),
+            sets={"active": False, "github_token_enc": ""},
+        )
+
+    async def _deactivate(self, org: str, ns: str) -> bool:
         if pg.enabled():
             return await pg_code_repos.deactivate(org, ns)
         row = await self._ch.query_one(

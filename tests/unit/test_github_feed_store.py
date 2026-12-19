@@ -10,12 +10,45 @@ import pytest
 
 from server.tracker.app import github_feed as app
 from server.tracker.domain import github_feed as domain
+from server.tracker.domain import linear_feed
 from server.tracker.store import github_feed as store
+from tests.unit import test_github_feed, test_linear_feed
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH
 
 NOW = datetime(2025, 1, 2, microsecond=123000, tzinfo=UTC)
 NOW_MS = int(NOW.timestamp()) * 1000 + NOW.microsecond // 1000
 IDENTITY = {name: "team" if name == "org" else "-" for name in store.IDENTITY}
+
+
+@pytest.mark.parametrize("table", ["github_issues", "github_prs"])
+def test_a_feed_table_and_view_name_no_upstream_id(table):
+    """An existing feed table has no `upstream_id`, so neither its DDL nor its view names it."""
+    assert "upstream_id" not in store.item_columns(table)
+    assert "upstream_id" not in store.item_view(table)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="no clickhouse binary")
+@pytest.mark.asyncio
+async def test_a_fed_row_inserts_into_the_table_the_feed_creates(tmp_path):
+    """A GitHub issue and PR and a Linear issue insert into the tables the feed's own DDL
+    creates: a row naming a column the table lacks would fail every publication."""
+    ch = KeptCH(tmp_path, *(s for s in store.statements() if s.startswith("CREATE TABLE")))
+    github, linear = "widgets/repo", "acme/ENG"
+    for table, row, repo in (
+        ("feed_issues", domain.item_row(github, test_github_feed.item(7), is_pr=False), github),
+        ("feed_prs", domain.item_row(github, test_github_feed.item(8), is_pr=True), github),
+        (
+            "feed_issues",
+            linear_feed.item_row(linear, test_linear_feed.issue(), test_linear_feed.TEAM),
+            linear,
+        ),
+    ):
+        await store.put_items(ch, table, [row], IDENTITY, repo)
+    issues = await ch.query_all("SELECT source_id FROM feed_issues ORDER BY source_id")
+    prs = await ch.query_all("SELECT source_id FROM feed_prs")
+    assert [r["source_id"] for r in issues] == ["acme/ENG#7", "widgets/repo#7"]
+    assert [r["source_id"] for r in prs] == ["widgets/repo#8"]
 
 
 @pytest.mark.asyncio

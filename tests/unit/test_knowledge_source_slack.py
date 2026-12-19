@@ -31,6 +31,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceUpdateInput,
 )
 from server.knowledge.app import (
+    archive_import,
     slack_sources,
     source_controls,
     source_draw,
@@ -125,11 +126,12 @@ def world(fake: _Store, monkeypatch: pytest.MonkeyPatch, upstream_budgets: FakeB
     now = [T0 + timedelta(days=1)]
     monkeypatch.setattr(source_sync_slack, "utc_now", lambda: now[0])
     slack_sources._CONFIG_LOST.clear()  # each test logs a lost config once
-    fleet: dict[str, Any] = {"ready": True, "asked": []}
+    # Not ready: every live process runs `runs` and no later migration.
+    fleet: dict[str, Any] = {"ready": True, "asked": [], "runs": domain.SLACK_SOURCE_MIGRATION - 1}
 
     async def _fleet_at(ch: Any, migration: int) -> bool:
         fleet["asked"].append(migration)
-        return bool(fleet["ready"]) or migration < domain.SLACK_SOURCE_MIGRATION
+        return bool(fleet["ready"]) or migration <= fleet["runs"]
 
     monkeypatch.setattr(machines, "fleet_at", _fleet_at)
     monkeypatch.setattr("server.core.ch.get_client", lambda: None)
@@ -151,6 +153,11 @@ def world(fake: _Store, monkeypatch: pytest.MonkeyPatch, upstream_budgets: FakeB
         return ()
 
     monkeypatch.setattr(source_exclusions, "held", _no_exclusions)
+
+    async def _no_jobs(src: KnowledgeSource) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(archive_import, "jobs_for_inspect", _no_jobs)
     w = _World(
         slack=api,
         store=fake,
@@ -280,6 +287,11 @@ def test_the_slack_gate_names_its_migration_file() -> None:
     assert names == [f"{domain.SLACK_SOURCE_MIGRATION:03d}_slack_source_gate.sql"]
 
 
+def test_the_backfill_gate_names_its_migration_file() -> None:
+    names = [p.name for p in MIGRATIONS.glob("*_slack_backfill_bound_gate.sql")]
+    assert names == [f"{domain.SLACK_BACKFILL_MIGRATION:03d}_slack_backfill_bound_gate.sql"]
+
+
 def test_a_channel_item_is_upper_cased_and_a_listed_read_from_dropped() -> None:
     assert domain.parse_items("slack", [{"type": "channel", "id": " c0123abcd "}]) == [
         {"type": "channel", "id": DESIGN}
@@ -350,9 +362,10 @@ def test_the_notice_says_what_loom_reads_who_sees_it_and_how_to_be_left_out() ->
         "the 30 days before today, so that people and agents with access to Engineering in "
         "Loom can search and cite them. A language model reads them to find decisions. Loom "
         "keeps a thread for 90 days after its last message, and removes any message deleted "
-        "here. To exclude a thread from Loom, add the :no_entry_sign: reaction to its first "
-        "message. To have a thread excluded or your words removed, reply to the person who "
-        "posted this. If you use Loom, you can also choose Ask to remove… on the thread."
+        "here unless it is older than every message Slack still shows. To exclude a thread "
+        "from Loom, add the :no_entry_sign: reaction to its first message. To have a thread "
+        "excluded or your words removed, reply to the person who posted this. If you use "
+        "Loom, you can also choose Ask to remove… on the thread."
     )
 
 
@@ -362,7 +375,7 @@ def test_each_variant_of_the_notice_drops_or_words_its_sentence() -> None:
     assert "the day before today" in _notice(backfill_days=1)
     assert "language model" not in _notice(mining=False)
     plain = _notice()
-    assert "while they are in Slack" in plain and "reaction" not in plain
+    assert "Loom keeps the messages, and removes" in plain and "reaction" not in plain
     for text in (from_now, plain, _notice(mining=False)):
         assert "[" not in text and "{" not in text
 
@@ -504,6 +517,27 @@ def test_an_add_waits_for_every_process_to_know_the_kind(world: _World) -> None:
     assert world.slack.requests == [] and world.store.rows == {}
 
 
+@pytest.mark.parametrize("days", [366, domain.MAX_BACKFILL_DAYS])
+def test_a_window_over_365_days_waits_for_every_process_to_know_it(
+    world: _World, days: int
+) -> None:
+    """Fails when a window an older build reads as unknown is stored while one runs: that
+    build would read nothing before each channel's read_from."""
+    world.fleet.update(ready=False, runs=domain.SLACK_BACKFILL_MIGRATION - 1)
+    detail = _refusal(app.handle_knowledge_source_add(_add(backfill_days=days)))
+    assert (detail["code"], detail["reason"]) == ("OVERLOADED", "rollout_incomplete")
+    assert world.slack.requests == [] and world.store.rows == {}
+    src = _added(world, backfill_days=365)
+    assert src.config["backfill_days"] == 365
+    detail = _refusal(app.handle_knowledge_source_update(_update(backfill_days=400)))
+    assert detail["reason"] == "rollout_incomplete"
+    assert _stored(world).config == src.config and world.slack.requests == []
+    world.fleet["runs"] = domain.SLACK_BACKFILL_MIGRATION
+    update = _update(backfill_days=days, members_notified=True)
+    assert asyncio.run(app.handle_knowledge_source_update(update)).backfill_days == days
+    assert _stored(world).config["backfill_days"] == days
+
+
 def test_every_channel_that_cannot_be_read_is_named(world: _World) -> None:
     world.slack.channel(LEADERSHIP, "leadership", private=True)
     world.slack.channel(RANDOM, "random", external=True)
@@ -610,8 +644,11 @@ def test_an_add_with_options_a_slack_source_has_not_is_refused(
 
 
 def test_backfill_days_is_bounded_on_the_wire() -> None:
-    with pytest.raises(ValueError):
-        _add(backfill_days=366)
+    with pytest.raises(ValueError, match="3650"):
+        _add(backfill_days=3651)
+    with pytest.raises(ValueError, match="3650"):
+        _update(backfill_days=3651)
+    assert _add(backfill_days=3650).backfill_days == _update(backfill_days=3650).backfill_days
 
 
 def test_another_kind_takes_neither_slack_option(world: _World) -> None:
@@ -878,7 +915,13 @@ def test_an_update_naming_nothing_is_refused(world: _World) -> None:
 
 @pytest.mark.parametrize("paused", [None, True])
 @pytest.mark.parametrize(
-    "option", [{"members_notified": False}, {"optout_reaction": ""}, {"optout_reaction": "x"}]
+    "option",
+    [
+        {"members_notified": False},
+        {"optout_reaction": ""},
+        {"optout_reaction": "x"},
+        {"backfill_days": 60},
+    ],
 )
 def test_a_slack_option_on_another_kind_is_refused_before_anything_else(
     fake: _Store, paused: bool | None, option: dict[str, Any]
@@ -890,7 +933,7 @@ def test_a_slack_option_on_another_kind_is_refused_before_anything_else(
     detail = _refusal(app.handle_knowledge_source_update(body))
     assert detail["code"] == "BAD_CONFIG"
     assert detail["message"] == (
-        "members_notified, read_again and optout_reaction: options of a slack source"
+        "members_notified, read_again, optout_reaction and backfill_days: options of a slack source"
     )
 
 
@@ -992,6 +1035,193 @@ def test_list_and_inspect_answer_channels_backfill_and_notice(world: _World) -> 
         assert [(c.id, c.name, c.status) for c in entry.channels] == [(DESIGN, "design", "ok")]
         assert (entry.backfill_days, entry.notice) == (30, _notice())
     assert TOKEN not in listed.model_dump_json() + seen.model_dump_json()
+
+
+def _listed(world: _World) -> Any:
+    """The source's list entry and its inspect answer."""
+    listed = asyncio.run(
+        app.handle_knowledge_source_list(KnowledgeSourceListInput(org=ORG, namespace=NS))
+    )
+    seen = asyncio.run(
+        app.handle_knowledge_source_inspect(
+            KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="eng-slack")
+        )
+    )
+    return listed.sources[0], seen
+
+
+def test_the_read_floor_is_the_window_or_a_shorter_retention() -> None:
+    assert slack_domain.read_floor_days(3650, 0) == 3650
+    assert slack_domain.read_floor_days(3650, 400) == 400
+    assert slack_domain.read_floor_days(30, 400) == 30
+    # The window is written with no separator, and the notice says a copy older than all
+    # Slack shows stays.
+    assert _notice() == (
+        "Loom now reads the public messages of this channel, including threads started in "
+        "the 30 days before today, so that people and agents with access to Engineering in "
+        "Loom can search and cite them. A language model reads them to find decisions. "
+        "Loom keeps the messages, and removes any message deleted here unless it is older "
+        "than every message Slack still shows. To have a thread excluded or your words "
+        "removed, reply to the person who posted this. If you use Loom, you can also choose "
+        "Ask to remove… on the thread."
+    )
+    assert "the 3650 days before today" in _notice(3650)
+
+
+def test_list_and_inspect_answer_a_ten_year_read_floor_per_channel(world: _World) -> None:
+    _added(world, backfill_days=3650)
+    floor = (T0 - timedelta(days=3650)).date().isoformat()
+    for entry in _listed(world):
+        assert (entry.backfill_days, entry.read_floor_days) == (3650, 3650)
+        assert [(c.read_from, c.read_floor) for c in entry.channels] == [(T0.isoformat(), floor)]
+        assert "the 3650 days before today" in entry.notice
+
+
+def test_a_shorter_retention_is_the_read_floor_and_the_notice_keeps_the_window(
+    world: _World,
+) -> None:
+    """Fails when the notice names the retention's read floor instead of the window: a
+    retention cleared later, which asks nobody, would read further back than members
+    were told."""
+    src = _added(world, backfill_days=3650)
+    world.set_controls(src, retention_days=400)
+    for entry in _listed(world):
+        assert (entry.backfill_days, entry.read_floor_days) == (3650, 400)
+        assert entry.channels[0].read_floor == (T0 - timedelta(days=400)).date().isoformat()
+        assert "the 3650 days before today" in entry.notice
+        assert "keeps a thread for 400 days after its last message" in entry.notice
+
+
+def test_a_channel_shows_what_its_last_completed_walk_saw(world: _World) -> None:
+    src = _added(world)
+    entry = _detail(world)["slack_channels"][DESIGN]
+    seen = slack_domain.ts_of(T0 - timedelta(days=20))
+    entry.update(oldest_seen=seen, beyond_api_window="7")
+    state = world.store.states["eng-slack"]
+    state["detail"] = json.dumps(_detail(world) | {"slack_channels": {DESIGN: entry}})
+    [channel] = _listed(world)[0].channels
+    assert (channel.oldest_seen, channel.beyond_api_window) == ("2026-11-23", 7)
+    # An entry made for another read_from (the channel was read again) shows none of it.
+    entry["read_from"] = (T0 - timedelta(days=1)).isoformat()
+    state["detail"] = json.dumps(_detail(world) | {"slack_channels": {DESIGN: entry}})
+    [channel] = slack_sources.channels_answer(
+        src, _detail(world), backfill_days=30, retention_days=0
+    )
+    assert (channel.oldest_seen, channel.beyond_api_window) == ("", 0)
+
+
+def test_a_wider_window_needs_the_attestation_and_asks_for_a_full_pass(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = _added(world)
+    before = (dict(src.config), _detail(world))
+    reads: list[str] = []
+    controls_of = slack_sources.source_controls.controls_of
+
+    async def _counted(source: KnowledgeSource) -> Controls:
+        reads.append(source.name)
+        return await controls_of(source)
+
+    monkeypatch.setattr(slack_sources.source_controls, "controls_of", _counted)
+    detail = _refusal(app.handle_knowledge_source_update(_update(backfill_days=3650)))
+    assert (detail["code"], detail["reason"]) == ("BAD_CONFIG", "members_not_notified")
+    assert detail["notice"] == _notice(3650)
+    assert len(reads) == 1  # read once for the floors and the notice
+    # Every kept channel reads further back: its members are told too.
+    assert detail["channels"] == [{"id": DESIGN, "name": "design", "status": "ok"}]
+    assert (_stored(world).config, _detail(world)) == before
+    out = asyncio.run(
+        app.handle_knowledge_source_update(_update(backfill_days=3650, members_notified=True))
+    )
+    assert (out.backfill_days, out.read_floor_days, out.notice) == (3650, 3650, _notice(3650))
+    assert out.channels[0].read_floor == (T0 - timedelta(days=3650)).date().isoformat()
+    # Each channel keeps its read_from: its floor moves down by the difference.
+    assert _stored(world).items == src.items
+    assert _stored(world).config["backfill_days"] == 3650
+    state = _detail(world)
+    assert state["slack_config"] == {"team_id": TEAM, "backfill_days": 3650}
+    assert state["full"] is True and state["requested_at"]
+    assert state["slack_channels"] == before[1]["slack_channels"]
+    assert world.slack.requests == []
+
+
+def _asked(world: _World) -> tuple[Any, Any]:
+    """The source's pending sync request: its stamp and whether it is a full pass."""
+    state = _detail(world)
+    return state.get("requested_at"), state.get("full")
+
+
+def test_a_wider_window_under_a_shorter_retention_is_attested_and_reads_nothing_more(
+    world: _World,
+) -> None:
+    """Fails when a wider window the retention keeps every floor from following asks for
+    a full pass, or skips the attestation of the notice that names it."""
+    src = _added(world)
+    world.set_controls(src, retention_days=7)
+    asked = _asked(world)
+    detail = _refusal(app.handle_knowledge_source_update(_update(backfill_days=60)))
+    assert detail["reason"] == "members_not_notified"
+    assert "the 60 days before today" in detail["notice"]
+    out = asyncio.run(
+        app.handle_knowledge_source_update(_update(backfill_days=60, members_notified=True))
+    )
+    assert (out.backfill_days, out.read_floor_days) == (60, 7)
+    assert _detail(world)["slack_config"]["backfill_days"] == 60
+    assert _asked(world) == asked
+
+
+def test_a_wider_window_asks_no_pass_where_the_retention_holds_every_floor(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a wider window asks for a full pass though each channel was added long
+    enough ago that the retention's cut-off is its floor under both windows: a walk that
+    reads nothing more."""
+    src = _added(world)
+    world.set_controls(src, retention_days=60)
+    asked = _asked(world)
+    monkeypatch.setattr(slack_sources, "utc_now", lambda: T0 + timedelta(days=100))
+    body = _update(backfill_days=90, members_notified=True)
+    out = asyncio.run(app.handle_knowledge_source_update(body))
+    assert (out.backfill_days, out.read_floor_days) == (90, 60)
+    assert out.channels[0].read_floor == (T0 + timedelta(days=40)).date().isoformat()
+    assert _asked(world) == asked
+
+
+def test_a_narrower_window_needs_no_attestation_and_removes_nothing(world: _World) -> None:
+    src = _added(world, backfill_days=90)
+    asked = _asked(world)
+    out = asyncio.run(app.handle_knowledge_source_update(_update(backfill_days=7)))
+    assert (out.backfill_days, out.read_floor_days, out.removed) == (7, 7, [])
+    assert _stored(world).items == src.items and _stored(world).config["backfill_days"] == 7
+    # Its config copy is written; no floor moves down, so no pass is asked.
+    assert _detail(world)["slack_config"]["backfill_days"] == 7
+    assert _asked(world) == asked
+    # The same window again changes nothing.
+    out = asyncio.run(app.handle_knowledge_source_update(_update(backfill_days=7)))
+    assert out.backfill_days == 7
+
+
+def test_an_added_channel_keeps_the_full_pass_a_wider_window_asked(world: _World) -> None:
+    """Fails when a later update's own sync request turns a waiting full pass into a plain
+    one: the wider floor would wait for the next daily walk."""
+    _added(world)
+    body = _update(backfill_days=3650, members_notified=True)
+    asyncio.run(app.handle_knowledge_source_update(body))
+    assert _asked(world)[1] is True
+    link = f"https://acme.slack.com/archives/{LEADERSHIP}"
+    body = _update(add_links=[link], members_notified=True)
+    asyncio.run(app.handle_knowledge_source_update(body))
+    assert set(_detail(world)["slack_channels"]) == {DESIGN, LEADERSHIP}
+    assert _asked(world)[1] is True
+
+
+def test_the_update_audit_row_records_the_window(world: _World) -> None:
+    _added(world)
+    body = _update(backfill_days=60, members_notified=True)
+    out = asyncio.run(app.handle_knowledge_source_update(body))
+    subject = app.source_update_audit_subject(body, out.model_dump())
+    assert subject["backfill_days"] == 60 and subject["members_notified"] is True
+    assert subject["notice_sha256"] == sha256_text(_notice(60))
 
 
 # ---- the sync turn ----------------------------------------------------------------------
@@ -1099,7 +1329,7 @@ def test_a_turn_whose_budget_store_is_down_sends_nothing(
     source_sync._budget_ending(src, turn, draws)
     assert world.slack.requests == []
     assert (turn.status, turn.paused_until) == (domain.BUDGET_UNAVAILABLE, "")
-    assert turn.status in store._PASSED_STATUSES  # the failing-sources read skips it
+    assert turn.status in store.PASSED_STATUSES  # the failing-sources read skips it
 
 
 def test_a_scope_added_later_ends_the_turn_after_auth_test(

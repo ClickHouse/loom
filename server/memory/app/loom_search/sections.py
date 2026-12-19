@@ -4,7 +4,8 @@ coverage leg.
 
 A section never reads the clock. `run_sections` owns the one `Deadline`: what is left of
 the op's latency budget less a fixed reserve for assembling and rendering the answer, and
-never less than a short window after the request's preparation. A section still running
+never less than a short window after the request's preparation; a section that bounds a
+wait of its own by it reads what is left (`time_left`). A section still running
 then is cancelled, its reads stop in ClickHouse (`ch.stops_when_cut`), and it is reported
 `cut_off` with reason `deadline` while its finished peers are served; a wait in it that
 can fail open, the local reranker's for its slot, ends first (`cut_deadline`). A section
@@ -21,14 +22,16 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import time
 from collections.abc import Awaitable, Callable, Collection, Iterable
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from server.core import ch, cut_deadline
 from server.core.background import retrieve_task
-from server.core.errors import LoomServerError, caller_text
+from server.core.errors import LoomServerError, caller_text, error_code
 from server.core.read_envelope import (
     Applied,
     CoverageView,
@@ -44,6 +47,7 @@ from server.observability.budgets import request_time_left_s
 if TYPE_CHECKING:
     from server.knowledge.app.repo_docs import RepoSearchRequest
     from server.knowledge.app.source_access import ReadPlan
+    from server.live.domain.model import LegResult
     from server.memory.api.models_loom_search import SearchInput
     from server.memory.app.loom_search.tracker_leg import TrackerSearchPlan
 
@@ -136,6 +140,16 @@ class Earlier:
         return self.deadline.left() - self.by_s
 
 
+# The deadline of the sections `run_sections` started, in each section's context.
+_deadline: ContextVar[Deadline | None] = ContextVar("search_section_deadline", default=None)
+
+
+def time_left() -> float:
+    """Seconds left before the running section's deadline; `math.inf` outside a section."""
+    deadline = _deadline.get()
+    return math.inf if deadline is None else deadline.left()
+
+
 @dataclass
 class SectionResult:
     """One section's answer and its coverage leg."""
@@ -152,6 +166,8 @@ class SectionResult:
     error: BaseException | None = None
     # Legs the section ran besides its own, listed after it: one per live source.
     legs: list[LegCoverage] = field(default_factory=list)
+    # What those live legs served, for the answer's read receipts.
+    live_legs: tuple[LegResult, ...] = ()
 
 
 class Section(Protocol):
@@ -190,7 +206,7 @@ def failed(name: str, error: BaseException) -> SectionResult:
     code. Its section shows `caller_text(error)`: a Loom error's code and text, any other
     error's kind alone. `note_dropped` names it in `degraded`."""
     state: LegState = "cut_off" if isinstance(error, TimeoutError) else "unavailable"
-    reason = "timeout" if state == "cut_off" else _code(error)
+    reason = "timeout" if state == "cut_off" else error_code(error)
     leg = LegCoverage(leg=name, state=state, reason=reason)
     return SectionResult(name, {"error": caller_text(error), "results": []}, leg, error=error)
 
@@ -233,13 +249,18 @@ async def run_sections(plan: SearchPlan, deadline: Deadline) -> list[SectionResu
             runs.append(section)
         else:
             results[name] = SectionResult(name, None, skipped)
-    # A cancelled section's reads stop on the server too, not only its wait, and a wait in
-    # it that can fail open ends before the cut (`cut_deadline`).
-    with ch.stops_when_cut(), cut_deadline.cut_by(deadline.left):
-        tasks = {
-            s.name: asyncio.create_task(_timed(s, plan), name=f"search.query.{s.name}")
-            for s in runs
-        }
+    # A cancelled section's reads stop on the server too, not only its wait; each task
+    # takes the deadline in its context (`time_left`), and a wait in it that can fail open
+    # ends before the cut (`cut_deadline`).
+    started = _deadline.set(deadline)
+    try:
+        with ch.stops_when_cut(), cut_deadline.cut_by(deadline.left):
+            tasks = {
+                s.name: asyncio.create_task(_timed(s, plan), name=f"search.query.{s.name}")
+                for s in runs
+            }
+    finally:
+        _deadline.reset(started)
     pending = await _wait_until(tasks.values(), deadline)
     for name, task in tasks.items():
         results[name] = _cut(name) if task in pending else _outcome(name, task)
@@ -323,7 +344,3 @@ def _outcome(name: str, task: asyncio.Task[SectionResult]) -> SectionResult:
 def _cut(name: str) -> SectionResult:
     leg = LegCoverage(leg=name, state="cut_off", reason="deadline")
     return SectionResult(name, {"results": [], "cut_off": "deadline"}, leg)
-
-
-def _code(error: BaseException) -> str:
-    return error.code if isinstance(error, LoomServerError) else "INTERNAL_ERROR"

@@ -132,11 +132,11 @@ def test_burst_never_waits_on_the_sender(sender: Any) -> None:
     awaits the insert (the burst would never return), when a queued row of a marked
     answer lacks its record time, or when rows past the queue bound are not dropped and
     counted."""
-    notes: rr.Notes = {}
+    bag = rr._Bag()
 
     async def go() -> tuple[int, list[dict[str, Any]]]:
         sender.release = asyncio.Event()
-        token = rr._notes.set(notes)
+        token = rr._notes.set(bag)
         try:
             for n in range(_ROWS_AN_ANSWER):
                 rr.note_memory("n", f"k{n}", version=n + 1, sha256=SHA)
@@ -147,7 +147,7 @@ def test_burst_never_waits_on_the_sender(sender: Any) -> None:
             for n in range(_ANSWERS_A_SECOND):
                 # Every other answer is one for another time.
                 out = SimpleNamespace(coverage=_block(at) if n % 2 else None)
-                rr._record("memory.bulk_get", _INPUT, out, None, notes)
+                rr._record("memory.bulk_get", _INPUT, out, None, bag)
             # The sender takes what has queued and waits in the store.
             await asyncio.sleep(0)
             await asyncio.sleep(0)

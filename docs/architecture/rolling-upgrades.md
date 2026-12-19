@@ -2016,7 +2016,12 @@ in ClickHouse as before.
      `ALTER TABLE loom.documents MATERIALIZE COLUMN source_link, MATERIALIZE COLUMN dated_at`:
      each is a mutation that rewrites the column in every part, and nothing requires
      it. After a rollback N-1 keeps the columns and the stored keys and reads neither.
-     `tests/unit/test_document_dated_at.py` runs the migration's statements over rows
+     Migration 293 parses the date at millisecond precision in the range check: at
+     second precision ClickHouse 26.8 reads a date before 1970 as 1970-01-01 and the
+     check passes it. A changed expression rewrites no part, so a row stored under the
+     old one whose `source_modified_at` is before 1970 may keep the date 1970-01-01
+     until the same `MATERIALIZE COLUMN dated_at` rewrites it.
+     `tests/unit/test_document_dated_at.py` runs the migrations' statements over rows
      written before and after them; the mixed-version gate does not check this rule.
 
 107. **A replacing bulk load** (`replace` on `knowledge.bulk_add`, `unchanged` on its
@@ -6574,7 +6579,7 @@ in ClickHouse as before.
      process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
      ([how a table moves](storage-layout.md#how-a-table-moves)); `loom migrate` run before
-     the start runs them first. N names these thirty-nine steps:
+     the start runs them first. N names these steps, in this order:
      `queue_carried:delete_version_checks`, which carries the owed delete_version checks
      into Postgres jobs (rule 323), `run_claims_copied`, which copies the run id claims
      (rule 343), `tasks_copied`, which copies the live tasks and empties the lease KeeperMap
@@ -6614,7 +6619,18 @@ in ClickHouse as before.
      `table_copied:embedder_calibration`, which copy the similarity calibrations and keep
      the ClickHouse tables (rule 446), `head_copied:namespace_grants`, which copies the
      namespace grants into their Postgres head and leaves the ClickHouse rows frozen (rule
-     496), `heads_copied:knowledge_sources`, `heads_copied:knowledge_source_push` and
+     496), `head_copied:principal_groups` and `head_copied:collections`, which copy the
+     groups with their members and the collection tree into their Postgres heads and leave
+     the ClickHouse rows frozen (rule 504), `table_copied:runtime_overrides`, which copies
+     every runtime override (rate limits, budgets, live settings, org quotas and in-flight
+     caps) and leaves the ClickHouse table unread, `table_copied:provider_configuration`,
+     which copies the provider configuration and keeps the ClickHouse table (when a boot
+     or `loom migrate` applies migration files, the migration fence runs it first, ahead
+     of the other steps), `table_copied:org_model_calls`, which copies each org's
+     model-call switch but those of orgs deleting or deleted,
+     `table_copied:namespace_types`, which copies the namespaces' memory types but those of
+     orgs deleting or deleted and keeps the ClickHouse table,
+     `heads_copied:knowledge_sources`, `heads_copied:knowledge_source_push` and
      `heads_copied:knowledge_mirrors`, the document-source registry's copies (rule 454),
      `heads_copied:knowledge_source_retirements` and
      `heads_copied:knowledge_source_exclusions`, the retirement queue's and the exclusion
@@ -10772,6 +10788,124 @@ in ClickHouse as before.
      row. Nothing is stored but the page, which expires, so a rollback leaves nothing
      behind. `tests/unit/test_search_date_window.py` and `tests/unit/test_applied_fields.py`
      check N's side; the mixed-version gate does not check this rule.
+
+524. **Receipts of list reads, source copies and live legs** (rows of
+     `loom.read_receipts` and `loom.read_receipts_private`, no migration, no column): N
+     writes a `list_entry` receipt for each entry a `memory.list` or `knowledge.list`
+     answer lists, a `source_copy` receipt for a source's copy `knowledge.get` serves,
+     and `live_op` and `live_item` receipts for each live leg an answer served from
+     ([read receipts](read-receipts.md#kinds)). N keeps a note made under private work and
+     files its answer in the private store, and over MCP labels `knowledge.list` with the
+     session's run. N-1 writes none of those rows, drops such a note and labels no
+     `knowledge.list`. While both serve, such a read has receipts or none by the replica
+     that answered, and a missing receipt means "not recorded". N's `run.reliance` lists
+     memory, document, skill and catch-up rows alone; N-1's lists every kind under a
+     run's label, so through an N-1 replica a run that listed a namespace also lists each
+     entry, under its kind. Both builds erase the rows by namespace and by reader. No gate
+     holds the rollout and a rollback has nothing to undo.
+     `tests/unit/test_list_receipts.py`, `tests/unit/test_source_copy_receipts.py` and
+     `tests/unit/test_live_receipts.py` check N's side; the mixed-version gate does not
+     check this rule.
+
+525. **Live source registrations** (`loom.live_sources` and `loom.live_specs`, migration
+     `290_live_sources.sql`): N-1 answers `live.source.add`, `.rotate`, `.remove` and
+     `.list` as unknown operations and reads and writes nothing in either table. Its
+     namespace erasure has no `live_sources.delete` step, and its in-use check of a
+     namespace name does not read `loom.live_sources`. So while any live replica's schema
+     version is below 290, or no heartbeat has been read, N refuses an add, a rotate and
+     an applied remove with 503 `OVERLOADED` (reason `rollout_incomplete`,
+     `retry_after_s: 30`) and writes nothing (`registrations.require_fleet`). An add and a
+     rotate read the fleet before their checklist and again under the namespace's claim;
+     a remove reads it before it takes the claim. A dry-run remove and `live.source.list`
+     are served, over an empty table. No row exists before the fleet is on N, so a roll
+     forward leaves nothing for N-1's erasure to miss. After a rollback the rows stay
+     stored, their credentials sealed, and nothing reads them. A namespace erasure N-1
+     runs leaves the namespace's registrations (host, login, sealed credential), and N-1
+     lets the deleted name be created again while they remain, so once N serves the new
+     owner's namespace holds them: request the erasure again once N serves alone, before
+     the name is reused ([live broker](live-broker.md#rolling-upgrades), the
+     [rollback note](../operations/upgrades.md#rollback)).
+     `tests/unit/test_live_sources.py` checks the refusal; the mixed-version gate does
+     not check this rule.
+526. **Drive spreadsheets, text files and comments** (`291_gdrive_formats_gate.sql`, no
+     statement; `GDRIVE_FORMATS_MIGRATION`). N's `gdrive` sources take the file kinds
+     `sheets`, `xlsx`, `md`, `txt`, `csv` and `html` (`GDRIVE_FORMATS`) and the option
+     `include_comments`. N-1's listing maps each kind of a source's `include` to its type
+     and fails the turn on one it does not know, and N-1 writes a copy without its
+     comments, at a revision N then skips until the file changes. So an `add` or `update`
+     that names one of those kinds in the config's `include` or a filter's `kinds`, or
+     sends `include_comments`, on the shared, crawl or connected path, answers 503
+     `OVERLOADED` (`reason: "rollout_incomplete"`, `retry_after_s` 30) and writes nothing
+     until `machines.fleet_at` says every live process runs the gate migration
+     (`source_gates.gate_of`, and `OptionSpec.gate` for the option); a call that names
+     only the older kinds is not gated by it. An N-1 replica refuses such a call itself:
+     an unknown `include` value with `BAD_CONFIG`, an unknown key of `kind_options` with a
+     validation error. The answer fields `sync.too_large`, `sync.comments_cut` and
+     `sync.comments_unread` are additive, and N-1 keeps the sync-state keys it does not
+     know. Rolled back to N-1, a source that names a new kind fails its turns and retires
+     nothing until the kind is removed, and N-1 reads `include_comments` as a stored key
+     it does not know and writes copies without comments.
+     `tests/unit/test_knowledge_source_gdrive_gate.py` checks the gate; the mixed-version
+     gate does not.
+527. **How a removal was decided** (`292_document_removal_mechanism.sql`, four columns of
+     `loom.document_removals` with defaults): nothing is gated. N names on every removal
+     record its mechanism, a listing's count and digest and the profile digest, and
+     records each page of a source's retirement as restorable records, `candidate` before
+     the deletes and `removed` or `cancelled` after. N-1 writes its records with the
+     defaults, which N reads as naming no mechanism (`-` in the inspect counts), and a
+     rewrite N makes of such a record takes its cause's mechanism. A rewrite N-1 makes of
+     a record N wrote (the purge's `purged`, a release's `removed`) carries only the
+     columns N-1 knows, so the newest version lands the defaults and the record reads as
+     naming no mechanism from then on; the removal itself is unchanged. N-1 retires a
+     source's documents without a record, as before, and no reader of either build takes
+     a restorable `candidate` for a removal or reads one by cause. A removal request on
+     N reads an address's privacy records alone; on N-1 it reads the newest record of
+     either kind, so while N-1 replicas serve, a request waiting on a privacy record of
+     an address N has retired since can be handed back to its assignee with no action,
+     and the assignee resolves it again. N's purge also deletes a restorable
+     `candidate` 120 days after it was written, which an N-1 purge leaves for the next N
+     leader. The inspect field `retirements` is additive. A rollback leaves the records
+     and their columns, which N-1 ignores. `tests/unit/test_retirement_records.py` and
+     `tests/unit/test_document_removals_sql.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+528. **A Slack source's backfill window above 365 days**
+     (`294_slack_backfill_bound_gate.sql`, no statement; `SLACK_BACKFILL_MIGRATION`). N
+     bounds `backfill_days` at 3,650 and takes it on `knowledge.source.update` too. N-1
+     bounds it at 365 and reads a stored window above that as unknown: it reads nothing
+     before each channel's `read_from` and logs a warning, and a row it rewrites would
+     carry that 0. So N stores a window above 365, on add or update, only once
+     `machines.fleet_at` says every live process runs the gate migration: until then the
+     call answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`, `retry_after_s` 30)
+     and writes nothing (`source_gates.gate_of` with the config the call would write). A
+     window of 365 or less is not gated by it. An N-1 replica does not know
+     `backfill_days` on update: an update that changes only the window, as the CLI and
+     the dashboard send it, reaches N-1 with no change it knows and is refused with
+     `BAD_CONFIG` ("name a channel to add, remove or read again, ..."), writing nothing
+     and naming no `ignored_args`, which the transport adds to a success, not to the op's
+     refusal; an update with another change applies that change and names `backfill_days`
+     in `ignored_args`. The answer fields (`read_floor_days`, and each channel's
+     `read_floor`, `oldest_seen` and `beyond_api_window`) are additive, and the channel
+     entry keys N writes (`oldest_seen`, `walk_oldest`, `walk_top`, `beyond_api_window`)
+     and the state key `slack_beyond_kept` are kept by N-1's state writes, which keep
+     keys they do not know. A walk N-1 starts and N finishes may carry an older
+     `walk_oldest`, which lowers `oldest_seen`, and has no `walk_top`, so one that listed
+     nothing counts no copy beyond Slack's history. A walk N starts, N-1 goes on with and
+     N finishes holds in `walk_oldest` only what N listed: when N's last listings return
+     nothing, `oldest_seen` lands above messages N-1 listed, so until the next completed
+     walk the reply rounds skip threads Slack still returns and `beyond_api_window`
+     counts present copies; it removes nothing. N's notice adds to the keep sentence
+     that a message older than every message Slack still shows stays; N-1 answers the
+     notice without it, so while both serve, a check and its save can name two texts,
+     and the audit row holds the hash of the text the saving process answered. Rolled
+     back to N-1, a source with a window above 365 reads from each channel's
+     `read_from`, and N-1's absence removals have no history-window guard, so a copy
+     older than what Slack still returns is removed at its channel's next walk or reply
+     round, and the channel-day where that history ends is written again without its
+     earlier messages; set every window to 365 or less before a rollback, and expect
+     those copies to go.
+     `tests/unit/test_knowledge_source_slack.py` checks the gate; the mixed-version gate
+     does not.
 
 ## What checks them
 

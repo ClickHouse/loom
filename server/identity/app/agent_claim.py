@@ -21,7 +21,7 @@ from typing import Any
 from fastapi import APIRouter, Request
 from fastapi.responses import Response
 
-from server.auth import oauth, revocation, service_accounts
+from server.auth import namespace_rows, oauth, revocation, service_accounts
 from server.auth.attempts import client_address
 from server.auth.claim_codes import (
     CLAIMED_TAG,
@@ -405,8 +405,6 @@ async def _landed(org: str, namespace: str, password_hash: str) -> bool:
 
 async def _write(row: dict[str, Any], password_hash: str) -> None:
     """Replace the code with the claimer's password and mark the account claimed."""
-    from server.auth.authz import identity_write
-
     now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
 
     def claimed(held: dict[str, Any]) -> dict[str, Any]:
@@ -415,13 +413,12 @@ async def _write(row: dict[str, Any], password_hash: str) -> None:
             description = AGENT_DESCRIPTION
         return namespaces.claimed_row(held, password_hash, CLAIMED_TAG, description, now)
 
-    if pg.enabled():
-        await pg_registry.change(
-            str(row["org"]), str(row["namespace"]), lambda held: held and claimed(held)
-        )
-        return
-    with identity_write(row["org"]):
-        await get_client().insert("loom.namespaces", [claimed(row)])
+    await namespace_rows.write(
+        str(row["org"]),
+        [claimed(row)],
+        edit=lambda held: held and claimed(held),
+        ch=get_client(),
+    )
 
 
 async def _audit(org: str, namespace: str, *, confirmed: bool = True) -> None:

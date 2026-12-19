@@ -11,6 +11,7 @@ from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
+from server.core import governance_journal
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now_ms
 from server.core.repo_base import _CHClient, _default_client
@@ -79,7 +80,7 @@ async def insert_entry(
         "state": "active",
         "version": time.time_ns(),
     }
-    await (ch or _default_client()).insert(TABLE, [row], settings=_INSERT_SETTINGS)
+    await _write(row, ch)
 
 
 async def entry(
@@ -190,7 +191,14 @@ async def mark_removed(
         "removed_at": naive_utc_now_ms(),
         "version": time.time_ns(),
     }
-    await (ch or _default_client()).insert(TABLE, [removed], settings=_INSERT_SETTINGS)
+    await _write(removed, ch)
+
+
+async def _write(row: dict[str, Any], ch: _CHClient | None) -> None:
+    client = ch or _default_client()
+    await governance_journal.governed_write(
+        TABLE, [row], lambda: client.insert(TABLE, [row], settings=_INSERT_SETTINGS)
+    )
 
 
 async def dropped_counts(

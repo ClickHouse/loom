@@ -50,6 +50,7 @@ from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final
 
+from server.auth import namespace_rows
 from server.core.errors import ValidationError
 from server.core.logging_config import log_value
 from server.core.naming import NEW_NAME_REFUSED, fits_rule, reserved_for_sso
@@ -238,7 +239,6 @@ async def ensure_registered(
     `row_owner(org, auth)` as its owner. Raises NewNameRefused for a new name of another
     alphabet than the rule's with no rows stored under it (`refuse_new_name`); nothing
     else: a failed read or write registers nothing and leaves the write to go on."""
-    from server.auth.authz import identity_write
 
     known = _known.get((org, namespace))
     if known or reserved_for_sso(namespace):
@@ -247,7 +247,6 @@ async def ensure_registered(
         raise NewNameRefused()
     try:
         ch = ch or _client()
-        from server.core import pg, pg_registry
 
         if await _registered(org, namespace, ch):
             _remember(org, namespace)
@@ -283,12 +282,9 @@ async def ensure_registered(
         # Both versions sit below any explicit row's (a register, a restriction), so an
         # explicit row wins under FINAL, even one another replica wrote a moment ago.
         row["updated_at"] = AUTO_ROW_VERSION if owner else OWNERLESS_ROW_VERSION
-        if pg.enabled():
-            # Owes its delivery and moves no generation; it never waits for the mirror.
-            await pg_registry.autoregister([row])
-        else:
-            with identity_write(org):
-                await ch.insert("loom.namespaces", [row])
+        # Under Postgres it owes its delivery and moves no generation; it never waits for
+        # the mirror.
+        await namespace_rows.write(org, [row], autoregister=True, ch=ch)
         _remember(org, namespace)
         if not owner:
             _ownerless.set((org, namespace))

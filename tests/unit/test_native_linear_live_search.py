@@ -25,7 +25,7 @@ _OTHER_DOCUMENT = "42345678-1234-1234-1234-123456789abc"
 _URL = f"https://linear.app/workspace/document/plan-{_DOCUMENT}"
 
 
-# Each search runs in the draw scope `live_search` opens around it.
+# Each search runs in the draw scope the live broker opens around its leg.
 pytestmark = pytest.mark.usefixtures("draw_scope")
 
 

@@ -13,7 +13,7 @@ from contextlib import AsyncExitStack
 from datetime import UTC, datetime
 from typing import Any
 
-from server.auth import agents, machines, revocation, sso_links
+from server.auth import agents, machines, namespace_rows, revocation, sso_links
 from server.auth.grant_claims import (
     account_change,
     bot_change,
@@ -360,7 +360,6 @@ async def link_account(
     under the account and email claims. `admit` is `link_plan`'s, asked before
     anything is written."""
     from server.auth import identity_index
-    from server.auth.authz import identity_write
     from server.auth.self_signup import CLAIM_TTL_S, email_claim
     from server.core import leases
     from server.core.ch import get_client
@@ -383,17 +382,14 @@ async def link_account(
             await sso_links.unlink(was, [(org, namespace)], by)
         old = str(row.get("contact_email") or "")
         await identity_index.account_added(email, org, role="member", verified=True)
-        if pg.enabled():
-            await pg_registry.change(
-                org, namespace, lambda held: held and {**held, "contact_email": email}
-            )
-        else:
-            # Insert-as-replace carrying every other column forward.
-            with identity_write(org):
-                await get_client().insert(
-                    "loom.namespaces",
-                    [{**row, "contact_email": email, "updated_at": max(now, row["updated_at"])}],
-                )
+        # Insert-as-replace carrying every other column forward.
+        linked = {**row, "contact_email": email, "updated_at": max(now, row["updated_at"])}
+        await namespace_rows.write(
+            org,
+            [linked],
+            edit=lambda held: held and {**held, "contact_email": email},
+            ch=get_client(),
+        )
         await sso_links.link(email, [(org, namespace)], by)
     if old and old != email:
         await identity_index.account_gone(old, org)

@@ -1,8 +1,9 @@
 """The sync turn of a `slack` source past its channel check: threads and channel-days
 written with turn maps and permalinks, leg 1 and the walk, the two answers a deletion
-needs, moved messages, the copies an archive import wrote, the purge queues, stopped
-channels, the reply rounds and the errors that end one channel's legs, over a fake Slack
-(`tests.unit.slack_fake`) and recording fakes of the document store."""
+needs, moved messages, the copies an archive import wrote, the copies older than Slack's
+history, the purge queues, stopped channels, the reply rounds and the errors that end one
+channel's legs, over a fake Slack (`tests.unit.slack_fake`) and recording fakes of the
+document store."""
 
 from __future__ import annotations
 
@@ -13,18 +14,25 @@ import json
 import logging
 import time
 from collections.abc import Collection, Mapping, Sequence
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, Literal
 
 import httpx
 import pytest
 
+from server.clients import slack as slack_client
 from server.code.app.index import pass_budget
 from server.code.app.index.pass_budget import PassBudget
 from server.core.datetimes import parse_iso_aware
 from server.knowledge.api.models_sources import KnowledgeSourceRotateInput
-from server.knowledge.app import document_state, source_revocation, source_sync, source_sync_slack
+from server.knowledge.app import (
+    document_state,
+    slack_sources,
+    source_revocation,
+    source_sync,
+    source_sync_slack,
+)
 from server.knowledge.app import sources as app
 from server.knowledge.app.discussion_writes import write_item as real_write_item
 from server.knowledge.app.document_removals import RemoveResult
@@ -36,7 +44,7 @@ from server.knowledge.store import document_purge
 from server.knowledge.store.document_purge import PurgeResult
 from server.settings import settings
 from tests.unit.clock_fake import ManualClock
-from tests.unit.slack_fake import TEAM, TOKEN, refused
+from tests.unit.slack_fake import SCOPES, TEAM, TOKEN, refused
 from tests.unit.test_knowledge_source_slack import (
     DESIGN,
     LEADERSHIP,
@@ -86,6 +94,8 @@ class _Docs:
         # The rule id each privacy_remove call named ('' for another cause).
         self.removal_rules: list[str] = []
         self.retired: list[str] = []
+        # The cause and the mechanism of each privacy removal and each page retired.
+        self.decided: list[tuple[str, str]] = []
         self.purges: list[dict[str, Any]] = []
         # The addresses whose removal a hold deferred, as `deferred_uris` reads them.
         self.deferred: set[str] = set()
@@ -168,6 +178,7 @@ class _Docs:
         held = kw["held"]
         self.removals.append((kw["cause"], list(uris)))
         self.removal_rules.append(kw.get("rule_id", ""))
+        self.decided.append((kw["cause"], kw["decided"].mechanism))
         out = RemoveResult()
         for uri in uris:
             if held.covers(kw["source"].name, uri):
@@ -182,10 +193,16 @@ class _Docs:
         self.deferred_reads += 1
         return set(self.deferred)
 
-    async def retire(self, src: KnowledgeSource, uri: str) -> bool:
+    async def retire(self, src: KnowledgeSource, uri: str, *, decided: Any) -> bool:
         self.retired.append(uri)
         self._gone(uri)
         return True
+
+    async def retire_page(
+        self, src: KnowledgeSource, uris: Sequence[str], *, cause: str, decided: Any, pass_id: str
+    ) -> set[str]:
+        self.decided.append((cause, decided.mechanism))
+        return {uri for uri in uris if await self.retire(src, uri, decided=decided)}
 
     async def purge(
         self,
@@ -271,6 +288,7 @@ def docs(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Docs:
     monkeypatch.setattr(m.documents, "copies_owed", d.copies_owed)
     monkeypatch.setattr(m.document_purge, "purge_documents", d.purge)
     monkeypatch.setattr(source_sync, "retire", d.retire)
+    monkeypatch.setattr(source_sync, "retire_page", d.retire_page)
 
     async def _current(src: KnowledgeSource) -> KnowledgeSource:
         return src
@@ -301,6 +319,13 @@ def _thread(world: _World, cid: str, at: datetime, replies: list[datetime]) -> s
         _msg(r, f"reply {i}", BEN, thread_ts=ts) for i, r in enumerate(replies)
     ]
     return ts
+
+
+def _older_only(world: _World, cid: str) -> None:
+    """The channel's history holds one message, long before the read floor: no listing
+    reaches it, and a copy Slack stops returning above it is gone, not beyond Slack's
+    history."""
+    world.slack.messages[cid] = [_msg(T0 - timedelta(days=400), "long ago")]
 
 
 def _drop_reply(world: _World, cid: str, ts: str, index: int) -> None:
@@ -463,11 +488,12 @@ def test_a_thread_gone_from_slack_is_removed_on_two_answers(
     gone = _thread(world, DESIGN, DAY + timedelta(hours=1), [DAY + timedelta(hours=2)])
     _turn(world, src, monkeypatch)
     # Both parents leave the listing; Slack still answers for one of the threads.
-    world.slack.messages[DESIGN] = []
+    _older_only(world, DESIGN)
     del world.slack.threads[(DESIGN, gone)]
     world.advance(900)
     result = _turn(world, src, monkeypatch)
     assert docs.removals == [("store_deleted", [_thread_uri(DESIGN, gone)])]
+    assert docs.decided == [("store_deleted", "lookup")]  # Slack answered it gone
     assert result.removed == 1 and _thread_uri(DESIGN, kept) in docs.rows
     asked = [r.url.params for r in _requests_of(world, "conversations.replies")]
     assert sorted(p["ts"] for p in asked if p["limit"] == "1") == sorted([kept, gone])
@@ -514,6 +540,7 @@ def test_a_day_whose_only_message_moved_into_a_thread_is_retired_and_purged_whol
     result = _turn(world, src, monkeypatch)
     assert _thread_uri(DESIGN, first["ts"]) in docs.written()
     assert docs.retired == [day] and docs.removals == [] and result.removed == 1
+    assert docs.decided == [("store_retired", "lookup")]  # restorable: the text lives on
     whole = json.loads(world.store.states["eng-slack"]["detail"])["slack_purge_whole"]
     assert list(whole) == [day] and whole[day][0] == doc_id
     world.advance(3601)
@@ -530,7 +557,7 @@ def test_a_day_that_lost_a_message_with_no_thread_in_its_span_is_removed(
     src = _added(world)
     world.slack.messages[DESIGN] = [_msg(DAY, "temporary")]
     _turn(world, src, monkeypatch)
-    world.slack.messages[DESIGN] = []
+    _older_only(world, DESIGN)
     world.advance(900)
     _turn(world, src, monkeypatch)
     assert docs.removals == [("store_deleted", [_day_uri(DESIGN, DAY)])]
@@ -656,7 +683,7 @@ def test_a_live_write_takes_an_archived_address_over(
     world.advance(3601)
     _turn(world, src, monkeypatch)
     assert docs.written()[-1] == uri and docs.rows[uri]["import_job"] == ""
-    world.slack.messages[DESIGN] = []
+    _older_only(world, DESIGN)
     del world.slack.threads[(DESIGN, ts)]
     world.advance(900)
     _turn(world, src, monkeypatch)
@@ -676,6 +703,364 @@ def test_a_channel_made_private_removes_its_archived_copies(
     assert docs.removals == [("channel_change", [_thread_uri(DESIGN, ts)])]
 
 
+# ---- a ten-year window, and copies older than Slack's history ---------------------------
+
+
+def _put_day(docs: _Docs, cid: str, day: date) -> str:
+    """A stored channel-day written by an earlier turn, its first message at 09:00 UTC."""
+    uri = slack_domain.day_address(TEAM, cid, day)
+    docs.put(uri, f"{cid}/day/{day.isoformat()}")
+    first = slack_domain.day_start(day) + timedelta(hours=9)
+    docs.rows[uri].update(
+        first_message_at=first.isoformat(), last_message_ts=_ts(first), reply_count="0"
+    )
+    return uri
+
+
+def _probes(world: _World) -> list[httpx.Request]:
+    """The turn's reads of whether Slack returns older history of a channel."""
+    return [
+        r
+        for r in _requests_of(world, "conversations.history")
+        if r.url.params["oldest"] == source_sync_slack._EARLIEST_TS
+    ]
+
+
+def _days_read_again(world: _World) -> set[date]:
+    """The days whose history the turn read again for a stored channel-day."""
+    return {
+        slack_domain.utc_day(slack_domain.parse_ts(r.url.params["oldest"]) or T0)
+        for r in _requests_of(world, "conversations.history")
+        if "inclusive" in r.url.params
+    }
+
+
+def _stored_entry(world: _World, cid: str = DESIGN) -> dict[str, Any]:
+    """The channel's entry in the stored sync state."""
+    entry: dict[str, Any] = _detail(world)["slack_channels"][cid]
+    return entry
+
+
+def test_a_ten_year_window_walks_down_to_threads_years_old(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = _added(world, backfill_days=3650)
+    starts = [T0 - timedelta(days=30 * i) for i in range(1, 121)]  # one thread a month
+    threads = [_thread(world, DESIGN, at, [at + timedelta(minutes=5)]) for at in starts]
+    for _ in range(10):  # a turn writes at most 40 items: the walk resumes over turns
+        _turn(world, src, monkeypatch)
+        if _stored_entry(world)["walked_at"]:
+            break
+        world.advance(900)
+    entry = _stored_entry(world)
+    assert entry["walked_at"] and entry["oldest_seen"] == threads[-1]
+    assert entry["beyond_api_window"] == "0"
+    assert {_thread_uri(DESIGN, ts) for ts in threads} <= set(docs.written())
+    assert T0 - starts[-1] > timedelta(days=365 * 9)
+
+
+def test_a_walk_records_the_oldest_message_slack_returns(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `oldest_seen` is not the oldest message Slack returned in the last
+    completed walk, or when leg 1, which lists every turn, moves it."""
+    src = _added(world, backfill_days=3650)
+    world.slack.history_floor[DESIGN] = _ts(T0 - timedelta(days=90))
+    hidden = _thread(world, DESIGN, T0 - timedelta(days=200), [T0 - timedelta(days=199)])
+    oldest = _thread(world, DESIGN, T0 - timedelta(days=80), [T0 - timedelta(days=79)])
+    _thread(world, DESIGN, T0 - timedelta(days=10), [T0 - timedelta(days=9)])
+    _turn(world, src, monkeypatch)
+    assert (_stored_entry(world)["oldest_seen"], _stored_entry(world)["walk_oldest"]) == (
+        oldest,
+        "",
+    )
+    assert _thread_uri(DESIGN, hidden) not in docs.written()
+    [channel] = slack_sources.channels_answer(
+        src, _detail(world), backfill_days=3650, retention_days=0
+    )
+    assert channel.oldest_seen == (T0 - timedelta(days=80)).date().isoformat()
+    assert channel.read_floor == (T0 - timedelta(days=3650)).date().isoformat()
+    world.advance(900)
+    world.slack.messages[DESIGN].append(_msg(world.now[0] - timedelta(minutes=5), "today"))
+    _turn(world, src, monkeypatch)
+    assert (_stored_entry(world)["oldest_seen"], _stored_entry(world)["walk_oldest"]) == (
+        oldest,
+        "",
+    )
+
+
+def test_copies_older_than_slack_s_history_are_kept_counted_and_go_with_a_private_channel(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a walk removes a stored copy older than every message Slack returns,
+    leaves it uncounted, spends more than one probe or any call of its own on such copies
+    once a probe answered, keeps a thread deleted above that history, or keeps any copy
+    once the channel turns private."""
+    src = _added(world, backfill_days=3650)
+    world.slack.history_floor[DESIGN] = _ts(T0 - timedelta(days=90))
+    _thread(world, DESIGN, T0 - timedelta(days=85), [T0 - timedelta(days=84)])
+    _thread(world, DESIGN, T0 - timedelta(days=50), [T0 - timedelta(days=49)])
+    deleted = _ts(T0 - timedelta(days=60))  # gone from Slack, with older history kept
+    docs.put(_thread_uri(DESIGN, deleted), f"{DESIGN}/{deleted}")
+    beyond = []
+    for i in range(20):
+        ts = _ts(T0 - timedelta(days=100 + 5 * i, hours=1))
+        beyond.append(_thread_uri(DESIGN, ts))
+        docs.put(beyond[-1], f"{DESIGN}/{ts}")
+        docs.rows[beyond[-1]]["reply_count"] = "0"
+    days = {(T0 - timedelta(days=210 + i)).date() for i in range(5)}
+    beyond += [_put_day(docs, DESIGN, d) for d in sorted(days)]
+    result = _turn(world, src, monkeypatch)
+    assert _stored_entry(world)["walked_at"] and _stored_entry(world)["beyond_api_window"] == "25"
+    assert docs.removals == [("store_deleted", [_thread_uri(DESIGN, deleted)])]
+    assert result.removed == 1 and all(uri in docs.rows for uri in beyond)
+    assert _detail(world)[source_sync_slack.BEYOND_KEPT] == 25
+    # One probe for the deleted thread, which older history answers; one for all 25 below.
+    assert len(_probes(world)) == 2 and not _days_read_again(world) & days
+    # The next walk probes first below `oldest_seen`: one probe, and no call of their own.
+    world.advance(settings.knowledge_source_sync_full_interval_seconds)
+    world.slack.requests.clear()
+    _turn(world, src, monkeypatch)
+    assert _stored_entry(world)["walked_at"] == slack_domain.iso_second(world.now[0])
+    assert len(_probes(world)) == 1 and not _days_read_again(world) & days
+    asked = {r.url.params["ts"] for r in _requests_of(world, "conversations.replies")}
+    assert not asked & {slack_domain.parse_address(uri).thread_ts for uri in beyond[:20]}
+    assert len(docs.removals) == 1 and _stored_entry(world)["beyond_api_window"] == "25"
+    world.slack.channel(DESIGN, "design", private=True)
+    world.advance(900)
+    _turn(world, src, monkeypatch)
+    private = [
+        uri for cause, uris in docs.removals[1:] for uri in uris if cause == "channel_change"
+    ]
+    assert set(beyond) <= set(private)
+
+
+def test_a_day_below_the_oldest_message_seen_is_answered_by_the_probe_alone(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a walk reads a stored day again that is below the oldest message the
+    last completed walk saw: each such day would cost a call at every daily walk."""
+    src = _added(world, backfill_days=3650)
+    world.slack.history_floor[DESIGN] = _ts(T0 - timedelta(days=90))
+    _thread(world, DESIGN, T0 - timedelta(days=50), [T0 - timedelta(days=49)])
+    days = {(T0 - timedelta(days=200 + i)).date() for i in range(3)}
+    kept = [_put_day(docs, DESIGN, d) for d in sorted(days)]
+    _turn(world, src, monkeypatch)
+    # With no completed walk yet, one day is read again and its probe answers the others.
+    assert len(_days_read_again(world) & days) == 1 and len(_probes(world)) == 1
+    world.advance(settings.knowledge_source_sync_full_interval_seconds)
+    world.slack.requests.clear()
+    _turn(world, src, monkeypatch)
+    assert not _days_read_again(world) & days and len(_probes(world)) == 1
+    assert docs.removals == [] and all(uri in docs.rows for uri in kept)
+    assert _stored_entry(world)["beyond_api_window"] == "3"
+
+
+def _boundary_day(
+    world: _World, src: KnowledgeSource, monkeypatch: pytest.MonkeyPatch
+) -> tuple[datetime, str, list[dict[str, Any]]]:
+    """A channel-day 100 days back with a message at 09:00, 14:00 and 15:00 UTC, written
+    by a walk; then Slack's history starts at midday and the next walk is due. Its start,
+    its address and its messages."""
+    start = slack_domain.day_start((T0 - timedelta(days=100)).date())
+    messages = [_msg(start + timedelta(hours=h), f"said at {h}") for h in (9, 14, 15)]
+    world.slack.messages[DESIGN] = list(messages)
+    _turn(world, src, monkeypatch)
+    world.slack.history_floor[DESIGN] = _ts(start + timedelta(hours=12))
+    world.advance(settings.knowledge_source_sync_full_interval_seconds)
+    world.slack.requests.clear()
+    return start, _day_uri(DESIGN, start), messages
+
+
+def test_the_day_where_slack_s_history_ends_keeps_its_earlier_messages(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a walk writes a stored channel-day again on the messages Slack still
+    returns, so its messages before the end of Slack's history (midday here) are dropped
+    and purged an hour later, or leaves that day uncounted."""
+    src = _added(world, backfill_days=3650)
+    _, uri, _ = _boundary_day(world, src, monkeypatch)
+    written = len(docs.items)
+    result = _turn(world, src, monkeypatch)
+    assert len(docs.items) == written and docs.removals == [] and uri in docs.rows
+    assert result.kind_state["slack_purge_below"] == {}
+    assert _stored_entry(world)["beyond_api_window"] == "1" and len(_probes(world)) == 1
+
+
+@pytest.mark.parametrize("change", ["optout", "deleted", "deleted_beside_a_thread"])
+def test_the_day_where_slack_s_history_ends_leaves_out_a_later_message(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    """Fails when a stored channel-day where Slack's history ends stays as stored though a
+    message Slack still shows the day around carries the opt-out reaction or was deleted:
+    the next day the whole day is past Slack's history, so that message would stay."""
+    src = _added(world, backfill_days=3650)
+    world.slack.scopes = f"{SCOPES},reactions:read"
+    world.set_controls(src, optout_reaction="no_entry_sign")
+    start, uri, (_, shown, later) = _boundary_day(world, src, monkeypatch)
+    written = len(docs.items)
+    if change == "optout":
+        later["reactions"] = [{"name": "no_entry_sign", "users": [BEN], "count": 1}]
+    else:
+        world.slack.messages[DESIGN].remove(later)
+    if change == "deleted_beside_a_thread":
+        _reply_to(world, DESIGN, shown, start + timedelta(hours=16))
+        _turn(world, src, monkeypatch)
+        assert docs.removals == [("store_deleted", [uri])]
+        return
+    result = _turn(world, src, monkeypatch)
+    assert [item.meta.address for _, item, _ in docs.items[written:]] == [uri]
+    text = docs.items[-1][1].text
+    assert "said at 14" in text and "said at 15" not in text
+    assert uri in result.kind_state["slack_purge_below"] and docs.removals == []
+
+
+def test_a_day_that_lost_its_first_message_above_older_history_is_written_again(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a stored channel-day whose first message was deleted, with older
+    history listed below it, is kept as stored, or costs a probe."""
+    src = _added(world, backfill_days=3650)
+    start, uri, (first, *_) = _boundary_day(world, src, monkeypatch)
+    world.slack.history_floor.clear()
+    world.slack.messages[DESIGN].remove(first)
+    world.slack.messages[DESIGN].append(_msg(start - timedelta(hours=1), "the day before"))
+    written = len(docs.items)
+    result = _turn(world, src, monkeypatch)
+    assert uri in docs.written()[written:] and uri in result.kind_state["slack_purge_below"]
+    assert _stored_entry(world)["beyond_api_window"] == "0" and _probes(world) == []
+
+
+def test_the_reply_rounds_keep_a_thread_below_slack_s_history_then_skip_it(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a reply round removes a thread Slack no longer returns with no older
+    history, or reads it again once a completed walk found it below that history."""
+    src = _added(world, backfill_days=3650)
+    world.slack.history_floor[DESIGN] = _ts(T0 - timedelta(days=90))
+    seen = _thread(world, DESIGN, T0 - timedelta(days=50), [T0 - timedelta(days=49)])
+    ts = _ts(T0 - timedelta(days=120))
+    uri = _thread_uri(DESIGN, ts)
+    docs.put(uri, f"{DESIGN}/{ts}")  # with a reply: the rounds read it again
+    _turn(world, src, monkeypatch)
+    assert ts in [r.url.params["ts"] for r in _requests_of(world, "conversations.replies")]
+    assert docs.removals == [] and uri in docs.rows
+    assert (_stored_entry(world)["oldest_seen"], _stored_entry(world)["beyond_api_window"]) == (
+        seen,
+        "1",
+    )
+    for _ in range(3):
+        world.advance(source_sync_slack.RECHECK_ROUND_S)
+        world.slack.requests.clear()
+        _turn(world, src, monkeypatch)
+        asked = [r.url.params["ts"] for r in _requests_of(world, "conversations.replies")]
+        assert ts not in asked and seen in asked
+    assert docs.removals == [] and uri in docs.rows
+
+
+def test_a_walk_leg_1_handed_on_counts_no_copy_of_the_days_above_its_top(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a walk that listed nothing counts the copies of the days above where it
+    listed from, which leg 1 lists, as beyond Slack's history."""
+    src = _added(world)
+    world.slack.page_size_history = 5  # 20 pages: 100 messages a listing
+    now = world.now[0]
+    world.slack.messages[DESIGN] = [
+        _msg(now - timedelta(days=d, minutes=m + 1), f"busy {d}/{m}")
+        for d in (0, 1)
+        for m in range(40)
+    ]
+    _turn(world, src, monkeypatch)
+    assert _stored_entry(world)["walked_at"]
+    # A day later leg 1, cut, hands the days below its own to the walk, which lists none.
+    world.advance(86400)
+    _busy(world, DESIGN, 40)
+    world.slack.requests.clear()
+    result = _turn(world, src, monkeypatch)
+    nxt = slack_domain.day_start((world.now[0] - timedelta(seconds=60, days=2)).date())
+    assert [r.url.params["latest"] for r in _walk_listings(world)] == [_ts(nxt)]
+    entry = _entry(result)
+    assert entry["walked_at"] and (entry["oldest_seen"], entry["walk_top"]) == ("", "")
+    assert entry["beyond_api_window"] == "0"
+
+
+def test_with_retention_the_walk_s_last_stage_keeps_a_thread_below_slack_s_history(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = _added(world, backfill_days=3650)
+    world.set_controls(src, retention_days=30)
+    world.slack.history_floor[DESIGN] = _ts(T0 - timedelta(days=90))
+    ts = _ts(T0 - timedelta(days=120))
+    uri = _thread_uri(DESIGN, ts)
+    docs.put(uri, f"{DESIGN}/{ts}")  # its last message inside retention
+    docs.rows[uri]["reply_count"] = "0"
+    _turn(world, src, monkeypatch)
+    asked = [r.url.params for r in _requests_of(world, "conversations.history")]
+    assert any(p["oldest"] == p.get("latest") == ts for p in asked)  # its parent read alone
+    assert docs.removals == [] and uri in docs.rows and _stored_entry(world)["walked_at"]
+
+
+def _two_threads_gone(
+    world: _World, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> tuple[KnowledgeSource, list[str], list[str]]:
+    """A source whose two stored threads left Slack, its probes for older history
+    failing with `error`: the source, the threads' addresses and each probe's `latest`."""
+    src = _added(world)
+    gone = [_thread(world, DESIGN, DAY + timedelta(hours=h), [DAY]) for h in (0, 1)]
+    _turn(world, src, monkeypatch)
+    _older_only(world, DESIGN)
+    for ts in gone:
+        del world.slack.threads[(DESIGN, ts)]
+    real, probed = slack_client.history, []
+
+    async def history(token: str, channel: str, *, oldest: str, **kw: Any) -> Any:
+        if oldest == source_sync_slack._EARLIEST_TS:
+            probed.append(kw["latest"])
+            raise error
+        return await real(token, channel, oldest=oldest, **kw)
+
+    monkeypatch.setattr(slack_client, "history", history)
+    world.advance(900)
+    world.slack.requests.clear()
+    return src, [_thread_uri(DESIGN, ts) for ts in gone], probed
+
+
+def _replies_about(world: _World, uris: list[str]) -> list[str]:
+    """The ts of each listing's question about a missing thread of `uris` (one reply asked
+    for); the reply rounds read whole threads."""
+    asked = [r.url.params for r in _requests_of(world, "conversations.replies")]
+    return [
+        p["ts"] for p in asked if p.get("limit") == "1" and _thread_uri(DESIGN, p["ts"]) in uris
+    ]
+
+
+def test_a_probe_that_fails_decides_nothing_and_ends_the_channel_s_absence_checks(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a failed probe removes a copy, or when the turn probes again or asks
+    Slack about another absent copy of the channel, which no answer could remove."""
+    error = slack_client.VendorError("conversations.history: http 500", status=500)
+    src, uris, probed = _two_threads_gone(world, monkeypatch, error)
+    result = _turn(world, src, monkeypatch)
+    assert docs.removals == [] and all(uri in docs.rows for uri in uris)
+    assert len(probed) == 1 and len(_replies_about(world, uris)) == 1
+    assert result.status == "ok"  # the channel's other legs went on
+
+
+def test_a_channel_error_on_the_probe_ends_the_channel_s_legs(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a channel Slack answers as gone on the probe is not failed for the turn,
+    so each of its absent copies spends more calls that decide nothing."""
+    error = slack_client.ChannelNotFound("conversations.history: channel_not_found", status=200)
+    src, uris, probed = _two_threads_gone(world, monkeypatch, error)
+    result = _turn(world, src, monkeypatch)
+    assert docs.removals == [] and all(uri in docs.rows for uri in uris)
+    assert len(probed) == 1 and len(_replies_about(world, uris)) == 1
+    assert result.status == "failed" and "channel_not_found" in result.error
+
+
 # ---- stopped channels and holds ---------------------------------------------------------
 
 
@@ -689,6 +1074,7 @@ def test_a_private_channel_s_documents_are_removed_then_its_removal_settles(
     world.advance(900)
     second = _turn(world, src, monkeypatch)
     assert docs.removals == [("channel_change", [_thread_uri(DESIGN, ts)])]
+    assert docs.decided == [("channel_change", "scope_change")]
     entry = second.kind_state["slack_channels"][DESIGN]
     assert (entry["status"], entry["removal"]) == ("channel_private", "")
     world.advance(900)
@@ -726,6 +1112,7 @@ def test_a_channel_dropped_from_the_source_has_its_documents_retired(
     world.advance(900)
     _turn(world, moved, monkeypatch)
     assert docs.retired == [_thread_uri(DESIGN, ts)]
+    assert docs.decided == [("store_retired", "scope_change")]
 
 
 # ---- errors -----------------------------------------------------------------------------
@@ -850,7 +1237,7 @@ def test_a_walk_s_start_retries_its_channel_s_given_up_items_once() -> None:
     t = dataclasses.make_dataclass("T", ["entries", "now", "result"])(
         {DESIGN: slack_domain.channel_entry()}, T0, result
     )
-    source_sync_slack._begin_walk(t, DESIGN)
+    source_sync_slack._begin_walk(t, DESIGN, slack_domain.ts_of(T0))
     assert result.waits[f"{DESIGN}/1.000001"][1] == spent - 1
     assert result.waits[f"{DESIGN}/2.000002"][1] == spent
     assert result.waits[f"{LEADERSHIP}/3.000003"][1] == spent
@@ -1892,6 +2279,7 @@ def test_a_token_revoked_past_the_period_has_its_copies_removed_and_one_receipt_
     world.advance(1)
     purged = _revoked_turn(world, src, monkeypatch)
     assert docs.removals == [("credential_revoked", uris)] and purged.removed == 3
+    assert docs.decided == [("credential_revoked", "revocation")]
     assert receipts == []
     # The turn that finds no copy left writes the receipt, and no later turn another.
     for _ in range(2):

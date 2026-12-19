@@ -34,6 +34,7 @@ import { documentRulesNewestFirst, documentRuleWhen, rulesInOrder } from "../../
 import { useStore } from "../../lib/state";
 import { MetaList, MetaRow, SectionHeading } from "../../components/ui";
 import { CutList } from "./CutList";
+import { Retirements } from "./Retirements";
 
 /** A served source's retention, read-only: what keeps or deletes its copies, the deletions
  *  that wait, what removals did to the decisions mined from them, and the way to change it. */
@@ -64,8 +65,9 @@ function PrivacySummary({ detail, onEdit }: { detail: KnowledgeSourceDetail; onE
  * Who reads a source and what keeps it out, for the place's administrator and a caller who
  * may change its exclusion list: the legal holds that name it, who reads its copies, its
  * retention with the way to change it, and the one list of what it excludes, with each
- * exclusion rule and the opt-out reaction a Slack source has. Where the source keeps an
- * exclusion list, an excluded document is let back in through `letInButton`.
+ * exclusion rule and the opt-out reaction a Slack source has, then how its documents were
+ * retired when the server answers it. Where the source keeps an exclusion list, an
+ * excluded document is let back in through `letInButton`.
  */
 export function Access({
   namespace,
@@ -250,6 +252,8 @@ export function Access({
           )}
         </section>
       )}
+      {/* Answered to a namespace admin alone (a platform admin for a mirrored source). */}
+      {detail.retirements && <Retirements retirements={detail.retirements} kind={detail.kind} />}
     </div>
   );
 }

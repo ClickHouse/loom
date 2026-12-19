@@ -23,7 +23,7 @@ from pydantic import (
 
 from server.code.domain.index.remote import RepoReference
 from server.core.naming import NAMESPACE_MAX_LEN
-from server.core.read_envelope import Coverage
+from server.core.read_envelope import Coverage, CoverageView, SourceCoverage
 from server.knowledge.api.models_anchors import (
     AnchorOut,
     AnchorWarningOut,
@@ -77,7 +77,9 @@ from server.knowledge.domain.write_outcome import (
     DocumentCurrent,
     Outcome,
 )
+from server.live.domain.model import LegResult
 from server.memory.api.models_crud import CodeLink
+from server.memory.domain.read_receipts import ReceiptedDocument
 from server.memory.domain.rerank_names import RerankName
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.base import MCP_HIDDEN
@@ -655,6 +657,9 @@ class KnowledgeSearchInput(BaseModel):
             "each. Empty runs no live search."
         ),
     )
+    # How much the coverage block lists: `summary` keeps it within 1,000 characters,
+    # `full` lists every source and namespace; default `summary`.
+    coverage: CoverageView = "summary"
     # Hidden text
     # Also return text the original file hid (white text, hidden runs, invisible PDF
     # text), each hit saying why. A person's token over HTTP only; refused to agents and
@@ -789,8 +794,10 @@ class KnowledgeSearchOutput(BaseModel):
     # when the request named none. It is not paged: a request that sends `cursor` and
     # `live_sources` searches the live sources again.
     live: KnowledgeLiveResults | None = None
-    # What an answer covers and may leave out; only on an answer to a request that sent
-    # `known_as_of`, or one whose keyword ranking read a sample (`lexical_capped`).
+    # What the answer covers and may leave out: the documents leg, the sources of the
+    # namespaces read and how current each is, the copies left out for their state, and
+    # one sentence. An answer to a request that sent `known_as_of` carries the past-time
+    # block instead.
     coverage: Coverage | None = None
     # What the served hits' code states compare and, when a repository document's section
     # is marked, that a branch fix clears at the merge; '' when no hit names code.
@@ -801,6 +808,15 @@ class KnowledgeSearchOutput(BaseModel):
     # these hits miss the query (a knowledge gap), which the glossary judges again.
     _query_vec: list[float] = PrivateAttr(default_factory=list)
     _missed: bool = PrivateAttr(default=False)
+    # The live legs of the `live` section, as served: its read receipts. Not served.
+    _live_legs: tuple[LegResult, ...] = PrivateAttr(default=())
+    # Not on the wire: the sources of the namespaces searched, read beside the search,
+    # and whether that read failed; the op's handler puts them in `coverage`.
+    _sources: list[SourceCoverage] = PrivateAttr(default_factory=list)
+    _sources_unread: bool = PrivateAttr(default=False)
+    # Not on the wire: how the keyword ranking scored (`lexical_leg.LexicalPath`; None
+    # when none ranked), which the coverage's documents leg names.
+    _lexical: str | None = PrivateAttr(default=None)
 
     @property
     def query_vec(self) -> list[float]:
@@ -819,7 +835,7 @@ class KnowledgeSearchOutput(BaseModel):
         # carries the key.
         if "next_cursor" not in self.model_fields_set:
             data.pop("next_cursor", None)
-        # `coverage` only on an answer that sets it.
+        # `coverage` only on an answer that sets it: a search's own answer always does.
         if self.coverage is None:
             data.pop("coverage", None)
         if self.glossary is None:
@@ -1446,6 +1462,9 @@ class KnowledgeGetOutput(BaseModel):
     # The ranges of the stored text the read left out, for the marks' heading lines; not
     # served.
     _hidden_cuts: tuple[tuple[int, int], ...] = PrivateAttr(default=())
+    # A source's copy the read served, as its read receipt names it (in its mirror); None
+    # for a namespace's own document. Not served.
+    _source_copy: ReceiptedDocument | None = PrivateAttr(default=None)
 
     # Legal holds, answered to a namespace admin only
     # Whether a legal hold preserves the document: it can't be deleted or moved.
@@ -1684,6 +1703,10 @@ class _KnowledgeListEntry(ProjectedRow):
     past_retention: bool = False
     # That retention in days when `past_retention` is true; 0 otherwise.
     retention_days: int = 0
+    # The document as its read receipt names it (a source's copy is listed at another
+    # address than it is stored at); None names the listed address at revision 0. Not
+    # served.
+    _receipt: ReceiptedDocument | None = PrivateAttr(default=None)
 
     @model_serializer(mode="wrap")
     def _project(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:

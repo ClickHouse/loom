@@ -379,12 +379,13 @@ async def test_an_account_write_waits_after_its_grant(
     # A slow sender never stops the owner's grant, nor a caller's later steps.
     from types import SimpleNamespace
 
-    from server.auth import self_signup
+    from server.auth import namespace_rows, self_signup
 
     async def grant(org: str, namespace: str, subject: str, **k: Any) -> None:
         owing.steps.append("grant")
 
     monkeypatch.setattr(self_signup, "pg", SimpleNamespace(enabled=lambda: True))
+    monkeypatch.setattr(namespace_rows, "pg", SimpleNamespace(enabled=lambda: True))
     monkeypatch.setattr(self_signup, "insert_owner_grant", grant)
     account = {"org": "acme", "subject": "alice", "contact_email": "", "ch": object()}
     await self_signup.provision_account(namespace="alice", index_role="", **account)

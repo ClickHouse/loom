@@ -4,10 +4,10 @@ answer to one, a JSON request, a bearer GET, a token exchange and a size-capped 
 Errors carry the HTTP status, never the vendor's response body, which can name
 documents, people or the vendor's own hosts. A rate limit raises `RateLimited`, a
 refused credential `CredentialRefused`, an id the credential cannot see `NotFound`,
-a body over the caller's size bound `TooLarge`, a request that got no answer
-`Unreachable`, a redirect `Redirected`, and any other failure `VendorError`. An answer
-that is no success is never read as data. Nothing here retries: the sync worker's
-next pass is the retry.
+a body over the caller's size bound or an export over the vendor's own `TooLarge`, a
+request that got no answer `Unreachable`, a redirect `Redirected`, and any other
+failure `VendorError`. An answer that is no success is never read as data. Nothing
+here retries: the sync worker's next pass is the retry.
 
 Every request but a token exchange draws from the upstream budget of the scope its
 entry point opened before it is sent, and reports its answer's rate-limit headers
@@ -87,6 +87,11 @@ _RATE_LIMIT_REASONS = {
 }
 
 
+# The reason a 403 gives an export past the store's own size limit: the file is too
+# large, the credential is not refused.
+_TOO_LARGE_REASONS = {"exportsizelimitexceeded"}
+
+
 def _error_reasons(resp: httpx.Response) -> set[str]:
     """The lower-cased `error.errors[].reason` and `error.status` of an error body, or
     an OAuth token endpoint's `error` string."""
@@ -131,6 +136,8 @@ def raise_for_status(resp: httpx.Response, what: str) -> None:
     status = resp.status_code
     if _rate_limited(resp):
         raise RateLimited(f"{what}: rate_limited", status=status)
+    if status == 403 and _error_reasons(resp) & _TOO_LARGE_REASONS:
+        raise TooLarge(f"{what}: export_too_large", status=status)
     if status in (401, 403):
         raise CredentialRefused(f"{what}: http_{status}", status=status)
     if status == 404:

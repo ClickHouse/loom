@@ -193,8 +193,12 @@ an `@`. Match on the error variant, not on the text.
 
 On HTTP 401, the SDK asks the provider to replace the rejected token and resends
 only if it changed. An unchanged token or a second rejection ends authentication
-retries. Fixed API keys are not refreshed. These rules apply to the async and
-blocking clients and to routes outside the op registry.
+retries. After an attempt that may have run, a token for another principal, or one
+whose principal the SDK cannot read, ends the call with that attempt's error, since
+the server replays a key only to its principal; an operation the server keeps no
+answer of (a read, or one of kind `idempotent, no replay`) is resent. Fixed API keys
+are not refreshed. These rules apply to the async and blocking clients and
+to routes outside the op registry.
 
 ### Identity and request defaults
 

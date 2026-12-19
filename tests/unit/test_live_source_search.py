@@ -19,6 +19,7 @@ from server.core.diagnostics import codes_only
 from server.core.read_envelope import SUMMARY_VIEW_MAX_CHARS, Coverage
 from server.knowledge.app import live_search
 from server.knowledge.domain.sources import MIRRORED_ACCESS
+from server.live.domain.model import Limits
 from server.memory.api.models_loom_search import SearchInput
 from tests.unit._search_plan import turns_found
 from tests.unit.principals import acting_as, principal
@@ -350,7 +351,7 @@ def indexed(monkeypatch):
         return "knowledge"
 
     async def published(*args):
-        return {"results": []}
+        return fanout._Knowledge({"results": []}, None)
 
     async def no_rows(*args, **kwargs):
         return []
@@ -1100,8 +1101,15 @@ async def test_no_selection_tells_a_failure_from_nothing_to_search(named):
 async def test_fifty_requests_with_one_source_that_never_answers(named, idle_clock, monkeypatch):
     """Fails when a request does not answer at its legs' cut, when the stuck source is not
     cut alone, when a task is left running, or when a request holds another's hits."""
-    # Every leg fits the org's share here; the share's own refusals are the broker's tests.
+    # Every leg fits the org's share and its source's in-flight limit here; their own
+    # refusals are the broker's tests.
     monkeypatch.setattr(live_search.settings, "live_legs_in_flight_per_org", 200)
+    registration = live_search._registration
+    monkeypatch.setattr(
+        live_search,
+        "_registration",
+        lambda source: replace(registration(source), limits=Limits(max_in_flight=200)),
+    )
     named.add("first")
     named.add("stuck")
     named.add("third")

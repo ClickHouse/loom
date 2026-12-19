@@ -93,6 +93,12 @@ def kind_not_ready(kind: str) -> BadConfigError:
     )
 
 
+def retention_cutoff(retention_days: int, now: datetime) -> datetime | None:
+    """Item times strictly before it are past a retention of `retention_days`; None
+    without retention (0)."""
+    return now - timedelta(days=retention_days) if retention_days > 0 else None
+
+
 @dataclass(frozen=True, slots=True)
 class Controls:
     source_id: str
@@ -104,7 +110,7 @@ class Controls:
 
     def cutoff(self, now: datetime) -> datetime | None:
         """Item times strictly before it are past retention; None without retention."""
-        return now - timedelta(days=self.retention_days) if self.retention_days > 0 else None
+        return retention_cutoff(self.retention_days, now)
 
     def in_scope(self, kind: str, item_type: str) -> bool:
         """An empty item type (a Drive file not fetched yet) is in scope only under `all`."""

@@ -11,16 +11,17 @@ declared:
 
 - The code that holds a row while the op runs notes its revision (`note_memory`,
   `note_document` and the helpers over them). A note is kept only while a receipted op
-  is running and never under private work, so a private read's receipts hold only the
-  items its answer carries with their version.
+  is running.
 - When the handler returns, the wrapper asks the answer which items it carried
-  (`items_of`) and writes a row for each. An item the op trimmed has no row. A revision
-  comes from the answer or from a note made while the op ran, never from a later read.
+  (`items_of`) and writes a row for each, with a row for each live leg the answer served
+  from and each hit it served (`_live_legs` on the answer). An item the op trimmed has no
+  row. A revision comes from the answer or from a note made while the op ran, never from
+  a later read.
 
 The write is gated: `read_receipts_enabled`, and every live replica on the migration that
 added the private table and the reader columns or later (an older one's erasure knows
-neither). An answer that read a mirror, ran as private work or carried an item under a
-reserved name writes all its rows to `loom.read_receipts_private` instead
+neither). An answer that read a mirror, ran or noted under private work or carried an
+item under a reserved name writes all its rows to `loom.read_receipts_private` instead
 (`is_private_answer`). The rows join the process's read batch (`read_batch`), which sends
 them one insert an interval, so receipts hold a fixed insert rate whatever the read rate,
 and a slow store drops receipts instead of refusing reads. A missing receipt reads as "not
@@ -48,13 +49,17 @@ from server.memory.app.served_reads import reader, stack_keys
 from server.memory.domain.read_receipts import (
     CODE_CATCH_UP,
     DOCUMENT,
+    LIST_ENTRY,
     MEMORY,
     SKILL,
+    SOURCE_COPY,
     Item,
     Noted,
     Notes,
+    ReceiptedDocument,
     add_note,
     every_noted,
+    live_receipt_items,
     receipts,
 )
 from server.memory.domain.redaction_lineage import is_content_hash
@@ -66,9 +71,36 @@ from server.settings import settings
 
 log = logging.getLogger(__name__)
 
-# The revisions noted while a receipted op runs; None outside one. A note mutates the
-# dict and never sets the variable, so every task the handler starts shares it.
-_notes: ContextVar[Notes | None] = ContextVar("loom_read_receipt_notes", default=None)
+
+@dataclasses.dataclass
+class _Bag:
+    """What a receipted op noted while it ran, under private work (`private_notes`) and
+    outside it. An answer with a note made under private work depends on what that work
+    read, so its rows all go to the private store."""
+
+    notes: Notes = dataclasses.field(default_factory=dict)
+    private_notes: Notes = dataclasses.field(default_factory=dict)
+
+    @property
+    def private(self) -> bool:
+        return bool(self.private_notes)
+
+    def paired(self) -> Notes:
+        """The notes an answer's items take: each made outside private work, and each made
+        under it of a revision no other note names. A render under private work that the
+        op then dropped (a source's copy lost before it was served) can note the address
+        the answer serves at the copy's stored version."""
+        if not self.private_notes:
+            return self.notes
+        notes = {key: dict(held) for key, held in self.private_notes.items()}
+        for key, held in self.notes.items():
+            notes.setdefault(key, {}).update(held)
+        return notes
+
+
+# The running receipted op's notes; None outside one. A note mutates the bag and never
+# sets the variable, so every task the handler starts shares it.
+_notes: ContextVar[_Bag | None] = ContextVar("loom_read_receipt_notes", default=None)
 
 # Each table's rows in the process's read batch, which counts and logs those it loses.
 RECEIPTS = read_batch.register(store.TABLE, store.insert)
@@ -84,17 +116,20 @@ MIGRATION_V2 = store.MIGRATION_V2
 _unrecorded = 0  # answers, while the replica gate was closed
 _raised = 0  # answers, whose rows could not be built or queued
 
-# What an answer's items are, from the op's input and output.
-ItemsOf = Callable[[Any, Any], Iterable[Item]]
+# What an answer's items are, from the op's input and output; None for every noted row.
+ItemsOf = Callable[[Any, Any], Iterable[Item] | None]
 
 
 # ------------------------------------------------------------------------- noting
 
 
 def _open_notes() -> Notes | None:
-    """The running op's notes; None outside a receipted op and under private work."""
-    notes = _notes.get()
-    return notes if notes is not None and public_diagnostics() else None
+    """The running op's notes, those of private work under it; None outside a receipted
+    op."""
+    bag = _notes.get()
+    if bag is None:
+        return None
+    return bag.notes if public_diagnostics() else bag.private_notes
 
 
 def _never_fails[**P](note: Callable[P, None]) -> Callable[P, None]:
@@ -208,9 +243,10 @@ class _KeepsSignature(Protocol):
 
 
 def records_receipts(items_of: ItemsOf | None = None) -> _KeepsSignature:
-    """Wrap an op's handler so each item of its answer (`items_of`) gets a receipt. With
-    no `items_of` the answer is every row the handler noted: a key lookup notes exactly
-    the rows it serves."""
+    """Wrap an op's handler so each item of its answer (`items_of`) gets a receipt, and so
+    does each live leg it served from. With no `items_of`, or one that answers None, the
+    answer is every row the handler noted: a key lookup notes exactly the rows it
+    serves."""
 
     def wrap[I, O](handler: Callable[[I], Awaitable[O]]) -> Callable[[I], Awaitable[O]]:
         @functools.wraps(handler)
@@ -221,15 +257,15 @@ def records_receipts(items_of: ItemsOf | None = None) -> _KeepsSignature:
                 # Inside a receipted op, that op writes what its own answer carries.
                 # While the setting is off, nothing is noted either.
                 return await handle.__wrapped__(input)
-            notes: Notes = {}
-            token = _notes.set(notes)
+            bag = _Bag()
+            token = _notes.set(bag)
             try:
                 out = await handle.__wrapped__(input)
             finally:
                 _notes.reset(token)
             # No await from here to the scheduled write: a note a background task of the
             # request makes later is not this answer's.
-            _record(handler.__name__, input, out, items_of, notes)
+            _record(handler.__name__, input, out, items_of, bag)
             return out
 
         return handle
@@ -266,26 +302,31 @@ def _replicas_can_erase() -> bool:
     return False
 
 
-def is_private_answer(served: Sequence[tuple[Item, Noted]]) -> bool:
+def is_private_answer(served: Sequence[tuple[Item, Noted]], *, noted_private: bool) -> bool:
     """Whether an answer's receipts go to the private store: its request read a mirror,
-    it ran as private work, or it carried an item under a reserved name (a mirror's or a
-    code store's), which the ordinary table refuses with every row of its insert. Such an
-    answer is routed whole, so one request's rows are never split between the two."""
+    it ran as private work or noted a revision under it (`noted_private`), or it carried
+    an item under a reserved name (a mirror's or a code store's), which the ordinary table
+    refuses with every row of its insert. Such an answer is routed whole, so one request's
+    rows are never split between the two."""
     return (
-        request_work.mirror_marked()
+        noted_private
+        or request_work.mirror_marked()
         or not public_diagnostics()
         or any(is_reserved_name(item.namespace) for item, _ in served)
     )
 
 
-def _record(name: str, input: Any, out: Any, items_of: ItemsOf | None, notes: Notes) -> None:
+def _record(name: str, input: Any, out: Any, items_of: ItemsOf | None, bag: _Bag) -> None:
     """Queue the receipts of one answer. Never raises: a receipt must not fail a read."""
     global _raised
     try:
-        served = every_noted(notes) if items_of is None else receipts(items_of(input, out), notes)
+        notes = bag.paired()
+        items = None if items_of is None else items_of(input, out)
+        served = every_noted(notes) if items is None else receipts(items, notes)
+        served += receipts(live_receipt_items(getattr(out, "_live_legs", ())), notes)
         if not served or not _replicas_can_erase():
             return
-        private = is_private_answer(served)
+        private = is_private_answer(served, noted_private=bag.private)
         reader = dataclasses.replace(_request_reader(input), as_of_ns=as_of_ns(out))
         rows = store.build_rows(reader, served, private=private)
         (PRIVATE if private else RECEIPTS).enqueue(rows)
@@ -589,6 +630,39 @@ def pack_items(input: Any, out: Any) -> list[Item]:
 def knowledge_items(input: Any, out: Any) -> list[Item]:
     """knowledge.search: the chunks the answer returns."""
     return _document_items(out.results, input.namespace)
+
+
+def _stored_item(kind: str, doc: ReceiptedDocument) -> Item:
+    return Item(kind, doc.namespace, doc.source_uri, doc.revision, source_id=doc.source_id)
+
+
+def source_copy_item(copy: ReceiptedDocument) -> Item:
+    """A source's copy a fetch served, where its mirror stores it."""
+    return _stored_item(SOURCE_COPY, copy)
+
+
+def knowledge_get_items(input: Any, out: Any) -> list[Item] | None:
+    """knowledge.get: the source's copy the answer serves (`_source_copy`); None for a
+    namespace's own document, which the handler notes."""
+    copy = out._source_copy
+    return None if copy is None else [source_copy_item(copy)]
+
+
+def knowledge_list_items(input: Any, out: Any) -> list[Item]:
+    """knowledge.list: each document listed, where it is stored, at its revision, with its
+    source's id (`_receipt`); a row that names none, at its listed address."""
+    return [
+        _stored_item(
+            LIST_ENTRY, row._receipt or ReceiptedDocument(row.namespace, row.source_uri, 0)
+        )
+        for row in out.rows
+    ]
+
+
+def memory_list_items(input: Any, out: Any) -> list[Item]:
+    """memory.list: each entry listed, at its version. A count or an unchanged poll lists
+    none."""
+    return [Item(LIST_ENTRY, input.namespace, e.memory_key, e.version) for e in out.entries]
 
 
 def memory_rows(keys_of: Callable[[Any, Any], Iterable[tuple[str, str]]]) -> ItemsOf:

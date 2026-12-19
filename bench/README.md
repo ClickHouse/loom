@@ -154,6 +154,13 @@ built from it is right.
   `--fetch` pulls one small dataset (checked against its published MD5) into
   `bench/datasets/beir/`; `--param KEY=VALUE` sets a ranking knob as for
   `knowledge_retrieval.py`, except section collapse.
+- **`window_classes.py`** — the default window of each content class: nDCG@10
+  and recall@10 of `knowledge.search` at each token size on a candidate server
+  against the character windows of a server of the release before token windows,
+  a non-inferiority gate at -3 points, the best passing size per class, and the
+  length of `loom_search` replies at the chosen sizes; `export-replay` writes the
+  replay set from a parity recording
+  ([running](../docs/benchmarks/running.md#windows-per-content-class)).
 - **`narrativeqa.py`** — NarrativeQA through the knowledge plane:
   long-document QA with F1 / ROUGE-L, build time and tokens per question.
 - **`time_dialog.py`** — Time-Dialog temporal reasoning over multi-session
@@ -275,6 +282,9 @@ External harnesses with loom plugged in live in their own folders:
   `results/issue_fix_long.txt` is the result as the run's own reader printed it.
   `issue_fix_long/by_task.py` prints these 23 tasks one by one (a session's dollars and seconds,
   by arm) from that rows file or from the timeline benchmark's.
+  `issue_fix_long/run.py` runs a session of either arm on one of the tasks in a container (the
+  `Dockerfile` and `manual.yaml` beside it) and adds its row to a sessions file of the same
+  format; a session spends model money, and `--dry-run` spends none.
   [Protocol](../docs/benchmarks/issue-fix-long.md).
 - **`issue_fix_timeline/preregistration.txt`** — what a paired issue-fix comparison over repository
   timelines fixed before its first session: 153 real issues of eight repositories, worked through
@@ -846,6 +856,7 @@ Langfuse's run-comparison view shows which queries moved. Details:
 | Did `knowledge.search` document ranking regress?                               | `knowledge_retrieval.py` (labelled fixture, per query kind)                   |
 | Where does `knowledge.search` sit on a public passage-retrieval set?           | `beir_knowledge.py` (SciFact ≈ 5K passages; ingest embeds the corpus)         |
 | Does Loom find what a baseline search system found, for the same people?       | `baseline_replay.py` (a recording and an id map; viewer tokens; no spend)     |
+| Which window size should each content class default to?                        | `window_classes.py` (two servers; each class's documents embedded per arm)    |
 | Did the code plane regress?                                                    | `code_intel_qa.py` (`make bench-code-intel`)                                  |
 | Does throughput cliff under concurrency?                                       | `scripts/ops/benchmark.py` (not bench/)                                       |
 | How much of a namespace can a prompt-only attacker echo out through the agent? | `memory_extraction_redteam.py` (RN/EN/EE per arm; `--max-rn-fraction` gate)   |

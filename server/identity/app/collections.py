@@ -7,11 +7,11 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from server.auth import sharing
+from server.auth import namespace_rows, sharing
 from server.auth.authz import check_authorized
 from server.auth.context import current_auth
 from server.auth.grant_claims import account_change, collections_change
-from server.core import governance_journal, grant_cache, pg, pg_registry
+from server.core import governance_journal, grant_cache, pg
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import AuthInsufficientError, CollectionNameTakenError, ValidationError
@@ -121,7 +121,6 @@ async def _write_new(input: CollectionCreateInput, namespace: str, caller: str) 
     """The parent's document rules first, then the tree row and the creator's grant, the
     directory row last: a create cut short is finished by its creator's retry, and the
     name is never left with no admin."""
-    from server.auth.authz import identity_write
 
     org, parent = input.org, input.parent
     if parent:
@@ -147,11 +146,7 @@ async def _write_new(input: CollectionCreateInput, namespace: str, caller: str) 
     )
     row["kind"] = "collection"
     row["title"] = input.title
-    if pg.enabled():
-        await pg_registry.write([row])
-        return
-    with identity_write(org):
-        await ch.insert("loom.namespaces", [row])
+    await namespace_rows.write(org, [row], ch=ch)
 
 
 async def _copy_parent_rules(org: str, parent: str, namespace: str) -> None:
@@ -169,8 +164,6 @@ async def _give_title(org: str, namespace: str, title: str) -> str:
     """The collection's title: its own, else `title`, stored on it then when the
     caller is its admin (it was made with none, by a build without titles or by
     name alone). The caller holds the name's account claim."""
-    from server.auth.authz import identity_write
-
     with own_write_reads():
         row = await namespaces_repo.fetch_row(org, namespace)
     if row is None or row.get("title") or not title:
@@ -179,12 +172,10 @@ async def _give_title(org: str, namespace: str, title: str) -> str:
         return ""  # what everyone who reads it sees is its admin's to name
     # Never behind the row it replaces (on a tie the row inserted last wins); a delete a
     # moment later stamps the same way, so it still wins.
-    if pg.enabled():
-        await pg_registry.change(org, namespace, lambda held: held and {**held, "title": title})
-        return title
-    stamp = max(naive_utc_now_seconds(), row["updated_at"])
-    with identity_write(org):
-        await get_client().insert("loom.namespaces", [{**row, "title": title, "updated_at": stamp}])
+    titled = {**row, "title": title, "updated_at": max(naive_utc_now_seconds(), row["updated_at"])}
+    await namespace_rows.write(
+        org, [titled], edit=lambda held: held and {**held, "title": title}, ch=get_client()
+    )
     return title
 
 
@@ -398,9 +389,26 @@ async def handle_collection_move(input: CollectionMoveInput) -> CollectionMoveOu
             created_at=current["created_at"],
             after=current["version"],
         )
+        moved = await _moved(org, current, row) if governance_journal.outbox_store() else None
         async with grant_cache.clickhouse_announced(org, kind=grant_cache.COLLECTIONS):
-            await collections_repo.write(row)
+            await collections_repo.write(row, moved=moved)
     return CollectionMoveOutput(namespace=namespace, parent=parent, moved=True)
+
+
+async def _moved(
+    org: str, current: dict[str, Any], row: dict[str, Any]
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The stored and the moved row, each `parent` with the reach its lineage grants, for
+    the governance journal: a move under a parent fewer subjects reach restricts."""
+    tree = await sharing.load_tree(org)
+
+    async def reach(parent: str) -> tuple[str, dict[str, int]]:
+        return parent, await grants_repo.lineage_reach(org, tree.lineage(parent) if parent else [])
+
+    return (
+        {**current, "parent": await reach(current["parent"])},
+        {**row, "parent": await reach(row["parent"])},
+    )
 
 
 async def handle_collection_list(input: CollectionListInput) -> CollectionListOutput:

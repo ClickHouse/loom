@@ -8,7 +8,8 @@ commands are in `server.cli.knowledge_source_push`. Items are given as pasted li
 source's meetings as `--meeting-id`; `--kind-option` sets a shared native source's
 options, typed as `loom call` types a field; a credential is read from a file, never from
 the command line, by `add` and by `rotate`, which replaces it. A `slack` add or an
-update that adds channels or reads one again (`--read-again`) needs `--members-notified`:
+update that adds channels, reads one again (`--read-again`) or widens the backfill
+window (`--backfill-days`, 0 to 3,650) needs `--members-notified`:
 without it the command prints the notice to post in each channel and the command that
 confirms it, and writes nothing; a field an older server did not apply ends the command
 with 1. `add --retention-days` and `--retention-scope` set the retention a source starts
@@ -265,7 +266,7 @@ def _register_add(ssub: Any) -> None:
         "--kind", required=True, help="The source kind: gdrive, linear, notion, recording or slack"
     )
     _items(p_add)
-    _include(p_add)
+    _include(p_add, "default docs, slides, pdf, pptx")
     p_add.add_argument(
         "--meeting-id",
         action="append",
@@ -324,10 +325,10 @@ def _register_add(ssub: Any) -> None:
     p_add.add_argument("--no-mining", action="store_true", help=_NO_MINING)
     p_add.add_argument(
         "--backfill-days",
-        type=int,
+        type=_backfill_days,
         default=None,
         help="slack: how many days before each channel is added its threads are also read, "
-        "0-365 (default 30); fixed once the source is added",
+        "0-3,650 (default 30); change it with update",
     )
     _attesting(p_add)
     _kind_option(p_add)
@@ -354,15 +355,15 @@ def _register_rotate(ssub: Any) -> None:
 def _register_update(ssub: Any) -> None:
     p_update = ssub.add_parser(
         "update",
-        help="Add and remove a source's items, read a Slack channel again, change its file "
-        "kinds or turn its decision mining on or off, the added items probed with the stored "
-        "credential; pause or resume a worker source; or set a source's card "
-        "(knowledge.source.update).",
+        help="Add and remove a source's items, read a Slack channel again or change its "
+        "backfill window, change its file kinds or turn its decision mining on or off, the "
+        "added items probed with the stored credential; pause or resume a worker source; or "
+        "set a source's card (knowledge.source.update).",
     )
     _common(p_update)
     p_update.add_argument("--name", required=True, help="The source's name in the namespace")
     _items(p_update)
-    _include(p_update)
+    _include(p_update, "replacing the stored file kinds")
     _items(p_update, prefix="remove-", verb="remove")
     p_update.add_argument(
         "--read-again",
@@ -372,12 +373,28 @@ def _register_update(ssub: Any) -> None:
         help="slack: a channel to read again from now, once it is public again or the app "
         "was invited back, with the threads of its backfill days; repeatable",
     )
+    p_update.add_argument(
+        "--backfill-days",
+        type=_backfill_days,
+        default=None,
+        help="slack: a new backfill window, 0-3,650 days; a wider one needs --members-notified",
+    )
     _mining(p_update)
     _pausing(p_update)
     _attesting(p_update)
     _carding(p_update)
     _kind_option(p_update)
     p_update.set_defaults(func=_cmd_update)
+
+
+def _backfill_days(value: str) -> int:
+    """`--backfill-days`: a whole number of days within the server's bound."""
+    from server.knowledge.domain.sources import MAX_BACKFILL_DAYS
+
+    days = int(value) if value.isdecimal() else -1
+    if not 0 <= days <= MAX_BACKFILL_DAYS:
+        raise argparse.ArgumentTypeError(f"backfill days are 0 to {MAX_BACKFILL_DAYS:,}")
+    return days
 
 
 # The preview op's client timeout (`client_timeout_s`); the selection proof runs inline.
@@ -633,12 +650,14 @@ def _kind_option(p: argparse.ArgumentParser) -> None:
     )
 
 
-def _include(p: argparse.ArgumentParser) -> None:
+def _include(p: argparse.ArgumentParser, then: str) -> None:
+    """`--include`, its help ending with `then`: the default kinds, or what they replace."""
     p.add_argument(
         "--include",
         action="append",
         default=None,
-        help="gdrive: a file kind to read (docs, slides, pdf, pptx, docx); repeatable",
+        help="gdrive: a file kind to read (docs, slides, pdf, pptx, docx, sheets, xlsx, md, "
+        f"txt, csv, html), {then}; repeatable",
     )
 
 
@@ -664,8 +683,9 @@ def _attesting(p: argparse.ArgumentParser) -> None:
         "--members-notified",
         action="store_true",
         default=None,
-        help="slack: say you posted the notice in each channel added; a dry run, or a call "
-        "without it, prints the notice and writes nothing",
+        help="slack: say you posted the notice in each channel the call adds or reads again, "
+        "or whose window it widens; a dry run, or such a call without it, prints the notice "
+        "and writes nothing",
     )
 
 
@@ -1025,9 +1045,12 @@ def _call(
 
 def _held_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
     """One line for each listed source whose last full sync pass held a retirement: how many
-    of its copies the listing no longer named, and the command that accepts the loss,
+    of its copies the listing no longer named, whether the last turn's time ended before
+    it checked them (`cut_reason` `absence_check`), and the command that accepts the loss,
     with the options the run was given. An answer without the fields, an older server's,
     names none."""
+    from server.knowledge.domain.sources import CUT_ABSENCE_CHECK
+
     session = session_words(args)
     lines = []
     for source in out.get("sources") or []:
@@ -1041,10 +1064,16 @@ def _held_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
         words = ["loom", "knowledge", "source", "sync-now"]
         words += [*option("--namespace", args.namespace), *option("--name", name)]
         accept = printed_command([*words, "--accept-absent"], session)
+        cut = (
+            " The last turn ran out of time before it checked them, so an acceptance it "
+            "started with retired nothing."
+            if sync.get("cut_reason") == CUT_ABSENCE_CHECK
+            else ""
+        )
         lines.append(
             f"HELD {_one_line(name)}: {held} of {sync.get('copies', 0)} documents are no "
-            "longer listed "
-            f"and were not retired. Check the source, then accept the loss: {accept}"
+            f"longer listed and were not retired.{cut} Check the source, then accept the "
+            f"loss: {accept}"
         )
     return lines
 
@@ -1824,6 +1853,7 @@ _UPDATE_CHANGES = (
     "remove_item_json",
     "include",
     "read_again",
+    "backfill_days",
     "mining",
     "members_notified",
     "kind_option",
@@ -2016,6 +2046,8 @@ def _cmd_update(args: argparse.Namespace) -> int:
         body["mine_decisions"] = args.mining
     if args.read_again:
         body["read_again"] = args.read_again
+    if args.backfill_days is not None:
+        body["backfill_days"] = args.backfill_days
     if getattr(args, "members_notified", False):
         body["members_notified"] = True
     if args.kind_option:
@@ -2031,14 +2063,17 @@ def _cmd_update(args: argparse.Namespace) -> int:
 
 
 def _update_refusal(args: argparse.Namespace, line: str, detail: dict[str, Any]) -> list[str]:
-    """A Slack update that names channels to add or read again without
-    `--members-notified` is answered with the notice to post: it, and the command that
-    confirms it, with the options the run was given. Any other refusal as it is."""
+    """A Slack update that names channels to add or read again, or widens the backfill
+    window, without `--members-notified` is answered with the notice to post: it, and the
+    command that confirms it, with the options the run was given. Any other refusal as it
+    is."""
     if detail.get("reason") != "members_not_notified":
         return [line]
     flags = ["--name", args.name, *_item_flags(args), *_item_flags(args, "remove-")]
     for channel in args.read_again:
         flags += ["--read-again", channel]
+    if args.backfill_days is not None:
+        flags += option("--backfill-days", str(args.backfill_days))
     if args.mining is not None:
         flags.append("--mining" if args.mining else "--no-mining")
     flags += _option_flags(args)

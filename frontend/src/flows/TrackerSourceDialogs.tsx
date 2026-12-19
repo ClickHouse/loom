@@ -45,12 +45,14 @@ import {
   audienceOf,
   CAPABILITY_LABEL,
   contractRows,
+  danglingLine,
   defaultNamespaceFor,
   FILLS_DOCS_ANCHOR,
   FILLS_DOCS_PAGE,
   FILLS_LINK,
   FILLS_NOTE,
   formFingerprint,
+  idBasisLine,
   mappingProblems,
   notProvidedRows,
   parseClickHouseUrl,
@@ -67,6 +69,7 @@ import {
   type TrackerAudienceCheck,
   type TrackerContractReport,
   type TrackerSourceAddResult,
+  type TrackerSourceCheckResult,
   type TrackerSourceForm,
   type TrackerSourceNamespace,
   type TemplateReadiness,
@@ -113,21 +116,26 @@ const STATE_ICON: Record<ContractTableRow["state"], { icon: IconName; color: str
 };
 
 /** The schema check, one row per table, and a copyable fix per failing table; with the
- *  check's `readiness`, the answer templates and parts the source does not provide. */
+ *  check's `readiness`, the answer templates and parts the source does not provide, and a
+ *  source's check adds what its item ids follow and its dangling edges (`ids`). */
 export function ContractReportView({
   report,
   templates,
   audiences,
   readiness,
+  ids,
 }: {
   report: TrackerContractReport;
   templates?: Record<string, string>;
   audiences?: TrackerAudienceCheck[];
   readiness?: TemplateReadiness[];
+  ids?: Pick<TrackerSourceCheckResult, "id_basis" | "id_note" | "dangling_edges">;
 }) {
   const rows = contractRows(report);
   const drafts = Object.entries(templates ?? {});
   const all = drafts.map(([, sql]) => sql).join("\n\n");
+  const basis = ids ? idBasisLine(ids) : null;
+  const dangling = ids?.dangling_edges;
   return (
     <div className="space-y-3">
       <ul className="space-y-1" aria-label="Views, table by table">
@@ -162,6 +170,12 @@ export function ContractReportView({
             <SqlBlock key={table} table={table} sql={sql} copyLabel={`Copy the view draft for ${table}`} />
           ))}
         </div>
+      )}
+      {(basis || dangling) && (
+        <ul className="space-y-0.5 text-xs text-text-muted" aria-label="Item ids">
+          {basis && <li>{basis}</li>}
+          {dangling && <li className={dangling.dangling > 0 ? "text-warn" : undefined}>{danglingLine(dangling)}</li>}
+        </ul>
       )}
       {audiences && audiences.length > 0 && <AudienceChecks checks={audiences} />}
     </div>

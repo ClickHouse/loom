@@ -9,14 +9,35 @@ through a read-only user by four tracker namespaces of one source:
 - `public` (standard): repositories `acme/widgets`.
 
 Each repository has a public and a private issue; `core_incidents` holds an incident in
-`acme/incidents`, `support_cases` (with an `audience` column) a case in `acme/cases`, the
-instances table (with one too) an instance of the `billing` audience. A `caused_by` edge
+`acme/incidents`, `support_cases` (with an `audience` column) a case in `acme/cases`.
+
+The instances table (with an `audience` column, and a `state` that stands in for
+`is_retired`) holds three snapshots of each of five instances of the `billing` audience,
+each instance's latest snapshot deciding what it is now (`INSTANCE_ROWS`): one live
+production instance on 3.4.1.7, one deleted, one moved to staging, one on 3.40.1.1 and one
+whose snapshots are all older than the window. Two live instances on 3.5 changed audience
+(`MOVED_ROWS`): one carried `billing` before its latest snapshot, the other carries it at
+its latest. `component_risk_snapshot` holds three
+components (`RISK_ROWS`): one with two snapshots, one whose only snapshot is older than
+the other's latest, and one past the window. A `caused_by` edge
 runs from the private widgets issue to the billing case, and a `fixes` edge from the
 public billing PR to the private billing issue. Two pairs of private rows share a number
 across the repositories, each joined by an edge from its billing row: issue 8, a
 `duplicate_of` edge between the two issues, and 9, a `fixes` edge from the billing PR to
 the widgets issue. The private widgets issue 8 blames the private billing PR 9 with a
-`caused_by` edge."""
+`caused_by` edge.
+
+Item ids: the public widgets issue 11 moved from `acme/gadgets#4` (`item_aliases`, beside
+eight older moves from `acme/archive#1` to `#8`, and a blank ref and its own listed later),
+and widgets issue 1 names it by that earlier id in a `caused_by` edge and by the eighth
+newest, `acme/archive#7`, in a `related_to` edge. Widgets issue 1 moved from billing issue
+21, which a row holds now, and billing issue 21 names issue 11 in a `duplicate_of` edge.
+Widgets issue 1 and then the private billing issue 8 moved from `acme/gadgets#5`, which no
+row holds, and billing issue 8 names widgets issue 12 under its private id there in a
+`caused_by` edge. The widgets issue 12 was private and is public now: a `caused_by` edge to issue 1 under its
+private id, a `duplicate_of` edge to issue 11 under its public one, and a `related_to` edge
+to issue 11 under each. Issue 1 also names a PR the source does not hold, so a sample of
+the edges finds three dangling: that one, and the two edges under issue 12's private id."""
 
 from __future__ import annotations
 
@@ -24,7 +45,7 @@ import json
 import secrets
 import uuid
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -32,6 +53,8 @@ import pytest
 from tests.integration._resources import ch_target, unique_org
 
 INCIDENTS, CASES = "acme/incidents", "acme/cases"
+MOVED, MOVED_FROM, VISIBLE = "acme/widgets#11", "acme/gadgets#4", "acme/widgets#12"
+REUSED, SHARED_FROM = "acme/billing#21", "acme/gadgets#5"
 _TYPES = {
     "String": "String",
     "UInt": "UInt64",
@@ -41,6 +64,42 @@ _TYPES = {
     "Array(String)": "Array(String)",
     "Array(Float)": "Array(Float32)",
 }
+
+
+# (instance_id, org_id, org_name, version, state, environment, capped, hours ago) per
+# snapshot, three per instance, the last one of each the latest
+INSTANCE_ROWS: tuple[tuple[int, str, str, str, str, str, int, int], ...] = (
+    (1, "o1", "Example Corp", "3.3.9.1", "running", "production", 0, 72),
+    (1, "o1", "Example Corp", "3.3.9.1", "running", "production", 0, 48),
+    (1, "o1", "Example Corp", "3.4.1.7", "running", "production", 1, 1),
+    (2, "o2", "Acme Retired", "3.4.2.1", "running", "production", 1, 72),
+    (2, "o2", "Acme Retired", "3.4.2.1", "running", "production", 1, 48),
+    (2, "o2", "Acme Retired", "3.4.2.1", "deleted", "production", 1, 2),
+    (3, "o2", "Acme Retired", "3.4.0.5", "running", "production", 0, 72),
+    (3, "o2", "Acme Retired", "3.4.0.5", "running", "production", 0, 48),
+    (3, "o2", "Acme Retired", "3.4.0.5", "stopped", "staging", 0, 2),
+    (4, "o3", "Other Corp", "3.40.1.1", "running", "production", 0, 72),
+    (4, "o3", "Other Corp", "3.40.1.1", "running", "production", 0, 48),
+    (4, "o3", "Other Corp", "3.40.1.1", "stopped", "", 0, 3),
+    (5, "o1", "Example Corp", "3.4.3.3", "running", "production", 1, 24 * 10),
+    (5, "o1", "Example Corp", "3.4.3.3", "running", "production", 1, 24 * 9),
+    (5, "o1", "Example Corp", "3.4.3.3", "running", "production", 1, 24 * 8),
+)
+# (instance_id, org_id, org_name, version, audience, hours ago) per snapshot of two live
+# production instances that changed audience, the last one of each the latest
+MOVED_ROWS: tuple[tuple[int, str, str, str, str, int], ...] = (
+    (6, "o4", "Moved Out Corp", "3.5.1.1", "billing", 48),
+    (6, "o4", "Moved Out Corp", "3.5.1.1", "other", 2),
+    (7, "o5", "Moved In Corp", "3.5.2.2", "other", 48),
+    (7, "o5", "Moved In Corp", "3.5.2.2", "billing", 2),
+)
+# (component, total_bugs, bugs_without_test, gap_ratio, hours ago) per snapshot
+RISK_ROWS: tuple[tuple[str, int, int, float, int], ...] = (
+    ("Widgets", 30, 27, 0.9, 48),
+    ("Widgets", 25, 5, 0.2, 1),
+    ("Billing", 40, 20, 0.5, 26),
+    ("Legacy", 50, 50, 1.0, 24 * 30),
+)
 
 
 @dataclass
@@ -54,6 +113,8 @@ class TrackerContractDb:
     billing: str
     none: str
     public: str
+    # the newest snapshot time of the instances table
+    snapshot_at: datetime | None = None
 
     def namespaces(self) -> dict[str, dict[str, Any]]:
         """The four namespaces' entries."""
@@ -79,14 +140,24 @@ def doc_id(kind: str, source_id: str) -> uuid.UUID:
 
 def _create(ch_client: Any, database: str) -> None:
     from server.tracker.domain.columns import COLUMNS_READ, INSTANCES
-    from server.tracker.domain.contract import FEATURES, REQUIRED
+    from server.tracker.domain.contract import FEATURES, OPTIONAL, REQUIRED
+    from server.tracker.domain.current import CURRENT
 
     tables: dict[str, dict[str, str]] = {t: dict(cols) for t, cols in REQUIRED.items()}
     for feature in FEATURES.values():
         for table, cols in feature.items():
             tables[table].update(cols)
-    for table in ("core_incidents", "support_cases", "slack_incidents", INSTANCES):
+    for table in (
+        "core_incidents",
+        "support_cases",
+        "slack_incidents",
+        INSTANCES,
+        "component_risk_snapshot",
+    ):
         tables[table] = dict(COLUMNS_READ[table])
+    tables["item_aliases"] = dict(OPTIONAL["item_aliases"])
+    # the instances' `state` stands in for `is_retired`
+    del tables[INSTANCES]["is_retired"]
     # the item tables also hold every column a reader reads outside the contract
     for table in ("github_issues", "github_prs"):
         tables[table] = {**COLUMNS_READ[table], **tables[table]}
@@ -96,16 +167,22 @@ def _create(ch_client: Any, database: str) -> None:
         key = next((k for k in ("source_id", "instance_id") if k in cols), "tuple()")
         if table == "edges":
             key = "(from_id, to_id, rel_type)"
+        if table == "item_aliases":
+            key = "(source_id, earlier_source_id)"
+        if table in CURRENT:  # a snapshot table keeps a row per key per snapshot
+            key = f"({CURRENT[table].key}, {CURRENT[table].snapshot_time})"
         ch_client.command(
             f"CREATE TABLE {database}.{table} ({ddl}, `version` UInt64 DEFAULT 1) "
             f"ENGINE = ReplacingMergeTree(version) ORDER BY {key}"
         )
 
 
-def _fill(ch_client: Any, database: str) -> None:
+def _fill(ch_client: Any, database: str) -> datetime:
+    """The rows; returns the newest snapshot time of the instances table."""
     from server.tracker.domain.columns import INSTANCES
 
-    now = datetime.now(UTC)
+    # truncated to whole seconds, so each time round-trips through `DateTime64(3)` exactly
+    now = datetime.now(UTC).replace(microsecond=0)
     issues = [
         ("acme/widgets#1", 1, "Widget crash", 0),
         ("acme/widgets#2", 2, "Widget private canary", 1),
@@ -114,6 +191,8 @@ def _fill(ch_client: Any, database: str) -> None:
         ("acme/widgets#8", 8, "Widget private duplicate", 1),
         ("acme/billing#8", 8, "Billing private duplicate", 1),
         ("acme/widgets#9", 9, "Widget private fix target", 1),
+        (MOVED, 11, "Widget moved issue", 0),
+        (VISIBLE, 12, "Widget issue made public", 0),
     ]
     ch_client.insert(
         f"{database}.github_issues",
@@ -214,8 +293,93 @@ def _fill(ch_client: Any, database: str) -> None:
     )
     ch_client.insert(
         f"{database}.{INSTANCES}",
-        [[1, "26.3", "Example Corp", "billing"]],
-        column_names=["instance_id", "clickhouse_version", "org_name", "audience"],
+        [
+            [
+                key,
+                org_id,
+                org_name,
+                version,
+                state,
+                env,
+                "standard",
+                "east",
+                capped,
+                "3.4",
+                "pinned until a fix ships",
+                "billing",
+                now - timedelta(hours=age),
+            ]
+            for key, org_id, org_name, version, state, env, capped, age in INSTANCE_ROWS
+        ],
+        column_names=[
+            "instance_id",
+            "org_id",
+            "org_name",
+            "clickhouse_version",
+            "state",
+            "environment",
+            "tier",
+            "cloud",
+            "has_version_limit",
+            "version_limit_max",
+            "version_limit_reason",
+            "audience",
+            "snapshotted_at",
+        ],
+    )
+    ch_client.insert(
+        f"{database}.{INSTANCES}",
+        [
+            [
+                key,
+                org_id,
+                org_name,
+                version,
+                "running",
+                "production",
+                "standard",
+                audience,
+                now - timedelta(hours=age),
+            ]
+            for key, org_id, org_name, version, audience, age in MOVED_ROWS
+        ],
+        column_names=[
+            "instance_id",
+            "org_id",
+            "org_name",
+            "clickhouse_version",
+            "state",
+            "environment",
+            "tier",
+            "audience",
+            "snapshotted_at",
+        ],
+    )
+    ch_client.insert(
+        f"{database}.component_risk_snapshot",
+        [
+            [component, total, untested, gap, now - timedelta(hours=age)]
+            for component, total, untested, gap, age in RISK_ROWS
+        ],
+        column_names=["component", "total_bugs", "bugs_without_test", "gap_ratio", "computed_at"],
+    )
+    # the older moves sort first by key: a read that kept any eight would miss the last; the
+    # blank ref and the item's own, listed last, are left out before the eight are kept
+    older = [[MOVED, f"acme/archive#{n}", now - timedelta(days=n)] for n in range(1, 9)]
+    later = now + timedelta(minutes=1)
+    ch_client.insert(
+        f"{database}.item_aliases",
+        [
+            *older,
+            [MOVED, MOVED_FROM, now],
+            [MOVED, "", later],
+            [MOVED, MOVED, later],
+            ["acme/widgets#1", REUSED, now],
+            # two items moved from one ref, the later is its mover
+            ["acme/widgets#1", SHARED_FROM, now - timedelta(days=2)],
+            ["acme/billing#8", SHARED_FROM, now - timedelta(days=1)],
+        ],
+        column_names=["source_id", "earlier_source_id", "moved_at"],
     )
     ch_client.insert(
         f"{database}.edges",
@@ -260,9 +424,77 @@ def _fill(ch_client: Any, database: str) -> None:
                 doc_id("github_pr_private", "acme/billing#9"),
                 now,
             ],
+            [
+                "caused_by",
+                "github_issue",
+                "github_issue",
+                doc_id("github_issue", "acme/widgets#1"),
+                doc_id("github_issue", MOVED_FROM),
+                now,
+            ],
+            [
+                "caused_by",
+                "github_issue_private",
+                "github_issue",
+                doc_id("github_issue_private", VISIBLE),
+                doc_id("github_issue", "acme/widgets#1"),
+                now,
+            ],
+            [
+                "duplicate_of",
+                "github_issue",
+                "github_issue",
+                doc_id("github_issue", VISIBLE),
+                doc_id("github_issue", MOVED),
+                now,
+            ],
+            *(
+                [
+                    "related_to",
+                    kind,
+                    "github_issue",
+                    doc_id(kind, VISIBLE),
+                    doc_id("github_issue", MOVED),
+                    now,
+                ]
+                for kind in ("github_issue_private", "github_issue")
+            ),
+            [
+                "caused_by",
+                "github_issue",
+                "github_pr",
+                doc_id("github_issue", "acme/widgets#1"),
+                doc_id("github_pr", "acme/widgets#404"),
+                now,
+            ],
+            [
+                "related_to",
+                "github_issue",
+                "github_issue",
+                doc_id("github_issue", "acme/widgets#1"),
+                doc_id("github_issue", "acme/archive#7"),
+                now,
+            ],
+            [
+                "duplicate_of",
+                "github_issue",
+                "github_issue",
+                doc_id("github_issue", REUSED),
+                doc_id("github_issue", MOVED),
+                now,
+            ],
+            [
+                "caused_by",
+                "github_issue_private",
+                "github_issue",
+                doc_id("github_issue_private", SHARED_FROM),
+                doc_id("github_issue", VISIBLE),
+                now,
+            ],
         ],
         column_names=["rel_type", "from_type", "to_type", "from_id", "to_id", "created_at"],
     )
+    return now - timedelta(hours=min(row[-1] for row in INSTANCE_ROWS))
 
 
 @pytest.fixture
@@ -295,7 +527,7 @@ async def tracker_contract_db(ch_client: Any, monkeypatch: pytest.MonkeyPatch) -
     ch_client.command(f"CREATE DATABASE {database}")
     try:
         _create(ch_client, database)
-        _fill(ch_client, database)
+        db.snapshot_at = _fill(ch_client, database)
         ch_client.command(
             f"CREATE USER {user} IDENTIFIED BY {{password:String}} SETTINGS readonly=2",
             parameters={"password": password},

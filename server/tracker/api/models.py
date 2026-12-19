@@ -21,6 +21,7 @@ from pydantic import (
 
 from server.core.read_envelope import Coverage
 from server.operations.base import CREDENTIAL, MCP_HIDDEN
+from server.tracker.domain.current import CurrentRule
 from server.tracker.domain.scope import Audience
 
 # One frame, symbol, trace line or path: a deep template frame runs to a few thousand
@@ -83,8 +84,9 @@ class TrackerReleaseOutput(BaseModel):
     blockers: list[dict[str, Any]]
     # How many of `blockers` are active (status `Blockers` and the issue still open).
     active_blockers: int = 0
-    # Latest health snapshot: `open_blockers`, `critical_untested`, `total_items`,
-    # `snapshot_date`; `{}` when none.
+    # The current health snapshot (its latest in the window): `open_blockers`,
+    # `critical_untested`, `total_items`, `snapshot_date` and `counted`, what the read
+    # counted; `counted` alone when none is in the window, `{}` when the source has none.
     health: dict[str, Any] = Field(default_factory=dict)
     # True when the source could not be read; the lists above are then empty,
     # not a claim.
@@ -103,7 +105,9 @@ class TrackerComponentInput(_TrackerIdentity):
 class TrackerComponentOutput(BaseModel):
     # Echo of the requested component.
     component: str
-    # The component's latest risk snapshot row (columns as the source holds them); `{}` when none.
+    # The component's current risk snapshot row (the source's columns, its `computed_at` as
+    # `snapshot_at`, with `snapshot_date` and `counted`, what the read counted); `counted`
+    # alone when none is in the window, `{}` when the source has none.
     risk: dict[str, Any] = Field(default_factory=dict)
     # Open issues in the component, most severe first: number, title, severity, labels,
     # versions, bisect outcome, flaky/crash flags, url.
@@ -288,8 +292,8 @@ class TrackerAnswerOutput(BaseModel):
     anchors: dict[str, Any] = Field(default_factory=dict)
     # [{template, title, access, params, why,
     #   status served|empty|restricted_required|not_provided|tracker_unavailable|planned,
-    #   cites, rows (served), lacking (not_provided: the tables, columns or setting the
-    #   read needs)}]
+    #   cites, rows (served), lacking (not_provided: the inputs it needs), counted (empty:
+    #   what a snapshot read counted)}]
     sections: list[dict[str, Any]] = Field(default_factory=list)
     # one string per section: template(params) — what was searched
     searched: list[str] = Field(default_factory=list)
@@ -783,6 +787,15 @@ class TrackerContractInput(BaseModel):
     )
 
 
+class CurrentRuleView(CurrentRule):
+    """How the reads count one snapshot table: each key once, from its latest row."""
+
+    # The contract table the rule applies to.
+    table: str
+    # The rule in words.
+    text: str
+
+
 class TrackerContractOutput(BaseModel):
     # The database name the templates use (the placeholder `<database>` when none valid
     # was given).
@@ -793,6 +806,10 @@ class TrackerContractOutput(BaseModel):
     templates: dict[str, str] = Field(default_factory=dict)
     # Each tracker.answer template's inputs; with `source`, its readiness on that source.
     readiness: list[TemplateReadiness] = Field(default_factory=list)
+    # The current-state rule of each snapshot table.
+    current: list[CurrentRuleView] = Field(default_factory=list)
+    # How a version a question names matches the versions a source stores.
+    version_rule: str = ""
 
 
 class TrackerSourceInspectInput(BaseModel):
@@ -865,6 +882,20 @@ class TrackerSourceCheckInput(BaseModel):
     name: str = Field(..., description="The source name.")
 
 
+class DanglingEdges(BaseModel):
+    """Edges of a bounded sample whose end matches no item row the source holds."""
+
+    # Edge rows read: the first rows of `edges`, in no order.
+    sampled: int = 0
+    # Sampled edges with an end that matches nothing, each counted once.
+    dangling: int = 0
+    # Dangling edges by the type of their first unmatched end, the `to` end first:
+    # issue, change, restricted (an incident, case or thread) or unknown_type.
+    by_reason: dict[str, int] = Field(default_factory=dict)
+    # "unchecked: <error kind>" when the sample could not be read; "" otherwise.
+    note: str = ""
+
+
 class TrackerSourceCheckOutput(BaseModel):
     # The source checked, normalised.
     name: str
@@ -880,6 +911,14 @@ class TrackerSourceCheckOutput(BaseModel):
     audiences: list[AudienceCheck] = Field(default_factory=list)
     # Each tracker.answer template's readiness on the source; `unchecked` when unreachable.
     readiness: list[TemplateReadiness] = Field(default_factory=list)
+    # What item ids follow: upstream_id when the source holds the upstream's own id,
+    # else source_id; "" when unreachable.
+    id_basis: Literal["upstream_id", "source_id", ""] = ""
+    # What the basis means for moved items; "" for upstream_id.
+    id_note: str = ""
+    # Dangling edges in a sample, for an admin of one of the source's namespaces (any
+    # caller with auth off); null for anyone else and when unreachable.
+    dangling_edges: DanglingEdges | None = None
 
 
 class TrackerSourceSetAudienceInput(BaseModel):

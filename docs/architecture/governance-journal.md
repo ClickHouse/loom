@@ -4,10 +4,14 @@ A removal takes served rows out of a table that can hold memory content, at a ca
 request: a delete, a clear, a demote, a redaction, a source, collection or namespace
 removal, an erasure, a background retirement. Each one writes a restrictive record to the governance
 outbox before its first write, so a restore to a point after the record can take the
-same rows out again. This page covers the write rule, the outbox, the quorum writes, the
-three classes of delete path, the shape with no journal store, and what an erasure leaves
-in the outbox. The code is `server/core/governance_journal.py`; the table of paths is
-generated in the [governance journal reference](../reference/governance-journal.md).
+same rows out again. A change of a governance table (a grant, a namespace's access, a
+revocation, a legal hold and the other tables that decide who reads what and how long rows
+stay) writes a record of its effect the same way. This page covers the write rule, the
+outbox, the quorum writes, the three classes of delete path, governance field changes and
+the guard, the shape with no journal store, and what an erasure leaves in the outbox. The
+code is `server/core/governance_journal.py` and `server/core/governance_fields.py`; the
+tables of paths and governed fields are generated in the [governance journal
+reference](../reference/governance-journal.md).
 
 ## The write rule
 
@@ -142,6 +146,115 @@ takes one. A statement's `$n` or `{name:Type}` parameters say which store it run
 The test fails until the function's `DELETE_SITES` entry maps it to a path whose tables
 hold every table it deletes from, and fails for a path that no `removal`,
 `not_journalled` or `journalled_by` call names.
+
+## Governance field changes
+
+Every write of a governance table runs through `governance_journal.governed_write(table,
+rows, write)`, which compares the stored row of each key with the row the write commits.
+The inventory in `governance_fields.py` names every column of the 21 governance tables:
+a **governed** field carries a rule that gives a change its effect, an **ordinary** one
+the reason no access or retention reads it. `classify` returns the changed governed fields
+by effect:
+
+- a **restrictive** record (access or retention narrowed) is written before the write, as
+  a removal's is, and the write runs as quorum writes. A refused record refuses the write
+  with nothing changed;
+- a **widening** record is written after the write returns, or in the transaction of the
+  Postgres connection the caller passes, under a savepoint so that a refused insert does not
+  abort that transaction. A widening record that fails, refused by the outbox or by the body
+  bounds, leaves the change in place and is counted (`FAILED["widening_after_write"]`): the
+  record it lacks is the audit event of a widening, which a restore never replays;
+- a write that changes both writes both, and an ordinary change writes none.
+
+One record covers one effect of one write in one filing place. Its body is always
+`{"rows": [{"key": {...}, "fields": {...}}, ...]}`: one entry per changed row, naming the
+row's key and each changed field, with the old and new value (a `presence` rule records only
+whether the field is set), and a set difference only the members whose change has the
+record's effect.
+A body stays within the outbox's bounds by construction: a change too large for one body
+is paged across records, each long member list in pages of its own, a row record carries a
+long value (a person erasure's selection, say) as its SHA-256 and length, and so does a
+field for an old or new value over `TEXT_RECORD_MAX` bytes of JSON or one that holds a
+content key (`<part>_sha256`, `<part>_length`). A rule files its record on the row's
+namespace, its org or the deployment, and names the op or route that makes the change
+again. The comparison of a new row is
+against the columns' defaults, and records only what the row widens: a new private
+namespace records nothing. A removed row records only what it restricts. A table whose
+row itself grants or refuses (a legal hold, a revocation, an org admin, an invitation, a
+source rule, a speaker suppression) has a rule for the row, which a created or removed
+row records alone. A person erasure's keep-out entry carries its write-once columns and
+the hashes of the documents it holds back (`added_sha256`) in its row record; a later
+version of the entry without one of those hashes lets that document back, a widening of
+that hash alone. A limit with no value is the unlimited end, and so is 0 where the limit
+reads it as none (a namespace's cost caps and retention, a memories or documents quota);
+a repository quota's 0 holds the org to no index, the tightest end. Two values a rule
+cannot compare (a value of the wrong type, an override with no value in force to compare
+with) record both effects, as does a value a `per_value` rule does not name (a namespace's
+`inherit` join policy, which its org's policy resolves). A limit of several parts, a rate
+limit's capacity and rate, has each part's effect. A grant's role counts only while the
+grant is live, an invitation's while it is open and a source rule only for the rule kinds
+that exclude content: a field that stops counting restricts, and one that starts widens. A
+runtime override is compared with the value in force without it, which its route passes
+(`default`), so a first override or a clear records only what it changes against that
+value.
+
+Every write of a namespace's directory row, from an op, a route, a worker or a command,
+goes through `server.auth.namespace_rows.write`, which writes the rows whole under either
+authority inside `governed_write`. It sits beside `authz.identity_write` in the auth
+package: a store module may import neither the auth package nor another plane's store, and
+the identity, tracker and code planes, the sign-up paths and the CLI all write the row.
+
+The stored rows are read at sequential consistency, from the Postgres head where one holds
+the table, and only when a journal store is configured: without one nothing reads them and
+nothing is recorded. A caller that holds the rows it just read passes them (`stored`), a
+table whose Postgres head keys its rows otherwise passes the reader of its own head, and an
+in-place update passes the columns it sets (`sets`) and the keys.
+
+## The guard
+
+The ClickHouse client and the Postgres statement logger show every write to the guard,
+which counts a write to a governance table outside `governed_write`, a removal from a
+content table outside its removal path, and a field the inventory does not classify (one
+missing from both lists, or a write-once column changed in place). It never refuses in
+production, since a refused revocation would leave access open: it logs the first of each
+at ERROR with the code site that wrote it, and `ops.health` reports them to a platform
+admin as the `governance_journal_bypass` check. The count is the answering process's own,
+since it started: a bypass in a separate workers process or on another replica shows in
+that process's answer alone. The integration suite fails when the server reports any, or
+does not answer the check (`governance_bypass_none`), and the unit suite fails a
+ClickHouse write site that runs outside `governed_write`
+(`tests/unit/test_governance_write_sites.py`).
+
+The two scopes are kept apart. A governance table is covered inside `governed_write` of
+that table, inside `ungoverned`, and inside a removal path that names it
+(`PathRule.governance`: an erasure, an org deletion and the erasure fence, whose writes
+reach governance rows under their own record). A path over every content
+table covers removals from the erasure census's tables and no governance write.
+
+`ungoverned(reason)` writes governance rows with no record when the write changes no value:
+a one-time step that copies rows between stores, a mirror of a Postgres head, the
+deletion of revocations and invitations past their expiry. It covers governance tables
+only: an instance import, which lands another instance's rows as its export held them,
+runs inside both `ungoverned` and the `instance.import` housekeeping path.
+
+The guard sees a removal by its statement (a delete, a truncate, a dropped partition) and
+by the tombstone rows `TOMBSTONES` names: a document version stamped superseded. A
+memory's tombstone or redaction is a version row that the memory write path writes for
+several reasons (a delete or a redaction, and also a merge of duplicates, a resolved
+conflict, a blacklist sweep, a decision's cascade), and its row does not say which, so the
+guard leaves memory version rows out. Memory deletes and redactions record through
+`removal()` on their paths (`memory.delete`, `memory.redact` and the others in
+`REMOVAL_PATHS`).
+
+The guard counts a tombstone row only on a table whose stamp only deletes write. The
+other content tables that stamp `tombstoned_at`, `deleted` or `is_deleted` (the code index
+tables, the conversation tables, the document side tables `document_anchors`,
+`document_links`, `document_link_targets`, `document_open_marks` and `document_parses`,
+memory's derived tables, tasks, coverage watches and knowledge mirrors) are left out as
+memory version rows are: passes that remove nothing a reader is owed write the stamp too,
+such as a code re-index or summary rebuild retiring a row it replaces, or a document mark
+that closes or moves, and the row does not say which. Their removals record through
+`removal()` on their paths, and the guard sees their deletes by statement.
 
 ## No journal store
 
