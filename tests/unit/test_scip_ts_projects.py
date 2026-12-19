@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -2990,29 +2991,31 @@ def test_sources_moved_reads_the_file_an_export_takes_at_each_end(tmp_path: Path
     head = _commit(tmp_path, "base")
     (lib / "src/index").mkdir()
     (lib / "src/index.ts").rename(lib / "src/index/index.ts")
+    base, head = head, _commit(tmp_path, "move")
     moved = ["packages/lib/src/index/index.ts"], ["packages/lib/src/index.ts"]
-    assert _MOD.sources_moved(tmp_path, head, *moved) is True
-    head = _commit(tmp_path, "move")
+    assert _MOD.sources_moved(tmp_path, base, *moved) is True
     for name in ("index/index.tsx", "helper.ts"):
         _write(lib, f"src/{name}", "export const c = 1;\n")
-        assert _MOD.sources_moved(tmp_path, head, [f"packages/lib/src/{name}"], []) is False
-        head = _commit(tmp_path, name)
+        base, head = head, _commit(tmp_path, name)
+        assert _MOD.sources_moved(tmp_path, base, [f"packages/lib/src/{name}"], []) is False
     (lib / "src/helper.ts").unlink()
-    assert _MOD.sources_moved(tmp_path, head, [], ["packages/lib/src/helper.ts"]) is False
-    head = _commit(tmp_path, "no helper")
+    base, head = head, _commit(tmp_path, "no helper")
+    assert _MOD.sources_moved(tmp_path, base, [], ["packages/lib/src/helper.ts"]) is False
     _write(lib, "src/index/index.ts", "export const b = 2;\n")
+    base, head = head, _commit(tmp_path, "edit")
     edited = ["packages/lib/src/index/index.ts"]
-    assert _MOD.sources_moved(tmp_path, head, edited, []) is False
+    assert _MOD.sources_moved(tmp_path, base, edited, []) is False
     assert _MOD.sources_moved(tmp_path, None, edited, []) is True
-    head = _commit(tmp_path, "edit")
     _write(lib, "src/index.js", "export const b = 3;\n")
+    base, head = head, _commit(tmp_path, "index.js")
     added = "packages/lib/src/index.js"
-    assert _MOD.sources_moved(tmp_path, head, [added], []) is True
-    rewrite = ("--workspace-paths", "--base", head)
+    assert _MOD.sources_moved(tmp_path, base, [added], []) is True
+    rewrite = ("--workspace-paths", "--base", base)
     assert _run("has-config", tmp_path, added, *rewrite).returncode == 0
     assert _run("has-config", tmp_path, added).returncode == 1
     (lib / "src/index.js").unlink()
     _write(lib, "src/helper.ts", "export const c = 1;\n")
+    _commit(tmp_path, "helper")
     assert _run("has-config", tmp_path, "packages/lib/src/helper.ts", *rewrite).returncode == 1
 
 
@@ -3028,12 +3031,14 @@ def test_sources_moved_reads_the_entries_a_pattern_export_expands_over(tmp_path:
     _write(lib, "src/features/a/index.ts", "export const a = 1;\n")
     base = _commit(tmp_path, "base")
     _write(lib, "src/features/a/helper.ts", "export const h = 1;\n")
+    _commit(tmp_path, "helper")
     helper = "packages/lib/src/features/a/helper.ts"
     assert _MOD.sources_moved(tmp_path, base, [helper], []) is False
     _write(lib, "src/features/b/index.ts", "export const b = 1;\n")
     added = [helper, "packages/lib/src/features/b/index.ts"]
+    head = _commit(tmp_path, "b")
     assert _MOD.sources_moved(tmp_path, base, added, []) is True
-    base = _commit(tmp_path, "b")
+    base = head
     (lib / "src/features/a/helper.ts").unlink()
     assert _MOD.sources_moved(tmp_path, base, [], [helper]) is False
     (lib / "src/features/a/index.ts").unlink()
@@ -3074,10 +3079,12 @@ def test_sources_moved_reads_a_pattern_export_through_a_linked_source_root(
     base = _commit(tmp_path, "base")
     helper, b = "shared-src/features/a/helper.ts", "shared-src/features/b/index.ts"
     _write(tmp_path, helper, "export const h = 1;\n")
+    _commit(tmp_path, "helper")
     assert _MOD.sources_moved(tmp_path, base, [helper], []) is False
     _write(tmp_path, b, "export const b = 1;\n")
+    head = _commit(tmp_path, "b")
     assert _MOD.sources_moved(tmp_path, base, [helper, b], []) is True
-    base = _commit(tmp_path, "b")
+    base = head
     (tmp_path / helper).unlink()
     assert _MOD.sources_moved(tmp_path, base, [], [helper]) is False
     (tmp_path / "shared-src/features/a/index.ts").unlink()
@@ -3099,6 +3106,7 @@ def test_sources_moved_reads_only_the_packages_another_config_takes_aliases_of(
     _write(tmp_path, "src/a.ts", "export const a = 1;\n")
     base = _commit(tmp_path, "base")
     _write(tmp_path, "src/new.ts", "export const n = 1;\n")
+    _commit(tmp_path, "new")
     added = ["src/new.ts"]
     assert _MOD.sources_moved(tmp_path, base, added, []) is False
     rewrite = ("--workspace-paths", "--base", base)
@@ -3108,6 +3116,7 @@ def test_sources_moved_reads_only_the_packages_another_config_takes_aliases_of(
     _write(lib, "src/a.ts", "export const a = 1;\n")
     base = _commit(tmp_path, "lib")
     _write(lib, "src/new.ts", "export const n = 1;\n")
+    _commit(tmp_path, "lib new")
     added = ["packages/lib/src/new.ts"]
     assert _MOD.sources_moved(tmp_path, base, added, [], ["packages/lib"]) is False
     assert _MOD.sources_moved(tmp_path, base, added, [], ["tools", "packages/lib"]) is True
@@ -3134,6 +3143,7 @@ def test_sources_moved_reads_the_owner_a_stub_package_gives_a_member(
     base = _commit(tmp_path, "base")
     (lib / "src/index").mkdir()
     (lib / "src/index.ts").rename(lib / "src/index/index.ts")
+    _commit(tmp_path, "move")
     moved = ["packages/lib/src/index/index.ts"], ["packages/lib/src/index.ts"]
     members = ["packages/lib", "packages/lib/examples"]
     assert _MOD.sources_moved(tmp_path, base, *moved, members) is not own_config
@@ -3142,9 +3152,9 @@ def test_sources_moved_reads_the_owner_a_stub_package_gives_a_member(
 def test_filter_and_config_check_fail_when_the_base_tree_cannot_be_read(
     tmp_path: Path,
 ) -> None:
-    """`sources_moved` reads the window's base tree to tell an added file from an edited
-    one: where git cannot read it, the filter and the config check exit 2, as a check that
-    answered no would let the pass convert only the files it changed."""
+    """`sources_moved` reads the window's diff to tell an added file from an edited one:
+    where git cannot read the base, the filter and the config check exit 2, as a check
+    that answered no would let the pass convert only the files it changed."""
     _write(tmp_path, "packages/lib/package.json", json.dumps({"name": "@x/lib"}))
     _write(tmp_path, "packages/lib/src/a.ts", "export const a = 1;\n")
     _commit(tmp_path, "base")
@@ -3153,7 +3163,48 @@ def test_filter_and_config_check_fail_when_the_base_tree_cannot_be_read(
     for cmd, *members in (("filter", "--", "packages/lib"), ("has-config",)):
         out = _run(cmd, tmp_path, changed, *rewrite, *members)
         assert out.returncode == 2, (cmd, out.stderr)
-        assert b"ls-tree" in out.stderr, (cmd, out.stderr)
+        assert b"diff" in out.stderr, (cmd, out.stderr)
+
+
+def test_sources_moved_reads_the_window_and_not_the_whole_base_tree(tmp_path: Path) -> None:
+    """The added paths come from the window's diff, which costs what the window holds: with
+    a git that refuses to list a tree whole, the config check still counts a window that
+    moves `src/index.ts` to `src/index/index.ts`, and the filter keeps every member."""
+    lib = tmp_path / "packages/lib"
+    _consumer(tmp_path)
+    data = {"name": "@x/lib", "exports": {".": "./dist/index.js"}}
+    _write(lib, "package.json", json.dumps(data))
+    _write(lib, "src/index.ts", "export const b = 1;\n")
+    base = _commit(tmp_path, "base")
+    (lib / "src/index").mkdir()
+    (lib / "src/index.ts").rename(lib / "src/index/index.ts")
+    _commit(tmp_path, "move")
+    real_git = shutil.which("git")
+    assert real_git
+    stub = tmp_path / "bin/git"
+    stub.parent.mkdir()
+    stub.write_text(
+        "#!/bin/sh\n"
+        'case " $* " in *" ls-tree "*"-r "*) echo "ls-tree -r refused" >&2; exit 1 ;; esac\n'
+        f'exec "{real_git}" "$@"\n'
+    )
+    stub.chmod(0o755)
+    (tmp_path / "changed.txt").write_bytes(b"packages/lib/src/index/index.ts\0")
+    (tmp_path / "deleted.txt").write_bytes(b"packages/lib/src/index.ts\0")
+    env = {**os.environ, "PATH": f"{stub.parent}{os.pathsep}{os.environ['PATH']}"}
+    members = ["packages/app", "packages/lib"]
+    for cmd in ("has-config", "filter"):
+        out = subprocess.run(
+            [sys.executable, str(_SCRIPT), cmd, "--checkout", str(tmp_path)]
+            + ["--changed-file-list", str(tmp_path / "changed.txt")]
+            + ["--deleted-file-list", str(tmp_path / "deleted.txt")]
+            + ["--workspace-paths", "--base", base, "--", *members],
+            capture_output=True,
+            env=env,
+        )
+        assert out.returncode == 0, (cmd, out.stderr)
+        if cmd == "filter":
+            assert [p for p in out.stdout.decode().split("\0") if p] == members
 
 
 def _collapsed(root: Path, member_config: str, base: str, head: str, *others: str) -> str:

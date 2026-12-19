@@ -1582,9 +1582,9 @@ def sources_moved(
     `package.json` the harness writes into a member that holds neither a `tsconfig.json`
     nor a `package.json` (`_stubbed`), which owns its generated config then: such a
     member `packages/lib/examples`, inside `@x/lib`, takes the aliases of `@x/lib`. A
-    changed path the base's tree lacks is an added one, and without `base` each changed
-    path is. An edit adds or deletes nothing, and a file no resolution reaches, or one it
-    reaches after the file it takes, moves no alias."""
+    changed path the window's diff lists as added is an added one, and without `base`
+    each changed path is. An edit adds or deletes nothing, and a file no resolution
+    reaches, or one it reaches after the file it takes, moves no alias."""
     deleted = frozenset(map(posix_path, deleted))
     added = _added_at(checkout, base, frozenset(map(posix_path, changed)))
     if not added and not deleted:
@@ -1625,12 +1625,16 @@ def _stubbed(member: Path) -> bool:
 
 
 def _added_at(checkout: Path, base: str | None, changed: frozenset[str]) -> frozenset[str]:
-    """The paths of `changed` the window added: those `base`'s tree does not hold, each of
-    them without a base."""
+    """The paths of `changed` the window added: those `git diff` from `base` to the
+    checkout's commit, the window's head, lists as added, each of them without a base."""
     if not base or not changed:
         return changed
-    listed = _git_out(checkout, "ls-tree", "-r", "-z", "--name-only", "--full-tree", base)
-    return changed - {posix_path(os.fsdecode(name)) for name in listed.split(b"\0") if name}
+    listed = _git_out(
+        checkout,
+        *("diff", "--name-only", "-z", "--no-renames", "--diff-filter=A"),
+        *("--end-of-options", base, "HEAD"),
+    )
+    return changed & {posix_path(os.fsdecode(name)) for name in listed.split(b"\0") if name}
 
 
 def _directories(paths: Iterable[str]) -> frozenset[str]:
@@ -1852,8 +1856,8 @@ def main(argv: list[str] | None = None) -> int:
         help="the window's base commit: with --umbrella, a change to a config that was an "
         "umbrella config there keeps the full set too (`hubs_at`); with --workspace-paths, "
         "each changed manifest's name and export targets are compared with theirs there "
-        "(`exports_moved`), and a changed path its tree lacks is an added one "
-        "(`sources_moved`)",
+        "(`exports_moved`), and a changed path the diff from it lists as added is an "
+        "added one (`sources_moved`)",
     )
     filt.add_argument(
         "--workspace-paths",
@@ -1905,7 +1909,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     config.add_argument("--checkout", type=Path)
     config.add_argument(
-        "--base", help="the window's base commit: a changed path its tree lacks is an added one"
+        "--base",
+        help="the window's base commit: a changed path the diff from it lists as added is an "
+        "added one",
     )
     config.add_argument(
         "--workspace-paths",
@@ -1991,7 +1997,7 @@ def main(argv: list[str] | None = None) -> int:
         except DiscoveryUnbounded as e:
             print(f"filter: {e}", file=sys.stderr)
             return 2
-        except subprocess.CalledProcessError as e:  # the base's tree, which git cannot read
+        except subprocess.CalledProcessError as e:  # the base, which git cannot read
             print(f"filter: {e}: {e.stderr.decode(errors='replace').strip()}", file=sys.stderr)
             return 2
         missing = frozenset(

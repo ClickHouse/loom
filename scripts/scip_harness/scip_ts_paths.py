@@ -116,11 +116,14 @@ def workspace_packages(root: Path) -> list[tuple[str, Path, dict]]:
     `root` outside node_modules and dot-directories, sorted by path so every
     run sees the packages in the same order. The converter maps symbols to
     directories through the same list."""
+    found = []
+    for top, dirs, files in os.walk(root):
+        # the walk does not go into what the list leaves out
+        dirs[:] = [d for d in dirs if d != "node_modules" and not d.startswith(".")]
+        if "package.json" in files:
+            found.append(Path(top) / "package.json")
     out = []
-    for pj in sorted(root.rglob("package.json")):
-        rel = pj.relative_to(root)
-        if "node_modules" in rel.parts or any(p.startswith(".") for p in rel.parts[:-1]):
-            continue
+    for pj in sorted(found):
         try:
             data = json.loads(pj.read_text(encoding="utf-8", errors="replace"))
         except (OSError, ValueError):
