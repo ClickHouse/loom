@@ -341,7 +341,14 @@ def test_a_member_keeps_only_the_documents_of_its_own_raw_name(tmp_path: Path) -
     )
 
     out = tmp_path / "merged.scip"
-    kept = _merge().merge_indexes([part], out, projects=[_BAD_DIR_ARG])
+    # the harness passes the full member set: a sibling the member was selected
+    # beside still owns its own directory, so its document is not an outside one
+    kept = _merge().merge_indexes(
+        [part],
+        out,
+        projects=[_BAD_DIR_ARG],
+        known_projects=[_BAD_DIR_ARG, os.fsdecode(_BAD_DIR_SIBLING)],
+    )
 
     assert _BAD_DIR + b"/a.ts" in out.read_bytes()
     assert _BAD_DIR_SIBLING not in out.read_bytes()

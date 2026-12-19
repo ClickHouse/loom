@@ -49,7 +49,7 @@ if [[ -n "${SCIP_TS_PROJECTS:-}" ]]; then
   read -r -a PROJECTS <<<"$SCIP_TS_PROJECTS"
   WORKSPACES=""   # every target below has a tsconfig; inference would write one into the tree
   SCIP_TS_PATHS=0 # the dist-export rewrite is for an unbuilt workspace, not named projects
-elif "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" discover "$CHECKOUT" >"$WORK/discovered" \
+elif "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" discover --tree "$WORK/tree.json" "$CHECKOUT" >"$WORK/discovered" \
   && [[ -s "$WORK/discovered" ]]; then
   # umbrella root tsconfig: index member projects instead of loading the root.
   # One NUL-terminated path per record (a member directory may contain a space, a tab
@@ -259,7 +259,7 @@ JSONEOF
   # member's merge reads — is not one member's to lose, so its failure fails the
   # pass. With SCIP_STOP_ON_FAILED_DOCUMENT=1, a member killed by a signal, or a
   # pass whose every member failed, the pass fails too.
-  local kind run own excl arg i runs=() owns=() exclusive=() parts=() merge_args=() known_args=() t rc
+  local kind run own excl arg i runs=() owns=() exclusive=() emitters=() parts=() merge_args=() known_args=() t rc
   local -a pair_run=() pair_member=() failed_runs=() run_ok=()
   for t in "${ALL_PROJECTS[@]}"; do
     known_args+=(--known-project "$t")
@@ -268,8 +268,8 @@ JSONEOF
   # directory is a path, and a tab in it is a byte of the name. A tab-separated plan cut
   # `packages/li<TAB>b` at the tab, the indexer ran `packages/li`, and the delta left
   # without a skip record for the member whose rows the worker then retired.
-  "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" plan "$CHECKOUT" "${known_args[@]}" \
-    -- "${targets[@]}" >"$WORK/plan" || exit $?
+  "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" plan "$CHECKOUT" --tree "$WORK/tree.json" \
+    "${known_args[@]}" -- "${targets[@]}" >"$WORK/plan" || exit $?
   while IFS= read -r -d '' kind; do
     case "$kind" in
       config)
@@ -284,6 +284,13 @@ JSONEOF
         runs[run]=$arg
         owns[run]=$own
         exclusive[run]=$excl
+        ;;
+      emitter)
+        # The project that actually emitted a run's documents, when a merge
+        # pair follows another member's reference walk into it.
+        plan_field run "an emitter record"
+        plan_field arg "an emitter record"
+        emitters[run]=$arg
         ;;
       merge)
         # One merge input per (run, member) pair: the merge keeps the documents
@@ -354,35 +361,33 @@ JSONEOF
       *" ${pair_run[i]} "*) continue ;;
     esac
     merge_args+=(--project "${pair_member[i]}")
+    merge_args+=(--emitter "${emitters[${pair_run[i]}]:-${pair_member[i]}}")
     parts+=("$WORK/index.part.${pair_run[i]}.scip")
   done
   if [[ ${#failed_runs[@]} -gt 0 ]]; then
-    # Every file a failed run's members own: the converter lists only the delta's
-    # own as skipped (`DeltaStream.tail`) and needs the rest to know which
-    # references lost their definition.
-    # `-z`: a name holding a tab or a newline is C-quoted on a line list, and a
-    # quoted line names no path, so the file would lose its skip record. NUL-separated,
-    # the raw bytes reach the merge, which writes the failed list back NUL-separated
-    # for the converter.
+    # A pass with a failed member keeps the rows of every path that still exists
+    # in the checkout and that no part replaced, and retires the rest: the
+    # converter lists only the delta's own as skipped and needs these to know
+    # which references lost their definition. `-z`: a name holding a tab or a
+    # newline is C-quoted on a line list, and a quoted line names no path;
+    # NUL-separated, the raw bytes reach the merge, which writes the list back
+    # NUL-separated for the converter.
     git_paths ls-files -z -- "${TS_GLOBS[@]}" >"$WORK/candidates.txt"
-    # Keyed by the whole member: a newline-separated string cannot tell a member from
-    # a line of another member's name.
-    local -A failed_members=()
-    for i in "${!pair_run[@]}"; do
-      case " ${failed_runs[*]} " in
-        *" ${pair_run[i]} "*) ;;
-        *) continue ;;
-      esac
-      [[ -n "${failed_members["${pair_member[i]}"]:-}" ]] && continue
-      failed_members["${pair_member[i]}"]=1
-      merge_args+=(--failed-project "${pair_member[i]}")
-    done
     merge_args+=(--paths "$WORK/candidates.txt" --failed-paths "$WORK/failed.txt")
     CONVERT_ARGS+=(--failed-files "$WORK/failed.txt")
+    if [[ "$BASE" != "--full" ]]; then
+      # A delta left the other members out: only a failed member's files lack a definition.
+      for i in "${!pair_run[@]}"; do
+        case " ${failed_runs[*]} " in
+          *" ${pair_run[i]} "*) merge_args+=(--failed-project "${pair_member[i]}") ;;
+        esac
+      done
+    fi
   fi
   # Always merge so a member's run that followed project references also
   # drops documents it does not own.
   "$PYTHON" "$HARNESS_DIR/scip_merge_indexes.py" --output "$WORK/index.scip" \
+    --checkout "$CHECKOUT" --tree "$WORK/tree.json" \
     "${merge_args[@]}" "${known_args[@]}" "${parts[@]}"
 }
 
@@ -394,34 +399,42 @@ if [[ "$BASE" != "--full" ]]; then
   window_files "$WORK" "$BASE" "$HEAD_SHA" "${TS_GLOBS[@]}"
   if [[ ${#PROJECTS[@]} -gt 0 ]]; then
     # The convert window is TypeScript-only; the project filter also needs
-    # shared configs and lockfiles so a mixed window falls back to every member.
+    # shared configs and lockfiles, so it reads the whole window.
     mkdir -p "$WORK/project-window"
     window_files "$WORK/project-window" "$BASE" "$HEAD_SHA"
     filter_args=()
     [[ -s "$WORK/project-window/changed.txt" ]] && filter_args+=(--changed-file-list "$WORK/project-window/changed.txt")
     [[ -s "$WORK/project-window/deleted.txt" ]] && filter_args+=(--deleted-file-list "$WORK/project-window/deleted.txt")
     "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" filter "${filter_args[@]}" \
-      --base-rev "$BASE" --checkout "$CHECKOUT" -- "${PROJECTS[@]}" >"$WORK/filtered"
-    if [[ -s "$WORK/filtered" ]]; then
+      --base-rev "$BASE" --head-rev "$HEAD_SHA" --base-tree "$WORK/tree.base.json" \
+      --tree "$WORK/tree.json" --full-flag "$WORK/full" \
+      --checkout "$CHECKOUT" -- "${PROJECTS[@]}" >"$WORK/filtered"
+    if [[ -e "$WORK/full" ]]; then
+      # A symlink, a resolution-steering manifest, a config or an unanswerable
+      # revision: no finer selection, the same pass as a full run.
+      echo ">> the window reindexes every member — full pass"
+      BASE=--full
+    elif [[ -s "$WORK/filtered" ]]; then
       mapfile -t -d '' PROJECTS <"$WORK/filtered"
     else
       # An empty filter is a real empty selection (e.g. an unowned
       # package.json or TypeScript file). Do not keep the full member set.
       PROJECTS=()
     fi
-    # A package manifest, lockfile, or tsconfig in a selected member (or a
-    # shared root config) can change resolution. So can an explicit member's
-    # own config whatever it is named: the selector rebuilds that member for
-    # it, and a config-only window must convert what it reindexed. Convert
-    # the full selected indexes; keep TypeScript deletions so removed files
-    # still drop out of the compiler rows. An unowned config does not rebuild
-    # anyone.
-    if [[ ${#PROJECTS[@]} -gt 0 ]] \
+    # A manifest or an unread config in a selected member changes nothing the
+    # window's TypeScript files hold, but a config-only window must convert
+    # what it reindexed.
+    if [[ "$BASE" != "--full" && ${#PROJECTS[@]} -gt 0 ]] \
       && "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" has-config "${filter_args[@]}" \
-        --checkout "$CHECKOUT" -- "${PROJECTS[@]}"; then
+        --checkout "$CHECKOUT" --tree "$WORK/tree.json" --base-tree "$WORK/tree.base.json" \
+        -- "${PROJECTS[@]}"; then
       CONFIG_ONLY_REBUILD=1
     fi
   fi
+fi
+if [[ "$BASE" == "--full" ]]; then
+  CONVERT_ARGS+=(--full)
+else
   if [[ ! -s "$WORK/changed.txt" && ! -s "$WORK/deleted.txt" && "$CONFIG_ONLY_REBUILD" != "1" ]]; then
     echo ">> no TypeScript changes in $BASE..$HEAD_SHA"
     if [[ -n "${DELTA_OUT:-}" ]]; then exit 0; fi # the worker advances the watermark itself
@@ -434,25 +447,16 @@ if [[ "$BASE" != "--full" ]]; then
       echo ">> config-only window — reindexing selected members"
     fi
     CONVERT_ARGS+=(--base "$BASE")
-    if [[ ${#PROJECTS[@]} -eq ${#ALL_PROJECTS[@]} ]]; then
-      # Every discovered member was reindexed and converted, so the pass sees
-      # the whole tier: the converter marks the delta full and the worker
-      # retires documents a removed member no longer emits (a failed member's
-      # files are listed as skipped, so its own rows stay).
-      CONVERT_ARGS+=(--full)
-    fi
     if [[ -s "$WORK/deleted.txt" ]]; then
       CONVERT_ARGS+=(--deleted-files "$WORK/deleted.txt")
     fi
   else
     CONVERT_ARGS+=(--base "$BASE" --changed-files "$WORK/changed.txt" --deleted-files "$WORK/deleted.txt")
   fi
-else
-  echo ">> no scip_commit_ts watermark — full TypeScript backfill"
-  CONVERT_ARGS+=(--full)
 fi
 
-if [[ "$BASE" != "--full" && ! -s "$WORK/changed.txt" && "$CONFIG_ONLY_REBUILD" != "1" ]]; then
+if [[ "$BASE" != "--full" && ! -s "$WORK/changed.txt" \
+  && "$CONFIG_ONLY_REBUILD" != "1" ]]; then
   # nothing to read from an index: a zero-byte file is an empty Index, and
   # the delta carries only the window's deletions
   : >"$WORK/index.scip"
