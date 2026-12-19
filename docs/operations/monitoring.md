@@ -142,9 +142,11 @@ fix, or one `PASS` line. A probe that cannot read the parts is a `WARN` line too
 fake embedder's line gives the fix of `problem:fake_embedder`. An embedder without its key
 or the fastembed package has a line naming the cause, with the fix of
 `problem:embedder_key_missing` or `problem:local_embedder_extra_missing`, where no
-configuration saved in Settings → Models & keys serves instead. Where one serves, search
-by meaning passes; where the doctor cannot read which serves, that line is a `WARN` saying
-search by meaning is not checked. With `LOOM_DOCUMENT_S3_BUCKET` set,
+configuration saved in Settings → Models & keys serves instead. Where one serves, a
+missing key passes, as that configuration carries its own keys, and a missing fastembed
+package is a `WARN` saying search by meaning is not checked, as that configuration may
+serve a local model too; where the doctor cannot read which serves, the line is that
+`WARN` too. With `LOOM_DOCUMENT_S3_BUCKET` set,
 `document_bucket_lifecycle` reads the bucket's versioning, lifecycle and replication rules
 and each replica's lifecycle: `FAIL` when a versioned bucket or a replica keeps erased
 originals with no expiry ([backup and recovery](backup-and-recovery.md)), `WARN` when a
