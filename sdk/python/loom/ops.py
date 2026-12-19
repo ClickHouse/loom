@@ -13346,6 +13346,7 @@ class Turn(TypedDict, total=False):
 
     turn_id: Required[int]
     speaker: NotRequired[str]
+    author_kind: NotRequired[Literal["", "person", "bot", "agent"]]
     offset_start_ms: NotRequired[Optional[int]]
     offset_end_ms: NotRequired[Optional[int]]
     recording_file: NotRequired[int]

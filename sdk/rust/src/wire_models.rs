@@ -3576,12 +3576,27 @@ pub struct LowConfidenceSpan {
     pub offset_ms: Integer,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum TurnAuthorKind {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "person")]
+    Person,
+    #[serde(rename = "bot")]
+    Bot,
+    #[serde(rename = "agent")]
+    Agent,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Turn {
     pub turn_id: Integer,
     #[serde(default = "default_turn_speaker")]
     pub speaker: String,
+    #[serde(default = "default_turn_author_kind")]
+    pub author_kind: TurnAuthorKind,
     #[serde(default = "default_turn_offset_start_ms")]
     pub offset_start_ms: Option<Integer>,
     #[serde(default = "default_turn_offset_end_ms")]
@@ -102365,6 +102380,9 @@ fn default_discussion_hit_offset_text() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_turn_speaker() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_turn_author_kind() -> TurnAuthorKind {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_turn_offset_start_ms() -> Option<Integer> {

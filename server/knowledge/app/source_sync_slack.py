@@ -110,6 +110,7 @@ USER_CACHE_TTL_S = 6 * 3600  # not a setting: the name cache's lifetime
 REMOVAL_SLICE = 500  # not a setting: addresses one privacy_remove call of a flush names
 RETURNS_ROUND_S = 7 * 86400  # not a setting: every retention-removed day probed once a round
 RETURNS_PER_TURN = 20  # not a setting: retention-removed day reads a turn at most (24 s paced)
+SKIPPED_TYPES_KEPT = 50  # not a setting: block types one turn's figure names at most
 
 RECENT, OLDER = "slack_recheck_recent", "slack_recheck_older"
 # The retention-returns round: {after, started, prev_started}, `after` the last
@@ -123,6 +124,10 @@ CHECKED_KEY = {
     OLDER: "slack_old_reply_edits_reflected_at",
 }
 _SKEW = timedelta(seconds=60)  # as `sync.capped`: Slack's own indexing delay
+# A turn's figures in the sync state: the messages it rendered from their attachments or
+# blocks (`slack_domain.rich`), and each block type that rendered nothing, with a count.
+RENDERED_RICH = "slack_rendered_rich"
+SKIPPED_BLOCK_TYPES = "slack_skipped_block_types"
 _ROUND_KEYS: dict[str, Any] = {
     "after": "",
     "started": "",
@@ -182,7 +187,8 @@ class _Users:
             return hit
         try:
             user = await slack.user_info(self._token, member)
-            person = Person(member, user.name or member, user.email if self.with_email else "")
+            email = user.email if self.with_email else ""
+            person = Person(member, user.name or member, email, non_human=user.is_bot)
         except (slack.Throttled, slack.CredentialRefused):
             raise
         except slack.NotFound:
@@ -302,6 +308,8 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     # The upstream budget holds a paused token back; a pause an earlier build recorded
     # here stops showing.
     result.kind_state["next_due_at"] = ""
+    result.kind_state[RENDERED_RICH] = 0
+    result.kind_state[SKIPPED_BLOCK_TYPES] = {}
     gate = source_gate.current()
     if gate is None:
         # `_sync_turn` binds one for every served source: never read ungoverned.
@@ -1534,7 +1542,7 @@ async def _render(
     t: _Turn, cid: str, messages: list[dict[str, Any]], item_type: str, thread_ts: str
 ) -> Rendered | None:
     people = await t.users.resolve(slack_domain.mentioned(messages))
-    return slack_domain.render(
+    rendered = slack_domain.render(
         messages,
         item_type=item_type,
         channel_id=cid,
@@ -1543,6 +1551,19 @@ async def _render(
         thread_ts=thread_ts,
         people=people,
     )
+    if rendered is not None:
+        _count_rendered(t.result.kind_state, rendered)
+    return rendered
+
+
+def _count_rendered(state: dict[str, Any], rendered: Rendered) -> None:
+    """Add a render's rich messages and skipped block types to the turn's figures, at
+    most `SKIPPED_TYPES_KEPT` types."""
+    state[RENDERED_RICH] += rendered.rich_messages
+    skipped: dict[str, int] = state[SKIPPED_BLOCK_TYPES]
+    for kind, n in rendered.skipped_block_types.items():
+        if kind in skipped or len(skipped) < SKIPPED_TYPES_KEPT:
+            skipped[kind] = skipped.get(kind, 0) + n
 
 
 # ---- channel-days -----------------------------------------------------------------------

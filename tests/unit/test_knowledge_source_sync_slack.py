@@ -868,6 +868,38 @@ def test_names_are_read_once_and_an_email_only_with_its_scope(
     assert [p.email for p in docs.items[-1][1].turn_map.participants] == [""]
 
 
+def test_an_app_s_alert_is_written_from_its_attachment_and_marked_a_bot_s(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a message with no text but an attachment is written as `[no text]`, when
+    a member users.info calls a bot is written as a person, or when the turn does not
+    count the message it rendered from its attachment or the block that rendered nothing."""
+    src = _added(world)
+    app = "U0000APP1"
+    source_sync_slack._CACHE.clear()
+    world.slack.users[app] = {"id": app, "real_name": "Deploys", "is_bot": True, "profile": {}}
+    alert = {
+        **_msg(DAY, "", app),
+        "attachments": [{"title": "Deploy failed", "fields": [{"title": "Run", "value": "r-77"}]}],
+        "blocks": [{"type": "divider"}],
+    }
+    world.slack.messages[DESIGN] = [alert, _msg(DAY + timedelta(hours=1), "looking", BEN)]
+    result = _turn(world, src, monkeypatch)
+    ((_, day, _),) = docs.items
+    assert (
+        "Deploys (12:00 UTC): Deploy failed\nRun: r-77\n\nBen Ode (13:00 UTC): looking" in day.text
+    )
+    assert "[no text]" not in day.text
+    assert [t.author_kind for t in day.turn_map.turns] == ["bot", "person"]
+    assert [p.non_human for p in day.turn_map.participants] == [True, False]
+    assert result.kind_state["slack_rendered_rich"] == 1
+    assert result.kind_state["slack_skipped_block_types"] == {"divider": 1}
+    world.advance(4000)
+    again = _turn(world, src, monkeypatch)
+    assert len(docs.items) == 1, "an unchanged day with an attachment keeps its listing key"
+    assert again.kind_state["slack_rendered_rich"] == 0
+
+
 def test_a_day_whose_name_lookup_failed_stores_no_listing_key_and_is_written_again(
     world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
 ) -> None:

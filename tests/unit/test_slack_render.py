@@ -1,10 +1,13 @@
 """A Slack thread or channel-day as a document and its turn map
-(`server.knowledge.domain.slack.render`), and the pure checks a sync turn runs on it:
-the stored message ts, the quiet period, lost content and the listing key."""
+(`server.knowledge.domain.slack.render`): a message's text, attachments and blocks, and
+who wrote each turn; and the pure checks a sync turn runs on it: the stored message ts,
+the quiet period, lost content and the listing key."""
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -234,3 +237,146 @@ def test_the_rules_view_of_a_day_is_the_item_as_a_whole() -> None:
     )
     assert not thread.item_rules_only and thread.participant_slack_ids == (ANA,)
     assert thread.participant_emails == ("ana@example.com",)
+
+
+MESSAGES: dict[str, dict[str, Any]] = json.loads(
+    (Path(__file__).parent / "fixtures" / "native" / "slack" / "messages.json").read_text()
+)
+CY = "U0123ABCF"
+CREW = {**PEOPLE, CY: Person(CY, "Cy Park")}
+DAY_TITLE = "#design · messages of 3 Dec 2026"
+
+
+def _said(*names: str, people: dict[str, Person] = CREW) -> tuple[str, slack.Rendered]:
+    """The fixture messages `names` rendered as one channel-day: its text and render."""
+    out = _render([MESSAGES[n] for n in names], people=people)
+    return out.text, out
+
+
+def test_an_alert_with_no_text_renders_its_attachment_title_text_and_fields() -> None:
+    text, out = _said("alert_attachment")
+    assert text.endswith(
+        "Monitor (14:04 UTC): Paging @Cy Park\n"
+        "Disk usage high (https://status.example.com/alerts/42)\n"
+        "Volume /data is at 91% & rising\n"
+        "Host: db-1\n"
+        "Ticket: abc-123-x\n"
+        "Monitor"
+    )
+    assert "Disk usage high on db-1" not in text, "a fallback renders only alone"
+    assert "[no text]" not in text and out.rich_messages == 1
+
+
+def test_a_fallback_that_repeats_the_text_appears_once() -> None:
+    text, _ = _said("fallback_equals_text")
+    assert text.endswith("Builds (14:05 UTC): Build 512 passed\nCoverage 87%")
+    assert "Coverage report" not in text
+
+
+def test_blocks_under_an_empty_text_render_lists_quotes_and_code() -> None:
+    text, out = _said("rich_text_lists")
+    assert text.endswith(
+        "Ana Lima (14:06 UTC): Release steps for @Ben Ode:\n"
+        "• freeze the branch\n"
+        "• tag the build\n"
+        "  1. build\n"
+        "  2. test\n"
+        "\\> no deploys on Friday\n"
+        "make build\n"
+        "make test"
+    )
+    assert out.skipped_block_types == {"divider": 1} and out.rich_messages == 1
+
+
+def test_code_keeps_its_indentation_and_repeated_lines_and_text_keeps_its_characters() -> None:
+    text, _ = _said("preformatted_code")
+    assert text.endswith(
+        "Ana Lima (14:07 UTC): 部署完了 — café & crème\n"
+        "Stage: <prod>\n"
+        "    if x:\n"
+        "        y = 'é'\n"
+        "}\n"
+        "}"
+    )
+    titles = [s.path[-1] for s in detect_sections(text) if s.path]
+    assert titles == ["3 Dec 2026 UTC"]
+
+
+def test_a_tab_indented_code_line_starts_no_section() -> None:
+    code = {"type": "text", "text": "page = (\n\t<h1>Title</h1>\n\t```"}
+    block = {
+        "type": "rich_text",
+        "elements": [{"type": "rich_text_preformatted", "elements": [code]}],
+    }
+    out = _render([_msg(AT, "", blocks=[block])])
+    assert out.text.endswith("(14:02 UTC): page = (\n\t\\<h1>Title</h1>\n\t\\```")
+    assert [s.path[-1] for s in detect_sections(out.text) if s.path] == ["3 Dec 2026 UTC"]
+
+
+def test_a_client_message_and_a_link_preview_render_their_text_alone() -> None:
+    text, out = _said("client_message", "link_preview")
+    assert text.endswith(
+        "Ana Lima (14:02 UTC): Ship the plan (https://docs.example.com/plan) today\n\n"
+        "Ben Ode (14:03 UTC): see https://docs.example.com/page"
+    )
+    assert "Words the linked page shows" not in text
+    assert out.rich_messages == 0 and out.skipped_block_types == {}
+
+
+def test_a_message_past_the_bound_is_cut_with_a_line_that_says_so() -> None:
+    lines = ["x" * 999] * 50
+    out = _render([_msg(AT, "\n".join(lines))])
+    said = slack.message_text(out.text, out.turn_map.turns[0])
+    assert said.endswith("\n[message cut at 40,000 characters]")
+    assert len(said) <= slack.MAX_MESSAGE_CHARS + len("\n[message cut at 40,000 characters]")
+    one_line = _render([_msg(AT, "y" * 50_000)])
+    assert slack.message_text(one_line.text, one_line.turn_map.turns[0]) == (
+        "y" * (slack.MAX_MESSAGE_CHARS - 1) + "\n[message cut at 40,000 characters]"
+    )
+
+
+def test_members_named_by_blocks_and_attachments_are_looked_up() -> None:
+    names = ("rich_text_lists", "alert_attachment", "client_message")
+    assert slack.mentioned([MESSAGES[n] for n in names]) == {ANA, BEN, CY}
+    # A block under a text is not rendered, so the member it names is not looked up.
+    shadowed = {**MESSAGES["rich_text_lists"], "text": "steps"}
+    assert slack.mentioned([shadowed]) == {ANA}
+
+
+APP = "U0123APPS"
+
+
+@pytest.mark.parametrize(
+    ("message", "account"),
+    [
+        (MESSAGES["alert_attachment"], ("Monitor", True)),  # a bot id and the bot subtype
+        ({**_msg(AT, "hook"), "user": "", "subtype": "bot_message"}, ("bot", True)),  # a webhook
+        (_msg(AT, "deployed", APP), ("Deploys", True)),  # a member users.info calls a bot
+        # A member's account posting through an app: the account stays a person's.
+        ({**_msg(AT, "deployed"), "bot_id": "B0123DPLY"}, ("Ana Lima", False)),
+    ],
+)
+def test_each_turn_of_a_machine_message_says_bot(
+    message: dict[str, Any], account: tuple[str, bool]
+) -> None:
+    people = {**PEOPLE, APP: Person(APP, "Deploys", non_human=True)}
+    out = _render([message, _msg(AT + timedelta(minutes=9), "thanks", BEN)], people=people)
+    first, second = out.turn_map.turns
+    assert (first.author_kind, second.author_kind) == ("bot", "person")
+    who = out.turn_map.participants
+    assert (who[first.speaker_ref].name, who[first.speaker_ref].non_human) == account
+    assert (who[second.speaker_ref].name, who[second.speaker_ref].non_human) == ("Ben Ode", False)
+
+
+def test_a_day_without_rich_messages_keeps_its_listing_key() -> None:
+    files = {"subtype": "file_share", "files": [{"name": "plan.pdf"}]}
+    shared = {**_msg(AT + timedelta(minutes=6), ""), **files}
+    day = [MESSAGES["client_message"], MESSAGES["link_preview"], shared]
+    # The key of these messages before attachments and blocks were read.
+    pinned = "42ebf89dcabd5126c5ff3e342bc8a1e1bb96944071f55143d47d2ab7a02b6687"
+    assert slack.listing_sha256(DAY_TITLE, day) == pinned
+    with_alert = slack.listing_sha256(DAY_TITLE, [*day, MESSAGES["alert_attachment"]])
+    plain_alert = {**MESSAGES["alert_attachment"], "attachments": []}
+    assert with_alert != slack.listing_sha256(DAY_TITLE, [*day, plain_alert])
+    edited = {**MESSAGES["alert_attachment"], "attachments": [{"text": "other"}]}
+    assert with_alert != slack.listing_sha256(DAY_TITLE, [*day, edited])

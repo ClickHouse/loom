@@ -3910,6 +3910,8 @@ export interface Turn {
   turn_id: number;
   /** The speaker's label as the transcript or chat shows it; '' when the store gives none. */
   speaker?: string;
+  /** Who wrote the turn: person, bot (an integration, app or webhook account) or agent; '' when unknown, as for a meeting. */
+  author_kind?: "" | "person" | "bot" | "agent";
   /** Milliseconds from the start of the recording file the turn is in (recording_file); null for chat and when only the 5-minute section is known. */
   offset_start_ms?: number | null;
   /** Milliseconds from the start of the same recording file to the turn's end; null for chat and at marker precision. */
