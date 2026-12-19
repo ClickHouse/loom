@@ -1961,23 +1961,21 @@ async def revalidation_page(
     org: str, namespace: str, tag: str, after: str, limit: int, *, ch: _CHClient | None = None
 ) -> tuple[list[dict[str, Any]], str]:
     """One page of the live copies the sync wrote under `tag` (`domain.home`), in address
-    order past `after`, at most `limit`: each copy's address, item id, revision, link,
-    when its live version was written and its metadata, never its text; and the page's
-    last address, '' when no address past `after` holds a copy. Two statements: the
-    page's addresses (`page_addresses`), then the copies of the closed range (after,
-    last] under FINAL, so neither reads past the page. A copy retired between the two is
-    left out, so a page may hold fewer rows than addresses, or none, while its last
-    address still moves the reader past them. Decision statements: the page decides
-    which copies are re-read and where the reader's cursor moves."""
+    order past `after`, at most `limit`: each copy's address, when its live version was
+    written and its metadata (which holds its item id, revision and link), never its text;
+    and the page's last address, '' when no address past `after` holds a copy. Two
+    statements: the page's addresses (`page_addresses`), then the copies of the closed
+    range (after, last] under FINAL, so neither reads past the page. A copy retired
+    between the two is left out, so a page may hold fewer rows than addresses, or none,
+    while its last address still moves the reader past them. Decision statements: the
+    page decides which copies are re-read and where the reader's cursor moves."""
     client = ch or _default_client()
     with decision_reads():
         uris = await page_addresses(org, namespace, tag, after, limit, ch=client)
         if not uris:
             return [], ""
         rows = await client.query_all(
-            "SELECT source_uri, JSONExtractString(metadata, 'ingested_from') AS file_id, "
-            "JSONExtractString(metadata, 'source_revision') AS revision, "
-            "source_link AS link, ingested_at, metadata "
+            "SELECT source_uri, ingested_at, metadata "
             f"FROM loom.documents FINAL {_TAGGED_COPIES} AND {_PAGE_RANGE} ORDER BY source_uri",
             params={
                 **_revision_params(org, namespace, tag, False),

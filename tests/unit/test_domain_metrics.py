@@ -838,6 +838,27 @@ def test_store_check_recording_never_raises(monkeypatch) -> None:
     m.record_store_check(mode="check", verdict="unknown")
 
 
+def test_revalidation_counts_by_kind_and_outcome_only(monkeypatch) -> None:
+    counter = _Recorder()
+    monkeypatch.setattr(m, "_revalidation", counter)
+    m.record_revalidation("k" * 40, {"checked": 3, "changed": 1, "gone": 0, "partial": 0})
+    m.record_revalidation("notion", {"error": 1})
+    assert counter.calls == [
+        (3, {"kind": "k" * 32, "outcome": "checked"}),
+        (1, {"kind": "k" * 32, "outcome": "changed"}),
+        (1, {"kind": "notion", "outcome": "error"}),
+    ]
+
+
+def test_revalidation_recording_never_raises(monkeypatch) -> None:
+    class Broken:
+        def add(self, *_: object, **__: object) -> None:
+            raise RuntimeError("the exporter broke")
+
+    monkeypatch.setattr(m, "_revalidation", Broken())
+    m.record_revalidation("notion", {"checked": 1})
+
+
 def test_admission_sheds_are_exported_by_criticality_only() -> None:
     """The request pool's refusals by class: one series per class, whatever was refused,
     read from the process's own counts with no store touched."""

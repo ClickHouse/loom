@@ -271,10 +271,10 @@ worker starts at most 8.
 Some kinds list or feed changes in a way that cannot report a deletion, a move, or an edit
 to a child record that leaves the parent's revision alone. Such a kind registers a
 revalidator (`server/knowledge/app/revalidation.py`), and each turn of one of its sources
-ends with a revalidation pass: the turn's last phase, inside the turn's
-[upstream budget](upstream-budgets.md) scope and its sync gate. The pass runs only after a
-turn that ended `ok`, while the pass's document and time bounds are not reached. A
-mirrored source runs none.
+ends with a revalidation pass: the turn's last phase, inside the turn's sync gate and on
+the turn's [upstream budget](upstream-budgets.md). The pass runs only after a turn that
+ended `ok`, while the pass's document and time bounds are not reached. A mirrored source
+runs none.
 
 - **What it hands over.** The pass reads the source's copies in address order from where
   the last pass stopped, 500 addresses a read and at most 40 reads a pass, so a source
@@ -296,9 +296,12 @@ mirrored source runs none.
   since the previous one started. A copy written after the previous rotation passed its
   address waits while it is young and is re-read in the next rotation, so with enough
   budget each copy is re-read within twice the age of its last check or write.
-- **Budget and time.** The revalidator draws each upstream call from the turn's budget
-  scope and checks the turn's bounds before each copy. The pass gets only the time the
-  turn left, so a source with a backlog revalidates once its turns have caught up.
+- **Budget and time.** The revalidator draws each upstream call from a scope of the
+  pass's own on the turn's budget, and checks the turn's bounds before each copy. A
+  budget store that stops answering during the pass ends the pass `rate_limited` and
+  leaves the turn's status as it was; one that stopped answering during the turn ends
+  the turn `upstream_budget_unavailable`, and no pass runs. The pass gets only the time
+  the turn left, so a source with a backlog revalidates once its turns have caught up.
 - **What the revalidator answers.** It works through the copies in the order given and
   says how far it got, from the first: `checked`, of which `changed` it wrote again,
   `skipped`, `gone` and `moved`. A copy is `gone` only when the upstream answered 404 or
@@ -324,6 +327,10 @@ mirrored source runs none.
   holds addresses and times, never text; a key it does not know is kept as stored. One
   `info` line per pass gives the counts and no address, and `loom.knowledge.revalidation`
   counts the outcomes by kind ([telemetry](../features/observability/telemetry.md#backlogs-and-process-state)).
+  Each statement of the pass, the revalidator's writes included, carries the turn's
+  `log_comment` with ` knowledge.revalidation` appended, so
+  `log_comment LIKE '% knowledge.revalidation'` finds them in `system.query_log`
+  ([query attribution](clickhouse.md#query-attribution)).
 
 A kind registers at import, with `revalidation.register(...)` and an object that has
 `kind`, `selects(copy)` and `revalidate(src, copies, run)`; a second registration for a
@@ -4056,14 +4063,15 @@ Each implementing pull request lists its own; these pin the model:
   setting, oldest-checked first, and stops at the first copy checked within the age; a
   young copy waits and an unselected one is never handed; a refused, held or invalid
   write is skipped and the cursor passes it; a gone or moved copy is kept; a pass the
-  revalidator or the budget stops resumes at the first copy it did not reach; a failure
-  leaves the rotation as stored and the turn `ok`; no pass runs after a failed turn, for
-  a mirror, for a kind with no revalidator or with the setting at 0; a page of retired
-  addresses ends nothing; a whole turn runs the pass in its draw scope.
+  revalidator or the budget stops resumes at the first copy it did not reach; a failure,
+  a budget store outage during the pass included, leaves the rotation as stored and the
+  turn `ok`; a key a later build adds stays; no pass runs after a failed turn, for a
+  mirror, for a kind with no revalidator or with the setting at 0; a page of retired
+  addresses ends nothing; a whole turn runs the pass on its budget.
 - Integration: `tests/integration/test_revalidation_ch.py`: a page reads only the
   source's own live copies, in order, past a retired one, with the condition cache off and
-  near its own range among 200,000 copies; a whole sync turn writes a changed record as a
-  new version and retires nothing.
+  near its own range with 200,000 more of the source's copies after it; a whole sync turn
+  writes a changed record as a new version and retires nothing.
 
 ## Related
 

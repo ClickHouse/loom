@@ -4240,7 +4240,7 @@
           "maximum": 100000,
           "minimum": 0,
           "type": "integer",
-          "description": "Copies the revalidation pass at the end of a sync turn re-reads at most, oldest-checked first, for a kind whose listing cannot report removals, moves or child edits (one that registers a revalidator). 0 turns the pass off."
+          "description": "Copies the revalidation pass at the end of a sync turn re-reads at most, oldest-checked first, for a kind whose listing cannot report removals, moves or child edits (one that registers a revalidator). 0 turns the pass off. A pass scans at most 20,000 copies, so a value above 20,000 hands over no more."
         },
         "knowledge_search_fanout_kinds": {
           "default": "memory,collection,personal",

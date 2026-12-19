@@ -1109,7 +1109,7 @@ async def _kind_turn(
 ) -> tuple[TurnResult, source_gate.Gate | None]:
     """The turn's own work in its draw scope, the connected credential checked around it:
     how it ended, and the gate it opened. Its last phase is the kind's revalidation pass
-    (`revalidation`), in the same scope and gate. Raises SourceGone."""
+    (`revalidation`), in the same gate and on the same budget. Raises SourceGone."""
     # Imported here: it builds on this module's turn types.
     from server.knowledge.app import revalidation
 

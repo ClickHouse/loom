@@ -119,9 +119,10 @@ async def test_a_page_reads_the_sources_own_live_copies_with_the_cache_off(ch_cl
     assert [r["source_uri"] for r in rows] == [_uri(n) for n in range(29)]
     assert last == _uri(29)
     first = rows[0]
-    assert (first["file_id"], first["revision"], first["link"]) == ("item-0", "r1", _uri(0))
-    assert json.loads(first["metadata"])["ingested_from"] == "item-0"
-    assert "content" not in first
+    assert set(first) == {"source_uri", "ingested_at", "metadata"}  # never the text
+    metadata = json.loads(first["metadata"])
+    assert (metadata["ingested_from"], metadata["source_revision"]) == ("item-0", "r1")
+    assert metadata["source_link"] == _uri(0)
     # Nothing of the source past the retired copy: the next page ends the rotation.
     assert await _page(org, last, 50, tag) == ([], "")
     statements = _statements(ch_client, tag)

@@ -1,8 +1,9 @@
 """The revalidation pass as the last phase of a whole sync turn, over the page store kind's
 unit world with a revalidator registered for that kind: it runs after a turn that ended ok,
-inside the turn's upstream draw scope, writes a changed record through the sync's own
-write path as a new version, retires nothing and records its rotation in the sync state;
-a turn that failed runs none."""
+in a draw scope of its own on the turn's budget, writes a changed record through the
+sync's own write path as a new version, retires nothing and records its rotation in the
+sync state; a budget store outage during the pass ends the pass, not the turn; a turn that
+failed runs none."""
 
 from __future__ import annotations
 
@@ -15,7 +16,8 @@ import httpx
 import pytest
 
 from server.clients import upstream_draw
-from server.knowledge.app import revalidation, source_sync
+from server.core import upstream_budget
+from server.knowledge.app import revalidation, source_draw, source_sync
 from server.knowledge.app.revalidation import (
     RevalidateResult,
     RevalidationCopy,
@@ -25,6 +27,7 @@ from server.knowledge.domain.sources import KnowledgeSource
 from tests.unit.source_claims_fake import claims as claims  # the fixture
 from tests.unit.test_notion_source_sync import NS, ORG, PAGE, _detail, _run, _Store, _uri
 from tests.unit.test_notion_source_sync import world as world  # the fixture
+from tests.unit.upstream_budget_fake import FakeBudgets
 
 NOW = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
 TAG = "source:wiki"
@@ -32,13 +35,15 @@ TAG = "source:wiki"
 
 class _PageChanges:
     """The page store's revalidator: rewrites the first copy it is handed with a changed
-    child record, and notes the scope each call ran in."""
+    child record, and notes the scope each call ran in. With `outage`, the budget store
+    stops answering before its first call, which ends it rate limited."""
 
     kind = "notion"
 
     def __init__(self) -> None:
         self.handed: list[list[str]] = []
         self.scopes: list[upstream_draw.DrawScope | None] = []
+        self.outage: FakeBudgets | None = None
 
     def selects(self, copy: RevalidationCopy) -> bool:
         return True
@@ -48,6 +53,12 @@ class _PageChanges:
     ) -> RevalidateResult:
         self.handed.append([c.source_uri for c in copies])
         self.scopes.append(upstream_draw.current())
+        if self.outage is not None:
+            self.outage.down = True
+            try:
+                await upstream_draw.draw()
+            except upstream_budget.Unavailable:
+                return RevalidateResult(stopped="rate_limited")
         first = copies[0]
         f = {"id": first.file_id, "name": "Design notes", "modifiedTime": first.revision}
         await source_sync.write_document(
@@ -95,7 +106,9 @@ def test_a_turn_ends_with_the_pass_in_its_draw_scope_and_retires_nothing(
     copies = sorted(world.docs)
     assert pages.handed == [copies]
     [scope] = pages.scopes
-    assert scope is not None and (scope.cls, scope.upstream) == ("sync", "notion")
+    # The turn's budget: its class, credential and upstream.
+    assert scope is not None and scope.cls == "sync"
+    assert (scope.credential_id, scope.upstream) == source_draw.key_parts(world.sources[0])
     # The changed record is a new version of the first copy; every copy stays.
     assert world.upserts == 4 and sorted(world.docs) == copies
     assert "A reply edited." in world.docs[copies[0]]["input"].content
@@ -104,6 +117,18 @@ def test_a_turn_ends_with_the_pass_in_its_draw_scope_and_retires_nothing(
     entry = detail[revalidation.STATE_KEY]
     assert entry["last"] == {"pass": "complete", "checked": 3, "changed": 1, "gone": 0, "moved": 0}
     assert entry["previous_rotation_ended_at"] == NOW.isoformat(timespec="seconds")
+
+
+def test_a_budget_store_outage_during_the_pass_leaves_the_turn_ok(
+    world: _Store, pages: _PageChanges, upstream_budgets: FakeBudgets
+) -> None:
+    pages.outage = upstream_budgets
+    out = _run()
+    assert (out.synced, out.failed) == (1, 0)
+    detail = _detail(world)
+    assert detail["status"] == "ok"
+    assert detail[revalidation.STATE_KEY]["last"]["pass"] == "partial"
+    assert world.upserts == 3  # the turn's own writes; the pass wrote none
 
 
 def test_a_turn_that_failed_runs_no_pass(world: _Store, pages: _PageChanges) -> None:

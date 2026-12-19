@@ -8,8 +8,9 @@ A defect these fail on: a pass that hands young or unselected copies, more than 
 setting allows, or copies out of the previous rotation's order; a cursor that skips a copy
 the revalidator never reached, or holds on one whose write was refused; a gone or moved
 copy retired; a pass after a failed turn, for a mirror or for a kind with no revalidator;
-a failure that moves the rotation or fails the turn; a page of retired addresses read as
-the end; a read of another source's copies."""
+a failure that moves the rotation or fails the turn; a budget store outage in the pass
+that reaches the turn's scope; a key a later build adds to the rotation dropped; a page of
+retired addresses read as the end; a read of another source's copies."""
 
 from __future__ import annotations
 
@@ -24,9 +25,10 @@ import pytest
 
 from server.clients import upstream_draw
 from server.code.app.index.pass_budget import PassBudget
+from server.core import upstream_budget
 from server.core.errors import ChecksRequiredError, ValidationError
 from server.core.upstream_budget import Declared
-from server.knowledge.app import revalidation, source_sync
+from server.knowledge.app import revalidation, source_draw, source_sync
 from server.knowledge.app.revalidation import (
     Moved,
     RevalidateResult,
@@ -36,11 +38,16 @@ from server.knowledge.app.revalidation import (
 from server.knowledge.domain.document_gate import HeldDocument
 from server.knowledge.domain.revalidation import Rotation, iso
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
+from server.observability import metrics
 from server.settings import settings
+from tests.unit.upstream_budget_fake import FakeBudgets
 
 ORG, NS, KIND = "acme", "handbook", "test-kind"
 TAG = "source:policies"
 NOW = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+# The test kind's documented rate: ten calls of burst, then one every 1,000 s, past the
+# sync scope's longest wait.
+RATE = Declared(rps=0.001, burst=10)
 Where = tuple[str, str, str]
 
 
@@ -104,7 +111,8 @@ class _Writes:
 class _Revalidator:
     """A test kind's revalidator: re-reads each copy (`outcomes` by item id: `changed`,
     `gone`, a `Moved`, else unchanged), ends rate limited after `stop_after` copies or
-    when a draw is refused, and keeps every list it was handed."""
+    when a draw is refused or the budget store does not answer, and keeps every list it
+    was handed."""
 
     write: _Writes
     kind: str = KIND
@@ -134,8 +142,8 @@ class _Revalidator:
                 break
             if self.draws:
                 try:
-                    await upstream_draw.draw()
-                except upstream_draw.BudgetDenied:
+                    await upstream_draw.draw(documented=RATE)
+                except (upstream_draw.BudgetDenied, upstream_budget.Unavailable):
                     out.stopped = "rate_limited"
                     break
             outcome = self.outcomes.get(copy.file_id)
@@ -202,7 +210,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(revalidation, "_REGISTRY", {})
     monkeypatch.setattr(revalidation.store, "revalidation_page", w.pages.page)
     monkeypatch.setattr(revalidation, "_now", lambda: w.clock[0])
-    monkeypatch.setitem(revalidation._INSTRUMENTS, "revalidation", w.counter)
+    monkeypatch.setattr(metrics, "_revalidation", w.counter)
     monkeypatch.setattr(settings, "knowledge_revalidate_items_per_pass", 1000)
     monkeypatch.setattr(settings, "knowledge_revalidate_age_days", 7)
     monkeypatch.setattr(settings, "knowledge_source_sync_max_pass_seconds", 600)
@@ -436,21 +444,48 @@ async def test_a_budget_that_refuses_ends_the_pass_partial(world: _World) -> Non
     for i in range(20):
         world.pages.add(i, written=NOW - timedelta(days=30))
     rv = _registered(world, draws=True)
-    # Ten calls of burst, then one every 1,000 s: past the scope's longest wait.
-    with upstream_draw.scope(
-        ORG,
-        "sync",
-        credential_id="source:id-policies",
-        upstream=KIND,
-        principal="sync",
-        declared={"default": Declared(rps=0.001, burst=10)},
-        max_wait_s=10.0,
-    ):
-        _, state = await _phase()
+    _, state = await _phase()
     entry = _entry(state)
     assert entry["last"]["pass"] == "partial" and entry["last"]["checked"] == 10
     assert entry["after"] == _uri(9)
     assert len(rv.handed[0]) == 20
+
+
+async def test_a_budget_store_outage_ends_the_pass_and_never_the_turn(
+    world: _World, upstream_budgets: FakeBudgets
+) -> None:
+    """The store stops answering after the turn's own calls: the pass ends partial in a
+    scope of its own, and the turn's scope, where an outage ends the turn
+    `upstream_budget_unavailable`, never learns of it."""
+    for i in range(4):
+        world.pages.add(i, written=NOW - timedelta(days=30))
+    rv = _registered(world, draws=True)
+    src, run = _source(), _pass()
+    with source_draw.sync_scope(src, deadline=source_sync._pass_end(run)) as turn_draws:
+        await upstream_draw.draw()  # the turn's own call, answered
+        upstream_budgets.down = True
+        turn, state = await _phase(src=src, run=run)
+    assert not turn_draws.unavailable and turn.status == "ok"
+    entry = _entry(state)
+    assert entry["last"]["pass"] == "partial" and entry["after"] == ""
+    assert world.counter.added == {"partial": 1} and len(rv.handed) == 1
+
+
+async def test_a_turn_whose_budget_store_failed_runs_no_pass(
+    world: _World, upstream_budgets: FakeBudgets
+) -> None:
+    """A kind's handler swallowed the store's failure: the turn ends
+    `upstream_budget_unavailable`, so no pass runs, even with the store back."""
+    world.pages.add(0, written=NOW - timedelta(days=30))
+    rv = _registered(world)
+    src, run = _source(), _pass()
+    with source_draw.sync_scope(src, deadline=source_sync._pass_end(run)):
+        upstream_budgets.down = True
+        with pytest.raises(upstream_budget.Unavailable):
+            await upstream_draw.draw()
+        upstream_budgets.down = False
+        turn, _ = await _phase(src=src, run=run)
+    assert world.pages.reads == [] and rv.handed == [] and turn.kind_state == {}
 
 
 async def test_the_pass_reads_nothing_when_the_setting_is_zero(
@@ -522,6 +557,21 @@ async def test_a_failure_leaves_the_rotation_as_stored_and_the_turn_ok(
     assert {k: entry[k] for k in stored} == stored and entry["take"] == 120
     assert entry["last"]["pass"] == "error"
     assert turn.status == "ok" and world.counter.added == {"error": 1}
+
+
+@pytest.mark.parametrize("stop_after", [None, 1])
+async def test_a_key_a_later_build_adds_survives_a_pass(
+    world: _World, stop_after: int | None
+) -> None:
+    for i in range(3):
+        world.pages.add(i, written=NOW - timedelta(days=30))
+    _registered(world, stop_after=stop_after)
+    stored = asdict(Rotation(after=_uri(0), rotation_started_at=iso(NOW - timedelta(days=1))))
+    state = {"detail": json.dumps({revalidation.STATE_KEY: {**stored, "take": 120}})}
+    _, state = await _phase(state)
+    entry = _entry(state)
+    assert entry["take"] == 120
+    assert entry["last"]["pass"] == ("partial" if stop_after else "complete")
 
 
 async def test_a_source_removed_during_the_pass_stops_the_turn(world: _World) -> None:

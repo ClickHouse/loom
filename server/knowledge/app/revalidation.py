@@ -8,10 +8,11 @@ to a child record that leaves the parent's stamp alone. Such a kind registers a
 pass's bounds are not reached, the pass reads the source's copies in address order from
 where the last pass stopped, picks up to `LOOM_KNOWLEDGE_REVALIDATE_ITEMS_PER_PASS` that the
 revalidator selects among those last checked or written at least
-`LOOM_KNOWLEDGE_REVALIDATE_AGE_DAYS` ago, and hands them over inside the turn's upstream
-budget scope and its sync gate. The revalidator writes a changed child record as a new
-version through its kind's write path. A copy it reports gone or moved is counted and
-kept as stored: the pass retires nothing and writes no alias.
+`LOOM_KNOWLEDGE_REVALIDATE_AGE_DAYS` ago, and hands them over inside the turn's sync gate,
+in an upstream budget scope of its own on the turn's budget: a budget store outage during
+the pass ends the pass and leaves the turn's status as it was. The revalidator writes a
+changed child record as a new version through its kind's write path. A copy it reports
+gone or moved is counted and kept as stored: the pass retires nothing and writes no alias.
 
 Where the rotation stands is kept in the source's sync state under `revalidate`
 (`server/knowledge/domain/revalidation.py`), over the entry the turn read, so a key a
@@ -26,10 +27,11 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any, Literal, Protocol
 
+from server.clients import upstream_draw
 from server.core.ch import current_query_tag, query_tag
-from server.core.datetimes import UNIX_EPOCH, as_aware_utc
+from server.core.datetimes import as_aware_utc
 from server.core.datetimes import utc_now as _now
-from server.knowledge.app import source_sync
+from server.knowledge.app import source_draw, source_sync
 from server.knowledge.app.source_sync import Pass, TurnResult
 from server.knowledge.domain.revalidation import (
     PAGE,
@@ -43,12 +45,13 @@ from server.knowledge.domain.revalidation import (
 )
 from server.knowledge.domain.sources import KnowledgeSource, home, json_object
 from server.knowledge.store import sources as store
+from server.observability.metrics import record_revalidation
 from server.settings import settings
 
 log = logging.getLogger("loom.knowledge.revalidation")
 
 STATE_KEY = "revalidate"  # the sync state's key of the rotation
-# Appended to the turn's `log_comment`, whose first two words keep naming the turn.
+# Appended to the turn's `log_comment`, so the pass's statements group under the turn.
 QUERY_TAG = "knowledge.revalidation"
 
 
@@ -111,7 +114,7 @@ class Revalidator(Protocol):
     kind (`register`). `selects` says which copies it re-reads. `revalidate` re-reads
     the copies it is handed, in that order, and answers how far it got:
 
-    - It draws each upstream call from the turn's open budget scope
+    - It draws each upstream call from the pass's open budget scope
       (`upstream_draw.draw`), and checks `run.cut_by()` before each copy, ending with
       `stopped="deadline"` once it is set. A rate limit, a budget refusal past the
       scope's wait and a budget store that cannot answer end it with
@@ -160,11 +163,12 @@ async def run_phase(
     `state` the turn started on: hand up to the setting's count of due copies to the
     kind's revalidator, and record the rotation in `turn.kind_state`. Nothing runs for a
     kind with no revalidator, with the setting at 0, for a mirrored source, after a turn
-    that did not end ok or once the pass's bounds are reached. A failure records the
-    pass as `error` and leaves the rotation as stored; the turn's status stands."""
+    that does not end ok or once the pass's bounds are reached. A failure records the
+    pass as `error` and leaves the rotation as stored; the turn's status stands, a budget
+    store outage during the pass included."""
     rv = revalidator_for(src.kind)
     limit = settings.knowledge_revalidate_items_per_pass
-    if rv is None or limit == 0 or source_sync._mirrored(src) or turn.status != "ok":
+    if rv is None or limit == 0 or source_sync._mirrored(src) or not _ends_ok(turn):
         return
     if run.cut_by():
         return
@@ -178,7 +182,12 @@ async def run_phase(
         r = replace(r, rotation_started_at=iso(now))
     result = RevalidateResult()
     try:
-        with query_tag(f"{current_query_tag()} {QUERY_TAG}".lstrip()):
+        # A scope of its own on the turn's budget: a store outage it meets sticks to this
+        # scope, so it ends the pass and never the turn (`source_sync._budget_ending`).
+        with (
+            source_draw.sync_scope(src, deadline=source_sync._pass_end(run)),
+            query_tag(f"{current_query_tag()} {QUERY_TAG}".lstrip()),
+        ):
             picked, scanned_to, ended = await _pick(src, rv, r, now=now, age=age, limit=limit)
             if picked:
                 result = await rv.revalidate(src, picked, RevalidationRun(turn, run))
@@ -186,7 +195,7 @@ async def run_phase(
         raise  # the turn stops and records nothing
     except Exception as e:  # noqa: BLE001 — the turn's own work is recorded; the pass retries next turn
         log.warning("knowledge_revalidation: %s: %s", src.source_id, type(e).__name__)
-        _count(src.kind, {"error": 1})
+        record_revalidation(src.kind, {"error": 1})
         _record(turn, stored, None, "error", RevalidateResult())
         return
     if result.stopped:
@@ -198,7 +207,7 @@ async def run_phase(
         r = advance(r, scanned_to, ended=ended, now=now)
     outcome = "partial" if result.stopped else "complete"
     _record(turn, stored, r, outcome, result)
-    _count(
+    record_revalidation(
         src.kind,
         {
             "checked": result.checked,
@@ -219,6 +228,13 @@ async def run_phase(
         result.skipped,
         outcome,
     )
+
+
+def _ends_ok(turn: TurnResult) -> bool:
+    """Whether the turn ends ok: its status says so, and its draw scope met no budget
+    store outage, which ends it `upstream_budget_unavailable` (`source_sync._budget_ending`)."""
+    draws = upstream_draw.current()
+    return turn.status == "ok" and not (draws is not None and draws.unavailable)
 
 
 async def _pick(
@@ -242,13 +258,14 @@ async def _pick(
         if not last:
             return picked, scanned_to, True
         for row in rows:
-            copy = _copy(row)
-            verdict = due(r, copy.source_uri, copy.written_at, now=now, age=age, slack_s=slack_s)
+            uri, written_at = row["source_uri"], as_aware_utc(row["ingested_at"])
+            verdict = due(r, uri, written_at, now=now, age=age, slack_s=slack_s)
             if verdict == "young_check":
                 return picked, scanned_to, False  # every later copy was checked later still
-            if verdict == "due" and rv.selects(copy):
+            # Metadata is parsed for a due copy alone: a long scan reads mostly young ones.
+            if verdict == "due" and rv.selects(copy := _copy(row, written_at)):
                 picked.append(copy)
-            scanned_to = copy.source_uri
+            scanned_to = uri
             if len(picked) == limit:
                 return picked, scanned_to, False
         scanned_to = last  # past the page's retired addresses too
@@ -261,16 +278,16 @@ def _processed(picked: Sequence[RevalidationCopy], result: RevalidateResult) -> 
     return max(0, min(len(picked), got))
 
 
-def _copy(row: Mapping[str, Any]) -> RevalidationCopy:
-    metadata = json_object(str(row.get("metadata") or ""))
+def _copy(row: Mapping[str, Any], written_at: datetime) -> RevalidationCopy:
+    """The copy a page row holds, its item id, revision and link read from its metadata."""
+    metadata = {k: v for k, v in json_object(row["metadata"]).items() if isinstance(v, str)}
     return RevalidationCopy(
-        source_uri=str(row["source_uri"]),
-        file_id=str(row.get("file_id") or ""),
-        revision=str(row.get("revision") or ""),
-        link=str(row.get("link") or ""),
-        # A time the store did not answer reads as old: the copy is re-read, never skipped.
-        written_at=as_aware_utc(row.get("ingested_at")) or UNIX_EPOCH,
-        metadata={k: v for k, v in metadata.items() if isinstance(v, str)},
+        source_uri=row["source_uri"],
+        file_id=metadata.get("ingested_from", ""),
+        revision=metadata.get("source_revision", ""),
+        link=metadata.get("source_link", ""),
+        written_at=written_at,
+        metadata=metadata,
     )
 
 
@@ -289,28 +306,3 @@ def _record(
         "moved": len(result.moved),
     }
     turn.kind_state[STATE_KEY] = entry
-
-
-_INSTRUMENTS: dict[str, Any] = {}
-
-
-def _count(kind: str, outcomes: Mapping[str, int]) -> None:
-    """Add each outcome's count to `loom.knowledge.revalidation`. Never raises."""
-    try:
-        from opentelemetry import metrics
-
-        counter = _INSTRUMENTS.get("revalidation")
-        if counter is None:
-            counter = _INSTRUMENTS["revalidation"] = metrics.get_meter(
-                "loom.knowledge"
-            ).create_counter(
-                name="loom.knowledge.revalidation",
-                unit="1",
-                description="Revalidation pass outcomes by kind: checked, changed, gone, "
-                "moved, skipped, partial, error",
-            )
-        for outcome, n in outcomes.items():
-            if n:
-                counter.add(n, attributes={"kind": kind[:32], "outcome": outcome})
-    except Exception:  # noqa: BLE001 — telemetry must never fail a turn
-        pass

@@ -3995,7 +3995,8 @@ settings:
 
   # Copies the revalidation pass at the end of a sync turn re-reads at most,
   # oldest-checked first, for a kind whose listing cannot report removals, moves or
-  # child edits (one that registers a revalidator). 0 turns the pass off. [live]
+  # child edits (one that registers a revalidator). 0 turns the pass off. A pass scans
+  # at most 20,000 copies, so a value above 20,000 hands over no more. [live]
   # knowledge_revalidate_items_per_pass: 1000
 
   # Days after its last check or write before the revalidation pass re-reads a copy.

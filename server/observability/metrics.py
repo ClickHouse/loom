@@ -87,6 +87,7 @@ _governance_removed: Any = None
 _governance_deferred: Any = None
 _store_check_checked: Any = None
 _catalog_lint_findings: Any = None
+_revalidation: Any = None
 _decision_cascade: Any = None
 _turn_map_writes: Any = None
 _enumeration_shaped: Any = None
@@ -180,6 +181,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_anchor_instruments(meter)
         _init_governance_instruments(meter)
         _init_catalog_instruments(meter)
+        _init_revalidation_instruments(meter)
         _init_hidden_text_instruments(meter)
         _init_document_purge_instruments(meter)
         _init_lineage_instruments(meter)
@@ -465,6 +467,17 @@ def _init_catalog_instruments(meter: Any) -> None:
         name="loom.catalog.lint.findings",
         description="Findings the source card lint made of a card write, by rule and action "
         "(refuse or advise)",
+        unit="1",
+    )
+
+
+def _init_revalidation_instruments(meter: Any) -> None:
+    """The instrument of the revalidation pass at the end of a source's sync turn."""
+    global _revalidation
+    _revalidation = meter.create_counter(
+        name="loom.knowledge.revalidation",
+        description="Revalidation pass outcomes by kind: checked, changed, gone, moved, "
+        "skipped, partial, error",
         unit="1",
     )
 
@@ -1596,6 +1609,21 @@ def record_store_check(*, mode: str, verdict: str) -> None:
     try:
         if _store_check_checked is not None:
             _store_check_checked.add(1, attributes={"mode": mode, "verdict": verdict})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_revalidation(kind: str, outcomes: Mapping[str, int]) -> None:
+    """Add one revalidation pass's counts by outcome: copies checked, changed, gone,
+    moved and skipped, and a pass that ended partial or with an error. `kind`: the
+    source kind, cut at 32 characters. No org, source or address. Never raises."""
+    try:
+        if _revalidation is None:
+            return
+        for outcome, n in outcomes.items():
+            if n > 0:
+                _revalidation.add(n, attributes={"kind": kind[:32], "outcome": outcome})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
