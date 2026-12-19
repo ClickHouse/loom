@@ -15,7 +15,6 @@ from fastapi import HTTPException, Request
 from server import boot
 from server.auth import (
     agents,
-    aliases,
     default_namespace,
     identity_index,
     jit,
@@ -105,7 +104,6 @@ def quiet(monkeypatch: pytest.MonkeyPatch) -> None:
 def _reads() -> dict[str, Callable[[], Awaitable[Any]]]:
     client = ch.get_client()
     return {
-        "aliases.spellings": lambda: aliases.spellings(ORG, "ann"),
         "namespaces.fetch_row": lambda: namespaces.fetch_row(ORG, "ns"),
         "namespaces.classifications": lambda: namespaces.classifications(ORG, ["ns"]),
         "namespaces.is_active": lambda: namespaces.is_active(ORG, "ns"),

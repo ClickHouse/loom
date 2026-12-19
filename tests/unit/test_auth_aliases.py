@@ -193,6 +193,52 @@ async def test_restricted_gate_reads_the_pair(monkeypatch) -> None:
     assert params["subs"] == ["jdoe", "avery@example.com"]
 
 
+# The Postgres statement of the unverified read (`aliases._rows_in_postgres`), whole.
+_UNVERIFIED_TIES = (
+    "SELECT n.owner_email, n.contact_email FROM loom.namespaces AS n"
+    " WHERE n.org = $1 AND n.active AND n.contact_email <> ''"
+    ' AND (lower(n.owner_email COLLATE "C") = lower($2::text COLLATE "C")'
+    ' OR lower(n.contact_email COLLATE "C") = lower($2::text COLLATE "C")) LIMIT 8'
+)
+
+
+@pytest.mark.asyncio
+async def test_under_postgres_the_spellings_a_revocation_reaches_are_one_head_statement(
+    monkeypatch,
+) -> None:
+    """Under the Postgres authority `spellings` asks the registry head once, for the org and
+    the subject as given, by the whole predicate: active accounts with an address, the
+    handle or the address folded on both sides, an unverified address too. It sends
+    ClickHouse nothing, and a head read that fails raises: a revocation or an erasure
+    reaches no spelling on a guess."""
+    from server.core import pg
+
+    asked: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetch_rows(sql: str, *args: Any) -> list[dict[str, Any]]:
+        asked.append((" ".join(sql.split()), args))
+        return [{"owner_email": "jdoe", "contact_email": "Avery@Example.com"}]
+
+    async def down(sql: str, *args: Any) -> list[dict[str, Any]]:
+        raise ConnectionError("no head")
+
+    ch = _ch([])
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch_rows", fetch_rows)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    assert await al.spellings("acme", "Avery@example.com") == [
+        "Avery@example.com",
+        "avery@example.com",
+        "jdoe",
+        "Avery@Example.com",
+    ]
+    assert asked == [(_UNVERIFIED_TIES, ("acme", "Avery@example.com"))]
+    monkeypatch.setattr(pg, "fetch_rows", down)
+    with pytest.raises(ConnectionError):
+        await al.spellings("acme", "jdoe")
+    ch.query_all.assert_not_awaited()
+
+
 # ---- every grant read the dashboard and the MCP identity make ----------------
 
 

@@ -247,6 +247,12 @@ async def test_the_spellings_a_revocation_reaches_are_read_from_the_head(dsn: st
     typed = "Alice@Example.COM"
     assert await aliases.spellings(ORG, typed) == [typed, "alice@example.com", "Alice"]
     assert await aliases.spellings(ORG, "bob") == ["bob", "bob@example.com"]
+    # A stored address in another case is tied by its lower-case spelling.
+    assert await aliases.spellings(ORG, "dän@example.com") == [
+        "dän@example.com",
+        "dan",
+        "Dän@example.com",
+    ]
     # An inactive row ties nothing, by its handle or by its address.
     assert await aliases.spellings(ORG, "frank") == ["frank"]
     assert await aliases.spellings(ORG, "frank@example.com") == ["frank@example.com"]
